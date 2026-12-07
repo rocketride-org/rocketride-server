@@ -219,7 +219,7 @@ def test_verify_full_refuses_a_certificate_for_another_name(scripts, tmp_path):
     assert good.sessions[0].tls
 
 
-# ==== The hosted rule (R75; D5) ==================================================
+# ==== The hosted rule (R75) ======================================================
 
 #: A public address and a private one a DSN names (hostaddr); the gate's connection to either reaches loopback.
 PUBLIC, PRIVATE = '8.8.8.8', '10.1.2.3'
@@ -251,7 +251,7 @@ def _connect_at(script: Script, address: str, sslmode: str, extra: str = '') -> 
 
 @pytest.mark.parametrize('sslmode', ['prefer', 'require'])
 def test_a_hosted_server_verifies_a_public_database_whatever_the_dsns_sslmode(scripts, tmp_path, hosted, sslmode):
-    # Egres on the gate's TLS: its policy came from the DSN alone, so the hosted server reached a public database
+    # Failing first: the gate's TLS policy came from the DSN alone, so the hosted server reached a public database
     # under prefer or require with no certificate check. The login lane's rule (TlsPolicy.mode_for) makes it
     # verify-full, and so does the gate now
     other = _pki(tmp_path, ['elsewhere.example'])
@@ -285,7 +285,7 @@ def test_the_mutation_pair_a_private_or_loopback_database_keeps_the_dsns_sslmode
 
 
 def test_a_gate_opened_before_anything_said_hosted_takes_the_hosted_rule(scripts, tmp_path, hosted, monkeypatch):
-    # Status: the process setting fails closed. Never said (a test seam, another start order, a doors service
+    # The process setting fails closed. Never said (a test seam, another start order, a doors service
     # started without the egress service): a public database is still reached over verify-full
     monkeypatch.setattr(pg_gate, '_HOSTED', None)
     unknown = scripts(tls=_pki(tmp_path, ['elsewhere.example'])['server'])
@@ -307,7 +307,7 @@ def test_the_mutation_pair_a_server_of_your_own_keeps_the_dsns_sslmode_for_a_pub
 
 
 def test_revocation_lists_check_the_whole_chain_as_libpq_does(tmp_path):
-    # Review part 1, L12: libpq sets X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL; the gate checked the leaf only
+    # libpq sets X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL; the gate checked the leaf only
     pki = _pki(tmp_path, ['127.0.0.1'])
     context, _ = pg_gate._tls_context('verify-ca', {'sslrootcert': pki['ca'], 'sslcrl': pki['crl']})
     assert context.verify_flags & ssl.VERIFY_CRL_CHECK_CHAIN == ssl.VERIFY_CRL_CHECK_CHAIN

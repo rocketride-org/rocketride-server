@@ -150,14 +150,14 @@ class TestCombineRequirements:
         assert lines[6] == f'--constraint {posix(tmp_path / "packages" / "ai" / "c.txt")}'
 
     def test_a_rewritten_include_has_no_backslash_for_uv_to_read_as_an_escape(self):
-        """Doors Audit DA-4: on Windows the absolute include was C:\\...\\requirements.txt, which uv read with its
-        backslashes taken as escapes (C:tmp...requirements.txt): every rewritten include is written with forward
+        """On Windows the absolute include was C:\\...\\requirements.txt, which uv read with its
+        backslashes taken as escapes (C:work...requirements.txt): every rewritten include is written with forward
         slashes, which Windows takes as the same file.
         """
-        line = depends._absolute_include('-r ../src/ai/requirements.txt', r'C:\tmp\wt\x\packages\ai\tests')
+        line = depends._absolute_include('-r ../src/ai/requirements.txt', r'C:\work\x\packages\ai\tests')
         assert '\\' not in line and line.startswith('-r ') and line.endswith('/src/ai/requirements.txt')
         # The pair: a line that is no include is never touched, backslashes and all
-        assert depends._absolute_include(r'pkg @ file:///C:\x', r'C:\tmp') == r'pkg @ file:///C:\x'
+        assert depends._absolute_include(r'pkg @ file:///C:\x', r'C:\work') == r'pkg @ file:///C:\x'
 
 
 class TestConstraintsArgs:

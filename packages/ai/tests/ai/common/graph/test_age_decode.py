@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-agtype decoding (Doors Audit H2): the json path's parity with the grammar, and the parsed path's bounds.
+agtype decoding: the json path's parity with the grammar, and the parsed path's bounds.
 
 A plain value decodes with ``json.loads``; it must give exactly what the
 vendored ANTLR decoder gives for the same text (types, the sign of a zero,
@@ -388,7 +388,7 @@ def test_a_check_that_never_raises_changes_nothing():
     assert decode_agtype(text, check=lambda: None) == _antlr(text)
 
 
-# ---- Nothing left for the gc (Doors Audit H2: the parse tree was cyclic) ---------------------------------------
+# ---- Nothing left for the gc (the parse tree was cyclic) ---------------------------------------
 
 
 def _parse_objects(objects):

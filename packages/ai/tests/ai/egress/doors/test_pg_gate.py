@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Tests for ai.egress.doors.pg_gate: the doors' PostgreSQL wire gate (327, design W, Round 2).
+Tests for ai.egress.doors.pg_gate: the doors' PostgreSQL wire gate.
 
 Non-live: the upstream is a scripted PostgreSQL server (:class:`Script`)
 that speaks real protocol bytes over a real socket, one thread per
@@ -30,7 +30,7 @@ connection; libpq's side is the real psycopg2 (the dist's), or a raw client
 where a test must see the bytes libpq would read. Each bound has its
 mutation pair: the case it decides, and the case next to it that it must
 leave alone. The memory claims rest on the gate's own framing, never on a
-Python re-implementation of PostgreSQL (review A, L3).
+Python re-implementation of PostgreSQL.
 
 :class:`Script` and the message builders are shared with the other
 ``test_pg_gate_*`` files.
@@ -118,7 +118,7 @@ def row_wire(*sizes: int) -> int:
 
 
 def reserved(*sizes: int) -> int:
-    """What a forwarded DataRow of columns of these sizes reserves in the byte pool (P6: 3 x wire + 16 a column)."""
+    """What a forwarded DataRow of columns of these sizes reserves in the byte pool (3 x wire + 16 a column)."""
     return pg_gate.row_charge(row_wire(*sizes), len(sizes))
 
 
@@ -537,7 +537,7 @@ def test_a_nulled_row_keeps_its_column_count_and_commandcomplete_its_count(scrip
     gate.arm(1000)
     cur.execute('SELECT three')
     assert [column.name for column in cur.description] == ['a', 'b', 'c']
-    # Sticky: the small second row never reaches libpq (one NULL row is all the door needs, M1); the tag's count,
+    # Sticky: the small second row never reaches libpq (one NULL row is all the door needs); the tag's count,
     # the rows the statement moved, is the gate's to tell
     assert cur.fetchall() == [(None, None, None)] and cur.rowcount == 1
     assert gate.flagged_count() == 2
@@ -557,7 +557,7 @@ def test_after_a_nulled_row_every_later_row_of_the_cycle_is_dropped(scripts, gat
 
 
 def test_a_flagged_cycle_forwards_one_null_row_however_many_rows_follow(scripts):
-    # Review part 2, M1: NULLed rows were unlimited in count and uncharged (about 8 + 16 x ncols bytes each in
+    # Failing first: NULLed rows were unlimited in count and uncharged (about 8 + 16 x ncols bytes each in
     # libpq); now one is forwarded and the rest dropped, the tag forwarded as the server wrote it
     script = scripts(rows_of({'FETCH 5000': [[OVER]] + [[b'r']] * 4999}))
     gate = open_gate(script.dsn(), connect_timeout=5, party='org-a', memory=DoorMemory())
@@ -679,7 +679,7 @@ def test_a_flagged_row_then_the_upstream_closing_mid_row_loses_the_connection_an
 
 
 def test_pass_rows_reservations_are_given_back_at_the_cycles_end(scripts, gated):
-    # Review part 2, H2: pass rows reserved without bound and nothing gave them back between batches
+    # Failing first: pass rows reserved without bound and nothing gave them back between batches
     pool = DoorMemory()
     script = scripts(rows_of({'FETCH 3': [[b'p' * 100]] * 3}))
     conn, gate = gated(script, memory=pool)
@@ -1145,7 +1145,7 @@ def _first_answer(sock: socket.socket) -> bytes:
 
 
 def test_the_right_token_on_two_connections_at_once_logs_in_only_one(scripts):
-    # Review 327i (failing first if a second proving connection did not re-check the match after its own await):
+    # Failing first if a second proving connection did not re-check the match after its own await:
     # two connections present the right token at the same moment; one upstream login, one connection served
     script = scripts()
     gate = open_gate(script.dsn(), connect_timeout=5, party='org-a', memory=DoorMemory())
@@ -1230,7 +1230,7 @@ def test_the_listener_closes_at_the_connect_deadline_with_no_match(scripts):
     assert script.connections == 0
 
 
-@pytest.mark.skipif(sys.platform != 'win32', reason='SO_EXCLUSIVEADDRUSE is the Windows bind (review part 1, M1)')
+@pytest.mark.skipif(sys.platform != 'win32', reason='SO_EXCLUSIVEADDRUSE is the Windows bind')
 def test_no_other_socket_can_bind_a_live_gates_port():
     # Without the exclusive bind, a socket of the same user with SO_REUSEADDR binds the port and answers the
     # door's libpq, which sends it the token
@@ -1290,7 +1290,7 @@ def test_a_strangers_protocol_bytes_get_nothing_but_n_and_a_closed_socket(script
 
 @pytest.mark.parametrize('cap', ['MAX_LISTENER_STRANGERS', 'MAX_STRANGERS'])
 def test_at_a_strangers_cap_the_oldest_is_closed_and_the_doors_connection_is_read(scripts, monkeypatch, cap):
-    # Review part 1, L9: a cap per listener and per process; past it the oldest read is closed, never the newest
+    # A cap per listener and per process; past it the oldest read is closed, never the newest
     runner = pg_gate._runner()
     until(lambda: not runner.strangers)
     monkeypatch.setattr(pg_gate, cap, 4)
@@ -1326,7 +1326,7 @@ def test_at_a_strangers_cap_the_oldest_is_closed_and_the_doors_connection_is_rea
 
 
 def test_a_close_during_the_upstream_login_closes_the_session_it_opened(scripts):
-    # Review part 1, L5: _end cancelled only the pumps, so a login in progress went on and kept its session
+    # Failing first: _end cancelled only the pumps, so a login in progress went on and kept its session
     script = scripts(stall_login=True)
     gate = open_gate(script.dsn(), connect_timeout=10, party='org-a', memory=DoorMemory())
     box: Dict[str, Any] = {}
@@ -1351,7 +1351,7 @@ def test_a_close_during_the_upstream_login_closes_the_session_it_opened(scripts)
 
 
 def test_a_listener_put_up_after_open_gate_gave_up_on_a_stalled_loop_is_never_left_listening(monkeypatch):
-    # Review part 1, L6: the result's timeout did not cancel _listen, which then ran after the gate had ended
+    # Failing first: the result's timeout did not cancel _listen, which then ran after the gate had ended
     made: List[Any] = []
 
     class Recorded(pg_gate.Gate):
@@ -1373,7 +1373,7 @@ def test_a_listener_put_up_after_open_gate_gave_up_on_a_stalled_loop_is_never_le
 
 
 def test_a_dead_loop_closes_its_listener_and_every_connection_still_being_read():
-    # Review part 1, L7: a server's own sockets have no close() off its loop, so a dead loop left them open
+    # A server's own sockets have no close() off its loop, so a dead loop left them open
     runner = pg_gate._Runner()
     config = pg_gate.read_config('postgresql://u@127.0.0.1:1/db?sslmode=disable', 5)
     gate = pg_gate.Gate(config, 'org-a', DoorMemory(), runner)
@@ -1398,7 +1398,7 @@ def test_a_dead_loop_closes_its_listener_and_every_connection_still_being_read()
 
 
 def test_dns_and_pbkdf2_run_on_the_gates_own_daemon_threads(monkeypatch):
-    # Review part 1, L8: the loop's default executor is joined at the interpreter's exit
+    # The loop's default executor is joined at the interpreter's exit
     seen: List[threading.Thread] = []
     real = hashlib.pbkdf2_hmac
 
@@ -1435,7 +1435,7 @@ def test_the_login_is_the_dsns_and_passes_the_startup_through(scripts, gated):
 
 
 def test_fallback_application_name_is_sent_as_application_name_never_by_its_own_name(scripts, gated):
-    # Review part 1, L2: PostgreSQL refuses an unknown startup parameter, so every login failed
+    # PostgreSQL refuses an unknown startup parameter, so every login failed
     script = scripts()
     gated(script, extra='&fallback_application_name=fallback')
     assert script.sessions[0].params.get('application_name') == 'fallback'
@@ -1459,7 +1459,7 @@ def test_fallback_application_name_is_sent_as_application_name_never_by_its_own_
     ],
 )
 def test_the_dsns_connect_timeout_is_honoured_where_the_door_passes_none(query, door, seconds):
-    # Review part 1, L3: listed honoured, never read
+    # Listed honoured, never read
     config = pg_gate.read_config(f'postgresql://u@db.internal/db?sslmode=require{query}', door)
     assert config.host_seconds == seconds
 
@@ -1471,7 +1471,7 @@ def test_a_connect_timeout_the_gate_takes_must_be_a_whole_number():
 
 
 def test_the_cancels_socket_gets_the_sessions_keepalives(scripts, monkeypatch):
-    # Review part 1, L12: keepalives were set on the upstream socket only
+    # Failing first: keepalives were set on the upstream socket only
     calls: List[Dict[str, int]] = []
     real = pg_gate._keepalives
     monkeypatch.setattr(
@@ -1610,7 +1610,7 @@ def test_a_pool_wait_past_the_deadline_nulls_the_row_and_flags_memory(scripts, g
     gate.arm(MAX_RESULT_BYTES, deadline=time.monotonic() + 0.3)
     cur = conn.cursor()
     cur.execute('SELECT two')
-    # One NULL row is forwarded and the cycle's later rows dropped (review part 2, M1: MAX_NULL_ROWS); the tag's count
+    # One NULL row is forwarded and the cycle's later rows dropped (MAX_NULL_ROWS); the tag's count
     # is the statement's
     assert cur.fetchall() == [(None,)] and gate.flagged() == FLAG_MEMORY and gate.flagged_count() == 2
     # The mutation pair: with room, the same rows come whole
@@ -1622,9 +1622,9 @@ def test_a_pool_wait_past_the_deadline_nulls_the_row_and_flags_memory(scripts, g
 
 def test_the_clamp_keeps_one_statement_under_its_cap(scripts, gated):
     pool = DoorMemory(3 * 1024 * 1024, 1 / 3)
-    # Round 4: the cap is the pool x the share whoever else holds (a lone holder's too)
+    # The cap is the pool x the share whoever else holds (a lone holder's too)
     ceiling = pool.cap // 3
-    # The row that fits reserves no more than the cap with its column's cost (327j: one past it is refused as
+    # The row that fits reserves no more than the cap with its column's cost (one past it is refused as
     # oversize, never shrunk to fit)
     fits = b'f' * ((pool.cap - pg_gate.COLUMN_COST) // 3 - row_wire(0))
     over = b'o' * (ceiling - row_wire(0) + 1)
@@ -1661,7 +1661,7 @@ def _rows_then_end(session: Session, text: str) -> None:
 def test_the_database_ending_the_session_after_its_rows_leaves_what_the_door_holds_counted_for_its_reply(
     scripts, gated
 ):
-    # Egres on the gate's end (DA-13): the gate's own end gave the holder's whole reservation back while the door
+    # Failing first: the gate's own end gave the holder's whole reservation back while the door
     # still held the statement's rows, so the reply's hand-over moved nothing and the reply was written uncounted
     pool = DoorMemory()
     conn, gate = gated(scripts(_rows_then_end), memory=pool)
@@ -1698,7 +1698,7 @@ def test_the_mutation_pair_the_doors_close_of_a_gate_that_ended_gives_back_what_
 
 
 def test_a_gate_closed_while_its_row_waits_for_the_pool_is_never_granted_and_holds_nothing(scripts, gated):
-    # Review part 2, H1: release() granted the gate's own queued waiter from the bytes it had just freed, and
+    # Failing first: release() granted the gate's own queued waiter from the bytes it had just freed, and
     # nothing released again
     pool = DoorMemory(10_000, 1.0)
     asked = threading.Event()
@@ -1739,7 +1739,7 @@ def _quiet(call: Callable[[], Any]) -> None:
 
 
 def test_a_pool_wait_ends_at_the_pools_ceiling_whatever_the_statements_deadline(scripts, gated):
-    # Round 4, rule 3: an arm with a minute left still waits no longer than RR_DOORS_POOL_WAIT
+    # Rule 3: an arm with a minute left still waits no longer than RR_DOORS_POOL_WAIT
     pool = DoorMemory(100_000, 1.0, pool_wait=0.3)
     other = Holder('org-b')
     assert pool.try_reserve(other, 100_000)
@@ -1760,7 +1760,7 @@ def test_a_pool_wait_ends_at_the_pools_ceiling_whatever_the_statements_deadline(
 
 
 def test_a_flag_counts_the_rows_forwarded_whole_before_it(scripts, gated):
-    # Round 4: busy only before any row moved; the gate says how many did
+    # Busy only before any row moved; the gate says how many did
     pool = DoorMemory(100_000, 1.0, pool_wait=0.3)
     first = reserved(10)
     other = Holder('org-b')
@@ -1774,7 +1774,7 @@ def test_a_flag_counts_the_rows_forwarded_whole_before_it(scripts, gated):
 
 
 def test_a_row_of_1664_null_columns_is_charged_libpqs_cost_per_column(scripts, gated):
-    # P6: max(3 x wire, 3 x wire + 16 x columns); a NULL column is 4 wire bytes but a PGresAttValue to libpq
+    # max(3 x wire, 3 x wire + 16 x columns); a NULL column is 4 wire bytes but a PGresAttValue to libpq
     columns = pg_gate.MAX_COLUMNS
     names = tuple(f'c{index}' for index in range(columns))
     nulls = [None] * columns
@@ -1876,9 +1876,9 @@ def test_gate_close_from_the_doors_thread_ends_both_sides(scripts, gated):
         ('sslmode=require&sslkey=/tmp/client.key', 'sslkey'),
         ('sslmode=verify-full&sslsni=0', 'sslsni'),
         ('sslmode=disable&sslcert=/tmp/client.crt&sslkey=/tmp/client.key', 'sslcert'),
-        # Review part 1, L4: verify-ca trusted the system's roots with no root file named
+        # Failing first: verify-ca trusted the system's roots with no root file named
         ('sslmode=verify-ca', 'sslrootcert'),
-        # Review part 1, L12: a maximum below the minimum (TLSv1.2 when none is named) was a raw ValueError
+        # Failing first: a maximum below the minimum (TLSv1.2 when none is named) was a raw ValueError
         (
             'sslmode=require&ssl_min_protocol_version=TLSv1.3&ssl_max_protocol_version=TLSv1.2',
             'ssl_max_protocol_version',
@@ -1942,7 +1942,7 @@ def test_the_libpq_params_point_at_the_gate_and_never_carry_the_dsns_password():
         version = psycopg2.__libpq_version__
         assert ('sslnegotiation' in params) == (version >= 170000)
         assert ('max_protocol_version' in params) == (version >= 180000)
-        # Review part 1, L11: every parameter a PG* variable could set is pinned where libpq knows it
+        # Every parameter a PG* variable could set is pinned where libpq knows it
         assert params['hostaddr'] == '127.0.0.1' and params['target_session_attrs'] == 'any'
         if version >= 130000:
             assert params['channel_binding'] == 'disable'
@@ -2042,7 +2042,7 @@ def test_a_begin_split_across_reads_is_read_whole_and_still_leaves_the_arm(scrip
         gate.close()
 
 
-# ==== The gate's three parties (Round 4, M2) =====================================
+# ==== The gate's three parties ===================================================
 
 
 def test_a_gates_reservations_count_under_its_org_person_and_owner(scripts):
@@ -2058,7 +2058,7 @@ def test_a_gates_reservations_count_under_its_org_person_and_owner(scripts):
     finally:
         gate.close()
     # The mutation pair: a gate given none of the three counts under its own number for each, never a shared ''
-    # and never id(), which a later gate may reuse (review 327i, L3)
+    # and never id(), which a later gate may reuse
     bare = open_gate(script.dsn(), connect_timeout=5, party='', memory=pool)
     other = open_gate(script.dsn(), connect_timeout=5, party='', memory=pool)
     try:

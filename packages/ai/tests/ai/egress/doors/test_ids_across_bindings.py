@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Every id the doors hand a binding is that binding's alone (Status, after DA-6).
+Every id the doors hand a binding is that binding's alone.
 
 One control serves every caller of a public rung on one engine, of any org.
 Alice's binding (org-1) and Bob's (org-2) share the engine and the control;

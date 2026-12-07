@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-327j: every exit a door's reply takes gives its bytes back to the byte pool explicitly, never at its collection.
+Every exit a door's reply takes gives its bytes back to the byte pool explicitly, never at its collection.
 
 A reply that counts its bytes (:class:`~ai.egress.doors.charge.Reply`) gave
 them back when its frame was written, or when it was garbage-collected. Under

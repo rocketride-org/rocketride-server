@@ -308,7 +308,7 @@ def test_an_org_deployment_with_no_caller_names_no_team_by_id(rung):
         resolve_door_scope(_control(rung, 'org'), None, '=team/team-dev')
 
 
-# ==== A person's run with no caller naming a team id (Rod's items 1/2) ===========
+# ==== A person's run with no caller naming a team id =============================
 
 #: Alice's own run with no caller: a listener of her @me deployment (a schedule, a scan alike).
 ALICE_RUN = _control('me', 'user', user='alice', team='team-ops', env_team='team-ops')

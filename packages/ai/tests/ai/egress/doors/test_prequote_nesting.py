@@ -22,13 +22,13 @@
 # =============================================================================
 
 """
-Review 327i M3 and L1: prequote's NULL-literal pass and the depth of a bound list.
+prequote's NULL-literal pass and the depth of a bound list.
 
-M3: the pass that finds which lists psycopg2 writes as ``'{NULL,...}'`` visits
+The pass that finds which lists psycopg2 writes as ``'{NULL,...}'`` visits
 each element once, bottom-up, with no recursion, yielding and looking at the
 deadline every chunk as the writing does; a list nested past
 ``MAX_LIST_DEPTH`` (PostgreSQL's 6 array dimensions) is refused in words at
-any size, never a RecursionError. L1: nested lists of only NULLs are written
+any size, never a RecursionError. Nested lists of only NULLs are written
 byte for byte as psycopg2 2.9's own ``adapt()`` writes them, offline.
 """
 
@@ -58,7 +58,7 @@ def _nested(depth, leaf):
     return value
 
 
-# ==== L1: lists of only NULLs at any depth, as psycopg2 writes them ===============
+# ==== Lists of only NULLs at any depth, as psycopg2 writes them ===================
 
 
 @pytest.mark.parametrize(
@@ -90,7 +90,7 @@ def test_a_frame_sized_list_of_nested_nulls_is_psycopg2s_bytes():
     assert prequote(mixed, None, lambda: None).quoted == adapt(mixed).getquoted()
 
 
-# ==== M3: one pass, yielding, under the deadline ===================================
+# ==== One pass, yielding, under the deadline =======================================
 
 
 def test_the_null_pass_looks_at_the_deadline_every_chunk(monkeypatch):
@@ -133,7 +133,7 @@ def test_the_null_pass_visits_each_element_once_whatever_the_nesting():
     assert len(ticks) == 2_000 + 1 + 2_000 + (MAX_LIST_DEPTH - 1)
 
 
-# ==== M3: the depth, refused in words =============================================
+# ==== The depth, refused in words =================================================
 
 
 @pytest.mark.parametrize('size', [1, PREQUOTE_ELEMENTS])

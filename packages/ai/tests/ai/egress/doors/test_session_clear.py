@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The pooled session's clear (DA-12): what the three PostgreSQL doors send, where, and that it costs no round trip.
+The pooled session's clear: what the three PostgreSQL doors send, where, and that it costs no round trip.
 
 Behind PgBouncer in transaction mode a server connection's session objects
 (a held cursor, a temporary table, a prepared statement, a LISTEN, a session
@@ -186,7 +186,7 @@ def test_the_clear_is_discard_all_less_what_a_transaction_block_refuses_or_the_d
     assert [part.strip() for part in SESSION_CLEAR.split(';')] == CLEAR_STATEMENTS
     assert 'DISCARD ALL' not in SESSION_CLEAR and 'DISCARD PLANS' not in SESSION_CLEAR
     assert 'RESET' not in SESSION_CLEAR and 'AUTHORIZATION' not in SESSION_CLEAR
-    # Its one function is pg_catalog's (the node owns the search_path, DA-1), called so it returns no row
+    # Its one function is pg_catalog's (the node owns the search_path), called so it returns no row
     assert 'FROM pg_catalog.pg_advisory_unlock_all() AS rr_unlock(v) WHERE rr_unlock.v IS NULL' in SESSION_CLEAR
     # Each part is one statement the scanner reads whole
     for part in CLEAR_STATEMENTS:
@@ -196,7 +196,7 @@ def test_the_clear_is_discard_all_less_what_a_transaction_block_refuses_or_the_d
 def test_the_reset_returns_every_setting_and_sets_the_pooler_tracked_ones_back():
     # RESET ALL skips role and session_authorization (GUC_NO_RESET_ALL): both are named
     assert SESSION_RESET == 'RESET SESSION AUTHORIZATION; RESET ROLE; RESET ALL'
-    # Headed by the transaction's own isolation and DEFERRABLE, whatever the session's defaults (Review 327i M1)
+    # Headed by the transaction's own isolation and DEFERRABLE, whatever the session's defaults
     head = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED, NOT DEFERRABLE'
     assert transaction_head() == head
     assert RESET == f'{head}; {SESSION_RESET}' + ''.join(f"; SET {name} = '{TRACKED[name]}'" for name in POOLER_TRACKED)
@@ -246,7 +246,7 @@ def test_a_begin_resets_then_pins_then_clears_in_one_message(monkeypatch):
 
 
 def test_a_read_explain_or_cursor_opens_read_only_then_resets_bounds_and_clears():
-    # One message, two transactions (Review 327i M1): the reset and the clear committed, so the read's rollback never
+    # One message, two transactions: the reset and the clear committed, so the read's rollback never
     # undoes them; then the read's own, READ COMMITTED, READ ONLY and NOT DEFERRABLE whatever the session's defaults,
     # and its bounds (reads, explains and generated reads through read_only_connection; the door's cursors through
     # _declare, which adds its own after it)
@@ -352,7 +352,7 @@ def test_a_schema_reflection_of_its_own_clears_with_its_first_bound_only():
     limit = _backend(conn)._schema_limit(conn, clear=True)
     limit(30.5)
     limit(500)
-    # The reset and the clear committed, then the reflection's own READ COMMITTED transaction (Review 327i M1)
+    # The reset and the clear committed, then the reflection's own READ COMMITTED transaction
     assert conn.sent == [
         f'{RESET}; {SESSION_CLEAR}; COMMIT; BEGIN; {transaction_head()}; SET LOCAL statement_timeout = 30500',
         'SET LOCAL statement_timeout = 60000',
@@ -570,7 +570,7 @@ def test_live_the_doors_opening_message_clears_what_an_earlier_client_left(openi
             left = _objects_left(cur, name, key, other)
             # UNLISTEN takes effect at its transaction's COMMIT (PostgreSQL has no other form): a unit's or a begun
             # transaction's commit ends the LISTEN; a read's message commits its reset and clear before the read's own
-            # transaction begins (Review 327i M1), so the read's rollback leaves the LISTEN ended too
+            # transaction begins, so the read's rollback leaves the LISTEN ended too
             if opening == 'read':
                 conn.rollback()
             else:
@@ -691,7 +691,7 @@ def _tracked(conn):
 @pytest.mark.parametrize('pooled', [False, True])
 def test_live_the_reset_puts_the_settings_a_pooler_tracks_back_to_the_connections_own(pooled):
     """
-    A node's session SET of TimeZone or application_name lasts one unit (Review 327i L4), and the pooler agrees.
+    A node's session SET of TimeZone or application_name lasts one unit, and the pooler agrees.
 
     Each unit's reset sets the pooler-tracked settings back to the values the
     connection opened with (``DatabaseBackend._session_reset``): what libpq

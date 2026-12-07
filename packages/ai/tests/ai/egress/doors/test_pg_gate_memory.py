@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Tests for ai.egress.doors.memory: the doors' byte pool (327, E-C7, Round 4: hard caps, one short ceiling).
+Tests for ai.egress.doors.memory: the doors' byte pool (hard caps, one short ceiling).
 
 Each rule has its mutation pair: the case the rule decides, and the case
 next to it that it must leave alone. Waits run on the test's own loop with
@@ -110,7 +110,7 @@ _BAD_EVERYWHERE = ('lots', '-1', 'nan', 'inf', '0')
     ],
 )
 def test_each_setting_is_read_and_an_unusable_value_refuses_the_start_naming_it(reader, name, good, default, bad):
-    # Review 327i, L1: a value that is not usable was the default, silently; now the server does not start, and
+    # Failing first: a value that is not usable was the default, silently; now the server does not start, and
     # the sentence names the variable and its range (as every RR_ setting with a range does)
     for text, value in good:
         assert reader({name: text}) == value, text
@@ -126,7 +126,7 @@ def test_each_setting_is_read_and_an_unusable_value_refuses_the_start_naming_it(
 
 
 def test_an_absurd_pool_size_is_refused_in_words_never_an_overflow_at_import():
-    # Review 327i, L1: 309 digits parsed as an int, then int(capacity * share) raised OverflowError building MEMORY
+    # Failing first: 309 digits parsed as an int, then int(capacity * share) raised OverflowError building MEMORY
     for environ in ({'RR_DOORS_MEMORY_BYTES': '9' * 309}, {'RR_DOORS_ORG_SHARE': '1/32'}, {'RR_DOORS_POOL_WAIT': '0'}):
         with pytest.raises(SystemExit):
             DoorMemory.from_environ(environ)
@@ -154,7 +154,7 @@ def test_the_pool_from_the_environment_carries_its_three_settings():
 
 def test_a_pool_size_below_the_floor_is_raised_to_it_with_a_warning(caplog):
     caplog.set_level(logging.WARNING, logger=memory_module.__name__)
-    # The floor: four operations at their largest, a full page and one row past it at json's 3.0 each (327j M5)
+    # The floor: four operations at their largest, a full page and one row past it at json's 3.0 each
     assert MIN_MEMORY_BYTES == 4 * OPERATION_CEILING == 4 * 2 * 3 * MAX_RESULT_BYTES == 1536 * 1024 * 1024
     assert memory_bytes({'RR_DOORS_MEMORY_BYTES': '1000'}) == MIN_MEMORY_BYTES
     assert 'RR_DOORS_MEMORY_BYTES' in caplog.text and str(MIN_MEMORY_BYTES) in caplog.text
@@ -166,7 +166,7 @@ def test_a_pool_size_below_the_floor_is_raised_to_it_with_a_warning(caplog):
 
 
 def test_the_ceiling_is_one_operations_largest_reservation_the_door_cursors_page_and_the_row_past_it():
-    # 327j M5: a cursor's fetch holds a full page and the one row past it, each at the largest factor a row is
+    # A cursor's fetch holds a full page and the one row past it, each at the largest factor a row is
     # charged without a content top-up (json's 3.0): 384 MiB, above the gate's own largest (288 MiB)
     from ai.egress.doors.charge import CHARGE_JSON, CHARGE_TEXT
 
@@ -225,8 +225,8 @@ def test_a_reservation_that_does_not_fit_is_not_taken_by_try_reserve():
 
 
 def test_a_request_larger_than_the_cap_is_refused_at_once_as_oversize_never_shrunk():
-    # 327j: a request past the party's cap (or the pool) was held to the cap and granted: the pool then counted less
-    # than the process held. It is refused at once, never waited for, and names its own limit
+    # Failing first: a request past the party's cap (or the pool) was held to the cap and granted: the pool then counted
+    # less than the process held. It is refused at once, never waited for, and names its own limit
     async def run():
         pool = _pool(100, 0.5)
         holder = Holder('a')
@@ -282,7 +282,7 @@ def test_waiters_are_served_in_arrival_order_and_nothing_of_its_party_jumps_one_
         second = asyncio.ensure_future(pool.reserve(small, 5, _later(5)))
         await asyncio.sleep(0.05)
         if shared == 'owner':
-            # 327j M4: the owner is no such party: another org on the same pipeline flows past the large waiter
+            # The owner is no such party: another org on the same pipeline flows past the large waiter
             assert await asyncio.wait_for(second, 1) and small.held == 5 and not first.done()
             pool.release(holder)
             assert await asyncio.wait_for(first, 2) and big.held == 50
@@ -298,7 +298,7 @@ def test_waiters_are_served_in_arrival_order_and_nothing_of_its_party_jumps_one_
 
 
 def test_a_large_waiter_that_does_not_fit_never_holds_back_another_partys_rows():
-    # Review 327i, M2: one identity's large row on a nearly full pool stalled every tenant's rows up to the ceiling
+    # Failing first: one identity's large row on a nearly full pool stalled every tenant's rows up to the ceiling
     async def run():
         pool = _pool(100, 0.5, wait=0.4)
         a, b = Holder('a', person='pa', owner='oa'), Holder('b', person='pb', owner='ob')
@@ -343,8 +343,8 @@ def test_a_large_waiter_that_does_not_fit_never_holds_back_another_partys_rows()
 
 
 def test_another_orgs_small_rows_on_the_same_pipeline_flow_past_a_large_waiter():
-    # 327j M4: one published pipeline (one owner) called from many orgs; org B's large waiter held back every other
-    # org's rows through the shared owner, up to the ceiling, again on each retry
+    # Failing first: one published pipeline (one owner) called from many orgs; org B's large waiter held back every
+    # other org's rows through the shared owner, up to the ceiling, again on each retry
     async def run():
         pool = _pool(100, 0.5, wait=0.4)
         assert pool.try_reserve(Holder('f', person='pf', owner='of'), 45)
@@ -373,7 +373,7 @@ def test_another_orgs_small_rows_on_the_same_pipeline_flow_past_a_large_waiter()
 
 
 def test_a_mid_statement_holder_of_the_waiters_own_org_finishes_and_the_waiter_is_then_served():
-    # 327j M4: a holder of the large waiter's own party that needs a few bytes to finish its statement was queued
+    # Failing first: a holder of the large waiter's own party that needs a few bytes to finish its statement was queued
     # behind the waiter; it could not finish, so it never freed what the waiter waited for: both ended at their
     # ceilings. One that holds bytes already is never held back
     async def run():
@@ -410,7 +410,7 @@ def test_a_mid_statement_holder_of_the_waiters_own_org_finishes_and_the_waiter_i
 
 
 def test_one_operations_waits_on_every_holder_draw_on_one_budget():
-    # 327j L2: the budget is the operation's, not the holder's: a connection opened mid-operation shares it
+    # The budget is the operation's, not the holder's: a connection opened mid-operation shares it
     async def run():
         pool = _pool(100, 1.0, wait=0.4)
         assert pool.try_reserve(Holder('full'), 100)
@@ -435,7 +435,7 @@ def test_one_operations_waits_on_every_holder_draw_on_one_budget():
 
 
 def test_a_timeout_is_the_pools_only_when_its_waits_took_half_the_statements_time():
-    # 327j L1: a 5 ms wait then a slow statement to its own timeout was told "short of memory"
+    # Failing first: a 5 ms wait then a slow statement to its own timeout was told "short of memory"
     assert memory_module.waits_took_timeout(5.0, 10.0) is True
     assert memory_module.waits_took_timeout(6.0, 10.0) is True
     assert memory_module.waits_took_timeout(4.99, 10.0) is False
@@ -478,7 +478,7 @@ def test_each_party_is_held_to_its_cap_whatever_is_free(dimension):
 
 
 def test_one_pipeline_called_from_four_orgs_is_one_owner():
-    # M2: callers from four orgs and four persons, one control's owner: bounded as one
+    # Callers from four orgs and four persons, one control's owner: bounded as one
     pool = _pool(100, 0.25)
     callers = [Holder(f'org-{index}', person=f'user/{index}', owner='team/deployer') for index in range(4)]
     assert pool.try_reserve(callers[0], 15) and pool.try_reserve(callers[1], 10)
@@ -507,7 +507,7 @@ def test_one_person_acting_in_five_orgs_gets_one_cap():
 
 
 def test_a_lone_tenant_never_holds_more_than_its_cap():
-    # The H3 fill-alone route is gone: no 'alone takes the whole pool'
+    # No holder alone takes the whole pool
     async def run():
         pool = _pool(100, 0.25, wait=0.2)
         holder = Holder('org-a', person='user/a', owner='user/a')
@@ -519,8 +519,8 @@ def test_a_lone_tenant_never_holds_more_than_its_cap():
 
 
 def test_the_cap_does_not_depend_on_how_many_parties_hold_or_wait():
-    # M3: the cap is capacity x share at all times, however many hold or wait
-    # Asserted by grants and refusals (review 327i): a cap that shrank with the holders or the waiters would refuse
+    # The cap is capacity x share at all times, however many hold or wait
+    # Asserted by grants and refusals: a cap that shrank with the holders or the waiters would refuse
     # a's last 50 below
     async def run():
         pool = _pool(1000, 0.25, wait=0.3)
@@ -567,7 +567,7 @@ def test_the_mutation_pair_a_waiter_the_pool_holds_back_does_stop_the_walk_for_i
         assert pool.try_reserve(Holder('a', person='pa', owner='oa'), 45)
         assert pool.try_reserve(Holder('b', person='pb', owner='ob'), 45)
         # d's 20 is within its cap but not the pool: it waits, and a 10 of d's own org (which would fit) waits
-        # behind it (rule 2); one of another org, person and owner does not (review 327i, M2)
+        # behind it (rule 2); one of another org, person and owner does not
         d = asyncio.ensure_future(pool.reserve(Holder('d', person='pd', owner='od'), 20, _later(0.3)))
         await asyncio.sleep(0.02)
         assert not pool.try_reserve(Holder('d', person='pc', owner='oc'), 10)
@@ -619,7 +619,7 @@ def test_the_mutation_pair_a_deadline_before_the_ceiling_ends_the_wait_first():
 
 
 def test_a_holder_waiting_for_its_own_next_row_is_held_to_the_same_ceiling():
-    # H1 of the last round: waiters that hold bytes cannot hold each other past the ceiling
+    # Waiters that hold bytes cannot hold each other past the ceiling
     async def run():
         pool = _pool(100, 1.0, wait=0.2)
         one, two = Holder('a'), Holder('b')
@@ -865,7 +865,7 @@ def test_parked_pages_keep_to_each_partys_cap(dimension):
     assert pool.reserve_parked('c', 10, person='pc', owner='oc')
 
 
-# ==== Rule 5: a short pool sweeps expired pages first (Status) ===================
+# ==== Rule 5: a short pool sweeps expired pages first ============================
 
 
 def test_a_short_reserve_drops_expired_pages_before_it_waits():
@@ -980,7 +980,7 @@ def test_a_failing_sweep_never_fails_the_reservation():
     assert not pool.reserve_parked('new', 10)
 
 
-# ==== Settling to what is held (M1) ==============================================
+# ==== Settling to what is held ===================================================
 
 
 def test_release_some_and_settle_give_back_part_never_below_zero_and_never_raise():
@@ -1012,7 +1012,7 @@ def test_what_settle_gives_back_serves_a_waiter():
     asyncio.run(run())
 
 
-# ==== Rule 6: an ended holder (review part 2, H1) ================================
+# ==== Rule 6: an ended holder ====================================================
 
 
 def test_ending_a_holder_whose_waiter_is_queued_grants_it_nothing_and_it_holds_nothing():
@@ -1068,7 +1068,7 @@ def test_a_waiter_on_a_closed_loop_is_never_granted_and_nothing_leaks():
     assert (gone.held, pool.held('b'), pool.used, pool.waiting()) == (0, 0, 0, 0)
 
 
-# ==== A gate loop that stopped (review 327j, M6) =================================
+# ==== A gate loop that stopped ===================================================
 
 
 def _stopped_loop() -> asyncio.AbstractEventLoop:
@@ -1111,8 +1111,8 @@ def _on_thread(fn) -> tuple:
 
 @pytest.mark.timeout(30)
 def test_a_reservation_on_a_stopped_gate_loop_is_refused_at_once_and_never_hangs():
-    # M6: the loop stopped (run_forever raised) and was never closed, its runner not yet marked dead. The wait queued
-    # on it never ran and nothing raised: the door thread blocked for ever on future.result()
+    # Failing first: the loop stopped (run_forever raised) and was never closed, its runner not yet marked dead. The
+    # wait queued on it never ran and nothing raised: the door thread blocked for ever on future.result()
     pool = _pool(100, 1.0, wait=5.0)
     assert pool.try_reserve(Holder('a'), 100)
     gate = _bare_gate(pool, Holder('b'), _stopped_loop())
@@ -1154,7 +1154,8 @@ def test_a_reservation_the_gate_loop_never_answers_is_refused_at_its_bound_and_n
 
 
 def test_closing_a_gate_on_a_stopped_loop_gives_its_bytes_back_on_the_calling_thread():
-    # M6: close() queued _let_go on the stopped loop (call_soon_threadsafe raises nothing there) and it never ran
+    # Failing first: close() queued _let_go on the stopped loop (call_soon_threadsafe raises nothing there) and it never
+    # ran
     pool = _pool(100)
     holder = Holder('b')
     assert pool.try_reserve(holder, 40)
@@ -1165,7 +1166,7 @@ def test_closing_a_gate_on_a_stopped_loop_gives_its_bytes_back_on_the_calling_th
 
 @pytest.mark.timeout(30)
 def test_a_gate_closed_just_before_its_loop_dies_gives_its_bytes_back():
-    # M6, the race: close() found the loop running and queued _let_go; the loop then died before running it, and its
+    # The race: close() found the loop running and queued _let_go; the loop then died before running it, and its
     # thread ended every gate keeping what it held for a door that had already let it go: never given back
     pool = _pool(100)
     holder = Holder('b')
@@ -1186,7 +1187,7 @@ def test_a_gate_closed_just_before_its_loop_dies_gives_its_bytes_back():
     assert runner.dead and not runner.thread.is_alive()
     assert (holder.held, pool.held('b'), pool.used) == (0, 0, 0)
 
-    # The mutation pair: a gate its door has not closed keeps what it holds for its door when the loop dies (DA-13)
+    # The mutation pair: a gate its door has not closed keeps what it holds for its door when the loop dies
     other_pool = _pool(100)
     kept = Holder('c')
     assert other_pool.try_reserve(kept, 40)
@@ -1214,7 +1215,7 @@ def test_the_clamp_keeps_one_operation_under_its_cap():
 
 
 def test_with_the_defaults_the_cap_is_independent_of_other_holders():
-    # Against the stated 512 MiB, not pool.cap (review 327i: comparing with pool.cap held whatever cap did): four
+    # Against the stated 512 MiB, not pool.cap (comparing with pool.cap holds whatever cap does): four
     # other orgs hold 1.6 GiB of the 2 GiB, and a's cap and arm ceiling are what they are on an empty pool
     mib = 1024 * 1024
     pool = DoorMemory()
@@ -1228,7 +1229,7 @@ def test_with_the_defaults_the_cap_is_independent_of_other_holders():
     assert pool.arm_ceiling(a) == 384 * mib // 3
 
 
-# ==== Threads: the production path (review 327i) =================================
+# ==== Threads: the production path ===============================================
 
 
 def test_a_release_on_another_thread_wakes_a_waiter_on_its_loop_at_once():
@@ -1336,7 +1337,7 @@ def test_the_mutation_pair_a_cancel_before_its_grant_takes_nothing_and_leaves_th
 
 
 def test_a_pumps_wait_ends_at_its_bound_while_every_gate_thread_is_parked_in_a_lookup(monkeypatch):
-    # Review 327i, M1: the gate's threads also run getaddrinfo and SCRAM's PBKDF2. With every one parked in a lookup
+    # The gate's threads also run getaddrinfo and SCRAM's PBKDF2. With every one parked in a lookup
     # that does not answer, a short pool's sweep queued behind them must not hold the pump past its bound
     threads = pg_gate._DaemonExecutor(2, 'parked-gate')
     monkeypatch.setattr(pg_gate, '_EXECUTOR', threads)

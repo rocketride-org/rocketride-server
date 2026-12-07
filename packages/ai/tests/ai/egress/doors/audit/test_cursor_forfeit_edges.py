@@ -112,7 +112,7 @@ def test_a_fetch_whose_node_vanished_before_reading_never_lets_a_new_connection_
     assert read.get('success'), f'the handle no longer reads: {read}'
 
 
-# ==== B. Two connections fetch one handle's cursor at once (F39) =======================================================
+# ==== B. Two connections fetch one handle's cursor at once ============================================================
 
 
 def test_two_connections_fetching_one_cursor_at_once_lose_no_row_and_see_none_out_of_order():
@@ -170,7 +170,7 @@ def test_two_connections_fetching_one_cursor_at_once_lose_no_row_and_see_none_ou
         assert at in (0, 200), f'connection {name} was told the end with {200 - at} rows unread by either'
 
 
-# ==== C. The node's own fetch gives up while the server completes it ===================================================
+# ==== C. The node's own fetch gives up while the server completes it ==================================================
 
 
 def test_a_node_fetch_that_times_out_while_the_server_completes_never_yields_a_later_row(monkeypatch):

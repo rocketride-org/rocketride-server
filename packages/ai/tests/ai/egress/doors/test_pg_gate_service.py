@@ -22,12 +22,12 @@
 # =============================================================================
 
 """
-Tests for the doors listener's share of 327: parked pages in the byte pool, and the commit's own watchdog.
+Tests for the doors listener's side of the byte pool: parked pages in it, and the commit's own watchdog.
 
 Parked pages reserve their bytes in the pool while kept (read, dropped,
 expired or closed: given back). A database commit is watched under the
-commit's own bound, ``database.COMMIT_TIMEOUT`` plus the grace (Egres round
-12, F2: PostgreSQL turns statement_timeout off before it commits, so a
+commit's own bound, ``database.COMMIT_TIMEOUT`` plus the grace
+(PostgreSQL turns statement_timeout off before it commits, so a
 deferred trigger at COMMIT is bounded by nothing else). The stand-in
 service is ``test_service.Rig``'s; one live case runs a deferred trigger
 on ``RR_TEST_PG_DSN``.
@@ -85,7 +85,7 @@ def test_parked_pages_reserve_their_bytes_until_read(tmp_path):
         assert 'cursor' in body
         parked = rig.service.parked_bytes('e1', 'c1')
         assert parked > 0 and pool.used == parked
-        # Each page read leaves the parked pages, and its bytes stay counted until its frame is written (327j M1); the
+        # Each page read leaves the parked pages, and its bytes stay counted until its frame is written; the
         # in-process answer writes no frame, so the test lets each page go as _write does. The last leaves nothing
         cursor = body['cursor']
         while cursor:
@@ -120,7 +120,7 @@ class _HeldWriter:
 
 
 def test_a_page_keeps_its_bytes_counted_until_its_frame_is_written(tmp_path):
-    # Review 327j M1: gw.page gave a page's bytes back to the pool when it took the page off the handle, before its
+    # Failing first: gw.page gave a page's bytes back to the pool when it took the page off the handle, before its
     # frame was written; a node that stopped reading held every page it asked for in memory with none of it counted
     async def run():
         pool = DoorMemory(10 * 1024 * 1024)
@@ -169,7 +169,7 @@ def test_a_page_whose_frame_fails_gives_its_bytes_back_all_the_same(tmp_path):
 
 
 def test_parked_pages_reserve_under_the_targets_org_person_and_owner(tmp_path):
-    # 327 Round 4 (LOW: they had no person): each of the three parties counts them, so each cap binds them
+    # Each of the three parties counts them, so each cap binds them
     async def run():
         pool = DoorMemory(10 * 1024 * 1024)
         rig = Rig(tmp_path, page_bytes=1000, memory=pool)
@@ -212,7 +212,7 @@ def test_parked_pages_past_the_owners_cap_are_refused_whatever_the_pool_has_free
 
 
 def test_the_pool_learns_the_single_tenant_edition_from_the_accounts_capabilities(tmp_path):
-    # 327 Round 4: on OSS the caps are the whole pool; the edition is the account's own 'oss' tag, never the env
+    # On OSS the caps are the whole pool; the edition is the account's own 'oss' tag, never the env
     async def run(capabilities):
         pool = DoorMemory(1_000_000, 0.25)
         account = FakeAccount()
@@ -250,7 +250,7 @@ def test_parked_pages_give_their_bytes_back_when_dropped(tmp_path, how):
 
 def test_a_result_the_pool_has_no_room_for_is_refused_and_one_it_has_room_for_is_kept(tmp_path):
     async def run():
-        # The pool's room, not a cap, is under test: each party may hold the whole 1,000 bytes (Round 4 caps a
+        # The pool's room, not a cap, is under test: each party may hold the whole 1,000 bytes (the pool caps a
         # party at the pool x RR_DOORS_ORG_SHARE; the caps have their own tests)
         pool = DoorMemory(1000, 1.0)
         rig = Rig(tmp_path, page_bytes=1000, memory=pool)
@@ -277,7 +277,7 @@ def _park(rig: Rig, handle: str, cid: str):
 
 
 def test_an_expired_page_is_dropped_when_the_pool_is_short_before_any_refusal(tmp_path):
-    # Status: a short pool drops expired pages at once, not at the sweep's 30 s timer
+    # A short pool drops expired pages at once, not at the sweep's 30 s timer
     async def run():
         pool = DoorMemory(1000, 1.0)
         rig = Rig(tmp_path, page_bytes=1000, memory=pool)
@@ -305,7 +305,7 @@ def test_an_unexpired_page_is_untouched_when_the_pool_is_short(tmp_path):
         refused, _ = await _park(rig, second, 'c2')
         assert _error(refused)['message'] == parked_memory_refusal('database')
         page, _ = await rig.ask('e1', 'gw.page', {'correlationId': 'c1', 'handle': first, 'cursor': body['cursor']})
-        # The page keeps its bytes until its frame is written (327j M1), then nothing is held
+        # The page keeps its bytes until its frame is written, then nothing is held
         assert page['rows'] and pool.used == page.charge.size > 0
         release_reply(page)
         assert pool.used == 0
@@ -314,7 +314,7 @@ def test_an_unexpired_page_is_untouched_when_the_pool_is_short(tmp_path):
 
 
 def test_the_binding_count_stays_true_when_the_short_pools_sweep_drops_the_same_bindings_pages(tmp_path):
-    # Review 327i, M3: the binding's count was read before reserve_parked, whose sweep dropped that binding's own
+    # Failing first: the binding's count was read before reserve_parked, whose sweep dropped that binding's own
     # expired pages; the stale count was written back, and the binding's parked budget shrank for good
     async def run():
         pool = DoorMemory(1000, 1.0)
@@ -335,7 +335,7 @@ def test_the_binding_count_stays_true_when_the_short_pools_sweep_drops_the_same_
         while cursor:
             page, _ = await rig.ask('e1', 'gw.page', {'correlationId': 'c1', 'handle': second, 'cursor': cursor})
             cursor = page.get('cursor')
-            # Each page's frame written (327j M1: counted until then), as _write lets it go
+            # Each page's frame written (counted until then), as _write lets it go
             release_reply(page)
         assert rig.service.parked_bytes('e1', 'c1') == pool.used == 0
         assert ('e1', 'c1') not in rig.service._parked
@@ -359,7 +359,7 @@ def test_a_gates_short_reserve_drops_expired_pages_on_the_services_loop(tmp_path
     asyncio.run(run())
 
 
-# ==== The commit's own watchdog (Egres round 12, F2) =============================
+# ==== The commit's own watchdog =================================================
 
 
 def test_a_commits_deadline_is_the_commits_own_bound_read_at_each_call(monkeypatch):

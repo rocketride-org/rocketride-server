@@ -81,7 +81,7 @@ def glb(tmp_path):
 
 
 def test_the_door_helpers_are_module_level_and_exported_from_the_package():
-    """Proxy's gateway imports them by these names; before WP7 they were methods only (ImportError)."""
+    """The doors gateway imports them by these names; before, they were methods only (ImportError)."""
     from ai.common.database.db_connection import sanitize_row
     from ai.common.database.db_global_base import format_db_error, read_only_connection
 

@@ -22,14 +22,14 @@
 # =============================================================================
 
 """
-327j H1, M2, M3, L1: what a large row's shaping holds against what the byte pool counts, with no database.
+What a large row's shaping holds against what the byte pool counts, with no database.
 
 A chunked row is joined through the door's own reader (``_Parts``) from
 base64 parts, as the chunk guard sends them, and shaped through
 ``_Rows.encode`` and ``_as_row``: tracemalloc's peak over all of it (every
 short peak, which RSS sampling misses) never passes the row's charge, its
-first part's reservation and every top-up shaping made. Each value shape of
-the review: ASCII, ASCII and one emoji, all newlines, all U+0001, U+0001 and
+first part's reservation and every top-up shaping made. Each value shape:
+ASCII, ASCII and one emoji, all newlines, all U+0001, U+0001 and
 one emoji, a long non-BMP run; as text, json and jsonb, and in rows of more
 than one column.
 
@@ -57,7 +57,7 @@ from ai.egress.doors.memory import DoorMemory, Holder
 
 MIB = 1 << 20
 
-#: Each value shape of the review, about ``size`` UTF-8 bytes.
+#: Each value shape, about ``size`` UTF-8 bytes.
 _SHAPES: List[Tuple[str, Callable[[int], str]]] = [
     ('ascii', lambda size: 'k' * size),
     ('ascii_emoji', lambda size: 'k' * (size - 4) + '\U0001f600'),
@@ -141,13 +141,13 @@ def _shape_row(columns: List[Tuple[str, Any]]) -> Tuple[int, int, bytes]:
     return peak, row.charge, bytes(written)
 
 
-# ==== The peak never passes the charge (H1, M2) ==================================
+# ==== The peak never passes the charge ===========================================
 
 
 @pytest.mark.parametrize('family', ['text', 'json', 'jsonb'])
 @pytest.mark.parametrize('shape', [name for name, _ in _SHAPES])
 def test_a_large_values_shaping_never_holds_more_than_its_row_is_charged(family, shape):
-    # 327j H1: the factors held for ASCII with nothing to escape only; one emoji made the text's str and its JSON
+    # Failing first: the factors held for ASCII with nothing to escape only; one emoji made the text's str and its JSON
     # str four bytes a character (8x the wire against 2.0), U+0001 six bytes escaped (12x), both 30x
     make = dict(_SHAPES)[shape]
     value = make(MIB)
@@ -164,7 +164,7 @@ def test_a_large_values_shaping_never_holds_more_than_its_row_is_charged(family,
 
 @pytest.mark.parametrize('shape', [name for name, _ in _SHAPES])
 def test_a_row_of_a_large_text_and_a_tiny_bytea_holds_no_more_than_its_charge(shape):
-    # 327j M2: the bytea's memoryview kept the row's one buffer alive while the text was shaped: 3.0x against 2.0x
+    # Failing first: the bytea's memoryview kept the row's one buffer alive while the text was shaped: 3.0x against 2.0x
     value = dict(_SHAPES)[shape](MIB)
     peak, charged, written = _shape_row([('text', value), ('bytea', b'\x01\x02\x03')])
     wire = len(value.encode('utf-8'))
@@ -174,7 +174,7 @@ def test_a_row_of_a_large_text_and_a_tiny_bytea_holds_no_more_than_its_charge(sh
 
 
 def test_a_row_of_two_large_byteas_holds_no_more_than_its_charge():
-    # 327j M2: buffer, base64 and its join at once: 1.67x against 1.5x
+    # Failing first: buffer, base64 and its join at once: 1.67x against 1.5x
     peak, charged, _ = _shape_row([('bytea', b'k' * (MIB // 2)), ('bytea', b'q' * (MIB // 2))])
     assert peak <= charged
 
@@ -229,7 +229,7 @@ def test_a_text_that_is_not_utf8_is_refused_as_a_broken_row_as_before(bad):
         str(value, 'utf-8')
 
 
-# ==== The json shaper from bytes is the str shaper's, byte for byte (D32 (1)) ====
+# ==== The json shaper from bytes is the str shaper's, byte for byte ===========
 
 
 def _json_corpus() -> List[str]:
@@ -318,7 +318,7 @@ def test_what_a_json_grows_past_its_text_is_reserved_as_it_is_written():
     assert written == db._json_json(text, 1 << 30, False).encode()
 
 
-# ==== A fallback's charge comes before its str (D32 (2)) =========================
+# ==== A fallback's charge comes before its str =================================
 
 
 @pytest.mark.parametrize(
@@ -331,7 +331,7 @@ def test_what_a_json_grows_past_its_text_is_reserved_as_it_is_written():
     ids=lambda trigger: trigger[0],
 )
 def test_a_json_text_with_another_escape_is_charged_before_its_str_is_built(trigger):
-    # 327j H1 (b): a json text whose escapes json writes otherwise is read as a str, as before; its cost is
+    # A json text whose escapes json writes otherwise is read as a str, as before; its cost is
     # classified from its bytes and reserved first. The reservation's moment, against what was allocated by then
     _, text = trigger
     raw = bytearray(text.encode('utf-8'))
@@ -363,11 +363,11 @@ def test_a_json_text_with_another_escape_is_charged_before_its_str_is_built(trig
     assert written == db._json_json(text, 1 << 30, False)
 
 
-# ==== The cap is checked before the copy (D32 (3)) ===============================
+# ==== The cap is checked before the copy =======================================
 
 
 def test_a_text_whose_json_passes_the_cap_is_refused_before_a_byte_of_it_is_written():
-    # 327j H1: the escaped str was built whole, and only then measured against the cap. 11 MiB of U+0001 is 66 MiB
+    # Failing first: the escaped str was built whole, and only then measured against the cap. 11 MiB of U+0001 is 66 MiB
     # escaped, past the 64 MiB a reply may carry
     count = MAX_RESULT_BYTES // 6 + 1024
     grown: List[int] = []
@@ -390,7 +390,7 @@ def test_a_text_whose_json_passes_the_cap_is_refused_before_a_byte_of_it_is_writ
     assert grown == []
 
 
-# ==== A reply is never handed over with less counted than it keeps (M3) ==========
+# ==== A reply is never handed over with less counted than it keeps ==============
 
 
 class _Gate:
@@ -428,7 +428,7 @@ def _backend(gate: _Gate) -> Tuple[Any, Any]:
 
 
 def test_a_reply_kept_larger_than_its_gate_reserved_is_topped_up_before_it_is_handed_over():
-    # 327j M3: small rows of U+0001 kept as JSON six times their wire, reserved at three: the hand-over clamped to
+    # Failing first: small rows of U+0001 kept as JSON six times their wire, reserved at three: the hand-over clamped to
     # what the gate held, and the reply went to its write with about half its size counted
     pool = DoorMemory(1000, 1.0)
     holder = Holder('org', person='p', owner='o')
@@ -462,7 +462,7 @@ def test_a_reply_from_a_gate_that_ended_takes_its_rest_from_the_pool_at_once():
     assert backend._reply_charge.size == 500 and pool.used == 500 and pool.held('org') == 500
 
 
-# ==== A timeout is the pool's only when the waits took half its time (L1) ========
+# ==== A timeout is the pool's only when the waits took half its time ============
 
 
 def test_a_timeout_after_a_short_wait_keeps_its_own_words_and_after_a_long_one_is_the_pools():
@@ -481,7 +481,7 @@ def test_a_timeout_after_a_short_wait_keeps_its_own_words_and_after_a_long_one_i
     assert "Your organization's share" in str(told)
 
 
-# ==== A value too large for one reply is said so, never "try again" (327j, the clamp) ====
+# ==== A value too large for one reply is said so, never "try again" ====
 
 
 @pytest.mark.parametrize('refusal', ['busy', 'timeout', 'aborted', 'unknown', 'passed', 'cursor'])

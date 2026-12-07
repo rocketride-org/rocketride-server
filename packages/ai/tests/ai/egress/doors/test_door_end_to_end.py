@@ -22,14 +22,14 @@
 # =============================================================================
 
 """
-The database door end to end: a node's ``self.database`` to a real PostgreSQL and back (Doors Audit DA-20).
+The database door end to end: a node's ``self.database`` to a real PostgreSQL and back.
 
 Every piece is the real one but the identity, the task engine's binding
 records and the account layer (``test_service``'s fakes): rocketlib's
 ``NodeDatabase`` sends through ``ai.egress.client.NodeGateway`` (its
 ``request`` follows every page cursor with ``gw.page``) over a loopback
 socket to ``DoorsService.serve``, which runs each operation on a real
-``DatabaseBackend`` on ``RR_TEST_PG_DSN``. Before DA-20 no test sent one
+``DatabaseBackend`` on ``RR_TEST_PG_DSN``. Before these tests no test sent one
 large row this way, and a single row over PAGE_BYTES failed every read,
 execute and cursor fetch: the reply named a page cursor with nothing behind
 it, and ``gw.page`` refused it.
@@ -431,7 +431,7 @@ def test_a_50_mb_value_round_trips_or_is_refused_in_words(fresh, operation, kind
 
 # ==== A cursor's fetch the byte pool cannot take =================================
 
-#: How the memory refusal of a cursor's fetch starts (D17), when the server's pool held it: never the cursor-failure
+#: How the memory refusal of a cursor's fetch starts, when the server's pool held it: never the cursor-failure
 #: words.
 _MEMORY_WORDS = (
     "The server is short of memory for database door results, so this cursor's next rows could not be taken within "

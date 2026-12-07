@@ -123,7 +123,7 @@ def test_a_door_opens_its_handle_once_and_every_operation_names_it(gateway):
 
 @pytest.mark.parametrize('cls', [NodeDatabase, NodeVector, NodeGraph])
 def test_each_door_object_names_its_own_instance_on_every_open(gateway, cls):
-    # Failing first (review N3): gw.open carried no instance, so the listener's one handle per (binding, door,
+    # Failing first: gw.open carried no instance, so the listener's one handle per (binding, door,
     # scope) was shared by two door objects, and one object's close or transaction reached the other's work
     first, second = cls('cid'), cls('cid')
     first.close()
@@ -217,7 +217,7 @@ def test_list_bodies_come_back_as_lists(gateway):
     gateway.answer('gw.graph.graphs', {'graphs': ['rocketride', 'other']})
     gateway.answer('gw.vec.get', {'rows': [{'objectId': 'a', 'content': 'x'}]})
     assert NodeVector('cid').render('docs', 'a') == 'one two'
-    # B12: the graph backend answers {graphs: [...]}, never rows
+    # The graph backend answers {graphs: [...]}, never rows
     assert NodeGraph('cid').graphs() == ['rocketride', 'other']
     assert NodeVector('cid').get('docs') == [{'objectId': 'a', 'content': 'x'}]
 
@@ -390,7 +390,7 @@ def test_graph_params_and_rows_use_the_same_values(gateway):
 
 
 def test_data_that_looks_like_a_tag_stays_data_both_ways(gateway):
-    # Review M8 (failing first): a node's {'$decimal': '1'} parameter went as it was, and the server bound it as a
+    # Failing first: a node's {'$decimal': '1'} parameter went as it was, and the server bound it as a
     # Decimal; a reply's {"$date": "x"} property (the MongoDB export shape) raised a bare ValueError here. Such a
     # dict now travels inside {"$object": ...} both ways, as the server's own codec writes and reads it
     graph = NodeGraph('cid')
@@ -791,7 +791,7 @@ def test_a_lost_handle_under_a_cursor_is_cursor_gone_and_not_reopened(gateway):
         next(cursor)
     assert caught.value.kind == 'cursor_gone'
     assert ('gw.open', None) == gateway.commands()[0] and gateway.commands().count(('gw.open', None)) == 1
-    # The cursor is over; nothing more is sent for it, and a later fetch is told why, never a silent end (DA-24)
+    # The cursor is over; nothing more is sent for it, and a later fetch is told why, never a silent end
     with pytest.raises(DoorQueryError) as again:
         next(cursor)
     assert again.value.kind == 'cursor_gone' and str(again.value) == str(caught.value)
@@ -865,7 +865,7 @@ TRANSACTION_DOORS = [
 
 @pytest.mark.parametrize('cls, prefix, work, command', TRANSACTION_DOORS)
 def test_a_lost_answer_to_begin_closes_the_handle_and_no_transaction_is_open(gateway, cls, prefix, work, command):
-    # A8: the server may have opened the transaction; the door closes the handle, which rolls it back there
+    # The server may have opened the transaction; the door closes the handle, which rolls it back there
     gateway.answer(f'{prefix}.begin', ConnectionError('connection reset'))
     door = cls('cid')
     with pytest.raises(DoorError, match='no transaction is open') as caught:
@@ -886,7 +886,7 @@ def test_a_lost_answer_to_begin_closes_the_handle_and_no_transaction_is_open(gat
 def test_a_lost_answer_inside_the_transaction_is_lost_and_the_next_work_is_outside_it(
     gateway, cls, prefix, work, command
 ):
-    # A8: before this fix the door kept its handle and its record, and the next work ran in a transaction the
+    # Before this fix the door kept its handle and its record, and the next work ran in a transaction the
     # server may already have rolled back
     gateway.answer(f'{prefix}.begin', {'inTransaction': True})
     gateway.answer(command, TimeoutError('no reply in 30 s'))
@@ -914,7 +914,7 @@ def test_a_lost_answer_to_commit_says_it_may_have_committed(gateway, cls, prefix
 
 @pytest.mark.parametrize('cls, prefix, work, command', TRANSACTION_DOORS)
 def test_a_lost_answer_outside_a_transaction_keeps_the_handle(gateway, cls, prefix, work, command):
-    # The mutation pair of A8: with no transaction there is nothing to end, and the transport error is raised as it is
+    # The mutation pair: with no transaction there is nothing to end, and the transport error is raised as it is
     gateway.answer(command, ConnectionError('connection reset'))
     door = cls('cid')
     with pytest.raises(DoorError) as caught:
@@ -937,7 +937,7 @@ def test_a_refusal_inside_the_transaction_keeps_the_handle_and_the_record(gatewa
 
 @pytest.mark.parametrize('cls, prefix, work, command', TRANSACTION_DOORS)
 def test_aborted_keeps_the_transaction_and_its_end_clears_it(gateway, cls, prefix, work, command):
-    # A9: an aborted transaction is still open on the server and must be rolled back
+    # An aborted transaction is still open on the server and must be rolled back
     gateway.answer(f'{prefix}.begin', {'inTransaction': True}, {'inTransaction': True}, {'inTransaction': True})
     gateway.answer(
         command,
@@ -987,7 +987,7 @@ def test_the_kinds_that_end_the_transaction_clear_the_vector_doors_record(gatewa
 def test_a_busy_commit_or_rollback_ends_nothing_and_the_next_work_names_the_same_handle(
     gateway, cls, prefix, work, command, ending
 ):
-    # Failing first (review N1): busy means the request waited out its turn and never ran. The door cleared its
+    # Failing first: busy means the request waited out its turn and never ran. The door cleared its
     # record on any commit or rollback failure, so the next work ran outside the transaction the server still held
     gateway.answer(f'{prefix}.begin', {'inTransaction': True})
     gateway.answer(f'{prefix}.{ending}', DoorQueryError('every worker was busy; it never ran', 'busy'))
@@ -1024,7 +1024,7 @@ def test_busy_on_work_inside_the_transaction_keeps_the_record_and_the_handle(gat
 
 
 def test_busy_on_the_graph_door_keeps_its_handle(gateway):
-    # N1 on every door: the graph door has no transaction, and busy forgets nothing either
+    # On every door: the graph door has no transaction, and busy forgets nothing either
     gateway.answer('gw.graph.query', DoorQueryError('every worker was busy; it never ran', 'busy'))
     graph = NodeGraph('cid')
     with pytest.raises(DoorQueryError):
@@ -1034,7 +1034,7 @@ def test_busy_on_the_graph_door_keeps_its_handle(gateway):
 
 
 def test_a_busy_cursor_fetch_keeps_the_cursor_and_any_other_failure_ends_it(gateway):
-    # Failing first (N1): the cursor ended itself on any failure, so a fetch that never ran orphaned the server's
+    # Failing first: the cursor ended itself on any failure, so a fetch that never ran orphaned the server's
     # cursor and the node lost the rest of its result
     gateway.answer('gw.db.cursor_open', {'cursorId': 'k1', 'columns': ['a']})
     gateway.answer(
@@ -1053,14 +1053,14 @@ def test_a_busy_cursor_fetch_keeps_the_cursor_and_any_other_failure_ends_it(gate
     with pytest.raises(DoorQueryError):
         next(pages)
     sent = len(gateway.requests)
-    # Ended, and said so again: never a silent end, which would read as every row received (DA-24); nothing sent
+    # Ended, and said so again: never a silent end, which would read as every row received; nothing sent
     with pytest.raises(DoorQueryError, match='it failed while reading'):
         next(pages)
     assert len(gateway.requests) == sent
 
 
 def test_a_fetch_whose_rows_never_arrived_closes_the_cursor_and_every_later_fetch_says_so(gateway):
-    # Doors Audit DA-24, the node's side: the listener answered, but the reply never reached the node (the
+    # The node's side: the listener answered, but the reply never reached the node (the
     # connection dropped, or it came after DOOR_REPLY_TIMEOUT). The server may have moved the cursor past those
     # rows, so the node closes it there and never reads on: a later fetch is told why, not a silent end
     gateway.answer('gw.db.cursor_open', {'cursorId': 'k3', 'columns': ['a']})
@@ -1080,7 +1080,7 @@ def test_a_fetch_whose_rows_never_arrived_closes_the_cursor_and_every_later_fetc
 
 
 def test_a_memory_refusal_that_ended_the_cursor_is_raised_again_as_a_memory_refusal(gateway):
-    # Review 327j L4, failing first: the first fetch raised DoorMemoryError, every later one a plain DoorQueryError,
+    # Failing first: the first fetch raised DoorMemoryError, every later one a plain DoorQueryError,
     # so a node that reopens on DoorMemoryError met the plain class on its next next()
     from rocketlib import DoorMemoryError
 
@@ -1108,7 +1108,7 @@ def test_a_memory_refusal_that_ended_the_cursor_is_raised_again_as_a_memory_refu
 
 @pytest.mark.parametrize('done', [False, True])
 def test_a_page_that_cannot_be_decoded_ends_the_cursor_and_is_never_read_past(gateway, done):
-    # Review 327j L5, failing first: done was taken before the decode, and a decode error was no DoorError, so the
+    # Failing first: done was taken before the decode, and a decode error was no DoorError, so the
     # cursor stayed readable: the next next() read the NEXT page (the failed page's rows lost), or, when the failed
     # page carried done, ended in a silent StopIteration
     gateway.answer('gw.db.cursor_open', {'cursorId': 'd1', 'columns': ['a']})
@@ -1155,13 +1155,13 @@ def test_a_vector_handle_carried_into_another_binding_is_forgotten_with_its_tran
 
 
 def test_paths_returns_the_servers_paths_map(gateway):
-    # B11: the reply is {paths: {...}}; the node's objdir reads {parent: objectId}
+    # The reply is {paths: {...}}; the node's objdir reads {parent: objectId}
     gateway.answer('gw.vec.paths', {'paths': {'/a': 'o1', '': 'o2'}})
     assert NodeVector('cid').paths('docs') == {'/a': 'o1', '': 'o2'}
 
 
 def test_a_null_offset_is_zero(gateway):
-    # B21: rocketride_vector took offset None as 0; int(None) raised TypeError
+    # rocketride_vector took offset None as 0; int(None) raised TypeError
     vec = NodeVector('cid')
     vec.get('docs', offset=None)
     vec.keyword('docs', 'x', offset=None)
@@ -1172,7 +1172,7 @@ def test_a_null_offset_is_zero(gateway):
 
 
 def test_chunks_come_without_embeddings_unless_asked(gateway):
-    # B15: the cap counts what is sent, and the node throws embeddings away
+    # The cap counts what is sent, and the node throws embeddings away
     vec = NodeVector('cid')
     vec.search('docs', [1.0])
     vec.keyword('docs', 'x')
@@ -1202,7 +1202,7 @@ def warned(monkeypatch):
 
 
 def test_a_graph_replys_warnings_reach_the_pipeline_once_per_door(gateway, warned):
-    # B18: rocketride_graph warned the pipeline of an AGE version without rules of its own
+    # rocketride_graph warned the pipeline of an AGE version without rules of its own
     text = 'no Cypher rules for Apache AGE 9.9.9; using the strict AGE 1.5.0 rules'
     gateway.answer('gw.graph.info', {'engine': 'age', 'version': '9.9.9', 'warnings': [text]})
     gateway.answer('gw.graph.info', {'engine': 'age', 'version': '9.9.9', 'warnings': [text]})
@@ -1377,7 +1377,7 @@ class _Loopback:
             op = command.split('.', 2)[2]
             body, payload = self.handles[arguments['handle']].call(op, args, data)
             # As the listener frames the body and the client reads it: rows a backend keeps as their JSON (RawJSON,
-            # the graph door's since 327j H2) reach the node decoded, as every other value does
+            # the graph door's) reach the node decoded, as every other value does
             return json.loads(self._encode(body)[4:]), payload
         except self._refusal as e:
             refused = DoorRefused(str(e))
@@ -1440,7 +1440,7 @@ def test_loopback_database_every_method_on_the_real_backend(loopback):
 
 
 def test_loopback_database_refuses_a_chain_and_transaction_control(loopback):
-    # A3, as the node sees it: a refusal naming the rule, before anything runs
+    # As the node sees it: a refusal naming the rule, before anything runs
     db = NodeDatabase('cid')
     db.execute('CREATE TABLE t (n INTEGER)')
     with pytest.raises(DoorRefused, match='exactly one'):
@@ -1451,7 +1451,7 @@ def test_loopback_database_refuses_a_chain_and_transaction_control(loopback):
 
 
 def test_loopback_a_timeout_in_the_transaction_keeps_it_open_until_its_end(loopback):
-    # A9, end to end on SQLite: aborted keeps in_transaction, nothing runs alone after it, the commit is refused
+    # End to end on SQLite: aborted keeps in_transaction, nothing runs alone after it, the commit is refused
     db = NodeDatabase('cid')
     db.execute('CREATE TABLE t (n INTEGER)')
     db.begin()
@@ -1504,7 +1504,7 @@ def test_loopback_vector_every_method_on_the_real_backend(loopback):
     assert {chunk['objectId'] for chunk in vec.keyword('docs', 'banana')} == {'b'}
     got = vec.get('docs', offset=None)
     assert {chunk['objectId'] for chunk in got} == {'a', 'b'} and all('embedding' not in chunk for chunk in got)
-    # B11: the node gets {parent: objectId}
+    # The node gets {parent: objectId}
     assert vec.paths('docs') == {'/p': 'a', '/q': 'b'}
     assert vec.list('docs')['total'] == 2
     rendered = vec.render('docs', 'a')
@@ -1540,7 +1540,7 @@ def test_loopback_graph_every_method_on_the_real_backend(loopback, warned):
     graph = NodeGraph('cid')
     assert graph.ensure('g1') == {'created': True}
     assert graph.ensure('g1') == {'created': False}
-    # B12: the backend's {graphs: [...]}
+    # The backend's {graphs: [...]}
     assert graph.graphs() == ['g1']
     info = graph.info()
     assert info['engine'] == 'age' and info['version'] == AGE_VERSION
@@ -1557,7 +1557,7 @@ def test_loopback_graph_every_method_on_the_real_backend(loopback, warned):
     }
     assert graph.explain(GRAPH_READ, graph='g1') == {'valid': True, 'error': None}
     assert graph.schema('g1') == {'nodes': {}, 'edges': []}
-    # B18: info and the first query both carried the version warning; the pipeline got it once
+    # Info and the first query both carried the version warning; the pipeline got it once
     expected = graph_backend.AGE_VERSION_WARNING.format(version=AGE_VERSION, default=graph_backend.DEFAULT_AGE_VERSION)
     assert warned == [expected]
     graph.close()

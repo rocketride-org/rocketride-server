@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The graph door's decoding of one large agtype value (Doors Audit H2).
+The graph door's decoding of one large agtype value.
 
 ``UNWIND range(1, N) AS i RETURN collect(i)`` was one agtype value decoded by
 a pure-Python parser before any bound: 49 s and +1,275 MiB at N = 1M, and an
@@ -142,7 +142,7 @@ def live_graph():
 
 
 def test_live_age_a_million_element_collect_answers_at_once(live_graph):
-    """Doors Audit H2's own query, N = 1M: answered whole (it took 49 s and +1,275 MiB before)."""
+    """One collect of N = 1M: answered whole."""
     backend, name = live_graph
     started = time.perf_counter()
     body, _ = backend.call(

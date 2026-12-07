@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Live tests of ai.egress.doors.pg_gate on ``RR_TEST_PG_DSN``, mirroring Egres's proofs (327 Round 2).
+Live tests of ai.egress.doors.pg_gate on ``RR_TEST_PG_DSN``: each bound proven on a real server.
 
 Skipped without the variable. Each runs the real psycopg2 through a gate
 on the live server: 30,000 notifications, 10^6 notices, COPY TO STDOUT of

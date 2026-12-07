@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Tests for ai.egress.doors.sqlite_guard: one owner's SQLite file and nothing else (reviews A1, A5).
+Tests for ai.egress.doors.sqlite_guard: one owner's SQLite file and nothing else.
 
 Each test guards a real sqlite3 connection on a file under ``tmp_path``, as
 the database and vector doors guard theirs.
@@ -49,11 +49,11 @@ def guarded(tmp_path):
     connection.close()
 
 
-# ==== A1: a table named pragma_<something> is the owner's ==========================
+# ==== A table named pragma_<something> is the owner's ==============================
 
 
 def test_a_table_named_pragma_docs_is_readable_through_the_guard(guarded):
-    # Failing first (Egres's A1 follow-up): every pragma_ name was denied, so a table, or a vector collection
+    # Failing first: every pragma_ name was denied, so a table, or a vector collection
     # named pragma_docs, was created and could never be read
     assert guarded.execute('SELECT x FROM pragma_docs').fetchall() == [('mine',)]
     guarded.execute('CREATE TABLE pragma_notes (x)')
@@ -95,7 +95,7 @@ def test_attach_stays_refused(guarded, tmp_path):
     assert not other.exists()
 
 
-# ==== A5: no value larger than one result may be ==================================
+# ==== No value larger than one result may be ======================================
 
 needs_setlimit = pytest.mark.skipif(
     not hasattr(sqlite3.Connection, 'setlimit'), reason='sqlite3 sets limits from Python 3.11'

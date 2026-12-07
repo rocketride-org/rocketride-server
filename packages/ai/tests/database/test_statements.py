@@ -362,7 +362,7 @@ def test_a_nodes_declare_is_read_and_wrapped_unless_it_locks_rows(sql, locking, 
 
 
 def test_a_binary_cursor_is_never_wrapped():
-    # Egres's LOW: the guard measures text; a binary array is several times that on the wire
+    # The guard measures text; a binary array is several times that on the wire
     plan = declare_plan(parse_statement('DECLARE c BINARY CURSOR FOR SELECT t.a FROM t JOIN u USING (id)'))
     assert plan.binary is True and plan.wrapped is False
     # The mutation pair: the same cursor not BINARY is wrapped
@@ -370,8 +370,8 @@ def test_a_binary_cursor_is_never_wrapped():
 
 
 def test_the_chunk_guard_has_no_window_and_runs_the_query_once_a_row():
-    # Failing first (Egres, round 9): the paging guard's ROWS BETWEEN 1 FOLLOWING AND 1000 FOLLOWING made the
-    # WindowAgg hold 1000 whole rows ahead before the first came back (2.6 GB of temp for 2,000 x 1 MiB). The chunk
+    # Failing first: the paging guard's ROWS BETWEEN 1 FOLLOWING AND 1000 FOLLOWING made the
+    # WindowAgg hold 1000 whole rows ahead before the first came back. The chunk
     # guard has no window and no sort: nothing ahead of the row being sent is held
     statement = parse_statement('SELECT a, nextval($$rr_seq$$) AS n, c FROM t WHERE b = $1')
     text = chunked_query(statement, 3, cap=64, chunk=8, suffix='s1', padded=[2]).text
@@ -390,7 +390,7 @@ def test_the_chunk_guard_has_no_window_and_runs_the_query_once_a_row():
     assert 'CREATE' not in text.upper()
     assert statement_count(text) == 1 and driver_sql(parse_statement(text), [5], 'postgresql')[1] == {'p1': 5}
     # Its columns: the query's, renamed by position, then the flag, the part, the parts, the lengths, the chunk, and
-    # a whole row's size (Egres, round 10: the measure each FETCH is sized by under work_mem; NULL on a part)
+    # a whole row's size (the measure each FETCH is sized by under work_mem; NULL on a part)
     assert chunk_columns(3, 's1') == [
         'rr_1_s1',
         'rr_2_s1',
@@ -420,7 +420,7 @@ def test_the_chunk_guard_has_no_window_and_runs_the_query_once_a_row():
 
 
 def test_every_operator_in_the_guards_sql_is_named_in_pg_catalog():
-    # Doors Audit DA-1 (proven on PostgreSQL 18): a node owns its search_path and may create operators in its own
+    # Proven on PostgreSQL 18: a node owns its search_path and may create operators in its own
     # schema (CREATE OPERATOR public.<= ...; SET search_path = public, pg_catalog), which turned the guard's bare
     # <= and > into its own and switched the guard off. No bare operator is left in any guard the door writes
     texts = [
@@ -444,8 +444,8 @@ def test_every_operator_in_the_guards_sql_is_named_in_pg_catalog():
 
 
 def test_no_guard_measures_a_column_through_a_cast_the_node_could_own():
-    # Doors Audit DA-3 (proven on PostgreSQL 18 for a node-owned composite, an array of one and a composite holding
-    # one): value::text picked the node's own CREATE CAST, so a 200,000-character value measured '' and went whole.
+    # Proven on PostgreSQL 18 for a node-owned composite, an array of one and a composite holding
+    # one: value::text picked the node's own CREATE CAST, so a value of any size measured '' and went whole.
     # Every column is measured through its output function, format('%s', v); a bpchar by its own octet_length
     guards = [
         null_guard('(SELECT 1, 2)', 2, cap=64, suffix='s1'),
@@ -469,13 +469,13 @@ def test_no_guard_measures_a_column_through_a_cast_the_node_could_own():
     ],
 )
 def test_dml_where_current_of_with_returning_is_sent_as_written(sql):
-    # Egres's LOW: PostgreSQL may refuse CURRENT OF inside the RETURNING wrapper's WITH; it touches one row
+    # PostgreSQL may refuse CURRENT OF inside the RETURNING wrapper's WITH; it touches one row
     assert row_route(parse_statement(sql)) == ROWS_NONE
     # The mutation pair: RETURNING without CURRENT OF is wrapped
     assert row_route(parse_statement(sql.replace('CURRENT OF c', 'a = 2'))) == ROWS_RETURNING
 
 
-# ==== The injection: the settings that change how a literal is lexed (Egres, live) ==========================
+# ==== The injection: the settings that change how a literal is lexed ===========================================
 
 
 @pytest.mark.parametrize('name', ['standard_conforming_strings', 'backslash_quote', 'escape_string_warning'])
@@ -501,14 +501,14 @@ def test_the_settings_that_lex_a_literal_are_bounds_on_every_path(name):
     ],
 )
 def test_a_role_or_database_default_of_a_bound_setting_is_refused(sql):
-    # Failing first (Egres): execute("ALTER ROLE CURRENT_USER SET standard_conforming_strings = off") passed the
-    # rules, and every later session of the role quoted for the other lexing. Since Status's D23 every ALTER ROLE,
+    # Failing first: execute("ALTER ROLE CURRENT_USER SET standard_conforming_strings = off") passed the
+    # rules, and every later session of the role quoted for the other lexing. Now every ALTER ROLE,
     # USER and DATABASE is refused as an account change; ALTER SYSTEM keeps the bound-setting rule
     with pytest.raises(StatementError, match="door's bounds|RESET ALL|tenant's account"):
         refuse_statement(parse_statement(sql), read_path=False, in_transaction=False)
 
 
-#: The account words of Status's D23, exactly.
+#: The account change's refusal words, exactly.
 _ACCOUNT_WORDS = "changes the tenant's account for every later session; the database's owner does that, not a node"
 
 
@@ -523,7 +523,7 @@ _ACCOUNT_WORDS = "changes the tenant's account for every later session; the data
         ('alter user current_user set row_security = off', 'ALTER USER'),
         ('DROP OWNED BY CURRENT_USER', 'DROP OWNED'),
         ('REASSIGN OWNED BY CURRENT_USER TO CURRENT_USER', 'REASSIGN OWNED'),
-        # And the forms the server itself refuses the role, refused all the same (every form, D23)
+        # And the forms the server itself refuses the role, refused all the same (every form)
         ('ALTER ROLE CURRENT_USER CONNECTION LIMIT 1', 'ALTER ROLE'),
         ("ALTER ROLE CURRENT_USER VALID UNTIL '2000-01-01'", 'ALTER ROLE'),
         ('ALTER ROLE someone RENAME TO other', 'ALTER ROLE'),
@@ -535,8 +535,8 @@ _ACCOUNT_WORDS = "changes the tenant's account for every later session; the data
         ('ALTER ROLE someone SET myapp.x = 1', 'ALTER ROLE'),
     ],
 )
-def test_every_alter_of_the_tenants_account_is_refused_in_the_rulings_words(sql, form):
-    # Status's D23: a role's or a database's default is every later session's, and PASSWORD locks the tenant out
+def test_every_alter_of_the_tenants_account_is_refused_in_the_account_words(sql, form):
+    # A role's or a database's default is every later session's, and PASSWORD locks the tenant out
     for read_path in (False, True):
         with pytest.raises(StatementError) as refused:
             refuse_statement(parse_statement(sql), read_path=read_path, in_transaction=False)
@@ -588,7 +588,7 @@ def test_set_config_of_a_bound_setting_or_of_no_literal_name_is_refused():
 
 
 def test_the_client_check_interval_is_a_bound_no_node_sql_changes():
-    # Failing first (Status, 2026-12-05): the database door sets client_connection_check_interval in every
+    # Failing first: the database door sets client_connection_check_interval in every
     # transaction, so the server ends a statement whose client it cut off; a node's SQL setting it to 0 (or a
     # function's set_config, or a role default) would let such a statement run on, so each is refused in words
     assert 'client_connection_check_interval' in BOUND_SETTINGS
@@ -614,7 +614,7 @@ def test_the_client_check_interval_is_a_bound_no_node_sql_changes():
 
 
 def test_set_config_of_an_unread_name_is_taken_once_the_switch_is_off(monkeypatch):
-    # Rod's decisions item 57: SET_CONFIG_UNREAD_REFUSED False takes a name the door cannot read, and still refuses
+    # SET_CONFIG_UNREAD_REFUSED False takes a name the door cannot read, and still refuses
     # a literal naming a bound setting
     monkeypatch.setattr(statements, 'SET_CONFIG_UNREAD_REFUSED', False)
     refuse_statement(
@@ -682,7 +682,7 @@ def test_a_nodes_fetch_is_read_for_the_door_to_size(sql, rows, one_row, forward,
     ],
 )
 def test_a_nodes_cursor_is_guarded_only_when_its_query_cannot_be_simply_updatable(query, wrapped):
-    # Status's ruling: UPDATE ... WHERE CURRENT OF works on a simply updatable cursor declared without FOR UPDATE,
+    # UPDATE ... WHERE CURRENT OF works on a simply updatable cursor declared without FOR UPDATE,
     # and the guard's wrap breaks it. Read conservatively: only a marker that rules it out wraps the cursor
     plan = declare_plan(parse_statement(f'DECLARE c CURSOR FOR {query}'))
     assert plan.wrapped is wrapped and plan.updatable is not wrapped
@@ -691,7 +691,7 @@ def test_a_nodes_cursor_is_guarded_only_when_its_query_cannot_be_simply_updatabl
 
 
 def test_live_postgres_where_current_of_needs_the_cursor_left_as_written(live_postgres):
-    # The mutation pair of the ruling, on a live server: UPDATE ... WHERE CURRENT OF works on the plain cursor, and
+    # The mutation pair, on a live server: UPDATE ... WHERE CURRENT OF works on the plain cursor, and
     # fails on the same query under the guard (no longer a simply updatable scan of the table)
     psycopg2, conn = live_postgres
     conn.autocommit = False
@@ -720,15 +720,15 @@ def test_live_postgres_where_current_of_needs_the_cursor_left_as_written(live_po
         conn.autocommit = True
 
 
-# ==== The A3 residual: what reaches the wire ======================================
+# ==== What reaches the wire ======================================================
 
-#: Egres's input 1 and the value psycopg2 quotes into it.
+#: A statement that continues an E string over a newline, and the value psycopg2 quotes into it.
 CONTINUED = "SELECT E'a'\n$1 AS a"
 LOCK_VALUE = "\\', pg_catalog.pg_advisory_lock(77) AS z --"
 
 
 def test_a_placeholder_that_a_bound_literal_would_continue_a_string_with_is_refused():
-    # Failing first (Egres): psycopg2's quoted value, after the newline, continued the E string in E mode; its
+    # Failing first: psycopg2's quoted value, after the newline, continued the E string in E mode; its
     # \' escaped and the next ' closed it, and pg_advisory_lock(77) ran as code
     for sql in (CONTINUED, "SELECT 'a'\n  $1", "SELECT 'a' -- note\n$1", "SELECT U&'a'\r\n$1"):
         with pytest.raises(StatementError, match='on the line after a string'):
@@ -741,7 +741,7 @@ def test_a_placeholder_that_a_bound_literal_would_continue_a_string_with_is_refu
 
 
 def test_the_wire_text_is_judged_by_the_rules_of_the_path():
-    # The backstop (Egres): the text psycopg2 would have sent for input 1, the lock outside every string
+    # The backstop: the text psycopg2 would have sent for CONTINUED, the lock outside every string
     wire = "SELECT E'a'\n'\\'', pg_catalog.pg_advisory_lock(77) AS z --' AS a"
     with pytest.raises(StatementError, match='advisory lock'):
         one_wire_statement(wire, 'postgresql', 'select')
@@ -770,7 +770,7 @@ def test_the_wire_text_is_judged_by_the_rules_of_the_path():
     ],
 )
 def test_the_check_only_form_runs_none_of_the_doors_rules_and_the_door_still_does(wire, keyword):
-    # R10's customer-database connections (Status): a customer's own database runs its own statements; only the
+    # R10's customer-database connections: a customer's own database runs its own statements; only the
     # one-statement and first-keyword check applies. The door's paths still refuse each (the pair)
     one_wire_statement(wire, 'postgresql', keyword, read_path=False, rules=False)
     with pytest.raises(StatementError):
@@ -778,9 +778,9 @@ def test_the_check_only_form_runs_none_of_the_doors_rules_and_the_door_still_doe
 
 
 def test_a_bound_list_of_numbers_is_stood_in_for_by_one_element_and_others_are_kept():
-    # Doors Audit / Status: a frame-sized int[] made the wire re-check read some 20 million tokens (~37 s of the
-    # interpreter per call). A list of only numbers, bools and NULLs cannot change the statement's shape, so the
-    # check reads it at a length of one, at every level of a nested array; every other value is checked as it is
+    # A frame-sized int[] made the wire re-check read every one of its tokens. A list of only numbers, bools and NULLs
+    # cannot change the statement's shape, so the check reads it at a length of one, at every level of a nested array;
+    # every other value is checked as it is
     big = list(range(1_000_000))
     values = {'p1': big, 'p2': [[1.5, 2.5], [3.5, 4.5]], 'p3': ['a', "b'; DROP TABLE t; --"], 'p4': 'x', 'p5': (1, 2)}
     checked = wire_check_values(values)
@@ -792,7 +792,7 @@ def test_a_bound_list_of_numbers_is_stood_in_for_by_one_element_and_others_are_k
 
 
 def test_a_long_wire_check_gives_up_the_interpreter_and_stops_at_its_deadline_never_at_a_length(monkeypatch):
-    # Status: nothing is refused for its length (develop sent it); every WIRE_YIELD_TOKENS the check hands the
+    # Nothing is refused for its length (develop sent it); every WIRE_YIELD_TOKENS the check hands the
     # interpreter to any waiting thread (a zero-length sleep) and looks at its operation's deadline, so a huge
     # statement costs its own operation its own time and nobody else's
     from ai.common.database import statements as statements_module
@@ -849,7 +849,7 @@ def test_the_check_only_form_still_refuses_two_statements_and_another_keyword():
 
 @pytest.mark.parametrize('name', sorted(QUERY_TEXT_FUNCTIONS))
 def test_a_function_that_runs_a_query_given_as_text_is_refused(name):
-    # Failing first (Egres, input 2): query_to_xml('SELECT pg_advisory_lock(1)', ...) took the lock
+    # Failing first: query_to_xml('SELECT pg_advisory_lock(1)', ...) took the lock
     for sql in (
         f"SELECT {name}('SELECT pg_advisory_lock(1)', true, true, '')",
         f"SELECT pg_catalog.{name}('SELECT 1')",
@@ -957,7 +957,7 @@ def test_only_a_real_placeholder_is_bound_and_everything_else_is_text(
     assert values == sqlite_values
 
 
-def test_the_reviews_injection_binds_its_payload_as_one_value():
+def test_a_bind_name_inside_a_string_never_takes_the_payload():
     # Failing first: R10's to_sqlalchemy_text gave SQLAlchemy text() "SELECT ':b1' AS a, :b1 AS b", which read the
     # :b1 inside the string as its bind, and psycopg2 put the quoted payload inside the string: three statements ran
     text, values = driver_sql(parse_statement("SELECT ':b1' AS a, $1 AS b"), [PAYLOAD], 'postgresql')
@@ -1042,7 +1042,7 @@ def test_the_scanner_keeps_a_few_bytes_per_token():
     assert peak < 16 * 1024 * 1024
 
 
-def test_the_scanner_is_linear_on_the_reviews_shapes():
+def test_the_scanner_is_linear_on_shapes_that_were_once_quadratic():
     # Each of these took a quadratic or per-character path once; a tenth of the cap each, well under a second
     size = MAX_STATEMENT_CHARS // 10
     shapes = [
@@ -1191,7 +1191,7 @@ def test_the_session_forms_are_refused(sql):
         'SET LOCAL enable_seqscan = off',
         'RESET search_path',
         'SET CONSTRAINTS ALL DEFERRED',
-        # The node's own wait (area J item 1); work_mem is bound since Status's D12
+        # The node's own wait; work_mem is a bound setting
         "SET LOCAL lock_timeout = '2s'",
     ],
 )
@@ -1426,7 +1426,7 @@ def test_live_postgres_declares_every_query_and_refuses_a_modifying_with(live_po
 
 
 def test_live_postgres_guards_the_returning_wrappers_bytes(live_postgres):
-    # A5-ii, H1: a RETURNING row read as text through the guard's alias ((rr_q.*)::text) works, a column named
+    # A RETURNING row read as text through the guard's alias ((rr_q.*)::text) works, a column named
     # rr_returning does not stand in for the row, and no row after the crossing one is sent, while the DML runs
     # whole
     _, conn = live_postgres
@@ -1455,7 +1455,7 @@ def test_live_postgres_guards_the_returning_wrappers_bytes(live_postgres):
 
 
 def test_live_postgres_runs_the_guards_on_every_query_form_and_keeps_its_order(live_postgres):
-    # H2: the cumulative and the paging guard over VALUES, TABLE, a UNION in parentheses and ORDER BY; the
+    # The cumulative and the paging guard over VALUES, TABLE, a UNION in parentheses and ORDER BY; the
     # window over the subquery keeps the subquery's order (a SubqueryScan under a WindowAgg sorts nothing)
     _, conn = live_postgres
     conn.autocommit = False
@@ -1483,7 +1483,7 @@ def test_live_postgres_runs_the_guards_on_every_query_form_and_keeps_its_order(l
 
 
 def test_live_postgres_declares_a_guarded_cursor_in_every_form_the_door_wraps(live_postgres):
-    # Egres, round 9: the chunk guard on a live server, NO SCROLL (the door adds it when neither SCROLL nor NO
+    # The chunk guard on a live server, NO SCROLL (the door adds it when neither SCROLL nor NO
     # SCROLL is given) and WITH HOLD: small rows whole (part 0); a row over the chunk as parts of its columns' texts
     # (base64, the lengths and the part count on the first), joined exactly; a row over the cap as NULLs and the flag
     psycopg2, conn = live_postgres
@@ -1604,7 +1604,7 @@ def test_only_a_bare_transaction_statement_names_a_door_operation(sql, verb):
 )
 @pytest.mark.parametrize('read_path', [True, False])
 def test_copy_to_or_from_the_client_is_refused_in_every_spelling_before_it_is_sent(sql, read_path):
-    # Doors Audit, Status: psycopg2 refuses both once the server has started the COPY (on develop too), which left a
+    # psycopg2 refuses both once the server has started the COPY (on develop too), which left a
     # backend mid-COPY; refused before sending, so no node loses anything it ever had
     with pytest.raises(StatementError) as refused:
         refuse_statement(parse_statement(sql, 'postgresql'), read_path=read_path, in_transaction=False)

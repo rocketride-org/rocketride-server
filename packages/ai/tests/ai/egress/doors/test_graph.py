@@ -96,7 +96,7 @@ AGE_VERSION = '1.5.0'
 CONNECTED = ["SELECT extversion FROM pg_catalog.pg_extension WHERE extname OPERATOR(pg_catalog.=) 'age'", 'COMMIT']
 READ_ONLY = 'SET TRANSACTION READ ONLY'
 DEFAULT_TIMEOUT = "SET LOCAL statement_timeout = '30000ms'"
-#: The door's bound before each statement, FETCH and COMMIT: the operation's time left (review H1)
+#: The door's bound before each statement, FETCH and COMMIT: the operation's time left
 BOUND = 'SET LOCAL statement_timeout = %s'
 #: The same bound sent in a statement's own string (graph.BOUND_PREFIX), and its milliseconds
 _BOUND_PREFIX = re.compile(r'SET LOCAL statement_timeout = (\d+); ')
@@ -368,7 +368,7 @@ def _fresh_schema_cache():
 
 class FakeGate:
     """
-    The doors' PostgreSQL gate, stood in (327): what the backend asked of it, its cancel reaching the connection.
+    The doors' PostgreSQL gate, stood in: what the backend asked of it, its cancel reaching the connection.
 
     The real gate's own behaviour is pinned in test_pg_gate*.py; here the
     cancel lands on the fake connection, as the gate's CancelRequest lands on
@@ -414,7 +414,7 @@ class FakeGate:
         self.settles.append(kept_reply_bytes)
 
     def cancel(self):
-        # Counted here, so a test tells the gate's CancelRequest from a driver cancel sent past the gate (review 327i)
+        # Counted here, so a test tells the gate's CancelRequest from a driver cancel sent past the gate
         self.cancels = getattr(self, 'cancels', 0) + 1
         if self.conn is not None:
             self.conn.cancel()
@@ -500,11 +500,11 @@ def test_info_connects_bounded_with_a_libpq_url_and_reports_the_version(connect)
     assert body == {'engine': 'age', 'version': AGE_VERSION}
     assert data is None
     conn = made[0]
-    # Through the PostgreSQL gate (327): the gate gets the libpq URL and the connect bound, libpq the gate's
+    # Through the PostgreSQL gate: the gate gets the libpq URL and the connect bound, libpq the gate's
     # loopback with its one-time token (never the DSN's password) and a timeout that covers the gate's login
     assert conn.gate.dsn == f'postgresql://tenant_user:{SECRET}@db.example:5432/tenant'
     assert conn.gate.connect_timeout == 3 and conn.gate.party == TARGET.org_id
-    # Its reservations count under the org, the person the binding acts for and the pipeline's owner (327 Round 4)
+    # Its reservations count under the org, the person the binding acts for and the pipeline's owner
     assert conn.gate.person == TARGET.person == 'user/alice'
     assert conn.gate.owner == TARGET.owner == 'team/deployers'
     assert conn.dsn is None
@@ -515,12 +515,12 @@ def test_info_connects_bounded_with_a_libpq_url_and_reports_the_version(connect)
     assert conn.gate.released == 1
     assert conn.autocommit is False
     assert conn.sent() == CONNECTED
-    # The AGE check and its COMMIT are bounded by the operation's time left too (review H1)
+    # The AGE check and its COMMIT are bounded by the operation's time left too
     assert conn.log == [BOUND, CONNECTED[0], BOUND, 'COMMIT']
 
 
 def test_a_pool_wait_before_any_row_of_the_operation_moved_is_busy(connect):
-    # 327 Round 4: the graph call is rolled back either way; before any row moved nothing changed
+    # The graph call is rolled back either way; before any row moved nothing changed
     made = connect()
     backend = GraphBackend(TARGET)
     backend.call('info', {}, None)
@@ -544,8 +544,8 @@ def test_a_pool_wait_before_any_row_of_the_operation_moved_is_busy(connect):
 
 
 def test_a_plans_rows_settle_its_gate_to_the_reply_bytes_kept(connect):
-    # 327 H2, M1: after each batch of a plan's rows is read and kept the gate's reservation is set down to what the
-    # rows the operation keeps cost (cumulative from its start): since 327j H2, their reply bytes with each row's
+    # After each batch of a plan's rows is read and kept the gate's reservation is set down to what the
+    # rows the operation keeps cost (cumulative from its start): their reply bytes with each row's
     # overhead and the slice the listener joins to write them (_cost)
     made = connect(('cypher(', [('"Ann"',), ('"Bob"',)]))
     backend = GraphBackend(TARGET)
@@ -560,7 +560,7 @@ def test_a_plans_rows_settle_its_gate_to_the_reply_bytes_kept(connect):
     assert settles and settles[-1] == kept
 
 
-# ==== A reply's bytes, counted until its frame is written (review 327j, H2) ==========
+# ==== A reply's bytes, counted until its frame is written ==========
 
 
 class PoolGate(FakeGate):
@@ -639,7 +639,7 @@ def _cost(rows):
 
 
 def test_a_graph_reply_keeps_its_rows_cost_counted_after_its_operation_ends(monkeypatch):
-    # 327j H2: call returned the plain body and its finally released the gate's whole reservation, so the reply
+    # Failing first: call returned the plain body and its finally released the gate's whole reservation, so the reply
     # was counted at zero from the operation's end to its frame's write
     pool = DoorMemory(256 * 1024 * 1024, 1.0)
     _pooled(monkeypatch, pool, ('cypher(', _LARGE))
@@ -712,7 +712,7 @@ def _age_vertex(i):
     return f'{{"id": {844424930131969 + i}, "label": "Person", "properties": {{"age": {i}, "name": "P {i}"}}}}::vertex'
 
 
-#: Status's three shapes for the H2 pins, scaled down: a collect() list of ints, a wide map, many small rows
+#: Three shapes of large graph rows, scaled down: a collect() list of ints, a wide map, many small rows
 _SHAPES = {
     'collect list': (['c'], [[_age_list(100_000)]]),
     'wide map': (['m'], [[_age_map(20_000)]]),
@@ -722,7 +722,7 @@ _SHAPES = {
 
 @pytest.mark.parametrize('shape', sorted(_SHAPES))
 def test_what_the_door_reserves_covers_what_shaping_and_the_reply_hold(shape):
-    # 327j H2, measured: tracemalloc's peak while the rows are shaped is within what the door has reserved then (the
+    # Measured: tracemalloc's peak while the rows are shaped is within what the door has reserved then (the
     # rows kept and the row's shaping bound), and the peak while the reply is framed and written is within its charge
     import gc
     import tracemalloc
@@ -797,7 +797,7 @@ def test_a_row_whose_shaping_the_pool_cannot_hold_is_refused_before_it_is_decode
     assert decoded == [] and pool.used == other.held
 
 
-# ==== A value too large to shape in one reply (327j (d)) =========================
+# ==== A value too large to shape in one reply =================================
 
 
 def _floor_pool() -> DoorMemory:
@@ -827,8 +827,8 @@ def _watched(monkeypatch, pool, *rules):
     )
 
 
-def test_the_auditors_four_million_ints_at_the_floor_pool_are_refused_before_they_are_decoded(monkeypatch):
-    # Doors Audit's DA-28 shape (UNWIND range(1, 4000000) AS i RETURN collect(i)), as AGE writes it: at the floor pool
+def test_four_million_ints_in_one_collect_at_the_floor_pool_are_refused_before_they_are_decoded(monkeypatch):
+    # UNWIND range(1, 4000000) AS i RETURN collect(i), as AGE writes it: at the floor pool
     # its shaping bound passes one operation's largest reservation, so the door refuses it before decoding (memory
     # class, overflow, read it in parts) and nothing is held. Were the bound within it, the row would be shaped
     # within its charge: the test asserts which the bound gives
@@ -865,7 +865,7 @@ class _OwnCapGate(PoolGate):
 def test_a_shaping_bound_past_the_partys_cap_is_refused_before_decoding_however_the_pool_answers(
     monkeypatch, pool_answer
 ):
-    # 327j (d): a bound within one operation's ceiling but past this pool's cap is refused by the pool as oversize
+    # A bound within one operation's ceiling but past this pool's cap is refused by the pool as oversize
     # (memory.LIMIT_OVERSIZE, which it never grants), and the door answers it as too large to shape, before decoding,
     # with nothing held. The mutation pair: a refusal held by an ordinary limit is a wait that ran out (busy), never
     # "too large"
@@ -929,10 +929,10 @@ def test_a_value_just_under_the_shaping_bound_is_shaped_at_the_floor_pool_within
 
 
 def test_an_annotated_value_at_its_token_bound_is_held_within_what_is_charged(monkeypatch):
-    # 327j, the annotated bound: a ::vertex whose properties hold nested one-element lists up to the token bound, the
-    # shape the ANTLR parse holds most for (about 340 MiB of the process for 0.6 MiB of text). Its shaping bound
-    # counted the objects only (about 38 MiB); it now counts the parse, and what the whole process holds over the
-    # call stays within what the door reserved and the gate's reservation of its wire bytes, with 32 MiB to spare
+    # The annotated bound: a ::vertex whose properties hold nested one-element lists up to the token bound, the shape
+    # the ANTLR parse holds most for. Its shaping bound counted the objects only; it now counts the parse, and what the
+    # whole process holds over the call stays within what the door reserved and the gate's reservation of its wire
+    # bytes, with 32 MiB to spare
     import gc
 
     import psutil
@@ -995,7 +995,7 @@ class _StoppedReader:
 
 
 def test_graph_replies_behind_a_node_that_stopped_reading_stay_counted_until_written(tmp_path, monkeypatch):
-    # 327j H2 through the listener: a node sends four large graph reads on one connection and stops reading its
+    # Through the listener: a node sends four large graph reads on one connection and stops reading its
     # socket. Each operation ends; its reply waits on the connection's write lock. Every reply's rows stay counted
     # in the pool until its frame is written, and the pool is back at its baseline once they are
     from .test_service import Rig
@@ -1049,7 +1049,7 @@ def test_graph_replies_behind_a_node_that_stopped_reading_stay_counted_until_wri
 
 def test_an_age_version_without_rules_is_warned_in_the_reply_on_info_and_the_first_query(connect):
     # rocketride_graph gave this warning to the pipeline through rocketlib's warning(); the door answers it in
-    # the reply (review B18), never only in the server log
+    # the reply, never only in the server log
     made = connect(('extversion', [('1.4.0',)]), ('cypher(', [('"Ann"',)]))
     backend = GraphBackend(TARGET)
     text = 'no Cypher rules for Apache AGE 1.4.0; using the strict AGE 1.5.0 rules'
@@ -1100,7 +1100,7 @@ def test_a_connect_failure_names_no_host_user_or_password(connect, monkeypatch, 
 
     monkeypatch.setattr(graph, '_driver_connect', refuse)
     with caplog.at_level(logging.DEBUG, logger='ai.egress.doors.graph'):
-        # A connect or login failure is a DoorConnectFailure (review A6), so the listener drops the cached DSN
+        # A connect or login failure is a DoorConnectFailure, so the listener drops the cached DSN
         with pytest.raises(DoorConnectFailure) as info:
             GraphBackend(TARGET).call('info', {}, None)
     assert str(info.value) == 'cannot connect to the graph database' == graph.CONNECT_FAILED
@@ -1191,13 +1191,13 @@ def test_a_read_runs_the_safe_plan_in_a_read_only_transaction(connect):
         'more': False,
     }
 
-    # One row past the cap is asked for, to tell a cut result (review B19); the select is byte-guarded (review A5)
+    # One row past the cap is asked for, to tell a cut result; the select is byte-guarded
     plan = _plan(READ, limit=1001)
     assert made[0].ops() == [READ_ONLY, *_sent(plan), 'COMMIT']
     assert plan.statements[0] == 'SET LOCAL search_path = ag_catalog,"$user",public'
     assert plan.statements[1] == DEFAULT_TIMEOUT
     assert plan.statements[2].endswith(' LIMIT 1001')
-    # The rows come through the server-side cursor, closed before the commit (review A5)
+    # The rows come through the server-side cursor, closed before the commit
     assert made[0].named == ['rr_graph_rows'] == made[0].named_closed
     # The pooler is in transaction mode: every SET is LOCAL or the transaction's own
     for stmt in made[0].log:
@@ -1211,7 +1211,7 @@ WRITE_WITH_FUNCTIONS = "CREATE (n:Person {name: toUpper('ann'), at: timestamp()}
 
 
 def test_a_graph_write_runs_the_raw_plan_with_no_limit_and_commits(connect):
-    # A write of graph data still runs and commits; what it may call is the list both plans share (327i H1)
+    # A write of graph data still runs and commits; what it may call is the list both plans share
     for cypher in (WRITE, WRITE_WITH_FUNCTIONS):
         made = connect(('cypher(', None))
         body, _ = GraphBackend(TARGET).call('query', {'cypher': cypher, 'readOnly': False}, None)
@@ -1223,7 +1223,7 @@ def test_a_graph_write_runs_the_raw_plan_with_no_limit_and_commits(connect):
         assert made[-1].named == ['rr_graph_rows']
 
 
-#: Status's input (327i H1), then one per family the reach rules refuse by name on both plans
+#: query_to_xml, then one per family the reach rules refuse by name on both plans
 POSTGRES_REACH = [
     "RETURN pg_catalog.query_to_xml('<any SQL>',true,false,'')",
     "RETURN query_to_xml('SELECT 1',true,false,'')",
@@ -1246,7 +1246,7 @@ POSTGRES_REACH = [
     # inside a write, and back-quoted
     "CREATE (n:P {x: query_to_xml('DELETE FROM public.t',true,false,'')})",
     "MATCH (n) SET n.x = `pg_catalog`.`set_config`('work_mem','2GB',false)",
-    # Doors Audit's G1 probe: AGE passes only agtype arguments and parses no '::' cast, so the calls above fail in
+    # AGE passes only agtype arguments and parses no '::' cast, so the calls above fail in
     # AGE anyway; what DID run on the raw plan were zero-argument functions whose result casts from agtype. Each is
     # refused here, schema-qualified or not, on both plans
     'RETURN pg_catalog.pg_backend_pid()',
@@ -1294,7 +1294,7 @@ def test_a_write_on_the_read_only_path_is_refused_before_the_database(connect):
 @pytest.mark.parametrize(
     'cypher',
     [
-        # review A11's three failing inputs: each ran in the READ ONLY transaction, which refuses none of them
+        # Three inputs that each ran in the READ ONLY transaction, which refuses none of them
         "RETURN pg_catalog.query_to_xml('SELECT * FROM public.t',true,false,'')",
         "RETURN pg_catalog.set_config('work_mem','2GB',false)",
         "RETURN pg_catalog.pg_advisory_lock(pg_catalog.hashtext('rocketride.vector:docs'))",
@@ -1328,7 +1328,7 @@ def test_cypher_functions_still_run_on_the_read_only_path(connect):
 
 def test_a_read_is_cut_at_its_cap_as_the_node_read_it_and_says_so(connect):
     # rocketride_graph's read path limited and cut a read at its cap; only a write over its cap failed. The
-    # door reads one row past the cap and answers more: true (review B19), so the node asks for its cap
+    # door reads one row past the cap and answers more: true, so the node asks for its cap
     made = connect(('cypher(', [('"a"',), ('"b"',), ('"c"',), ('"d"',)]))
     body, _ = GraphBackend(TARGET).call('query', {'cypher': READ, 'maxRows': 2}, None)
     assert _rows(body) == [{'name': 'a'}, {'name': 'b'}]
@@ -1348,7 +1348,7 @@ def test_a_read_that_fits_its_cap_answers_no_more(connect):
 
 
 def test_a_write_is_fetched_only_to_its_cap_plus_one_then_rolled_back(connect):
-    # Review A5's failing input: UNWIND range(1,100000000) AS i RETURN i as a write had limit=None on a plain
+    # Failing first: UNWIND range(1,100000000) AS i RETURN i as a write had limit=None on a plain
     # cursor, so libpq held every row before the cap was checked. Through the server-side cursor the client
     # receives cap + 1 rows, and the write over its cap is rolled back as before
     cypher = 'UNWIND range(1, 100000000) AS i RETURN i'
@@ -1414,8 +1414,8 @@ AUDIT_PARAMS = 'UNWIND range(1, $n) AS i RETURN range(1, 1000000) AS r'
 
 
 def test_the_byte_guard_is_this_text():
-    # The exact text (review A5): the size once per row under OFFSET 0, the running total over a window with no
-    # ORDER BY, values only within the cap, the flag last. No WHERE on the running total (Egres, round 4): it let
+    # The exact text: the size once per row under OFFSET 0, the running total over a window with no
+    # ORDER BY, values only within the cap, the flag last. No WHERE on the running total: it let
     # no row past the crossing through, so a FETCH holding the crossing row scanned the rest of the result to
     # fill itself, up to the statement timeout; every row is sent, past the crossing as NULLs and the flag
     select = "SELECT * FROM cypher('g', $$RETURN 1$$) AS (c0 agtype, c1 agtype) LIMIT 3"
@@ -1439,7 +1439,7 @@ def test_the_byte_guard_is_this_text():
 
 
 def test_an_agtype_value_is_sized_by_agtypes_own_output_function():
-    # Egres on AGE 1.8.0 (failing first): octet_length(c0::text) sent every RETURN of a node, an edge or a path to
+    # On AGE 1.8.0 (failing first): octet_length(c0::text) sent every RETURN of a node, an edge or a path to
     # agtype_to_text, which refuses them ("agtype_value_to_text: unsupported argument agtype 6"). The size is now the
     # length of agtype_out's text, the type's output function, which writes every agtype value; the cast is gone
     plan = _plan('MATCH (n:P) RETURN n', limit=11)
@@ -1468,7 +1468,7 @@ def test_the_byte_guard_per_row_and_with_a_keep_condition():
 
 
 def test_a_column_is_sized_as_its_row_text_which_no_users_cast_can_shrink():
-    # Review M10 (failing first): the vector door sized col::text, and the owner of a type (a composite a tenant
+    # Failing first: the vector door sized col::text, and the owner of a type (a composite a tenant
     # made, a column altered to it) can CREATE CAST it to text with a function answering '', so a value of any size
     # counted 0 and passed the cap. A one-column ROW is written by record_out with the type's own output function,
     # the one the wire uses, and only a superuser can cast a record
@@ -1492,7 +1492,7 @@ def test_every_internal_name_carries_the_calls_random_suffix(monkeypatch):
 
 
 def test_a_read_is_bounded_in_bytes_on_the_server_through_the_cursor(connect):
-    # Review A5, Status's re-audit (failing first): the named cursor's select was sent as the layer wrote it, so a
+    # Failing first: the named cursor's select was sent as the layer wrote it, so a
     # FETCH could bring back up to its batch of rows of any size. It is now the select wrapped in the byte guard
     made = connect(('cypher(', [('"Ann"',)]))
     GraphBackend(TARGET).call('query', {'cypher': READ}, None)
@@ -1527,7 +1527,7 @@ def test_the_cursor_receives_no_value_past_the_byte_cap(connect, monkeypatch):
 
 
 def test_one_row_over_the_cap_never_reaches_the_door(connect, monkeypatch):
-    # The coordinator's addition: a row over the cap by itself is sent NULL with the flag, never its value, and so
+    # A row over the cap by itself is sent NULL with the flag, never its value, and so
     # is every row after it; the reader stops at the first
     monkeypatch.setattr(graph, 'MAX_RESULT_BYTES', 1000)
     made = connect(('cypher(', [('"' + 'x' * 5000 + '"',), ('"b"',)]))
@@ -1549,7 +1549,7 @@ def test_the_cursor_under_the_byte_cap_is_whole_and_its_flag_is_not_a_column(con
 
 
 def test_a_params_plan_is_bounded_in_bytes_on_the_server(connect, monkeypatch):
-    # Review A5: the EXECUTE result is buffered whole by libpq, and the LIMIT bounds its rows, not its bytes. The
+    # The EXECUTE result is buffered whole by libpq, and the LIMIT bounds its rows, not its bytes. The
     # PREPARE's select is the layer's own, envelope, $1 and LIMIT unchanged, wrapped in the same byte guard as the
     # cursor's: from the crossing row on every row is sent NULL with its flag
     monkeypatch.setattr(graph, 'MAX_RESULT_BYTES', 1000)
@@ -1674,7 +1674,7 @@ def test_a_write_without_return_with_params_is_guarded_on_its_one_column(connect
 
 
 def test_after_one_large_row_every_fetch_takes_one_row(connect, monkeypatch):
-    # Review A5: the batch followed the largest row so far, so a 209-byte first row let the next fetch take 500
+    # Failing first: the batch followed the largest row so far, so a 209-byte first row let the next fetch take 500
     # rows of any size. Once a row passes FETCH_ROW_THRESHOLD every fetch takes one, so no batch holds two such rows
     monkeypatch.setattr(graph, 'FETCH_ROW_THRESHOLD', 100)
     made = connect(('cypher(', [('"' + 'x' * 200 + '"',)] + [('"' + 'y' * 50 + '"',)] * 600))
@@ -1744,7 +1744,7 @@ def test_the_timeout_is_a_local_statement_timeout(connect, timeout, expected):
 
 @pytest.mark.parametrize('timeout', [0, -1, True, '30', float('nan'), 10**400])
 def test_a_timeout_that_is_not_a_positive_number_is_refused(connect, timeout):
-    # 10**400 is valid JSON; float() of it raised OverflowError, answered as a transport failure (review A13)
+    # 10**400 is valid JSON; float() of it raised OverflowError, answered as a transport failure
     made = connect()
     with pytest.raises(ValueError):
         GraphBackend(TARGET).call('query', {'cypher': READ, 'timeout': timeout}, None)
@@ -1762,7 +1762,7 @@ def test_a_statement_over_its_timeout_is_a_timeout(connect):
 def test_a_timeout_after_the_operations_rows_waited_for_the_pool_is_a_memory_refusal_naming_the_limit(
     connect, monkeypatch
 ):
-    # memory rule 3: the waits took half the operation's time (327j L1), so its timeout is the pool's (class memory),
+    # memory rule 3: the waits took half the operation's time, so its timeout is the pool's (class memory),
     # its kind still timeout, the limit that held the wait named, then the door's own timeout words
     begun = []
     monkeypatch.setattr(FakeGate, 'begin_operation', lambda self, budget=None: begun.append(budget), raising=False)
@@ -1777,9 +1777,9 @@ def test_a_timeout_after_the_operations_rows_waited_for_the_pool_is_a_memory_ref
     assert failure.kind == KIND_TIMEOUT
     assert str(failure) == waited_words('graph', 'person', graph.TIME_OVER.format(seconds=12)), str(failure)
     assert str(failure).startswith("your share of the server's memory for graph door results was in use")
-    # The gate began the operation (at its connect) on the call's own budget (327j L2): one for every gate of it
+    # The gate began the operation (at its connect) on the call's own budget: one for every gate of it
     assert begun == [backend._wait_budget] and begun[0] is not None
-    # 327j L1: waits that took less than half the time leave a slow statement's own words, class query
+    # Waits that took less than half the time leave a slow statement's own words, class query
     monkeypatch.setattr(FakeGate, 'pool_waited', lambda self: 5.9, raising=False)
     connect(('cypher(', FakePgError('canceling statement due to statement timeout', pgcode='57014')))
     with pytest.raises(DoorQueryFailure) as info:
@@ -1818,7 +1818,7 @@ def test_a_timeout_after_the_operations_rows_waited_for_the_pool_is_a_memory_ref
     ],
 )
 def test_a_failed_or_cancelled_query_gives_its_gate_reservation_back(connect, answer):
-    # Review 327i (failing first if the release ran on success only): every operation's end, failed or cancelled,
+    # Failing first if the release ran on success only: every operation's end, failed or cancelled,
     # gives the byte pool its reservation back and sets the gate's default to the cap again
     made = connect(('cypher(', answer))
     backend = GraphBackend(TARGET)
@@ -1833,7 +1833,7 @@ def test_a_failed_or_cancelled_query_gives_its_gate_reservation_back(connect, an
     assert gate.released == 2 and gate.defaults[-1] == (None, None)
 
 
-# ==== One deadline per operation, and its cancel (review H1, M9) ===============
+# ==== One deadline per operation, and its cancel ==============================
 
 
 def _jump(now, seconds, answer=None):
@@ -1862,7 +1862,7 @@ def _in_thread(fn):
 
 
 def test_every_statement_fetch_and_commit_is_bounded_by_the_time_left(connect, monkeypatch):
-    # Review H1 (failing first): the plan's own SET LOCAL statement_timeout gave every statement after it, each
+    # Failing first: the plan's own SET LOCAL statement_timeout gave every statement after it, each
     # FETCH among them, the whole timeout again, so a read of many batches could run a timeout per batch. Now each
     # statement, each FETCH and the COMMIT is sent after the bound of the time left: 10 s of a 30 s query pass at
     # the plan's search_path, and the select, its FETCHes and the COMMIT get the 20 s left, not the plan's 30 s
@@ -1885,7 +1885,7 @@ def test_every_statement_fetch_and_commit_is_bounded_by_the_time_left(connect, m
 
 
 def test_a_statement_carries_its_bound_in_the_same_round_trip(connect):
-    # The coordinator's ruling: the bound must not double the round trips. Each plain statement goes as one string,
+    # The bound must not double the round trips. Each plain statement goes as one string,
     # its bound first; the bound goes alone only where psycopg2 writes the statement itself (a server-side cursor's
     # DECLARE and each FETCH) and before connection.commit()
     made = connect(('cypher(', [('"Ann"',)]))
@@ -1923,7 +1923,7 @@ def test_nothing_is_sent_once_the_operations_time_is_over(connect, monkeypatch):
 
 
 def test_decoding_rows_stops_when_the_operations_time_is_over(connect, monkeypatch):
-    # Review M9: the rows are decoded by a pure-Python parser with no budget of its own. The decoding is held to the
+    # The rows are decoded by a pure-Python parser with no budget of its own. The decoding is held to the
     # operation's time row by row: past it no further row is decoded, and the prepared statement is still freed
     now = [1000.0]
     monkeypatch.setattr(graph, '_now', lambda: now[0])
@@ -1951,7 +1951,7 @@ def test_a_schema_cut_short_by_the_clock_is_a_timeout_not_an_empty_entry(connect
 
 
 def test_cancel_from_another_thread_ends_a_blocked_query_promptly(connect, monkeypatch):
-    # Review H1 (failing first): a statement blocked on the server held its worker and the handle's lock for as
+    # Failing first: a statement blocked on the server held its worker and the handle's lock for as
     # long as it ran, and nothing could reach it. cancel() runs psycopg2's cancel from a thread of its own: the
     # statement fails, the call answers timeout at once, no socket is shut, and the connection is closed. A second
     # cancel does nothing more
@@ -2061,7 +2061,7 @@ def test_a_tagged_param_decodes_and_meets_the_age_json_rule(connect):
 
 
 def test_a_property_that_looks_like_a_tag_comes_back_as_that_object(connect):
-    # Review M8 (failing first): a property {"$date": "x"} (the MongoDB export shape) went back as it was, and the
+    # Failing first: a property {"$date": "x"} (the MongoDB export shape) went back as it was, and the
     # node's reader took it for a tag: a ValueError for every query returning it. It now travels escaped, and reads
     # back as the object it is
     vertex = '{"id": 1, "label": "P", "properties": {"d": {"$date": "x"}, "e": {"$decimal": "1"}}}::vertex'
@@ -2075,7 +2075,7 @@ def test_a_property_that_looks_like_a_tag_comes_back_as_that_object(connect):
 
 
 def test_a_param_that_looks_like_a_tag_binds_as_that_object(connect):
-    # Review M8: {'$decimal': '1'} sent escaped binds as the map it is (JSON), never as a Decimal
+    # {'$decimal': '1'} sent escaped binds as the map it is (JSON), never as a Decimal
     cypher = 'MATCH (n) WHERE n.d = $p RETURN n'
     made = connect(('EXECUTE _rr_age_', []))
     GraphBackend(TARGET).call('query', {'cypher': cypher, 'params': {'p': {'$object': {'$decimal': '1'}}}}, None)
@@ -2108,8 +2108,8 @@ def test_a_failed_execute_frees_its_prepared_statement_and_strips_the_echo(conne
 
 
 def test_a_row_that_will_not_decode_frees_its_prepared_statement(connect, monkeypatch):
-    # Status's review 327i LOW 11 (failing first: only DoorQueryFailure freed it, so a decode failure left
-    # _rr_age_<hex> prepared on the session until the next door transaction's reset)
+    # Failing first: only DoorQueryFailure freed it, so a decode failure left _rr_age_<hex> prepared on the
+    # session until the next door transaction's reset
     def broken(plan, values):
         raise ValueError('not agtype')
 
@@ -2469,7 +2469,7 @@ def test_live_age_sends_no_value_past_the_row_that_crosses_the_cap(live_age, mon
 
 
 #: Every kind of agtype value a RETURN gives, without and with $params: a vertex, an edge, a path, a list of
-#: vertices and a scalar (Egres, AGE 1.8.0: the first three failed under the ::text size)
+#: vertices and a scalar (on AGE 1.8.0 the first three failed under the ::text size)
 LIVE_SHAPES = [
     ('MATCH (n:P) RETURN n ORDER BY n.k', 'MATCH (n:P) WHERE n.k >= $lo RETURN n ORDER BY n.k'),
     ('MATCH ()-[r:R]->() RETURN r', 'MATCH ()-[r:R]->() WHERE r.w >= $lo RETURN r'),
@@ -2542,7 +2542,7 @@ def test_live_age_a_vertex_over_the_cap_is_refused_not_broken(live_age, monkeypa
 
 
 def test_live_age_a_large_write_over_the_cap_answers_overflow_at_once_not_timeout(live_age, monkeypatch):
-    # Egres, round 4: a write has no LIMIT. Each row is [0, 0, ..., 0] (ten zeros): 30 bytes as agtype text, 28 as
+    # A write has no LIMIT. Each row is [0, 0, ..., 0] (ten zeros): 30 bytes as agtype text, 28 as
     # the door's JSON, so the server's running total crosses the 1000-byte cap at row 34, before the door's own
     # measure would (row 36), and with a 30-byte threshold the third FETCH asks for rows 34 and 35. With the old
     # WHERE on the running total no row after 34 passed it, and that FETCH read the rest of the billion-row UNWIND
@@ -2562,7 +2562,7 @@ def test_live_age_a_large_write_over_the_cap_answers_overflow_at_once_not_timeou
     assert time.monotonic() - started < 4
 
 
-# ==== A connection that received a large row is dropped (Doors Audit, H2: libpq's input buffer) ==================
+# ==== A connection that received a large row is dropped (libpq's input buffer) ==================
 
 #: A list of ints AGE writes past DROP_CONNECTION_AFTER_ROW_BYTES as one row (about 2.6 MB of text).
 _LARGE_ROW_CYPHER = 'RETURN [x IN range(1, 400000) | x] AS c'

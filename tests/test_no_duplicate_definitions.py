@@ -25,7 +25,7 @@
 No function, method or class is defined twice in one scope: the second silently replaces the first.
 
 A merge left ``TaskEngine._release_binding`` defined twice, and the copy that
-won dropped the door handles' close at a binding's end (review 327j). ruff's
+won dropped the door handles' close at a binding's end. ruff's
 F811 never sees it: names matching its dummy-variable pattern, every name that
 starts with an underscore, are exempt. So this scan reads every Python source
 of the server, the nodes, rocketlib and the tests, and refuses any name bound

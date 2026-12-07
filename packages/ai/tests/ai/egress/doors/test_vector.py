@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Tests for ai.egress.doors.vector: the vector door's backend (R7 WP5).
+Tests for ai.egress.doors.vector: the vector door's backend (R7).
 
 The SQLite backend runs for real on a file under ``tmp_path``. The Postgres
 backend runs against a recording fake connection: what is checked is the SQL
@@ -76,7 +76,7 @@ from ai.egress.doors.vector import PG_SQL, VectorBackend, decode_embedding, enco
 
 PG_URL = 'postgresql+psycopg2://tenant:s3cret-pw@pooler.internal:6432/tenant_db?sslmode=require'
 
-#: A returned row's keys: the whole stored row but its embedding, which comes only with withEmbeddings (review B15)
+#: A returned row's keys: the whole stored row but its embedding, which comes only with withEmbeddings
 ROW_FIELDS = {
     'objectId',
     'chunkId',
@@ -206,7 +206,7 @@ def test_a_pgvector_text_embedding_comes_back_as_base64():
 # ==== Collection names =======================================================
 
 
-#: Review 327i: a trailing newline (``match`` with ``$`` passes it, ``fullmatch`` does not) and non-ASCII letters
+#: A trailing newline (``match`` with ``$`` passes it, ``fullmatch`` does not) and non-ASCII letters
 #: (``\w``-style or Unicode-aware rules pass them) are each refused
 BAD_NAMES = [
     '',
@@ -342,7 +342,7 @@ def test_ensure_refuses_a_table_without_a_setup_record_but_info_reads_it_as_the_
         raw.execute('CREATE TABLE docs (id INTEGER PRIMARY KEY, objectId TEXT, vectorSize INTEGER, modelName TEXT)')
     with pytest.raises(DoorRefusal, match='setup record is missing'):
         _call(lite, 'ensure', collection='docs', dims=2)
-    # A read never refuses for the setup records (review B13): rocketride_vector's reads asked pg_tables only
+    # A read never refuses for the setup records: rocketride_vector's reads asked pg_tables only
     assert _call(lite, 'info', collection='docs') == {
         'exists': True,
         'dims': 0,
@@ -353,8 +353,8 @@ def test_ensure_refuses_a_table_without_a_setup_record_but_info_reads_it_as_the_
 
 
 def test_a_table_not_shaped_like_a_collection_is_neither_dropped_nor_counted(lite, db_path):
-    # Status's review 327i LOW 10 (failing first: drop ran DROP TABLE on any table of the scope's database, and
-    # info count counted it): a table the database door made is refused, in words, and stays
+    # Failing first: drop ran DROP TABLE on any table of the scope's database, and info count counted it. A table the
+    # database door made is refused, in words, and stays
     with _raw(db_path) as raw:
         raw.execute('CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL)')
         raw.execute('INSERT INTO orders (total) VALUES (1.5)')
@@ -414,7 +414,7 @@ def test_info_counts_every_row(lite):
 
 
 def test_info_without_count_counts_nothing_as_the_nodes_pg_tables_check_did(lite, db_path):
-    # rocketride_vector's existence check was one pg_tables lookup: info counts the table only when asked (B14)
+    # rocketride_vector's existence check was one pg_tables lookup: info counts the table only when asked
     _call(lite, 'ensure', collection='docs', dims=2, model='m1')
     _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0])])
     statements = []
@@ -449,7 +449,7 @@ def _second_setup_record(db_path, collection='docs', dims=2, model='m1'):
 
 def test_reads_tolerate_two_setup_records_as_the_nodes_pg_tables_reads_did(lite, db_path):
     # rocketride_vector's reads (searchKeyword, get, listDocuments, getPaths, render, remove, markDeleted, count)
-    # asked pg_tables only; only createCollection's write path wanted exactly one setup record (review B13)
+    # asked pg_tables only; only createCollection's write path wanted exactly one setup record
     _call(lite, 'ensure', collection='docs', dims=2, model='m1')
     _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0], parent='/p')])
     _second_setup_record(db_path, dims=9, model='later')
@@ -829,7 +829,7 @@ def test_get_returns_whole_rows_in_order(lite):
         'vectorSize': 2,
         'modelName': '',
     }
-    # the embedding comes when asked for (review B15)
+    # the embedding comes when asked for
     (whole,) = _call(lite, 'get', collection='docs', limit=1, withEmbeddings=True)['rows']
     assert whole == dict(first, embedding=encode_embedding([0, 1]))
     assert rows[1]['isTable'] is None
@@ -871,7 +871,7 @@ def test_a_limit_over_the_cap_is_an_overflow(lite):
 
 @pytest.mark.parametrize('op', ['get', 'keyword', 'search'])
 def test_rows_leave_the_embedding_out_unless_asked(lite, op):
-    # The node throws the embedding away; it is sent only with withEmbeddings: true (review B15)
+    # The node throws the embedding away; it is sent only with withEmbeddings: true
     _call(lite, 'ensure', collection='docs', dims=2)
     _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0])])
     args = {'collection': 'docs', 'text': 'a', 'embedding': encode_embedding([1, 0])}
@@ -938,7 +938,7 @@ class _CountingConnection:
 
 
 def test_a_sqlite_read_stops_at_the_row_that_passes_the_byte_cap(lite, monkeypatch):
-    # Review A5: records() read every row with fetchall before the cap was checked. Now each row is counted as it
+    # Failing first: records() read every row with fetchall before the cap was checked. Now each row is counted as it
     # arrives, and the row past the cap is the last one read
     _call(lite, 'ensure', collection='docs', dims=2)
     _call(
@@ -1253,7 +1253,7 @@ def _render_rows(seen):
 
 
 def test_render_reads_only_the_chunks_its_page_covers(lite, monkeypatch):
-    # Review A5: render read every chunk of the object (fetchall) and joined them before slicing one page. Now a
+    # Failing first: render read every chunk of the object (fetchall) and joined them before slicing one page. Now a
     # page reads its own chunks as they arrive and stops at the one that fills it: 200 chunks of 5 characters,
     # a page of 12 from the start reads 3, a page of 7 from 500 reads chunks 100 and 101
     _call(lite, 'ensure', collection='docs', dims=2)
@@ -1337,7 +1337,7 @@ def test_render_counts_a_nul_as_a_character(lite):
 
 @pytest.mark.skipif(not hasattr(sqlite3.Connection, 'setlimit'), reason='Connection.setlimit is Python 3.11+')
 def test_the_sqlite_connection_holds_no_value_larger_than_a_reply(lite):
-    # Review A5: SQLite had no SQLITE_LIMIT_LENGTH, so SELECT zeroblob(999999999) three times held about 3 GB
+    # The connection's SQLITE_LIMIT_LENGTH is the reply's bound, so no one value SQLite builds is larger
     conn = lite._store.connection()
     assert conn.getlimit(sqlite3.SQLITE_LIMIT_LENGTH) == vector.SQLITE_MAX_LENGTH == vector.MAX_RESULT_BYTES
     with pytest.raises(sqlite3.Error, match='too big'):
@@ -1370,7 +1370,7 @@ class _SizedConnection(_CountingConnection):
 
 
 def test_a_sqlite_search_reads_embeddings_in_batches_bounded_in_bytes(lite, db_path, monkeypatch):
-    # Review A5: the search read 4096 embedding rows a batch, whatever their size. Only a blob of the collection's
+    # Failing first: the search read 4096 embedding rows a batch, whatever their size. Only a blob of the collection's
     # width is read (any other comes back NULL), and a batch holds at most SQLITE_MAX_LENGTH (MAX_RESULT_BYTES) of them
     _call(lite, 'ensure', collection='docs', dims=2)
     _call(lite, 'upsert', collection='docs', chunks=[_chunk(f'o{i}', 0, [1, 0]) for i in range(20)])
@@ -1477,11 +1477,11 @@ def test_a_sqlite_failure_names_no_statement(lite, db_path):
     assert 'SELECT' not in str(failure.value) and '/secret/value' not in str(failure.value)
 
 
-# ==== The SQLite file is the owner's alone (review A1) ========================
+# ==== The SQLite file is the owner's alone ==================================
 
 
 def test_the_vector_connection_cannot_attach_another_file_or_name_its_own(lite, tmp_path):
-    # Review A1's failing inputs, on the vector door's own SQLite connection: ATTACH another owner's file, and
+    # Two inputs, on the vector door's own SQLite connection: ATTACH another owner's file, and
     # pragma_database_list naming this file's path. Each is denied by sqlite_guard's authorizer
     _call(lite, 'ensure', collection='docs', dims=2)
     other = tmp_path / 'org.sqlite'
@@ -1516,7 +1516,7 @@ def test_the_guarded_vector_connection_still_runs_every_store_operation(lite, db
     assert _call(lite, 'drop', collection='docs') == {}
 
 
-# ==== Numbers past what a float or a 64-bit integer holds (review A13) ========
+# ==== Numbers past what a float or a 64-bit integer holds ====================
 
 
 @pytest.mark.parametrize(
@@ -1540,7 +1540,7 @@ def test_a_huge_number_is_a_value_error_not_an_overflow_error(lite, op, args):
     assert _call(lite, 'info', collection='docs')['exists'] is True
 
 
-# ==== The SQLite operation deadline (review A14) ===============================
+# ==== The SQLite operation deadline ==========================================
 
 
 @pytest.fixture
@@ -1567,7 +1567,7 @@ def test_a_sqlite_operation_past_its_deadline_is_interrupted_as_a_timeout(steps_
 
 
 def test_a_sqlite_cancel_from_another_thread_interrupts_the_running_statement(db_path, monkeypatch):
-    # Review H1 (failing first): nothing stopped a SQLite statement before its deadline. cancel() interrupts it
+    # Failing first: nothing stopped a SQLite statement before its deadline. cancel() interrupts it
     # (SQLite's own interrupt, and the progress handler for one not yet running): the operation answers timeout,
     # and the next operation opens a new connection
     endless = 'WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r) SELECT COUNT(*) FROM r'
@@ -1602,7 +1602,7 @@ def test_a_sqlite_operation_within_its_deadline_runs(steps_of_one, db_path):
         backend.close()
 
 
-# ==== An explicit isDeleted null is stored NULL (review B20) ===================
+# ==== An explicit isDeleted null is stored NULL ==============================
 
 
 def test_an_explicit_null_is_deleted_is_stored_null_and_never_read_as_active(lite, db_path):
@@ -1697,7 +1697,7 @@ def test_the_transaction_slots_are_the_database_doors(lite, db_path):
         while database._take_slot(key):
             taken += 1
         assert taken == database.MAX_OPEN_TRANSACTIONS
-        # Past the bound a begin is busy (retryable, nothing begun), as the database door answers it (HIGH 2, 14)
+        # Past the bound a begin is busy (retryable, nothing begun), as the database door answers it
         with pytest.raises(DoorQueryFailure) as refusal:
             _call(lite, 'begin')
         assert refusal.value.kind == KIND_BUSY
@@ -1726,7 +1726,7 @@ def test_close_rolls_back_the_transaction_and_gives_its_slot_back(db_path):
 
 
 def test_a_timeout_inside_the_transaction_aborts_it_as_postgres_would(steps_of_one, db_path, monkeypatch):
-    # A9: a statement over its bound inside the transaction is 'aborted', and the handle stays aborted until a
+    # A statement over its bound inside the transaction is 'aborted', and the handle stays aborted until a
     # rollback or a commit (aborted_commit), so a later operation can never commit alone
     backend = VectorBackend(_sqlite_target(db_path))
     try:
@@ -1797,7 +1797,8 @@ def test_a_database_failure_inside_the_transaction_aborts_it_as_postgres_would(l
 def test_pg_search_statements_are_pgvector_stores():
     for key, statement in SEARCH_SQL.items():
         if key == 'semantic_search_exact':
-            # the one change: the door's own filter and order name pg_catalog's operators and type (DA-1)
+            # the one change: the door's own filter and order name pg_catalog's operators and type (the node owns the
+            # search_path)
             statement = statement.replace(
                 "WHERE distance < 'Infinity'::float8 ORDER BY distance + 0 LIMIT %s",
                 "WHERE (distance OPERATOR(pg_catalog.<) 'Infinity'::pg_catalog.float8) "
@@ -1858,7 +1859,7 @@ def _serve(sql, result, served):
 def _guarded(inner, columns, cap=None, keep=None):
     """The byte guard around ``inner`` (running total), written out here so the tests hold the exact text sent."""
     cap = vector.MAX_RESULT_BYTES if cap is None else cap
-    # Each value sized as the text of a one-column row of it: record_out, never a cast a user can define (M10)
+    # Each value sized as the text of a one-column row of it: record_out, never a cast a user can define
     size = ' OPERATOR(pg_catalog.+) '.join(
         f'COALESCE(pg_catalog.octet_length((ROW(rr_src_feed.{c}))::pg_catalog.text)::pg_catalog.int8, 0)'
         for c in columns
@@ -2037,7 +2038,7 @@ class _Conn:
         return [(_inner(sql), params) for sql, params in self.executed if ' AS distance ' in sql]
 
 
-#: The marker of a read's setup-record statement (review B13): longer than the write's control_row marker
+#: The marker of a read's setup-record statement: longer than the write's control_row marker
 SETUP = 'SELECT vectorSize, modelName, COUNT(*) OVER ()'
 
 DEFAULT_ANSWERS = {
@@ -2135,7 +2136,7 @@ def _pg_jump(now, seconds, answer):
 
 
 def test_pg_every_statement_fetch_and_commit_is_bounded_by_the_time_left(pg, monkeypatch):
-    # Review H1 (failing first): one SET LOCAL statement_timeout of 300 s opened each operation, and every statement
+    # Failing first: one SET LOCAL statement_timeout of 300 s opened each operation, and every statement
     # after it, each FETCH of a read among them, had the whole 300 s again, so an operation could run 300 s a
     # statement. Now each statement, each FETCH and the COMMIT is sent after the bound of the time left: 100 s of
     # MAX_VECTOR_TIMEOUT's 600 pass at the existence check, and the read, its FETCHes and the COMMIT get the 500 left
@@ -2156,7 +2157,7 @@ def test_pg_every_statement_fetch_and_commit_is_bounded_by_the_time_left(pg, mon
 
 
 def test_pg_a_statement_carries_its_bound_in_the_same_round_trip(pg):
-    # The coordinator's ruling: an upsert of n chunks is n INSERTs, and the bound must not double them. Each plain
+    # An upsert of n chunks is n INSERTs, and the bound must not double them. Each plain
     # statement is sent as one string, its bound first; the bound goes alone only before the COMMIT (connection
     # .commit) and a server-side cursor's DECLARE and FETCH, which psycopg2 writes itself
     _call(pg, 'upsert', collection='docs', chunks=[_chunk(f'o{i}', 1, [1, 0, 0]) for i in range(5)])
@@ -2171,7 +2172,7 @@ def test_pg_a_statement_carries_its_bound_in_the_same_round_trip(pg):
 
 
 def test_pg_the_operations_limit_is_600_seconds_and_its_words_name_it():
-    # Rod's ruling: the vector door's ceiling is 600 s, beside the graph door's MAX_GRAPH_TIMEOUT, and an operation
+    # The vector door's ceiling is 600 s, beside the graph door's MAX_GRAPH_TIMEOUT, and an operation
     # past it answers in words that name the limit
     assert vector.MAX_VECTOR_TIMEOUT == 600.0 == graph.MAX_GRAPH_TIMEOUT
     assert vector._timeout_message() == (
@@ -2194,7 +2195,7 @@ def test_pg_nothing_is_sent_once_the_operations_time_is_over(pg, monkeypatch):
 
 
 def test_pg_the_time_running_out_in_a_transaction_aborts_it_as_a_statement_over_its_bound_does(pg, monkeypatch):
-    # A9's rule holds for the deadline between two statements: the transaction is aborted, never half-continued
+    # The same rule holds for the deadline between two statements: the transaction is aborted, never half-continued
     now = [1000.0]
     monkeypatch.setattr(graph, '_now', lambda: now[0])
     _call(pg, 'begin')
@@ -2237,7 +2238,7 @@ def _pg_blocked(pg, entered, released, error):
 
 
 def test_pg_cancel_from_another_thread_ends_a_blocked_read_promptly(pg, monkeypatch):
-    # Review H1 (failing first): a statement blocked on the server held its worker and the handle's lock for as long
+    # Failing first: a statement blocked on the server held its worker and the handle's lock for as long
     # as it ran. cancel() runs psycopg2's cancel from a thread of its own: the statement fails, the operation answers
     # timeout at once, no socket is shut, and the connection is closed; a second cancel does nothing more
     shut = []
@@ -2365,8 +2366,8 @@ def test_pg_ensure_defaults_the_index_parameters(pg):
 
 @pytest.mark.parametrize('length', [48, 49, 62, 63])
 def test_pg_ensure_names_a_long_collections_index_within_63_characters_and_never_the_tables_name(pg, length):
-    # Status's review 327i LOW 9 (failing first: '<63 chars>_embedding_hnsw' was cut by PostgreSQL to the table's
-    # own name, so CREATE INDEX IF NOT EXISTS skipped it and the collection had no index and no recorded metric)
+    # Failing first: '<63 chars>_embedding_hnsw' was cut by PostgreSQL to the table's own name, so CREATE INDEX
+    # IF NOT EXISTS skipped it and the collection had no index and no recorded metric
     collection = 'C' + 'x' * (length - 1)
     pg.answers['pg_tables'] = [(False,)]
     _call(pg, 'ensure', collection=collection, dims=3)
@@ -2419,7 +2420,7 @@ def test_pg_info_counts_every_row(pg):
 
 
 def test_pg_info_without_count_is_the_nodes_pg_tables_check_and_the_setup_record(pg):
-    # B14: no COUNT(*) unless asked; rocketride_vector's existence check was one pg_tables lookup
+    # No COUNT(*) unless asked; rocketride_vector's existence check was one pg_tables lookup
     assert _call(pg, 'info', collection='docs') == {
         'exists': True,
         'dims': 3,
@@ -2435,7 +2436,7 @@ def test_pg_info_without_count_is_the_nodes_pg_tables_check_and_the_setup_record
 
 @pytest.mark.parametrize('setup, expected', [([], (0, '', 0)), ([(3, 'm1', 2)], (3, 'm1', 2))])
 def test_pg_info_tolerates_none_or_several_setup_records_as_the_nodes_reads_did(pg, setup, expected):
-    # B13: rocketride_vector's reads asked pg_tables only; a read reports the first record and how many
+    # rocketride_vector's reads asked pg_tables only; a read reports the first record and how many
     pg.answers[SETUP] = setup
     body = _call(pg, 'info', collection='docs')
     assert (body['dims'], body['model'], body['setupRows']) == expected
@@ -2489,7 +2490,7 @@ def test_pg_get_returns_whole_rows(pg):
         'modelName': '',
         'embedding': encode_embedding([0.5, -1]),
     }
-    # Without withEmbeddings the row has no embedding (review B15)
+    # Without withEmbeddings the row has no embedding
     (row,) = _call(pg, 'get', collection='docs', filter=_filter(isDeleted=True))['rows']
     assert set(row) == ROW_FIELDS
 
@@ -2505,7 +2506,7 @@ def test_pg_reads_go_through_a_server_side_cursor_closed_before_the_commit(pg):
 
 
 def test_pg_an_unbounded_get_is_fetched_only_to_the_row_past_the_row_cap(pg, monkeypatch):
-    # Review A5: records() called fetchall on a plain cursor, so libpq held the whole result before the cap
+    # Failing first: records() called fetchall on a plain cursor, so libpq held the whole result before the cap
     pg.answers['ORDER BY objectId'] = [_record(i) for i in range(50)]
     monkeypatch.setattr(vector, 'MAX_ROWS', 3)
     with pytest.raises(DoorQueryFailure) as failure:
@@ -2535,7 +2536,7 @@ def test_pg_a_read_is_fetched_only_to_the_row_that_passes_the_byte_cap(pg, monke
 
 
 def test_pg_after_one_large_row_every_fetch_takes_one_row(pg, monkeypatch):
-    # Review A5: the batch followed the largest row so far, so after a 500-character row the next fetch took
+    # Failing first: the batch followed the largest row so far, so after a 500-character row the next fetch took
     # 64 MiB // ~700 rows, however large they were. Once a row read passes FETCH_ROW_THRESHOLD, one row a fetch
     monkeypatch.setattr(vector, 'FETCH_ROW_THRESHOLD', 200)
     records = [_record(0, content='x' * 500)] + [_record(i, objectid=f'o{i:02d}') for i in range(1, 40)]
@@ -2568,7 +2569,7 @@ def test_pg_rows_under_the_threshold_batch_by_the_room_left(pg, monkeypatch):
 
 
 class _SettleGate:
-    """A connection's PostgreSQL gate as the vector door uses it (327): nothing flagged, each settle recorded."""
+    """A connection's PostgreSQL gate as the vector door uses it: nothing flagged, each settle recorded."""
 
     def __init__(self):
         self.settles = []
@@ -2595,7 +2596,7 @@ class _SettleGate:
 
 
 def test_pg_a_read_settles_its_gate_to_the_reply_bytes_the_operation_keeps(pg, monkeypatch):
-    # 327 H2, M1: as each batch of a read's rows is consumed, the gate's reservation is set down to the reply bytes
+    # As each batch of a read's rows is consumed, the gate's reservation is set down to the reply bytes
     # the operation keeps so far (cumulative from its start); without it a read held its whole wire reservation
     gate = _SettleGate()
     connect = pg._store._connect
@@ -2612,7 +2613,7 @@ def test_pg_a_read_settles_its_gate_to_the_reply_bytes_the_operation_keeps(pg, m
     kept = sum(len(json.dumps(row, default=str, separators=(',', ':')).encode('utf-8')) + 1 for row in rows)
     assert len(gate.settles) >= len(pg.conns[0].fetches)
     assert gate.settles == sorted(gate.settles) and gate.settles[-1] == kept > 0
-    # Its reservation goes back when the operation ends (review 327i: dropping gate.release() failed nothing)
+    # Its reservation goes back when the operation ends (the pair: without gate.release() this fails)
     assert gate.released == 1
     # The mutation pair: the next operation starts from nothing kept, never from the last one's bytes
     gate.settles.clear()
@@ -2648,7 +2649,7 @@ def test_pg_render_reads_the_page_through_the_server_side_cursor_and_stops_at_it
     assert conn.commits == 1
 
 
-# ==== Postgres: every read bounded in bytes on the server (review A5, re-audit) ===
+# ==== Postgres: every read bounded in bytes on the server ======================
 
 #: What a cosine search keeps, as the server reads it: a finite distance scoring at least MIN_SIMILARITY_SCORE
 COSINE_KEEP = (
@@ -2764,7 +2765,7 @@ def test_pg_a_get_receives_no_value_past_the_byte_cap(pg, monkeypatch):
 
 
 def test_pg_one_row_over_the_cap_never_reaches_the_door(pg, monkeypatch):
-    # The coordinator's addition: a row over the cap by itself arrives as NULLs and the flag, never its values, and
+    # A row over the cap by itself arrives as NULLs and the flag, never its values, and
     # so does every row after it; the reader stops at the first
     monkeypatch.setattr(vector, 'MAX_RESULT_BYTES', 1000)
     pg.answers['ORDER BY objectId'] = [_record(0, content='x' * 5000), _record(1)]
@@ -2802,7 +2803,7 @@ def test_pg_a_render_chunk_over_the_cap_is_refused_but_many_small_chunks_are_not
     assert pg.conns[0].served[-1] == (None,) * 5 + (True,)
 
 
-# ==== A collection named as a pragma function (Egres, LOW) =====================
+# ==== A collection named as a pragma function =================================
 
 
 @pytest.mark.parametrize('name', ['pragma_stats', 'pragma_threads', 'Pragma_Database_List'])
@@ -2853,7 +2854,7 @@ def _control_reads(conn):
 
 
 def test_pg_a_second_info_within_the_ttl_reads_no_setup_record(pg):
-    # Revenue's audit: setup_record is a sequential scan (no index on objectId), run on every existence check, where
+    # setup_record is a sequential scan (no index on objectId), run on every existence check, where
     # the node's check was one pg_tables lookup. Within SETUP_TTL a read takes the facts from the cache
     first = _call(pg, 'info', collection='docs')
     assert _call(pg, 'info', collection='docs') == first
@@ -2865,7 +2866,7 @@ def test_pg_a_second_info_within_the_ttl_reads_no_setup_record(pg):
 
 
 def test_pg_the_setup_cache_keeps_one_targets_facts_from_another_targets_collection_of_one_name(pg, monkeypatch):
-    # Review 327i (failing first if SETUPS were keyed by the collection alone): another org's or team's
+    # Failing first if SETUPS were keyed by the collection alone: another org's or team's
     # collection of the same name reads its own setup record, and gets its own facts
     first = _call(pg, 'info', collection='docs')
     other = VectorBackend(
@@ -2945,7 +2946,7 @@ def test_pg_a_missing_collection_forgets_its_facts(pg):
 
 
 def test_pg_a_write_outside_a_transaction_reads_the_setup_record_every_call(pg):
-    # Revenue's refinement: two server processes see each other's cache changes only after the TTL, so a write
+    # Two server processes see each other's cache changes only after the TTL, so a write
     # decides "exactly one setup record" from the database, every call, as the node did; a cached read changes nothing
     _call(pg, 'info', collection='docs')
     _call(pg, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0, 0])])
@@ -3249,7 +3250,7 @@ def test_pg_keyword_list_paths_render_mark_delete(pg):
         (_fill('mark_deleted'), (['a'],)),
         (_fill('mark_active'), (['a'],)),
         (_fill('delete_by_object_ids'), (['a', 'b'],)),
-        # The drop reads the table's columns first: a table not shaped like a collection is refused (327i LOW 10)
+        # The drop reads the table's columns first: a table not shaped like a collection is refused
         (PG_SQL['collection_columns'], (pg_relation('docs'),)),
         (_fill('drop_collection'), None),
     ]
@@ -3327,7 +3328,7 @@ def test_pg_a_broken_connection_is_dropped_and_reopened(pg):
     assert len(pg.conns) == 2
 
 
-#: Half a vector operation's time: waits at least this long took its timeout (327j L1)
+#: Half a vector operation's time: waits at least this long took its timeout
 _HALF = vector.MAX_VECTOR_TIMEOUT / 2
 
 
@@ -3377,9 +3378,9 @@ def test_pg_a_timeout_after_the_operations_rows_waited_for_the_pool_is_a_memory_
     assert failure.value.kind == KIND_TIMEOUT
     assert str(failure.value) == waited_words('vector', 'org', stopped), str(failure.value)
     assert str(failure.value).startswith("your organization's share of the server's memory for vector door results")
-    # The gate began on the call's own budget (327j L2): every gate of the call shares it
+    # The gate began on the call's own budget: every gate of the call shares it
     assert gate.begun >= 1 and gate.budgets[-1] is pg._store._wait_budget is not None
-    # 327j L1: waits under half the operation's time leave a slow statement's own words and class
+    # Waits under half the operation's time leave a slow statement's own words and class
     gate.waited = _HALF - 0.1
     with pytest.raises(DoorQueryFailure) as failure:
         _call(pg, 'info', collection='docs', count=True)
@@ -3469,18 +3470,17 @@ def test_pg_connect_failure_names_no_dsn(monkeypatch):
 
     monkeypatch.setattr(vector, '_open_gate', gate)
     monkeypatch.setattr(psycopg2, 'connect', refuse)
-    # A connect or login failure is a DoorConnectFailure (review A6), so the listener drops the cached DSN
+    # A connect or login failure is a DoorConnectFailure, so the listener drops the cached DSN
     with pytest.raises(DoorConnectFailure) as failure:
         _call(backend, 'info', collection='docs')
     assert str(failure.value) == 'could not connect to the vector database' == vector.PG_CONNECT_FAILED
     for leak in ('pooler.internal', '6432', 'tenant', 's3cret'):
         assert leak not in str(failure.value)
-    # Through the PostgreSQL gate (327): the gate got the libpq URL and the door's 3 s, libpq only the gate's
+    # Through the PostgreSQL gate: the gate got the libpq URL and the door's 3 s, libpq only the gate's
     # loopback and its one-time token; the failed connect closed the gate
     [(dsn, kwargs, opened)] = gates
     assert dsn == PG_URL.replace('postgresql+psycopg2://', 'postgresql://') and kwargs['connect_timeout'] == 3
     # Its reservations count under the target's org, the person the binding acts for and the pipeline's owner
-    # (327 Round 4)
     assert (kwargs['party'], kwargs['person'], kwargs['owner']) == ('o', 'user/alice', 'team/t')
     assert seen['dsn'] is None and seen['kwargs']['host'] == '127.0.0.1' and seen['kwargs']['sslmode'] == 'disable'
     assert 's3cret' not in str(seen['kwargs']) and seen['kwargs']['connect_timeout'] == vector.libpq_timeout(opened)
@@ -3509,7 +3509,7 @@ def test_close_while_an_operation_runs_closes_after_it(pg):
         _call(pg, 'info', collection='docs')
 
 
-# ==== Postgres: an explicit isDeleted null (review B20) =========================
+# ==== Postgres: an explicit isDeleted null ====================================
 
 
 def test_pg_an_explicit_null_is_deleted_is_inserted_null_and_a_missing_one_false(pg):
@@ -3577,7 +3577,7 @@ def test_pg_a_database_failure_in_a_transaction_aborts_it(pg):
 
 
 def test_pg_a_timeout_in_a_transaction_is_aborted(pg):
-    # A9: outside a transaction a timeout is 'timeout'; inside, the transaction is aborted and the words say so
+    # Outside a transaction a timeout is 'timeout'; inside, the transaction is aborted and the words say so
     _call(pg, 'begin')
     pg.answers['ORDER BY objectId'] = lambda sql, params: psycopg2.errors.QueryCanceled('canceling statement')
     with pytest.raises(DoorQueryFailure) as failure:
@@ -3744,7 +3744,7 @@ def live_pg_store(monkeypatch):
 
 
 def test_live_postgres_a_read_over_the_cap_answers_overflow_at_once_not_timeout(live_pg_store, monkeypatch):
-    # Egres, round 4: a billion streamed rows of about 103 bytes as text; the running total crosses the 1000-byte
+    # A billion streamed rows of about 103 bytes as text; the running total crosses the 1000-byte
     # cap at row 10. The reader keeps none (as a search drops the rows it leaves out), so each FETCH asks for
     # (1000 - 2) // 200 = 4 rows after the first, and the fourth FETCH (rows 10 to 13) holds the crossing. With the
     # old WHERE on the
@@ -3792,7 +3792,7 @@ def test_live_pgvector_a_search_never_sends_a_row_it_leaves_out(live_pgvector):
 
 
 def test_a_missing_pgvector_says_what_is_missing_and_where_it_is_fixed():
-    # Rod's item 12: no Test at validate, so the first use at run time names the missing extension, not the
+    # There is no Test at validate, so the first use at run time names the missing extension, not the
     # server's bare sentence; the pair: any other refusal is the server's primary message as before
     from types import SimpleNamespace
 
@@ -3811,7 +3811,7 @@ def test_a_missing_pgvector_says_what_is_missing_and_where_it_is_fixed():
     assert vector._pg_message(PgError('permission denied for table t', '42501')) == 'permission denied for table t'
 
 
-# ==== A connection that received a large row is dropped (Doors Audit, H2: libpq's input buffer) ==================
+# ==== A connection that received a large row is dropped (libpq's input buffer) ==================
 
 #: One chunk's content past DROP_CONNECTION_AFTER_ROW_BYTES: its row arrives as one protocol message.
 _LARGE_CONTENT = 'x' * 2_000_000

@@ -154,7 +154,7 @@ def test_the_store_root_is_the_filesystem_stores_own(monkeypatch, tmp_path):
     assert store_root() == tmp_path
 
 
-# ==== create=False: the probe's resolver creates nothing (review E15/P5) ==========
+# ==== create=False: the probe's resolver creates nothing ==========================
 
 
 def test_without_create_a_missing_oss_file_is_not_created_and_no_folder_is_made(tmp_path):

@@ -255,7 +255,7 @@ def clock(monkeypatch):
 
 
 async def test_a_loop_of_allows_on_one_team_is_decided_every_time_and_audited_once(clock):
-    # M5 (failing first: every allow wrote an audit row, so a loop of 100 state requests wrote 100)
+    # Failing first: every allow wrote an audit row, so a loop of 100 state requests wrote 100
     account = _Account(members={'dave': {'team-ops'}})
     for _ in range(100):
         await _decide(account, DAVE_PLAY, DAVE, OPS, '@Ops', 'state')
@@ -317,7 +317,7 @@ async def test_the_allow_memory_is_bounded_and_drops_its_oldest(clock, monkeypat
 
 
 async def test_a_named_team_allow_whose_audit_cannot_be_written_is_refused_until_one_is():
-    # Status, on Doors Audit's report: an allow on another team's data that cannot be audited is refused (fail
+    # An allow on another team's data that cannot be audited is refused (fail
     # closed), in words; its window is forgotten, so every next request tries the audit again and is refused until
     # one is written; then the allow stands and the window starts
     from ai.egress.doors.authorize import AUDIT_UNAVAILABLE
@@ -356,8 +356,8 @@ async def _racing(account, count=2):
 
 
 async def test_concurrent_named_team_requests_are_all_refused_while_the_audit_store_fails(clock):
-    # Status's review 327i M3 (failing first: the key was remembered before the write was awaited, so the second
-    # request saw it and was allowed with no row while the first's write failed)
+    # Failing first: the key was remembered before the write was awaited, so the second request saw it and was
+    # allowed with no row while the first's write failed
     from ai.egress.doors.authorize import AUDIT_UNAVAILABLE
 
     account = _SlowAudit(members={'dave': {'team-ops'}}, audit_fail=True)

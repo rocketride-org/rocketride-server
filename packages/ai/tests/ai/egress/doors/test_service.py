@@ -140,7 +140,7 @@ class FakeBackend:
         self._open = False
         self.rig = rig
         self.threads: Dict[str, str] = {'build': threading.current_thread().name}
-        # cancel() (review HIGH 1): how often it was called, and the event a stuck operation waits on
+        # cancel(): how often it was called, and the event a stuck operation waits on
         self.cancels = 0
         self.cancelled = threading.Event()
         made.append(self)
@@ -157,7 +157,7 @@ class FakeBackend:
             self.rig.gate.wait(10)
             return {'op': op}, None
         if op == 'stuck':
-            # A statement that lifted its own bound (review HIGH 1): it returns only when cancelled
+            # A statement that lifted its own bound: it returns only when cancelled
             self.rig.blocked.append(self)
             if not self.cancelled.wait(10):
                 return {'op': op}, None
@@ -165,7 +165,7 @@ class FakeBackend:
         if op == 'connect_failure':
             raise DoorConnectFailure(CONNECT_FAILURE)
         if op == 'cursor_connect_failure':
-            # A database cursor's own connection failed: the handle's is untouched (review A6's follow-up)
+            # A database cursor's own connection failed: the handle's is untouched
             raise DoorConnectFailure(CONNECT_FAILURE, handle_intact=True)
         if op == 'overflow':
             raise OverflowError('int too large to convert to float')
@@ -176,7 +176,7 @@ class FakeBackend:
             return {'inTransaction': True}, None
         if op in ('commit', 'rollback'):
             if op == 'commit' and self.rig is not None and self in self.rig.stuck:
-                # A COMMIT whose deferred trigger lifted its bound: it returns only when cancelled (review HIGH 1)
+                # A COMMIT whose deferred trigger lifted its bound: it returns only when cancelled
                 self.rig.blocked.append(self)
                 self.cancelled.wait(10)
                 self._open = False
@@ -188,7 +188,7 @@ class FakeBackend:
             self._open = False
             return {'inTransaction': False}, None
         if op == 'execute' and args.get('stuck'):
-            # A long write (review HIGH 1, Rod's decisions item 4 (c)): it returns only when cancelled
+            # A long write (a write has no deadline of the door's): it returns only when cancelled
             self.rig.blocked.append(self)
             if not self.cancelled.wait(10):
                 return {'columns': [], 'rows': [], 'affectedRows': 1}, None
@@ -381,7 +381,7 @@ class Rig:
         self.blocked: List[FakeBackend] = []
         # The backends whose commit is slow, held at commit_gate; committing lists those holding a commit worker
         self.slow: set = set()
-        # The backends whose commit never returns until cancelled (review HIGH 1)
+        # The backends whose commit never returns until cancelled
         self.stuck: set = set()
         self.commit_gate = threading.Event()
         self.committing: List[FakeBackend] = []
@@ -933,7 +933,7 @@ def test_engine_level_work_of_a_self_driven_engine_resolves_through_its_rung(tmp
 
 
 def test_a_persons_callerless_run_opens_a_team_of_theirs_by_id_as_a_named_team(tmp_path):
-    # Rod's items 1/2 (failing first: the listener refused every team id on a person's run with no caller). The
+    # Failing first: the listener refused every team id on a person's run with no caller. The
     # person's teams are read live from the account, the person acts, and the reach is a named team: audited (C23)
     async def run():
         rig = Rig(tmp_path)
@@ -976,7 +976,7 @@ def test_a_persons_callerless_team_id_opens_nothing_on_an_edition_that_cannot_re
 
 
 def test_engine_level_work_on_an_engine_that_does_not_drive_itself_is_refused(tmp_path):
-    # Review A2 (failing first; the self-driven test above is its pair): on a private engine with one
+    # Failing first (the self-driven test above is its pair): on a private engine with one
     # control, binding_control('') names that control and binding_caller('') is None, so an empty
     # correlationId skipped C20 and the credential limits and was served through the control's rung
     async def run():
@@ -1003,7 +1003,7 @@ def _self_driven(rig: Rig) -> FakeEngine:
 
 
 def test_end_binding_with_an_empty_correlation_id_closes_the_engine_level_handles(tmp_path):
-    # Review A15 (failing first): end_binding ignored '', so the engine-level handles lived until idle
+    # Failing first: end_binding ignored '', so the engine-level handles lived until idle
     async def run():
         rig = Rig(tmp_path)
         _self_driven(rig)
@@ -1099,8 +1099,8 @@ class EditionAccount(FakeAccount):
 
 
 def test_a_multi_tenant_account_with_no_override_refuses_every_open(tmp_path):
-    # Status's ruling: the server fails closed by itself. A saas pointer moved ahead of the saas half
-    # of the doors runs an account that never overrode the hooks; its opens are refused, caller or not.
+    # The server fails closed by itself. A server deployed ahead of the account's half of the doors runs an
+    # account that never overrode the hooks; its opens are refused, caller or not.
     # Before: the base hooks allowed every target ('single_tenant') and read every key as unlimited ({})
     async def run():
         rig = Rig(tmp_path, account=EditionAccount(('saas',)))
@@ -1131,7 +1131,7 @@ def test_the_single_tenant_account_opens_as_today(tmp_path):
 
 
 def test_another_engines_binding_is_refused_at_open(tmp_path):
-    # B3: e2 names e1's correlationId with its own token
+    # e2 names e1's correlationId with its own token
     async def run():
         rig = Rig(tmp_path)
         body, _ = await rig.ask('e2', 'gw.open', {'instance': 'i1', 'correlationId': 'c1', 'door': 'database'})
@@ -1159,24 +1159,24 @@ def test_an_end_while_the_door_opens_closes_it_again(tmp_path):
     asyncio.run(run())
 
 
-# ==== B1 to B3 ===================================================================
+# ==== A handle is its binding's alone =============================================
 
 
 def test_a_handle_is_refused_to_another_binding_another_engine_and_after_its_end(tmp_path):
     async def run():
         rig = Rig(tmp_path)
         handle = await rig.open(cid='c1')
-        # B2: this engine's other binding names it
+        # This engine's other binding names it
         body, _ = await rig.ask('e1', 'gw.db.execute', {'correlationId': 'c2', 'handle': handle})
         assert _error(body) == {'class': 'refused', 'kind': KIND_HANDLE_GONE, 'message': HANDLE_REFUSED}
-        # B3: another engine names it with the right binding
+        # Another engine names it with the right binding
         body, _ = await rig.ask('e2', 'gw.db.execute', {'correlationId': 'c1', 'handle': handle})
         assert _error(body)['kind'] == KIND_HANDLE_GONE
         # Neither closed it
         body, _ = await rig.ask('e2', 'gw.close', {'correlationId': 'c1', 'handle': handle})
         assert _error(body)['kind'] == KIND_HANDLE_GONE
         assert not rig.made[-1].closed and rig.made[-1].calls == []
-        # B1: used after its pipe ended
+        # Used after its pipe ended
         rig.service.end_binding_now('e1', 'c1')
         await rig.settle()
         body, _ = await rig.ask('e1', 'gw.db.execute', {'correlationId': 'c1', 'handle': handle})
@@ -1273,7 +1273,7 @@ def test_one_handles_operations_run_one_at_a_time(tmp_path):
         ('bad_argument', {'class': 'refused', 'message': 'gw.db.bad_argument: maxRows is a whole number up to 25000'}),
         ('refuse', {'class': 'refused', 'message': 'the backend refuses this'}),
         ('connect_failure', {'class': 'refused', 'message': CONNECT_FAILURE}),
-        # Review A13 (failing first): an argument error that is not a ValueError was a transport failure
+        # Failing first: an argument error that is not a ValueError was a transport failure
         ('overflow', {'class': 'refused', 'message': 'gw.db.overflow: int too large to convert to float'}),
         (
             'type_error',
@@ -1303,7 +1303,7 @@ def test_error_replies_carry_their_class_and_never_the_failures_text(tmp_path, o
 @pytest.mark.parametrize('raised', ['memory', 'query', 'refused', 'argument', 'crash'])
 def test_an_answered_failure_keeps_nothing_its_frames_held_with_the_cycle_collector_off(tmp_path, door, prefix, raised):
     """
-    Doors Audit, H2 on 327: a refused graph collect kept its 34 MiB raw row until the cycle collector ran.
+    A refused graph collect kept its raw row until the cycle collector ran.
 
     A failure's traceback keeps the frames it passed, with their locals;
     asyncio's future keeps the failure, and _wait_on's frame keeps the
@@ -1354,7 +1354,7 @@ def test_an_answered_failure_keeps_nothing_its_frames_held_with_the_cycle_collec
     ],
 )
 def test_only_a_connect_failure_drops_the_targets_dsn(tmp_path, op, forgets):
-    # Review A6 + A13 (failing first both ways): a DoorConnectFailure, a DoorRefusal, was re-raised before
+    # Failing first both ways: a DoorConnectFailure, a DoorRefusal, was re-raised before
     # the DSN was dropped, while any other failure (an OverflowError from timeout=10**400 among them)
     # dropped it
     async def run():
@@ -1366,7 +1366,7 @@ def test_only_a_connect_failure_drops_the_targets_dsn(tmp_path, op, forgets):
     asyncio.run(run())
 
 
-# ==== A target that cannot be reached (review A6) ================================
+# ==== A target that cannot be reached ============================================
 
 
 def test_a_connect_failure_at_open_is_refused_and_the_next_open_resolves_the_dsn_again(tmp_path):
@@ -1387,7 +1387,7 @@ def test_a_connect_failure_at_open_is_refused_and_the_next_open_resolves_the_dsn
 
 
 def test_any_other_failure_at_open_keeps_the_dsn_and_says_nothing_of_the_driver(tmp_path):
-    # The pair of the test above: only DoorConnectFailure drops the DSN (review A13)
+    # The pair of the test above: only DoorConnectFailure drops the DSN
     async def run():
         rig = Rig(tmp_path, environ=BROKER)
         rig.fail_builds.append(RuntimeError('connection to server at "pg-tenant.internal" (10.4.2.17), port 6432'))
@@ -1435,8 +1435,8 @@ def test_a_connect_failure_with_a_transaction_open_names_the_rollback_next(tmp_p
 
 
 def test_a_cursors_own_connect_failure_keeps_the_handle_and_its_transaction(tmp_path):
-    # Review A6's follow-up (failing first: any DoorConnectFailure unhooked the handle, so a cursor that could
-    # not log in, after a rotated password, rolled back the handle's healthy transaction). The test above is
+    # Failing first: any DoorConnectFailure unhooked the handle, so a cursor that could not log in, after a
+    # rotated password, rolled back the handle's healthy transaction. The test above is
     # its pair: the handle's own connect failure (handle_intact False) still closes it, naming the rollback
     async def run():
         rig = Rig(tmp_path, environ=BROKER)
@@ -1486,7 +1486,7 @@ def test_an_unknown_command_and_a_second_hello_are_refused(tmp_path):
     asyncio.run(run())
 
 
-# ==== The doors' own pools, and an operation's turn on them (review A4) ==========
+# ==== The doors' own pools, and an operation's turn on them ======================
 
 
 def test_door_work_runs_on_the_doors_own_pools_never_the_loops_default_one(tmp_path):
@@ -1528,7 +1528,7 @@ def test_a_close_runs_while_every_door_worker_is_busy(tmp_path):
 
 
 def test_an_engines_cap_is_half_the_pool(tmp_path):
-    # Status's ruling: derived from DOORS_WORKERS, so one engine never holds more than half the pool
+    # Derived from DOORS_WORKERS, so one engine never holds more than half the pool
     assert MAX_ENGINE_OPERATIONS == DOORS_WORKERS // 2
     assert Rig(tmp_path).service._max_operations == MAX_ENGINE_OPERATIONS
     assert Rig(tmp_path, workers=6).service._max_operations == 3
@@ -1543,7 +1543,7 @@ def _blocks(rig: Rig, engine: str, cids: List[str], handles: List[str]) -> List[
 
 
 def test_twenty_operations_of_one_engine_all_run_and_none_is_refused(tmp_path):
-    # Status's ruling (failing first: past the cap the operation was refused): a shared engine serves
+    # Failing first: past the cap the operation was refused. A shared engine serves
     # unbounded bindings, so an operation past the cap waits its turn
     async def run():
         rig = Rig(tmp_path)
@@ -1640,8 +1640,8 @@ def test_a_waiter_of_an_engine_at_its_cap_never_holds_up_another_engines(tmp_pat
 
 def test_a_wait_past_its_timeout_is_busy_and_never_runs_late(tmp_path):
     # Failing first twice: the operation past the cap was refused; then one that waited its whole timeout was
-    # answered KIND_TIMEOUT, which the node's door reads as ending its transaction though nothing ran (review
-    # N1). Now it is KIND_BUSY ('busy'): it never ran, and the handle's transaction is unchanged
+    # answered KIND_TIMEOUT, which the node's door reads as ending its transaction though nothing ran.
+    # Now it is KIND_BUSY ('busy'): it never ran, and the handle's transaction is unchanged
     async def run():
         rig = Rig(tmp_path)
         cids = rig.admit('e1', MAX_ENGINE_OPERATIONS + 1)
@@ -1679,20 +1679,20 @@ _PREFIX = {'database': 'gw.db', 'vector': 'gw.vec'}
     [
         ('database', 'commit', {}, _COMMIT_THREADS),
         ('database', 'rollback', {}, _CLOSE_THREADS),
-        # A bare COMMIT or ROLLBACK through execute is the backend's own commit or rollback (d9551fbb68)
+        # A bare COMMIT or ROLLBACK through execute is the backend's own commit or rollback
         ('database', 'execute', {'sql': 'COMMIT'}, _COMMIT_THREADS),
         ('database', 'execute', {'sql': 'rollback work;'}, _CLOSE_THREADS),
-        # The vector door holds a transaction too (review N1, its vector half)
+        # The vector door holds a transaction too
         ('vector', 'commit', {}, _COMMIT_THREADS),
         ('vector', 'rollback', {}, _CLOSE_THREADS),
     ],
 )
 def test_a_commit_or_rollback_runs_at_once_while_its_engine_sits_at_its_cap(tmp_path, door, op, args, pool):
-    # Review N1 (failing first: a commit or rollback took its turn behind the engine's cap, and one that waited
-    # it out was answered as a timeout, which the node's door reads as the transaction's end while the server's
-    # stayed open; then, for the vector door, its commit and rollback still did: only the database door's were
-    # judged ending). It frees what it holds, so it never takes a turn in the work line: a rollback runs on the
-    # close pool, a commit on the commit pool (review N4), neither counted against the engine's work cap
+    # Failing first: a commit or rollback took its turn behind the engine's cap, and one that waited it out was
+    # answered as a timeout, which the node's door reads as the transaction's end while the server's stayed
+    # open; then, for the vector door, its commit and rollback still did: only the database door's were judged
+    # ending. It frees what it holds, so it never takes a turn in the work line: a rollback runs on the
+    # close pool, a commit on the commit pool, neither counted against the engine's work cap
     async def run():
         rig = Rig(tmp_path, workers=4, max_operations=1)
         h1 = await rig.open(cid='c1')
@@ -1751,7 +1751,7 @@ def test_which_operations_end_a_transaction(op, sql, lane):
 
     args = {} if sql is None else {'sql': sql}
     assert _ending('database', op, args, 'postgresql') == lane
-    # The vector door's own commit and rollback end its transaction (review N1); it runs no SQL text
+    # The vector door's own commit and rollback end its transaction; it runs no SQL text
     assert _ending('vector', op, args, 'postgresql') == (lane if sql is None else '')
     # The graph door has no transaction to end (C9)
     assert _ending('graph', op, args, 'postgresql') == ''
@@ -1759,8 +1759,8 @@ def test_which_operations_end_a_transaction(op, sql, lane):
 
 
 def test_a_close_takes_its_handles_waiting_operation_out_of_the_line(tmp_path):
-    # Review N1 (failing first: gw.close waited for the handle's lock, held by its operation waiting its turn
-    # behind the engine's cap, so the close, and its rollback, waited up to that operation's whole timeout)
+    # Failing first: gw.close waited for the handle's lock, held by its operation waiting its turn behind the
+    # engine's cap, so the close, and its rollback, waited up to that operation's whole timeout
     async def run():
         rig = Rig(tmp_path, workers=4, max_operations=1)
         h1 = await rig.open(cid='c1')
@@ -1788,7 +1788,7 @@ def test_a_close_takes_its_handles_waiting_operation_out_of_the_line(tmp_path):
     asyncio.run(run())
 
 
-# ==== Commits: a pool of their own, an engine's share of it (review N4) ===========
+# ==== Commits: a pool of their own, an engine's share of it ======================
 
 
 async def _in_transaction(rig: Rig, engine: str, count: int, door: str = 'database') -> List[Tuple[str, str, Any]]:
@@ -1806,8 +1806,8 @@ async def _in_transaction(rig: Rig, engine: str, count: int, door: str = 'databa
 
 
 def test_slow_commits_of_one_engine_never_hold_another_engines_commit_or_anyones_rollback_or_close(tmp_path):
-    # Review N4 (failing first: commits ran on the close pool, DOORS_CLOSE_WORKERS = 4, with no engine's share, so
-    # four slow commits of one engine held every engine's commits, rollbacks, closes and sweeps until they ended)
+    # Failing first: commits ran on the close pool, DOORS_CLOSE_WORKERS = 4, with no engine's share, so four
+    # slow commits of one engine held every engine's commits, rollbacks, closes and sweeps until they ended
     async def run():
         rig = Rig(tmp_path)
         assert rig.service._max_commits == MAX_ENGINE_COMMITS == 2 and DOORS_COMMIT_WORKERS == 16
@@ -1858,14 +1858,14 @@ def test_slow_commits_of_one_engine_never_hold_another_engines_commit_or_anyones
         # The commit pool as it is: two engines' slow commits leave the third's a slot
         ({}, True),
         # The pair, the old constants (eight threads, a share of four): two engines filled the pool, and the third's
-        # commit waited behind slow commits it had no part in (review N4 round 4)
+        # commit waited behind slow commits it had no part in
         ({'commit_workers': 8, 'max_commits': 4}, False),
     ],
 )
 def test_two_engines_slow_commits_never_starve_a_third_engines_commit(tmp_path, options, third_runs):
-    # Review N4 round 4 (failing first: E1 and E2 each sent four deferred-constraint commits that ran for minutes;
-    # at eight threads and a share of four they held the whole commit pool, and E3's commit was answered busy when
-    # its own timeout ran out)
+    # Failing first: E1 and E2 each sent four deferred-constraint commits that ran for minutes; at eight threads
+    # and a share of four they held the whole commit pool, and E3's commit was answered busy when its own timeout
+    # ran out
     async def run():
         rig = Rig(tmp_path, **options)
         rig.engines['e3'] = FakeEngine()
@@ -1902,7 +1902,7 @@ def test_two_engines_slow_commits_never_starve_a_third_engines_commit(tmp_path, 
 
 
 def test_an_engines_commits_past_its_share_leave_the_rest_of_the_commit_pool_to_other_engines(tmp_path):
-    # Review N4, the share (the pair of the test above's other engine: with a pool of four and no share, four slow
+    # The share (the pair of the test above's other engine: with a pool of four and no share, four slow
     # commits of e1 took every commit worker, and e2's commit waited behind them)
     async def run():
         rig = Rig(tmp_path, commit_workers=4)
@@ -1925,7 +1925,7 @@ def test_an_engines_commits_past_its_share_leave_the_rest_of_the_commit_pool_to_
 
 
 def test_a_commit_that_waits_out_its_timeout_for_a_slot_is_busy_never_ran_and_its_transaction_stays_open(tmp_path):
-    # Review N4: a commit's wait for a slot is bounded only by its own timeout; past it the commit never ran, and it
+    # A commit's wait for a slot is bounded only by its own timeout; past it the commit never ran, and it
     # is answered busy, the one kind rocketlib reads as ending nothing, in words saying the transaction is still
     # open (the pair: answered as anything else, rocketlib would take the transaction for ended)
     async def run():
@@ -1957,7 +1957,7 @@ def test_a_commit_that_waits_out_its_timeout_for_a_slot_is_busy_never_ran_and_it
 
 
 def test_a_close_takes_its_handles_commit_out_of_the_commit_line(tmp_path):
-    # Review N4 with N1: a commit waiting for a slot holds its handle's lock; the handle's close takes it out of the
+    # A commit waiting for a slot holds its handle's lock; the handle's close takes it out of the
     # line (answered handle_gone, never run) and rolls back at once, never waiting behind the slow commits
     async def run():
         rig = Rig(tmp_path, commit_workers=2, max_commits=1)
@@ -2006,7 +2006,7 @@ def test_an_operation_waits_its_own_timeout_or_its_doors_default(door, op, args,
     assert _wait_seconds(door, op, args) == seconds
 
 
-# ==== One handle per key, and the binding's caps (review A10) ====================
+# ==== One handle per key, and the binding's caps =================================
 
 
 def test_a_second_open_of_one_binding_door_and_scope_answers_the_handle_already_open(tmp_path):
@@ -2016,7 +2016,7 @@ def test_a_second_open_of_one_binding_door_and_scope_answers_the_handle_already_
         h1 = await rig.open()
         assert await rig.open() == h1
         assert len(rig.made) == 1 and rig.service.open_handles('e1') == 1
-        # With no transaction open, the handle answered again keeps its backend (review A8's pair)
+        # With no transaction open, the handle answered again keeps its backend (the pair of the test below)
         assert not rig.made[0].closed
         # Another scope word, door or binding is another handle (the pair)
         others = {await rig.open(scope='@team'), await rig.open(door='vector'), await rig.open(cid='c2')}
@@ -2030,9 +2030,9 @@ def test_a_second_open_of_one_binding_door_and_scope_answers_the_handle_already_
 
 
 def test_an_open_of_a_key_whose_handle_holds_a_transaction_rolls_it_back_and_answers_a_fresh_state(tmp_path):
-    # Review A8 (failing first: the second gw.open answered the same handle with its transaction still open,
-    # and its reply carried no inTransaction, so after a lost begin reply and a lost close the node's next
-    # execute joined the stale transaction). The node opens a key again only when it lost its handle
+    # Failing first: the second gw.open answered the same handle with its transaction still open, and its reply
+    # carried no inTransaction, so after a lost begin reply and a lost close the node's next execute joined the
+    # stale transaction. The node opens a key again only when it lost its handle
     async def run():
         rig = Rig(tmp_path)
         handle = await rig.open()
@@ -2059,7 +2059,7 @@ def test_an_open_of_a_key_whose_handle_holds_a_transaction_rolls_it_back_and_ans
 
 
 def test_a_reopen_of_a_stale_transaction_commits_nothing_on_the_real_database_door(tmp_path):
-    # Review A8 on the real database door over alice's OSS SQLite file: the write inside the transaction the
+    # The same on the real database door over alice's OSS SQLite file: the write inside the transaction the
     # opener lost is rolled back, never committed (failing first: the old handle answered with it still open,
     # and the next commit through the handle committed the stale write)
     async def run():
@@ -2089,12 +2089,12 @@ def test_a_reopen_of_a_stale_transaction_commits_nothing_on_the_real_database_do
     asyncio.run(run())
 
 
-# ==== One handle per door object (review N3) =====================================
+# ==== One handle per door object =================================================
 
 
 def test_two_door_objects_of_one_binding_door_and_scope_hold_two_handles_and_keep_their_own_transactions(tmp_path):
-    # Review N3 (failing first: the key had no instance, so node B's first open of the same binding, door and scope
-    # answered node A's handle and, A8, rolled A's open transaction back)
+    # Failing first: the key had no instance, so node B's first open of the same binding, door and scope
+    # answered node A's handle and, as a reopen of a key does, rolled A's open transaction back
     async def run():
         rig = Rig(tmp_path)
         a = await rig.open(instance='node-a')
@@ -2115,7 +2115,8 @@ def test_two_door_objects_of_one_binding_door_and_scope_hold_two_handles_and_kee
         assert body == {'inTransaction': False}
         assert [op for op, _, _ in a_backend.calls] == ['begin', 'execute', 'execute', 'commit']
 
-        # The pair (A8 kept): A's OWN reopen of its key, having lost its handle, still rolls its transaction back
+        # The pair (a reopen still rolls back): A's OWN reopen of its key, having lost its handle, still rolls its
+        # transaction back
         await rig.ask('e1', 'gw.db.begin', {'correlationId': 'c1', 'handle': a})
         assert await rig.open(instance='node-a') == a
         assert a_backend.closed and not a_backend.in_transaction
@@ -2125,9 +2126,9 @@ def test_two_door_objects_of_one_binding_door_and_scope_hold_two_handles_and_kee
 
 
 def test_two_nodes_on_the_real_database_door_commit_exactly_their_own_writes(tmp_path):
-    # Review N3 on the real database door over alice's OSS SQLite file (failing first: B's first read opened A's
-    # key and rolled A back, so A's INSERT(1) was lost, its INSERT(2) committed alone as a unit of its own, and
-    # A's commit failed no_transaction: a partial transaction)
+    # On the real database door over alice's OSS SQLite file (failing first: B's first read opened A's key and
+    # rolled A back, so A's INSERT(1) was lost, its INSERT(2) committed alone as a unit of its own, and A's
+    # commit failed no_transaction: a partial transaction)
     async def run():
         rig = Rig(tmp_path)
         rig.service._backends.pop('database')
@@ -2161,7 +2162,7 @@ def test_two_nodes_on_the_real_database_door_commit_exactly_their_own_writes(tmp
     [None, '', 7, ['i1'], 'x' * 65, 'node/a', 'node a', 'nöde', '../i1'],
 )
 def test_an_open_with_no_instance_or_one_not_of_its_shape_is_refused_naming_it(tmp_path, instance):
-    # Review N3: the key names the door object, so an open that names none is refused before anything is asked
+    # The key names the door object, so an open that names none is refused before anything is asked
     async def run():
         rig = Rig(tmp_path)
         arguments = {'correlationId': 'c1', 'door': 'database', 'scope': ''}
@@ -2188,8 +2189,8 @@ def test_an_instance_of_its_shape_is_accepted(tmp_path, instance):
 
 
 def test_the_handle_caps_hold_a_pipeline_of_many_door_nodes(tmp_path):
-    # Review N3 (failing first: MAX_BINDING_HANDLES was 24, three doors by eight words, so with one handle per door
-    # object a pipeline of nine nodes using all three doors was refused): sixteen nodes, each using all three doors
+    # Failing first: MAX_BINDING_HANDLES was 24, three doors by eight words, so with one handle per door object
+    # a pipeline of nine nodes using all three doors was refused. Sixteen nodes, each using all three doors
     # on two scopes, open every handle at the default caps
     async def run():
         rig = Rig(tmp_path)
@@ -2209,7 +2210,7 @@ def test_the_handle_caps_hold_a_pipeline_of_many_door_nodes(tmp_path):
 
 
 def test_one_door_object_past_max_instance_handles_is_refused_and_another_still_opens(tmp_path):
-    # Review N3: one instance may not take its binding's whole cap
+    # One instance may not take its binding's whole cap
     async def run():
         rig = Rig(tmp_path, max_instance_handles=2)
         first = await rig.open(instance='i1')
@@ -2229,7 +2230,7 @@ def test_one_door_object_past_max_instance_handles_is_refused_and_another_still_
 
 
 def test_engine_level_handles_are_one_per_door_object_too(tmp_path):
-    # Review N3: the engine-level work ('') of a self-driven engine keys on the instance as a binding does
+    # The engine-level work ('') of a self-driven engine keys on the instance as a binding does
     async def run():
         rig = Rig(tmp_path)
         _self_driven(rig)
@@ -2257,7 +2258,7 @@ def test_two_opens_of_one_key_at_once_leave_one_handle(tmp_path):
 
 
 def test_an_engine_opens_a_handle_for_every_binding_it_serves(tmp_path):
-    # Status's ruling (failing first: the per-engine cap, 128, refused the 129th): a shared engine serves
+    # Failing first: the per-engine cap, 128, refused the 129th. A shared engine serves
     # unbounded bindings, and no binding's door is refused for the others'
     async def run():
         rig = Rig(tmp_path)
@@ -2364,7 +2365,7 @@ def test_a_result_past_max_binding_parked_bytes_is_refused_naming_the_limit(tmp_
         await rig.ask('e1', 'gw.db.commit', {'correlationId': 'c1', 'handle': h2})
         assert rig.service.parked_bytes('e1', 'c1') == 0
         # The other binding's unread pages go with the service's stop: nothing stays counted in the process's byte
-        # pool after the test (327j: the leak hunt found these 374 bytes left behind)
+        # pool after the test (otherwise 374 bytes stayed behind)
         await rig.service.aclose()
         assert rig.service.parked_bytes('e1') == 0
 
@@ -2459,8 +2460,8 @@ def test_rows_within_one_page_are_answered_whole(tmp_path):
 
 
 def test_a_single_row_over_one_page_is_answered_whole_with_no_cursor(tmp_path):
-    # Doors Audit DA-20 (failing first: the row was its own only page, answered with a cursor to a page that did
-    # not exist, which gw.page then refused, so every read of one row over PAGE_BYTES failed)
+    # Failing first: the row was its own only page, answered with a cursor to a page that did
+    # not exist, which gw.page then refused, so every read of one row over PAGE_BYTES failed
     async def run():
         rig = Rig(tmp_path, page_bytes=200)
         handle = await rig.open()
@@ -2473,7 +2474,7 @@ def test_a_single_row_over_one_page_is_answered_whole_with_no_cursor(tmp_path):
 
 
 def test_gw_page_on_the_handles_own_cursor_with_nothing_behind_it_answers_the_end(tmp_path):
-    # Doors Audit DA-20, the reader's side (failing first: refused, so a reader following a cursor with nothing
+    # The reader's side (failing first: refused, so a reader following a cursor with nothing
     # behind it failed the whole operation): the end of the result, once; a wrong cursor is still refused
     async def run():
         rig = Rig(tmp_path, page_bytes=200)
@@ -2526,8 +2527,8 @@ def test_an_idle_handle_with_no_transaction_reopens_transparently(tmp_path):
 
 @pytest.mark.parametrize('scope', ['=team/team-dev', '@team', '@org'])
 def test_a_busy_handle_on_a_scope_the_caller_may_lose_is_decided_again_every_window_of_use(tmp_path, scope):
-    # Status's review 327i M4 (failing first: decided at the open and at a reopen after 600 s idle only, so a
-    # removed member kept a busy handle on the team's database for the binding's life)
+    # Failing first: decided at the open and at a reopen after 600 s idle only, so a removed member kept a busy
+    # handle on the team's database for the binding's life
     from ai.egress.doors.service import REDECIDE_SECONDS
 
     async def run():
@@ -2699,7 +2700,7 @@ def test_aclose_closes_every_handle(tmp_path):
 
 
 def test_the_stop_closes_what_an_end_left_waiting_so_every_transaction_rolls_back(tmp_path):
-    # Review A12 (failing first): the stop cancelled the close an end had started before it ran, and
+    # Failing first: the stop cancelled the close an end had started before it ran, and
     # that handle had already left the registry, so its backend was never closed and its slot never given back
     async def run():
         rig = Rig(tmp_path)
@@ -2716,7 +2717,7 @@ def test_the_stop_closes_what_an_end_left_waiting_so_every_transaction_rolls_bac
 
 
 def test_the_stop_closes_a_handle_whose_operation_still_runs_once_its_bound_passes(tmp_path):
-    # Review A12 (failing first): the stop waited on the handle's lock for as long as its operation ran
+    # Failing first: the stop waited on the handle's lock for as long as its operation ran
     async def run():
         rig = Rig(tmp_path, shutdown_seconds=0.2)
         handle = await rig.open()
@@ -2830,7 +2831,7 @@ def test_door_target_names_how_the_scope_was_reached(owner_kind, caller, word, h
     ],
 )
 def test_a_deployments_target_carries_its_controls_owner(fields, scope, word, owner):
-    # C3 (Revenue's account hook; failing first: the target named the scope's owner only, so the hook had to
+    # C3 (the account's hook; failing first: the target named the scope's owner only, so the hook had to
     # look the control up to check a 'deployment' target against the control's own owner)
     target = door_target(_control(**fields), None, scope, word, 'database', {})
     assert target['how'] == 'deployment'
@@ -2867,7 +2868,7 @@ def test_the_targets_owner_is_the_controls_never_the_scopes_and_empty_when_it_na
     ],
 )
 def test_the_target_names_the_person_the_binding_acts_for_by_kind(fields, caller, person):
-    # 327, Round 3, H3: the byte pool's share binds per person as well as per org, so one person acting in many
+    # The byte pool's share binds per person as well as per org, so one person acting in many
     # orgs gets one share; the person is a kinded id, so a user, a team and an org never share one by accident
     assert service_module.door_person(_control(**fields), caller) == person
 
@@ -2895,7 +2896,7 @@ def test_a_binding_that_names_no_one_is_its_controls_own_person_never_empty():
     ],
 )
 def test_the_target_names_the_pipelines_owner_by_kind(fields, caller, owner):
-    # 327 Round 4, M2: the byte pool caps the pipeline's owner too, so one node's code called from many orgs is
+    # The byte pool caps the pipeline's owner too, so one node's code called from many orgs is
     # bounded as one; the owner is the control's, never the caller's
     assert service_module.door_owner(_control(**fields)) == owner
 
@@ -2909,7 +2910,7 @@ def test_a_control_that_names_no_owner_is_its_own_owner_never_empty():
 
 
 def test_the_watchdogs_cancel_names_the_operation_running_when_it_fired():
-    # Review part 3, L4: the watchdog's cancel runs on a thread of its own and could land on the next operation;
+    # The watchdog's cancel runs on a thread of its own and could land on the next operation;
     # a backend that numbers its operations is asked which runs when the watchdog fires, and only that one is cut
     calls: List[Any] = []
     done = threading.Event()
@@ -2938,7 +2939,7 @@ def test_the_watchdogs_cancel_names_the_operation_running_when_it_fired():
     assert not done.wait(0.2) and calls == []
 
 
-# ==== Review HIGH 1: one deadline per operation, a watchdog, and closes that never wait for ever ==========
+# ==== One deadline per operation, a watchdog, and closes that never wait for ever ==========
 
 
 def _stuck(rig: Rig, handle: str, cid: str = 'c1', **args: Any) -> 'asyncio.Future':
@@ -2987,7 +2988,7 @@ def test_an_operation_cancelled_inside_a_transaction_names_the_rollback(tmp_path
 
 def test_a_commit_that_never_returns_is_cancelled(tmp_path, monkeypatch):
     # A COMMIT whose deferred trigger lifted its bound: a commit names no timeout, so its deadline is the commit's
-    # own bound (database.COMMIT_TIMEOUT, Egres round 12 F2), shortened here
+    # own bound (database.COMMIT_TIMEOUT), shortened here
     monkeypatch.setattr('ai.egress.doors.database.COMMIT_TIMEOUT', 0.2)
 
     async def run():
@@ -3047,7 +3048,7 @@ def test_the_run_deadline_is_the_operations_own_timeout_and_a_reflections_whole_
     assert _run_seconds('database', 'commit', {}, LANE_COMMIT) == max(MAX_TIMEOUT, MAX_EXECUTE_TIMEOUT)
     assert _run_seconds('database', 'schema', {}) == SCHEMA_TOTAL_SECONDS
     assert _wait_seconds('database', 'schema', {}) == SCHEMA_TIMEOUT
-    # A write (every database execute but a bare transaction verb) has none of the door's: Rod's item 4 (c)
+    # A write (every database execute but a bare transaction verb) has none of the door's, by decision
     assert WRITE_DEADLINE is None
     assert _run_seconds('database', 'execute', {'timeout': 7}) is None
     assert _run_seconds('database', 'execute', {'sql': 'COMMIT'}, LANE_COMMIT) == max(MAX_TIMEOUT, MAX_EXECUTE_TIMEOUT)
@@ -3068,7 +3069,7 @@ def _stuck_write(rig: Rig, handle: str, **args: Any) -> 'asyncio.Future':
 
 @pytest.mark.parametrize('how', ['close', 'end_binding'])
 def test_a_write_has_no_deadline_of_the_doors_own_and_ends_with_its_request(tmp_path, how):
-    # Rod's decisions item 4 (c): a write runs past the read deadline (and its own timeout's watchdog: none), and
+    # A write runs past the read deadline (and its own timeout's watchdog: none), and
     # lives exactly as long as its request: gw.close and its binding's end cancel it, promptly
     async def run():
         rig = Rig(tmp_path, watchdog_grace=0.0)
@@ -3104,7 +3105,7 @@ def test_a_write_is_cut_at_the_write_deadline_when_one_is_named(tmp_path, monkey
     asyncio.run(run())
 
 
-# ==== Reviews HIGH 2, 14: a backend counts its transactions by its binding ========================
+# ==== A backend counts its transactions by its binding ========================
 
 
 def test_a_backend_is_built_for_its_binding(tmp_path):
@@ -3118,14 +3119,14 @@ def test_a_backend_is_built_for_its_binding(tmp_path):
         assert first.target.key == second.target.key
         assert (first.target.holder, second.target.holder) == ('e1:c1', 'e1:c2')
         assert first.target.slot_key == 'binding:e1:c1' and second.target.slot_key != first.target.slot_key
-        # 327, Round 3, H3: the backend's target names who the binding acts for (its caller, alice), never ''
+        # The backend's target names who the binding acts for (its caller, alice), never ''
         assert first.target.person == second.target.person == 'user/alice'
 
     asyncio.run(run())
 
 
 # =============================================================================
-# Rows kept as their JSON (327, M1): framed and paged as they are, never parsed
+# Rows kept as their JSON: framed and paged as they are, never parsed
 # =============================================================================
 
 _RAW_ROWS = [
@@ -3156,7 +3157,7 @@ def test_a_row_kept_as_its_json_is_framed_byte_for_byte_as_the_parsed_row_would_
 
 
 def test_a_header_with_no_row_kept_as_json_is_framed_a_member_at_a_time_as_json_dumps_writes_it():
-    # DA-13 (M6): a plain reply (a vector door's list) was one json.dumps of the whole header, its str and its bytes
+    # A plain reply (a vector door's list) was one json.dumps of the whole header, its str and its bytes
     # held at once; it is written a member at a time now, to the same bytes, and no piece is the whole body
     from ai.egress.doors import encode_parts
 

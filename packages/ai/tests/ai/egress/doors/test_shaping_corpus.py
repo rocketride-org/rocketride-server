@@ -22,9 +22,9 @@
 # =============================================================================
 
 """
-Tests for the database door's shaping from wire text (review M1, E-C9): byte for byte today's encoder.
+Tests for the database door's shaping from wire text: byte for byte today's encoder.
 
-Today (0fe6790045) a PostgreSQL value reached the node as psycopg2's caster
+Until now a PostgreSQL value reached the node as psycopg2's caster
 built it from the wire text, written by the wire's codec (``encode_value``)
 and json (compact, ``ensure_ascii=False``). The door now writes each value's
 JSON straight from its text (:class:`ai.egress.doors.database._Plan`). Every
@@ -139,7 +139,7 @@ def _casters(cursor: Any) -> Dict[int, Any]:
 
 def _today(oid: int, text: str, cursor: Any) -> Tuple[str, Optional[str]]:
     """
-    Today's reply JSON for one wire text: psycopg2's caster, then the codec, then json (0fe6790045's path).
+    Today's reply JSON for one wire text: psycopg2's caster, then the codec, then json (the caster path).
 
     Returns:
         ``('ok', json)``, or ``('refused', None)`` where the caster (or the codec) refused the text.
@@ -406,7 +406,7 @@ def test_each_value_is_todays_reply_byte_for_byte(case, offline_cursor):
     expected = _today(oid, text, offline_cursor)
     got = _door(oid, text, offline_cursor)
     if expected[0] == 'ok' and got[0] == 'ok' and _holds_a_key_twice(text):
-        # Review part 3, M1: a json object holding a key twice is written with every member (nothing kept per key),
+        # A json object holding a key twice is written with every member (nothing kept per key),
         # so its bytes are not today's; the node's reading of them is: json.loads keeps the last value in the first
         # key's place, as the caster did, and the codec reads the same value from both
         assert decode_value(json.loads(got[1])) == decode_value(json.loads(expected[1])), (oid, text)
@@ -452,7 +452,7 @@ def test_the_mutation_pairs_the_text_alone_is_not_todays_reply(offline_cursor):
         (701, '100000'),
         (3802, '{"a": 1, "b": [1, 2]}'),
         (114, ' { "a" : 1 } '),
-        # Not '{"a":1,"a":2}': since review part 3, M1 a key given twice is written with every member, as its text
+        # Not '{"a":1,"a":2}': a key given twice is written with every member, as its text
         # (the node's json.loads reads the last value in the first key's place, as develop's caster did); the
         # corpus compares such texts by decoded value (_holds_a_key_twice)
         (114, '{"$date":"x"}'),
@@ -477,20 +477,20 @@ def test_a_row_is_todays_row_in_both_row_modes_duplicate_columns_included(offlin
     )
     values = [casters[oid](text, offline_cursor) for oid, text in rows]
     for names in (['a', 'b', 'c', 'd', 'e'], ['x', 'x', 'é', 't\tab', 'x']):
-        # _as_row takes the fragments (it lets them go once joined, DA-13): each call is given its own list
+        # _as_row takes the fragments (it lets them go once joined): each call is given its own list
         written, size = database._as_row(database._Frags(frags), 0, names, 0, 'object')
         expected = json.dumps(encode_value(dict(zip(names, values))), ensure_ascii=False, separators=(',', ':'))
         assert written == expected.encode('utf-8') and size == len(written)
     written, _ = database._as_row(database._Frags(frags), 0, [], 0, 'array')
     assert written == json.dumps(encode_value(values), ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-    # The reply keeps the row as its bytes (RawJSON, M1), framed verbatim: the node reads back the same JSON
+    # The reply keeps the row as its bytes (RawJSON), framed verbatim: the node reads back the same JSON
     replied = database._reply_rows([written])
     assert [type(row) for row in replied] == [RawJSON] and replied == [written]
     assert [json.loads(row) for row in replied] == [json.loads(written)]
 
 
 def test_a_numeric_array_is_written_with_no_object_kept_per_element(offline_cursor):
-    # Review M1: a numeric[] of a million elements was a million Decimals (about 240 bytes each against 17 of JSON)
+    # Failing first: a numeric[] of a million elements was a million Decimals (about 240 bytes each against 17 of JSON)
     # before its row was sized. Written from its text, the peak is the output and one slice of pieces
     text = '{' + ','.join(str(n % 10) for n in range(1_000_000)) + '}'
     casters = _casters(offline_cursor)
@@ -515,7 +515,7 @@ def test_a_numeric_array_is_written_with_no_object_kept_per_element(offline_curs
 
 
 def test_a_jsonb_of_many_empty_arrays_is_written_with_no_object_kept_per_element(offline_cursor):
-    # Review M1: jsonb [[],[],...] is 3 bytes an element on the wire and 64 bytes of Python list each
+    # jsonb [[],[],...] is 3 bytes an element on the wire and 64 bytes of Python list each
     text = '[' + ', '.join(['[]'] * 500_000) + ']'
     casters = _casters(offline_cursor)
     plan = database._plan(3802, casters[3802], casters)
@@ -545,7 +545,7 @@ def test_a_value_past_its_room_stops_as_it_is_written(offline_cursor):
 
 
 def test_a_type_with_no_shaper_is_its_casters_up_to_a_mib_of_text(offline_cursor):
-    # E-C9: a caster the door has no shaper for (none psycopg2 or SQLAlchemy registers) converts one value at a time,
+    # A caster the door has no shaper for (none psycopg2 or SQLAlchemy registers) converts one value at a time,
     # and only a text of at most CASTER_TEXT_MAX; a longer one is past the cap
     seen = []
 
@@ -648,7 +648,7 @@ def test_live_every_type_in_pg_type_with_a_caster_is_todays_reply_byte_for_byte(
             # json[] text is an array literal, not JSON: its elements' keys given twice show only in the bytes
             twice = _holds_a_key_twice(text) or (typname == 'json' and got != expected)
             if got[0] == expected[0] == 'ok' and twice:
-                # A json key given twice: the node's reading is today's, the bytes are every member's (M1)
+                # A json key given twice: the node's reading is today's, the bytes are every member's
                 assert decode_value(json.loads(got[1])) == decode_value(json.loads(expected[1])), (typname, oid, text)
                 continue
             assert got == expected, (typname, oid, text)

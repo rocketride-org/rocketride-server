@@ -22,9 +22,9 @@
 # =============================================================================
 
 """
-Review 327i: a leaked default isolation (M1), the tracked settings' set-back (L4), a dict bound value (L7), the role.
+A leaked default isolation, the tracked settings' set-back, a dict bound value, the role.
 
-M1: psycopg2's BEGIN opens a transaction with the session's
+psycopg2's BEGIN opens a transaction with the session's
 default_transaction_isolation / default_transaction_deferrable /
 default_transaction_read_only, before any statement of the door's, and RESET
 ALL leaves the running transaction's own alone. So every door opening states
@@ -65,7 +65,7 @@ from .test_session_clear import TRACKED, _backend, _Conn
 HEAD = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED, NOT DEFERRABLE'
 
 
-# ==== M1: every opening states its own transaction ===============================
+# ==== Every opening states its own transaction ===================================
 
 
 def test_every_door_opening_states_its_isolation_before_anything_takes_a_snapshot(monkeypatch):
@@ -114,7 +114,7 @@ def test_a_node_cannot_leave_a_default_the_next_begin_would_read(sql):
         refuse_statement(parse_statement(sql, 'postgresql'), read_path=False, in_transaction=False)
 
 
-# ==== L4: the tracked settings go back to the connection's own ===================
+# ==== The tracked settings go back to the connection's own =======================
 
 
 def test_the_reset_sets_the_tracked_settings_back_to_what_the_connection_opened_with():
@@ -136,7 +136,7 @@ def test_a_new_connection_records_the_values_it_opened_with():
     assert opened['TimeZone'] == 'UTC' and opened['application_name'] == 'rr_door' and opened['DateStyle'] is None
 
 
-# ==== L7: an object bound as a value ==============================================
+# ==== An object bound as a value ==================================================
 
 
 @pytest.mark.parametrize('params, index', [([{'a': 1}], 1), ([1, [2, {'b': 2}]], 2), ([1, 'x', [[{}]]], 3)])
@@ -295,13 +295,13 @@ def test_live_behind_pgbouncer_a_default_one_handle_leaves_never_reaches_another
     assert any(pid_a == state['pid'] for _, pid_a, state, _, _ in seen)
 
 
-# ==== M2: the hosted tenant role holds no way to the host =========================
+# ==== The hosted tenant role holds no way to the host =============================
 
 
 def test_live_the_tenant_role_is_no_superuser_and_holds_no_server_file_or_program_role():
     """
-    COPY to or from a PROGRAM or a server file is the database role's own privilege, left to it (Status, M2): so the
-    tenant role must hold none of it. R417's lockdown, asserted on the audit's tenant role.
+    COPY to or from a PROGRAM or a server file is the database role's own privilege, left to it: so the
+    tenant role must hold none of it. R417's lockdown, asserted on the test server's tenant role.
     """
     from sqlalchemy.engine import make_url
 
@@ -324,7 +324,7 @@ def test_live_the_tenant_role_is_no_superuser_and_holds_no_server_file_or_progra
     assert superuser == 'off' and not program and not read_files and not write_files
 
 
-# ==== Doors Audit area G: a value Python cannot hold, in the door's words ============
+# ==== A value Python cannot hold, in the door's words ============
 
 
 def test_a_bc_date_or_a_huge_interval_is_refused_naming_its_column_and_type():
@@ -358,7 +358,7 @@ def test_a_bc_date_or_a_huge_interval_is_refused_naming_its_column_and_type():
 def test_live_a_bc_date_or_a_huge_interval_is_refused_in_the_doors_words(sql, column, sql_type):
     from ai.egress.doors.backend import DoorQueryFailure
 
-    door = _door(_dsn(False), 'area-g')
+    door = _door(_dsn(False), 'unholdable')
     try:
         for op in ('read', 'execute'):
             with pytest.raises(DoorQueryFailure) as caught:
@@ -374,7 +374,7 @@ def test_live_a_bc_date_or_a_huge_interval_is_refused_in_the_doors_words(sql, co
         door.close()
 
 
-# ==== D12: the server's memory settings are bound on the shared server ================
+# ==== The server's memory settings are bound on the shared server ================
 
 _MEMORY = ('work_mem', 'hash_mem_multiplier', 'maintenance_work_mem', 'temp_buffers', 'logical_decoding_work_mem')
 
@@ -401,8 +401,8 @@ def test_live_a_function_bodys_work_mem_never_reaches_the_next_unit(pooled):
     the session: the next unit runs at the default again.
     """
     dsn = _dsn(pooled)
-    name = f'public.rr_d12_{uuid4().hex[:6]}'
-    door = _door(dsn, 'd12:do')
+    name = f'public.rr_mem_{uuid4().hex[:6]}'
+    door = _door(dsn, 'memory:do')
     try:
         default = _rows(door.call('execute', {'sql': "SELECT pg_catalog.current_setting('work_mem') AS w"}, None)[0])
         with pytest.raises(StatementError, match='not available on RocketRide-hosted databases'):
@@ -428,9 +428,9 @@ def test_live_a_function_bodys_work_mem_never_reaches_the_next_unit(pooled):
 @pytest.mark.parametrize('pooled', [False, True])
 def test_live_three_concurrent_hash_aggregates_asking_for_1gb_are_refused_before_they_run(pooled):
     """
-    Doors Audit DA-11b's hashagg case, with the bind in place: each of three node transactions asks for work_mem
+    Three concurrent hash aggregates, with the bind in place: each of three node transactions asks for work_mem
     1GB and hash_mem_multiplier 8 and is refused in words before anything is sent; the aggregate itself is never
-    sent here (only the refused SETs are, on the audit's own tenants t1 and t3).
+    sent here (only the refused SETs are, on the test server's tenants t1 and t3).
     """
     import threading
 
@@ -442,7 +442,7 @@ def test_live_three_concurrent_hash_aggregates_asking_for_1gb_are_refused_before
     told = []
 
     def tenant(index):
-        door = _door(dsns[index % 2] if not pooled else dsns[0], f'd12:hashagg:{index}')
+        door = _door(dsns[index % 2] if not pooled else dsns[0], f'memory:hashagg:{index}')
         try:
             door.call('begin', {}, None)
             for sql in ("SET LOCAL work_mem = '1GB'", 'SET LOCAL hash_mem_multiplier = 8'):
@@ -474,28 +474,28 @@ def test_live_three_concurrent_hash_aggregates_asking_for_1gb_are_refused_before
     assert all(line != 'work_mem 1GB' for line in told)
 
 
-# ==== D23: the tenant's account is the database owner's ================================
+# ==== The tenant's account is the database owner's ================================
 
 _ACCOUNT = "changes the tenant's account for every later session; the database's owner does that, not a node"
 
 
 def test_live_what_changes_the_tenants_account_is_refused_at_the_door_and_never_reaches_the_server():
     """
-    Each statement the tenant role CAN run on itself (verified as doors_audit_t1_rw): refused in the ruling's words,
+    Each statement the tenant role CAN run on itself (verified as doors_audit_t1_rw): refused in the door's words,
     nothing sent: a fresh session still has the role's own search_path, the password still logs in, the tenant's
     table is still there.
     """
     dsn = _dsn(False)
-    door = _door(dsn, 'd23:account')
-    table = f'rr_d23_{uuid4().hex[:6]}'
+    door = _door(dsn, 'account:change')
+    table = f'rr_acct_{uuid4().hex[:6]}'
     told = {}
     try:
         door.call('execute', {'sql': f'CREATE TABLE {table} (a int)'}, None)
         for sql in (
-            "ALTER ROLE CURRENT_USER SET search_path = 'rr_d23_nowhere'",
+            "ALTER ROLE CURRENT_USER SET search_path = 'rr_acct_nowhere'",
             'ALTER ROLE CURRENT_USER RESET search_path',
             "ALTER ROLE CURRENT_USER IN DATABASE doors_audit_t1 SET lock_timeout = '1ms'",
-            "ALTER ROLE CURRENT_USER PASSWORD 'rr_d23_never'",
+            "ALTER ROLE CURRENT_USER PASSWORD 'rr_acct_never'",
             "ALTER USER CURRENT_USER SET idle_session_timeout = '1ms'",
             'ALTER DATABASE doors_audit_t1 CONNECTION LIMIT 0',
             'DROP OWNED BY CURRENT_USER',
@@ -524,14 +524,14 @@ def test_live_what_changes_the_tenants_account_is_refused_at_the_door_and_never_
             door.close()
     print('\n' + '\n'.join(f'{sql}: {words}' for sql, words in told.items()))
     assert all(_ACCOUNT in words for words in told.values()), told
-    assert 'rr_d23_nowhere' not in search_path and lock_timeout != '1ms' and kept
+    assert 'rr_acct_nowhere' not in search_path and lock_timeout != '1ms' and kept
 
 
 @pytest.mark.parametrize(
     'sql, code',
     [
-        ('CREATE ROLE rr_d23_role', '42501'),
-        ('DROP ROLE IF EXISTS rr_d23_none', '42501'),
+        ('CREATE ROLE rr_acct_role', '42501'),
+        ('DROP ROLE IF EXISTS rr_acct_none', '42501'),
         ('GRANT doors_audit_t1_rw TO doors_audit_t3_rw', '42501'),
         ('REVOKE doors_audit_t1_rw FROM doors_audit_t3_rw', '42501'),
         ('REASSIGN OWNED BY CURRENT_USER TO doors_audit_t3_rw', None),
@@ -547,7 +547,7 @@ def test_live_the_neighbours_the_tenant_role_cannot_run_are_refused_by_the_serve
     """No door rule is needed for these: the server refuses the tenant role (or the door refuses one of its family)."""
     from ai.egress.doors.backend import DoorQueryFailure
 
-    door = _door(_dsn(False), 'd23:neighbours')
+    door = _door(_dsn(False), 'account:neighbours')
     try:
         with pytest.raises((DoorQueryFailure, StatementError)) as refused:
             door.call('execute', {'sql': sql}, None)
@@ -563,8 +563,8 @@ def test_live_the_neighbours_the_tenant_role_cannot_run_are_refused_by_the_serve
 
 
 def test_live_object_grants_on_the_tenants_own_table_stay_the_nodes():
-    door = _door(_dsn(False), 'd23:grant')
-    table = f'rr_d23_{uuid4().hex[:6]}'
+    door = _door(_dsn(False), 'account:grant')
+    table = f'rr_acct_{uuid4().hex[:6]}'
     try:
         door.call('execute', {'sql': f'CREATE TABLE {table} (a int)'}, None)
         door.call('execute', {'sql': f'GRANT SELECT ON {table} TO doors_audit_t3_rw'}, None)
@@ -575,9 +575,9 @@ def test_live_object_grants_on_the_tenants_own_table_stay_the_nodes():
         door.close()
 
 
-# ==== Review 327j: what raised a bound past the scanner, and two misread forms =========
+# ==== What raised a bound past the scanner, and two misread forms =========
 
-#: The memory refusal's words (D12), and the support-function refusal's.
+#: The memory refusal's words, and the support-function refusal's.
 _SHARED_MEMORY = "is the shared database server's to set"
 _SUPPORT = 'named as a function the database calls itself'
 _EXECUTE = 'refuses EXECUTE of a prepared statement'
@@ -611,7 +611,7 @@ def _wire_judged(sql, read_path):
 @pytest.mark.parametrize(
     'sql, words',
     [
-        # M2 route 1: a function's or procedure's own SET clause of a bound setting; on PostgreSQL the routine's
+        # A function's or procedure's own SET clause of a bound setting; on PostgreSQL the routine's
         # creation itself is refused first (R528)
         (
             "CREATE FUNCTION big() RETURNS bigint LANGUAGE sql SET work_mem = '1GB' AS "
@@ -625,13 +625,13 @@ def _wire_judged(sql, read_path):
         ("CREATE PROCEDURE p() LANGUAGE sql SET hash_mem_multiplier = 8 AS 'SELECT 1'", _UNREAD),
         ("create function f(int) returns int immutable set TEMP_BUFFERS = '1GB' as 'select 1'", _UNREAD),
         ("CREATE FUNCTION f() RETURNS int LANGUAGE sql SET statement_timeout = 0 AS 'SELECT 1'", _UNREAD),
-        # M2 route 2: ALTER FUNCTION / PROCEDURE / ROUTINE ... SET
+        # ALTER FUNCTION / PROCEDURE / ROUTINE ... SET
         ("ALTER FUNCTION big() SET work_mem = '1GB'", _SHARED_MEMORY),
         ('ALTER PROCEDURE p() SET maintenance_work_mem FROM CURRENT', _SHARED_MEMORY),
         ("ALTER ROUTINE public.big() SET logical_decoding_work_mem TO '1GB'", _SHARED_MEMORY),
         ("ALTER FUNCTION f(int) IMMUTABLE SET role = 'other'", "door's bounds"),
         ("ALTER FUNCTION f() SET idle_session_timeout = '1ms'", "door's bounds"),
-        # M2 route 3: set_config (or another refused function) named as a support function, no call to see
+        # set_config (or another refused function) named as a support function, no call to see
         ("CREATE AGGREGATE cfg(text, boolean) (SFUNC = set_config, STYPE = text, INITCOND = 'work_mem')", _SUPPORT),
         ('CREATE OR REPLACE AGGREGATE cfg(text, boolean) (sfunc = pg_catalog.set_config, stype = text)', _SUPPORT),
         ('CREATE AGGREGATE cfg(text, boolean) (SFUNC = "set_config", STYPE = text)', _SUPPORT),
@@ -641,7 +641,7 @@ def _wire_judged(sql, read_path):
         ('CREATE AGGREGATE a(int) (SFUNC = int4pl, STYPE = int, COMBINEFUNC = dblink)', _SUPPORT),
         ('CREATE AGGREGATE a(text) (SFUNC = ts_rewrite, STYPE = tsquery)', _SUPPORT),
         ('CREATE OPERATOR === (FUNCTION = set_config, LEFTARG = text, RIGHTARG = text)', _SUPPORT),
-        # L1: EXECUTE behind EXPLAIN and as CREATE TABLE ... AS EXECUTE
+        # EXECUTE behind EXPLAIN and as CREATE TABLE ... AS EXECUTE
         ('EXECUTE p', _EXECUTE),
         ('EXPLAIN ANALYZE EXECUTE p', _EXECUTE),
         ('explain analyze verbose execute p(1)', _EXECUTE),
@@ -649,13 +649,13 @@ def _wire_judged(sql, read_path):
         ('CREATE TABLE t AS EXECUTE p', _EXECUTE),
         ('CREATE TEMP TABLE IF NOT EXISTS t (a) AS EXECUTE p WITH NO DATA', _EXECUTE),
         ('EXPLAIN ANALYZE CREATE UNLOGGED TABLE t AS EXECUTE p', _EXECUTE),
-        # L2's mutation pair: a role named mapping is still a role
+        # The mutation pair of the next test: a role named mapping is still a role
         ("ALTER USER mapping SET search_path = 'x'", _ACCOUNT),
         ('ALTER USER mapping RENAME TO other', _ACCOUNT),
     ],
 )
 def test_what_raises_a_bound_past_the_scanner_or_runs_a_prepared_statement_is_refused(sql, words, read_path):
-    """Review 327j M2 and L1, failing first: each of these was taken on both paths."""
+    """Failing first: each of these was taken on both paths."""
     told = _judged(sql, read_path)
     assert told is not None and words in told, told
 
@@ -698,13 +698,13 @@ def test_the_wire_check_refuses_them_too(sql, read_path):
         'CREATE TABLE t AS SELECT 1 AS execute',
         'CREATE TABLE t (execute int)',
         'PREPARE p(int) AS SELECT $1 + 1',
-        # L2: a user mapping is no account
+        # A user mapping is no account
         "ALTER USER MAPPING FOR CURRENT_USER SERVER s OPTIONS (SET password 'x')",
         "alter user mapping for public server s options (add user 'u')",
     ],
 )
 def test_what_changes_no_bound_stays_the_nodes(sql, read_path):
-    """The mutation pairs: Review 327j L2's ALTER USER MAPPING was refused as ALTER USER (failing first)."""
+    """The mutation pairs: ALTER USER MAPPING was refused as ALTER USER (failing first)."""
     assert _judged(sql, read_path) is None
     assert _wire_judged(sql, read_path) is None
 
@@ -722,7 +722,7 @@ def test_what_changes_no_bound_stays_the_nodes(sql, read_path):
         'REASSIGN OWNED BY a TO a',
     ],
 )
-def test_the_account_forms_are_still_refused_in_the_rulings_words(sql):
+def test_the_account_forms_are_still_refused_in_the_account_words(sql):
     for read_path in (False, True):
         told = _judged(sql, read_path)
         assert told is not None and _ACCOUNT in told, told
@@ -730,13 +730,13 @@ def test_the_account_forms_are_still_refused_in_the_rulings_words(sql):
 
 def test_live_a_routines_set_of_a_bound_setting_never_reaches_the_server():
     """
-    Review 327j M2, routes 1 and 2, as the tenant role: CREATE FUNCTION ... SET work_mem (as every routine's creation
+    As the tenant role: CREATE FUNCTION ... SET work_mem (as every routine's creation
     on PostgreSQL) and ALTER FUNCTION ... SET work_mem are refused, nothing sent; the function made without the clause
     on a direct connection runs at the default, and its SET of search_path (no bound) is the node's and reaches the
     server.
     """
-    door = _door(_dsn(False), 'm2:routine')
-    name = f'rr_m2_{uuid4().hex[:6]}'
+    door = _door(_dsn(False), 'routine:set')
+    name = f'rr_routine_{uuid4().hex[:6]}'
     body = "AS $$SELECT pg_catalog.current_setting('work_mem')$$"
     told = {}
     try:
@@ -784,9 +784,9 @@ def test_live_a_routines_set_of_a_bound_setting_never_reaches_the_server():
     ],
 )
 def test_live_an_aggregate_over_set_config_never_reaches_the_server(sql):
-    """Review 327j M2, route 3, as the tenant role: refused, nothing created, nothing to call."""
-    door = _door(_dsn(False), 'm2:aggregate')
-    name = f'rr_m2_{uuid4().hex[:6]}'
+    """As the tenant role: refused, nothing created, nothing to call."""
+    door = _door(_dsn(False), 'routine:aggregate')
+    name = f'rr_routine_{uuid4().hex[:6]}'
     try:
         with pytest.raises(StatementError) as refused:
             door.call('execute', {'sql': sql.format(name=name)}, None)
@@ -803,27 +803,27 @@ def test_live_an_aggregate_over_set_config_never_reaches_the_server(sql):
 
 def test_live_alter_user_mapping_reaches_the_server_again():
     """
-    Review 327j L2, as the tenant role: ALTER USER MAPPING was refused at the door as ALTER USER; now it is the
+    As the tenant role: ALTER USER MAPPING was refused at the door as ALTER USER; now it is the
     server's to judge (no such foreign server here: 42704, in the server's words, so it was sent).
     """
     from ai.egress.doors.backend import DoorQueryFailure
 
-    door = _door(_dsn(False), 'l2:mapping')
+    door = _door(_dsn(False), 'user:mapping')
     try:
         with pytest.raises(DoorQueryFailure) as answered:
             door.call(
                 'execute',
-                {'sql': "ALTER USER MAPPING FOR CURRENT_USER SERVER rr_l2_nowhere OPTIONS (SET user 'x')"},
+                {'sql': "ALTER USER MAPPING FOR CURRENT_USER SERVER rr_map_nowhere OPTIONS (SET user 'x')"},
                 None,
             )
     finally:
         door.close()
     words = str(answered.value)
     print(f'\n{words}')
-    assert 'Error 42704' in words and 'rr_l2_nowhere' in words, words
+    assert 'Error 42704' in words and 'rr_map_nowhere' in words, words
 
 
-# ==== DA-19: what a cancel is told ==================================================
+# ==== What a cancel is told =======================================================
 
 
 def test_a_cancel_that_was_no_deadline_says_so_and_a_deadline_keeps_the_timeouts_sentence():
@@ -850,7 +850,7 @@ def test_live_the_watchdogs_cancel_at_the_deadline_is_told_as_the_timeout():
 
     from ai.egress.doors.backend import DoorQueryFailure
 
-    door = _door(_dsn(False), 'da-19')
+    door = _door(_dsn(False), 'cancel')
     told = {}
 
     def run():

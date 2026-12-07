@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""The suite's failure reports carry no credential (conftest's report hook; Status, after a DSN's password reached one)."""
+"""The suite's failure reports carry no credential (conftest's report hook)."""
 
 import pytest
 

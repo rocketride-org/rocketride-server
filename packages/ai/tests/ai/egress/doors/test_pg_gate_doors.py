@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Tests for the vector and graph doors' use of the PostgreSQL gate (327).
+Tests for the vector and graph doors' use of the PostgreSQL gate.
 
 A statement whose rows the gate NULLed is refused in the door's existing
 words before a row is read; a pool wait past its bound answers busy before
@@ -107,7 +107,7 @@ def test_gate_check_refuses_a_flagged_statement_in_the_doors_words():
 
 
 def test_a_pool_wait_before_any_row_moved_is_busy():
-    # Round 4: the call is rolled back either way; before any row of it moved nothing changed
+    # The call is rolled back either way; before any row of it moved nothing changed
     with pytest.raises(PoolWaitFailure) as info:
         gate_check(StubGate(FLAG_MEMORY, rows=0), _over, door='graph')
     assert (info.value.kind, str(info.value)) == (KIND_BUSY, memory_words('graph'))
@@ -184,7 +184,7 @@ def test_the_graph_doors_fetch_reads_the_flag_before_a_row_is_used():
 
 
 def test_a_cancelled_operation_answers_its_own_timeout_never_a_memory_word():
-    # Round 4: a cancel is only ever the operation's own time (or the door's cancel), never memory
+    # A cancel is only ever the operation's own time (or the door's cancel), never memory
     op = Operation(lambda seconds: f'over {seconds}', lambda: 30.0)
     released = threading.Event()
     op.attach(released.set, None)
@@ -256,7 +256,7 @@ def test_a_vector_store_with_a_gate_cancels_through_it_and_severs_both_sides(mon
 
 
 def test_a_vector_store_opens_its_gate_under_the_targets_three_parties(monkeypatch):
-    # Round 4, M2: org, person and owner reach the gate
+    # Org, person and owner reach the gate
     opened: List[dict] = []
 
     def fake_gate(dsn, *, connect_timeout, party, person='', owner=''):
@@ -280,7 +280,7 @@ def test_a_vector_store_opens_its_gate_under_the_targets_three_parties(monkeypat
     assert opened == [dict(party='o', person='user/alice', owner='team/t')]
 
 
-# ==== A vector reply's charge (review 327j, L6) ==================================
+# ==== A vector reply's charge ====================================================
 
 
 def _pooled_store(pool, held):
@@ -295,8 +295,8 @@ def _pooled_store(pool, held):
 
 
 def test_a_small_read_reply_is_topped_up_to_its_whole_charge():
-    # L6: a reply under a page was handed over at what the gate held (its rows' JSON), up to 1.25 times its size
-    # uncounted while it was framed and written
+    # Failing first: a reply under a page was handed over at what the gate held (its rows' JSON), up to 1.25 times its
+    # size uncounted while it was framed and written
     pool = DoorMemory(10 * 1024 * 1024, 1.0)
     store, gate = _pooled_store(pool, 100_000)
     store._kept = 100_000

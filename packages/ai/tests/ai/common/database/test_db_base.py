@@ -1321,7 +1321,7 @@ def test_get_data_returns_no_rows_as_a_valid_result(base):
     ],
 )
 def test_get_data_returns_at_most_its_limit_and_says_when_there_were_more(base, count, query, truncated):
-    """The reply's row_limit is what it applied: exactly the limit is whole, one row more is cut and says so (D60)."""
+    """The reply's row_limit is what it applied: exactly the limit is whole, one row more is cut and says so."""
     fake_global = _empty_widgets_global(base)
     with base.engine.begin() as conn:
         conn.exec_driver_sql('INSERT INTO widgets (id) VALUES ' + ', '.join(f'({n})' for n in range(1, count + 1)))

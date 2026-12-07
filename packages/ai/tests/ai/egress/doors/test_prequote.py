@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Large bound lists written by the door, byte for byte as psycopg2 writes them, without holding the interpreter (DA-11).
+Large bound lists written by the door, byte for byte as psycopg2 writes them, without holding the interpreter.
 
 The parity tests hold :func:`prequote` to psycopg2's own adaptation: numbers,
 bools and NULLs (written by the door) against ``adapt(list).getquoted()``
@@ -150,7 +150,7 @@ def test_the_wire_check_reads_a_plain_lists_stand_in_and_a_list_of_strings_whole
 
 
 def test_writing_a_large_list_gives_up_the_interpreter_so_another_thread_keeps_running():
-    # The acceptance shape of DA-11 at a size a unit test affords: another thread's longest wait for the
+    # At a size a unit test affords: another thread's longest wait for the
     # interpreter while the door writes a 3,000,000-element list stays far under the time the writing takes
     gaps, stop = [], threading.Event()
 

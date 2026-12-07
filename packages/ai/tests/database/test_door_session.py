@@ -29,7 +29,7 @@ gateway does: on R10's ``PipeConnection`` over a SQLite file, with ``$n`` placeh
 by a batch really holds or loses it. ``RecordingDoor`` answers from a script, for what only the request shows (the
 PostgreSQL statements, the arguments sent) and for each error kind.
 
-The door errors come from ``rocketlib`` (WP3); this module needs that build of rocketlib.
+The door errors come from ``rocketlib``; this module needs that build of rocketlib.
 """
 
 import threading
@@ -68,7 +68,8 @@ from ai.common.database.sql_session import (
 
 
 def _query_error(kind, message='refused'):
-    """Build a DoorQueryError of ``kind`` whatever its constructor takes (WP3 defines it; the kind is the contract).
+    """Build a DoorQueryError of ``kind`` whatever its constructor takes (rocketlib defines it; the kind is the
+    contract).
 
     Args:
         kind: The §1.1 kind.
@@ -330,7 +331,7 @@ def test_each_door_query_kind_is_raised_as_r10s_exception(kind, expected):
 
 @pytest.mark.parametrize('call', ['execute', 'commit', 'rollback'])
 def test_a_busy_door_is_retryable_and_never_a_database_or_transaction_failure(call):
-    """Proxy's N1: kind 'busy' means the request waited out its turn and never ran, so the transaction is unchanged.
+    """Kind 'busy' means the request waited out its turn and never ran, so the transaction is unchanged.
 
     It is its own exception: the gateway's sentence, not a database failure (``_isDbFailure`` is False, so the
     insert lane never reads it as a lost CREATE race or an undone batch) and no transaction error.
@@ -356,7 +357,7 @@ _HELD = "The server's memory for door results is held by other work; ask again s
 @pytest.mark.parametrize('kind', ['timeout', 'cursor_gone'])
 @pytest.mark.parametrize('call', ['execute', 'read', 'explain'])
 def test_a_memory_refusal_keeps_its_class_and_is_never_a_statement_error(kind, call):
-    """Review 327j L6: the server's memory held the statement back, which says nothing of the statement.
+    """The server's memory held the statement back, which says nothing of the statement.
 
     Fails before this change: a memory ``timeout`` or ``cursor_gone`` was raised as ``DatabaseStatementError``, a
     database failure (``_isDbFailure``), so a generated query answered ``{valid: false}``, an explain fed the
@@ -406,7 +407,7 @@ def test_an_overflow_off_execute_keeps_the_gateways_words():
 
 
 def test_a_generated_query_whose_page_overflows_is_a_failed_query_not_a_bare_runtime_error():
-    """B8: a row over the cursor's 64 MiB page cap fails the generated query as a database failure does.
+    """A row over the cursor's 64 MiB page cap fails the generated query as a database failure does.
 
     Fails before this change: ``read`` raised the overflow as a bare ``RuntimeError``, which ``_isDbFailure`` does
     not count, so ``get_data`` raised instead of answering ``{valid: false}``.
@@ -494,7 +495,7 @@ def test_execute_sends_the_statement_its_values_and_the_caps():
 
 
 def test_a_capped_read_stops_paging_at_its_rows_and_closes_the_cursor():
-    # get_data asks for one row past its limit (D60): the door's cursor is read no further, in pages no larger
+    # get_data asks for one row past its limit: the door's cursor is read no further, in pages no larger
     taken = []
 
     class Counted(Pages):
@@ -677,7 +678,7 @@ def test_the_insert_is_compiled_with_numbered_placeholders_and_typed_values():
 
 
 def test_a_json_bool_reaches_a_postgresql_boolean_column_as_a_bool():
-    """B3: ``[{"name":"a","active":true}]`` into ``flags(name text, active boolean)`` binds ``True``, as before.
+    """``[{"name":"a","active":true}]`` into ``flags(name text, active boolean)`` binds ``True``, as before.
 
     The insert lane turns a bool into 1/0 (``_prepare_value``); before the door SQLAlchemy's Boolean bind
     processor, on the reflected table, turned it back. Fails before this change: ``True`` was bound as ``1``
@@ -701,7 +702,7 @@ def test_a_json_bool_reaches_a_postgresql_boolean_column_as_a_bool():
 
 
 def test_the_other_postgresql_values_bind_as_the_reflected_table_bound_them():
-    """B3: every other type keeps the base's binding: JSON encoded by its column's processor, the rest as given.
+    """Every other type keeps the base's binding: JSON encoded by its column's processor, the rest as given.
 
     The base JSON-encoded a list or dict for the insert (``_prepare_value``) and JSON's processor encoded that
     text again, so a json or jsonb column stored a JSON string; a None into one was stored as JSON null. Both are
@@ -727,7 +728,7 @@ def test_the_other_postgresql_values_bind_as_the_reflected_table_bound_them():
 
 
 def test_a_value_its_postgresql_column_refuses_fails_the_batch_as_before():
-    """B3: a value Boolean's processor refuses (2) failed the base's INSERT as a database failure; so it does here.
+    """A value Boolean's processor refuses (2) failed the base's INSERT as a database failure; so it does here.
 
     Nothing is sent, and the batch fails with the insert lane's own sentence and the processor's words.
     """

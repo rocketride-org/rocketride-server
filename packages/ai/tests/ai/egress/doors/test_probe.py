@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Unit tests for ai.egress.doors.probe: the doors' on-demand probe (R7 B17).
+Unit tests for ai.egress.doors.probe: the doors' on-demand probe (R7).
 
 The probe runs against a real :class:`DoorsService` made current with
 ``install``: its target resolver is the real OSS one (the SQLite files land
@@ -31,7 +31,7 @@ The SQLite checks run the real backends; the Postgres checks run fake
 backends scripted per operation, except the unreachable-target test, which
 runs the real ones against a port nothing listens on.
 
-The probe creates nothing (review E15/P5), so a test that checks a target
+The probe creates nothing, so a test that checks a target
 makes it first as a run would: an OSS file (``_existing``), or a broker
 target's DSN cached by an open (``opened``). Every test gets a fresh
 per-person gate.
@@ -319,14 +319,14 @@ def test_the_graph_door_on_sqlite_is_refused_as_the_reach_row(tmp_path, made):
     assert (tmp_path / '.node-db').exists() is made
 
 
-# ==== It creates nothing (review E15/P5) =========================================
+# ==== It creates nothing =========================================================
 
 
 @pytest.mark.parametrize('door', ['database', 'vector'])
 @pytest.mark.parametrize('scope', ['', '@team', '@org'])
 def test_a_probe_on_a_fresh_oss_person_creates_no_file_or_folder_and_says_the_door_is_usable(tmp_path, door, scope):
-    # Review E15/P5 (failing first: the probe's target_for made the .node-db folder and the checks' first
-    # connection made the SQLite file)
+    # Failing first: the probe's target_for made the .node-db folder and the checks' first connection made the
+    # SQLite file
     probed = _probe(tmp_path, door, scope)
     assert not (tmp_path / '.node-db').exists()
     assert list(tmp_path.iterdir()) == []
@@ -405,7 +405,7 @@ def test_a_probe_of_a_wal_file_reads_it_and_leaves_no_wal_or_shm_file_behind(tmp
 
 
 def test_with_a_broker_an_uncached_target_is_never_provisioned_and_is_not_checked(tmp_path):
-    # Review E15/P5: the provisioner's one call (/provision) creates a database that is not there, and it has none
+    # The provisioner's one call (/provision) creates a database that is not there, and it has none
     # that only looks, so the probe never asks it; a target no run cached is one passing row saying it was not
     # reached (whether it exists cannot be told without creating it)
     class Recording(FakeAccount):
@@ -437,7 +437,7 @@ def test_with_a_broker_an_uncached_target_is_never_provisioned_and_is_not_checke
 
 
 def test_a_refused_scope_is_one_row_and_nothing_is_authorized(tmp_path):
-    # A person's id is no scope (C16); a team's id is one since Rod's items 1 and 2 (door_scope.WORD_TEAM_ID)
+    # A person's id is no scope (C16); a team's id is one (door_scope.WORD_TEAM_ID)
     probed = _probe(tmp_path, 'database', '=user/u-other')
     _assert_shape(probed.answer, '=user/u-other')
     [(ok, message)] = _rows(probed.answer)
@@ -493,7 +493,7 @@ class EditionAccount(FakeAccount):
 
 
 def test_a_multi_tenant_account_with_no_override_refuses_the_probe(tmp_path):
-    # Status's ruling: the server fails closed by itself; the probe asks the same hooks an open does.
+    # The server fails closed by itself; the probe asks the same hooks an open does.
     # Before: the base hooks allowed the target and the probe reached the person's file
     probed = _probe(tmp_path, 'database', account=EditionAccount(('saas',)))
     assert _rows(probed.answer) == [(False, "the database door: the caller's credential limits could not be read")]
@@ -531,7 +531,7 @@ def test_the_probe_is_decided_as_the_persons_own_spec_run(tmp_path):
 
 def test_a_target_that_cannot_be_had_is_one_row_in_fixed_words(tmp_path):
     # The resolver's own failure (here the store's root) is the server's: the row is fixed words, never its text.
-    # The provisioner is never asked by a probe (review E15/P5), so its failures cannot reach here
+    # The provisioner is never asked by a probe, so its failures cannot reach here
     def broken_root() -> Any:
         raise RuntimeError('store at https://broker.example/store answered HTTP 500')
 
@@ -778,8 +778,8 @@ async def _until(condition: Any, seconds: float = 5.0) -> None:
 
 
 def test_a_probe_takes_its_turn_and_counts_as_a_running_operation(tmp_path):
-    # Review A4's probe (failing first: the checks were submitted to the doors' workers outside the operation
-    # line, so a running probe was not counted and the line's free-worker count read low)
+    # Failing first: the checks were submitted to the doors' workers outside the operation line, so a running
+    # probe was not counted and the line's free-worker count read low
     async def check(service: DoorsService, made: List[FakeBackend], probes: Any) -> None:
         await _until(lambda: made and made[0].reading.is_set())
         assert service.running() == 1 and service.running(PROBE_LANE) == 1
@@ -789,8 +789,8 @@ def test_a_probe_takes_its_turn_and_counts_as_a_running_operation(tmp_path):
 
 
 def test_a_burst_of_probes_runs_at_most_its_share_of_the_workers(tmp_path):
-    # Review A4's probe (failing first: every probe took a worker of its own, so a burst took the pool from
-    # the engines): all probes together are one share, MAX_PROBE_OPERATIONS; the rest wait their turn
+    # Failing first: every probe took a worker of its own, so a burst took the pool from the engines. All probes
+    # together are one share, MAX_PROBE_OPERATIONS; the rest wait their turn
     async def check(service: DoorsService, made: List[FakeBackend], probes: Any) -> None:
         await _until(lambda: len(made) == 2 and all(b.reading.is_set() for b in made))
         await _until(lambda: len(service._waiting) == 3)
@@ -813,7 +813,7 @@ def test_the_probes_share_is_max_probe_operations_by_default(tmp_path):
 
 
 def test_a_probe_that_waits_out_its_turn_never_runs_and_says_so(tmp_path, monkeypatch):
-    # Review A4's probe: past PROBE_WAIT_SECONDS without its turn it is one failing row naming the wait,
+    # Past PROBE_WAIT_SECONDS without its turn it is one failing row naming the wait,
     # and its backend is never built
     monkeypatch.setattr(probe_module, 'PROBE_WAIT_SECONDS', 0.2)
 
@@ -834,12 +834,12 @@ def test_a_probe_that_waits_out_its_turn_never_runs_and_says_so(tmp_path, monkey
     assert made_before == [1]
 
 
-# ==== The bound per person (review E15/P5) =======================================
+# ==== The bound per person =======================================================
 
 
 def test_a_persons_probe_past_max_user_probes_in_flight_is_refused_at_once_and_decides_nothing(tmp_path):
-    # Review E15/P5 (failing first: every probe ran the decision, its credential limits, the account's hook and the
-    # target, however many one person sent at once)
+    # Failing first: every probe ran the decision, its credential limits, the account's hook and the target,
+    # however many one person sent at once
     account = FakeAccount()
     seen: Dict[str, Any] = {}
 
@@ -874,7 +874,7 @@ def test_one_person_never_holds_the_whole_probe_share():
 
 
 def test_a_persons_probes_past_max_user_probes_per_minute_are_refused_until_the_window_passes(tmp_path, monkeypatch):
-    # Review E15/P5: one person starts at most MAX_USER_PROBES_PER_MINUTE a minute; refused ones are not counted
+    # One person starts at most MAX_USER_PROBES_PER_MINUTE a minute; refused ones are not counted
     class Clock:
         now = 100.0
 
@@ -947,7 +947,7 @@ def test_no_person_is_one_row(tmp_path):
 
 
 def test_a_team_id_is_labelled_as_the_server_writes_it_back():
-    # Rod's items 1 and 2: =team/<tid> is a scope word, its kind in any case, written back lowercase, the id exactly
+    # =team/<tid> is a scope word, its kind in any case, written back lowercase, the id exactly
     from ai.egress.doors.probe import _display_word
 
     assert _display_word('=Team/t-Dev') == '=team/t-Dev'
@@ -987,7 +987,7 @@ class _HoldingBackend:
 @pytest.mark.parametrize('door', ['database', 'vector', 'graph'])
 def test_a_failed_check_keeps_nothing_its_frames_held_with_the_cycle_collector_off(door):
     """
-    Doors Audit, H2 on 327, on the probe's own path: a failed check keeps nothing its frames held.
+    On the probe's own path: a failed check keeps nothing its frames held.
 
     The probe calls a backend past the listener, so it lets a failure's frames
     go itself (forget_frames), as the listener's answer does.

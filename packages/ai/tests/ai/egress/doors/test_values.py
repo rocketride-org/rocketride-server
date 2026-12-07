@@ -141,7 +141,7 @@ def test_every_tagged_type_round_trips():
         assert decode_value(wire) == value
 
 
-# ==== Data that looks like a tag (review M8) ======================================
+# ==== Data that looks like a tag =================================================
 
 
 def test_an_object_that_looks_like_a_tag_is_written_escaped_and_read_back_as_itself():

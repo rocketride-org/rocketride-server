@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-A node transaction's isolation level, READ ONLY and DEFERRABLE, and its lock_timeout (area J item 1, no loss allowed).
+A node transaction's isolation level, READ ONLY and DEFERRABLE, and its lock_timeout (no loss allowed).
 
 On develop rocketride_sql sent ``SET TRANSACTION ISOLATION LEVEL SERIALIZABLE``
 or ``SET LOCAL lock_timeout`` as its session's first statement. Through the
@@ -179,7 +179,7 @@ def test_the_modes_compose_postgresqls_own_set_transaction():
 
 
 def test_lock_timeout_is_the_nodes_own_and_the_lists_agree():
-    # Area J item 1: SET LOCAL lock_timeout as develop sent it; no pinned setting is ever a node's own
+    # SET LOCAL lock_timeout as develop sent it; no pinned setting is ever a node's own
     assert 'lock_timeout' not in BOUND_SETTINGS
     assert not {name.lower() for name, _ in database.PINNED_SETTINGS} - BOUND_SETTINGS
     for text in (
@@ -231,7 +231,7 @@ def _opening(head, first=None):
 )
 def test_begins_modes_head_its_one_opening_message(monkeypatch, args, head):
     # Before every statement that takes a snapshot (the clear's): PostgreSQL takes an isolation level only there. The
-    # isolation and DEFERRABLE are stated whether named or not, whatever the session's defaults (Review 327i M1)
+    # isolation and DEFERRABLE are stated whether named or not, whatever the session's defaults
     _, conn, _ = _begun(monkeypatch, args)
     assert conn.sent == [_opening(head)]
 
