@@ -32,6 +32,11 @@ from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_postgres'
 
+#: The node's own TLS module, read from its file. The node reads a connection's TLS fields through it,
+#: so the test uses the real thing; loading the file rather than importing the database package keeps
+#: this test clear of the engine's database bases, which that package's __init__ brings in.
+TLS_FILE = Path(__file__).parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'database' / 'tls.py'
+
 #: The package the node's modules are loaded under, so their relative imports resolve to the stubs.
 PACKAGE = '_store_postgres_under_test'
 
@@ -50,6 +55,21 @@ def _service() -> dict:
     service = _parse_service_json(str(NODE / 'services.json'))
     assert service is not None, 'store_postgres/services.json does not parse'
     return service
+
+
+def _real_tls():
+    """The node's TLS module, loaded from :data:`TLS_FILE` under the name the node imports it by."""
+    spec = importlib.util.spec_from_file_location('ai.common.database.tls', str(TLS_FILE))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _database_package():
+    """A stand-in for the package that holds it: the node imports nothing else of the database bases."""
+    package = types.ModuleType('ai.common.database')
+    package.__path__ = [str(TLS_FILE.parent)]
+    return package
 
 
 class _StoreGlobalBase:
@@ -93,6 +113,11 @@ def _load_iglobal(monkeypatch):
         'ai': MagicMock(),
         'ai.common': MagicMock(),
         'ai.common.store': store_base,
+        # The node's TLS handling is the real one: the test stands in for psycopg2 and pgvector, never
+        # for what turns a connection's fields into libpq's arguments. It is named here so the node's
+        # import finds it whatever another test has left in sys.modules for ai.common.
+        'ai.common.database': _database_package(),
+        'ai.common.database.tls': _real_tls(),
         'psycopg2': psycopg2,
         'pgvector': pgvector,
         'pgvector.psycopg2': pgvector_psycopg2,
