@@ -28,7 +28,7 @@ import { StagingConflictError, StagingStore } from 'shared/modules/vfs/staging';
 import { createDocs, destroyDocs } from '../../../docs';
 import { fileDocument } from '../fileDocument';
 import { openWorkspaceFile } from './openWorkspaceFile';
-import { createWorkspace, documentsBinding, isWritable, mergeScopeSwitchLoss, scopeSwitchLossMessage, STAGING_CHECK_TIMEOUT_MS, stagingScopeKey, takeScopeSwitchLoss, toScopedStorePath } from './workspace';
+import { createWorkspace, dismissScopeSwitchLoss, documentsBinding, isWritable, lossAfterDismiss, mergeScopeSwitchLoss, peekScopeSwitchLoss, scopeSwitchLossMessage, STAGING_CHECK_TIMEOUT_MS, stagingScopeKey, takeScopeSwitchLoss, toScopedStorePath } from './workspace';
 import type { Workspace, WorkspaceScope } from './workspace';
 import type { Layer } from 'shared/modules/vfs/stagedFileSystem';
 
@@ -138,12 +138,18 @@ test('unsaved typing in a text tab comes back after a team switch as a pending c
 	assert.deepEqual(await openTab(reloaded), { text: 'typed', dirty: false, stale: false, pending: true }, 'after a reload the typing is still a pending change');
 });
 
-test('a scope switch that can neither save nor stage an unsaved buffer reports it, once, for the host to show; a clean switch reports nothing (F62)', async (t) => {
+/** Dismisses whatever loss is pending, so a test starts clean. */
+function clearPendingLoss(): void {
+	const pending = peekScopeSwitchLoss();
+	if (pending) dismissScopeSwitchLoss(pending);
+}
+
+test('a scope switch that can neither save nor stage an unsaved buffer reports it, and the report stays until dismissed (a remount or the developer-id gate finds it again); a clean switch reports nothing (F62)', async (t) => {
 	const client = storeClient();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const switchTo = (scope: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope });
 	const PATH = 'apps/demo/lost.ts';
-	takeScopeSwitchLoss();
+	clearPendingLoss();
 
 	const a = await switchTo({ kind: 'team', teamId: 'f62-a' });
 	await a.view.write(PATH, 'stored');
@@ -161,17 +167,33 @@ test('a scope switch that can neither save nor stage an unsaved buffer reports i
 	});
 
 	await switchTo({ kind: 'team', teamId: 'f62-b' });
-	// step: a clean switch before the host takes the loss leaves it in place, never writes it over
+	// step: a clean switch before the notice is dismissed leaves the loss in place, never writes it over
 	await switchTo({ kind: 'team', teamId: 'f62-c' });
-	assert.deepEqual(takeScopeSwitchLoss(), { paths: [PATH], parkFailed: false }, 'the lost buffer is still named after a clean switch');
-	assert.equal(takeScopeSwitchLoss(), null, 'taken once');
+	const shown = peekScopeSwitchLoss();
+	assert.deepEqual(shown, { paths: [PATH], parkFailed: false }, 'the lost buffer is still named after a clean switch');
+	assert.deepEqual(peekScopeSwitchLoss(), shown, 'reading it does not take it: a host that cannot show it yet, or unmounts, finds it again');
+	dismissScopeSwitchLoss(shown!);
+	assert.equal(peekScopeSwitchLoss(), null, 'gone once dismissed');
 
 	// step: a switch with nothing unsaved reports nothing
 	await switchTo({ kind: 'team', teamId: 'f62-d' });
-	assert.equal(takeScopeSwitchLoss(), null);
+	assert.equal(peekScopeSwitchLoss(), null);
 });
 
-test('losses from switches the host has not taken yet add up: each path once, parkFailed if either failed, a clean switch changes nothing (F62)', () => {
+test('a second loss before the notice is dismissed is merged into it, and dismissing what was shown keeps a loss reported after it was shown (F62)', () => {
+	const first = { paths: ['a.ts'], parkFailed: false };
+	const later = { paths: ['b.ts'], parkFailed: true };
+	// step: the shown notice is the merged loss, A and B together
+	assert.deepEqual(mergeScopeSwitchLoss(first, later), { paths: ['a.ts', 'b.ts'], parkFailed: true });
+	// step: dismiss after A only was shown leaves B (and the park failure) pending for the next notice
+	const pending = mergeScopeSwitchLoss(first, later);
+	const after = lossAfterDismiss(pending, first);
+	assert.deepEqual(after, { paths: ['b.ts'], parkFailed: true });
+	assert.equal(lossAfterDismiss(after, after!), null, 'dismissing what is shown clears it');
+	assert.equal(lossAfterDismiss(null, first), null);
+});
+
+test('losses from switches not dismissed yet add up: each path once, parkFailed if either failed, a clean switch changes nothing (F62)', () => {
 	const first = { paths: ['a.ts', 'b.ts'], parkFailed: false };
 	assert.deepEqual(mergeScopeSwitchLoss(first, { paths: ['b.ts', 'c.ts'], parkFailed: true }), { paths: ['a.ts', 'b.ts', 'c.ts'], parkFailed: true });
 	assert.equal(mergeScopeSwitchLoss(first, null), first);

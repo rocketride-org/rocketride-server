@@ -613,15 +613,19 @@ export interface ScopeSwitchLoss {
 	parkFailed: boolean;
 }
 
-/** The loss the last scope switch reported and nobody has taken yet (takeScopeSwitchLoss). */
+/**
+ * What the scope switches lost and the person has not dismissed yet (F62). It lives here, outside any
+ * component, until the notice is dismissed: a host that cannot show it yet (the developer-id gate in
+ * front of the workspace) or unmounts before it is dismissed (a shell app switch) finds it again.
+ */
 let pendingScopeSwitchLoss: ScopeSwitchLoss | null = null;
 
 /**
- * Adds a switch's loss to one the host has not taken yet, so two switches in quick succession never drop
- * a notice: the paths of both (each once, in order), `parkFailed` if either failed outright; a clean
+ * Adds a switch's loss to one not dismissed yet, so two switches in quick succession never drop a
+ * notice: the paths of both (each once, in order), `parkFailed` if either failed outright; a clean
  * switch (null) leaves the pending loss as it is.
  *
- * @param pending - The loss not taken yet, or null.
+ * @param pending - The loss not dismissed yet, or null.
  * @param next - What the latest switch could not keep, or null.
  * @returns The loss to hold, or null when neither lost anything.
  */
@@ -632,14 +636,39 @@ export function mergeScopeSwitchLoss(pending: ScopeSwitchLoss | null, next: Scop
 }
 
 /**
- * Takes what the scope switches since the last take could not keep, once: the host shows it to the person (F62).
+ * What the scope switches lost and the person has not dismissed yet, for the host to show (F62). Reading
+ * it changes nothing: it stays until dismissScopeSwitchLoss.
  *
- * @returns The loss, or null when the last switch kept everything (or it was taken already).
+ * @returns The loss, or null when nothing is pending.
  */
-export function takeScopeSwitchLoss(): ScopeSwitchLoss | null {
-	const loss = pendingScopeSwitchLoss;
-	pendingScopeSwitchLoss = null;
-	return loss;
+export function peekScopeSwitchLoss(): ScopeSwitchLoss | null {
+	return pendingScopeSwitchLoss;
+}
+
+/**
+ * The person dismissed the notice showing `shown`: what it showed is done with. A loss reported after
+ * it was shown stays pending, so the next notice shows it.
+ *
+ * @param shown - The loss the dismissed notice showed.
+ */
+export function dismissScopeSwitchLoss(shown: ScopeSwitchLoss): void {
+	pendingScopeSwitchLoss = lossAfterDismiss(pendingScopeSwitchLoss, shown);
+}
+
+/**
+ * What stays pending once the notice showing `shown` is dismissed: the paths it did not show, and a park
+ * failure it did not report.
+ *
+ * @param pending - The loss pending now.
+ * @param shown - The loss the dismissed notice showed.
+ * @returns The loss still to show, or null.
+ */
+export function lossAfterDismiss(pending: ScopeSwitchLoss | null, shown: ScopeSwitchLoss): ScopeSwitchLoss | null {
+	if (!pending) return null;
+	const seen = new Set(shown.paths);
+	const paths = pending.paths.filter((path) => !seen.has(path));
+	const parkFailed = pending.parkFailed && !shown.parkFailed;
+	return paths.length > 0 || parkFailed ? { paths, parkFailed } : null;
 }
 
 /**

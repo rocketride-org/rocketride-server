@@ -33,14 +33,15 @@ import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import type { CSSProperties } from 'react';
 import type { ShellAppProps } from 'shell';
 import { commonStyles , parseToolDocUri } from 'shell';
-import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog, Button, Banner } from 'shell';
+import { useShellConnection, useAuthUser, useWorkspace, useReport, DocTabs, DocSplitLayout, AppLayout, ConfirmDialog, Button } from 'shell';
 import { AgentIcon } from 'shared/tools/agent/AgentIcon';
 import type { SidebarViewContainer } from 'shell';
 import { CodiconFiles, CodiconSourceControl, CodiconCircuitBoard, CodiconTypeHierarchy } from 'shared/components/icons/Codicon';
 import { AppsIcon } from 'shared/components/icons/AppsIcon';
 import { createDocs, destroyDocs, getDocs } from './docs';
-import { createWorkspace, documentsBinding, getWorkspace, resolveWorkspaceScope, scopeSwitchLossMessage, takeScopeSwitchLoss } from './surfaces/workspace/vfs/workspace';
+import { createWorkspace, dismissScopeSwitchLoss, documentsBinding, getWorkspace, peekScopeSwitchLoss, resolveWorkspaceScope } from './surfaces/workspace/vfs/workspace';
 import type { ScopeSwitchLoss } from './surfaces/workspace/vfs/workspace';
+import { ScopeLossNotice } from './surfaces/workspace/ScopeLossNotice';
 import { ModeSwitchBlockedError } from 'shared/modules/vfs/commitPolicy';
 import { createDocumentsVfs } from './surfaces/workspace/projectVfs';
 import PipelineProvider from './surfaces/pipelines/PipelineProvider';
@@ -116,21 +117,6 @@ const styles = {
 	} as CSSProperties,
 	statusError: {
 		color: 'var(--rr-error-color, #d9534f)',
-	} as CSSProperties,
-	/** Where the scope-switch loss notice sits (F62): over the bottom right of the workspace, above the status bar. */
-	scopeLoss: {
-		position: 'fixed',
-		right: 16,
-		bottom: 40,
-		zIndex: 1000,
-		maxWidth: 560,
-	} as CSSProperties,
-	/** The notice's sentence and its Dismiss, on one row. */
-	scopeLossRow: {
-		display: 'flex',
-		alignItems: 'center',
-		justifyContent: 'space-between',
-		gap: 12,
 	} as CSSProperties,
 	welcome: {
 		display: 'flex',
@@ -302,12 +288,11 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		void (async () => {
 		try {
 		const ws = await createWorkspace({ hostAppId: activeAppId, autoCommit: autoCommitRef.current, scope: workspaceScope });
-		// step: a cancelled run (the app unmounted, or a newer run started) leaves the loss for the run
-		// that shows the workspace, which takes it (merged with any later loss, F62)
 		if (cancelled) return;
-		// step: a switch that lost unsaved buffers says so, naming them (F62)
-		const loss = takeScopeSwitchLoss();
-		if (loss) setScopeLoss(loss);
+		// step: what the switches lost and the person has not dismissed, merged (F62). It stays pending
+		// in the workspace module until the notice is dismissed, so a remount or the developer-id gate
+		// in front of the workspace never loses it
+		setScopeLoss(peekScopeSwitchLoss());
 		// step: hand the agent this workspace's view, guides, scaffold, packer and dev sessions
 		setAgentHost(createRocketAgentHost(client, ws, report));
 		// step: restored pending changes refuse auto mode — prompt the user
@@ -467,18 +452,14 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 			<RocketAppReady docs={getDocs()!} />
 			{/* First visit: the guided tour of this app (nothing once it has been seen) */}
 			<BuilderTour />
-			{scopeLoss && (
-				<div style={styles.scopeLoss} role="alert">
-					<Banner variant="warning">
-						<div style={styles.scopeLossRow}>
-							<span>{scopeSwitchLossMessage(scopeLoss)}</span>
-							<Button variant="secondary" small onClick={() => setScopeLoss(null)}>
-								Dismiss
-							</Button>
-						</div>
-					</Banner>
-				</div>
-			)}
+			<ScopeLossNotice
+				loss={scopeLoss}
+				onDismiss={(shown) => {
+					// step: only what the notice showed is done with; a loss reported meanwhile shows next
+					dismissScopeSwitchLoss(shown);
+					setScopeLoss(peekScopeSwitchLoss());
+				}}
+			/>
 			{discardConfirm && (
 				<ConfirmDialog
 					title="Discard all pending changes"
