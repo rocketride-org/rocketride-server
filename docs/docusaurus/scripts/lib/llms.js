@@ -57,7 +57,8 @@ const SITE_AGENTS = [
 	'- Pricing for RocketRide Cloud: https://cloud.rocketride.ai/pricing.',
 ];
 // Pages in llms-start.txt: quickstart, coding agents, concepts, connect/MCP,
-// clients overview and the CLI. Ids missing from the manifest are skipped.
+// clients overview, the CLI and the agent templates. Ids missing from the
+// manifest are skipped.
 const START_IDS = [
 	'quickstart/coding-agents',
 	'quickstart',
@@ -66,6 +67,7 @@ const START_IDS = [
 	'clients',
 	'connect/mcp/http',
 	'connect/cli',
+	'examples/agent-templates',
 ];
 // Absolute base for llms.txt links. The llms.txt format specifies URLs, and an
 // agent that fetched the file on its own has no base to resolve against.
