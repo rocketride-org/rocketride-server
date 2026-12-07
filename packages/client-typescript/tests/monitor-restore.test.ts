@@ -229,54 +229,54 @@ describe('a refused monitor restore (R403)', () => {
 		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(2);
 	});
 
-	it('discards the answer of a retry cancelled while its request is in flight, and asks no more', async () => {
+	it('a retry overtaken in flight by clearAllMonitors is discarded, reported once, and not asked again', async () => {
 		const { client, socket, debug } = await loginWithRefusedRestore();
 		const inFlight = await expectRetryAfter(socket, 1_000);
 
-		// clearAllMonitors ends every retry at once, while the retry's request is unanswered
+		// clearAllMonitors sends its unsubscribe at once, while the retry's request is unanswered
 		const clear = client.clearAllMonitors();
 		await flushLifecycleMicrotasks(20);
-		const linesBefore = debug.length;
-
-		// The cancelled retry's refusal comes back: it is neither reported nor retried
-		socket.respond(inFlight.message, {}, false);
-		await flushLifecycleMicrotasks(20);
-		expect(debug.slice(linesBefore).some((line) => line.includes('refused-monitor'))).toBe(false);
-		expect((client as unknown as RetryInternals)._monitorRetries.size).toBe(0);
-
-		// Then, in the key's turn, the unsubscribe
 		const unsubscribe = lifecycleRequests('rrext_monitor', socket)[2];
 		expect(unsubscribe.message.arguments?.types).toEqual([]);
 		socket.respond(unsubscribe.message, {});
 		await clear;
+		const linesBefore = debug.length;
+
+		// The overtaken retry's refusal: reported once, never asked again
+		socket.respond(inFlight.message, {}, false);
+		await flushLifecycleMicrotasks(20);
+		expect(debug.slice(linesBefore).filter((line) => line.includes('a newer update for it went out meanwhile'))).toHaveLength(1);
+		expect((client as unknown as RetryInternals)._monitorRetries.size).toBe(0);
 
 		await advance(120_000);
 		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(3);
 	});
 
-	it('sends a key\'s requests one at a time, each with the types the key holds when it goes out (T6)', async () => {
+	it('out-of-order answers: a retry answered after a newer subscribe went out is reconciled once with the current types', async () => {
 		const { client, socket } = await loginWithRefusedRestore();
 		const inFlight = await expectRetryAfter(socket, 1_000);
 
-		// A subscribe for the key while the retry is unanswered waits its turn: the server would
-		// otherwise finish the two in any order and keep whichever type set came last
+		// The subscribe goes out at once, beside the unanswered retry
 		const add = client.addMonitor({ token: 'refused-monitor' }, ['summary']);
 		await flushLifecycleMicrotasks(20);
-		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(2);
-
-		socket.respond(inFlight.message, {});
-		await flushLifecycleMicrotasks(20);
-		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(3);
 		const subscribe = lifecycleRequests('rrext_monitor', socket)[2];
 		expect(subscribe.message.arguments?.types).toEqual(['output', 'summary']);
 		socket.respond(subscribe.message, {});
 		await add;
 
+		// The retry is answered last: the server may have kept its older ['output'], so the current types go once more
+		socket.respond(inFlight.message, {});
+		await flushLifecycleMicrotasks(20);
+		const reconcile = lifecycleRequests('rrext_monitor', socket)[3];
+		expect(reconcile.message.arguments?.types).toEqual(['output', 'summary']);
+		socket.respond(reconcile.message, {});
+		await flushLifecycleMicrotasks(20);
+
 		await advance(120_000);
-		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(3);
+		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(4);
 	});
 
-	it('a subscribe for the key behind its unanswered restore leaves no retry when the restore is refused (T2/T3)', async () => {
+	it('refused after explicit: a restore refused after a subscribe for its key went out is discarded, reported once, never retried (T2/T3)', async () => {
 		const debug: string[] = [];
 		const client = makeClient({ onDebugMessage: (message) => debug.push(message) });
 		await client.addMonitor({ token: 'refused-monitor' }, ['output']);
@@ -289,23 +289,228 @@ describe('a refused monitor restore (R403)', () => {
 		await flushLifecycleMicrotasks(20);
 		const restore = lifecycleRequests('rrext_monitor', socket)[0];
 
-		// The subscribe comes while the restore is unanswered: it waits for the restore's answer
+		// The subscribe goes out at once, while the restore is unanswered, and lands
 		const add = client.addMonitor({ token: 'refused-monitor' }, ['summary']);
 		await flushLifecycleMicrotasks(20);
-		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(1);
-		socket.respond(restore.message, {}, false);
-		await expect(login).resolves.toMatchObject({ status: 'resolved' });
-		await flushLifecycleMicrotasks(20);
-
-		// Then it goes out with every type and lands, which ends the retry the refusal began
 		const subscribe = lifecycleRequests('rrext_monitor', socket)[1];
 		expect(subscribe.message.arguments?.types).toEqual(['output', 'summary']);
 		socket.respond(subscribe.message, {});
 		await add;
+
+		// Then the restore is refused: the subscribe owns the key
+		socket.respond(restore.message, {}, false);
+		await expect(login).resolves.toMatchObject({ status: 'resolved' });
+		expect(debug.filter((line) => line.includes('a newer update for it went out meanwhile'))).toHaveLength(1);
 		expect((client as unknown as RetryInternals)._monitorRetries.size).toBe(0);
 
 		await advance(120_000);
 		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(2);
+	});
+
+	it('1/5: an explicit subscribe goes out at once, before a logout, and nothing goes out after the deauth', async () => {
+		const { client, socket } = await loginWithRefusedRestore();
+		const inFlight = await expectRetryAfter(socket, 1_000);
+
+		const add = client.addMonitor({ token: 'refused-monitor' }, ['summary']);
+		await flushLifecycleMicrotasks(20);
+		const subscribe = lifecycleRequests('rrext_monitor', socket)[2];
+		expect(subscribe).toBeDefined();
+		socket.respond(subscribe.message, {});
+		await add;
+
+		const logout = client.logout();
+		await flushLifecycleMicrotasks(20);
+		const deauth = lifecycleRequests('deauth', socket)[0];
+		socket.respond(deauth.message, {});
+		await logout;
+
+		// The retry's answer comes after the deauth: nothing more goes out
+		socket.respond(inFlight.message, {});
+		await flushLifecycleMicrotasks(20);
+		await advance(120_000);
+		const sent = LifecycleBrowserWebSocket.requests.filter((entry) => entry.socket === socket);
+		const deauthAt = sent.findIndex((entry) => entry.message.command === 'deauth');
+		expect(sent.slice(deauthAt + 1).filter((entry) => entry.message.command === 'rrext_monitor')).toHaveLength(0);
+		expect(sent.indexOf(subscribe)).toBeLessThan(deauthAt);
+		expect(socket.readyState).toBe(LifecycleBrowserWebSocket.OPEN);
+	});
+
+	it('1b: a later add\'s types stay out of an earlier add\'s request, so the later one\'s refusal fails only the later one', async () => {
+		const { client, socket } = await loginWithRefusedRestore();
+		const inFlight = await expectRetryAfter(socket, 1_000);
+
+		const summary = client.addMonitor({ token: 'refused-monitor' }, ['summary']);
+		const ops = client.addMonitor({ token: 'refused-monitor' }, ['OPS']);
+		await flushLifecycleMicrotasks(20);
+		const [summaryRequest, opsRequest] = lifecycleRequests('rrext_monitor', socket).slice(2, 4);
+		expect(summaryRequest.message.arguments?.types).toEqual(['output', 'summary']);
+		expect(opsRequest.message.arguments?.types).toEqual(['output', 'summary', 'OPS']);
+
+		// The server refuses OPS on this key; the summary add stands
+		socket.respond(summaryRequest.message, {});
+		socket.respond(opsRequest.message, {}, false);
+		await expect(summary).resolves.toBeUndefined();
+		await expect(ops).rejects.toBeDefined();
+
+		socket.respond(inFlight.message, {});
+		await flushLifecycleMicrotasks(20);
+		const reconcile = lifecycleRequests('rrext_monitor', socket)[4];
+		expect(reconcile.message.arguments?.types).toEqual(['output', 'summary']);
+		socket.respond(reconcile.message, {});
+		await flushLifecycleMicrotasks(20);
+	});
+
+	it('4: an earlier add\'s refusal does not empty a later add\'s request', async () => {
+		const { client, socket } = await loginWithRefusedRestore();
+		const inFlight = await expectRetryAfter(socket, 1_000);
+		const key = { token: 'other-monitor' };
+
+		// add, remove and add again for a second key, all while the first add is unanswered
+		const first = client.addMonitor(key, ['output']);
+		const remove = client.removeMonitor(key, ['output']);
+		const second = client.addMonitor(key, ['output']);
+		await flushLifecycleMicrotasks(20);
+		const forKey = (): ReturnType<typeof lifecycleRequests> => lifecycleRequests('rrext_monitor', socket).filter((request) => request.message.arguments?.token === 'other-monitor');
+		expect(forKey().map((request) => request.message.arguments?.types)).toEqual([['output'], [], ['output']]);
+
+		socket.respond(forKey()[0].message, {}, false);
+		await expect(first).rejects.toBeDefined();
+		socket.respond(forKey()[1].message, {});
+		socket.respond(forKey()[2].message, {});
+		await remove;
+		await second;
+
+		socket.respond(inFlight.message, {});
+		await flushLifecycleMicrotasks(20);
+	});
+
+	it('6: a retry that fires while the login replay is still unanswered is sent, not dropped', async () => {
+		const debug: string[] = [];
+		const client = makeClient({ onDebugMessage: (message) => debug.push(message) });
+		await client.addMonitor({ token: 'key-a' }, ['output']);
+		await client.addMonitor({ token: 'key-b' }, ['output']);
+		const login = loginOutcome(client.login('slow-replay-key'));
+		await flushLifecycleMicrotasks();
+		const socket = LifecycleBrowserWebSocket.instances[0];
+		socket.open();
+		await flushLifecycleMicrotasks();
+		socket.respond(lifecycleRequests('auth', socket)[0].message, connectResult('slow-replay'));
+		await flushLifecycleMicrotasks(20);
+		const forKey = (token: string): ReturnType<typeof lifecycleRequests> => lifecycleRequests('rrext_monitor', socket).filter((request) => request.message.arguments?.token === token);
+
+		// Key A's restore is refused; key B's stays unanswered past A's first retry
+		socket.respond(forKey('key-a')[0].message, {}, false);
+		await flushLifecycleMicrotasks(20);
+		expect(forKey('key-b')).toHaveLength(1);
+		await advance(1_000);
+		expect(forKey('key-a')).toHaveLength(2);
+		socket.respond(forKey('key-a')[1].message, {});
+		socket.respond(forKey('key-b')[0].message, {});
+		await expect(login).resolves.toMatchObject({ status: 'resolved' });
+		await flushLifecycleMicrotasks(20);
+		expect(debug.some((line) => line.includes('t:key-a restored on a retry'))).toBe(true);
+	});
+
+	it('(b) clear, then a stale retry answered: [] goes once more, exactly once, and not when the session changed in between', async () => {
+		for (const logoutBetween of [false, true]) {
+			LifecycleBrowserWebSocket.instances = [];
+			LifecycleBrowserWebSocket.requests = [];
+			const { client, socket } = await loginWithRefusedRestore();
+			const inFlight = await expectRetryAfter(socket, 1_000);
+			const clear = client.clearAllMonitors();
+			await flushLifecycleMicrotasks(20);
+			socket.respond(lifecycleRequests('rrext_monitor', socket)[2].message, {});
+			await clear;
+			if (logoutBetween) {
+				const logout = client.logout();
+				await flushLifecycleMicrotasks(20);
+				socket.respond(lifecycleRequests('deauth', socket)[0].message, {});
+				await logout;
+			}
+
+			// The retry's ['output'] is answered after the clear's []: the server may hold ['output'] now
+			socket.respond(inFlight.message, {});
+			await flushLifecycleMicrotasks(20);
+			const empties = lifecycleRequests('rrext_monitor', socket).slice(3);
+			if (logoutBetween) {
+				expect(empties).toHaveLength(0);
+			} else {
+				expect(empties.map((request) => request.message.arguments?.types)).toEqual([[]]);
+				socket.respond(empties[0].message, {});
+				await flushLifecycleMicrotasks(20);
+			}
+			await advance(120_000);
+			expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(logoutBetween ? 3 : 4);
+			await client.detach();
+		}
+	});
+
+	it('the reconcile ends: at most one in flight per key, and one more per explicit send that overlapped it (3 sends, 3 reconciles)', async () => {
+		const { client, socket } = await loginWithRefusedRestore();
+		const inFlight = await expectRetryAfter(socket, 1_000);
+		let answered = inFlight;
+		for (const type of ['summary', 'flow', 'trace']) {
+			// An explicit subscribe goes out while the retry, or the reconcile before, is unanswered
+			const add = client.addMonitor({ token: 'refused-monitor' }, [type]);
+			await flushLifecycleMicrotasks(20);
+			const all = lifecycleRequests('rrext_monitor', socket);
+			socket.respond(all[all.length - 1].message, {});
+			await add;
+			// The older request is answered: one reconcile, with every type so far
+			socket.respond(answered.message, {});
+			await flushLifecycleMicrotasks(20);
+			const after = lifecycleRequests('rrext_monitor', socket);
+			answered = after[after.length - 1];
+			expect(answered.message.arguments?.types).toContain(type);
+		}
+		// Quiet: the last reconcile is answered and nothing more goes out
+		socket.respond(answered.message, {});
+		await flushLifecycleMicrotasks(20);
+		await advance(120_000);
+		// The restore, the retry, three subscribes and three reconciles
+		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(8);
+		expect((client as unknown as { _monitorReconciles: Map<string, unknown> })._monitorReconciles.size).toBe(0);
+	});
+
+	it('the session guard: a reconcile in flight at logout sends nothing after the deauth', async () => {
+		const { client, socket } = await loginWithRefusedRestore();
+		const inFlight = await expectRetryAfter(socket, 1_000);
+		const add = client.addMonitor({ token: 'refused-monitor' }, ['summary']);
+		await flushLifecycleMicrotasks(20);
+		socket.respond(lifecycleRequests('rrext_monitor', socket)[2].message, {});
+		await add;
+		socket.respond(inFlight.message, {});
+		await flushLifecycleMicrotasks(20);
+		const reconcile = lifecycleRequests('rrext_monitor', socket)[3];
+
+		// Logout while the reconcile is unanswered, then its answer
+		const logout = client.logout();
+		await flushLifecycleMicrotasks(20);
+		socket.respond(lifecycleRequests('deauth', socket)[0].message, {});
+		await logout;
+		socket.respond(reconcile.message, {});
+		await flushLifecycleMicrotasks(20);
+
+		await advance(120_000);
+		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(4);
+		expect(socket.readyState).toBe(LifecycleBrowserWebSocket.OPEN);
+	});
+
+	it('a refused reconcile is reported once and never asked again', async () => {
+		const { client, socket, debug } = await loginWithRefusedRestore();
+		const inFlight = await expectRetryAfter(socket, 1_000);
+		const add = client.addMonitor({ token: 'refused-monitor' }, ['summary']);
+		await flushLifecycleMicrotasks(20);
+		socket.respond(lifecycleRequests('rrext_monitor', socket)[2].message, {});
+		await add;
+		socket.respond(inFlight.message, {});
+		await flushLifecycleMicrotasks(20);
+		socket.respond(lifecycleRequests('rrext_monitor', socket)[3].message, {}, false);
+		await flushLifecycleMicrotasks(20);
+		expect(debug.filter((line) => line.includes('was not reconciled'))).toHaveLength(1);
+
+		await advance(600_000);
+		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(4);
 	});
 
 	it('a restore superseded by clearAllMonitors subscribes no further key (T1)', async () => {

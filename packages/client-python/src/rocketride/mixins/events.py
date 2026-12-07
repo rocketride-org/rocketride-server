@@ -52,7 +52,7 @@ Usage:
 import asyncio
 import json
 import sys
-from typing import Awaitable, Callable, Dict, Any, Optional, List
+from typing import Callable, Dict, Any, Optional, List
 from ..core import DAPClient
 from ..types import EventCallback, ConnectCallback, ConnectErrorCallback, DisconnectCallback
 
@@ -81,6 +81,15 @@ class _MonitorRetry:
         """Make a retry for one restore generation; the task is attached once it starts."""
         self.generation = generation
         self.stop = asyncio.Event()
+        self.task: Optional['asyncio.Task[None]'] = None
+
+
+class _MonitorReconcile:
+    """One key's reconcile in flight (R403): ``again`` asks it for one more round, and the task that runs it."""
+
+    def __init__(self) -> None:
+        """Make a reconcile entry; the task is attached once it starts."""
+        self.again = False
         self.task: Optional['asyncio.Task[None]'] = None
 
 
@@ -155,11 +164,19 @@ class EventMixin(DAPClient):
         # Moved on by every monitor restore and every disconnect; a retry
         # from an older one stops (R403)
         self._monitor_restore_generation = 0
-        # Each monitor key's last queued rrext_monitor request (R403): every
-        # request for a key, restore, retry or explicit, waits for the one
-        # before it, because the server replaces the key's type set with each
-        # request it finishes and finishes them in any order
-        self._monitor_sync_tails: Dict[str, 'asyncio.Future[None]'] = {}
+        # How many explicit monitor requests (add_monitor, remove_monitor,
+        # clear_all_monitors) each key has sent in this session (R403). A
+        # restore, retry or reconcile notes the count when it sends; if it
+        # moved by the time it is answered, an explicit request went out
+        # meanwhile, and the server, which finishes requests in any order and
+        # keeps the type set it finished last, may hold either one's types
+        self._monitor_sends: Dict[str, int] = {}
+        # The monitor session (R403): moved on by logout, the start of a
+        # login, a detach and a lost transport. A reconcile sends only in the
+        # session its request was answered in
+        self._monitor_session = 0
+        # The key whose reconcile is in flight (R403), at most one per key
+        self._monitor_reconciles: Dict[str, _MonitorReconcile] = {}
 
     def debug_message(self, msg: str) -> None:
         """Forward debug messages to the user callback (if set) after internal logging."""
@@ -287,9 +304,9 @@ class EventMixin(DAPClient):
 
             client = RocketRideClient(uri, auth, on_disconnected=my_disconnect_handler)
         """
-        # The next connect restores every monitor, so no restore retry
-        # outlives the connection (R403)
-        self._cancel_monitor_retries()
+        # The next connect restores every monitor, so no restore retry or
+        # reconcile outlives the connection (R403)
+        self._end_monitor_session()
         told, self._caller_connected = self._caller_connected, False
         if told and self._caller_on_disconnected is not None:
             try:
@@ -558,10 +575,10 @@ class EventMixin(DAPClient):
         for t in types:
             ref_counts[t] = ref_counts.get(t, 0) + 1
 
-        # Send merged types to server — rollback on failure. In the key's
-        # turn, with the types the key holds when the request goes out
+        # Send merged types to server at once — rollback on failure. The types
+        # are this call's, taken now: a later call's change is its own request's
         try:
-            await self._sync_monitor_in_turn(key_str, lambda: self._sync_monitor(key, ref_counts))
+            await self._send_monitor_explicit(key_str, key, list(ref_counts.keys()))
             # The server holds this key's subscription now, so a pending
             # restore retry has nothing left to do
             if self.is_connected():
@@ -600,8 +617,8 @@ class EventMixin(DAPClient):
             else:
                 ref_counts[t] = current - 1
 
-        # Send merged types (or unsubscribe if empty), in the key's turn
-        await self._sync_monitor_in_turn(key_str, lambda: self._sync_monitor(key, ref_counts))
+        # Send merged types (or unsubscribe if empty) at once, as this call leaves them
+        await self._send_monitor_explicit(key_str, key, list(ref_counts.keys()))
         # The sync landed, or nothing is left to restore: a pending restore
         # retry has nothing left to do
         if self.is_connected() or not ref_counts:
@@ -618,12 +635,11 @@ class EventMixin(DAPClient):
         on the server, then clears the local ref-count map.
         """
         self._cancel_monitor_retries()
-        empty: Dict[str, int] = {}
         for key_str in list(self._monitor_keys.keys()):
             key = self._monitor_string_to_key(key_str)
             if key is not None:
                 try:
-                    await self._sync_monitor_in_turn(key_str, lambda key=key: self._sync_monitor(key, empty))
+                    await self._send_monitor_explicit(key_str, key, [])
                 except Exception:
                     pass  # Best-effort — server may have already cleared
         self._monitor_keys.clear()
@@ -640,12 +656,132 @@ class EventMixin(DAPClient):
         """
         await self.call('rrext_identify', clientName=client_name)
 
-    async def _sync_monitor(self, key: Dict[str, Any], ref_counts: Dict[str, int]) -> None:
-        """Send the merged type list for a monitor key to the server."""
+    async def _send_monitor_explicit(self, key_str: str, key: Dict[str, Any], types: List[str]) -> None:
+        """
+        Send an explicit monitor request at once and count it for the key (R403).
+
+        A restore, retry or reconcile answered after it then knows it was
+        overtaken (``_monitor_answer_overtaken``).
+
+        Args:
+            key_str: The key's registry string.
+            key: The key.
+            types: The types to send, as the calling method left them.
+        """
+        if self.is_connected():
+            self._monitor_sends[key_str] = self._monitor_sends.get(key_str, 0) + 1
+        await self._sync_monitor(key, types)
+
+    def _note_monitor_send(self, key_str: str) -> tuple:
+        """What a restore, retry or reconcile notes when it sends (R403): the key's explicit-request count and the session."""
+        return (self._monitor_sends.get(key_str, 0), self._monitor_session)
+
+    def _monitor_answer_overtaken(
+        self, key_str: str, key: Dict[str, Any], note: tuple, error: Optional[Exception] = None
+    ) -> bool:
+        """
+        Handle the answer to a restore or retry that is no longer the key's own, and say whether it was (R403).
+
+        - The session moved on since it was sent (logout, a new login, a
+          detach, a lost transport): the answer is dropped.
+        - An explicit request for the key went out since it was sent: the
+          server may have finished the two in either order. Answered, the key
+          is reconciled (its current types sent once more); refused, the
+          answer is discarded and reported once, and nothing is retried.
+
+        Args:
+            key_str: The key's registry string.
+            key: The key.
+            note: What the request noted when it was sent.
+            error: The refusal, or None for an answer.
+
+        Returns:
+            True when the answer was handled here; False when it is the key's own.
+        """
+        sends, session = note
+        if session != self._monitor_session:
+            return True
+        if self._monitor_sends.get(key_str, 0) == sends:
+            return False
+        if error is None:
+            self._reconcile_monitor(key_str, key)
+        else:
+            self._report_monitor_restore(
+                f'Monitor {key_str} was not restored: {error}; a newer update for it went out meanwhile and owns it, so it is not asked for again'
+            )
+        return True
+
+    def _reconcile_monitor(self, key_str: str, key: Dict[str, Any]) -> None:
+        """
+        Send a key's current types once more, in the background (R403).
+
+        A restore, retry or reconcile for the key was answered after an
+        explicit request went out, so the server may have kept the older type
+        set. A key no longer in the registry sends ``[]``.
+
+        It ends: at most one reconcile is in flight per key (a second ask
+        marks the running one for one more round instead), and each further
+        round needs an explicit request, or an overtaken restore or retry
+        answer, that came in while the round before was in flight. A refused
+        round is reported once and never repeated. It stops when the session
+        moves on.
+
+        Args:
+            key_str: The key's registry string.
+            key: The key.
+        """
+        running = self._monitor_reconciles.get(key_str)
+        if running is not None:
+            running.again = True
+            return
+        entry = _MonitorReconcile()
+        session = self._monitor_session
+        self._monitor_reconciles[key_str] = entry
+
+        async def run() -> None:
+            try:
+                while True:
+                    if session != self._monitor_session or not self.is_connected():
+                        return
+                    entry.again = False
+                    current = self._monitor_keys.get(key_str)
+                    sends = self._monitor_sends.get(key_str, 0)
+                    try:
+                        await self._sync_monitor(key, list(current.keys()) if current else [])
+                    except Exception as e:
+                        if session == self._monitor_session:
+                            self._report_monitor_restore(
+                                f'Monitor {key_str} was not reconciled: {e}; it is not asked for again'
+                            )
+                        return
+                    if session != self._monitor_session:
+                        return
+                    if self._monitor_sends.get(key_str, 0) == sends and not entry.again:
+                        return
+            finally:
+                if self._monitor_reconciles.get(key_str) is entry:
+                    self._monitor_reconciles.pop(key_str, None)
+
+        entry.task = asyncio.get_running_loop().create_task(run())
+
+    def _end_monitor_session(self) -> None:
+        """
+        End the monitor session (R403).
+
+        Its restore retries end, a reconcile in flight stops at its next
+        step, and the explicit-request counts start again. For logout, the
+        start of a login, a detach and a lost transport; not for
+        clear_all_monitors, whose ``[]`` a reconcile must still be able to
+        follow.
+        """
+        self._monitor_session += 1
+        self._monitor_sends.clear()
+        self._cancel_monitor_retries()
+
+    async def _sync_monitor(self, key: Dict[str, Any], merged_types: List[str]) -> None:
+        """Send a type list for a monitor key to the server, as the caller took it."""
         if not self.is_connected():
             return
-
-        merged_types = list(ref_counts.keys())
 
         if 'token' in key:
             await self.call('rrext_monitor', token=key['token'], types=merged_types)
@@ -686,66 +822,26 @@ class EventMixin(DAPClient):
         """
         self._cancel_monitor_retries()
         generation = self._monitor_restore_generation
-
-        async def restore(key_str: str, key: Dict[str, Any]) -> None:
-            # In the key's turn, with the types the key holds then; nothing when superseded meanwhile
-            current = self._monitor_keys.get(key_str)
-            if generation != self._monitor_restore_generation or not current:
-                return
-            await self._sync_monitor(key, current)
-
         for key_str in list(self._monitor_keys.keys()):
             if generation != self._monitor_restore_generation:
                 return
             key = self._monitor_string_to_key(key_str)
-            if key is None:
+            current = self._monitor_keys.get(key_str)
+            if key is None or not current:
                 continue
+            note = self._note_monitor_send(key_str)
             try:
-                await self._sync_monitor_in_turn(key_str, lambda key_str=key_str, key=key: restore(key_str, key))
+                await self._sync_monitor(key, list(current.keys()))
             except Exception as e:
+                if self._monitor_answer_overtaken(key_str, key, note, e):
+                    continue
                 # A newer restore or a disconnect since this one began owns the key now
                 if generation != self._monitor_restore_generation:
                     return
                 if self._monitor_restore_refused(key_str, e, 0):
                     self._schedule_monitor_retry(key_str, generation)
-
-    async def _sync_monitor_in_turn(self, key_str: str, send: Callable[[], Awaitable[Any]]) -> Any:
-        """
-        Send one rrext_monitor request for a key in that key's turn (R403).
-
-        The request goes out after every request queued for the key before
-        it has been answered, so the server, which replaces the key's type
-        set with each request it finishes and finishes them in any order,
-        ends with the last one sent. ``send`` runs when the turn comes and
-        reads the key's types then.
-
-        Args:
-            key_str: The key's registry string.
-            send: Sends the request; its result is the turn's result.
-
-        Returns:
-            What ``send`` returned; its failure is raised.
-        """
-        previous = self._monitor_sync_tails.get(key_str)
-        turn: 'asyncio.Future[None]' = asyncio.get_running_loop().create_future()
-        self._monitor_sync_tails[key_str] = turn
-
-        def done(_: Any = None) -> None:
-            if not turn.done():
-                turn.set_result(None)
-            if self._monitor_sync_tails.get(key_str) is turn:
-                self._monitor_sync_tails.pop(key_str, None)
-
-        try:
-            if previous is not None:
-                await asyncio.shield(previous)
-            return await send()
-        finally:
-            # Cancelled while still waiting: the turn ends when the one before it does, so the order holds
-            if previous is not None and not previous.done():
-                previous.add_done_callback(done)
-            else:
-                done()
+                continue
+            self._monitor_answer_overtaken(key_str, key, note)
 
     def _monitor_restore_refused(self, key_str: str, error: Exception, attempt: int) -> bool:
         """
@@ -868,35 +964,29 @@ class EventMixin(DAPClient):
                 and not retry.stop.is_set()
             )
 
-        def sendable() -> Optional[Dict[str, int]]:
-            # Whether the retry may still send, read when its turn comes
-            current = self._monitor_keys.get(key_str)
-            authenticated = getattr(self, '_authenticated', True)
-            return current if live() and current and self.is_connected() and authenticated else None
-
-        async def send(key: Dict[str, Any]) -> bool:
-            current = sendable()
-            if current is None:
-                return False
-            await self._sync_monitor(key, current)
-            return True
-
         attempt = 1
         try:
             while True:
                 if await self._monitor_retry_wait(self._monitor_retry_delay(attempt), retry.stop) or not live():
                     return
                 key = self._monitor_string_to_key(key_str)
-                if key is None or sendable() is None:
+                current = self._monitor_keys.get(key_str)
+                authenticated = getattr(self, '_authenticated', True)
+                if key is None or not current or not self.is_connected() or not authenticated:
                     return
+                note = self._note_monitor_send(key_str)
                 try:
-                    sent = await self._sync_monitor_in_turn(key_str, lambda key=key: send(key))
+                    await self._sync_monitor(key, list(current.keys()))
                 except Exception as e:
+                    if self._monitor_answer_overtaken(key_str, key, note, e):
+                        return
                     if not live() or not self._monitor_restore_refused(key_str, e, attempt):
                         return
                     attempt += 1
                     continue
-                if live() and sent:
+                if self._monitor_answer_overtaken(key_str, key, note):
+                    return
+                if live():
                     self._report_monitor_restore(f'Monitor {key_str} restored on a retry')
                 return
         finally:

@@ -150,6 +150,8 @@ class ConnectionMixin(DAPClient):
 
     async def _internal_login(self, timeout: Optional[float] = None) -> Dict[str, Any]:
         """Send the ``auth`` DAP command over the open transport."""
+        # A login is a new monitor session; its replay restores every monitor (R403)
+        self._monitor_session_ends()
         # `protocol` names the wire protocol this SDK speaks: the server refuses
         # a login whose protocol it does not speak (TASK_VERSION_MISMATCH)
         auth_args: Dict[str, Any] = {'auth': self._apikey or '', 'protocol': WIRE_PROTOCOL}
@@ -191,22 +193,23 @@ class ConnectionMixin(DAPClient):
         await super().on_connected(connection_info)
         return auth_body
 
-    def _end_monitor_retries(self) -> None:
+    def _monitor_session_ends(self) -> None:
         """
-        End the monitor restore retries before the session or the transport goes (R403).
+        End the monitor session before the auth or the transport changes (R403).
 
-        A retry must not ask after a deauth (the server ends an
-        unauthenticated socket that does) nor on a transport that replaced
-        this one; the next login restores every monitor. The retries belong
-        to the event mixin, which a client without it does not have.
+        No restore retry or reconcile may ask after a deauth (the server
+        ends an unauthenticated socket that does), nor on a transport that
+        replaced this one; the next login restores every monitor. The
+        session belongs to the event mixin (``_end_monitor_session``), which
+        a client without it does not have.
         """
-        cancel = getattr(self, '_cancel_monitor_retries', None)
-        if cancel is not None:
-            cancel()
+        end = getattr(self, '_end_monitor_session', None)
+        if end is not None:
+            end()
 
     async def _internal_logout(self) -> None:
         """Send ``deauth`` DAP command to revert to unauthenticated."""
-        self._end_monitor_retries()
+        self._monitor_session_ends()
         if not self._authenticated or not self._transport or not self._transport.is_connected():
             return
         try:
@@ -298,7 +301,7 @@ class ConnectionMixin(DAPClient):
         """Detach from the server (close WebSocket, cancel reconnection)."""
         self._desired_state = 'detached'
         self._clear_reconnect_timer()
-        self._end_monitor_retries()
+        self._monitor_session_ends()
         self._authenticated = False
         self._connect_result = None
         if self._transport and self._transport.is_connected():
