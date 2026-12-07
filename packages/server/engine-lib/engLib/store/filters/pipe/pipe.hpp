@@ -326,10 +326,13 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		The binding's caller context (plan 5.3): set by the opener
-    ///		right after getPipe(), copied into each Python instance of
-    ///		the chain when the binder constructs it, cleared by
-    ///		putPipe(). A null handle means no caller (C++-driven work).
+    ///		The binding's caller context (plan 5.3): set by the engine
+    ///		inside getPipe() - from the parent's pipe for a sub-pipe,
+    ///		from the opener's caller= for a new tree - copied into each
+    ///		Python instance of the chain when the binder constructs it,
+    ///		cleared by putPipe(). A null handle means no caller
+    ///		(C++-driven work). The instance API exposes it read-only, so
+    ///		node code cannot replace it.
     ///		Never keyed, never indexed: a node reaches only its own
     //-----------------------------------------------------------------
     py::object caller;
@@ -363,11 +366,13 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		Set the binding's caller context (the instance API's `caller`
-    ///		setter), and its binding from the context's correlationId:
-    ///		a dict's key, or a frozen Caller's attribute
-    ///		(rocketlib.filters.Caller). None, or no text there, is no
-    ///		binding. Call it holding the GIL
+    ///		Set the binding's caller context, and its binding from the
+    ///		context's correlationId: a dict's key, or a frozen Caller's
+    ///		attribute (rocketlib.filters.Caller). None, or no text there,
+    ///		is no binding. Call it holding the GIL.
+    ///
+    ///		C++ only, and called in one place: getPipe(), as it hands the
+    ///		pipe out. There is no Python door to it
     ///	@param[in]	value
     ///		The caller context, or None
     //-----------------------------------------------------------------

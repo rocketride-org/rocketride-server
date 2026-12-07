@@ -453,23 +453,34 @@ static py::object makeBoundPipe(const ServicePipe &pipe,
     return py::cast(BoundInstance{state});
 }
 
+/// What a getPipe() parent hands its sub-pipe
+struct ParentBinding {
+    uint64_t traceId = 0;   ///< The request tree to join, 0 for none
+    py::object caller;      ///< The caller to carry, a null handle for none
+};
+
 //-----------------------------------------------------------------------------
 /// @details
-///		The request tree a getPipe() parent names, 0 for none: a node's
-///		handle's, while its binding lasts, or a pipe getPipe() returned (its
-///		holder's own). A handle's tree is read while the read is counted in
-///		on its pipe, so the binding cannot end and the slot serve another
-///		between the check and the read
+///		What a getPipe() parent names: its request tree and its caller, both
+///		for none. The parent is a node's handle, while its binding lasts, or
+///		a pipe getPipe() returned (its holder's own).
+///
+///		Both are read in ONE pass while the read is counted in on the
+///		parent's pipe, so the binding cannot end and the slot serve another
+///		between the check and the read - and so the tree and the caller
+///		cannot come from two different bindings
 ///----------------------------------------------------------------------------
-static uint64_t parentTree(const py::object &parent) {
-    if (parent.is_none()) return 0;
+static ParentBinding parentBinding(const py::object &parent) {
+    if (parent.is_none()) return {};
     if (py::isinstance<BoundInstance>(parent)) {
         const auto &bound = parent.cast<const BoundInstance &>();
         BoundCall call(*bound.state);
-        return uint64_t(call.pipe().traceId);
+        return {uint64_t(call.pipe().traceId), call.pipe().caller};
     }
-    if (py::isinstance<IServiceFilterInstance>(parent))
-        return uint64_t(parent.cast<IServiceFilterInstance *>()->pipe->traceId);
+    if (py::isinstance<IServiceFilterInstance>(parent)) {
+        const auto &pipe = parent.cast<IServiceFilterInstance *>()->pipe;
+        return {uint64_t(pipe->traceId), pipe->caller};
+    }
     throw py::type_error(
         "getPipe: parent must be a node's instance (self.instance) or a pipe "
         "getPipe returned");
@@ -575,17 +586,19 @@ void defineInstanceApi(PyClass &cls) {
             "bound", f(+[](I &self) -> bool { return self.isBound(); }))
 
         // The binding's caller context, held on the PIPE (plan 5.3): the
-        // opener sets it right after getPipe(), the loader copies it into
-        // each Python instance at construction, putPipe() clears it.
-        // Readable from any instance of the chain; None = no caller
-        .def_property(
+        // ENGINE sets it, at getPipe() - from the parent's pipe for a
+        // sub-pipe, from the opener's caller= for a new tree - the loader
+        // copies it into each Python instance at construction, putPipe()
+        // clears it. Readable from any instance of the chain; None = no
+        // caller.
+        //
+        // Read-only: there is no setter on this API, so node code cannot
+        // say who it is acting for. A sub-pipe inherits its parent's caller
+        // without asking, which is the only thing node code needed a write
+        // for
+        .def_property_readonly(
             "caller", f(+[](I &self) -> py::object {
                 return self.pipe->caller ? self.pipe->caller : py::none();
-            }),
-            f(+[](I &self, py::object value) -> void {
-                // The caller, and its binding's correlationId (R396), under
-                // the GIL (IPipe::setCaller)
-                self.pipe->setCaller(_mv(value));
             }))
 
         // The node's IInstance for the current binding, constructed on
@@ -1750,12 +1763,43 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // The pipe comes back as a handle held to the new binding (R351): a
         // kept sub-pipe used after its putPipe() acts for no caller, as a
         // node's own handle does
+        //
+        // The new pipe's caller is set HERE, by the engine, and there is no
+        // other way to set one:
+        //  - with a parent, it is the parent's, carried across unasked, so a
+        //    sub-pipe serves the same caller as the request that opened it;
+        //  - with no parent, a new tree, it is the caller= given, which is
+        //    how the server's own opener names the request it is serving.
+        // The two are exclusive: a sub-pipe's caller is not the opener's to
+        // choose. caller= is also refused on a pipe that already carries one.
+        //
+        // caller= is reachable from any holder of an endpoint handle, node
+        // code included, so a new tree's caller is not by itself evidence of
+        // who opened it. Nothing is served on the strength of it: the server
+        // answers a binding from its own record of what it issued (R524), and
+        // every node of a pipeline shares this process anyway
         .PYBIND_FUNCTION(
             getPipe,
             [](IServiceEndpoint &self, std::optional<std::string> traceLevel,
-               py::object parentObject) -> py::object {
-                // The tree to join, read off the parent; 0 starts one
-                const uint64_t traceId = parentTree(parentObject);
+               py::object parentObject, py::object callerObject) -> py::object {
+                // The tree to join and the caller to carry, read off the
+                // parent in one pass; an empty one starts a tree
+                const ParentBinding parent = parentBinding(parentObject);
+
+                // A sub-pipe takes its parent's caller, so naming one here
+                // would be naming a second. Refused before the pipe is taken.
+                //
+                // The test is whether a PARENT was given, not what the parent
+                // carries: a parent with no caller still makes this a
+                // sub-pipe, and a child of a caller-less parent has no caller.
+                // Testing the parent's caller instead left exactly the hole
+                // this argument exists to close - an explicit caller stamped
+                // on a child inside a live tree, by way of a caller-less
+                // parent
+                if (!parentObject.is_none() && !callerObject.is_none())
+                    throw APERR(Ec::InvalidParam,
+                                "getPipe: caller is for a new request tree - "
+                                "a sub-pipe carries its parent's caller");
 
                 // The binding's level: the wire name given, or the endpoint
                 // default when none (a joined tree keeps its own level)
@@ -1774,7 +1818,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // Retrieve the pipe, letting others run meanwhile
                 auto result = [&] {
                     engine::python::UnlockPython unlock;
-                    return self.getPipe(level, traceId);
+                    return self.getPipe(level, parent.traceId);
                 }();
                 pipeRefusal = nullptr;
                 if (refusal) throw *refusal;
@@ -1784,11 +1828,45 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // marked as Python's to put back (R392). Nothing else holds
                 // the binding yet, so its generation is read here safely
                 auto pipe = *result;
+
+                // The pipe is OURS until Python has it, so anything that
+                // throws from here on must give it back or the slot stays
+                // busy for ever and the endpoint is one pipe poorer for the
+                // rest of the run. A guard rather than a path per failure,
+                // because a path per failure is what missed setCaller's own
+                // throw: a correlationId pybind cannot convert (a lone
+                // surrogate, say) threw straight out through a function that
+                // already looked as though it handled failure
+                bool handedOver = false;
+                util::Guard giveBack{[] {}, [&] {
+                                         if (handedOver) return;
+                                         if (auto rc = self.putPipe(pipe))
+                                             LOG(Always,
+                                                 "getPipe: the pipe was not "
+                                                 "given back:",
+                                                 rc);
+                                     }};
+
                 const uint64_t generation = pipe->generation.load();
                 pipe->pythonGeneration.store(generation);
+
+                // The caller, and with it the binding's correlationId
+                // (R396), under the GIL. putPipe() clears both, so a pipe
+                // from a reused slot carries none; one that does is not
+                // overwritten, it is refused, and the pipe goes back
+                if (const py::object &caller =
+                        parent.caller ? parent.caller : callerObject;
+                    caller && !caller.is_none()) {
+                    if (pipe->caller)
+                        throw APERR(Ec::InvalidCommand,
+                                    "getPipe: the pipe already has a caller");
+                    pipe->setCaller(caller);
+                }
+                handedOver = true;
                 return makeBoundPipe(pipe, self.endpoint, generation);
             },
-            py::arg("traceLevel") = py::none(), py::arg("parent") = py::none())
+            py::arg("traceLevel") = py::none(), py::arg("parent") = py::none(),
+            py::arg("caller") = py::none())
 
         .PYBIND_FUNCTION(
             putPipe,

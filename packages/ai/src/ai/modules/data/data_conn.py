@@ -1486,13 +1486,15 @@ class DataConn(DAPConn):
                     # is booked after putPipe (_record_hold), R106
                     _REQUEST_PIPES.taking()
                     try:
-                        pipe_instance = self._require_target().getPipe(trace_level)
+                        # The caller is named to getPipe, which stamps it on the
+                        # pipe as it hands it out: this opens a new request tree,
+                        # so there is no parent to carry one from
+                        pipe_instance = self._require_target().getPipe(trace_level, caller=caller)
                     except BaseException:
                         _REQUEST_PIPES.returned()
                         raise
                     finally:
                         set_pending_caller(None)
-                    pipe_instance.caller = caller
                     self.debug_message(f'Allocated pipe {pipe_instance.pipeId} from endpoint')
 
                     # Get the ids and determine the lane; from here the thread
@@ -2187,17 +2189,19 @@ class DataConn(DAPConn):
         # Held for a request from before getPipe until the hold is booked (R106)
         _REQUEST_PIPES.taking()
         try:
-            pipe = self._target.getPipe((caller or {}).get('traceLevel'))
+            # The caller is named to getPipe, which stamps it on the pipe as it
+            # hands it out: this opens a new request tree, so there is no parent
+            # to carry one from
+            pipe = self._target.getPipe((caller or {}).get('traceLevel'), caller=caller)
         except BaseException:
             _REQUEST_PIPES.returned()
             raise
         finally:
             set_pending_caller(None)
         try:
-            # Inside the try: stamping the caller or reading the traceId can
-            # raise, and the pipe is taken already, so it must still go back
-            # and its hold be booked (and the request's held-pipe count released)
-            pipe.caller = caller
+            # Inside the try: reading the traceId can raise, and the pipe is
+            # taken already, so it must still go back and its hold be booked
+            # (and the request's held-pipe count released)
             # The borrowed tree's binding: what the call's egress requests name to the proxy (R396)
             _bind_trace(pipe.traceId, caller)
             return self._exec_request(pipe.traceId, lambda: self._tool_exec(pipe, call, None))

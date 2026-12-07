@@ -889,7 +889,7 @@ def test_cleanup_pipe_without_a_hold_books_nothing(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_open_stamps_the_caller_on_the_pipe_at_its_trace_level(monkeypatch):
-    """_caller leaves the arguments and lands on the pipe right after getPipe; the binding binds at the caller's trace level."""
+    """_caller leaves the arguments and is named TO getPipe, which stamps it; the binding binds at the caller's trace level."""
     from ai.modules.data import data_conn as data_conn_mod
 
     conn = _make_conn()
@@ -918,8 +918,9 @@ async def test_open_stamps_the_caller_on_the_pipe_at_its_trace_level(monkeypatch
     )
 
     assert body == {'pipeId': 7, 'traceId': 3}
-    target.getPipe.assert_called_once_with('full')
-    assert pipe.caller == caller
+    # The caller rides in as getPipe's own argument: the engine stamps it on the
+    # pipe as it hands it out, and there is no setter to stamp it afterwards
+    target.getPipe.assert_called_once_with('full', caller=caller)
     record = conn._pipe_map[7]
     assert record.caller == caller and record.hold_started is not None
     # The Entry never carries the context (nodes copy metadata into stored documents)
@@ -939,7 +940,7 @@ async def test_the_opens_node_code_runs_inside_its_binding(monkeypatch):
     target = MagicMock()
     began = []
 
-    def get_pipe(level):
+    def get_pipe(level, caller=None):
         # getPipe builds the node globals the binding reaches first: their beginGlobal runs as engine work, with
         # no request current for billing, and names the request that triggered it (R396 step 2 ii)
         from rocketlib.process import _engine_work
@@ -1013,8 +1014,8 @@ async def test_a_borrowed_tool_pipe_carries_the_caller_and_books_its_hold(monkey
     )
 
     assert body == {'result': param_out, 'traceId': 11}
-    target.getPipe.assert_called_once_with('none')
-    assert pipe.caller == caller
+    # Named to getPipe, which stamps it as it hands the pipe out
+    target.getPipe.assert_called_once_with('none', caller=caller)
     target.putPipe.assert_called_once_with(pipe)
     assert len(holds) == 1 and holds[0][0] is not None and holds[0][1] == 0
     assert holds[0][2] == 11, "the hold is booked into the borrowed tool's own tree"
@@ -1039,7 +1040,7 @@ async def test_a_borrowed_tool_call_runs_inside_its_binding(monkeypatch):
     target = MagicMock()
     began = []
 
-    def get_pipe(level):
+    def get_pipe(level, caller=None):
         # a node global the borrowed pipe builds: engine work that names the call's request (R396 step 2 ii)
         from rocketlib.process import _engine_work
 
@@ -2439,7 +2440,7 @@ async def test_a_borrowed_pipe_is_held_for_its_request_from_before_get_pipe_to_i
     def invoke(param):
         param.output = 'done'
 
-    def get_pipe(level):
+    def get_pipe(level, caller=None):
         busy['ms'] += 50.0  # the engine counts the pipe out as it hands it over
         return pipe
 
@@ -2477,19 +2478,6 @@ async def test_a_get_pipe_that_fails_leaves_no_request_pipe_held(fresh_metrics, 
     assert pipes.unheld_busy_ms() == pytest.approx(10.0)  # let go: nothing is held
 
 
-class _UnstampablePipe:
-    """A borrowed pipe whose caller cannot be stamped (the attribute write raises)."""
-
-    pipeId = 2
-    traceId = 21
-    next = None
-
-    def __setattr__(self, name, value):
-        if name == 'caller':
-            raise RuntimeError('caller not writable')
-        object.__setattr__(self, name, value)
-
-
 class _UnreadablePipe:
     """A borrowed pipe whose traceId cannot be read (the attribute read raises)."""
 
@@ -2502,34 +2490,31 @@ class _UnreadablePipe:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'pipe_cls', [_UnstampablePipe, _UnreadablePipe], ids=['caller-stamp-raises', 'traceid-read-raises']
-)
-async def test_a_borrowed_pipe_goes_back_and_its_hold_is_booked_when_stamping_or_reading_it_raises(
-    fresh_metrics, monkeypatch, pipe_cls
-):
-    """Between getPipe and the call, stamping the caller or reading the traceId can raise: the pipe is
-    taken, so it still goes back, its hold is booked and the request's held-pipe count is released.
+async def test_a_borrowed_pipe_goes_back_and_its_hold_is_booked_when_reading_it_raises(fresh_metrics, monkeypatch):
+    """Between getPipe and the call, reading the traceId can raise: the pipe is taken, so it still
+    goes back, its hold is booked and the request's held-pipe count is released.
+
+    The caller is no longer stamped here - it is named to getPipe and the engine
+    sets it as it hands the pipe out - so a failing stamp is no longer a way in
+    between the two.
     """
     busy, pipes = _busy_counter()
     monkeypatch.setattr(data_conn, '_REQUEST_PIPES', pipes)
     events = []
     conn, _ = _tool_conn(events, lambda param: None)
-    pipe = pipe_cls()
+    pipe = _UnreadablePipe()
     conn._server._target.getPipe.return_value = pipe
     conn._server._target.getPipe.side_effect = None
     conn._record_hold = lambda started, bytes_in, trace_id=None: (events.append(('hold', trace_id)), pipes.returned())
 
-    with pytest.raises(RuntimeError, match='not (writable|readable)'):
+    with pytest.raises(RuntimeError, match='not readable'):
         await conn._tool(
             {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
             {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1'}},
         )
 
     assert 'put' in events
-    assert [e for e in events if isinstance(e, tuple) and e[0] == 'hold'] == [
-        ('hold', None if pipe_cls is _UnreadablePipe else 21)
-    ]
+    assert [e for e in events if isinstance(e, tuple) and e[0] == 'hold'] == [('hold', None)]
     busy['ms'] += 10.0
     assert pipes.unheld_busy_ms() == pytest.approx(10.0)  # released: nothing is held
 
