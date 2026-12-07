@@ -51,7 +51,7 @@ import { grantsFrom, type ApprovalPrefs, type ApprovalSettings, type Grant } fro
 import { RefusedError, type ToolAct, type UserTime } from '../tools';
 import type { RunRecord } from '../turn';
 import { brief, isJsonObject, messageOf, requireClient, type ClientGetter } from './common';
-import { AGENT_ORIGIN, agentMarkedUnder, markAgentPath } from './filesystem';
+import { AGENT_ORIGIN, agentMarkedUnder, isBuildWrite, markAgentPath } from './filesystem';
 import { readApps } from './inventory';
 import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
 
@@ -657,11 +657,15 @@ function folderStamp(vfs: IWorkspaceFileSystem, folder: string): FolderStamp {
  * moved, whoever wrote it. A version counts every write, delete and rename of the path and of the folders
  * above it, and a deleted path keeps its count. The last writer can't decide it: an agent edit that the
  * user then saves over leaves the user as the last writer with the agent's change still in the file.
+ * One move is part of what was approved and does not count: the write the build made right after the
+ * approval (isBuildWrite, the dependency versions it settled), as long as the path is still at it.
  */
 function changedSince(vfs: IWorkspaceFileSystem, folder: string, stamp: FolderStamp): boolean {
 	const paths = new Set([...stamp.keys(), ...pathsUnder(vfs, folder)]);
 	for (const path of paths) {
-		if (vfs.version(path) !== stamp.get(path)) return true;
+		const now = vfs.version(path);
+		const stamped = stamp.get(path);
+		if (now !== stamped && !isBuildWrite(vfs, path, stamped, now)) return true;
 	}
 	return false;
 }

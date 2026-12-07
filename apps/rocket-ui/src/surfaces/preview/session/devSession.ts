@@ -62,7 +62,8 @@ import type { editor as MonacoEditorNs } from 'monaco-editor';
 import { ConnectionManager } from 'shell';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
-import { AGENT_ORIGIN } from 'shared/modules/agent/toolkits/filesystem';
+import { StaleVersionError } from 'shared/modules/vfs/stagedFileSystem';
+import { AGENT_ORIGIN, markBuildWrite } from 'shared/modules/agent/toolkits/filesystem';
 import { getWorkspace, storePathToVirtual, type Workspace } from '../../workspace/vfs/workspace';
 import type { RocketRideClient, ShellNotification } from 'shell';
 import type { ConsoleRow, AppErrorRow, WatchStatus } from 'shared/tools/appdev';
@@ -74,8 +75,8 @@ import type { PackageJsonLike } from 'shared/tools/appdev';
 import { fetchPlatformTypeLibs } from './typesFeed';
 import { linkModules, revokeLink, ensureLexer } from './linker';
 import type { LinkModule, LinkResult } from './linker';
-import { prepareDependencies, relinkDependencies } from './deps';
-import type { DependencySet } from './deps';
+import { linkResolvedDependencies, lockFilePath, relinkDependencies, resolveDependencies } from './deps';
+import type { DependencyResolution, DependencySet } from './deps';
 import { createAtaEngine } from './ata';
 import type { AtaEngine } from './ata';
 import { loadRefreshTools, isComponentOnlyModule } from './hmr';
@@ -250,6 +251,15 @@ interface ApprovedBuild {
 	readonly pkg: PackageJsonLike;
 	/** The session the dependencies were settled for (their share shims carry its scope key). */
 	readonly scopeKey: string;
+}
+
+/** The dependencies a build resolved before its approval (resolveDeps), and what they were resolved from. */
+interface PendingDeps {
+	/** The package.json read. */
+	readonly pkg: PackageJsonLike;
+	readonly resolution: DependencyResolution;
+	/** package.json's and the lock file's versions, taken before either was read. */
+	readonly versions: { readonly manifest: number; readonly lock: number };
 }
 
 /** One app folder whose builder the agent opened. */
@@ -1047,15 +1057,21 @@ export class WebDevSession {
 		this.nextConfirm = confirm;
 	}
 
-	/** Each path the view lists under the folder, with its version in the workspace view: what a boot approval saw. */
+	/**
+	 * Each path the view lists under the folder, with its version in the workspace view: what a boot approval
+	 * saw. package.json and the lock file are always in it, listed or not, so the dependencies resolved before
+	 * the approval can be held against the state it approved (settleDeps).
+	 */
 	private folderVersions(): Map<string, number> {
 		const view = this.workspace.view;
-		return new Map(
+		const versions = new Map(
 			this.vfs.listEntries().map((entry) => {
 				const path = `apps/${this.folder}/${entry.path}`;
 				return [path, view.version(path)];
 			})
 		);
+		for (const path of [`apps/${this.folder}/package.json`, lockFilePath(this.folder)]) versions.set(path, view.version(path));
+		return versions;
 	}
 
 	/**
@@ -1074,6 +1090,63 @@ export class WebDevSession {
 	}
 
 	/**
+	 * Resolves the dependencies a build is to settle, before its approval: reads package.json and the lock map
+	 * and asks the registry for the versions the lock map lacks. Nothing is written and no app code runs.
+	 *
+	 * @returns What was resolved, with package.json and the lock file's versions taken before either was read.
+	 */
+	private async resolveDeps(): Promise<PendingDeps> {
+		const view = this.workspace.view;
+		const manifest = `apps/${this.folder}/package.json`;
+		const lock = lockFilePath(this.folder);
+		const versions = { manifest: view.version(manifest), lock: view.version(lock) };
+		const pkg = await readAppPackage(this.folder, view).catch(() => ({}));
+		const resolution = await resolveDependencies(this.folder, pkg, view);
+		return { pkg, resolution, versions };
+	}
+
+	/**
+	 * Settles what resolveDeps resolved, once the build may go on: the approval (when one was asked) saw
+	 * package.json and the lock file as the resolve read them, and so does the view now. The new lock map is
+	 * written then, against the version the resolve read, and in the same synchronous block its version goes
+	 * into `confirmed` and is recorded as the approved build's own write (markBuildWrite), so that write
+	 * alone asks nothing again; any other change still does. Then the dependencies are linked, and kept
+	 * only while package.json is still the one resolved.
+	 *
+	 * @param confirmed - The folder's versions the approval saw (confirmFiles); null for a build that asks none.
+	 * @returns False when package.json or the lock file moved since the resolve: the caller builds again.
+	 */
+	private async settleDeps(pending: PendingDeps, confirmed: Map<string, number> | null, scope: Record<string, unknown>): Promise<boolean> {
+		const view = this.workspace.view;
+		const manifest = `apps/${this.folder}/package.json`;
+		const lock = lockFilePath(this.folder);
+		const moved = (path: string, version: number): boolean => view.version(path) !== version || (confirmed !== null && confirmed.get(path) !== version);
+		if (moved(manifest, pending.versions.manifest) || moved(lock, pending.versions.lock)) return false;
+		if (pending.resolution.lockText !== null) {
+			// step: the check above, the write's count and the record run in one synchronous block
+			const writing = view.write(lock, pending.resolution.lockText, this.sessionId, pending.versions.lock);
+			const written = view.version(lock);
+			if (written !== pending.versions.lock && confirmed) {
+				confirmed.set(lock, written);
+				markBuildWrite(view, lock, pending.versions.lock, written);
+			}
+			try {
+				await writing;
+			} catch (err) {
+				if (err instanceof StaleVersionError) return false;
+				this.pushError(`[deps] ${lock} could not be saved: ${err instanceof Error ? err.message : String(err)}`);
+			}
+		}
+		const deps = await linkResolvedDependencies(pending.resolution, this.scopeKey, scope);
+		if (this.disposed || view.version(manifest) !== pending.versions.manifest) return false;
+		this.deps = deps;
+		this.depsPkg = pending.pkg;
+		for (const problem of deps.problems) this.pushError(`[deps] ${problem}`);
+		await this.refreshRegistrationMeta(pending.pkg as Record<string, unknown>);
+		return true;
+	}
+
+	/**
 	 * The gate before a build reads the files, on an agent-opened builder or after a catch-up with an
 	 * approval (a hidden preview's check): waits for the changes being read in, then asks the folder's boot
 	 * approval again (the catch-up's, else the latest show_view's). A change that lands while it asks asks again.
@@ -1083,7 +1156,7 @@ export class WebDevSession {
 	 *   With none to ask (a held builder restored with no record, or whose agent hold ended) it says
 	 *   HELD_MESSAGE, and the preview area offers the user's own Reload preview (approveByUser).
 	 */
-	private async confirmFiles(): Promise<ReadonlyMap<string, number> | null> {
+	private async confirmFiles(): Promise<Map<string, number> | null> {
 		for (;;) {
 			while (this.adoptions.size > 0) await Promise.allSettled([...this.adoptions]);
 			const seen = this.folderVersions();
@@ -1319,6 +1392,11 @@ export class WebDevSession {
 			this.showHeldForUser();
 			return;
 		}
+		// step: the dependencies to settle are resolved before the approval: registry metadata only, nothing written to
+		// the folder and no app code run. The one approval then covers the build and the versions it settles, which are
+		// written once it is given (settleDeps)
+		const resolved = !relink && !this.deps ? await this.resolveDeps() : null;
+		if (this.disposed) return;
 		// step: an agent-opened builder reads the files only once the folder's boot approval let them run, the first
 		// build included; so does a build a catch-up with an approval started (a hidden preview's check)
 		const gated = !relink && (this.agentOpened || this.nextConfirm !== null);
@@ -1344,24 +1422,14 @@ export class WebDevSession {
 				// step: settle dependencies once per package.json state — and
 				// refresh the registration meta from the SAME fresh read: in dev
 				// the workspace manifest is the truth for name/icon/settings too
-				if (!this.deps) {
-					// step: a package.json change adopted while the dependencies settle clears this.deps, and the set
-					// settled from the old package.json must not be kept over it: the next pass settles again
-					const manifest = `apps/${this.folder}/package.json`;
-					const before = this.workspace.view.version(manifest);
-					const pkg = await readAppPackage(this.folder, this.workspace.view).catch(() => ({}));
-					const settled = await prepareDependencies(this.folder, this.scopeKey, pkg, scope, this.workspace.view);
-					if (this.workspace.view.version(manifest) !== before) {
-						this.unbuilt = true;
-						this.buildQueued = true;
-						return;
-					}
-					this.deps = settled;
-					this.depsPkg = pkg;
-					for (const problem of settled.problems) this.pushError(`[deps] ${problem}`);
-					await this.refreshRegistrationMeta(pkg as Record<string, unknown>);
+				// step: a package.json change adopted since the resolve clears this.deps, and what was resolved from the old
+				// package.json must not be kept over it: the next pass resolves again
+				if (!this.deps && !(resolved && (await this.settleDeps(resolved, confirmed, scope)))) {
+					this.unbuilt = true;
+					this.buildQueued = true;
+					return;
 				}
-				deps = this.deps;
+				deps = this.deps as DependencySet;
 				sources = await this.readSources();
 				// step: the agent's change reached a user's builder while it read: what was read may hold it
 				if (this.heldForUser) {
@@ -1369,9 +1437,9 @@ export class WebDevSession {
 					return;
 				}
 				// step: a change that landed after the approval may be in what was read, so this is not the approved
-				// code: the next pass asks again and reads again (settling the dependencies above may write the lock
-				// file, which asks nothing, since the agent did not write it). The paths read count too: a module made
-				// and deleted again in between is at neither end of the comparison
+				// code: the next pass asks again and reads again. The lock file the settle above wrote is part of what
+				// was approved (settleDeps moved `confirmed` to it), so it alone asks nothing. The paths read count too:
+				// a module made and deleted again in between is at neither end of the comparison
 				if (confirmed && (this.adoptions.size > 0 || !this.unchangedSince(confirmed, sources.keys()))) {
 					this.unbuilt = true;
 					this.buildQueued = true;

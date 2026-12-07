@@ -24,9 +24,10 @@
 // What only React shows (a split drawing the chat again, the turn going on) is the real run's job.
 
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { ConnectionManager, Documents, type LayoutNode, type RocketRideClient } from 'shell';
 import type { WatchStatus } from 'shared/tools/appdev';
+import { Approvals } from 'shared/modules/agent/toolkits/approval';
 import { AGENT_ORIGIN } from 'shared/modules/agent/toolkits/filesystem';
 import { createDocs, destroyDocs } from '../docs';
 import { registerUntitledSave, saveUntitledCanvas } from '../surfaces/pipelines/canvasDocument';
@@ -742,6 +743,60 @@ test("a package.json change that lands while a build settles the dependencies is
 	});
 	await inner.queueBuild();
 	assert.deepEqual(settledDeps(hidden), ['is-odd'], 'the dependencies are those of the package.json now in the folder');
+	hidden.dispose();
+});
+
+/**
+ * A hidden preview of daybook-ui whose package.json declares left-pad and whose lock file holds nothing, its
+ * builds gated by a real boot approval (Approvals.confirmBoot) whose cards `answer` answers; the registry
+ * resolves every range to 1.3.0.
+ */
+async function lockSettling(t: TestContext, teamId: string, answer: (card: number, ws: Awaited<ReturnType<typeof createWorkspace>>) => Promise<'approve'>): Promise<{ cards: string[]; hidden: WebDevSession; inner: ChangeInner; confirm: () => Promise<void>; ws: Awaited<ReturnType<typeof createWorkspace>> }> {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId } });
+	await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ appManifest: { id: 'daybook', name: 'Daybook' }, dependencies: { 'left-pad': '^1' } }), 'editor');
+	await ws.view.write('apps/daybook-ui/src/App.tsx', 'export default 1;\n', 'editor');
+	t.mock.method(globalThis, 'fetch', async (url: string | URL) => (String(url).endsWith('/package.json') ? registryAnswer('1.3.0') : new Response('export default 1;\n')));
+	const cards: string[] = [];
+	const approvals = new Approvals({
+		client: () => null,
+		vfs: ws.view,
+		ask: (card) => {
+			cards.push(card.title);
+			return { answer: answer(cards.length, ws), approve: () => undefined };
+		},
+		signal: new AbortController().signal,
+	});
+	const confirm = (): Promise<void> => approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui');
+	const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
+	hidden.confirmNextBuild(confirm);
+	const inner = hidden as unknown as ChangeInner;
+	inner.monaco = {};
+	inner.previewWindow = fakePreview().win;
+	return { cards, hidden, inner, confirm, ws };
+}
+
+test("a first build that settles a dependency asks the folder's boot approval once: the lock file it writes after the approval is part of what was approved, so neither its next pass nor a later check asks again", async (t) => {
+	const { cards, hidden, inner, confirm, ws } = await lockSettling(t, 'one-card', async () => 'approve');
+	await inner.queueBuild();
+	assert.equal(cards.length, 1, 'one card for the build and the versions it settled');
+	assert.deepEqual(settledDeps(hidden), ['left-pad']);
+	assert.match(String(await ws.view.read('apps/daybook-ui/rr-lock.json')), /"left-pad": "1\.3\.0"/, 'the settled version was saved after the approval');
+	await confirm();
+	assert.equal(cards.length, 1, 'a later approval of the folder sees the lock write as approved');
+	hidden.dispose();
+});
+
+test("a user's own save between the dependency resolve and the boot approval still asks again: two cards, none for the lock file written after the approval", async (t) => {
+	const { cards, hidden, inner, confirm } = await lockSettling(t, 'save-during-card', async (card, ws) => {
+		if (card === 1) await ws.view.write('apps/daybook-ui/src/List.tsx', 'export default 2;\n', 'editor');
+		return 'approve';
+	});
+	await inner.queueBuild();
+	await confirm();
+	assert.equal(cards.length, 2, "the user's save asked again; the lock file did not");
+	assert.deepEqual(settledDeps(hidden), ['left-pad']);
 	hidden.dispose();
 });
 
