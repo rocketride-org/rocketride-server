@@ -57,7 +57,6 @@ derived from request headers.
 
 import hashlib
 import math
-import mimetypes
 import os
 import posixpath
 import re
@@ -479,6 +478,90 @@ async def _resolution_of(kind: str, token: str, artifact_id: str) -> Optional[di
 _VERSION_SEG = re.compile(r'^v(\d{1,9})$')
 _APP_ID_SEG = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.\-]*$')
 _BUNDLE_CACHE = 'private, max-age=3600, immutable'
+
+# A version's serving tree is THIRD-PARTY content served on the MAIN origin,
+# for apps and pipes alike. The shell loads only subresources from it (JS,
+# CSS, JSON, fonts, images, wasm); anything a browser would render as a
+# document when its URL is opened directly (HTML, SVG, XML, PDF, an unknown
+# type) would run the developer's script with the shell's origin and the
+# signed-in user's storage. Those are served as a download inside an
+# opaque-origin sandbox. The type keeps its real value, so an <img> (which
+# ignores both headers) still shows an SVG icon. Only the listed subresource
+# types serve inline, and they get no sandbox policy: a worker started from a
+# served script takes its CSP from the script's response, and a sandbox there
+# would break it. nosniff comes from the server's global middleware.
+_INLINE_BUNDLE_TYPES = frozenset(
+    {
+        'text/javascript',
+        'application/javascript',
+        'application/x-javascript',
+        'text/css',
+        'application/json',
+        'application/wasm',
+        'text/plain',
+    }
+)
+_INLINE_BUNDLE_PREFIXES = ('font/', 'audio/', 'video/', 'image/')
+_DOCUMENT_HEADERS = {'Content-Security-Policy': 'sandbox', 'Content-Disposition': 'attachment'}
+
+# The type of each file a serving tree may hold, fixed here rather than read
+# from the host's mimetypes table: on Windows that table comes from the
+# registry, which may not know .mjs or .woff2 and may register .js as
+# text/plain, so the same file would get different headers on different
+# hosts. Any other extension is served as application/octet-stream, which is a
+# sandboxed download.
+_BUNDLE_TYPES_BY_EXTENSION = {
+    '.js': 'text/javascript',
+    '.mjs': 'text/javascript',
+    '.cjs': 'text/javascript',
+    '.css': 'text/css',
+    '.json': 'application/json',
+    '.map': 'application/json',
+    '.wasm': 'application/wasm',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+    '.ttf': 'font/ttf',
+    '.otf': 'font/otf',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.avif': 'image/avif',
+    '.ico': 'image/vnd.microsoft.icon',
+    '.svg': 'image/svg+xml',
+    '.html': 'text/html',
+    '.htm': 'text/html',
+    '.txt': 'text/plain',
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.ogg': 'audio/ogg',
+    '.xml': 'application/xml',
+    '.xhtml': 'application/xhtml+xml',
+    '.pdf': 'application/pdf',
+}
+
+
+def _bundle_media_type(name: str) -> str:
+    """The served type of one serving-tree file, the same on every host (see above)."""
+    dot = name.rfind('.')
+    known = _BUNDLE_TYPES_BY_EXTENSION.get(name[dot:].lower()) if dot > 0 else None
+    return known or 'application/octet-stream'
+
+
+def _bundle_headers(media_type: str) -> dict:
+    """Response headers for one serving-tree file of the given type (see above)."""
+    headers = {'Cache-Control': _BUNDLE_CACHE, 'Vary': 'Service-Worker'}
+    inline = media_type in _INLINE_BUNDLE_TYPES or (
+        media_type.startswith(_INLINE_BUNDLE_PREFIXES) and 'svg' not in media_type and 'xml' not in media_type
+    )
+    if not inline:
+        headers.update(_DOCUMENT_HEADERS)
+    return headers
+
+
 # sha256('<token>.<kind>.<id>') -> {'dirs': {version: serving_dir}, 'expiry',
 # 'resolvedAt', 'floor', 'appId', 'subscription', 'org'} — HARD expiry; every
 # deploy change also drops the artifact's entries (invalidate_app_serving,
@@ -706,6 +789,12 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     resolvers return.
     """
     _safe_segments(rest)
+    # Never a service worker: the browser marks a registration fetch with
+    # `Service-Worker: script`. A served script registered as one would sit
+    # on the MAIN origin and intercept later requests even after the version
+    # is pulled or revoked. Same oracle-free 404 as a miss.
+    if 'service-worker' in request.headers:
+        raise HTTPException(status_code=404, detail='Not found', headers={'Vary': 'Service-Worker'})
     dirs = await _version_dirs_for(
         request.cookies.get(_APP_COOKIE, ''), kind, artifact_id, want=version, path='/'.join(rest)
     )
@@ -721,8 +810,8 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
         data = await Store.instance()._store.read_bytes(f'{serving_dir}/{"/".join(rest)}')
     except Exception:
         raise HTTPException(status_code=404, detail='Not found')
-    media_type = mimetypes.guess_type(rest[-1])[0] or 'application/octet-stream'
-    headers = {'Cache-Control': _BUNDLE_CACHE}
+    media_type = _bundle_media_type(rest[-1])
+    headers = _bundle_headers(media_type)
     if media_type == 'text/html':
         # Pages reach search through the shell; an HTML file of the build (a snapshot's raw template, wherever
         # the manifest put it, .htm or any case included) is never one to index.
