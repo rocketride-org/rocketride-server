@@ -417,7 +417,34 @@ def test_prose_that_skipped_the_sentinel_is_still_the_answer(llm_answering):
     result = model._generate([])
 
     assert result.generations[0].message.content == 'I could not find that organization.'
+    assert len(prompts) == 1, 'plain prose was asked for again (#3855)'
+
+
+@pytest.mark.parametrize('raw', ['', '   ', 'FINAL>>>', 'FINAL>>>  \n'])
+def test_an_empty_reply_fails_the_run(llm_answering, raw):
+    """An empty reply (a content filter) or a bare sentinel is not a blank success (#3855)."""
+    model, prompts = llm_answering(raw)
+
+    with pytest.raises(ValueError, match='No valid tool call or final answer'):
+        model._generate([])
     assert len(prompts) == 3
+
+
+def test_a_tool_call_before_a_guessed_final_still_runs(dp):
+    """A tool call on line 1 and a guessed FINAL>>> later: the tool runs, the guess is dropped (#3855)."""
+    raw = '{"type":"tool_call","name":"crm.lookup","args":{"q":"x"}}\nFINAL>>> The customer is Bob.'
+
+    msg = dp._parse_tool_call_envelope(raw)
+
+    assert msg.tool_calls, 'the guess after the sentinel replaced the tool call'
+    assert msg.tool_calls[0]['name'] == 'crm.lookup'
+    assert msg.tool_calls[0]['args'] == {'q': 'x'}
+
+
+def test_parallel_tool_calls_before_a_guessed_final_still_run(dp):
+    raw = '{"type":"tool_calls","calls":[{"name":"a.b","args":{}}]}\n\nFINAL>>> Done.'
+
+    assert [c['name'] for c in dp._parse_tool_call_envelope(raw).tool_calls] == ['a.b']
 
 
 def test_a_broken_tool_call_is_told_to_repair_the_tool_call(dp):
