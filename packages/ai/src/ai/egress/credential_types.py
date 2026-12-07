@@ -461,6 +461,8 @@ class CredentialType:
         origin: The fixed upstream origin, or ``''`` when a connection's field,
             a host template or a region gives it.
         origin_field: The field holding a connection's whole origin; ``''`` otherwise.
+        client_base: The path a client's base URL ends with (``/v1``), which a URL pasted into a host
+            template's field may carry (:func:`_pasted_labels`).
         label: Its name for people.
         description: A sentence for people.
         fields: Its fields' short names, in declaration order.
@@ -487,6 +489,7 @@ class CredentialType:
     untrimmed: FrozenSet[str] = frozenset()
     origin: str = ''
     origin_field: str = ''
+    client_base: str = ''
     label: str = ''
     description: str = ''
     fields: Tuple[str, ...] = ()
@@ -1553,6 +1556,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         untrimmed=frozenset(untrimmed),
         origin=fixed,
         origin_field=origin_field,
+        client_base=_text(schema, 'clientBase', where),
         label=_text(schema, 'label', where),
         description=_text(schema, 'description', where),
         fields=fields,

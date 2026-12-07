@@ -1099,7 +1099,7 @@ def node_credential(provider: str, stored: Any) -> Optional[CredentialDecl]:
     connection is decided in one place (:func:`applies`). A node whose
     declaration does not apply is a node whose service declares none: no
     connection is asked of it or refused for it, it is in no requirement,
-    and a call it makes to ``self.server.credential()`` is refused in words.
+    and its credential call is refused in words.
 
     Args:
         provider: The component's provider.
