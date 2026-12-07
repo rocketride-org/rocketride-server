@@ -84,6 +84,18 @@
 	//		the connection's (see "credentials"), not the node's.
 	//
 	"propertyDefinitions": {
+		"llm_gmi_cloud.deployment": {
+			"type": "string",
+			"title": "Endpoint host",
+			"description": "The part of your deployment's endpoint URL before .gmi-serving.com: x for https://x.gmi-serving.com/v1. Leave it empty for the serverless API at api.gmi-serving.com. A value of any other shape is refused.",
+			"default": "api"
+		},
+		"llm_gmi_cloud.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"llm_gmi_cloud.customModel": {
 			"param": true,
 			"tool": false,
@@ -255,17 +267,19 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches GMI Cloud with: a keyring connection
-	//		of the shared "gmi" type (core/services.credentials.json), which holds
-	//		the API key and the endpoint host: the serverless API (api, the
-	//		default) or a dedicated deployment's host before .gmi-serving.com.
-	//		The type's host template appends that suffix to every value, so no
-	//		connection reaches outside gmi-serving.com. The node's config names
-	//		none and holds no key: each level (a person, a team, the workspace)
-	//		chooses a connection for the node, and the node fetches its key when
-	//		the pipeline starts.
+	//		The fields of this node's GMI Cloud connection: the endpoint host
+	//		(api, the serverless API, or a dedicated deployment's host before
+	//		.gmi-serving.com) and the API key. They are this node's own fields,
+	//		defined above; the API key is written on the shared LLM API key
+	//		definition. The node reads them with self.server.credentials('gmi')
+	//		when the pipeline starts.
 	//
-	"credentials": { "type": "gmi" },
+	"credentials": {
+		"type": "gmi",
+		"label": "GMI Cloud",
+		"description": "The GMI Cloud inference API, with an API key.",
+		"properties": ["llm_gmi_cloud.deployment", "llm_gmi_cloud.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
