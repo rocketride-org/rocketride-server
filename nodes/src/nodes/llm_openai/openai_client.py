@@ -34,6 +34,9 @@ from ai.common.chat import ChatBase, UNBOUND_MODEL
 from langchain_openai import ChatOpenAI
 from openai import OpenAI, APIError, AuthenticationError, DefaultHttpxClient, RateLimitError, APIConnectionError
 
+#: The OpenAI API, named here so the engine's environment (OPENAI_BASE_URL, OPENAI_API_BASE) cannot send the key elsewhere
+OPENAI_API = 'https://api.openai.com/v1'
+
 
 class _ResponsesChatOpenAI(ChatOpenAI):
     """ChatOpenAI on the Responses API, for turns on reasoning models.
@@ -83,8 +86,10 @@ class Chat(ChatBase):
 
         # Raw client for the Responses API path (reasoning models), and the
         # LangChain object every other request binds its values onto
-        self._raw_client = OpenAI(api_key=apikey, http_client=self._http_client)
-        self._llm = ChatOpenAI(model=UNBOUND_MODEL, api_key=apikey, http_client=self._http_client, openai_proxy=None)
+        self._raw_client = OpenAI(api_key=apikey, base_url=OPENAI_API, http_client=self._http_client)
+        self._llm = ChatOpenAI(
+            model=UNBOUND_MODEL, api_key=apikey, base_url=OPENAI_API, http_client=self._http_client, openai_proxy=None
+        )
 
     def close(self) -> None:
         """Close the chat's own HTTP client, which every client of the chat sends through."""
@@ -122,6 +127,7 @@ class Chat(ChatBase):
             return _ResponsesChatOpenAI(
                 model=UNBOUND_MODEL,
                 api_key=self._llm.openai_api_key,
+                base_url=OPENAI_API,
                 use_responses_api=True,
                 reasoning={'summary': 'auto'},
                 include=['reasoning.encrypted_content'],
