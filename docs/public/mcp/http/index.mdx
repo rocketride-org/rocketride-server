@@ -43,7 +43,7 @@ claude mcp add --transport http rocketride https://api.rocketride.ai/mcp \
   --header "Authorization: Bearer $ROCKETRIDE_APIKEY"
 ```
 
-Cursor, in `~/.cursor/mcp.json` (restart Cursor after you set the variable):
+Cursor, in `~/.cursor/mcp.json`. Cursor reads the variable from the environment it starts with, so set it in your shell profile (for example `~/.zshrc`) and restart Cursor, or start Cursor from the terminal where you exported it:
 
 ```json
 {

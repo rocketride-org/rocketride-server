@@ -198,7 +198,7 @@ curl -X POST http://localhost:5565/webhook/rocketride.rag-example.source_1 \
   -d '{"type":"question","questions":[{"text":"What does the document say about refund policy?"}]}'
 ```
 
-The pipeline retrieves the relevant chunks from Qdrant and asks GPT-4o. The
+The pipeline retrieves the relevant chunks from Qdrant and asks the model in `llm_1` (GPT-4o, or Claude if you swapped it in). The
 answer comes back in the `answers` array of the JSON reply, as shown on the
 [webhook pipeline](/examples/webhook-pipeline) page.
 

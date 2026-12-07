@@ -555,14 +555,16 @@ function readNodeCategories(): Map<string, string> {
 	let categories: fs.Dirent[] = [];
 	try {
 		categories = fs.readdirSync(NODES_CONTENT_DIR, { withFileTypes: true });
-	} catch {
-		return map; // no staged node tree (a docs-only checkout)
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return map; // no staged node tree (a docs-only checkout)
+		throw err;
 	}
 	for (const category of categories) {
 		if (!category.isDirectory()) continue;
 		for (const entry of fs.readdirSync(path.join(NODES_CONTENT_DIR, category.name), { withFileTypes: true })) {
+			if (!entry.isDirectory() && !/\.mdx?$/.test(entry.name)) continue;
 			const name = entry.isDirectory() ? entry.name : entry.name.replace(/\.mdx?$/, '');
-			if (name.startsWith('_') || (!entry.isDirectory() && name === entry.name)) continue;
+			if (name.startsWith('_')) continue;
 			map.set(name, category.name);
 		}
 	}

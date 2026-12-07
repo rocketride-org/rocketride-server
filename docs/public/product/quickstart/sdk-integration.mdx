@@ -77,10 +77,12 @@ print(result['result_types'])  # {'text': 'text'}
 print(result['text'][0])       # the text the response_text node collected
 ```
 
-If a node fails while processing the data, `send()` still returns the result,
+If a node fails while processing the data, `send()` usually still returns the result,
 with the failure under an `error` key, so check for it. If the server refuses to
-open, write or close the pipe, `send()` raises `PipeException` in Python. The [`response`](/nodes/response) node page has the
-full result format.
+open, write or close the pipe, `send()` raises `PipeException` in Python (throws in
+TypeScript), which includes a node failing on a `text/plain` body, because the
+engine passes that body on when the pipe closes. The [`response`](/nodes/response)
+node page has the full result format.
 
 ## Chat with a model
 

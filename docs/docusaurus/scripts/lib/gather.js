@@ -141,6 +141,15 @@ function prettifyName(name) {
 }
 
 /**
+ * The display title in a services*.json text, from a static regex.
+ * @param {string} text - the file's text.
+ * @return {string} the title, or an empty string.
+ */
+function serviceTitle(text) {
+	return (/"title"\s*:\s*"([^"]*)"/.exec(text) || [])[1] || '';
+}
+
+/**
  * classType + display title + first-sentence description for a node, from its
  * first services*.json (static regex, no JSON parse).
  */
@@ -150,7 +159,7 @@ async function readNodeMeta(nodeDir) {
 	const text = await readFile(path.join(nodeDir, svc));
 	const ctm = /"classType"\s*:\s*\[([^\]]*)\]/.exec(text);
 	const classType = ctm ? (ctm[1].match(/"([^"]*)"/) || [])[1] || '' : '';
-	const title = (/"title"\s*:\s*"([^"]*)"/.exec(text) || [])[1] || '';
+	const title = serviceTitle(text);
 	return { classType, title, description: extractDescription(text) };
 }
 
@@ -171,7 +180,7 @@ async function readProviderIds(nodeDir) {
 		if (caps && /"internal"/.test(caps[1])) continue;
 		const id = (/"protocol"\s*:\s*"([^"]+?):\/\/"/.exec(text) || [])[1];
 		if (!id || ids.some((e) => e.id === id)) continue;
-		ids.push({ id, title: (/"title"\s*:\s*"([^"]*)"/.exec(text) || [])[1] || '' });
+		ids.push({ id, title: serviceTitle(text) });
 	}
 	return ids;
 }
@@ -187,11 +196,16 @@ async function readProviderIds(nodeDir) {
  */
 function withProviderIds(content, ids) {
 	if (!ids.length) return content;
-	const item = (e) => `- \`${e.id}\`${e.title ? ` (${e.title})` : ''}`;
-	const block =
-		ids.length === 1
-			? `Provider ID in a \`.pipe\` file: \`${ids[0].id}\``
-			: ['Provider IDs in a `.pipe` file:', '', ...ids.map(item)].join('\n');
+	const item = (e) => {
+		if (!e.title) return `- \`${e.id}\``;
+		return `- \`${e.id}\` (${e.title})`;
+	};
+	let block;
+	if (ids.length === 1) {
+		block = `Provider ID in a \`.pipe\` file: \`${ids[0].id}\``;
+	} else {
+		block = ['Provider IDs in a `.pipe` file:', '', ...ids.map(item)].join('\n');
+	}
 	const fm = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(content);
 	const head = fm ? fm[0] : '';
 	const rest = content.slice(head.length);
