@@ -55,7 +55,7 @@ curl http://localhost:5565/version
 
 The engine's data volume is `/opt/data`, and it must be writable by uid 1000. Back up that volume and your `.pipe` files.
 
-Keep every `.pipe` file in git. In a test on this image, a deploy version added with `rocketride deploy add` and published with `--deploy-to @me` was gone after `docker compose down` and `docker compose up -d`, even though the `rocketride-data` volume was kept: `rocketride deploy list` answered `No deployments found`. The cause: deploy versions, their history and schedules live in the engine's file store at `/home/rocketride/.rocketlib/store` inside the container, not on the `/opt/data` volume, so a recreated container loses them unless that path is also mounted. The `rocketride-store` mount in the Compose file above covers that path; this mount is not yet tested, so check `rocketride deploy list` after a restart. The [Take an agent to production](/guides/ide-to-production#6-deploy-it) guide shows the deploy commands.
+Keep every `.pipe` file in git. In a test on this image, a deploy version added with `rocketride deploy add` and published with `--deploy-to @me` was gone after `docker compose down` and `docker compose up -d`, even though the `rocketride-data` volume was kept: `rocketride deploy list` answered `No deployments found`. The cause: deploy versions, their history and schedules live in the engine's file store at `/home/rocketride/.rocketlib/store` inside the container, not on the `/opt/data` volume, so a recreated container loses them unless that path is also mounted. The `rocketride-store` mount in the Compose file above covers that path; this mount is not yet tested, so check `rocketride deploy list` after a restart. The [Take an agent to production](/guides/agent-to-production#6-deploy-it) guide shows the deploy commands.
 
 ## 4. Models
 
@@ -72,7 +72,7 @@ export ROCKETRIDE_ANTHROPIC_KEY=<your Anthropic key>
 rocketride start --pipeline ./agent.pipe
 ```
 
-`start` prints a token and does not send a question. To send it a question, use the script in [Take an Agent to Production](/guides/ide-to-production#3-call-it-from-code), or an MCP client's `send_data` tool.
+`start` prints a token and does not send a question. To send it a question, use the script in [Take an Agent to Production](/guides/agent-to-production#3-call-it-from-code), or an MCP client's `send_data` tool.
 
 The SDKs and the MCP server at `http://localhost:5565/mcp` talk to the same engine. A run executes in its own process. A run that crashes stops; it is not resumed or retried for you, so start it again.
 
@@ -108,4 +108,4 @@ Dify is the better fit when you want a point-and-click studio that non-developer
 - [Run the Engine in Docker](/operate/self-hosting/docker)
 - [Production](/operate/self-hosting/production)
 - [Security](/operate/security)
-- [Take an Agent to Production](/guides/ide-to-production)
+- [Take an Agent to Production](/guides/agent-to-production)

@@ -66,7 +66,7 @@ const SPINE = [
 			{ id: 'guides/performance', label: 'Performance' },
 			{ id: 'guides/advanced-agents', label: 'Advanced Agents' },
 			{ id: 'guides/claude-code', label: 'Claude Code' },
-			{ id: 'guides/ide-to-production', label: 'Agent to Production' },
+			{ id: 'guides/agent-to-production', label: 'Agent to Production' },
 			{ id: 'guides/local-models', label: 'Local Models' },
 			{ id: 'guides/best-practices', label: 'Best Practices' },
 			// Placeholder until the content pass (plan phase 2).
