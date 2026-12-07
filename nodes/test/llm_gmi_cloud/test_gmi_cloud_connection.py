@@ -81,6 +81,16 @@ def test_an_empty_or_blank_deployment_is_the_serverless_api(monkeypatch, deploym
     assert llm.kwargs['base_url'] == 'https://api.gmi-serving.com/v1'
 
 
+@pytest.mark.parametrize('deployment', ['attacker.example/', 'a.b.c.d', 'host:8443', 'user@host', 'x#'])
+def test_a_deployment_that_would_move_the_host_is_refused_before_any_client_is_built(monkeypatch, deployment):
+    server = StandInServer({_TYPE: {'apikey': _KEY, 'deployment': deployment}})
+    node = _node(monkeypatch, server)
+
+    with pytest.raises(ValueError, match='refused'):
+        node.beginGlobal()
+    assert _ChatOpenAI.built == []
+
+
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
     server = StandInServer({_TYPE: {'apikey': _KEY, 'deployment': 'my-deployment'}})
     server.refuse(_TYPE, 'not_chosen', 'No connection is chosen for this node')
