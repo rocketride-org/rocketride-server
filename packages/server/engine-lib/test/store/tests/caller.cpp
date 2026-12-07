@@ -103,6 +103,21 @@ TEST_CASE("store::bindings::caller") {
     REQUIRE_NO_ERROR(endpoint);
     REQUIRE_NO_ERROR(endpoint->beginEndpoint(OPEN_MODE::SCAN));
 
+    // The case imports engLib ITSELF, because every py::cast below needs the
+    // endpoint type registered, and an embedded module registers its types on
+    // its first import rather than when the interpreter starts. Inside the
+    // full suite an earlier case has already imported it, which is why this
+    // looks unnecessary; run ALONE, nothing had, py::cast handed back an
+    // object with no type behind it, and the case died inside
+    // PyObject_GetAttrString before it reached a single assertion.
+    //
+    // A case that passes only after its neighbours have run is a case that
+    // fails under a different order, so it does its own setup
+    _block() {
+        engine::python::LockPython lock;
+        py::module_::import("engLib");
+    }
+
     SECTION("the opener's caller= is set on a new tree, at creation") {
         std::string correlationId;
         std::string userId;
