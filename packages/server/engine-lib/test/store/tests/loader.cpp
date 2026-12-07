@@ -142,8 +142,11 @@ TEST_CASE("store::ILoader::a handle kept past endLoad refuses instead of crashin
 
     loader.endLoad();
 
-    // Reading through the handle is refused, not a crash
-    REQUIRE_THROWS(handle.attr("openMode"));
+    // Reading through the handle is refused, not a crash. The read must be
+    // FORCED: py::object::attr() hands back a lazy accessor, so asserting on
+    // the accessor alone never fetches the attribute and never throws - the
+    // first version of this line passed while testing nothing
+    REQUIRE_THROWS(py::cast<int>(handle.attr("openMode")));
 
     // And so is the callable captured while it was live. This is the case a
     // forwarded bound method would have got wrong: its __self__ would be the

@@ -2266,8 +2266,9 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     // reference that keeps the endpoint alive
     py::class_<LoaderHandle>(engLib, "ILoaderTarget")
         .def("__getattr__",
-             [](const LoaderTargetPtr &state,
+             [](const LoaderHandle &handle,
                 const std::string &name) -> py::object {
+                 const LoaderTargetPtr &state = handle.state;
                  if (!state || !state->endpoint)
                      throw APERR(Ec::InvalidCommand,
                                  "the loader has no endpoint");
@@ -2302,8 +2303,9 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
             target,
             [](const ILoader &obj) -> py::object {
                 auto state = obj.handle();
-                return state && state->endpoint ? py::cast(state)
-                                                : py::none();
+                return state && state->endpoint
+                           ? py::cast(LoaderHandle{state})
+                           : py::none();
             })
         .PYBIND(endLoad, &ILoader::endLoad)
         .def_static(
