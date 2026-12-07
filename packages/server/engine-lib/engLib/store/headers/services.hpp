@@ -216,15 +216,13 @@ public:
     //-----------------------------------------------------------------
     ///	@details
     ///		Every credential type this thread can see, resolved, by
-    ///		name: the shared ones (services.credentials.json), the ones a
-    ///		registered node declares for itself, and the ones the
-    ///		calling thread's custom services declare. Each is
-    ///		{type, label, description, properties (expanded), origin,
-    ///		auth, allow, deny, bodyTargets, usage, includeUsage,
-    ///		clientBase, authorize, token, refresh, protocol, tiers}, the
-    ///		optional members only when the type has them (a login type
-    ///		has protocol and, optionally, tiers, and none of the HTTP
-    ///		lane's). See "Credential types" in services.cpp
+    ///		name: the registered ones (every node's form of a type
+    ///		merged, and, in transition, the shared file's for a type no
+    ///		node declares) and the ones the calling thread's custom
+    ///		services declare. Each is {type, label, description,
+    ///		properties (expanded), oneOf}, description and oneOf only
+    ///		when the type has them. See "Credential types" in
+    ///		services.cpp
     //-----------------------------------------------------------------
     static ErrorOr<json::Value> getCredentialTypes() noexcept;
 
@@ -301,8 +299,9 @@ private:
 
     //-----------------------------------------------------------------
     ///	@details
-    ///		A shared credential type: its resolved schema and the file
-    ///		that declares it, which a redeclaration's error names
+    ///		A registered credential type: its resolved form (every
+    ///		node's form of it merged) and the first file that declares
+    ///		it
     //-----------------------------------------------------------------
     struct CredentialType {
         json::Value schema;
@@ -314,11 +313,13 @@ private:
     ///	@details
     ///		What one directory walk found, registered only once the
     ///		credential types are settled: the global property
-    ///		definitions, the shared credential type declarations (every
-    ///		file that declares a name, so a second one is named in the
-    ///		error) and the service definitions. root is the directory
-    ///		the walk starts at, which the one shared credentials file
-    ///		(core/services.credentials.json) is found under
+    ///		definitions, the shared file's credential types (read, in
+    ///		transition, for a type no node declares; every file that
+    ///		declares a name, so a second one is named in the error) and
+    ///		the service definitions, whose own forms settle the types.
+    ///		root is the directory the walk starts at, which the shared
+    ///		credentials file (core/services.credentials.json) is found
+    ///		under
     //-----------------------------------------------------------------
     struct Scan {
         Path root;
@@ -387,12 +388,10 @@ private:
     static Error readSharedFile(const json::Value &definition,
                                 const Path &definitionPath, Scan &scan);
     static Error settleCredentialTypes(Scan &scan);
-    static Error checkDeclarations(const ServiceDefinitions &services,
-                                   const CredentialTypes &pending = {});
+    static Error checkDeclarations(const ServiceDefinitions &services);
     static ErrorOr<json::Value> resolveCredentialType(ServiceContext &context,
                                                       const Text &name,
-                                                      const json::Value &decl,
-                                                      bool inNode);
+                                                      const json::Value &decl);
     static ErrorOr<json::Value> lookupField(ServiceContext &context,
                                             TextView fieldId);
     static ErrorOr<json::Value> expandProperty(ServiceContext &context,
@@ -429,8 +428,8 @@ private:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		The shared credential types (services.credentials.json),
-    ///		resolved, by name
+    ///		The registered credential types, resolved and merged, by
+    ///		name
     //-----------------------------------------------------------------
     inline static CredentialTypes m_credentialTypes{};
 
