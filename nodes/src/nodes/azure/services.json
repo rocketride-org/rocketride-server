@@ -113,6 +113,45 @@
 	//		node reads it) and the containers it reaches, its credential scope.
 	//
 	"propertyDefinitions": {
+		"azure_blob.endpoint": {
+			"type": "string",
+			"title": "Blob endpoint",
+			"description": "The storage account's Blob service endpoint, such as https://<account>.blob.core.windows.net: the service's root, with no container or path after it, or the containers listed would be read as blob prefixes.",
+			"format": "url",
+			"required": true
+		},
+		"azure_blob.account": {
+			"type": "string",
+			"title": "Account name",
+			"description": "The storage account's name: 3 to 24 lower-case letters and digits.",
+			"required": true
+		},
+		"azure_blob.accountKey": {
+			"type": "string",
+			"title": "Account key",
+			"description": "One of the storage account's access keys, as the Azure portal shows it (base64).",
+			"secret": true,
+			"required": true
+		},
+		"azure_blob.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the storage account's own certificate, for a store behind a private CA (MinIO, Ceph, an internal gateway). It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
+			"format": "textarea"
+		},
+		"azure_blob.verifyCertificate": {
+			"type": "boolean",
+			"title": "Verify the storage account's certificate",
+			"description": "Leave on. Turned off, nothing checks who answers at the endpoint: anyone between the server and the storage account can pose as it and read and change the data both ways. The key itself is never sent (each request is signed), but the data is. Only for a self-signed storage account whose CA you cannot give above.",
+			"default": true
+		},
+		"azure_blob.scopes": {
+			"type": "array",
+			"title": "Containers",
+			"description": "The containers this connection may reach. With none listed it reaches none. A name may be a pattern: * for any run of characters, ? for one, [abc] or [a-z] for one of those, [!x] for one that is not; * alone is every container in the account.",
+			"item": { "name": "container", "type": "string", "title": "Container" },
+			"default": []
+		},
 		"azure.account": {
 			"type": "string",
 			"title": "Account label",
@@ -166,21 +205,12 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Azure Blob Storage with: a keyring
-	//		connection of the shared "azure_blob" type
-	//		(core/services.credentials.json), which holds the account's
-	//		endpoint, name and key and the containers it may reach. Every
-	//		request goes to the egress proxy, which signs it with the key
-	//		(Shared Key); the node holds no key. The containers are the node's
-	//		scope, so they are configuration, and the connection must list
-	//		each. The account label the node's paths start with must be the
-	//		connection's account: a start and a validation refuse a node whose
-	//		chosen connection is for another account, naming both (matches)
+	//     The fields of this node's own azure_blob connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('azure_blob')
 	//
 	"credentials": {
 		"type": "azure_blob",
-		"scopes": [{ "field": "containers" }],
-		"matches": { "account": "parameters.account" }
+		"properties": ["azure_blob.endpoint", "azure_blob.account", "azure_blob.accountKey", "azure_blob.caCertificate", "azure_blob.verifyCertificate", "azure_blob.scopes"]
 	},
 	"legacy": {
 		"profiles": {},
