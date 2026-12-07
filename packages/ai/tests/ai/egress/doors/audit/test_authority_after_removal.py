@@ -22,16 +22,14 @@
 # =============================================================================
 
 """
-Doors audit, area A (DA-15): a named team's handle after its caller is removed from the team.
+A named team's handle is decided again after its caller is removed from the team.
 
-Status's rule (2026-12-05): a handle on @team, @org or a named team is decided
-again once 60 s of USE have passed since its last decision (not on every
-operation: that would be an account call per operation). So after a removal,
-an operation inside the window may be served; every operation more than 60 s
-after the last decision is refused, the backend is closed, and an open
-transaction is reported rolled back. On 4a7a0576b1 the decision runs only at
-the handle's open and at a reopen after an idle close (service._admit), so
-these tests fail there.
+A handle on @team, @org or a named team is decided again once 60 s of USE have
+passed since its last decision (not on every operation: that would be an
+account call per operation). So after a removal, an operation inside the window
+may be served; every operation more than 60 s after the last decision is
+refused, the backend is closed, and an open transaction is reported rolled
+back.
 
 Not live: the doors service over its own test fakes (test_service.Rig).
 """
@@ -44,7 +42,7 @@ import pytest
 
 from tests.ai.egress.doors.test_service import Rig
 
-#: Seconds of use after which a team handle is decided again (Status's rule).
+#: Seconds of use after which a team handle is decided again.
 _WINDOW = 60.0
 
 
@@ -93,7 +91,7 @@ def test_nothing_is_served_more_than_60_s_after_the_removal_while_the_handle_sta
 
 
 def test_a_transaction_held_open_past_the_window_is_rolled_back_and_said_so(tmp_path):
-    """Begin before the removal; the first operation past the window is refused, the transaction rolled back in words."""
+    """Begin before the removal; the first operation past the window is refused, the rollback said in words."""
 
     async def run():
         rig, handle, decided_at = await _opened_then_removed(tmp_path)

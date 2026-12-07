@@ -22,12 +22,12 @@
 # =============================================================================
 
 """
-Doors audit, area A: every spelling of a ``self.files`` path stays inside the caller's own folder, and none hangs.
+Every spelling of a ``self.files`` path stays inside the caller's own folder, and none hangs.
 
 ``file_store.normalize_path`` refuses ``..``, control characters and
 ``*?<>|":`` and turns backslashes into slashes. On a filesystem store on
-Windows (the self-hosted default here) a path also names something through
-rules the normalizer does not read: trailing dots and spaces are stripped
+Windows (the self-hosted default here) a path is also read by the operating
+system's own naming rules: trailing dots and spaces are stripped
 (``a.txt.`` is ``a.txt``), device names (``CON``, ``NUL``, ``AUX``, ``COM1``,
 ``CONIN$``) open devices, 8.3 short names alias long ones. Each spelling is
 written and read through the real channel dispatch as Alice (org-1); the

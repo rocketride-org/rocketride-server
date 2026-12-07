@@ -22,18 +22,18 @@
 # =============================================================================
 
 """
-Doors audit, section 3 H.1, H.3, H.4 on Round 4 (4a7a0576b1): the pool's hard caps against real reads.
+The byte pool's hard caps per org, person and pipeline owner hold against real reads.
 
-Round 4 (327-design-memory.md): a reservation is granted only while the pool,
-the binding's ORG, its PERSON and the pipeline's OWNER each stay within their
-cap (capacity x RR_DOORS_ORG_SHARE); every pool wait ends at 10 s; nothing is
-reclaimed. These tests drive real DatabaseBackends on a live PostgreSQL in
-parallel and sample the pool (``memory.MEMORY``) throughout:
+A reservation is granted only while the pool, the binding's ORG, its PERSON
+and the pipeline's OWNER each stay within their cap (capacity x
+RR_DOORS_ORG_SHARE); every pool wait ends at 10 s; nothing is reclaimed.
+These tests drive real DatabaseBackends on a live PostgreSQL in parallel and
+sample the pool (``memory.MEMORY``) throughout:
 
-- H.1: one org's eight concurrent 60 MB reads hold at most the org's cap, and
+- one org's eight concurrent 60 MB reads hold at most the org's cap, and
   another org's read is served while they run;
-- H.3: four orgs calling one pipeline owner hold at most the owner's cap;
-- H.4: one person acting in three orgs holds at most the person's cap, and
+- four orgs calling one pipeline owner hold at most the owner's cap;
+- one person acting in three orgs holds at most the person's cap, and
   another person is served;
 - after each, the pool is back to zero.
 
@@ -122,8 +122,8 @@ def _cap(memory) -> int:
 
 # Counts the process's byte pool or the database's backends: one worker at a time under --dist loadgroup
 @pytest.mark.xdist_group('doors-live-shared')
-def test_h1_one_org_holds_at_most_its_cap_and_another_org_is_served():
-    """Eight concurrent reads of one org: its holding never passes its cap; another org's read is served; the pool ends at zero."""
+def test_one_org_holds_at_most_its_cap_and_another_org_is_served():
+    """Eight concurrent reads of one org: it never holds past its cap; another org is served; the pool ends at 0."""
     memory, seen, outcomes, probe_out, probe_time = _run(
         [('org-a', f'user/a{i}', f'user/a{i}') for i in range(8)],
         ('org-b', 'user/b', 'user/b'),
@@ -132,7 +132,7 @@ def test_h1_one_org_holds_at_most_its_cap_and_another_org_is_served():
     cap = _cap(memory)
     worst = max(seen, default=0)
     print(
-        f'\nH.1 cap {cap / 2**20:.0f} MiB; org-a held at most {worst / 2**20:.0f} MiB; outcomes {outcomes}; org-b {probe_out} in {probe_time:.1f}s; pool now {_used(memory) / 2**20:.1f} MiB'
+        f'\norg cap{cap / 2**20:.0f} MiB; org-a held at most {worst / 2**20:.0f} MiB; outcomes {outcomes}; org-b {probe_out} in {probe_time:.1f}s; pool now {_used(memory) / 2**20:.1f} MiB'
     )
     assert worst <= cap, f'org-a held {worst / 2**20:.0f} MiB past its {cap / 2**20:.0f} MiB cap'
     assert probe_out == 'ok' and probe_time < 15, (
@@ -153,7 +153,7 @@ def test_h3_four_orgs_calling_one_owner_hold_at_most_the_owners_cap():
     cap = _cap(memory)
     worst = max(seen, default=0)
     print(
-        f'\nH.3 cap {cap / 2**20:.0f} MiB; owner held at most {worst / 2**20:.0f} MiB; outcomes {outcomes}; other {probe_out} in {probe_time:.1f}s'
+        f'\nowner cap{cap / 2**20:.0f} MiB; owner held at most {worst / 2**20:.0f} MiB; outcomes {outcomes}; other {probe_out} in {probe_time:.1f}s'
     )
     assert worst <= cap, f'one pipeline owner held {worst / 2**20:.0f} MiB past its {cap / 2**20:.0f} MiB cap'
     assert _used(memory) == 0
@@ -171,7 +171,7 @@ def test_h4_one_person_in_three_orgs_holds_at_most_the_persons_cap_and_another_p
     cap = _cap(memory)
     worst = max(seen, default=0)
     print(
-        f'\nH.4 cap {cap / 2**20:.0f} MiB; person held at most {worst / 2**20:.0f} MiB; outcomes {outcomes}; other {probe_out} in {probe_time:.1f}s'
+        f'\nperson cap{cap / 2**20:.0f} MiB; person held at most {worst / 2**20:.0f} MiB; outcomes {outcomes}; other {probe_out} in {probe_time:.1f}s'
     )
     assert worst <= cap, f'one person held {worst / 2**20:.0f} MiB past their {cap / 2**20:.0f} MiB cap'
     assert probe_out == 'ok' and probe_time < 15, (

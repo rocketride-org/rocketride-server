@@ -22,17 +22,17 @@
 # =============================================================================
 
 """
-Doors audit, Status's ruling of 22:00 on DA-13's floor run: a MemoryError inside a cursor fetch, through the listener.
+A MemoryError inside a cursor fetch, through the listener, is told in words and releases its charge.
 
-On a host out of commit, one caller's ``gw.db.cursor_fetch`` raised a Python
-MemoryError in the listener and was told "the database door failed on the
-server; the server log names the cause". This makes that happen at will, at two
-points of the fetch: while a row is shaped (after its pool charge has left the
-row's account, before it reaches the pending rows'), and as the page's rows are
-handed to the reply (after the page's bytes are handed to it). It asserts what
-Status asked: the node is told in those words; the listener stays healthy (the
-same handle and a new one still answer); and every byte that caller's fetch
-charged to the pool is released once the handle is closed.
+When a host runs out of memory, a caller's ``gw.db.cursor_fetch`` can raise a
+Python MemoryError in the listener; the node is then told "the database door
+failed on the server; the server log names the cause". This raises it on
+purpose at two points of the fetch: while a row is shaped (after its pool
+charge has left the row's account, before it reaches the pending rows'), and as
+the page's rows are handed to the reply (after the page's bytes are handed to
+it). It asserts that the node is told in those words; the listener stays
+healthy (the same handle and a new one still answer); and every byte that
+caller's fetch charged to the pool is released once the handle is closed.
 
 Live: ``RR_TEST_PG_DSN``.
 """

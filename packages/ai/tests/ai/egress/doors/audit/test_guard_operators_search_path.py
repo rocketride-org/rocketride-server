@@ -22,23 +22,22 @@
 # =============================================================================
 
 """
-Doors audit, areas B and C: the guard SQL's operators under a search_path the node owns.
+The guard SQL keeps its bounds under a search_path the node owns.
 
 The database door bounds what PostgreSQL sends with guard SQL built around the
 node's query (``statements.cumulative_guard``, ``null_guard``,
 ``chunk_guard``). Its functions and casts are written ``pg_catalog.``; its
-operators (``<=``, ``-``, ``=``, ``>``, ``||``, ``*``, ``+``) are bare, and
-PostgreSQL resolves a bare operator through the session's search_path. The
-node owns that path (``search_path`` is no bound setting; database.py:471 says
-so), and in its own database it may CREATE OPERATOR in ``public``. With
-``search_path = public, pg_catalog`` a ``public`` operator of the exact
-argument types is chosen before ``pg_catalog``'s.
+operators (``<=``, ``-``, ``=``, ``>``, ``||``, ``*``, ``+``) are bare and
+resolve through the session's search_path, which the node sets
+(``search_path`` is no bound setting; database.py:471 says so), with its own
+operators and casts in its own schema ahead of ``pg_catalog``.
 
-The claims under attack: the guard stops the SERVER sending past the cap (the
-docstrings of ``cumulative_guard`` and ``chunk_guard``), so the door process
-never receives more than its bounds; and, that failing, the wire gate does.
-Each test measures what reached the process (the peak working set on Windows,
-peak RSS elsewhere) against the stated bound.
+What is checked: the guard stops the SERVER sending past the cap (the
+docstrings of ``cumulative_guard`` and ``chunk_guard``) under such a path, so
+the door process never receives more than its bounds; and the wire gate bounds
+the process whatever the guard does. The memory test measures what reached the
+process (the peak working set on Windows, peak RSS elsewhere) against the
+stated bound.
 
 Live: ``RR_TEST_PG_DSN`` (the tenant role's DSN: a non-superuser in its own
 database). Skipped without it. Run each memory test in a fresh process
@@ -57,13 +56,13 @@ from ._source import statements
 
 psycopg2 = pytest.importorskip('psycopg2')
 
-#: A public operator the node creates: ``<=`` on (bigint, integer) that is always true.
+#: A node-owned ``<=`` on (bigint, integer) in the scratch schema that always returns true.
 _HIJACK_LE_BIGINT = (
     'CREATE FUNCTION {s}.rr_audit_le(bigint, integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$SELECT true$$',
     'CREATE OPERATOR {s}.<= (LEFTARG = bigint, RIGHTARG = integer, FUNCTION = {s}.rr_audit_le)',
 )
-#: And ``>`` on (bigint, integer), always false: the chunk guard's ``rr_row_<s> > <chunk>`` (so no row is cut
-#: into parts and every row goes whole) and its flag ``rr_row_<s> > <cap>`` (so no row is flagged over the cap).
+#: And a node-owned ``>`` on (bigint, integer) that always returns false: the argument types of the chunk guard's
+#: ``rr_row_<s> > <chunk>`` and its flag ``rr_row_<s> > <cap>``.
 #: The sizes are int8 (``octet_length(...)::int8``) and the literals int4.
 _HIJACK_LE_INT = (
     'CREATE FUNCTION {s}.rr_audit_gt(bigint, integer) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$SELECT false$$',
@@ -82,10 +81,10 @@ def _params(dsn):
 
 @pytest.fixture
 def tenant():
-    """A psycopg2 connection as the tenant role, a scratch schema holding the hijack, and the DSN; skipped without it."""
+    """A psycopg2 connection as the tenant role, a scratch schema of node-owned operators, and the DSN, or a skip."""
     dsn = os.environ.get('RR_TEST_PG_DSN')
     if not dsn:
-        pytest.skip('Set RR_TEST_PG_DSN (the tenant role) to run the guard hijack against a live PostgreSQL')
+        pytest.skip('Set RR_TEST_PG_DSN (the tenant role) to run the guard checks against a live PostgreSQL')
     conn = psycopg2.connect(**_params(dsn))
     conn.autocommit = True
     schema = f'rr_audit_{uuid4().hex[:10]}'
@@ -103,7 +102,7 @@ def tenant():
 
 
 def test_the_cumulative_guard_stops_the_server_under_a_node_search_path(tenant):
-    """The guard's own claim: past the cap the SERVER sends nothing more, whatever the node's search_path."""
+    """The guard's own bound: past the cap the SERVER sends nothing more, whatever the node's search_path."""
     conn, schema, _ = tenant
     st = statements()
     source = "(SELECT g, pg_catalog.repeat('x', 1000) AS v FROM pg_catalog.generate_series(1, 50) g)"
@@ -113,13 +112,13 @@ def test_the_cumulative_guard_stops_the_server_under_a_node_search_path(tenant):
         honest = len(cur.fetchall())
         cur.execute(f'SET search_path = {schema}, pg_catalog')
         cur.execute(guard)
-        hijacked = len(cur.fetchall())
+        shadowed = len(cur.fetchall())
     assert honest == 5
-    assert hijacked == honest, f'the server sent {hijacked} rows past a 5,000-byte cap under the node search_path'
+    assert shadowed == honest, f'the server sent {shadowed} rows past a 5,000-byte cap under the node search_path'
 
 
 def test_the_chunk_guard_never_sends_a_whole_row_past_its_chunk_under_a_node_search_path(tenant):
-    """The chunk guard's claim: a row over ``chunk`` bytes goes out as parts, never whole."""
+    """The chunk guard's bound: a row over ``chunk`` bytes goes out as parts, never whole."""
     conn, schema, _ = tenant
     st = statements()
     source = "(SELECT pg_catalog.repeat('y', 200000) AS v)"
@@ -146,7 +145,7 @@ def _peak() -> int:
 
 def test_door_process_memory_stays_bounded_when_the_chunk_guard_is_hijacked(tenant):
     """
-    End to end: the node hijacks ``<=`` and reads one 600 MiB value through the door's cursor path.
+    End to end: with node-owned operators on its search_path, the node reads one 600 MiB value through the cursor path.
 
     The bound under test is the gate's: whatever the guard did, the process
     never holds the value (64 MiB reply cap; the gate substitutes NULL past
@@ -179,7 +178,7 @@ def test_door_process_memory_stays_bounded_when_the_chunk_guard_is_hijacked(tena
             backend.close()
     grew = _peak() - before
     print(f'\noutcome: {outcome}\npeak grew by {grew / 2**20:.1f} MiB')
-    assert grew < 256 * 1024 * 1024, f'the process peak grew {grew / 2**20:.0f} MiB for one hijacked 600 MiB value'
+    assert grew < 256 * 1024 * 1024, f'the process peak grew {grew / 2**20:.0f} MiB for one 600 MiB value'
 
 
 def test_a_node_owned_cast_to_text_never_shrinks_a_columns_measured_size(tenant):
@@ -188,10 +187,9 @@ def test_a_node_owned_cast_to_text_never_shrinks_a_columns_measured_size(tenant)
 
     A composite (or enum) type in the node's own schema may carry
     ``CREATE CAST (it AS text) WITH FUNCTION``, which PostgreSQL picks before
-    the automatic I/O cast, while the wire still carries the type's output
-    function. Qualifying operators does not reach this: the size must be the
-    output function's (``pg_catalog.format('%s', v)``, as the chunk guard's
-    bytes already are), never a cast.
+    the automatic I/O cast, while the wire carries the type's output function.
+    So the measured size is the output function's (``pg_catalog.format('%s', v)``,
+    as the chunk guard's bytes are), never a cast: both guards keep their bound.
     """
     conn, schema, _ = tenant
     st = statements()

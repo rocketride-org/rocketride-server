@@ -22,10 +22,10 @@
 # =============================================================================
 
 """
-Doors audit DA-24: a cursor's page the node never got closes the cursor, and its next fetch says why.
+A cursor's page the node never got closes the cursor, and its next fetch says why.
 
-Status's rule: once the database cursor has advanced, any failure before the
-reply is handed over closes the door's cursor, and the node's next fetch on it
+Once the database cursor has advanced, any failure before the reply is handed
+over closes the door's cursor, and the node's next fetch on it
 is told ``cursor_gone`` with the cause; no path leaves a cursor open past rows
 the node never received. Through a real listener, each step between the
 FETCH and the node having the rows is made to fail:
@@ -116,7 +116,7 @@ def _listening(**options: Any) -> Iterator[int]:
         yield port_box[0]
     finally:
         # The service ends its connections on its own loop before the loop stops, as test_door_end_to_end's rig does:
-        # a writer closed on a stopped loop was an unraisable warning (Doors Audit's harness note)
+        # a writer closed on a stopped loop raises an unraisable warning
         asyncio.run_coroutine_threadsafe(box['service'].aclose(), loop).result(60)
         box['server'].close()
         loop.call_soon_threadsafe(loop.stop)

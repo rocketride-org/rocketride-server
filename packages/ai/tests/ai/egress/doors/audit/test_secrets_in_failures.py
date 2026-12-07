@@ -22,13 +22,12 @@
 # =============================================================================
 
 """
-Doors audit, area K: no secret reaches node code or a log, on every way a connection can fail.
+No secret reaches node code or a log, on every way a connection can fail.
 
-Claim 2, as Status ruled it for DA-8: no password, token or password-bearing DSN reaches node
-code or ANY log, and no value (host, port, role, database) reaches anything a node can
-read; operator log lines may name those values. Each broken target is opened through the database
-door; every refusal is searched for both, every log line the process wrote for
-the secrets.
+The rule: no password, token or password-bearing DSN reaches node code or ANY log, and no
+connection value (host, port, role, database) reaches anything a node can read; operator log
+lines may name those values. Each broken target is opened through the database door; every
+refusal is searched for both, and every log line the process wrote for the secrets.
 
 Live: ``RR_TEST_PG_DSN`` (a real server, for the wrong-password and
 wrong-database cases). The closed port, the unknown host and the TLS cases
@@ -43,7 +42,7 @@ import os
 import pytest
 
 #: A password no real target uses, so any appearance of it is a leak.
-_SECRET = 'Doors-Audit-Secret-7f3a9c'
+_SECRET = 'Rr-Test-Secret-7f3a9c'  # gitleaks:allow (a fixture: the value every failure is searched for)
 
 
 def _targets(live):
@@ -58,7 +57,7 @@ def _targets(live):
     out = [
         case('closed port', make_url(f'postgresql://u_audit:{_SECRET}@127.0.0.1:5739/db_audit'), _SECRET),
         case(
-            'unknown host', make_url(f'postgresql://u_audit:{_SECRET}@doors-audit-proxy.invalid:6543/db_audit'), _SECRET
+            'unknown host', make_url(f'postgresql://u_audit:{_SECRET}@doors-test-host.invalid:6543/db_audit'), _SECRET
         ),
         case(
             'TLS required, server has none',
@@ -79,7 +78,7 @@ def _targets(live):
 @pytest.mark.parametrize('index', range(6))
 def test_a_failed_connection_names_no_secret_anywhere_and_no_value_to_the_node(index, caplog):
     """
-    Status's rule (2026-12-05, DA-8): no password, token or password-bearing DSN in ANY log or reply; no value
+    No password, token or password-bearing DSN in ANY log or reply; no value
     (host, port, role, database) in anything a node can read. Operator log lines may name the values.
     """
     from ai.egress.doors.database import DatabaseBackend

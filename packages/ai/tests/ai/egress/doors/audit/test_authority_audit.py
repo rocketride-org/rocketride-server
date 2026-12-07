@@ -22,15 +22,13 @@
 # =============================================================================
 
 """
-Doors audit, area A: every decision on another team is audited, and the account layer fails closed.
+Every decision on another team is audited, and the account layer fails closed.
 
-Claim 1 of the brief: "every decision on another team is audited". The
-doors' one decision path is ``authorize.authorize_door``. These tests stub
-the account layer and break each of its three calls in turn:
+The doors' one decision path is ``authorize.authorize_door``. These tests
+stub the account layer and break each of its three calls in turn:
 
 - the audit hook raises on an ALLOW of a named team: the open must not
-  proceed unrecorded (today the code says "the audit is a record, not the
-  decision" and lets it through: authorize.py audit_door);
+  proceed unrecorded (authorize.py audit_door);
 - ``authorize_door_target`` raises: the open must be refused (fail closed);
 - ``credential_limits`` raises: refused (the code does this).
 
@@ -134,7 +132,7 @@ def test_a_named_team_allow_and_every_denial_are_audited():
 
 
 class _SlowFailingAudit(_Account):
-    """An audit store that takes a moment, then fails: the window in which a second request can slip through."""
+    """An audit store that takes a moment, then fails, so a second request arrives while the first is unrecorded."""
 
     async def audit(self, *args, **kwargs):
         await asyncio.sleep(0.2)

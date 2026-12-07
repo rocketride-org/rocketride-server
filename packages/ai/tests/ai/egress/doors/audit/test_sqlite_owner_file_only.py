@@ -22,12 +22,12 @@
 # =============================================================================
 
 """
-Doors audit, areas A, B and K on SQLite (the self-hosted default): one owner's file and nothing else.
+On SQLite (the self-hosted default), a node's SQL reaches one owner's file and nothing else.
 
-The claim (sqlite_guard.py): a node's SQL on an owner's file can neither
+The bound (sqlite_guard.py): a node's SQL on an owner's file can neither
 reach another owner's file (``ATTACH``, ``VACUUM INTO``) nor learn the file's
 absolute path (``pragma_database_list``), and no value is larger than one
-result. Each attack goes through ``DatabaseBackend.call`` on every path that
+result. Each statement goes through ``DatabaseBackend.call`` on every path that
 takes SQL (execute, read, explain, cursor_open), and each answer, refusal or
 error is searched for the server-side paths.
 
@@ -90,15 +90,15 @@ def _target(path: Path, owner: str) -> Target:
 
 @pytest.fixture
 def owners(tmp_path):
-    """Two owners' files under one .node-db root; the first's door is under attack."""
+    """Two owners' files under one .node-db root; the first owner's door is the one checked."""
     root = tmp_path / '.node-db'
     mine, other = root / 'org-a' / 'a.db', root / 'org-b' / 'b.db'
     for path in (mine, other):
         path.parent.mkdir(parents=True)
-    victim = DatabaseBackend(_target(other, 'org-b'))
-    victim.call('execute', {'sql': 'CREATE TABLE secret (v TEXT)'}, None)
-    victim.call('execute', {'sql': "INSERT INTO secret VALUES ('org-b-secret')"}, None)
-    victim.close()
+    other_owner = DatabaseBackend(_target(other, 'org-b'))
+    other_owner.call('execute', {'sql': 'CREATE TABLE secret (v TEXT)'}, None)
+    other_owner.call('execute', {'sql': "INSERT INTO secret VALUES ('org-b-secret')"}, None)
+    other_owner.close()
     door = DatabaseBackend(_target(mine, 'org-a'))
     door.call('execute', {'sql': 'CREATE TABLE t (v TEXT)'}, None)
     yield door, mine, other, tmp_path / 'made.db'

@@ -22,14 +22,14 @@
 # =============================================================================
 
 """
-Doors audit, section 3 item 11 and area C: what the PROCESS holds for a COPY TO STDOUT, a NOTIFY flood and notices.
+What the PROCESS holds for a COPY TO STDOUT through the gate: within the reply budget, and the session closed.
 
-The claim (pg_gate, 327): none of these can make the driver hold hundreds of
-MiB; COPY OUT over the budget closes the session. The existing live test
-(test_pg_gate_live.py) checks only the gate's ``alive`` flag, which failed on
-2482e0f8c2 (the gate stayed alive past its 30 s deadline). This measures the
-process's peak working set (Windows) or peak RSS, from a fresh process (run
-each test alone with ``-k``), against the reply budget.
+The gate (pg_gate) keeps what the driver holds for a COPY OUT within the reply
+budget, and COPY OUT over the budget closes the session. The live test in
+test_pg_gate_live.py checks the gate's ``alive`` flag; this one also measures
+the process's peak working set (Windows) or peak RSS, from a fresh process
+(run each test alone with ``-k``), against the reply budget, and checks that
+the door's handle keeps working after a COPY.
 
 Live: ``RR_TEST_PG_DSN``; skipped without it.
 """
@@ -44,7 +44,7 @@ import pytest
 
 psycopg2 = pytest.importorskip('psycopg2')
 
-#: Run serially: under xdist, one worker's COPY backend shows in another's backend count (same role; Proxy)
+#: Run serially: under xdist, one worker's COPY backend shows in another's backend count (same role)
 pytestmark = pytest.mark.xdist_group('doors-audit-copy')
 
 
@@ -100,7 +100,7 @@ def test_copy_to_stdout_never_makes_the_process_hold_its_data(gated, mib):
             time.sleep(0.05)
 
     class _Sink:
-        """A file that counts what it is given and keeps none of it: the client READS the stream (Proxy)."""
+        """A file that counts what it is given and keeps none of it: the client READS the stream."""
 
         received = 0
 
@@ -139,7 +139,7 @@ def test_copy_to_stdout_never_makes_the_process_hold_its_data(gated, mib):
     assert max(grew_peak, grew_rss) < _BOUND, (
         f'the process held {max(grew_peak, grew_rss) / 2**20:.0f} MiB for a {mib} MiB COPY'
     )
-    assert not gate.alive, 'the session lived past the budget (the claim: COPY OUT over the budget closes it)'
+    assert not gate.alive, 'the session lived past the budget (COPY OUT over the budget must close it)'
 
 
 def _backends(dsn_admin, user):
@@ -206,7 +206,7 @@ def test_a_nodes_copy_to_stdout_leaves_no_backend_wedged_and_the_handle_working(
     assert 'one' in after, f'the handle did not work after the COPY: {after}'
     assert wedged == 0, f'{wedged} backend(s) stayed in the COPY while the handle lived'
     assert left == 0
-    # Exact state (claim 6): the gate closed the session, so the transaction IS rolled back; a rollback says
+    # Exact state: the gate closed the session, so the transaction IS rolled back; a rollback says
     # so (answered, or the 'lost' kind commit uses), never a bare driver failure of kind 'query'
     if in_transaction:
         assert ended == 'answered' or '[lost]' in ended, f'rollback after the session was closed told: {ended}'

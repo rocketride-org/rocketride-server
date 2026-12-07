@@ -49,7 +49,7 @@ and nothing inside libpq can stop that. So every door PostgreSQL connection
    so the wildcard listener is never the one libpq reaches. Measured by Doors
    Audit on Windows 11 (build 10.0.26300): with another process listening on
    0.0.0.0 at the gate's port, 20 of 20 door logins reached the gate and none
-   the wildcard listener (audit/test_gate_port_rebind.py). That matters
+   the wildcard listener (audit/test_gate_port_exclusive.py). That matters
    because libpq sends the token in clear to whoever answers on the port,
    and nothing authenticates the gate to libpq: with the exclusive bind of
    its address, only the gate can answer. At most

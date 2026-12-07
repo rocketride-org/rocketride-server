@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Doors audit, DA-13's acceptance (Status's D17): many orgs' cursor pages THROUGH THE REAL LISTENER.
+Many orgs' cursor pages through the real listener stay within the pool, and one owner within its cap.
 
 The in-process test (test_memory_shapes.py::test_concurrent_cursor_pages_of_many_orgs_stay_within_the_pool)
 holds each page in its test thread. Here every page goes the real way: a real ``DoorsService.serve`` listener,
@@ -35,15 +35,16 @@ the process's real growth.
 
 Two cases:
 
-- twelve orgs, twelve owners (D17 (1)): all twelve served, the process peak grows by less than the pool plus
+- twelve orgs, twelve owners: all twelve served, the process peak grows by less than the pool plus
   256 MiB;
-- one owner's pipeline in twelve orgs, beside three other owners (Round 4's owner cap): that owner never holds
+- one owner's pipeline in twelve orgs, beside three other owners (the owner cap): that owner never holds
   more than its cap, any of its callers not served is refused in words that it is the memory limit, the three
   other owners are all served meanwhile, and the process stays within the pool plus 256 MiB.
 
 Run each case and shape in its own process (the peak is the process's), 3 times (3 of 3).
 
-Live: ``RR_TEST_PG_DSN``. ``RR_AUDIT_CURSOR_TIMEOUT`` (seconds) is sent as each cursor's timeout (the door's default when unset).
+Live: ``RR_TEST_PG_DSN``. ``RR_AUDIT_CURSOR_TIMEOUT`` (seconds) is sent as each cursor's timeout (the door's
+default when unset).
 """
 
 from __future__ import annotations
@@ -347,7 +348,7 @@ def _mib(n: int) -> str:
 @pytest.mark.slow
 @pytest.mark.parametrize('shape', sorted(_SHAPES))
 def test_twelve_orgs_of_twelve_owners_through_the_listener_are_all_served_within_the_pool(shape):
-    """D17 (1): all twelve get their 4 rows; the process grows by less than the pool + 256 MiB."""
+    """All twelve get their 4 rows; the process grows by less than the pool + 256 MiB."""
     run = _run(shape, [(f'org-{i}', f'owner-{i}') for i in range(12)])
     served = run.served(range(12))
     print(
@@ -362,7 +363,7 @@ def test_twelve_orgs_of_twelve_owners_through_the_listener_are_all_served_within
 @pytest.mark.parametrize('shape', sorted(_SHAPES))
 def test_one_owners_twelve_orgs_hold_no_more_than_its_cap_while_other_owners_are_served(shape):
     """
-    Round 4's owner cap: one pipeline's owner in twelve orgs, beside three other owners.
+    The owner cap: one pipeline's owner in twelve orgs, beside three other owners.
 
     The owner never holds more than its cap; any of its callers not served is refused in words that it is the
     memory limit; the three other owners are all served meanwhile; the process stays within the pool + 256 MiB.

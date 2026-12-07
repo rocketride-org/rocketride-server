@@ -22,12 +22,10 @@
 # =============================================================================
 
 """
-Doors audit, H2's retention on the vector door (Proxy's stack A, 717a824801): a connection that received a large row
-keeps nothing the byte pool does not count.
+A vector door connection that received a large row keeps nothing the byte pool does not count.
 
-libpq's input buffer grows to the largest single message and never shrinks while the connection lives. On 7779010743
-an open graph connection kept ~65 MiB after one large reply, uncharged, until its handle closed. Proxy's fix closes a
-connection that received a row over 1 MiB at the operation's end, and inside a vector transaction (where the
+libpq's input buffer grows to the largest single message and never shrinks while the connection lives. The door
+closes a connection that received a row over 1 MiB at the operation's end, and inside a vector transaction (where the
 connection must stay) charges its retained buffer to the pool until commit or rollback. Through the real listener,
 one ~24 MB chunk (a buffer of 32 MiB):
 
@@ -53,7 +51,7 @@ import pytest
 from tests.ai.egress.doors.audit.test_memory_error_in_listener import _Client, _OneDatabase
 from tests.ai.egress.doors.audit.test_refusal_pins_nothing import _rig
 
-#: Each case reads the whole process's private bytes, so it runs in a process of its own (the gate's slow-pin step,
+#: Each case reads the whole process's private bytes, so it runs in a process of its own (the slow-test step,
 #: or ``-k`` one case at a time), never inside a suite run where other tests' memory would move it.
 pytestmark = pytest.mark.slow
 
@@ -82,7 +80,7 @@ def _settled() -> int:
 
 
 def _retained(largest: int) -> int:
-    """The buffer libpq keeps for a message of ``largest`` bytes: Proxy's backend.retained_buffer, else its rule."""
+    """The buffer libpq keeps for a message of ``largest`` bytes: ``backend.retained_buffer``, else the same rule."""
     try:
         from ai.egress.doors.backend import retained_buffer
 
@@ -169,8 +167,9 @@ def test_a_large_vector_row_inside_a_transaction_is_counted_until_commit_and_let
     need = _retained(_CONTENT)
     print(
         f'\nB, inside begin...commit: pool +{(during_pool - before_pool) / _MIB:.0f} MiB before the commit (the buffer '
-        f'is {need / _MIB:.0f}), +{(after_pool - before_pool) / _MIB:.0f} after; private +{(during - before) / _MIB:.0f} '
-        f'before the commit, +{(after - before) / _MIB:.1f} after; commit {committed.get("success")}'
+        f'is {need / _MIB:.0f}), +{(after_pool - before_pool) / _MIB:.0f} after; '
+        f'private +{(during - before) / _MIB:.0f} before the commit, +{(after - before) / _MIB:.1f} after; '
+        f'commit {committed.get("success")}'
     )
     assert committed.get('success'), committed
     assert during_pool - before_pool >= need, (

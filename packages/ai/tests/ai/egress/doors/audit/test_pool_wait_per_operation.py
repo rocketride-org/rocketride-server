@@ -22,16 +22,15 @@
 # =============================================================================
 
 """
-Doors Audit: one door operation waits in the byte pool's line at most ``RR_DOORS_POOL_WAIT`` seconds in all (Round 4).
+One door operation waits in the byte pool's line at most ``RR_DOORS_POOL_WAIT`` seconds in all.
 
-On a full pool at its floor (:data:`~ai.egress.doors.memory.MIN_MEMORY_BYTES`,
-what ``RR_DOORS_MEMORY_BYTES=1`` is raised to), seven of eleven callers the
-pool could not serve were told "The statement ran longer than its 30 s timeout
-and was cancelled": one FETCH of a chunked row reserved the row whole at its
-first part (the door's ``Gate.reserve``) and its parts once the row's prepaid
-credit ran out (the relay's ``Gate._reserve``), each wait bounded by the
-ceiling on its own, so the statement spent its time in the pool's line until
-its own timeout cut it.
+One FETCH of a chunked row reserves the row whole at its first part (the
+door's ``Gate.reserve``) and its parts once the row's prepaid credit runs out
+(the relay's ``Gate._reserve``). On a full pool at its floor
+(:data:`~ai.egress.doors.memory.MIN_MEMORY_BYTES`, what
+``RR_DOORS_MEMORY_BYTES=1`` is raised to), all those waits share the one
+ceiling, so a caller the pool cannot serve is refused as memory when the
+ceiling runs out, not left in the line until the statement's own timeout.
 
 Here the pool is the floor's, a pool of the test's own (``pg_gate.MEMORY``
 stood in for), its wait shortened to the least ``RR_DOORS_POOL_WAIT`` takes.
@@ -44,11 +43,10 @@ it asked for. So each wait of the door's operation is served after
 - A chunked row's FETCH: two waits are served, the next is refused when the
   ceiling runs out; the waits come to the ceiling, never more, and the node is
   told the memory refusal naming the pool (class ``memory``), never the
-  statement's timeout. With a bound per wait (the defect) every wait is
-  served, and the fetch runs into its own timeout.
-- A statement whose rows waited and which then ran past its own timeout: the
-  memory refusal naming the limit that held the wait, of the timeout's kind,
-  in words that still say what happened to the statement or the cursor.
+  statement's timeout. With a bound per wait instead, every wait would be
+  served and the fetch would run into its own timeout.
+- A fetch whose row waited briefly and which then ran past its own timeout:
+  the cursor failure's own words and class, as a fetch that never waited gets.
 
 Live: ``RR_TEST_PG_DSN``; skipped without it.
 """
@@ -218,7 +216,7 @@ def pool(monkeypatch) -> Iterator[_TimedPool]:
 
 @pytest.fixture
 def door(pool) -> Iterator[DatabaseBackend]:
-    """A database door on the live database, under its own org, its handle's connection opened while the pool is free."""
+    """A database door on the live database, under its own org, its connection opened while the pool is free."""
     backend = DatabaseBackend(
         Target(key=f'audit:{_ORG}', kind='org', owner_id=_ORG, org_id=_ORG, dialect='postgresql', url=PG_DSN or '')
     )
@@ -288,8 +286,8 @@ def _fetch_until_refused(door: DatabaseBackend, cursor_id: str) -> Tuple[List[An
 def test_a_fetch_whose_rows_waited_briefly_and_then_ran_past_its_timeout_keeps_the_timeouts_own_words(pool, door):
     """
     A fetch whose row waited in the pool's line (served after 0.2 s, then the pool is free) and which then ran past
-    its 1.5 s timeout: the wait took less than half the statement's time, so the statement was slow, not starved
-    (327j L1): the cursor failure's own words and class, as a fetch that never waited gets. A timeout is the pool's
+    its 1.5 s timeout: the wait took less than half the statement's time, so the statement was slow, not starved:
+    the cursor failure's own words and class, as a fetch that never waited gets. A timeout is the pool's
     only when its waits took at least half the time the statement had (memory.waits_took_timeout, pinned in
     test_database and test_pg_gate_memory).
     """

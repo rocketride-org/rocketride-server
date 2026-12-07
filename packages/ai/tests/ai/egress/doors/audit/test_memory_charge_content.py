@@ -22,24 +22,22 @@
 # =============================================================================
 
 """
-Review 327j H1, M2, M3 and cursors M1, live: what a row's whole path holds against the pool's count, and two refusals.
+Live: what a row's whole path holds against the pool's count, replies alike on every path, and two refusals.
 
-H1 and M2 (``slow``: one case per process, ``-k`` one, with
+``slow`` cases (one case per process, ``-k`` one, with
 ``RR_DOORS_MEMORY_BYTES=1``): the process's peak growth for one row of
 about 20 MB, read whole (``read``) or as a door cursor's page (``cursor``),
-against the pool's peak count, measured as the audit's own
-``test_charge_vs_held`` measures it (its helpers), for each value shape of
-the review, the long non-BMP run among them, as text and json; and a
-cursor row of a large text and a tiny bytea against the text alone (the
-bytea's slice pinned the row's whole buffer, M2).
+against the pool's peak count, measured with ``test_charge_vs_held``'s
+helpers, for each value shape, the long non-BMP run among them, as text and
+json; and a cursor row of a large text with and without a tiny bytea, each
+held within what the pool counts.
 
-M3: small rows (no chunking) of U+0001, kept as JSON six times their wire
+Small rows (no chunking) of U+0001, kept as JSON six times their wire
 bytes, are handed to the reply with at least what they keep counted.
 
-cursors M1 (the review's LOW at database.py:4953): a value the reply cannot
-carry (a BC date) refused mid-batch closes the cursor, so the next fetch is
-told why and the handle's cursor slot is free for the cursor the words
-suggest.
+A value the reply cannot carry (a BC date) refused mid-batch closes the
+cursor, so the next fetch is told why and the handle's cursor slot is free
+for the cursor the words suggest.
 
 Live: ``RR_TEST_PG_DSN``; skipped without it.
 """
@@ -55,7 +53,7 @@ from ai.egress.doors.backend import KIND_CURSOR_GONE, KIND_QUERY, DoorQueryFailu
 from ai.egress.doors.charge import release_reply
 from ai.egress.doors.targets import Target
 
-#: Each shape of the review: (repeated character, suffix, count): about 20 MB of text (U+0001 under the 64 MiB cap
+#: Each shape: (repeated character, suffix, count): about 20 MB of text (U+0001 under the 64 MiB cap
 #: once escaped, six bytes a character).
 _SHAPES: Dict[str, Tuple[str, str, int]] = {
     'ascii': ("'k'", '', 20_000_000),
@@ -108,7 +106,7 @@ def _page(sql: str) -> Any:
 @pytest.mark.parametrize('form', ['text', 'json'])
 @pytest.mark.parametrize('shape', list(_SHAPES))
 def test_one_rows_whole_path_holds_no_more_than_the_pool_counts(shape, form, path):
-    # 327j H1: one emoji, a newline or a control character made a row hold up to 17 times its charge
+    # An emoji, a newline or a control character changes a row's kept size against its wire bytes; the charge covers it
     sql = _sql(shape, form)
     grew, charged, wire = _measure(_read(sql) if path == 'read' else _page(sql))
     print(
@@ -121,8 +119,8 @@ def test_one_rows_whole_path_holds_no_more_than_the_pool_counts(shape, form, pat
 @pytest.mark.slow
 @pytest.mark.parametrize('with_bytea', [False, True])
 def test_a_cursor_row_of_a_large_text_and_a_tiny_bytea_holds_no_more_than_the_pool_counts(with_bytea):
-    # 327j M2: under the chunk guard (a door cursor) the bytea's slice of the row's one buffer kept the buffer
-    # alive while the text was shaped
+    # Under the chunk guard (a door cursor) the bytea is a slice of the row's one buffer while the text is shaped;
+    # what is held stays within the charge either way
     extra = ", pg_catalog.decode('00112233445566778899', 'hex') AS b" if with_bytea else ''
     sql = f'SELECT pg_catalog.repeat(pg_catalog.chr(128512), 5000000) AS v{extra}'
     grew, charged, wire = _measure(_page(sql))
@@ -130,7 +128,7 @@ def test_a_cursor_row_of_a_large_text_and_a_tiny_bytea_holds_no_more_than_the_po
     assert grew <= charged + _SLACK
 
 
-#: Shapes whose replies a read, execute and a door cursor must give byte for byte alike (327j D41): small rows, NULLs,
+#: Shapes whose replies a read, execute and a door cursor must give byte for byte alike: small rows, NULLs,
 #: every family, and large values of each kind (chunked), json's growth and escapes among them.
 _CORPUS = {
     'small_mixed': "SELECT 1 AS i, 'a\"b\\c' AS t, NULL::text AS n, 1.50::numeric AS d, true AS b, "
@@ -157,8 +155,8 @@ _CORPUS = {
 
 @pytest.mark.parametrize('shape', list(_CORPUS))
 def test_a_read_and_execute_answer_what_the_door_cursor_answers_byte_for_byte(shape):
-    # 327j D41: a read's and execute's queries are chunk-guarded now, as the door's cursor's always were; what the
-    # node receives is the same bytes on every path (an old-against-new run over this corpus matched frame for frame)
+    # A read's and execute's queries are chunk-guarded, as the door cursor's are; what the node receives is the
+    # same bytes on every path
     from ai.egress.doors import encode_message
 
     sql = _CORPUS[shape]
@@ -177,11 +175,10 @@ def test_a_read_and_execute_answer_what_the_door_cursor_answers_byte_for_byte(sh
 
 @pytest.mark.slow
 def test_a_bytea_read_is_answered_below_its_hex_cap_and_refused_past_it_holding_nothing_uncounted():
-    # 327j D41 made a result's cap its reply's for text and json. One row is still sized on the server by its text
-    # (the chunk guard: octet_length of its output), and a bytea's text is its hex, twice its bytes: 30 MiB of bytea
+    # A result's cap is its reply's for text and json. One row is sized on the server by its text (the chunk
+    # guard: octet_length of its output), and a bytea's text is its hex, twice its bytes: 30 MiB of bytea
     # (60 MiB of hex) is answered, holding no more than the pool counts; 40 MiB (80 MiB of hex, 53 MiB of base64)
-    # is refused in the words a result past the cap always got, as on develop, its data never sent (the guard sends
-    # the row as NULLs). F69 sizes a bytea by its reply; its acceptance is the 40 MiB read answered.
+    # is refused in the words a result past the cap gets, its data never sent (the guard sends the row as NULLs).
     from ai.egress.doors.database import _too_many_bytes
     from ai.egress.doors.memory import MEMORY
 
@@ -203,8 +200,8 @@ def test_a_bytea_read_is_answered_below_its_hex_cap_and_refused_past_it_holding_
 
 
 def test_a_reply_just_past_64_mib_is_refused_in_the_words_and_class_it_always_got():
-    # 327j D41: the boundary is the reply's: one text value whose reply is the cap and a byte (its quotes and the
-    # row's brackets) is refused as a result too large, the class and the words unchanged
+    # The boundary is the reply's: one text value whose reply is the cap and a byte (its quotes and the row's
+    # brackets) is refused as a result too large, in the class and words a result past the cap gets
     from ai.egress.doors.backend import KIND_OVERFLOW, MAX_RESULT_BYTES, DoorMemoryFailure
     from ai.egress.doors.database import _too_many_bytes
 
@@ -229,8 +226,8 @@ def test_a_reply_just_past_64_mib_is_refused_in_the_words_and_class_it_always_go
 
 
 def test_small_rows_kept_larger_than_the_gate_reserved_are_handed_over_with_all_they_keep_counted():
-    # 327j M3: 20 KB rows of U+0001 (no chunking: the gate's 3 x wire) kept as 120 KB of JSON each; the hand-over
-    # clamped to what the gate held, so the reply went to its write with about half its size counted
+    # 20 KB rows of U+0001 (no chunking: the gate reserves 3 x wire) are kept as 120 KB of JSON each; the hand-over
+    # counts all they keep, not only what the gate reserved
     from ai.egress.doors.charge import Reply
     from ai.egress.doors.memory import MEMORY
 
@@ -252,8 +249,8 @@ def test_small_rows_kept_larger_than_the_gate_reserved_are_handed_over_with_all_
 
 
 def test_a_cursor_whose_fetch_refused_a_value_mid_batch_is_closed_and_its_slot_is_free():
-    # Review 327j cursors M1: the refusal left the cursor open past the rows the node never got; the next fetch was
-    # answered the rows after them, and the handle's one cursor slot was held for ten minutes
+    # A refusal mid-batch closes the cursor: the next fetch is told why, never answered the rows after the refused
+    # one, and the handle's one cursor slot is free at once
     door = _door('audit:cursor-refused')
     sql = (
         "SELECT g, CASE WHEN g = 40 THEN '0044-03-15 BC'::date ELSE '2020-01-01'::date END AS born "

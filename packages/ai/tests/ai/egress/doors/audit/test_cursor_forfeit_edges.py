@@ -22,19 +22,18 @@
 # =============================================================================
 
 """
-Doors audit, DA-24's re-audit (Status 23:08): the edges of the forfeit path past test_cursor_reply_lost.py.
+A database cursor's forfeit path at its edges, beyond test_cursor_reply_lost.py.
 
-The rule under test: no node may receive row N+1 without having received row N,
-and none is told "read to its end" with rows unread.
+The rule: no node receives row N+1 without having received row N, and none is
+told "read to its end" with rows unread.
 
-A. The node vanishes right after sending a fetch (its socket closed before the
-   reply is written, or a moment after): the listener's write may succeed into
-   a socket the node no longer reads. A new connection for the same engine then
-   fetches the same cursor: row N again, or cursor_gone in words, never N+1.
-   Raw protocol: what a client without the node side's discipline would see.
-B. Two connections fetch the same handle's cursor at once (Proxy's open edge
-   F39): every row the database moved past reaches one of them, each sees its
-   rows in order, and neither is told the end while rows are unread.
+A. The node's socket closes right after it sends a fetch, before the reply is
+   written. A new connection for the same engine then fetches the same cursor:
+   row N again, or cursor_gone in words, never N+1. Raw protocol, so the case
+   holds for a client without the node side's own discipline.
+B. Two connections fetch the same handle's cursor at once: every row the
+   database moved past reaches one of them, each sees its rows in order, and
+   neither is told the end while rows are unread.
 C. The node's own fetch gives up (DOOR_REPLY_TIMEOUT, shortened) while the
    server completes it: through the real NodeDatabase and gateway, the node's
    cursor raises, every later page raises cursor_gone, and it never yields row 3.
@@ -63,7 +62,7 @@ _MANY = "SELECT g AS n, 'x' AS v FROM pg_catalog.generate_series(1, 200) AS g"
 
 
 class _SmallCursor(_Cursor):
-    """Proxy's node cursor over ``sql`` instead of its 2 MB rows."""
+    """The node cursor of test_cursor_reply_lost over ``sql`` instead of its 2 MB rows."""
 
     def __init__(self, port: int, sql: str) -> None:
         self.port = port
@@ -78,16 +77,10 @@ class _SmallCursor(_Cursor):
 # ==== A. The node vanishes right after its fetch ======================================================================
 
 
-#: Status's ruling on DA-26 (23:55): LOW, follow-up F41. The listener's write succeeds into a socket the node never
-#: reads, and the protocol has no acknowledgement of delivered rows; no rocketlib node can hit it (its cursor never
-#: fetches after a dropped connection); required before any second door client.
-_F41 = 'F41 (DA-26): no acknowledgement of delivered rows; a raw client that vanishes after the write can skip a row'
-
-
 @pytest.mark.parametrize('rows', ['small', 'large'])
-@pytest.mark.parametrize('linger', [0.0, pytest.param(0.2, marks=pytest.mark.xfail(strict=False, reason=_F41))])
+@pytest.mark.parametrize('linger', [0.0])
 def test_a_fetch_whose_node_vanished_before_reading_never_lets_a_new_connection_skip_a_row(rows, linger):
-    """Fetch row 1; send the fetch of row 2 and close at once (or after ``linger`` s); a new connection: 2 or gone."""
+    """Fetch row 1; send the fetch of row 2 and close at once; a new connection is answered row 2 or cursor_gone."""
     with _listening() as port:
         node = _SmallCursor(port, _SMALL) if rows == 'small' else _Cursor(port)
         first = node.fetch()

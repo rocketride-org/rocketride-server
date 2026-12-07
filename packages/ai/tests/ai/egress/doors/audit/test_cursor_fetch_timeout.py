@@ -22,14 +22,12 @@
 # =============================================================================
 
 """
-Doors audit, Status's (a) of 22:00 on DA-13: a fetch longer than the default timeout, with and without a longer one.
+A cursor fetch longer than the default timeout is cut in words, and answered when the node asks for a longer one.
 
-A DA-13 run cut by "The statement ran longer than its 30 s timeout" was CPU on a
-contended host. Status asked to confirm the cursor could have been continued had
-the node asked for a longer timeout (the door allows 300 s). Here one fetch takes
-longer than 30 s by construction (its first row waits on a count of 500M rows):
-at the default timeout it is cut, in words naming the 30 s and the 300 s; opened
-with ``timeout: 300``, the same fetch is answered.
+The default statement timeout is 30 s; a node may ask for up to 300 s. Here one
+fetch takes longer than 30 s by construction (its first row waits on a count of
+500M rows): at the default timeout it is cut, in words naming the 30 s and the
+300 s; opened with ``timeout: 300``, the same fetch is answered.
 
 Live: ``RR_TEST_PG_DSN``. One PostgreSQL core for about a minute per case.
 """

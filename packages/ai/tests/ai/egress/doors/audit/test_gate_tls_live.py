@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Doors audit, area F: the gate's upstream TLS against REAL servers, every sslmode.
+The gate's upstream TLS against REAL servers, every sslmode.
 
 The gate, not libpq, speaks to the database (libpq talks plain text to the
 gate on loopback), so the gate must honour the target's sslmode exactly as

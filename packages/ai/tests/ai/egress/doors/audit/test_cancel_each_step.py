@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Doors audit, area E: a cancel (the watchdog's, a close's) landing at each step, and the state it leaves.
+A cancel (the watchdog's, a close's) landing at each step of an operation, and the state it leaves.
 
 ``DatabaseBackend.cancel`` is called from another thread while an operation
 runs. For each step it can land in, what the node is told must match the

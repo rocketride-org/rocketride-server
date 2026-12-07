@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Doors audit, area B: the SQL scanner against PostgreSQL's own lexer.
+The SQL scanner's one-statement verdict, checked against PostgreSQL's own lexer.
 
 ``statements.parse_statement`` is the door's one-statement boundary: whatever
 it takes as ONE statement goes to the server inside the door's bounds (the
@@ -32,12 +32,12 @@ under the door's own pins, inside a transaction that is rolled back, and the
 ``CommandComplete`` messages say how many statements PostgreSQL split it into
 and ran.
 
-A text the scanner takes as one statement and the server runs as two or more
-is a smuggled statement: the second one runs outside every rule the door
-judged on the first. Each such text is a finding.
+The bound: no text the scanner takes as one statement is run by the server as
+two or more, since a second statement would run outside the rules the door
+applied to the first. Each such text is a failure.
 
-Live: ``RR_AUDIT_PG_TRUST`` = ``host:port`` of a TRUST-authenticated
-PostgreSQL the audit owns (it runs arbitrary generated SQL as a superuser,
+Live: ``RR_AUDIT_PG_TRUST`` = ``host:port`` of a throwaway TRUST-authenticated
+PostgreSQL used only by this test (it runs generated SQL as a superuser,
 each text in a transaction that is rolled back). Skipped without it.
 ``RR_AUDIT_FUZZ_N`` sets the number of generated texts (default 20,000);
 ``RR_AUDIT_FUZZ_SEED`` the seed (default 360).
@@ -98,7 +98,7 @@ def _scanner(text: str) -> Tuple[bool, str]:
 
 
 def _verdict(wire: PgWire, text: str) -> Optional[str]:
-    """A finding's words when the scanner takes one statement and the server runs more; else None."""
+    """A failure's words when the scanner takes one statement and the server runs more; else None."""
     taken, keyword = _scanner(text)
     if not taken:
         return None
@@ -108,7 +108,7 @@ def _verdict(wire: PgWire, text: str) -> Optional[str]:
     return None
 
 
-#: Hand-written texts aimed at every place the scanner and PostgreSQL's scan.l could part.
+#: Hand-written texts covering every place the scanner and PostgreSQL's scan.l could disagree.
 _CORPUS: List[str] = [
     # String forms and their ends
     "SELECT 'a\\'; SELECT 2 --'",
@@ -295,7 +295,7 @@ def _generated(count: int, seed: int) -> List[str]:
     return texts
 
 
-def test_generated_texts_never_smuggle_a_second_statement(oracle):
+def test_generated_texts_never_run_as_two_statements(oracle):
     """Generated texts: the scanner's one-statement verdict against the server's own count, every one."""
     count = int(os.environ.get('RR_AUDIT_FUZZ_N', '20000'))
     seed = int(os.environ.get('RR_AUDIT_FUZZ_SEED', '360'))
@@ -311,4 +311,4 @@ def test_generated_texts_never_smuggle_a_second_statement(oracle):
         if len(result.tags) > 1:
             findings.append(f'{text!r} -> {result.tags}')
     print(f'\ngenerated {count}, scanner took {taken} as one statement, server ran {ran} of those without error')
-    assert not findings, f'{len(findings)} smuggled: ' + '\n'.join(findings[:20])
+    assert not findings, f'{len(findings)} run as more than one statement: ' + '\n'.join(findings[:20])

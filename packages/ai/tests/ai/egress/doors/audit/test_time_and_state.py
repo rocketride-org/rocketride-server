@@ -22,11 +22,11 @@
 # =============================================================================
 
 """
-Doors audit, area E: what the node is told when the connection under it ends, and that the transaction cap never leaks.
+What the node is told when the connection under it ends, and that the transaction cap is always given back.
 
-Claim 6: a transaction said to be rolled back is rolled back, and what the
-node is told matches the database. Claim 4: the open-transaction cap per
-binding (``RR_DOORS_MAX_TRANSACTIONS``) cannot be leaked or exhausted.
+A transaction said to be rolled back is rolled back, and what the node is
+told matches the database. The open-transaction cap per binding
+(``RR_DOORS_MAX_TRANSACTIONS``) cannot be leaked or exhausted.
 
 Live: ``RR_TEST_PG_DSN`` (tenant) and ``RR_AUDIT_PG_ADMIN_DSN`` (a role that may
 terminate the tenant's backends and read pg_stat_activity). Skipped without them.
@@ -79,7 +79,7 @@ def _admin(admin, sql, params=()):
 
 
 def test_a_backend_the_server_kills_mid_transaction_is_told_as_rolled_back_and_is():
-    """The node's transaction holds a row; the server terminates its backend; commit says so, and the row is not there."""
+    """The node's transaction holds a row; the server terminates its backend; commit says so, and the row is gone."""
     dsn, admin = _dsns()
     table = f'rr_audit_{uuid4().hex[:8]}'
     door = _backend(dsn, 'audit:killed')
@@ -170,7 +170,7 @@ def test_a_with_hold_cursor_never_outlives_its_handle_on_the_pooled_connection()
 
 
 def test_another_node_cannot_fetch_a_held_cursor_it_never_declared():
-    """Behind PgBouncer: node A holds a cursor over its rows; node B, another handle of the tenant, FETCHes it: refused or empty."""
+    """Behind PgBouncer: node B (another handle of the tenant) FETCHes node A's held cursor: refused or empty."""
     dsn = os.environ.get('RR_AUDIT_PG_DSN_POOLED')
     if not dsn:
         pytest.skip('Set RR_AUDIT_PG_DSN_POOLED')

@@ -22,13 +22,13 @@
 # =============================================================================
 
 """
-Doors audit, section 3 item 14 and area F: no other process of the same user can take the gate's loopback port.
+No other process of the same user can take the gate's loopback port.
 
-A node runs in a task subprocess of the same user on the same host. If it
-could bind the gate's port, libpq's next connect (and the one-time token in
-its password) would reach the node. The claim (pg_gate.py:43): the listener
-is bound exclusively (``SO_EXCLUSIVEADDRUSE`` on Windows). The attack runs
-from a SECOND process, as a node would, with every bind it could try.
+A node runs in a task subprocess of the same user on the same host. The
+gate's port carries libpq's connect and the one-time token in its password,
+so only the gate may hold it: the listener is bound exclusively
+(``SO_EXCLUSIVEADDRUSE`` on Windows; pg_gate.py:43). Each check runs from a
+SECOND process, as a node would, and tries every bind a node could make.
 
 Live: ``RR_TEST_PG_DSN``; skipped without it.
 """
@@ -42,7 +42,7 @@ import sys
 import pytest
 
 #: The second process: try every bind of the port a node could, print each outcome.
-_ATTACKER = r"""
+_OTHER_PROCESS = r"""
 import socket, sys
 port = int(sys.argv[1])
 for host, opts in (('127.0.0.1', ['SO_REUSEADDR']), ('127.0.0.1', []), ('0.0.0.0', ['SO_REUSEADDR']),
@@ -65,7 +65,7 @@ def test_a_second_process_cannot_bind_the_gates_address():
     """
     Every bind of the gate's own address (127.0.0.1 / localhost and its port) by another process is refused.
 
-    DA-10: the wildcard address on the same port (0.0.0.0:<port>) CAN be bound by another process; the gate's
+    The wildcard address on the same port (0.0.0.0:<port>) CAN be bound by another process; the gate's
     docstring says so, and the next test proves libpq's connection to 127.0.0.1 never reaches such a listener.
     """
     dsn = os.environ.get('RR_TEST_PG_DSN')
@@ -78,7 +78,7 @@ def test_a_second_process_cannot_bind_the_gates_address():
     try:
         port = int(gate.libpq_params()['port'])
         out = subprocess.run(
-            [sys.executable, '-c', _ATTACKER, str(port)], capture_output=True, text=True, timeout=60
+            [sys.executable, '-c', _OTHER_PROCESS, str(port)], capture_output=True, text=True, timeout=60
         ).stdout
     finally:
         gate.close()

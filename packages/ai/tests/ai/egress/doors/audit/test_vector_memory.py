@@ -22,13 +22,12 @@
 # =============================================================================
 
 """
-Doors audit, areas C and H: the vector door's reads of the widest rows a node can store, against the process peak.
+The vector door refuses reads of the widest rows a node can store at the result cap, without holding the result.
 
 A collection of MAX_DIMS (16,000) dimensions holds 600 chunks; ``get`` and
 ``search`` ask for all of them with their embeddings (about 96 MB as text,
-past the 64 MiB result cap). The claim: refused at the cap, with the process
-holding far less than the result. Measured on 4a7a0576b1 (2026-12-05 18:16):
-refused, peak +28 MiB (get) and +42 MiB (search).
+past the 64 MiB result cap). The bound: refused at the cap, with the process
+peak growing by less than 160 MiB, far less than the result.
 
 Live: ``RR_TEST_PG_DSN`` on a database with pgvector; run alone (``-k``) so the peak is this test's.
 """

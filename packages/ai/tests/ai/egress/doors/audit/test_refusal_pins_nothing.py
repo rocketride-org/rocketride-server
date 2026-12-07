@@ -22,13 +22,13 @@
 # =============================================================================
 
 """
-Doors audit, DA-28's remainder (0d173823f5, Status 11:1x): a refusal raised mid-fetch pins nothing it refused.
+A refusal raised mid-fetch keeps nothing it fetched, on every door.
 
-On 0d173823f5 a graph value too large to shape is refused and its charge given
-back, but the raw row it fetched stays alive in the refusal's traceback (its
-frames' locals), in a cycle through the asyncio future holding the exception:
-34 MiB per refusal, uncharged, until the cycle collector runs. The fix is meant
-for every door, so each door's mid-fetch refusals are here:
+When a door refuses a value mid-fetch it gives its charge back, and the raw
+row it fetched must not stay alive in the refusal's traceback (its frames'
+locals), in a cycle through the asyncio future holding the exception, until
+the cycle collector runs. This holds for every door, so each door's mid-fetch
+refusals are here:
 
 - graph: a value too large to shape (``UNWIND range(1, 4000000) ... collect``);
 - database: a reply past the 64 MiB result cap; one value past the party's cap
@@ -112,7 +112,7 @@ def _rig(resolver: Any, backends: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
 
 
 def _measure(name: str, warm: Callable[[], Any], refuse: Callable[[], Dict[str, Any]], *, fetches: bool = True) -> None:
-    """Warm, take the baseline, ask for the refusal; the pool and the traced bytes 0.5 s after, then after a collection."""
+    """Warm, take the baseline, ask for the refusal; the pool and traced bytes 0.5 s after, then after a collection."""
     from ai.egress.doors.memory import MEMORY
 
     was = gc.isenabled()
@@ -218,8 +218,8 @@ def test_a_database_refusal_mid_fetch_pins_nothing_after_it(case):
                     pytest.skip('run with RR_DOORS_POOL_WAIT=0.5 (read when the pool is built), in its own process')
                 hold = Holder('org-p', person='other', owner='user/other')
                 assert MEMORY.try_reserve(hold, min(MEMORY.cap, MEMORY.capacity) - 40 * _MIB)
-            # One value past the party's cap cannot pass the 64 MiB result cap at the floor pool (cap 288 MiB): on
-            # 0d173823f5 it is refused at the wire, before any of it reaches Python (11:31)
+            # One value past the party's cap cannot pass the 64 MiB result cap at the floor pool (cap 288 MiB): it is
+            # refused at the wire, before any of it reaches Python
             _measure(
                 f'database, {case}',
                 lambda: read('SELECT 1 AS one'),

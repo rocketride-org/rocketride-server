@@ -22,11 +22,11 @@
 # =============================================================================
 
 """
-Doors Audit DA-13: what the process holds for a large row never passes what the byte pool counts for it.
+What the process holds for a large row never passes what the byte pool counts for it.
 
-One case per shape the audit measured (a text, a bytea, a wide json value):
-a cursor reads four pages of one large row each, as the audit's test does
-(the caller keeps the previous page while the next is read), then the last
+One case per shape (a text, a bytea, a wide json value): a cursor reads four
+pages of one large row each (the caller keeps the previous page while the
+next is read), then the last
 page's reply is written to a socket through the listener's own writer
 (``DoorsService._write``). A thread samples, every 2 ms, the process's
 working set (RSS) against the pool's count (``MEMORY.used``): the working
@@ -93,7 +93,7 @@ async def _write_reply(holder):
 
 @pytest.mark.parametrize('shape', sorted(_SHAPES))
 def test_a_large_rows_working_set_never_passes_what_the_pool_counts(shape):
-    """Text, bytea and json: the working set's growth stays within the pool's count, from the first part to the write."""
+    """Text, bytea and json: the working set's growth stays within the pool's count, from first part to the write."""
     dsn = os.environ.get('RR_TEST_PG_DSN')
     if not dsn:
         pytest.skip('Set RR_TEST_PG_DSN')

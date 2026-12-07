@@ -22,14 +22,13 @@
 # =============================================================================
 
 """
-Doors audit, area A (Status's follow-up to DA-6): every id a node holds from one call, presented in another org's call.
+Every id a node holds from one call is refused when presented in another org's call on the same control.
 
-DA-6: a ``self.files`` handle crossed callers of one shared control. The
-siblings: each other id a node can carry from binding A (Alice, org-1) into
-binding B (Bob, org-2) on the SAME control and engine, while A lives and after
-A ends: a database or vector door handle, a parked page's cursor
-(``gw.page``), a state lock token. Each must be refused (or reach only B's own
-scope).
+Besides a ``self.files`` handle, a node can carry other ids from binding A
+(Alice, org-1) into binding B (Bob, org-2) on the SAME control and engine,
+while A lives and after A ends: a database or vector door handle, a parked
+page's cursor (``gw.page``), a state lock token. Each must be refused (or
+reach only B's own scope).
 
 Not live: the doors service over its own test fakes (test_service.Rig) and
 the real channel dispatch for state (the doubles of test_node_doors.py).
@@ -66,7 +65,7 @@ _OP = {'database': 'gw.db.execute', 'vector': 'gw.vec.search'}
 
 @pytest.mark.parametrize('door', ['database', 'vector'])
 def test_a_door_handle_is_refused_to_another_orgs_binding_of_the_same_control(tmp_path, door):
-    """Alice's binding opens a handle; Bob's binding (org-2) of the same control presents it: handle_gone, before and after her end."""
+    """Alice's binding opens a handle; Bob's (org-2) on the same control presents it: handle_gone, alive or ended."""
 
     async def run():
         rig = Rig(tmp_path)
@@ -84,7 +83,7 @@ def test_a_door_handle_is_refused_to_another_orgs_binding_of_the_same_control(tm
 
 
 def test_a_parked_page_is_refused_to_another_orgs_binding_of_the_same_control(tmp_path):
-    """Alice's result is parked in pages; Bob's binding presents her handle and page cursor: refused, before and after her end."""
+    """Alice's result is parked in pages; Bob's binding presents her handle and cursor: refused, alive or ended."""
 
     async def run():
         rig = Rig(tmp_path, page_bytes=200)
@@ -176,7 +175,7 @@ def state():
 
 
 async def test_a_state_lock_token_never_reaches_another_callers_key(state):
-    """Alice locks and writes her key; Bob (org-2) presents her token on the same key name: only his own key is touched."""
+    """Alice locks and writes her key; Bob (org-2) presents her token on the same key name: only his key is touched."""
     engine = _Engine()
     engine.bindings['a1'] = (PUBLIC, ALICE)
     await _ask(engine, 'state.put', correlationId='a1', key='k', value='alice')

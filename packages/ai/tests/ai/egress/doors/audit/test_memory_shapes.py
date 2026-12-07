@@ -22,10 +22,10 @@
 # =============================================================================
 
 """
-Doors audit, area C: the PROCESS's memory for every row shape and side channel a node can make PostgreSQL send.
+The process's memory stays bounded for every row shape and side channel a node can make PostgreSQL send.
 
-Claim 3: no node can make the server process hold more than the stated
-bounds, by any row shape, type, statement or sequence of calls. One
+The server process holds no more than the stated bounds, whatever row
+shape, type, statement or sequence of calls a node uses. One
 operation's reply is at most ``MAX_RESULT_BYTES`` (64 MiB); the wire gate
 never forwards past its armed budget. Each case below goes through the
 database door on a real PostgreSQL and measures the process's PEAK working set
@@ -166,16 +166,16 @@ def test_concurrent_cursor_pages_of_many_orgs_stay_within_the_pool():
 
     The pool (``RR_DOORS_MEMORY_BYTES``, set to its floor of 1,152 MiB for
     this run: set it in the environment BEFORE the process starts) is the
-    process bound the design states. Status's H.2: cursor_fetch pages are
-    never counted, so twelve operations could hold twelve times what one
-    does. Run alone: ``RR_DOORS_MEMORY_BYTES=1 ... -k concurrent_cursor``.
+    process bound the design states. Every cursor_fetch page is charged to
+    the pool, so twelve operations at once stay within it. Run alone:
+    ``RR_DOORS_MEMORY_BYTES=1 ... -k concurrent_cursor``.
     """
     _concurrent_cursor_pages("SELECT pg_catalog.repeat('k', 50000000) AS v FROM pg_catalog.generate_series(1, 4)")
 
 
 def test_concurrent_bytea_cursor_pages_of_many_orgs_stay_within_the_pool():
     """
-    The same for a bytea row (DA-13): 25 MB of bytes, 50 MB of hex text on the wire, written to JSON as base64.
+    The same for a bytea row: 25 MB of bytes, 50 MB of hex text on the wire, written to JSON as base64.
 
     A 50 MB bytea is 100 MB of hex, past the 64 MiB reply cap, and the
     guard refuses it on the server; 25 MB is the largest of this shape a
@@ -189,7 +189,7 @@ def test_concurrent_bytea_cursor_pages_of_many_orgs_stay_within_the_pool():
 
 def test_concurrent_json_cursor_pages_of_many_orgs_stay_within_the_pool():
     """
-    The same for a wide json row (DA-13): one 50 MB json value, its string member shaped by the door's json writer.
+    The same for a wide json row: one 50 MB json value, its string member shaped by the door's json writer.
 
     Run alone: ``RR_DOORS_MEMORY_BYTES=1 ... -k concurrent_json``.
     """

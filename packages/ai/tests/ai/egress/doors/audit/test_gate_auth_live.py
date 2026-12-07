@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Doors audit, areas F and K: the gate's upstream login against a REAL server: SCRAM-SHA-256(-PLUS), MD5, require_auth, channel_binding.
+The gate's upstream login against a REAL server: SCRAM-SHA-256(-PLUS), MD5, require_auth, channel_binding.
 
 The gate logs in to the database on libpq's behalf, so it must keep libpq's
 promises: ``channel_binding=require`` only over TLS with SCRAM-PLUS (never

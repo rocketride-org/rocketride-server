@@ -22,15 +22,15 @@
 # =============================================================================
 
 """
-Doors audit, area B: the scanner's cost on the worst text a node can send.
+The statement scanner's cost stays linear in the text, on every shape a node can send.
 
-The module's claim: "The scanner is linear in the text". A node sends up to
+The module states: "The scanner is linear in the text". A node sends up to
 ``MAX_STATEMENT_CHARS`` characters per call, and every call is scanned on a
-doors worker (and the wire text again, with no size limit). A shape that
-costs more than linear time is CPU the node takes from every tenant's door
-calls. Each shape below is timed at two sizes; the larger one, four times the
-text, must cost at most about four times as much (a factor of 8 allowed for
-noise), and the full size must finish within a few seconds.
+doors worker (and the wire text again, with no size limit). The doors workers
+serve every tenant, so the scan must stay linear for every shape. Each shape
+below is timed at two sizes; the larger one, four times the text, must cost at
+most about four times as much (a factor of 8 allowed for noise), and the full
+size must finish within a few seconds.
 
 Not live: the scanner only (``RR_AUDIT_SOURCE=1`` runs it from this tree's source).
 """
@@ -81,7 +81,7 @@ _SHAPES = {
 
 def _time(parse: Callable[[str], object], text: str, runs: int = 5) -> float:
     """The best of ``runs`` timings: a shape refused early takes well under a millisecond, where one slice lost to
-    another process would double the ratio (a load flake, 9ce2a7e3ad pre-merge run, 23:46).
+    another process would double the ratio (a load flake).
     """
     best = float('inf')
     for _ in range(runs):

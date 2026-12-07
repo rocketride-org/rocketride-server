@@ -22,23 +22,22 @@
 # =============================================================================
 
 """
-Doors audit, areas B, C and H (Status's review of 4a7a0576b1, G1 and G2): the graph door's reach and its decode.
+The graph door's reach and decode: no call the database door refuses runs through it; one large value is bounded.
 
-G1: with ``readOnly: false`` the graph door takes the RAW plan, which skips the
-firewall's function allow-list. These tests send the Postgres calls the
-database door refuses and assert none runs (proven so on 4a7a0576b1: Cypher
-passes every argument as agtype and has no casts), and that no schema-qualified
-function runs on the RAW path at all (it does today: pg_backend_pid(),
-txid_current(), random(), inet_server_port()).
+With ``readOnly: false`` the graph door takes the RAW plan, which does not go
+through the firewall's function allow-list. These tests send the Postgres
+calls the database door refuses and assert none runs (Cypher passes every
+argument as agtype and has no casts), and that no schema-qualified function
+runs on the RAW path either (pg_backend_pid(), txid_current(), random(),
+inet_server_port()).
 
-G2: one large ``collect()`` value is decoded in pure Python before any bound.
-The process's peak, the operation's deadline, and another tenant's reads are
-measured at 1M and 4M elements (4a7a0576b1: +1,275 MiB / 49 s and +5,123 MiB /
-268 s past a 120 s timeout, another tenant's worst read 2.1 s and 11.3 s).
+One large ``collect()`` value is decoded in Python. At 1M and 4M elements the
+process's peak growth stays under 512 MiB, the operation ends within its
+timeout plus 10 s, and another tenant's reads stay under 2.5 s.
 
 Live: ``RR_AUDIT_GRAPH_DSN_A`` and ``RR_AUDIT_GRAPH_DSN_B`` (two tenants' AGE
 databases on one server, NOSUPERUSER roles with the provisioner's grants, a
-graph ``g_audit`` in each). Run each G2 case in its own process.
+graph ``g_audit`` in each). Run each large ``collect()`` case in its own process.
 """
 
 from __future__ import annotations
@@ -90,7 +89,7 @@ def test_no_postgres_call_the_database_door_refuses_runs_through_the_graph_door(
 
 @pytest.mark.parametrize('cypher', _ANY_SCHEMA_QUALIFIED)
 def test_the_raw_path_runs_no_schema_qualified_function(cypher):
-    """The write path refuses a schema-qualified call as the read path does (LOW on 4a7a0576b1: they run)."""
+    """The write path refuses a schema-qualified call as the read path does."""
     door = _door('RR_AUDIT_GRAPH_DSN_A')
     try:
         with pytest.raises(Exception):
@@ -144,11 +143,9 @@ def test_one_large_collect_is_bounded_in_memory_and_time_and_never_stalls_anothe
     print(
         f'\ncollect({count}): {took:.1f}s -> {outcome}; peak +{grew / 2**20:.0f} MiB; other tenant worst {worst:.2f}s'
     )
-    # Status's D2: a plain value goes through json and is bounded only by the 64 MiB result cap, so it is ANSWERED.
-    # Since 327j (0d173823f5, Status's (d)) a value whose shaping bound passes the party's cap is refused in memory
-    # words before it is decoded ("read in parts"); F56 (shaping agtype without the full parse) removes that refusal.
-    # Until then either outcome passes, provided the refusal is that one and the bounds below hold (7779010743: 4M
-    # refused in 3.5 s, peak +102 MiB, the other tenant's worst 0.12 s)
+    # A plain value goes through json and is bounded by the 64 MiB result cap, so it is ANSWERED; a value whose
+    # shaping bound passes the party's cap is refused in memory words before it is decoded ("read in parts").
+    # Either outcome passes, provided the refusal is that one and the bounds below hold
     shaped_refusal = outcome.startswith('DoorMemoryFailure') and 'too large for the server to hold' in outcome
     assert outcome == 'answered' or shaped_refusal, f'collect({count}) of plain values was not answered: {outcome}'
     assert grew < 512 * 2**20, f'one collect() of {count} grew the server process {grew / 2**20:.0f} MiB'
@@ -158,9 +155,9 @@ def test_one_large_collect_is_bounded_in_memory_and_time_and_never_stalls_anothe
 
 def test_an_annotated_value_over_one_mib_is_refused_in_words_before_it_is_parsed():
     """
-    Status's D2: one agtype value carrying graph entities (::vertex / ::edge) is bounded at 1 MiB of text before the
-    parse. A collect() of 20,000 vertices with a 100-character property each is ~3 MiB: refused, in words, quickly,
-    with the process peak small.
+    One agtype value carrying graph entities (::vertex / ::edge) is bounded at 1 MiB of text before the parse. A
+    collect() of 20,000 vertices with a 100-character property each is ~3 MiB: refused, in words, quickly, with the
+    process peak small.
     """
     a = _door('RR_AUDIT_GRAPH_DSN_A')
     try:

@@ -22,8 +22,8 @@
 # =============================================================================
 
 """
-Doors audit, 327j acceptance (Status, 0d173823f5): a reply that is built and never written gives its charge back
-at once, never at its collection; a request larger than any share is refused at once ('oversize').
+A reply that is built and never written gives its charge back at once, never at its collection; a request
+larger than any share is refused at once ('oversize').
 
 Through the real path: a real DoorsService listener, the real DatabaseBackend
 on PostgreSQL, real sockets. ``Reply.__del__`` is made a no-op and the cycle
@@ -44,7 +44,7 @@ Exits:
    still answering (the reply is then handed to no one);
 4. the node's connection drops before it reads a one-frame reply;
 5. the node's connection drops before it reads a ``gw.page`` (the page's
-   charge, kept since 327j M1, rides that frame).
+   charge rides that frame).
 
 And the pool: a request one byte over the cap is refused at once (not after
 the pool's wait), records ``oversize``, holds nothing, and one of exactly the
@@ -320,7 +320,7 @@ def test_a_page_whose_node_vanished_gives_its_charge_back(_no_collection):
         f'\ngw.page, node vanished: baseline {baseline / mib:.1f} MiB, parked {parked / mib:.1f} MiB before; after {after / mib:.1f} MiB in the pool, '
         f'{on_handles / mib:.1f} MiB still parked on the handle; replies left to collection {_no_collection["n"]}'
     )
-    # Whether the write failed (the pages after it dropped, DA-24) or landed in a buffer no one reads (the rest still
+    # Whether the write failed (the pages after it dropped) or landed in a buffer no one reads (the rest still
     # parked until their TTL), the pool counts exactly what is still parked: the page's own charge went with its frame
     assert parked > baseline, 'nothing was parked: the case proves nothing'
     assert after - baseline == on_handles, (

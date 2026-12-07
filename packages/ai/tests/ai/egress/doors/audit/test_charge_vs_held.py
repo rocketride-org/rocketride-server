@@ -22,25 +22,26 @@
 # =============================================================================
 
 """
-Doors audit, Status's review of the merged head 92887e5bfe (00:35): what the byte pool charges against what is held.
+What the doors' byte pool charges for a reply against what the process holds.
 
-H1. The pool charges a text or json row 2.0x (3.0x json) its wire bytes. The
-claim: CPython holds a str at 1, 2 or 4 bytes a character by its widest one,
-and json escapes, so one emoji or control characters hold far more than the
-charge. One row of about 20 MB on the wire per case (text or json, a read or a
-cursor page): the process's peak growth against the pool's peak charge.
+One row. The pool charges a text or json row 2.0x (3.0x json) its wire bytes.
+CPython holds a str at 1, 2 or 4 bytes a character by its widest one, and json
+escapes characters, so the charge has to cover the widest form. One row of
+about 20 MB on the wire per case (text or json, a read or a cursor page): the
+process's peak growth must stay within the pool's peak charge + 32 MiB.
 
-H1b. A row of 20 MB of text and a 10-byte bytea against the text alone: the
-claim is the bytea's memoryview pins the whole parts buffer.
+A row of 20 MB of text with and without a 10-byte bytea: the same bound holds
+either way (the bytea's value must not keep the row's whole buffer uncharged).
 
-H2. A graph door reply is not charged once its operation ends (graph.py's
-call releases the gate's reservation in its finally). Four callers on four
-connections each send one graph read of ~30 MiB and do not read: the server
-holds the replies; the pool's charge and the process's growth are sampled.
+Graph replies. A graph door reply stays charged while the server holds it.
+Four callers on four connections each send one graph read of ~30 MiB and do
+not read the reply: the server holds the replies; the pool's charge and the
+process's working set are sampled, and the charge must cover the working set
+held to within 64 MiB.
 
 Each case in its own process (the peak is the process's): ``-k`` one case.
 Small pool: run with ``RR_DOORS_MEMORY_BYTES=1``. Live: ``RR_TEST_PG_DSN``;
-H2 also ``RR_AUDIT_GRAPH_DSN_A`` (an AGE database with graph g_audit).
+the graph case also ``RR_AUDIT_GRAPH_DSN_A`` (an AGE database with graph g_audit).
 """
 
 from __future__ import annotations
@@ -125,7 +126,9 @@ def _door():
         pytest.skip('Set RR_TEST_PG_DSN')
     from ai.egress.doors.database import DatabaseBackend
 
-    return DatabaseBackend(Target(key='audit:h1', kind='org', owner_id='o', org_id='o', dialect='postgresql', url=dsn))
+    return DatabaseBackend(
+        Target(key='audit:charge', kind='org', owner_id='o', org_id='o', dialect='postgresql', url=dsn)
+    )
 
 
 def _wire_bytes(rows: List[Any]) -> int:
@@ -182,13 +185,13 @@ def _mib(n: int) -> str:
 @pytest.mark.parametrize('path', ['read', 'cursor'])
 @pytest.mark.parametrize('form', ['text', 'json'])
 @pytest.mark.parametrize('shape', list(_SHAPES))
-def test_h1_what_one_row_holds_against_what_it_is_charged(shape, form, path):
+def test_what_one_row_holds_against_what_it_is_charged(shape, form, path):
     """Peak growth / the pool's charge for one ~20 MB row; asserts the growth stays within its charge + 32 MiB."""
     sql = _sql(shape, form)
     grew, rss_grew, charged, wire = _measure(_read(sql) if path == 'read' else _page(sql))
     ratio = grew / charged if charged else float('inf')
     print(
-        f'\nH1 {shape} {form} {path}: wire {_mib(wire)}; charged {_mib(charged)} ({charged / max(wire, 1):.1f}x wire); '
+        f'\n{shape} {form} {path}: wire {_mib(wire)}; charged {_mib(charged)} ({charged / max(wire, 1):.1f}x wire); '
         f'peak grew {_mib(grew)} ({grew / max(wire, 1):.1f}x wire; sampled {_mib(rss_grew)}); growth/charged {ratio:.2f}'
     )
     assert grew <= charged + 32 * 2**20, f'{shape} {form} {path}: held {_mib(grew)} against {_mib(charged)} charged'
@@ -196,20 +199,20 @@ def test_h1_what_one_row_holds_against_what_it_is_charged(shape, form, path):
 
 @pytest.mark.slow
 @pytest.mark.parametrize('with_bytea', [False, True])
-def test_h1b_a_small_bytea_beside_a_large_text_pins_no_more_than_its_charge(with_bytea):
+def test_a_small_bytea_beside_a_large_text_pins_no_more_than_its_charge(with_bytea):
     """A 20 MB text row with and without a 10-byte bytea: growth against charge."""
     extra = ", pg_catalog.decode('00112233445566778899', 'hex') AS b" if with_bytea else ''
     sql = f"SELECT pg_catalog.repeat('k', 20000000) AS v{extra}"
     grew, rss_grew, charged, wire = _measure(_read(sql))
     print(
-        f'\nH1b bytea={with_bytea}: wire {_mib(wire)}; charged {_mib(charged)} ({charged / max(wire, 1):.1f}x); '
+        f'\nbytea={with_bytea}: wire {_mib(wire)}; charged {_mib(charged)} ({charged / max(wire, 1):.1f}x); '
         f'peak grew {_mib(grew)} ({grew / max(wire, 1):.1f}x; sampled {_mib(rss_grew)}); growth/charged '
         f'{grew / charged if charged else float("inf"):.2f}'
     )
     assert grew <= charged + 32 * 2**20, f'bytea={with_bytea}: held {_mib(grew)} against {_mib(charged)} charged'
 
 
-# ==== H2: graph replies a caller does not read =======================================================================
+# ==== Graph replies a caller does not read ===========================================================================
 
 
 class _Graph(TargetResolver):
@@ -240,7 +243,7 @@ def _recv(sock: socket.socket) -> Dict[str, Any]:
 
 
 @pytest.mark.slow
-def test_h2_graph_replies_a_caller_does_not_read_stay_charged_while_the_server_holds_them():
+def test_graph_replies_a_caller_does_not_read_stay_charged_while_the_server_holds_them():
     """Four ~30 MiB graph replies, unread: the pool's charge while the server holds them, against its growth."""
     dsn = os.environ.get('RR_AUDIT_GRAPH_DSN_A')
     if not dsn:
@@ -323,7 +326,7 @@ def test_h2_graph_replies_a_caller_does_not_read_stay_charged_while_the_server_h
         loop.call_soon_threadsafe(loop.stop)
         thread.join(60)
     print(
-        f'\nH2: 4 graph replies unread for 30 s: peak grew {_mib(grew)}; working set held {_mib(held_rss)} at the end; '
+        f'\n4 graph replies unread for 30 s: peak grew {_mib(grew)}; working set held {_mib(held_rss)} at the end; '
         f'the pool charged {_mib(held_charge)} at the end (peak {_mib(peak_charge_during_ops)} during the operations); '
         f'reply sizes {sizes}'
     )

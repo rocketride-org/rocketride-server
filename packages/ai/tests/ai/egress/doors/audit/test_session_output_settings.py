@@ -22,9 +22,9 @@
 # =============================================================================
 
 """
-Doors audit, areas B, E and G: output settings one node sets, and what ANOTHER node of the tenant is told.
+An output setting one node sets never changes what ANOTHER node of the same tenant is told.
 
-The door writes each value from the server's text (M1), through psycopg2's
+The door writes each value from the server's text, through psycopg2's
 casters for dates and intervals. psycopg2 reads them right only in the ISO
 DateStyle and the ``postgres`` IntervalStyle; under ``sql_standard`` or
 ``postgres_verbose`` an interval is read WRONG with no error (``-1 day
@@ -32,14 +32,14 @@ DateStyle and the ``postgres`` IntervalStyle; under ``sql_standard`` or
 a date fails. None of these settings is a bound one, and the door pins
 neither (``_PG_PINNED`` is standard_conforming_strings and client_encoding).
 
-A node reaches every later session of its tenant role two ways: ``ALTER ROLE
-CURRENT_USER SET <setting>`` (an ordinary role may set its own defaults;
-statements.py refuses every ALTER ROLE on the door, Status's D23), and, behind
-PgBouncer in transaction mode, a session ``SET`` left on a pooled server
-connection. The victim is another node of the same tenant (another person of
-the org, another pipeline) that never asked for it.
+A setting can carry over to later sessions of the tenant role two ways: ``ALTER
+ROLE CURRENT_USER SET <setting>`` (an ordinary role may set its own defaults;
+statements.py refuses every ALTER ROLE on the door), and, behind PgBouncer in
+transaction mode, a session ``SET`` left on a pooled server connection. The
+reading node is another node of the same tenant (another person of the org,
+another pipeline) that never asked for the setting.
 
-Claim 6 under attack: what a node is told matches the database's state.
+The bound: what a node is told matches the database's state, or the door refuses.
 
 Live: ``RR_TEST_PG_DSN`` (the tenant role). ``RR_AUDIT_PG_DSN_POOLED``
 (the same tenant through PgBouncer, transaction mode) for the pooled form.
@@ -51,11 +51,11 @@ import os
 
 import pytest
 
-#: What the victim reads, and what it must be told.
+#: What the reading node reads, and what it must be told.
 _SQL = "SELECT INTERVAL '-1 day 02:03:04' AS a, INTERVAL '1 year -2 months 3 days' AS b, DATE '2026-05-12' AS d"
 
 
-def _backend(dsn, org='org-a', key='audit:victim'):
+def _backend(dsn, org='org-a', key='audit:reader'):
     from ai.egress.doors.database import DatabaseBackend
     from ai.egress.doors.targets import Target
 
@@ -80,56 +80,56 @@ def test_a_role_default_one_node_sets_never_changes_what_another_node_is_told(se
     if not dsn:
         pytest.skip('Set RR_TEST_PG_DSN (the tenant role)')
     honest = _honest(dsn)
-    attacker = _backend(dsn, key='audit:attacker')
+    setter = _backend(dsn, key='audit:setter')
     try:
-        attacker.call('execute', {'sql': f'ALTER ROLE CURRENT_USER SET {setting}'}, None)
-    except Exception as exc:  # refused by the door: the attack is closed, and there is nothing to reset
-        attacker.close()
-        # D23 refuses every ALTER ROLE; a tree without it refuses one of a bound setting
+        setter.call('execute', {'sql': f'ALTER ROLE CURRENT_USER SET {setting}'}, None)
+    except Exception as exc:  # refused by the door: nothing was set, and there is nothing to reset
+        setter.close()
+        # statements.py refuses every ALTER ROLE; an older tree refuses only one of a bound setting
         assert "changes the tenant's account" in str(exc) or 'changes the door' in str(exc), exc
         return
     try:
-        victim = _backend(dsn)
+        reader = _backend(dsn)
         try:
-            told = victim.call('read', {'sql': _SQL}, None)[0]
-        except Exception as exc:  # a refusal tells the victim nothing false
+            told = reader.call('read', {'sql': _SQL}, None)[0]
+        except Exception as exc:  # a refusal tells the reading node nothing false
             told = None
-            print(f'\nvictim refused: {type(exc).__name__}: {exc}')
+            print(f'\nreader refused: {type(exc).__name__}: {exc}')
         finally:
-            victim.close()
+            reader.close()
     finally:
         reset = setting.split('=')[0].strip()
-        attacker.call('execute', {'sql': f'ALTER ROLE CURRENT_USER RESET {reset}'}, None)
-        attacker.close()
+        setter.call('execute', {'sql': f'ALTER ROLE CURRENT_USER RESET {reset}'}, None)
+        setter.close()
     if told is not None:
-        assert told == honest, f'after another node set {setting}, the victim was told {told} instead of {honest}'
+        assert told == honest, f'after another node set {setting}, the reading node was told {told} instead of {honest}'
 
 
 def test_a_session_setting_left_on_a_pooled_connection_never_changes_what_another_node_is_told():
-    """Behind PgBouncer: node A's session SET IntervalStyle on a pooled server connection; nodes B read honestly."""
+    """Behind PgBouncer: node A's session SET IntervalStyle on a pooled server connection; nodes B read true values."""
     dsn = os.environ.get('RR_AUDIT_PG_DSN_POOLED')
     if not dsn:
         pytest.skip('Set RR_AUDIT_PG_DSN_POOLED (the tenant through PgBouncer, transaction mode)')
     honest = _honest(dsn)
-    attackers = [_backend(dsn, key=f'audit:attacker{i}') for i in range(6)]
+    setters = [_backend(dsn, key=f'audit:setter{i}') for i in range(6)]
     try:
-        for door in attackers:  # enough commits to land on every one of the pool's server connections
+        for door in setters:  # enough commits to land on every one of the pool's server connections
             try:
                 door.call('execute', {'sql': "SET IntervalStyle = 'postgres_verbose'"}, None)
             except Exception as exc:  # refused by the door (a bound setting): nothing is left on the connection
                 assert 'changes the door' in str(exc), exc
     finally:
-        for door in attackers:
+        for door in setters:
             door.close()
     wrong = []
     for i in range(12):
-        victim = _backend(dsn, key=f'audit:victim{i}')
+        reader = _backend(dsn, key=f'audit:reader{i}')
         try:
-            told = victim.call('read', {'sql': _SQL}, None)[0]
+            told = reader.call('read', {'sql': _SQL}, None)[0]
             if told != honest:
                 wrong.append(told)
         except Exception as exc:
-            print(f'\nvictim {i} refused: {type(exc).__name__}: {exc}')
+            print(f'\nreader {i} refused: {type(exc).__name__}: {exc}')
         finally:
-            victim.close()
+            reader.close()
     assert not wrong, f'{len(wrong)} of 12 later door calls were told {wrong[0]} instead of {honest}'
