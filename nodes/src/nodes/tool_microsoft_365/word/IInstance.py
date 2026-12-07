@@ -68,7 +68,7 @@ def _replace_in_paragraph(paragraph, find: str, replace: str) -> int:
     """Replace every occurrence of ``find`` with ``replace`` in a paragraph; return the count.
 
     Single pass, computed from the paragraph's ORIGINAL text
-    (``paragraph.text``, the concatenation of every run's text at the
+    (the concatenation of each run group's text at the
     moment this function is called) — never from text already mutated by
     an earlier pass. Re-scanning mutated text is how a two-pass
     run-then-paragraph approach double-counts and corrupts the result
@@ -93,26 +93,53 @@ def _replace_in_paragraph(paragraph, find: str, replace: str) -> int:
       boundaries) on any replacement. This is a known, documented
       trade-off of a plain read-modify-write text replace; it is not a
       substitute for a real Word editing session.
+
+    Each hyperlink's runs are replaced as their own group, apart from the
+    plain runs around it, so link text stays inside its link.
     """
-    original = paragraph.text
-    count = original.count(find)
-    if count == 0:
-        return 0
-    new_text = original.replace(find, replace)
-    runs = paragraph.runs
-    if runs:
-        runs[0].text = new_text
+    count = 0
+    for runs in _run_groups(paragraph):
+        original = ''.join(run.text for run in runs)
+        found = original.count(find)
+        if found == 0:
+            continue
+        count += found
+        runs[0].text = original.replace(find, replace)
         for run in runs[1:]:
             run.text = ''
     return count
 
 
+def _run_groups(paragraph) -> list[list]:
+    """Split a paragraph into runs of contiguous plain text and each hyperlink's runs, in order."""
+    groups: list[list] = []
+    plain: list = []
+    for item in paragraph.iter_inner_content():
+        # A Hyperlink has .runs; a Run does not
+        if hasattr(item, 'runs'):
+            if plain:
+                groups.append(plain)
+                plain = []
+            if item.runs:
+                groups.append(item.runs)
+        else:
+            plain.append(item)
+    if plain:
+        groups.append(plain)
+    return groups
+
+
 def _iter_all_paragraphs(doc):
     """Yield every paragraph in the document body and in every table cell."""
     yield from doc.paragraphs
+    seen = set()
     for table in doc.tables:
         for row in table.rows:
             for cell in row.cells:
+                # A merged cell is yielded once per grid column it spans
+                if cell._tc in seen:
+                    continue
+                seen.add(cell._tc)
                 yield from cell.paragraphs
 
 
