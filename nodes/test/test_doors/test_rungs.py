@@ -546,12 +546,13 @@ async def test_each_rung_answers_with_its_own_caller_and_identity(rig, rung):
     assert (caller['userId'], caller['teamId'], caller['orgId']) == (rig.user, rig.team, rig.org)
     assert caller['correlationId'] and caller['controlId']
 
-    # config.node names this component; it names no control, because the
-    # IGlobal it describes is shared by every control whose opens carry the
-    # same configuration (the control is the caller's: caller['controlId'])
+    # config.node names this component and the control its IGlobal belongs to: every caller of a control has
+    # its own IGlobal (keyed by the caller's control, org, user and configuration), so that control is the
+    # caller's own, on every rung, in the call's view and in the view beginGlobal read
     assert node['id'] == NODE_ID
     assert node['provider'] == 'test_doors'
-    assert node['controlId'] == ''
+    assert node['controlId'] == caller['controlId']
+    assert report['global']['node']['controlId'] == caller['controlId']
 
 
 async def test_every_rung_is_its_own_control_and_every_call_its_own_binding(rig):
