@@ -45,6 +45,7 @@
 
 import { init as initLexer, parse as parseModule } from 'es-module-lexer';
 import type { PackageJsonLike } from 'shared/tools/appdev';
+import { provenAbsent } from 'shared/modules/vfs/staging';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import { cacheGet, cachePut } from './idbCache';
 import { mintBlob, mintShareShim } from './linker';
@@ -113,19 +114,20 @@ const LOCK_FILE = 'rr-lock.json';
  *
  * @param folder - The app's .appdev folder name.
  * @param view - The workspace view the app lives in.
- * @returns The map, and whether the file was read (so is there; a map that does not parse still counts).
+ * @returns The map ({} when absent, unreadable or not JSON), and whether the read proved the file absent: a
+ *   not-found answer (provenAbsent). A read that failed for any other reason proves nothing.
  */
-async function readLockMap(folder: string, view: IWorkspaceFileSystem): Promise<{ map: Record<string, string>; read: boolean }> {
+async function readLockMap(folder: string, view: IWorkspaceFileSystem): Promise<{ map: Record<string, string>; absent: boolean }> {
 	let text: string;
 	try {
 		text = String(await view.read(lockFilePath(folder)));
-	} catch {
-		return { map: {}, read: false };
+	} catch (err) {
+		return { map: {}, absent: provenAbsent(err) };
 	}
 	try {
-		return { map: JSON.parse(text) as Record<string, string>, read: true };
+		return { map: JSON.parse(text) as Record<string, string>, absent: false };
 	} catch {
-		return { map: {}, read: true };
+		return { map: {}, absent: false };
 	}
 }
 
@@ -251,8 +253,11 @@ export interface DependencyResolution {
 	readonly problems: readonly string[];
 	/** The lock file's new text when a version was settled; null when the lock map already held every version. */
 	readonly lockText: string | null;
-	/** Whether the lock file was read, so is there; false when it could not be read, or no dependency needed it. */
-	readonly lockRead: boolean;
+	/**
+	 * Whether the resolve proved the lock file absent: its read answered not found. False when the file was read,
+	 * when the read failed for any other reason, or when no dependency needed it.
+	 */
+	readonly lockAbsent: boolean;
 }
 
 /**
@@ -274,9 +279,9 @@ export async function resolveDependencies(folder: string, pkg: PackageJsonLike, 
 
 	// step: platform packages never resolve from the registry
 	const declared = Object.entries((pkg.dependencies as Record<string, string> | undefined) ?? {}).filter(([name]) => !['react', 'react-dom', 'shell', 'rocketride'].includes(name));
-	if (declared.length === 0) return { entries, problems, lockText: null, lockRead: false };
+	if (declared.length === 0) return { entries, problems, lockText: null, lockAbsent: false };
 
-	const { map: lock, read: lockRead } = await readLockMap(folder, view);
+	const { map: lock, absent: lockAbsent } = await readLockMap(folder, view);
 	let changed = false;
 	for (const [name, range] of declared) {
 		// step: the name goes into a URL, so only a valid npm package name is resolved
@@ -301,7 +306,7 @@ export async function resolveDependencies(folder: string, pkg: PackageJsonLike, 
 		}
 	}
 	signal?.throwIfAborted();
-	return { entries, problems, lockText: changed ? `${JSON.stringify(lock, null, '\t')}\n` : null, lockRead };
+	return { entries, problems, lockText: changed ? `${JSON.stringify(lock, null, '\t')}\n` : null, lockAbsent };
 }
 
 /**

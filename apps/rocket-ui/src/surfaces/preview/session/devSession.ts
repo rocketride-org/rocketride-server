@@ -1154,9 +1154,9 @@ export class WebDevSession {
 		if (moved(manifest, pending.versions.manifest) || moved(lock, pending.versions.lock)) return false;
 		if (pending.resolution.lockText !== null) {
 			// step: the check above, the write's count and the record run in one synchronous block
-			// step: the write makes the file only when the resolve could not read it and the view lists nothing there: a view
-			// that has not loaded its tree lists nothing either, so a file the resolve read is never taken as made
-			const created = !pending.resolution.lockRead && view.entryType(lock) === null;
+			// step: the write makes the file only when the resolve proved it absent (a not-found answer) and the view lists
+			// nothing there; a file read, or a read that failed for any other reason, is never taken as made, so the approval asks again
+			const created = pending.resolution.lockAbsent && view.entryType(lock) === null;
 			const writing = view.write(lock, pending.resolution.lockText, this.sessionId, pending.versions.lock);
 			const written = view.version(lock);
 			if (written !== pending.versions.lock && confirmed) {

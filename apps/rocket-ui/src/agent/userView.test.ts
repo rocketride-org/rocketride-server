@@ -836,31 +836,26 @@ test('a build reads the registry right before its boot card shows, so the card c
 	hidden.dispose();
 });
 
-test("the build's lock write counts as making the file only when the file was known to be absent: one the view does not list (its tree not loaded) but can read is not made by the build, so a stamp without it does not cover the write", async (t) => {
+/**
+ * A build of daybook-ui (left-pad declared) that settles its dependencies over a view whose tree is not loaded:
+ * the view lists nothing and knows no path's kind. `readLock` answers the lock file's read. Resolves and settles
+ * once, with an approval that saw the lock file at version 0, and returns the view and the lock file's path.
+ */
+async function settledOverUnlistedView(t: TestContext, teamId: string, readLock: () => Promise<string>): Promise<{ view: IWorkspaceFileSystem; lock: string }> {
 	const client = storeClient();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
-	await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'lock-not-listed' } });
+	await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId } });
 	const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
 	const lock = 'apps/daybook-ui/rr-lock.json';
-	const files = new Map([
-		['apps/daybook-ui/package.json', JSON.stringify({ dependencies: { 'left-pad': '^1' } })],
-		[lock, `${JSON.stringify({ 'is-odd': '3.0.1', 'is-odd#range': '^3' }, null, '\t')}\n`],
-	]);
 	const versions = new Map<string, number>();
-	// step: a view whose tree is not loaded: it lists nothing and knows no path's kind, yet reads what the store holds
 	const view = {
 		version: (path: string) => versions.get(path) ?? 0,
-		read: async (path: string) => {
-			const text = files.get(path);
-			if (text === undefined) throw new Error(`No such file: ${path}`);
-			return text;
-		},
+		read: async (path: string) => (path === lock ? readLock() : JSON.stringify({ dependencies: { 'left-pad': '^1' } })),
 		stat: async () => null,
 		entryType: () => null,
 		listEntries: () => [],
-		write: (path: string, text: string) => {
+		write: (path: string) => {
 			versions.set(path, (versions.get(path) ?? 0) + 1);
-			files.set(path, text);
 			return Promise.resolve();
 		},
 	};
@@ -870,9 +865,26 @@ test("the build's lock write counts as making the file only when the file was kn
 	const pending = await inner.resolveDeps();
 	assert.equal(await inner.settleDeps(pending, new Map([['apps/daybook-ui/package.json', 0], [lock, 0]]), {}), true);
 	assert.equal(view.version(lock), 1, 'the build wrote the lock file');
-	assert.equal(isBuildWrite(view as unknown as IWorkspaceFileSystem, lock, undefined, 1), false, 'a stamp that did not list the file does not cover the write');
-	assert.equal(isBuildWrite(view as unknown as IWorkspaceFileSystem, lock, 0, 1), true, 'a stamp that saw the file at the version written over does');
 	hidden.dispose();
+	return { view: view as unknown as IWorkspaceFileSystem, lock };
+}
+
+test("the build's lock write counts as making the file only when the resolve proved it absent: one the view does not list (its tree not loaded) but can read is not made by the build, so a stamp without it does not cover the write", async (t) => {
+	const stored = `${JSON.stringify({ 'is-odd': '3.0.1', 'is-odd#range': '^3' }, null, '\t')}\n`;
+	const { view, lock } = await settledOverUnlistedView(t, 'lock-not-listed', async () => stored);
+	assert.equal(isBuildWrite(view, lock, undefined, 1), false, 'a stamp that did not list the file does not cover the write');
+	assert.equal(isBuildWrite(view, lock, 0, 1), true, 'a stamp that saw the file at the version written over does');
+});
+
+test("a lock file whose read fails for any reason but not-found is not taken as made by the build, so the approval asks again rather than covering the write; a not-found answer is", async (t) => {
+	const failed = await settledOverUnlistedView(t, 'lock-read-fails', async () => {
+		throw new Error('connection lost');
+	});
+	assert.equal(isBuildWrite(failed.view, failed.lock, undefined, 1), false, 'a failed read proves nothing, so a stamp without the file does not cover the write');
+	const missing = await settledOverUnlistedView(t, 'lock-not-found', async () => {
+		throw new Error('File not found: .projects/.appdev/daybook-ui/rr-lock.json');
+	});
+	assert.equal(isBuildWrite(missing.view, missing.lock, undefined, 1), true, 'a not-found answer proves the build made the file');
 });
 
 test("a registry that never answers holds neither the boot card nor the build: at 10 s the read is aborted, the card shows, and the build resolves again after the approval", async (t) => {
