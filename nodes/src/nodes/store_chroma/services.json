@@ -231,7 +231,8 @@
 	//
 	"credentials": {
 		"type": "chroma",
-		"properties": ["chroma.url", "chroma.apikey", "chroma.bearerToken", "chroma.caCertificate", "chroma.scopes"]
+		"properties": ["chroma.url", "chroma.apikey", "chroma.bearerToken", "chroma.caCertificate", "chroma.scopes"],
+		"scopes": [{ "field": "tenant" }, { "field": "database" }]
 	},
 	"legacy": {
 		"selector": "profile",
