@@ -71,6 +71,17 @@ struct File final {
             ASSERT(name);
             auto info = stat(pathOf(name));
             if (!info) continue;
+#ifdef ROCKETRIDE_PLAT_MAC
+            // On macOS stat follows links, so a link to a directory looks
+            // like the directory and a recursive scan walks through it, round
+            // a loop back up the tree or out of it. Mark such a link as a
+            // link, so a caller that skips links to directories can tell
+            if (info->isDir) {
+                PlatStatInfoEx linkInfo;
+                if (::lstat(pathOf(name).plat(), &linkInfo)) continue;
+                if (S_ISLNK(linkInfo.st_mode)) info->isLink = true;
+            }
+#endif
             if (m_dirOnly && !info->isDir) continue;
             entry = _mv(*info);
             return {};
