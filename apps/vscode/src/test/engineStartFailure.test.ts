@@ -36,9 +36,9 @@ test('a failed start with no error text still names a failure', () => {
 	assert.deepEqual(engineStartEndStatus({ phase: 'error', mode: 'local' }, { targetMode: 'local', state: 'connecting' }), { state: 'disconnected', lastError: 'The engine failed to start' });
 });
 
-test('an idle end of a start (cancelled, nothing to start) settles a status the start left at connecting, and changes nothing that is already settled', () => {
-	assert.deepEqual(engineStartEndStatus({ phase: 'idle', mode: 'docker', message: 'Container not installed' }, { targetMode: 'docker', state: 'connecting' }), { state: 'disconnected' });
-	assert.equal(engineStartEndStatus({ phase: 'idle', mode: 'docker' }, { targetMode: 'docker', state: 'disconnected' }), null);
+test("an idle during a start (the local engine's 'Engine installed' before its server starts) does not settle the status: the start goes on to connect", () => {
+	assert.equal(engineStartEndStatus({ phase: 'idle', mode: 'local', message: 'Engine installed' }, { targetMode: 'local', state: 'connecting' }), null);
+	assert.equal(engineStartEndStatus({ phase: 'idle', mode: 'docker', message: 'Container not installed' }, { targetMode: 'docker', state: 'disconnected' }), null);
 });
 
 test("another mode's engine, or an engine this manager is connected to, is not this rule's: the connected-engine handling applies", () => {

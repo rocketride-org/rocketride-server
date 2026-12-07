@@ -74,9 +74,13 @@ export interface IEngineEndStatus {
  *
  * - 'error' for the target mode: "disconnected" with the error, so the
  *   failure is shown and the status settles.
- * - 'idle' for the target mode while the status still shows `connecting`
- *   (the start's progress): "disconnected", so the status settles. An 'idle'
- *   that finds the status already settled changes nothing.
+ * - 'idle' changes nothing. It does not mark the end of a start: the local
+ *   engine's start installs first, and its install emits 'idle' ("Engine
+ *   installed", engine-local.ts) before the server starts, so settling on it
+ *   would publish "disconnected" in the middle of a start that is about to
+ *   connect. An engine with nothing to start (docker or service not
+ *   installed) emits its 'idle' before any progress, so the status is still
+ *   the settled one; a cancelled start is followed by the next start's events.
  *
  * @param event - The engine's 'error' or 'idle' event.
  * @param context - What the manager holds.
@@ -86,7 +90,7 @@ export function engineStartEndStatus(event: IEngineEndEvent, context: IEngineEnd
 	if (context.connectedMode) return null;
 	if (event.mode !== context.targetMode) return null;
 	if (event.phase === 'error') return { state: 'disconnected', lastError: event.error ?? event.message ?? 'The engine failed to start' };
-	return context.state === 'connecting' ? { state: 'disconnected' } : null;
+	return null;
 }
 
 /**
