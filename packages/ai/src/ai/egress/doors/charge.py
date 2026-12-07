@@ -22,10 +22,10 @@
 # =============================================================================
 
 """
-What a reply's bytes cost the doors' byte pool, and how long they stay counted (Doors Audit DA-13).
+What a reply's bytes cost the doors' byte pool, and how long they stay counted.
 
-The pool (:mod:`.memory`) bounds what it counts; DA-13 measured that it
-counted a third of what a large row really held. So, for a row the chunk
+The pool (:mod:`.memory`) bounds only what it counts, and a large row
+holds several times its text while it is shaped. So, for a row the chunk
 guard sends in parts, the door reserves the row's measured cost when the
 row's FIRST part arrives, from the lengths the guard declares, before a
 byte of it is decoded (:func:`row_charge`); and a reply keeps its bytes
@@ -34,7 +34,7 @@ operation ends (:class:`Reply`, :class:`Charge`).
 
 The factors are the bytes the door holds at once while it turns one value
 of the column's type from the guard's text into the reply's JSON, per byte
-of that text, measured after the copies DA-13 named were removed (see each
+of that text, measured after the extra copies were removed (see each
 constant). A value of a type not measured is charged at the json factor,
 the largest.
 
@@ -53,12 +53,12 @@ import threading
 from typing import Any, Iterable, List, Optional, Tuple
 
 #: Bytes held at once per byte of a text (or other plain-string) value's guard text, while it is shaped: the
-#: column's own buffer and its JSON string's UTF-8 bytes, written from it with no str (327j H1), then those bytes
+#: column's own buffer and its JSON string's UTF-8 bytes, written from it with no str, then those bytes
 #: and the row's RawJSON: two copies at any moment. With nothing json escapes in it; what escaping adds is counted
 #: exactly before a byte of the JSON is written (:data:`ESCAPE_RATE`), so the charge holds for any text.
 CHARGE_TEXT = 2.0
 
-#: The same for a json or jsonb value read from its UTF-8 bytes (``database._json_json_bytes``, 327j H1): the
+#: The same for a json or jsonb value read from its UTF-8 bytes (``database._json_json_bytes``): the
 #: column's buffer, the tokenizer's copy of its largest token and the JSON written, then the JSON's pieces and their
 #: join: three copies at once, of bytes, whatever its characters. What the JSON grows past the text's length (a
 #: number json writes longer, a tag's ``{"$object":...}``) is counted as it is written (:data:`GROWTH_RATE`). A value
@@ -67,10 +67,10 @@ CHARGE_JSON = 3.0
 
 #: The same for a bytea value, per byte of its hex text (two text bytes a value byte): the column's buffer and the
 #: unhexlified bytes (1.5), then the bytes and their base64 (about 1.2), then the base64 and the row's RawJSON (1.33).
-#: Each column of a chunked row has a buffer of its own (327j M2), so no column's buffer outlives its shaping.
+#: Each column of a chunked row has a buffer of its own, so no column's buffer outlives its shaping.
 CHARGE_BYTEA = 1.5
 
-#: What each byte json's escaping adds to a text value costs (327j H1): it is written once into the JSON string,
+#: What each byte json's escaping adds to a text value costs: it is written once into the JSON string,
 #: and held once more when the row's bytes are joined.
 ESCAPE_RATE = 2
 
@@ -84,7 +84,7 @@ GROWTH_STEP = 64 * 1024
 
 def json_text_cost(length: int, chars: int, width_in: int, width_out: int) -> int:
     """
-    What a json value read as a str costs at most while it is shaped (327j H1): ``database._json_json`` on its text.
+    What a json value read as a str costs at most while it is shaped: ``database._json_json`` on its text.
 
     Held at once at worst: the column's buffer and its UTF-8 bytes once
     encoded (``2 x length``), the decoded str and the tokenizer's copy of its
@@ -192,7 +192,7 @@ class Charge:
 
     def grow(self, size: int) -> bool:
         """
-        Count ``size`` more bytes here, taken from the pool at once under the same parties, or not at all (327j M3).
+        Count ``size`` more bytes here, taken from the pool at once under the same parties, or not at all.
 
         A reply larger than what its gate held (rows kept as JSON larger
         than the gate reserved for them) is topped up so, never handed over

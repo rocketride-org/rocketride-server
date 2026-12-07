@@ -23,7 +23,7 @@
 
 """agtype decoding: AGE result text -> plain Python values.
 
-Two paths, one result (Doors Audit H2):
+Two paths, one result:
 
 - **Plain values** (scalars, and lists and maps of them) are JSON as AGE
   prints them, and decode with one ``json.loads``. agtype is JSON plus a
@@ -70,14 +70,14 @@ from ._agtype.gen.AgtypeParser import AgtypeParser
 from .errors import AgeTranslationError
 
 #: The bytes (UTF-8, as the server sized them) one annotated agtype value may hold: a value over it is refused
-#: before the parse (Doors Audit H2). Plain values take the json path and are not held to it. The one constant
+#: before the parse. Plain values take the json path and are not held to it. The one constant
 #: that sets what the parsed path takes and costs. Measured on the vendored parser (antlr4 4.13, CPython 3.12)
 #: per MiB of annotated text: 125-180 MiB of server memory at its peak and 6-7.5 s for graph values (vertices,
 #: edges, paths, numerics), at most about 310 MiB and 12 s at the token budget below.
 MAX_AGTYPE_VALUE_BYTES = 1024 * 1024
 
 #: The tokens one agtype value may hold on the parsed path, counted as the lexer hands them to the parser: a
-#: value past it is refused there, before the rest is lexed (Doors Audit H2). A parse costs about 600 bytes of
+#: value past it is refused there, before the rest is lexed. A parse costs about 600 bytes of
 #: server memory and 22-27 us a token, so memory follows tokens, not bytes; AGE's graph values run 3.5-4 bytes
 #: a token, and its densest output (one-digit ints, ``1, ``) 1.5. Two bytes a token of the byte bound: never
 #: reached by a graph value under the bound, and it holds the densest text to the memory of the typical.
@@ -205,9 +205,9 @@ class _CheckedVisitor(ResultVisitor):
 
         The vendored ``visitPair`` first visits its children, building the
         value and dropping it, and ``visitObj`` then builds it again: each
-        level of nested maps doubled the work, so 180 bytes of maps 18 deep
-        took 524,288 visits and 2.6 s, and 30 deep would take hours, under
-        every byte and token bound (found with Doors Audit H2). Same key,
+        level of nested maps doubled the work, so a short value nested deep
+        enough cost time exponential in its depth, under every byte and token
+        bound. Same key,
         same value node, same errors, without the first build.
         """
         key = ctx.STRING()
@@ -231,7 +231,7 @@ class _StrictErrorListener(ErrorListener):
 
 def _dismantle(root: Any, lexer: Any, parser: Any, stream: Any, source: InputStream) -> None:
     """
-    Break every reference cycle one parse built, so all of it is freed when the call returns (Doors Audit H2).
+    Break every reference cycle one parse built, so all of it is freed when the call returns.
 
     The ANTLR objects are cyclic: each tree node lists its children and each
     child points at its parent, the parser and its ATN simulator point at each

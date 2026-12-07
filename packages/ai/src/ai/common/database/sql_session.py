@@ -161,7 +161,7 @@ def _generated_primary_keys(table: SQLTable) -> set:
     from a text key nobody supplies. Refusing the row before the transaction
     opened meant the trigger never ran, and on the answers lane -- where
     ``writeAnswers`` reduces any exception to one log line -- the whole batch
-    disappeared silently (dylan-savage, review 5215826786 item 6). Omitting the
+    disappeared silently. Omitting the
     column instead lets the trigger, or a default the reflection could not see,
     supply the value; where nothing does, the database refuses the row, its own
     message comes back through ``_format_db_error``, and the single transaction
@@ -643,8 +643,7 @@ class EngineSqlSession(SqlSession):
             # It is REBUILT here rather than emptied. The walk above has already
             # read the configured table's columns, and emptying re-armed the
             # lazy rebuild at the top of the batch, which reflected the same
-            # table a second time on the next batch (dylan-savage, review
-            # 5215826786 nit 4). The value shape is exactly what
+            # table a second time on the next batch. The value shape is exactly what
             # `_getTableSchema` publishes and the batch consumes --
             # `{name: (type, comment)}` -- with the comment slot empty, because
             # `_getDatabaseSchema` does not collect comments and the batch

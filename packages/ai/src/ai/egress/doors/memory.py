@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The doors' byte pool: what bounds the memory every door operation of the process holds at once (327, E-C7, Round 4).
+The doors' byte pool: what bounds the memory every door operation of the process holds at once.
 
 One pool per process (:data:`MEMORY`), sized by ``RR_DOORS_MEMORY_BYTES``.
 Two kinds of holder take bytes from it, each under three parties, each a
@@ -58,7 +58,7 @@ The rules (Round 4, all of them):
    single-tenant edition (:attr:`DoorMemory.single_tenant`, the account's
    ``oss`` capability) the cap is the whole pool unless
    ``RR_DOORS_ORG_SHARE`` is set.
-2. **Arrival order, within a party** (review 327i, M2). A reservation that
+2. **Arrival order, within a party**. A reservation that
    does not fit waits in a queue served in arrival order. A waiter its own
    caps hold back is passed over (it waits for its own parties' bytes,
    never anyone else's). A waiter its caps allow that does not fit the pool
@@ -66,7 +66,7 @@ The rules (Round 4, all of them):
    person, so its own party's small rows never overtake it; it never holds
    back a request that shares neither and fits, so one identity's large
    row never stalls another tenant's rows. The pipeline's owner is no such
-   party (327j M4): a published pipeline is called from many orgs, and its
+   party: a published pipeline is called from many orgs, and its
    owner's cap still bounds what it holds. Nor is a holder that holds bytes
    already ever held back: it is mid-statement, and finishing frees what it
    holds (held back, it and the waiter waited for each other to their
@@ -79,8 +79,8 @@ The rules (Round 4, all of them):
    (:data:`DEFAULT_POOL_WAIT_SECONDS`) or the caller's deadline, the
    earlier, whatever the statement's own timeout. The operation (the
    door's call) owns one :class:`WaitBudget`, which counts the seconds it
-   has waited in line, every wait of every holder of it together (327j
-   L2): its door gives it to each of its holders as it begins
+   has waited in line, every wait of every holder of it together: its
+   door gives it to each of its holders as it begins
    (:meth:`DoorMemory.begin`), a connection opened mid-operation too, and
    each wait is bounded by what is left of it: an operation whose FETCH
    reserves a row whole and then its parts, on any of its connections,
@@ -89,19 +89,19 @@ The rules (Round 4, all of them):
    ceiling, so no set of waiters holds each other past it. Past it the
    gate NULLs the row and flags the statement ``memory``. A timeout of an
    operation whose waits took at least half the time the statement had
-   (:func:`waits_took_timeout`, 327j L1) is answered as a memory refusal
+   (:func:`waits_took_timeout`) is answered as a memory refusal
    naming the limit that held its wait (:attr:`WaitBudget.limit`): the
    wait used its time. A shorter wait leaves the statement's own timeout
    words: it was slow, not starved.
 4. **Nothing is cancelled for memory.** A holder keeps what it holds until
    its own operation settles or releases it.
-5. **Expired pages first** (Status). When a reservation does not fit, the
+5. **Expired pages first**. When a reservation does not fit, the
    pool calls ``on_short`` (the listener's sweep of pages past
    ``PAGE_TTL``, thread-safe) at most once per
    :data:`SHORT_SWEEP_SECONDS`, outside its lock. Parked pages about to be
    refused run it inline and try once more. A gate's reservation runs it
    on the gate's own daemon threads (``reserve``'s ``executor``), never the
-   loop's default executor, and never waits for it (review 327i, M1): it
+   loop's default executor, and never waits for it: it
    queues first, and the bytes the sweep gives back serve the queue in
    order, so the sweep's time counts against the same ceiling and a worker
    busy elsewhere (a stalled DNS lookup, SCRAM's PBKDF2) never stretches a
@@ -122,7 +122,7 @@ The rules (Round 4, all of them):
    else ``pool`` (the pool was full, or a waiter of its own party the pool
    did not fit was ahead of it). A cap that is the whole pool names the
    pool. A request larger than the cap, or the pool, by itself is
-   ``oversize`` (:data:`LIMIT_OVERSIZE`, 327j): refused at once, never
+   ``oversize`` (:data:`LIMIT_OVERSIZE`): refused at once, never
    waited for and never shrunk to fit, as it was (the grant then counted
    less than the process held); its words say the value is too large for
    one reply, never to try again. Parked pages ask
@@ -139,7 +139,7 @@ That is the sybil limit, the account layer's to stop, stated; the
 operator sizes the pool for the identities that must work at once
 (``RR_DOORS_MEMORY_BYTES`` = cap x that number).
 
-The numbers (327j M5): one operation reserves at most
+The numbers: one operation reserves at most
 :data:`OPERATION_CEILING`, 384 MiB (a cursor's full 64 MiB page and the
 64 MiB row past it, at json's 3.0); the pool's floor is four of them,
 :data:`MIN_MEMORY_BYTES`, 1536 MiB. The default pool, 2 GiB, gives each
@@ -188,14 +188,14 @@ _log = logging.getLogger(__name__)
 #: rocketride-alb k8s/alb/deployment.yaml) it leaves room for the rest of the server.
 DEFAULT_MEMORY_BYTES = 2 * 1024 * 1024 * 1024
 
-#: One operation's largest reservation, from the code's own worst case (327j M5): a door cursor's fetch holds a full
+#: One operation's largest reservation, from the code's own worst case: a door cursor's fetch holds a full
 #: page (rows up to the 64 MiB reply cap) and the one row past it that did not fit (up to the cap itself), each row
 #: at the largest per-byte factor a row is charged without a content top-up, json's CHARGE_JSON (3.0): 2 x 3.0 x
 #: 64 MiB = 384 MiB. That is above the gate's own largest (RESERVE_FACTOR 3 x WIRE_FACTOR 1.5 x 64 MiB = 288 MiB).
 #: A text row's escaping is charged on top of its 2.0, but per byte of its reply it never passes 2.0 (escaping only
 #: lengthens the reply, which the cap bounds); a json row's growth is charged at 2.0 a byte of it, so per reply byte
 #: it never passes 3.0 either. A read's, execute's and the door cursor's queries all come under the chunk guard, so
-#: this holds on every path (327j D41). Every party's cap is at least this (:func:`fit_share`), so no one operation
+#: this holds on every path. Every party's cap is at least this (:func:`fit_share`), so no one operation
 #: is refused by its cap.
 OPERATION_CEILING = int(2 * CHARGE_JSON * MAX_RESULT_BYTES)
 
@@ -240,7 +240,7 @@ LIMIT_OWNER = 'owner'
 LIMIT_ORG = 'org'
 #: The person held their cap.
 LIMIT_PERSON = 'person'
-#: The request alone is larger than a party's cap, or the whole pool (327j): refused at once, never waited for and
+#: The request alone is larger than a party's cap, or the whole pool: refused at once, never waited for and
 #: never shrunk to fit (a shrunk grant counted less than the process then held). Not "try again": the value is too
 #: large for one reply, and is read in parts.
 LIMIT_OVERSIZE = 'oversize'
@@ -501,7 +501,7 @@ def fit_share(capacity: int, share: float) -> float:
 
 def waits_took_timeout(waited: float, seconds: float) -> bool:
     """
-    Whether a statement's timeout is told as a memory refusal (rule 3, 327j L1): its pool waits took half its time.
+    Whether a statement's timeout is told as a memory refusal (rule 3): its pool waits took half its time.
 
     An operation that queued a moment and then ran a slow statement to its
     own timeout is a slow statement, told in its timeout's words (a memory
@@ -524,7 +524,7 @@ def waits_took_timeout(waited: float, seconds: float) -> bool:
 
 class WaitBudget:
     """
-    One door operation's waits in the pool's line, every holder's together (rule 3, 327j L2).
+    One door operation's waits in the pool's line, every holder's together (rule 3).
 
     The operation (a door's call) owns it and gives it to each of its
     holders as it begins (:meth:`DoorMemory.begin`): every connection's gate,
@@ -706,7 +706,7 @@ class DoorMemory:
         self._owners: Dict[str, int] = {}
         self._queue: List[_Waiter] = []
         #: Called, outside the lock and at most once per SHORT_SWEEP_SECONDS, when a reservation does not fit:
-        #: the doors listener's thread-safe sweep of expired pages (Status), so a page past PAGE_TTL never costs
+        #: the doors listener's thread-safe sweep of expired pages, so a page past PAGE_TTL never costs
         #: a refusal while it waits for the sweep's 30 s timer. It may block briefly (a gate runs it on its own
         #: daemon threads, never on the loop); a failure is logged and the reservation goes on.
         self.on_short: Optional[Callable[[], None]] = None
@@ -801,7 +801,7 @@ class DoorMemory:
 
     def begin(self, holder: Holder, budget: Optional[WaitBudget] = None) -> None:
         """
-        A door operation starts on this holder: its waits draw on the operation's budget from here (rule 3, 327j L2).
+        A door operation starts on this holder: its waits draw on the operation's budget from here (rule 3).
 
         From here every wait of the operation, at the door and at every
         gate of it, draws on one budget of :attr:`pool_wait` seconds
@@ -866,9 +866,9 @@ class DoorMemory:
         for; the time this one waits is added to the holder's
         (:attr:`Holder.waited`), and the limit that held it is kept
         (:attr:`Holder.wait_limit`). A short pool's sweep runs on
-        ``executor`` while this waits in line (rule 5, review 327i M1). A
+        ``executor`` while this waits in line (rule 5). A
         request larger than the cap, or the pool, is refused at once
-        (:data:`LIMIT_OVERSIZE`, 327j): no wait could ever serve it, and a
+        (:data:`LIMIT_OVERSIZE`): no wait could ever serve it, and a
         grant shrunk to fit would count less than the process then holds.
 
         Args:
@@ -926,7 +926,7 @@ class DoorMemory:
             self._serve()
 
         # Step 3b: short, with the gate's threads: the sweep runs there while this waits in line, never waited for
-        # (review 327i, M1: those threads also resolve hosts and derive SCRAM keys, so a free one may be long in
+        # (those threads also resolve hosts and derive SCRAM keys, so a free one may be long in
         # coming); what it gives back serves the queue in order, and the wait below is the only one, to the bound
         if short is not None and executor is not None:
             self._sweep_on(executor, short)
@@ -1036,13 +1036,13 @@ class DoorMemory:
             keep: True leaves what it holds counted on it, for its owner to
                 give back (:meth:`settle`, :meth:`release`) or move to a
                 reply (:meth:`hand_over`): a gate whose own end comes while
-                its door still holds the statement's rows (DA-13).
+                its door still holds the statement's rows.
 
         Returns:
             The bytes given back.
         """
         with self._lock:
-            # Step 1: dead first, so a waiter woken below finds it so at once (review 327i, L2: never a wake that
+            # Step 1: dead first, so a waiter woken below finds it so at once (never a wake that
             # finds it alive and not granted)
             holder.dead = True
 
@@ -1059,7 +1059,7 @@ class DoorMemory:
 
     def hand_over(self, holder: Holder, size: int) -> int:
         """
-        Move up to ``size`` bytes a holder holds to its parties' count of bytes held for no holder (DA-13).
+        Move up to ``size`` bytes a holder holds to its parties' count of bytes held for no holder.
 
         The pool's totals do not change: the bytes stay counted under the
         holder's org, person and owner, as parked pages' are, and nothing can
@@ -1166,7 +1166,7 @@ class DoorMemory:
 
     def _oversize(self, holder: Holder, size: int) -> bool:
         """
-        Whether a request is larger than a party's cap or the pool: refused at once, the limit recorded (327j).
+        Whether a request is larger than a party's cap or the pool: refused at once, the limit recorded.
 
         Never shrunk to fit, as it was: the grant then counted less than the
         process held. Recorded on a live holder as :data:`LIMIT_OVERSIZE`.
@@ -1224,13 +1224,13 @@ class DoorMemory:
         It does when its own caps allow it, it does not fit the pool, it
         shares the holder's org or person (a party's later rows never
         overtake its earlier one), and the holder holds nothing yet. The
-        pipeline's owner is no such party (327j M4: one published pipeline is
+        pipeline's owner is no such party (one published pipeline is
         called from many orgs, and a waiter of one of them held back all the
         others); the owner's cap still bounds what the pipeline holds. A
         holder that already holds bytes is mid-statement: it is never held
         back, so it finishes and frees what it holds (else it and the waiter
         could each wait for the other to their ceilings). A waiter that
-        shares neither never holds the holder back (review 327i, M2).
+        shares neither never holds the holder back.
         """
         other = waiter.holder
         return (
@@ -1317,10 +1317,9 @@ class DoorMemory:
         A waiter its own caps hold back is passed over. One its caps allow
         that does not fit the pool holds back every later waiter sharing its
         org or person that holds nothing yet, and no other (:meth:`_blocks`,
-        327j M4: never by the owner, and never a holder mid-statement): a
-        waiter that shares neither and fits is served past it (review 327i,
-        M2). A waiter of an ended holder, or on a closed loop, leaves the
-        queue unserved (rule 6). One pass serves all it can: a grant only
+        never by the owner, and never a holder mid-statement): a waiter
+        that shares neither and fits is served past it. A waiter of an ended
+        holder, or on a closed loop, leaves the queue unserved (rule 6). One pass serves all it can: a grant only
         adds bytes, so it never lets in a waiter passed over before it.
         """
         # Step 1: an ended holder's waiter, or one on a closed loop, leaves unserved (woken where it can be)
@@ -1346,7 +1345,7 @@ class DoorMemory:
 
     def _sweep_on(self, executor: concurrent.futures.Executor, short: Callable[[], None]) -> None:
         """
-        Queue ``on_short`` on a gate's threads, never waited for (rule 5, review 327i M1); one at a time.
+        Queue ``on_short`` on a gate's threads, never waited for (rule 5); one at a time.
 
         Called outside the lock. Nothing is queued while an earlier sweep
         has not run yet, so threads stalled elsewhere never collect one a

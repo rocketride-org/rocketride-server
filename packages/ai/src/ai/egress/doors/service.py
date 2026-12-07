@@ -137,7 +137,7 @@ backend is then closed, rolling back (one with a transaction open leaves the
 registry, and its next request names the rollback), and its next operation
 opens a new one. A WRITE (every database ``execute`` but a bare transaction
 verb, :func:`_is_write`) has no deadline of the door's own while
-``backend.WRITE_DEADLINE`` is None (Rod's decisions item 4 (c)): no watchdog,
+``backend.WRITE_DEADLINE`` is None: no watchdog,
 and its statements under the node's own timeout; it lives as long as its
 request. Nothing waits on a running operation for ever: ``gw.close``, the
 binding's end, the engine's end and the listener's stop cancel the operation
@@ -225,7 +225,7 @@ IDLE_SECONDS = 600.0
 #: Seconds between two idle sweeps.
 SWEEP_SECONDS = 30.0
 
-#: Seconds a gate's short reservation waits for the service's loop to drop expired pages (327, Status): the drop
+#: Seconds a gate's short reservation waits for the service's loop to drop expired pages: the drop
 #: is a few dictionary steps, so this bounds only a loop that is busy or gone; the reservation then goes on.
 SHORT_SWEEP_WAIT = 0.5
 
@@ -297,7 +297,7 @@ DOORS_COMMIT_WORKERS = 16
 
 #: Door operations (a backend's build among them) one engine may have running at once: half the pool, so no
 #: engine holds more than half of it (review A4). One more WAITS its turn, first come first served, for at most
-#: its own timeout; it is never refused (Status, 2026-12-04: a shared engine serves unbounded bindings).
+#: its own timeout; it is never refused (a shared engine serves unbounded bindings).
 MAX_ENGINE_OPERATIONS = DOORS_WORKERS // 2
 
 #: Commits one engine may have running at once: an eighth of the commit pool, so no two engines' slow commits (nor
@@ -499,7 +499,7 @@ PAGE_EXPIRED = (
     'operation again and read its pages as they come'
 )
 
-# What stopped a reply the backend returned from reaching the node (Doors Audit DA-24): each is the ``why`` of the
+# What stopped a reply the backend returned from reaching the node: each is the ``why`` of the
 # backend's ``forfeit``, which closes what the operation moved (a database cursor's fetch) in its own sentence, so the
 # next operation that follows it is told this, never answered the rows after the ones the node never got
 
@@ -529,11 +529,11 @@ STOPPING_REFUSAL = 'the doors listener is stopping, and its doors are closed'
 #: Why a handle closed with a transaction open on a connect failure (review A6).
 _WHY_UNREACHABLE = 'when its database could not be reached'
 
-#: Why a handle closed with a transaction open when its scope, decided again, was refused (Status's review 327i M4).
+#: Why a handle closed with a transaction open when its scope, decided again, was refused.
 _WHY_REDECIDED = 'when its scope was decided again and refused'
 
 #: Seconds of use after which a handle on a scope the caller may lose (a named team, ``@team``, ``@org``) is
-#: decided again before its next operation (Status's review 327i M4): the same window as the allow's audit, so a
+#: decided again before its next operation: the same window as the allow's audit, so a
 #: removed member keeps a busy handle at most this long, not for the binding's life. The caller's own scope
 #: (unscoped, ``@me``) is not decided again.
 REDECIDE_SECONDS = AUDIT_ALLOW_SECONDS
@@ -585,12 +585,12 @@ class _Handle:
         waiter: Its operation's place in the operation line while it waits its turn, else None:
             what a close takes out of the line, so the close never waits behind the cap (review N1).
         decided: When the account last decided its scope (the proxy's clock): at the open, at a reopen, and
-            every :data:`REDECIDE_SECONDS` of use on a scope the caller may lose (Status's review 327i M4).
+            every :data:`REDECIDE_SECONDS` of use on a scope the caller may lose.
         paged_by: The operation and arguments whose rows :attr:`pages` holds, while it holds any: what
-            dropping them unread forfeits (DA-24).
+            dropping them unread forfeits.
         forfeits: The replies the node never got (operation, arguments, why), newest last, at most
             :data:`_FORFEITS_KEPT`: told to each backend the handle reopens with, so a cursor's next fetch
-            names its cause there too (DA-24).
+            names its cause there too.
     """
 
     id: str
@@ -785,7 +785,7 @@ def _peer(writer: asyncio.StreamWriter) -> Optional[str]:
     return None
 
 
-#: The most bytes one write to a connection carries (DA-13): a frame goes out in slices of this, each drained before
+#: The most bytes one write to a connection carries: a frame goes out in slices of this, each drained before
 #: the next, so no transport copies more than a slice of it (the proactor's write copies what it is given).
 WRITE_SLICE = 1024 * 1024
 
@@ -1175,7 +1175,7 @@ class DoorsService:
         success, body, payload = await self._answer(engine, command, arguments, data, undelivered)
         reply = {'seq': seq, 'success': success, 'message': '' if success else body['error']['message'], 'body': body}
 
-        # Step 3: the reply. One the node never gets whole forfeits what its operation moved (DA-24: a database
+        # Step 3: the reply. One the node never gets whole forfeits what its operation moved (a database
         # cursor's fetch), so the next fetch is told why, never answered the rows after these. One that cannot be
         # framed (a MemoryError among it) is answered as a transport failure
         try:
@@ -1220,7 +1220,7 @@ class DoorsService:
             bytes in the byte pool (a :class:`~.charge.Reply`) keeps its
             charge: the caller gives it back as the listener's write does
             (:func:`~.charge.release_reply`); the module's :func:`answer`
-            does so as it hands the body back (327j).
+            does so as it hands the body back.
         """
         _, body, payload = await self._answer(engine, command, arguments, data)
         return body, payload
@@ -1242,7 +1242,7 @@ class DoorsService:
             arguments: Its arguments (anything but an object counts as none).
             data: Its binary payload.
             undelivered: Where a successful answer leaves what to call, with the words of what stopped it, if its
-                reply never reaches the node (DA-24); None when the answer is handed back in process.
+                reply never reaches the node; None when the answer is handed back in process.
 
         Returns:
             ``(success, body, payload)``; an error's body is ``{error: {class, kind?, message}}``.
@@ -1282,7 +1282,7 @@ class DoorsService:
         """
         Write one frame, whole, under the connection's write lock, a slice at a time; then its reply's charge goes back.
 
-        The frame is never joined (DA-13): its pieces (:func:`encode_parts`:
+        The frame is never joined: its pieces (:func:`encode_parts`:
         the prefix, the header's JSON, each row kept as its RawJSON) are
         written in slices of at most :data:`WRITE_SLICE`, each drained before
         the next, so the transport copies a slice at most, never the frame.
@@ -1308,7 +1308,7 @@ class DoorsService:
                 except BaseException:
                     # A frame cut part way by a failure of the listener's own (a MemoryError, a cancel): nothing
                     # more can be framed on this connection, so it closes, and the node is told its connection
-                    # dropped, never left reading a frame that does not end (DA-24)
+                    # dropped, never left reading a frame that does not end
                     writer.close()
                     raise
             parts = None
@@ -1331,7 +1331,7 @@ class DoorsService:
             command: The command.
             arguments: Its arguments.
             data: Its binary payload.
-            undelivered: Where an operation or a page leaves what forfeits it if its reply is lost (DA-24).
+            undelivered: Where an operation or a page leaves what forfeits it if its reply is lost.
 
         Returns:
             The reply body and its binary payload.
@@ -1640,7 +1640,7 @@ class DoorsService:
 
         # Step 1: the binding, of the token's engine only (B3). Engine-level work (no correlationId) is
         # a self-driven engine's only (a listener, a scan): on any other engine '' would reach the engine's
-        # one control with no caller, past C20 and the credential limits (review A2)
+        # one control with no caller, past C20 and the credential limits
         task = self._engine_of(engine_id)
         if task is None:
             raise DoorRefusal('this engine has ended; its doors are closed')
@@ -1813,7 +1813,7 @@ class DoorsService:
         cursor's fetch) is forfeited if its reply does not reach the node: a
         failure here before the reply is handed back, the watchdog's timeout,
         or (through ``undelivered``) a frame the listener could not write
-        (Doors Audit DA-24, :meth:`_forfeit`).
+        (:meth:`_forfeit`).
 
         Args:
             engine: The connection's engine.
@@ -1885,11 +1885,11 @@ class DoorsService:
                     handle=handle,
                 )
                 handle.decided = self._clock()
-                # A cursor whose reply was lost under the old backend is named lost to the new one too (DA-24)
+                # A cursor whose reply was lost under the old backend is named lost to the new one too
                 for lost in handle.forfeits:
                     _forfeit_on(handle.backend, *lost)
             # Step 3b: a busy handle on a scope the caller may lose is decided again every REDECIDE_SECONDS of
-            # use, not only at a reopen after an idle close (Status's review 327i M4). A rollback reads and keeps
+            # use, not only at a reopen after an idle close. A rollback reads and keeps
             # nothing, so it is never held up by the decision
             elif ending != LANE_ROLLBACK and handle.redecided and self._clock() - handle.decided >= REDECIDE_SECONDS:
                 await self._redecide(handle)
@@ -1933,7 +1933,7 @@ class DoorsService:
                     raise HandleGone(HANDLE_REFUSED) from None
                 if watchdog.fired:
                     # Answered as its timeout: a cursor it moved is named lost, so the handle's next backend tells
-                    # its next fetch why (DA-24)
+                    # its next fetch why
                     self._forfeit(handle, op, args, _LOST_TIMEOUT.format(seconds=watchdog.seconds))
                     raise await self._timed_out(handle, door, watchdog, ending, held) from None
                 raise
@@ -1953,9 +1953,9 @@ class DoorsService:
                 reply = self._paged(handle, body)
                 handle.paged_by = (op, args) if handle.pages is not None else None
             except BaseException as error:
-                # Step 5b: the backend moved what this reply carries, and the node will not get it (DA-24); its bytes
-                # go back to the pool now, never when the reply happens to be collected (327j: a refused _paged, a
-                # timeout answered after the return, a cancel)
+                # Step 5b: the backend moved what this reply carries, and the node will not get it; its bytes go back
+                # to the pool now, never when the reply happens to be collected (a refused _paged, a timeout
+                # answered after the return, a cancel)
                 self._forfeit(handle, op, args, _lost_after_return(error, watchdog))
                 release_reply(body)
                 raise
@@ -1970,8 +1970,8 @@ class DoorsService:
         """
         An operation's result that came back after its wait was cancelled (the stop, a handle's close): never answered.
 
-        What it moved is forfeited (DA-24), and its reply's bytes go back to
-        the pool now, its rows let go first (327j: they waited for the reply
+        What it moved is forfeited, and its reply's bytes go back to the
+        pool now, its rows let go first (they waited for the reply
         to be collected).
         """
         self._forfeit(handle, op, args, _LOST_STOPPED)
@@ -2017,7 +2017,7 @@ class DoorsService:
         pages.append((page, used))
 
         # Step 3: the pages kept are the binding's, within its cap (review A10). A reply that is one row over a page
-        # is its own only page: answered whole, with no cursor to a page that does not exist (Doors Audit DA-20)
+        # is its own only page: answered whole, with no cursor to a page that does not exist
         first, _ = pages.popleft()
         if not pages:
             return body
@@ -2028,7 +2028,7 @@ class DoorsService:
 
         # Step 3b: while kept, their bytes are reserved in the doors' byte pool under the target's org, person and
         # owner (327, Round 4): at once or not at all, since they are in memory already; they expire at PAGE_TTL.
-        # A reply that counts its bytes already (DA-13, its charge) moves them to the parked pages instead, under
+        # A reply that counts its bytes already (its charge) moves them to the parked pages instead, under
         # the same parties: nothing is reserved twice, and nothing goes uncounted between the two
         org, person, owner = _parties(handle)
         charge = body.take_charge() if body.__class__ is Reply else None
@@ -2047,17 +2047,17 @@ class DoorsService:
         handle.parked = parked
         handle.parked_at = self._clock()
         # Read again, not ``held``: a short pool's sweep inside reserve_parked may have dropped expired pages of this
-        # binding meanwhile, and taken them off its count (review 327i, M3)
+        # binding meanwhile, and taken them off its count
         self._parked[handle.binding] = self._parked.get(handle.binding, 0) + parked
         first_page = {**body, 'rows': first, 'cursor': cursor}
-        # The first page keeps what is left of the reply's charge until its frame is written (DA-13)
+        # The first page keeps what is left of the reply's charge until its frame is written
         return Reply.of(first_page, charge) if charge is not None else first_page
 
     def _drop_pages(self, handle: _Handle, why: Optional[str] = _LOST_PAGES) -> None:
         """
         Drop a handle's unread pages, and give their bytes back to its binding's count; idempotent.
 
-        Pages dropped unread forfeit what their operation moved (DA-24): a
+        Pages dropped unread forfeit what their operation moved: a
         database cursor's fetch whose rest the node never read is closed, and
         its next fetch told ``why``.
 
@@ -2074,7 +2074,7 @@ class DoorsService:
 
     def _forfeit(self, handle: _Handle, op: str, args: Dict[str, Any], why: str) -> None:
         """
-        A reply its backend returned that the node will not get: what the operation moved is forfeited (DA-24).
+        A reply its backend returned that the node will not get: what the operation moved is forfeited.
 
         The backend's ``forfeit`` (a database cursor's fetch: the cursor
         closes before the handle's next operation reads a row, and its next
@@ -2095,7 +2095,7 @@ class DoorsService:
         self, handle: _Handle, op: str, args: Dict[str, Any], kept: Optional[Deque[Tuple[list, int]]], why: str
     ) -> None:
         """
-        A reply whose frame was not written (DA-24): its operation's move forfeited, and the pages kept with it dropped.
+        A reply whose frame was not written: its operation's move forfeited, and the pages kept with it dropped.
 
         Args:
             handle: The handle.
@@ -2115,7 +2115,7 @@ class DoorsService:
         Args:
             handle: The handle.
             size: The pages' bytes.
-            keep: True for a page being answered (327j M1): its bytes stay
+            keep: True for a page being answered: its bytes stay
                 counted in the pool, under the same org, person and owner, as
                 the charge returned, which its reply gives back once its frame
                 is written (``_write``).
@@ -2151,7 +2151,7 @@ class DoorsService:
 
         A page lost (expired unread, or its frame not written) forfeits what
         its result's operation moved, as that operation's own reply would
-        (DA-24: a database cursor's fetch).
+        (a database cursor's fetch).
 
         Args:
             engine: The connection's engine.
@@ -2173,7 +2173,7 @@ class DoorsService:
                 self._drop_pages(handle, _LOST_EXPIRED.format(ttl=int(self._page_ttl)))
                 raise DoorRefusal(PAGE_EXPIRED.format(ttl=int(self._page_ttl)))
             # The handle's own cursor with nothing behind it (a reply that was whole): the end of the result, never
-            # a refusal, so a reader following a cursor never fails on a page that does not exist (DA-20)
+            # a refusal, so a reader following a cursor never fails on a page that does not exist
             if pending is not None and arguments.get('cursor') == pending[0] and not pending[1]:
                 self._drop_pages(handle)
                 return {'rows': []}
@@ -2184,8 +2184,8 @@ class DoorsService:
                 )
 
             # Step 2: the next page, off the handle's unread pages; its bytes stay counted in the byte pool until its
-            # frame is written (327j M1: a page can be one row of up to the reply cap), as a reply's charge. A frame
-            # of it not written forfeits its result's operation, and drops the pages after it (DA-24)
+            # frame is written (a page can be one row of up to the reply cap), as a reply's charge. A frame
+            # of it not written forfeits its result's operation, and drops the pages after it
             handle.used = self._clock()
             rows, size = pending[1].popleft()
             charge = self._unpark(handle, size, keep=True)
@@ -2274,7 +2274,7 @@ class DoorsService:
 
     async def _redecide(self, handle: _Handle) -> None:
         """
-        Decide an open handle's scope again, as an open would (Status's review 327i M4); called with its lock held.
+        Decide an open handle's scope again, as an open would; called with its lock held.
 
         The account decides on live facts (a removed member is refused), and
         the scope must still name the database the handle is connected to (a
@@ -2462,7 +2462,7 @@ class DoorsService:
 
     def _drop_expired_now(self) -> None:
         """
-        The byte pool is short (``DoorMemory.on_short``, Status): drop expired pages now, not at the sweep's timer.
+        The byte pool is short (``DoorMemory.on_short``): drop expired pages now, not at the sweep's timer.
 
         Thread-safe. On the service's own loop the drop runs inline (a
         parked reservation about to be refused); from any other thread (a
@@ -3116,11 +3116,11 @@ def _run_seconds(door: str, op: str, args: Mapping[str, Any], ending: str = '') 
     which names none, the door's ceiling), except a database ``schema``,
     whose reflection as a whole is bounded by ``SCHEMA_TOTAL_SECONDS`` (each
     catalog query by ``SCHEMA_TIMEOUT``), a write (:func:`_is_write`): none
-    while ``WRITE_DEADLINE`` is None (Rod's decisions item 4 (c)), its own
+    while ``WRITE_DEADLINE`` is None, its own
     timeout held to ``WRITE_DEADLINE`` when it names one, and a database
     commit (the commit lane: ``commit``, or an ``execute`` of a bare COMMIT
     or END): the commit's own bound, ``database.COMMIT_TIMEOUT``, read here,
-    never copied (Egres round 12, F2). PostgreSQL turns statement_timeout off
+    never copied. PostgreSQL turns statement_timeout off
     before it commits (``finish_xact_command`` calls
     ``disable_statement_timeout`` before ``CommitTransactionCommand``), so a
     deferred trigger running at COMMIT is bounded by nothing of its own: the
@@ -3259,7 +3259,7 @@ def _cancel_detached(backend: Backend, *, running_only: bool = False) -> None:
 
 def _forfeit_on(backend: Optional[Backend], op: str, args: Dict[str, Any], why: str) -> None:
     """
-    Tell a backend that an operation's reply never reached the node (DA-24): its ``forfeit``, where it has one.
+    Tell a backend that an operation's reply never reached the node: its ``forfeit``, where it has one.
 
     A backend with nothing a later operation follows has none, and nothing
     is called; a failure is logged by its type. Never raises.
@@ -3280,7 +3280,7 @@ def _forfeit_on(backend: Optional[Backend], op: str, args: Dict[str, Any], why: 
 
 
 def _lose(undelivered: List[Callable[[str], None]], why: str) -> None:
-    """Forfeit each answer a frame that was not written carried (DA-24); one that fails is logged by its type."""
+    """Forfeit each answer a frame that was not written carried; one that fails is logged by its type."""
     for lose in undelivered:
         try:
             lose(why)
@@ -3289,7 +3289,7 @@ def _lose(undelivered: List[Callable[[str], None]], why: str) -> None:
 
 
 def _lost_after_return(error: BaseException, watchdog: _Watchdog) -> str:
-    """What stopped a reply between its backend's return and its answer (DA-24): the ``_LOST_*`` words for ``error``."""
+    """What stopped a reply between its backend's return and its answer: the ``_LOST_*`` words for ``error``."""
     if watchdog.fired:
         return _LOST_TIMEOUT.format(seconds=watchdog.seconds)
     if isinstance(error, asyncio.CancelledError):
@@ -3407,7 +3407,7 @@ async def answer(
             pending.add_done_callback(_hand_back_done)
             raise
 
-    # Step 3: handed back is this path's write (327j): the reply's bytes go back to the pool now, its rows the
+    # Step 3: handed back is this path's write: the reply's bytes go back to the pool now, its rows the
     # caller's from here, never left counted until the caller's reply is collected
     _hand_back(body)
     return body, payload

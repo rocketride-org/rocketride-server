@@ -190,8 +190,8 @@ def format_db_error(exc: Exception) -> str:
     the caller sent, nor a value they bound, as a repeated block" -- the
     exact promise is spelled out under REMOVED / PASSED THROUGH below,
     because a driver's own primary sentence can still quote the token it
-    stopped on, and overclaiming here is how the ClickHouse leak dylan
-    found in review 5215826786 stayed invisible.
+    stopped on, and overclaiming here is how a ClickHouse leak once
+    stayed invisible.
 
     ``str(exc)`` is the wrong answer for a SQLAlchemy ``StatementError``:
     its repr appends ``[SQL: ...]`` and ``[parameters: ...]``, which is

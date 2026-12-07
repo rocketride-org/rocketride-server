@@ -207,8 +207,8 @@ def door_errors(overflow: Optional[str] = None, *, overflow_failure: bool = Fals
     except DoorRefused as e:
         raise DoorRefusalError(_message(e, 'The server refused the database operation')) from None
     except DoorMemoryError as e:
-        # The server's memory for door results held the statement back: temporary, never a verdict on the statement
-        # (Review 327j L6), so it is no DatabaseStatementError, which a generated query answers {valid: false} and the
+        # The server's memory for door results held the statement back: temporary, never a verdict on the statement,
+        # so it is no DatabaseStatementError, which a generated query answers {valid: false} and the
         # insert lane reads as a lost CREATE race. busy and aborted keep R10's meaning (nothing ran; the node's
         # transaction is aborted and must be rolled back); any other kind is raised as it came, its class, kind and
         # words kept, so a caller that asks again on DoorMemoryError does
@@ -308,7 +308,7 @@ def map_schema(reply: Mapping[str, Any]) -> Dict[str, Dict]:
     """Shape the door's schema like ``_getDatabaseSchema``'s, which the schema tools and the LLM prompt read.
 
     The door answers ``{tables: {name: [{name, type, nullable}]}, primary_key: {name: [column]},
-    foreign_keys: {name: [{columns, referred_table, referred_columns}]}}`` (Proxy's c0707aa0f2): the primary
+    foreign_keys: {name: [{columns, referred_table, referred_columns}]}}``: the primary
     and foreign keys are ``_getDatabaseSchema``'s own, per table, beside ``tables``. A table a map leaves out
     has none.
 

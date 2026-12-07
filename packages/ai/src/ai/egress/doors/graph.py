@@ -40,7 +40,7 @@ IGlobal before R7, moved here unchanged in what they send:
   ``shared_preload_libraries`` (the layer's README), so no ``LOAD 'age'``
   is sent, as ``rocketride_graph`` sent none.
 * The pooled server connection was another client's a moment before, and
-  what that client made outlives its transaction (DA-12: a held cursor, a
+  what that client made outlives its transaction (a held cursor, a
   temporary table, a prepared statement under the name a plan prepares, a
   LISTEN, a session advisory lock, a session-level SET). The first message
   of every transaction starts with the session reset (:func:`opening_reset`)
@@ -68,7 +68,7 @@ IGlobal before R7, moved here unchanged in what they send:
   operation is cancelled for memory (327, Round 4).
 * A reply keeps each row as its JSON bytes (``RawJSON``, :func:`_raw_row`),
   its Python objects let go as it is shaped, as the database door keeps
-  its rows (327j H2). Before a row is decoded, the most its shaping holds
+  its rows. Before a row is decoded, the most its shaping holds
   (:func:`_shaping_bound`, from its text) is reserved; after, what it keeps
   (its bytes) stays reserved, before the commit, so a reply the pool cannot
   hold is refused with nothing committed. At the operation's end that much
@@ -188,8 +188,8 @@ DEFAULT_GRAPH = 'rocketride'
 DEFAULT_MAX_ROWS = 1000
 
 #: The longest statement timeout a graph query may ask for, in seconds: rocketride_graph's own maximum
-#: (its query_timeout_ms takes up to 600,000), so the door cuts no query the node runs today (Status's
-#: ruling, 2026-12-04, from the parity rule). The database door's cap stays backend.MAX_TIMEOUT (300).
+#: (its query_timeout_ms takes up to 600,000), so the door cuts no query the node runs today (the
+#: parity rule). The database door's cap stays backend.MAX_TIMEOUT (300).
 MAX_GRAPH_TIMEOUT = 600.0
 
 #: Marks a schema whose label listing failed: answered empty, never cached.
@@ -265,7 +265,7 @@ _SELECT_HEAD = 'SELECT * FROM cypher('
 #: function, the one that writes every agtype value the server sends, read back as text (``textin(<type>_out(v))``,
 #: the idiom for any type's text form). Not ``v::text``: AGE's cast to text (``agtype_to_text``) takes scalars,
 #: lists and maps only, and fails for a vertex, an edge or a path ("agtype_value_to_text: unsupported argument
-#: agtype 6", 7, 8; Egres on AGE 1.8.0), which every ``RETURN n`` holds. ``agtype_out`` is agtype's type output
+#: agtype 6", 7, 8; on AGE 1.8.0), which every ``RETURN n`` holds. ``agtype_out`` is agtype's type output
 #: function (``CREATE TYPE agtype (OUTPUT = ag_catalog.agtype_out, ...)``), so it writes every value of the type,
 #: ``{...}::vertex``, ``{...}::edge`` and ``[...]::path`` among them, and what it writes is exactly the text a
 #: row's value reaches the door as: the size counted is the size sent.
@@ -462,7 +462,7 @@ def _rollback_quietly(conn: Any) -> None:
         pass
 
 
-# ==== The pooled session's clear (DA-12) ======================================
+# ==== The pooled session's clear ==============================================
 
 #: libpq's transaction status (``PQtransactionStatus``, psycopg2's ``connection.info.transaction_status``) of a
 #: connection with no transaction open: the next statement opens one (psycopg2 sends its BEGIN first).
@@ -495,7 +495,7 @@ def _transaction_status(conn: Any) -> Optional[int]:
 
 def opens_transaction(conn: Any) -> bool:
     """
-    Whether the next statement on ``conn`` opens its transaction: it then carries :data:`SESSION_CLEAR` (DA-12).
+    Whether the next statement on ``conn`` opens its transaction: it then carries :data:`SESSION_CLEAR`.
 
     Behind a transaction pooler a unit's server connection was another
     client's a moment before, and what that client made outlives its
@@ -515,7 +515,7 @@ def opens_transaction(conn: Any) -> bool:
 
 def opening_reset(conn: Any) -> str:
     """
-    The session reset an opening message starts with (DA-12): settings back to the role's, the tracked ones to libpq's.
+    The session reset an opening message starts with: settings back to the role's, the tracked ones to libpq's.
 
     It goes BEFORE the operation's bound, which a RESET ALL would undo
     (:func:`~ai.common.database.statements.session_reset`; the pooler-tracked
@@ -532,7 +532,7 @@ def opening_reset(conn: Any) -> str:
 
 def commits_cleared(conn: Any) -> bool:
     """
-    Whether the bound before a COMMIT on ``conn`` carries :data:`SESSION_CLEAR` (DA-12).
+    Whether the bound before a COMMIT on ``conn`` carries :data:`SESSION_CLEAR`.
 
     So nothing the unit made sits on the pooled server connection after it,
     at no round trip more. Only inside a transaction that has not failed: a
@@ -792,7 +792,7 @@ def _failure(exc: BaseException) -> Exception:
     if isinstance(exc, (DoorRefusal, DoorQueryFailure)):
         return exc
     if isinstance(exc, AgtypeTooLarge):
-        # One result value over what the decoder takes (Doors Audit H2): an overflow, as the byte cap's is
+        # One result value over what the decoder takes: an overflow, as the byte cap's is
         return DoorQueryFailure(KIND_OVERFLOW, str(exc))
     if isinstance(exc, AgeTranslationError):
         return DoorQueryFailure(KIND_QUERY, str(exc))
@@ -924,19 +924,19 @@ def _row_size(row: Any) -> int:
     return len(json.dumps(row, separators=(',', ':'), ensure_ascii=False, default=str).encode('utf-8')) + 1
 
 
-#: What one kept row costs beside its JSON bytes until its reply's frame is written (327j H2): the ``RawJSON``
+#: What one kept row costs beside its JSON bytes until its reply's frame is written: the ``RawJSON``
 #: object's header, the reply list's slot, the comma after it, and its two pieces in the frame (the row and that
 #: comma): their slots in the parts list and in the list of small pieces the listener gathers into a slice, and the
 #: buffer ``bytes.join`` takes for each (``service._write_slices``; measured with tracemalloc, about 90 bytes).
 ROW_OVERHEAD = sys.getsizeof(b'') + 8 + 1 + 2 * (8 + 8 + 112)
 
-#: What one reply's frame holds beside its rows (327j H2): the header's own pieces and the lists they sit in.
+#: What one reply's frame holds beside its rows: the header's own pieces and the lists they sit in.
 REPLY_OVERHEAD = 16 * 1024
 
 
 def _framing(json_bytes: int) -> int:
     """
-    What a reply of ``json_bytes`` of rows holds while the listener writes it, beside its rows (327j H2).
+    What a reply of ``json_bytes`` of rows holds while the listener writes it, beside its rows.
 
     The slice of small pieces the listener joins into one write (at most
     ``service.WRITE_SLICE``), and :data:`REPLY_OVERHEAD`; nothing for no rows.
@@ -950,7 +950,7 @@ def _framing(json_bytes: int) -> int:
     return min(json_bytes, WRITE_SLICE) + REPLY_OVERHEAD if json_bytes > 0 else 0
 
 
-#: The shaping bound's terms (:func:`_shaping_bound`, 327j H2), per byte of a value's text as Python holds it: the
+#: The shaping bound's terms (:func:`_shaping_bound`), per byte of a value's text as Python holds it: the
 #: text itself, the decoded strings in it, and the row's JSON as a str and as its bytes, each at most the text's size.
 SHAPING_TEXT = 4
 
@@ -964,10 +964,10 @@ SHAPING_ENTRY = 144
 #: Per container (each ``[`` and ``{``): the decoded dict or list and its copy (an empty dict is 64 bytes).
 SHAPING_CONTAINER = 144
 
-#: What an annotated value's parse holds at its peak per token (327j, the annotated bound): the vendored ANTLR
-#: grammar's tokens, tree and visitor, its objects included. Measured whole-process (working set) at 0d173823f5 on
-#: values at the token or byte bound: 598 a token (a dense list of ints), 625 (a path), 641 (a map of many keys), 684
-#: (nested one-element lists); this rounds the largest up.
+#: What an annotated value's parse holds at its peak per token: the vendored ANTLR grammar's tokens, tree and
+#: visitor, its objects included. Measured whole-process (working set) on values at the token or byte bound: 598 a
+#: token (a dense list of ints), 625 (a path), 641 (a map of many keys), 684 (nested one-element lists); this rounds
+#: the largest up.
 ANTLR_TOKEN_BYTES = 704
 
 
@@ -989,7 +989,7 @@ def _annotated_tokens(text: str) -> int:
 
 def _shaping_bound(values: Sequence[Any]) -> int:
     """
-    The most one row's shaping holds at once, from its values' agtype text, before a byte of it is decoded (327j H2).
+    The most one row's shaping holds at once, from its values' agtype text, before a byte of it is decoded.
 
     Shaping a row decodes each value to Python objects (1 to 25 times the
     text, by its shape: measured with tracemalloc, about 1 for a long
@@ -1004,7 +1004,7 @@ def _shaping_bound(values: Sequence[Any]) -> int:
     An annotated value (``::vertex`` ...) is parsed by the vendored ANTLR
     grammar, whose tokens and tree hold far more than the objects: up to
     about 340 MiB for one value at the token bound, against about 23 MiB
-    the objects' count gives (327j, the annotated bound). Such a value is
+    the objects' count gives. Such a value is
     bounded by :data:`ANTLR_TOKEN_BYTES` a token instead, when that is more.
 
     Args:
@@ -1030,7 +1030,7 @@ def _shaping_bound(values: Sequence[Any]) -> int:
 
 def _raw_row(row: Any) -> RawJSON:
     """
-    One encoded row as its reply bytes, its Python objects let go (327j H2).
+    One encoded row as its reply bytes, its Python objects let go.
 
     The reply keeps each row as the ``RawJSON`` the frame writes as it is,
     so a reply holds its JSON's bytes and no more from its row's shaping to
@@ -1047,7 +1047,7 @@ def _raw_row(row: Any) -> RawJSON:
     return RawJSON(json.dumps(row, separators=(',', ':'), ensure_ascii=False, default=str), 'utf-8')
 
 
-#: The refusal of a row whose shaping cannot fit what one operation may hold (327j (d)), after the pool's words for a
+#: The refusal of a row whose shaping cannot fit what one operation may hold, after the pool's words for a
 #: value too large (``memory.LIMIT_OVERSIZE``).
 SHAPE_TOO_LARGE = (
     '{held_by} while it is shaped, so nothing of it was read; read the result in parts, with LIMIT and SKIP'
@@ -1056,13 +1056,13 @@ SHAPE_TOO_LARGE = (
 
 def _too_large_to_shape() -> DoorMemoryFailure:
     """
-    The refusal of a row whose shaping bound passes what one operation may hold (327j (d)): class memory, overflow.
+    The refusal of a row whose shaping bound passes what one operation may hold: class memory, overflow.
 
     Raised before a byte of the row is decoded, so the peak it would
     reach never happens. Its words are the pool's for a value too large
     (:func:`~.memory.short_of`, :data:`~.memory.LIMIT_OVERSIZE`), naming no
-    number and no other party. F56 (shaping agtype without the full parse
-    into Python objects) is the follow-up that removes it: the bound then
+    number and no other party. Shaping agtype without the full parse into
+    Python objects would remove it: the bound then
     falls to about the row's text.
     """
     return DoorMemoryFailure(KIND_OVERFLOW, SHAPE_TOO_LARGE.format(held_by=short_of(LIMIT_OVERSIZE, 'graph')))
@@ -1124,7 +1124,7 @@ def _collect_rows(
     ``check`` runs before each row is decoded, so a result that takes longer
     to decode than the operation has left stops at the row the time runs
     out on (review M9), and the parse of one value runs it every 1,024
-    tokens, so one large value stops there too (Doors Audit H2).
+    tokens, so one large value stops there too.
 
     Args:
         fetch: ``fetchmany`` of the cursor holding the plan's result.
@@ -1136,15 +1136,15 @@ def _collect_rows(
         check: Called before each row is decoded, and inside each value's parse; raises when the operation's time
             is over.
         kept: Called after each batch with what the rows kept so far cost the pool until their reply's frame is
-            written (the gate's reservation, 327 H2, 327j H2).
+            written (the gate's reservation).
         shaping: Called around each row's shaping as ``shaping(bound, kept, 0)`` before it is decoded, ``bound``
             the most its shaping holds (:func:`_shaping_bound`), which the gate reserves first, and
             ``shaping(bound, kept, cost)`` once it is kept as ``cost`` bytes, the rest given back; ``kept`` is
-            what the rows kept before it cost (327j H2).
+            what the rows kept before it cost.
         raw: Keep each row as its reply bytes (:func:`_raw_row`, a reply's rows); False keeps the objects (a
             reflection's own sample, read here and never answered).
         on_received: Called with each row's wire size (:func:`~.backend.wire_length`) as it arrives, before
-            anything can refuse it: libpq received the row either way (the connection's buffer, Doors Audit H2).
+            anything can refuse it: libpq received the row either way (the connection's buffer).
 
     Returns:
         The rows (at most ``max_rows``), and whether a row past ``max_rows`` was there.
@@ -1205,13 +1205,13 @@ def _collect_rows(
                 cost += row_size - 1 + ROW_OVERHEAD
             if kept is not None:
                 # What the rows kept cost the pool until their frame is written: their reply bytes, and the slice of
-                # them the listener joins to write (327j H2)
+                # them the listener joins to write
                 kept(cost + _framing(size - 2))
             if count < batch:
                 return rows, False
     except BaseException:
         # A failure's traceback keeps this frame: what the rows held goes as it leaves, never when the cycle
-        # collector next runs (Doors Audit, H2 on 327: a refused collect kept its 34 MiB raw row)
+        # collector next runs (a refused collect would keep its raw row until then)
         rows.clear()
         received.clear()
         item = values = row = None  # noqa: F841 - the frame's last references
@@ -1254,14 +1254,14 @@ def byte_guard(
     where ``<size>`` is ``COALESCE(octet_length(<text of c0>)::int8, 0)
     OPERATOR(pg_catalog.+) ...`` (``text_of``; every function, type and
     operator schema-qualified: the tenant's ``search_path`` picks none of
-    them, Doors Audit DA-1). From the row whose running size passes the cap on,
+    them). From the row whose running size passes the cap on,
     every row is sent with each value NULL and the last column true: the
     wire carries at most ``cap`` bytes of values, and the data of the
     crossing row (an over-cap row of any size) and of every row after it
     never. The reader refuses the first flagged row and closes its cursor
     at once, so the server reads no further than that fetch.
 
-    No row is filtered out by the cap (review A5, Egres round 4): a ``WHERE``
+    No row is filtered out by the cap: a ``WHERE``
     on the running total passed no row after the crossing one, so a
     server-side ``FETCH`` of n rows that held it went on scanning the whole
     rest of the result for rows that never came, up to the statement
@@ -1304,7 +1304,7 @@ def byte_guard(
     """
     src, sized, run = f'rr_src_{suffix}', f'rr_sized_{suffix}', f'rr_run_{suffix}'
     row, total, over = f'rr_row_{suffix}', f'rr_total_{suffix}', f'rr_over_{suffix}'
-    # Every operator in pg_catalog (_op, DA-1); the OPERATOR() form's generic precedence is parenthesised away
+    # Every operator in pg_catalog (_op); the OPERATOR() form's generic precedence is parenthesised away
     le, gt = _op('<='), _op('>')
     size = f' {_op("+")} '.join(
         f'COALESCE(pg_catalog.octet_length({text_of.format(f"{src}.{column}")})::pg_catalog.int8, 0)'
@@ -1410,10 +1410,10 @@ class GraphBackend:
         self._gate: Optional[Gate] = None
         # The reply bytes the running operation keeps so far, what its gate's reservation is settled to (H2, H3)
         self._kept = 0
-        # The running operation's waits in the byte pool's line, every gate of it together (327j L2)
+        # The running operation's waits in the byte pool's line, every gate of it together
         self._wait_budget = WaitBudget()
         # The largest row the running operation received whole: past DROP_CONNECTION_AFTER_ROW_BYTES its
-        # connection is dropped at the operation's end, as libpq's input buffer kept its size (Doors Audit H2)
+        # connection is dropped at the operation's end, as libpq's input buffer kept its size
         self._largest = 0
         self._age_version = ''
         # The AGE version warning (review B18), and whether a query of this handle has carried it yet
@@ -1464,12 +1464,12 @@ class GraphBackend:
             self._op.start(_op_seconds(args))
             self._kept = 0
             self._largest = 0
-            # One budget of pool waits for the call, every gate of it, one opened during it too (327j L2)
+            # One budget of pool waits for the call, every gate of it, one opened during it too
             self._wait_budget = WaitBudget()
             self._arm_gate()
             try:
                 body = handler(self, args)
-                # 327j H2: the reply's bytes stay counted until its frame is written, not to the operation's end
+                # The reply's bytes stay counted until its frame is written, not to the operation's end
                 charge = self._hand_reply()
                 return (Reply.of(body, charge) if charge is not None else body), None
             except Exception as exc:
@@ -1485,7 +1485,7 @@ class GraphBackend:
                 cancelled = self._op.end()
                 # A cancelled operation's connection is never used again (Backend.cancel). Nor is one that received
                 # a row past DROP_CONNECTION_AFTER_ROW_BYTES, answered or refused: libpq's input buffer kept that
-                # row's size, uncounted, until the connection closes (Doors Audit H2); the graph door has no
+                # row's size, uncounted, until the connection closes; the graph door has no
                 # transaction across calls, so the next operation reconnects as a first one does
                 if cancelled or self._largest >= DROP_CONNECTION_AFTER_ROW_BYTES:
                     self._drop_connection()
@@ -1515,7 +1515,7 @@ class GraphBackend:
             pass
 
     def _note_received(self, size: int) -> None:
-        """Note a row's wire size as it arrives: the largest decides whether the connection is kept (Doors Audit H2)."""
+        """Note a row's wire size as it arrives: the largest decides whether the connection is kept."""
         if size > self._largest:
             self._largest = size
 
@@ -1541,7 +1541,7 @@ class GraphBackend:
         The operation is the door's call: its pool waits, every statement and
         FETCH of it, on every gate it uses (one opened during it too), share
         one budget of ``RR_DOORS_POOL_WAIT`` seconds, the call's own
-        :class:`~.memory.WaitBudget` (``Gate.begin_operation``, ``memory`` rule 3, 327j L2).
+        :class:`~.memory.WaitBudget` (``Gate.begin_operation``, ``memory`` rule 3).
         """
         if self._gate is not None:
             begin = getattr(self._gate, 'begin_operation', None)
@@ -1555,7 +1555,7 @@ class GraphBackend:
 
         A ``timeout`` that is not a memory refusal already, of an operation
         whose waits in the pool's line took at least half its time
-        (:func:`~.memory.waits_took_timeout`, 327j L1; the call's budget, or
+        (:func:`~.memory.waits_took_timeout`; the call's budget, or
         its gate's ``Gate.pool_waited``, the longer), names the limit that
         held the wait, the operation's own timeout words after it. One that
         waited less, or never, keeps them exactly: a slow query is not the
@@ -1589,7 +1589,7 @@ class GraphBackend:
 
     def _settle_gate(self, kept: int, *, settle: bool = True) -> None:
         """
-        The operation's rows cost ``kept`` so far: its gate's reservation is raised to it, or set down to it (327, 327j H2).
+        The operation's rows cost ``kept`` so far: its gate's reservation is raised to it, or set down to it.
 
         Called after each batch of a plan's rows is read and kept, and once a
         plain cursor's whole result is let go. The cost is what the rows hold
@@ -1627,7 +1627,7 @@ class GraphBackend:
 
     def _shape_row(self, bound: int, kept: int, cost: int) -> None:
         """
-        Hold the most one row's shaping holds before it is decoded, then give back what it does not keep (327j H2).
+        Hold the most one row's shaping holds before it is decoded, then give back what it does not keep.
 
         Before (``cost`` 0): ``bound`` (:func:`_shaping_bound`) is reserved,
         waiting in the pool's line to the operation's deadline, before a byte
@@ -1638,7 +1638,7 @@ class GraphBackend:
         Nothing without a gate.
 
         A row whose shaping the operation could never hold is refused before
-        it is decoded (327j (d)), so its peak never happens: when what the
+        it is decoded, so its peak never happens: when what the
         operation holds and the bound pass one operation's largest reservation
         (:data:`~.memory.OPERATION_CEILING`, which every party's cap holds),
         or when the pool refuses the bound as past the party's cap, which it
@@ -1661,7 +1661,7 @@ class GraphBackend:
         if reserve is None or bound <= 0:
             return
         if not cost:
-            # F56 (shaping agtype without the full parse) removes this refusal: the bound then falls to about the text
+            # Shaping agtype without the full parse would remove this refusal: the bound then falls to about the text
             before = int(getattr(gate, 'held', 0) or 0)
             if before + bound > OPERATION_CEILING:
                 raise _too_large_to_shape()
@@ -1681,7 +1681,7 @@ class GraphBackend:
         """
         Move what the operation's rows cost from its gate's reservation to its reply, counted until its frame is written.
 
-        327j H2: the reply outlives the operation (it waits for the
+        The reply outlives the operation (it waits for the
         connection's write lock and is framed and written after it), so its
         bytes stay counted under the same org, person and owner
         (``Gate.hand_over``) until ``DoorsService._write`` gives them back.
@@ -1728,7 +1728,7 @@ class GraphBackend:
         When it opens the transaction (:func:`opens_transaction`) the same
         message resets the session's settings before the bound
         (:func:`opening_reset`) and clears its objects after it
-        (:data:`SESSION_CLEAR`, DA-12); with ``commit``, the clear follows the
+        (:data:`SESSION_CLEAR`); with ``commit``, the clear follows the
         bound before the COMMIT (:func:`commits_cleared`). Never before a
         FETCH: the clear would close the cursor being read.
 
@@ -1755,7 +1755,7 @@ class GraphBackend:
         When it opens the transaction, the same message resets the session's
         settings (:func:`opening_reset`), bounds what follows by the
         operation's time left and clears the session's objects
-        (:data:`SESSION_CLEAR`, DA-12): no round trip more. PostgreSQL allows
+        (:data:`SESSION_CLEAR`): no round trip more. PostgreSQL allows
         each of these in a READ ONLY transaction.
 
         Args:
@@ -1778,7 +1778,7 @@ class GraphBackend:
         A statement that opens the transaction (:func:`opens_transaction`)
         has the session's settings reset before its bound
         (:func:`opening_reset`) and its objects cleared between its bound and
-        itself (:data:`SESSION_CLEAR`, DA-12), in the same message.
+        itself (:data:`SESSION_CLEAR`), in the same message.
 
         Args:
             cur: A plain cursor of the operation's connection.
@@ -1998,7 +1998,7 @@ class GraphBackend:
         rows: List[Dict[str, Any]] = []
         more = False
         deallocate = f'DEALLOCATE {plan.prepared_name}' if plan.prepared_name else None
-        # What the rows kept cost (327j H2): reserved as they are kept, and settled down to after each FETCH's batch,
+        # What the rows kept cost: reserved as they are kept, and settled down to after each FETCH's batch,
         # or, for a plain cursor (libpq holds its whole result while its rows are decoded), only once that result is
         # let go; both before the commit, so a reply the pool cannot hold is refused with nothing committed
         base = self._kept
@@ -2035,7 +2035,7 @@ class GraphBackend:
                                     on_received=self._note_received,
                                 )
                             except Exception:
-                                # A cap, the time or a row that would not decode (Status's review 327i LOW 11)
+                                # A cap, the time or a row that would not decode
                                 # refused the rows before the plan's own DEALLOCATE: free it here, as a failed
                                 # EXECUTE does, since a prepared statement survives the ROLLBACK
                                 self._cleanup(cur, deallocate)
@@ -2120,7 +2120,7 @@ class GraphBackend:
             with conn.cursor() as cur:
                 # AGE's create_graph builds its label tables with an operator class only ag_catalog names
                 # (graphid_ops): on the default search_path it fails 42704. The plans set the path the same way
-                # (emit.py), for this transaction only (live, AGE 1.8.0: Egres)
+                # (emit.py), for this transaction only (live, AGE 1.8.0)
                 self._send(cur, 'SET LOCAL search_path = ag_catalog,"$user",public')
                 self._send(cur, f'SELECT 1 FROM ag_catalog.ag_graph WHERE name {_op("=")} %s', (graph,))
                 if cur.fetchone() is None:
@@ -2295,7 +2295,7 @@ class GraphBackend:
         by the clock is not answered, nor cached, as if whole.
         """
         try:
-            # NOT LIKE is the !~~ operator, so it is written as one, in pg_catalog (DA-1). The join's = is left as
+            # NOT LIKE is the !~~ operator, so it is written as one, in pg_catalog. The join's = is left as
             # it was: no AGE definition in this repository confirms both columns' types for a qualified operator
             labels = self._catalog(
                 'SELECT l.name, l.kind FROM ag_catalog.ag_label l '

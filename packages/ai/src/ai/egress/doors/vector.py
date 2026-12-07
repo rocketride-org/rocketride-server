@@ -39,8 +39,8 @@ Two dialects, one surface (:class:`VectorBackend`):
   own transaction, committed on success and rolled back on failure, so the
   transaction-mode pooler never holds a slot between operations. The first
   message of each transaction resets the session's settings and clears its
-  objects, and the bound before its COMMIT clears them too (DA-12,
-  :class:`_BoundedCursor`), so neither a search_path nor a temporary table
+  objects, and the bound before its COMMIT clears them too
+  (:class:`_BoundedCursor`), so neither a search_path nor a temporary table
   another client of the server connection left ever points a collection's
   name elsewhere: no round trip more.
 - ``sqlite`` (OSS without a broker, C25): the owner's SQLite file, the one the
@@ -128,7 +128,7 @@ from .backend import (
     wire_length,
 )
 
-# A reply's bytes counted until its frame is written (DA-13)
+# A reply's bytes counted until its frame is written
 from .charge import CHARGE_VECTOR, Charge, Reply
 
 # The per-binding transaction slots (C13) are the database door's own count, so a target's vector and database
@@ -138,7 +138,7 @@ from .database import _give_slot, take_transaction_slot
 # The server-side byte guard every PostgreSQL read is wrapped in: the graph door's, one implementation (review A5);
 # and the graph door's operation clock and cancel (Backend.cancel), one implementation for both doors; and its
 # check of the PostgreSQL gate's flag and its sever, the gate's close with the socket (327); and when a message
-# carries the pooled session's clear (DA-12), one rule for both doors
+# carries the pooled session's clear, one rule for both doors
 from .graph import (
     BOUND_PREFIX,
     Operation,
@@ -166,7 +166,7 @@ VALID_COLLECTION = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,62}$')
 
 #: The longest a vector operation may run, in seconds: one deadline across every statement, FETCH and COMMIT it
 #: sends (each bounded by the time left). The door's statement ceiling, as the graph door's MAX_GRAPH_TIMEOUT is
-#: (Rod's ruling, 2026-12-05: 600 s for the whole operation, where it was 300 s a statement).
+#: (600 s for the whole operation, where it was 300 s a statement).
 #: An operation past it answers ``timeout`` in words that name this limit.
 MAX_VECTOR_TIMEOUT = 600.0
 
@@ -235,7 +235,7 @@ CHUNK_COLUMNS = (
 ROW_KEYS = {name.lower(): name for name in ('id',) + CHUNK_COLUMNS}
 
 #: Every column a collection's table has (``create_collection``): a table without one of them is not a collection,
-#: and the vector door neither drops nor counts it (Status's review 327i LOW 10).
+#: and the vector door neither drops nor counts it.
 COLLECTION_COLUMNS = ('id',) + CHUNK_COLUMNS
 
 #: The SQLite table that records each collection's metric (the one fact Postgres keeps in its
@@ -270,7 +270,7 @@ ROW_COLUMNS = ('id',) + CHUNK_COLUMNS
 
 #: The score ``_convertToDocs`` gives a distance (:func:`score_of`), in SQL over a search's ``distance`` column:
 #: float8 arithmetic, the same IEEE operations Python does on the same double, so a row is kept by the server
-#: exactly when :func:`score_of` keeps it. Every operator is pg_catalog's (``_op``, Doors Audit DA-1): the tenant
+#: exactly when :func:`score_of` keeps it. Every operator is pg_catalog's (``_op``): the tenant
 #: owns the session's search_path and may create ``public.-``; the unary minus is the prefix form of the same.
 _PG_SCORE = {
     'cosine': f'1::pg_catalog.float8 {_op("-")} distance',
@@ -314,7 +314,7 @@ NOT_COMMITTED = 'the vector database refused the commit; the transaction was rol
 #: past the caps reads in pages (today's had no order, and no rank to order by); and
 #: ``semantic_search_exact``: its filter and order name pg_catalog's operators and type.
 #: The door's own catalog, lock and search-filter SQL names every operator, function, type and catalog relation in
-#: pg_catalog (Doors Audit DA-1: the tenant owns the session's search_path and may create objects in its schema).
+#: pg_catalog (the tenant owns the session's search_path and may create objects in its schema).
 #: pgvector's ``{similarity_operator}`` (``<=>``, ``<->``, ``<#>``) is left as it is: it lives in the vector
 #: extension's schema, not pg_catalog, so no pg_catalog name exists for it.
 #: The statements carried character for character from rocketride_vector, and render_page, are left unqualified:
@@ -400,7 +400,7 @@ PG_SQL = {
     ),
     'lock_collection': 'SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext(%s))',
     'drop_collection': 'DROP TABLE IF EXISTS {collection}',
-    # The table's column names, resolved as the statements resolve the name (review 327i LOW 10)
+    # The table's column names, resolved as the statements resolve the name
     'collection_columns': (
         'SELECT attname FROM pg_catalog.pg_attribute '
         'WHERE (attrelid OPERATOR(pg_catalog.=) pg_catalog.to_regclass(%s)) '
@@ -574,9 +574,9 @@ def hnsw_index_name(collection: str) -> str:
 
     A longer one was cut by PostgreSQL, and for a 63-character collection the
     cut name IS the table's, so ``CREATE INDEX IF NOT EXISTS`` skipped it: no
-    index, sequential searches, and ``info`` reporting no metric (Status's
-    review 327i LOW 9). A name that does not fit is the collection's first 38
-    characters, 10 hex characters of a hash of its folded name, and ``_hnsw``
+    index, sequential searches, and ``info`` reporting no metric. A name
+    that does not fit is the collection's first 38 characters, 10 hex
+    characters of a hash of its folded name, and ``_hnsw``
     (54 characters), so two long collections that share a start still get two
     indexes. Only a new collection's index is named here (``create``), and
     the metric is read from whatever HNSW index the table has, so a long
@@ -608,7 +608,7 @@ def _collection(args: Dict[str, Any]) -> str:
 
 def _refuse_pragma_name(collection: str) -> None:
     """
-    Refuse a new collection whose name the doors' SQLite guard will not read (Egres, LOW).
+    Refuse a new collection whose name the doors' SQLite guard will not read.
 
     ``sqlite_guard`` denies reading ``pragma_<name>`` when ``<name>`` is a
     pragma it does not allow (``pragma_stats``, ``pragma_threads``): such a
@@ -918,7 +918,7 @@ def distances(matrix: np.ndarray, query: np.ndarray, metric: str) -> np.ndarray:
         return 1.0 - dots / (np.linalg.norm(rows, axis=1) * np.linalg.norm(q))
 
 
-#: A vector reply of at least this many JSON bytes reserves the rest of its charge before it is answered (DA-13):
+#: A vector reply of at least this many JSON bytes reserves the rest of its charge before it is answered:
 #: one listener page; a smaller one is charged what its read kept.
 _TOP_UP_BYTES = 1024 * 1024
 
@@ -930,7 +930,7 @@ def _dumped(value: Any) -> int:
 
 def _json_bytes(value: Any, depth: int = 2) -> int:
     """
-    The bytes of ``value``'s compact JSON (as :func:`_bounded` measures it), counted a member at a time (DA-13).
+    The bytes of ``value``'s compact JSON (as :func:`_bounded` measures it), counted a member at a time.
 
     A reply's whole JSON is never written to be measured: an object's or a
     list's members are measured one by one, ``depth`` levels down (a
@@ -965,7 +965,7 @@ def _bounded_size(body: Dict[str, Any]) -> int:
 
     Counted a member at a time (:func:`_json_bytes`): the reply's JSON is
     never written whole to be measured, which held it twice, as a str and as
-    its bytes (DA-13, M6).
+    its bytes.
     """
     size = _json_bytes(body)
     if size > MAX_RESULT_BYTES:
@@ -1137,7 +1137,7 @@ class _BoundedCursor:
     (``opening_reset``: a search_path an earlier client set would send an
     unqualified collection name elsewhere) and, like the bound before its
     COMMIT, carries :data:`~ai.common.database.statements.SESSION_CLEAR` after
-    the bound (DA-12): what an earlier client of the pooled server connection
+    the bound: what an earlier client of the pooled server connection
     made is never seen by the operation (a temporary table named as a
     collection would shadow it), and nothing the operation made stays after
     it. No round trip more.
@@ -1155,7 +1155,7 @@ class _BoundedCursor:
 
         When it opens the transaction the same message resets the session's
         settings before the bound and clears its objects after it; with
-        ``commit``, the clear follows the bound before the COMMIT (DA-12).
+        ``commit``, the clear follows the bound before the COMMIT.
         Never before a FETCH: the clear would close the cursor read.
 
         Args:
@@ -1182,7 +1182,7 @@ class _BoundedCursor:
         PostgreSQL gate's flag is read then, before any row (327). A statement
         that opens the transaction has the session's settings reset before
         its bound and its objects cleared between its bound and itself, in the
-        same message (DA-12): before a SAVEPOINT too, so no rollback to it
+        same message: before a SAVEPOINT too, so no rollback to it
         undoes either.
 
         Raises:
@@ -1253,7 +1253,7 @@ def _search_keep(metric: str) -> str:
     The search's ``hit`` checks the same again; on the server it keeps the
     rows it leaves out from being sent or counted against the cap.
     """
-    # pg_catalog's operators (DA-1), each comparison parenthesised: the OPERATOR() form has generic precedence
+    # pg_catalog's operators, each comparison parenthesised: the OPERATOR() form has generic precedence
     return (
         f"(distance {_op('<')} 'Infinity'::pg_catalog.float8) AND (({_PG_SCORE[metric]}) {_op('>=')} "
         f"'{MIN_SIMILARITY_SCORE!r}'::pg_catalog.float8)"
@@ -1293,7 +1293,7 @@ class _Store:
         # The handle's own transaction (begin): open, and aborted by a failure inside it
         self._outer = False
         self._aborted = False
-        # The largest row the running operation received whole (Doors Audit H2): libpq's input buffer keeps that
+        # The largest row the running operation received whole: libpq's input buffer keeps that
         # size until the connection closes. Outside the handle's transaction a connection that received one past
         # DROP_CONNECTION_AFTER_ROW_BYTES is dropped at the operation's end; inside it, the buffer stays counted
         # in the byte pool (``_retained``) until the transaction ends, and then the connection goes
@@ -1320,11 +1320,11 @@ class _Store:
         return None
 
     def hand_reply(self, size: int, top_up: bool) -> Optional[Charge]:
-        """The reply's charge, counted until its frame is written (DA-13): none without a gate (a subclass's)."""
+        """The reply's charge, counted until its frame is written: none without a gate (a subclass's)."""
         return None
 
     def start_rows(self) -> None:
-        """An operation starts: no row received yet (Doors Audit H2)."""
+        """An operation starts: no row received yet."""
         self._largest = 0
 
     def note_received(self, size: int) -> None:
@@ -1368,7 +1368,7 @@ class _Store:
         if conn is not None:
             close_connection(self._op, conn)
         self._end_outer()
-        # The connection and its buffer are gone: what counted the buffer goes back after them (Doors Audit H2)
+        # The connection and its buffer are gone: what counted the buffer goes back after them
         self._largest = 0
         retained, self._retained = self._retained, None
         if retained is not None:
@@ -1649,7 +1649,7 @@ class _Store:
 
         The vector door reaches tables by name in the database every door of
         the scope shares, so ``drop`` or ``info count`` could name a table the
-        database door made (Status's review 327i LOW 10). Only the columns are
+        database door made. Only the columns are
         read: a collection whose setup record is missing or doubled still has
         them, and still drops, as ``rocketride_vector`` dropped it.
 
@@ -1896,7 +1896,7 @@ def _pg_message(exc: Exception) -> str:
     diag = getattr(exc, 'diag', None)
     primary = getattr(diag, 'message_primary', None) if diag is not None else None
     # The vector extension missing (42704 on the type): what is missing and where it is fixed, not the bare
-    # server sentence (Rod's item 12: no Test at validate, so the first use at run time says it plainly)
+    # server sentence (no Test at validate, so the first use at run time says it plainly)
     if primary and getattr(exc, 'pgcode', None) == '42704' and '"vector"' in primary:
         return f'{primary}: {PGVECTOR_MISSING}'
     if primary:
@@ -1948,7 +1948,7 @@ class _PgStore(_Store):
         self._gate: Optional[Gate] = None
         # The reply bytes the running operation keeps so far, what its gate's reservation is settled to (H2, H3)
         self._kept = 0
-        # The running operation's waits in the byte pool's line, every gate of it together (327j L2)
+        # The running operation's waits in the byte pool's line, every gate of it together
         self._wait_budget = WaitBudget()
 
     @staticmethod
@@ -2010,7 +2010,7 @@ class _PgStore(_Store):
             self._op.attach(getattr(conn, 'cancel', None), lambda: shut_socket(conn))
             return
         self._op.attach(gate.cancel, lambda: sever(conn, gate))
-        # A gate opened during the operation joins it: the call's budget of waits, its cap and deadline (327j L2)
+        # A gate opened during the operation joins it: the call's budget of waits, its cap and deadline
         self._begin_gate()
 
     def begin_op(self) -> None:
@@ -2021,7 +2021,7 @@ class _PgStore(_Store):
         and FETCH of it and its reply's top-up (:meth:`hand_reply`), on every
         gate it uses (one opened during it too), share one budget of
         ``RR_DOORS_POOL_WAIT`` seconds, the call's own
-        :class:`~.memory.WaitBudget` (``Gate.begin_operation``, ``memory`` rule 3, 327j L2).
+        :class:`~.memory.WaitBudget` (``Gate.begin_operation``, ``memory`` rule 3).
         """
         self._kept = 0
         self._wait_budget = WaitBudget()
@@ -2040,7 +2040,7 @@ class _PgStore(_Store):
         The limit that held the operation's waits in the byte pool when they took its timeout (rule 3), else None.
 
         They took it when they took at least half the operation's time
-        (:func:`~.memory.waits_took_timeout`, 327j L1); a shorter wait leaves
+        (:func:`~.memory.waits_took_timeout`); a shorter wait leaves
         the timeout's own words. Read from the call's budget and its gate
         (``Gate.wait_limit``), the longer, before a cancelled operation's
         connection is dropped (its gate goes with it).
@@ -2076,15 +2076,15 @@ class _PgStore(_Store):
 
     def hand_reply(self, size: int, top_up: bool) -> Optional[Charge]:
         """
-        The reply's bytes moved from the gate's reservation to the reply, counted until its frame is written (DA-13).
+        The reply's bytes moved from the gate's reservation to the reply, counted until its frame is written.
 
         The reservation holds what the read kept (its rows' reply bytes);
         the reply costs :data:`~.charge.CHARGE_VECTOR` times its JSON while
         it is framed, so the rest is reserved first, waiting in the pool's
         line: for a reply of a page or more (``top_up``), and for any reply
-        of a read that kept rows, whatever its size (327j L6: a reply under a
-        page was handed over at what the gate held, up to 1.25 times its size
-        uncounted). A write's reply (no rows read) under a page is handed
+        of a read that kept rows, whatever its size (a reply under a page
+        handed over at what the gate held would leave up to 1.25 times its
+        size uncounted). A write's reply (no rows read) under a page is handed
         over at what the gate holds: a few hundred bytes, and never refused
         after its commit. A read on a gate the cancel closed (``sever``) gets
         no top-up from its dead holder and is refused, never answered with its
@@ -2113,7 +2113,7 @@ class _PgStore(_Store):
 
     def keep_retained(self) -> None:
         """
-        The connection's grown buffer counted until the handle's transaction ends, taken through the gate (Doors Audit H2).
+        The connection's grown buffer counted until the handle's transaction ends, taken through the gate.
 
         At its largest: a later row as large or smaller adds nothing; a larger one adds the difference. Waits in
         the pool's line within the operation's time, as a reply's top-up does.
@@ -2293,7 +2293,7 @@ class _PgStore(_Store):
         ``shape.running`` False, each row is held to the cap alone). No row
         is held back by the cap, so a ``FETCH`` that reaches past the crossing
         row returns at once with a few bytes a row, never scanning the rest
-        of the result for rows that would not come (Egres, round 4). Rows
+        of the result for rows that would not come. Rows
         ``shape.keep`` leaves out are neither sent nor counted. Each row's
         last column, the guard's flag, is stripped by position; the first
         flagged row is refused as it arrives, and the raise leaves this
@@ -2339,7 +2339,7 @@ class _PgStore(_Store):
                 for row in batch:
                     *values, over = row
                     # libpq received the row whole, whatever follows: its size decides whether the connection is
-                    # kept (Doors Audit H2)
+                    # kept
                     self.note_received(wire_length(values))
                     if over:
                         raise DoorQueryFailure(
@@ -3036,14 +3036,14 @@ class VectorBackend:
             try:
                 body = handler(args)
                 size = _bounded_size(body)
-                # DA-13 (M6): the reply's bytes stay counted until its frame is written, at what framing it costs;
+                # The reply's bytes stay counted until its frame is written, at what framing it costs;
                 # a reply of a page or more waits for the rest of its charge first
                 charge = self._store.hand_reply(int(CHARGE_VECTOR * size), size >= _TOP_UP_BYTES)
             except BaseException as exc:
                 failure = exc
             if self._store.in_transaction and self._store.received_large():
                 # Inside the handle's transaction the connection cannot go, answered or refused: its grown buffer
-                # stays counted until the transaction ends (Doors Audit H2); a pool that cannot count it ends the
+                # stays counted until the transaction ends; a pool that cannot count it ends the
                 # transaction, the connection dropped below, and an answer that had none is refused for it
                 try:
                     self._store.keep_retained()
@@ -3068,7 +3068,7 @@ class VectorBackend:
             elif drop_now or (not self._store.in_transaction and self._store.received_large()):
                 # The connection received a row past DROP_CONNECTION_AFTER_ROW_BYTES, answered or refused, and no
                 # transaction of the handle's holds it (or this one could not be kept counted): libpq's input buffer
-                # kept that row's size, so the connection goes and the next operation reconnects (Doors Audit H2)
+                # kept that row's size, so the connection goes and the next operation reconnects
                 self._store.drop_connection()
                 if drop_now:
                     # The transaction ended with the connection: what it learned of its collections goes too
@@ -3265,7 +3265,7 @@ class VectorBackend:
                     body['count'] = 0
                 return body
             if with_count:
-                # A table that is not shaped like a collection is not counted, in words (review 327i LOW 10)
+                # A table that is not shaped like a collection is not counted, in words
                 store.check_shape(cur, collection, 'count')
             dims, model, setup_rows, recorded = self._setup_facts(cur, collection)
             metric = recorded or self._ensured_metric.get(collection.lower())
@@ -3467,7 +3467,7 @@ class VectorBackend:
         store = self._store
         try:
             with store.transaction(write=True) as cur:
-                # A table that is not shaped like a collection is refused, in words (review 327i LOW 10)
+                # A table that is not shaped like a collection is refused, in words
                 if store.exists(cur, collection):
                     store.check_shape(cur, collection, 'drop')
                 store.drop(cur, collection)

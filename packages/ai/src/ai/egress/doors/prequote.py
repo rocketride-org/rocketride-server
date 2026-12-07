@@ -22,11 +22,11 @@
 # =============================================================================
 
 """
-Large bound lists written by the door itself, in chunks, as psycopg2 writes them (Doors Audit DA-11, Status).
+Large bound lists written by the door itself, in chunks, as psycopg2 writes them.
 
 psycopg2 writes a bound list (``ARRAY[...]``) in one C call that holds the
-interpreter for all of it: one execute of ``[[0] * 30_000_000]`` held it for
-19.5 s, and every other tenant's door call in the process waited. A list
+interpreter for all of it, so every other tenant's door call in the process
+would wait for a large one. A list
 with :data:`PREQUOTE_ELEMENTS` elements or more (counted through nested
 lists) is written here instead, in Python, element by element, giving up the
 interpreter every :data:`PREQUOTE_CHUNK` elements and looking at the
@@ -46,7 +46,7 @@ byte equality.
 Nothing is refused for its size: a list costs its own operation its own
 time, within its deadline, and no other operation any. Every step yields and
 looks at the deadline at the same pace, the NULL-literal pass (one pass,
-bottom-up, no recursion) as much as the writing (Review 327i M3). A list
+bottom-up, no recursion) as much as the writing. A list
 nested past :data:`MAX_LIST_DEPTH` levels (PostgreSQL's array dimensions) is
 refused in words before anything is written, at any size.
 """
@@ -142,7 +142,7 @@ def _number(value: Any) -> str:
 
 #: The most levels a bound list may nest: a PostgreSQL array has at most 6 dimensions (MAXDIM), so a deeper list can
 #: never be taken by the server. Checked before anything is written or sent, on every bound list whatever its size
-#: (:func:`prequote_values`), without recursion, so no depth reaches the interpreter's recursion limit (Review 327i M3).
+#: (:func:`prequote_values`), without recursion, so no depth reaches the interpreter's recursion limit.
 MAX_LIST_DEPTH = 6
 
 #: The words of a list past :data:`MAX_LIST_DEPTH`.
@@ -185,7 +185,7 @@ def _null_lists(value: List[Any], tick: Callable[[], None]) -> Set[int]:
     psycopg2's rule, at each list: non-empty, and each element NULL or a
     list it writes that way (an empty list inside makes it ``ARRAY[...]``).
     The pass visits each element once, bottom-up, with no recursion
-    (Review 327i M3: the earlier scan ran again at every nesting level, with
+    (an earlier scan ran again at every nesting level, with
     no deadline), calling ``tick`` at each element and refusing a list past
     :data:`MAX_LIST_DEPTH`.
 
@@ -241,8 +241,8 @@ def prequote(value: List[Any], connection: Any, check: Callable[[], None]) -> Pr
 
     written = [0]
     plain = [True]
-    # The whole list's pieces, joined a chunk at a time into ``done`` (Doors Audit: one join of 30 million pieces
-    # held the interpreter for about a second; a chunk's join is short, and the last join is of a few thousand)
+    # The whole list's pieces, joined a chunk at a time into ``done`` (one join of every piece would hold the
+    # interpreter for all of them; a chunk's join is short, and the last join is of a few thousand)
     pieces: List[bytes] = []
     done: List[bytes] = []
 

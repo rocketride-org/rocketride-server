@@ -37,7 +37,7 @@ Three rule families, applied per the design:
   ever grows to hold one. A write is a write of graph data (CREATE, MERGE,
   SET, DELETE, REMOVE clauses), never a licence to call Postgres: on develop
   the raw path ran ``pg_catalog.query_to_xml('<any SQL>', ...)`` as the
-  connection's role and committed it (Status's review 327i H1).
+  connection's role and committed it.
 - **Read-only rule** — safe path only. Write clauses are rejected here
   before translation; the true guard against writes is the read-only
   transaction the node runs safe queries in (server-side, like FalkorDB's

@@ -178,7 +178,7 @@ async def authorize_door(
     target = door_target(control, caller, scope, str(word or ''), door, limits)
 
     # Step 3: the account's decision on the target, on every request; every denial is audited, and a named-team
-    # allow once per binding and target in the window (C23, M5)
+    # allow once per binding and target in the window (C23)
     decision = await account.authorize_door_target(target)
     reason = str(getattr(decision, 'reason', '') or '')
     if not decision:
@@ -188,8 +188,8 @@ async def authorize_door(
             reason or 'denied',
         )
     if target['how'] == 'named_team' and not await _audit_allow(account, correlation_id, target, reason):
-        # An allow on another team's data that cannot be recorded is refused (fail closed, Status on Doors Audit's
-        # report); nothing is remembered, so the next request tries the audit again and is refused until one is
+        # An allow on another team's data that cannot be recorded is refused (fail closed); nothing is
+        # remembered, so the next request tries the audit again and is refused until one is
         # written. A denial's audit failure changes nothing: it is a denial either way
         raise DoorTargetRefused(f'the {door} door: {AUDIT_UNWRITTEN}', AUDIT_UNAVAILABLE)
     return target
@@ -204,9 +204,9 @@ async def _audit_allow(account: Any, correlation_id: Any, target: Dict[str, Any]
     """
     Whether a named-team allow stands on a durable audit row: one already written in the window, or one written now.
 
-    The allow is remembered only AFTER its row is written (Status's review
-    327i M3: remembered before, a request racing a failing write saw the key
-    and went through with no row). Requests that race the first write of a
+    The allow is remembered only AFTER its row is written (remembered
+    before, a request racing a failing write saw the key and went through
+    with no row). Requests that race the first write of a
     key on the same event loop wait on that one write and share its outcome,
     so they write one row; a request on another loop writes its own. Expired
     entries are dropped first; past :data:`AUDIT_ALLOW_MAX` the oldest goes.

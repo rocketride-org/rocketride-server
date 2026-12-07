@@ -1075,7 +1075,7 @@ class AccountBase(ABC):
 
     async def person_teams(self, org_id: str, user_id: str) -> List[Dict[str, Any]]:
         """
-        A person's teams in an org, as their own session would list them (Rod's items 1/2).
+        A person's teams in an org, as their own session would list them.
 
         Called by the doors (``door_scope.resolve_door_scope_live``) for a
         person's own run with no caller (a schedule, a listener, a scan) that

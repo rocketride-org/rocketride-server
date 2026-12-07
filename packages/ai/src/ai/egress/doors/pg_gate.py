@@ -44,7 +44,7 @@ and nothing inside libpq can stop that. So every door PostgreSQL connection
    Windows; elsewhere without ``SO_REUSEADDR``/``SO_REUSEPORT``), so no
    other socket of any user can bind the gate's own address (127.0.0.1 and
    its port) and answer the door's own libpq. Another process CAN bind the
-   wildcard address on the same port (0.0.0.0:<port>, Doors Audit DA-10),
+   wildcard address on the same port (0.0.0.0:<port>),
    but a connection to 127.0.0.1 goes to the more specific bind, the gate's,
    so the wildcard listener is never the one libpq reaches. Measured by Doors
    Audit on Windows 11 (build 10.0.26300): with another process listening on
@@ -105,7 +105,7 @@ and nothing inside libpq can stop that. So every door PostgreSQL connection
      ReadyForQuery. A kept row's stays until the door settles it to what it
      holds (:meth:`Gate.settle`), on a gate that ended by itself too (the
      database closed its side after the rows): the door hands it to its
-     reply or gives it back, and its close gives back the rest (DA-13).
+     reply or gives it back, and its close gives back the rest.
    - **CopyData**: charged the same; past the budget, or a pool wait past
      its bound, the session closes.
    - **NoticeResponse**: each field kept to 8 KiB (and the whole notice to
@@ -265,13 +265,13 @@ MAX_NULL_ROWS = 1
 #: more closes the session, so a 7-byte row declaring 65,535 columns never becomes a 256 KiB NULL row.
 MAX_COLUMNS = 1664
 
-#: A pass-mode column longer than this is forwarded NULL (E-C4).
+#: A pass-mode column longer than this is forwarded NULL.
 PASS_COLUMN = 1024
 
-#: A DataRow's charge against its cycle: its wire bytes, against this many times the reply bytes armed (E-C6).
+#: A DataRow's charge against its cycle: its wire bytes, against this many times the reply bytes armed.
 WIRE_FACTOR = 1.5
 
-#: What a forwarded DataRow or CopyData reserves from the byte pool: this many times its length (E-C7).
+#: What a forwarded DataRow or CopyData reserves from the byte pool: this many times its length.
 RESERVE_FACTOR = 3
 
 #: What a DataRow reserves besides, per column: libpq's own cost of one (its PGresAttValue), so a row of many NULL
@@ -294,13 +294,13 @@ def row_charge(wire: int, columns: int) -> int:
     return max(base, base + COLUMN_COST * max(0, int(columns)))
 
 
-#: The reply bytes of a cycle no arm reached: the cap, never unlimited (E-C5).
+#: The reply bytes of a cycle no arm reached: the cap, never unlimited.
 DEFAULT_REPLY_BYTES = MAX_RESULT_BYTES
 
 #: Seconds a pool wait may take in a cycle armed with no deadline (and in one no arm reached).
 DEFAULT_POOL_WAIT = MAX_EXECUTE_TIMEOUT
 
-#: Seconds a door thread waits for the gate's loop past its reservation's own bound (:meth:`Gate.reserve`, 327j M6):
+#: Seconds a door thread waits for the gate's loop past its reservation's own bound (:meth:`Gate.reserve`):
 #: a loop that stopped and was never closed runs nothing queued on it, so the answer that never comes is a refusal.
 RESERVE_GRACE = 1.0
 
@@ -614,7 +614,7 @@ class _Config:
         host_seconds: Seconds one host's login may take (libpq's connect_timeout is per host).
         total_seconds: Seconds the whole connect may take (the listener's deadline).
         hosted: True on the hosted server: a host with a public address is
-            reached over ``verify-full`` whatever the DSN's sslmode (R75; D5,
+            reached over ``verify-full`` whatever the DSN's sslmode (R75,
             :meth:`Gate._hosted_tls`).
         tls_params: The DSN's parameters, for that stricter context (its
             certificate files are read when a host needs it, never otherwise).
@@ -686,7 +686,7 @@ def _operator_roots() -> OperatorRoots:
 
 
 #: Whether this process is the hosted server (:func:`set_hosted`): every gate opened then reaches a host with a
-#: public address over verify-full, as the login lane does (R75; D5). None, never said (a gate opened before the
+#: public address over verify-full, as the login lane does (R75). None, never said (a gate opened before the
 #: egress service started, by a test seam, another start order, or a doors service started without it), FAILS
 #: CLOSED: the gate takes the hosted rule (:func:`hosted_rule`). Only an explicit False is the lenient one.
 _HOSTED: Optional[bool] = None
@@ -847,7 +847,7 @@ def read_config(dsn: str, connect_timeout: Optional[float], *, hosted: bool = Fa
         connect_timeout: The door's connect timeout, per host as libpq applies it; None takes the DSN's
             (:func:`_connect_seconds`).
         hosted: True on the hosted server: a host with a public address is reached over ``verify-full``
-            whatever the DSN's sslmode, as the login lane reaches it (R75; D5). Its addresses are known only
+            whatever the DSN's sslmode, as the login lane reaches it (R75). Its addresses are known only
             at the connect, so the rule is applied there (:meth:`Gate._hosted_tls`).
 
     Returns:
@@ -1040,8 +1040,8 @@ class _Runner:
                 gates = list(self.gates)
             for gate in gates:
                 # Each door may still hold its statement's rows: what each gate holds stays counted until its door's
-                # release, settle, hand-over or close gives it back (DA-13). A gate its door closed already (its
-                # _let_go queued on this loop, never to run) gives everything back now (327j M6)
+                # release, settle, hand-over or close gives it back. A gate its door closed already (its
+                # _let_go queued on this loop, never to run) gives everything back now
                 gate._die(keep=not getattr(gate, '_closing', False))
 
     def add(self, gate: 'Gate') -> None:
@@ -1138,11 +1138,11 @@ class _DaemonExecutor(concurrent.futures.Executor):
 #: The gate's daemon threads (:class:`_DaemonExecutor`).
 _EXECUTOR = _DaemonExecutor(GATE_WORKERS, f'{GATE_THREAD}-worker')
 
-#: Guards every gate's prepaid credit (DA-13, ``Gate.prepay``): set by the door's thread, taken on the gate's loop.
+#: Guards every gate's prepaid credit (``Gate.prepay``): set by the door's thread, taken on the gate's loop.
 _CREDIT_LOCK = threading.Lock()
 
 #: The numbers of gates given no party of their own (``gate/<n>``): each once in the process, never ``id()``,
-#: which a later gate may reuse while bytes of an earlier one are still counted under it (review 327i, L3).
+#: which a later gate may reuse while bytes of an earlier one are still counted under it.
 _GATE_NUMBERS = itertools.count(1)
 
 
@@ -1369,7 +1369,7 @@ class Gate:
         self._expiry: Optional[asyncio.TimerHandle] = None
         self._matched = False
         self._ended = False
-        # The door closed it (close): a loop that dies before its _let_go runs gives everything back (327j M6)
+        # The door closed it (close): a loop that dies before its _let_go runs gives everything back
         self._closing = False
         # The connections being read now, oldest first (MAX_LISTENER_STRANGERS), and the matched one's task
         self._strangers: Dict[asyncio.StreamWriter, None] = {}
@@ -1548,7 +1548,7 @@ class Gate:
         own (:meth:`reserve`) and the relay's for each row, every statement
         and FETCH of the operation, draws on ``RR_DOORS_POOL_WAIT`` seconds
         in all; what earlier operations waited is forgotten. The operation's
-        own budget (327j L2) is shared by every gate it uses, one opened
+        own budget is shared by every gate it uses, one opened
         mid-operation too; None gives this gate a budget of its own. Returns
         at once (any thread).
 
@@ -1587,7 +1587,7 @@ class Gate:
         progress, its cursor's page; 0 for rows passed over): what arrived
         beyond them (rows dropped, the PGresult's text) is given back. It
         never raises the reservation. A gate that ended by itself still
-        holds what it held (DA-13), so this settles it the same way.
+        holds what it held, so this settles it the same way.
 
         Args:
             held: The bytes the operation holds.
@@ -1601,7 +1601,7 @@ class Gate:
 
     def prepay(self, size: int) -> None:
         """
-        Let the next DataRows draw up to ``size`` of what this connection already holds, instead of new pool bytes (DA-13).
+        Let the next DataRows draw up to ``size`` of what this connection already holds, instead of new pool bytes.
 
         The door reserves a large row whole at its first part
         (:meth:`reserve`); while its parts arrive, they cost the row's
@@ -1623,7 +1623,7 @@ class Gate:
 
     def reserve(self, size: int, deadline: Optional[float] = None) -> bool:
         """
-        Reserve ``size`` more bytes for this connection, waiting in the pool's line; blocks the caller (DA-13).
+        Reserve ``size`` more bytes for this connection, waiting in the pool's line; blocks the caller.
 
         The door calls it from its worker thread when a chunked row's first
         part arrives, with the row's cost (:func:`~.charge.row_charge`),
@@ -1633,7 +1633,7 @@ class Gate:
         which the relay's waits for the row's parts draw on too
         (:meth:`begin_operation`).
 
-        A loop that is gone answers nothing (327j M6): one that died, or
+        A loop that is gone answers nothing: one that died, or
         stopped and was never closed, runs no coroutine queued on it and
         raises nothing. So a loop not running is a refusal at once, and the
         door thread waits for the loop's answer no longer than the wait's own
@@ -1680,7 +1680,7 @@ class Gate:
 
     def hand_over(self, size: int) -> Optional[Charge]:
         """
-        Move up to ``size`` of this connection's bytes to a reply's charge (DA-13); None when it holds none.
+        Move up to ``size`` of this connection's bytes to a reply's charge; None when it holds none.
 
         The bytes stay counted under the same org, person and owner until the
         charge is released (the reply's frame written): a reply outlives the
@@ -1713,7 +1713,7 @@ class Gate:
         already ended too.
 
         A loop that cannot take the close gives everything back on the
-        calling thread (327j M6): one already gone, and one that stops right
+        calling thread: one already gone, and one that stops right
         after the close is queued on it (it then never runs, and its dying
         thread finds the gate closing: :class:`_Runner`).
         """
@@ -2097,7 +2097,7 @@ class Gate:
 
     async def _hosted_tls(self, config: _Config, candidate: Upstream, addresses: List[str]) -> Upstream:
         """
-        One host's TLS policy under the login lane's hosted rule (R75; D5): :meth:`TlsPolicy.mode_for`.
+        One host's TLS policy under the login lane's hosted rule (R75): :meth:`TlsPolicy.mode_for`.
 
         On the hosted server a host with any public address is reached over
         ``verify-full`` whatever the DSN's sslmode, its name checked against
@@ -2409,9 +2409,9 @@ class Gate:
         wait of it together (:meth:`begin_operation`), the earlier; a short pool's sweep runs on
         the gate's own daemon threads (:data:`_EXECUTOR`), never the loop's
         default executor, and the wait never waits for it (those threads
-        also resolve hosts and derive SCRAM keys: review 327i, M1).
+        also resolve hosts and derive SCRAM keys).
 
-        A row the door reserved whole at its first part (DA-13) pays for its
+        A row the door reserved whole at its first part pays for its
         parts from what it reserved (:meth:`prepay`): they never wait in the
         pool's line behind others while the row holds its own reservation.
         """
@@ -2423,7 +2423,7 @@ class Gate:
         return await self._memory.reserve(self._holder, size, cycle.deadline, executor=_EXECUTOR)
 
     def _take_credit(self, size: int) -> bool:
-        """Take ``size`` from what the door prepaid for its row's parts, when that covers it (DA-13)."""
+        """Take ``size`` from what the door prepaid for its row's parts, when that covers it."""
         with _CREDIT_LOCK:
             credit = getattr(self, '_credit', 0)
             if credit < size:
@@ -2672,7 +2672,7 @@ class Gate:
 
         The holder is ended in the pool first of all (H1): its waiters leave
         the queue and nothing is granted to it again. What it holds stays
-        counted (DA-13): the door may still hold the statement's rows (the
+        counted: the door may still hold the statement's rows (the
         database closed its side after them), and gives the bytes back, or
         hands them to its reply, as it would on a live gate
         (:meth:`settle`, :meth:`release`, :meth:`hand_over`); its
@@ -2756,7 +2756,7 @@ def _keepalives(writer: asyncio.StreamWriter, settings: Dict[str, int]) -> None:
     An option the platform lacks or refuses is skipped, whatever it raises
     (Windows may refuse a TCP_KEEP* value an older stack does not take, as
     ``OSError`` or otherwise): a keepalive is a nicety, and its failure must
-    never stop the login or the cancel it was set for (Doors Audit, live (d)).
+    never stop the login or the cancel it was set for.
     """
     try:
         sock = writer.get_extra_info('socket')

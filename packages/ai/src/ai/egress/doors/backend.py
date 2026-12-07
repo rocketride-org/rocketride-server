@@ -114,8 +114,7 @@ KINDS = (
 #
 # Each limit is one constant here, and each overflow is refused in words that
 # name the limit and its value, never cut silently. Several sit below what a
-# node accepted before the doors (Status put them to Rod as one question,
-# 2026-12-04); each answer is a change to one line here. The open-transaction
+# node accepted before the doors; each is a change to one line here. The open-transaction
 # cap (C13) is database.MAX_OPEN_TRANSACTIONS; the graph door's own timeout
 # ceiling is graph.MAX_GRAPH_TIMEOUT (600, rocketride_graph's maximum).
 
@@ -125,10 +124,10 @@ MAX_ROWS = 25000
 #: Bytes one result may hold (C15); past it the result fails as an overflow and its unit is rolled back.
 MAX_RESULT_BYTES = 64 * 1024 * 1024
 
-#: A row this large or larger, received whole on a connection, has it dropped once its operation ends
-#: (Doors Audit, H2 on 327). libpq's input buffer doubles to hold the largest single message a connection
-#: receives and never shrinks while the connection lives: a 35 MB agtype value left a 64 MiB buffer behind on
-#: an idle handle, which the byte pool never counted. The graph and vector doors receive a row whole (the
+#: A row this large or larger, received whole on a connection, has it dropped once its operation ends.
+#: libpq's input buffer doubles to hold the largest single message a connection receives and never shrinks
+#: while the connection lives: a large row would leave a buffer up to twice its size behind on an idle handle,
+#: outside what the byte pool counts. The graph and vector doors receive a row whole (the
 #: database door's chunk guard never lets one message pass a part's size), so a connection that received a
 #: row past this is closed and the next operation reconnects. Below it a connection keeps at most twice
 #: this, 2 MiB, which needs no reconnect.
@@ -233,7 +232,7 @@ MAX_EXECUTE_TIMEOUT = 300.0
 #: The door's own deadline on a WRITE: every database ``execute`` (the execute path, as against the read-only path
 #: of read, explain, cursor and schema; the door does not read a statement's text to judge whether it writes, as
 #: R10 does not: a SELECT can call a function that writes), but an execute of a bare COMMIT, END, ROLLBACK or ABORT,
-#: which is the door's commit or rollback and keeps its own. None (Rod's decisions item 4 (c), 2026-12-05): no
+#: which is the door's commit or rollback and keeps its own. None, by decision: no
 #: deadline of the door's own, no watchdog, and the node's own ``timeout`` sent as its statement timeout, held to
 #: nothing of the door's (300 s when the node names none, as before). A write lives as long as its request: its
 #: binding's end, its engine's end, ``gw.close`` and the request's own end cancel it (``Backend.cancel``). A
@@ -241,8 +240,8 @@ MAX_EXECUTE_TIMEOUT = 300.0
 #: and the watchdog.
 WRITE_DEADLINE: Optional[float] = None
 
-#: The whole life of a database cursor from its open, in seconds: the pooler's ``idle_transaction_timeout``
-#: (Rod's decisions item 7 (a)). Past it the cursor is closed, and its next fetch answers ``cursor_gone`` naming
+#: The whole life of a database cursor from its open, in seconds: the pooler's ``idle_transaction_timeout``.
+#: Past it the cursor is closed, and its next fetch answers ``cursor_gone`` naming
 #: this bound; no fetch runs past it, and on PostgreSQL its transaction may sit idle only until it
 #: (``idle_in_transaction_session_timeout``), so it ends on the server even if no fetch or close ever comes.
 MAX_CURSOR_SECONDS = 600.0

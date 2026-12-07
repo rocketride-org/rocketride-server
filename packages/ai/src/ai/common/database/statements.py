@@ -222,7 +222,7 @@ keyword), on EVERY path:
   transaction, and under a transaction pooler it stays on a server connection
   the next client gets. The transaction-level forms (``pg_advisory_xact_lock``
   ...) end with the transaction and stay allowed;
-- what changes the tenant's account, in every form (Status's D23): ``ALTER
+- what changes the tenant's account, in every form: ``ALTER
   ROLE``, ``ALTER USER`` (not ``ALTER USER MAPPING FOR``, a foreign server's
   mapping), ``ALTER GROUP``, ``ALTER DATABASE``, ``DROP OWNED`` and
   ``REASSIGN OWNED``;
@@ -284,7 +284,7 @@ can still do there rests on these PostgreSQL facts:
   rest of that transaction. PgBouncer pools server connections per (database,
   user) pair, so a leaked session value could reach only later sessions of
   the same database user, and none does: every door unit and transaction
-  starts with :func:`session_reset` (RESET ALL among it, DA-12), so a session
+  starts with :func:`session_reset` (RESET ALL among it), so a session
   value lasts for the unit or transaction that set it. The bounds the door
   does not pin with ``SET LOCAL`` (the memory settings, work_mem among them,
   idle_session_timeout, transaction_timeout) are held by the refusals above
@@ -336,8 +336,8 @@ MAX_STATEMENT_CHARS = 1_000_000
 
 # ==== The rules' words =======================================================
 
-#: The session settings the database door pins with ``SET LOCAL`` first in every transaction it runs (Doors Audit
-#: (a), proven on PostgreSQL 18.3), in order, as ``(name, value as SQL)``: each one changes what the door parses,
+#: The session settings the database door pins with ``SET LOCAL`` first in every transaction it runs (proven on
+#: PostgreSQL 18.3), in order, as ``(name, value as SQL)``: each one changes what the door parses,
 #: sizes or promises, and a tenant can set ANY of them as a role default (``ALTER ROLE CURRENT_USER SET ...``),
 #: which every door session of that tenant inherits, other callers' included. ``SET LOCAL`` survives transaction
 #: pooling. standard_conforming_strings and client_encoding: how the scanner and psycopg2 read the text (review
@@ -346,7 +346,7 @@ MAX_STATEMENT_CHARS = 1_000_000
 #: door's bytea shaper reads hex. extra_float_digits: 1, the shortest text that reads back as the same float.
 #: Deliberately the node's own, never pinned: TimeZone (a timestamptz is shaped with the offset its text carries,
 #: so the instant is the same in any zone, as develop's caster read it); search_path (every name in the door's own
-#: SQL is schema-qualified, DA-1, DA-3); row_security (a semantic of the node's own data); lock_timeout (the
+#: SQL is schema-qualified); row_security (a semantic of the node's own data); lock_timeout (the
 #: node's own wait: its SQL may set it, ``SET LOCAL lock_timeout`` inside its transaction as develop allowed, and no
 #: wait outlasts the operation's time left, since every statement the door sends goes after ``SET LOCAL
 #: statement_timeout`` of that time, which ends the wait first, as a timeout, when it is the shorter; area J item
@@ -360,7 +360,7 @@ PINNED_SETTINGS: Tuple[Tuple[str, str], ...] = (
     ('DateStyle', "'ISO, MDY'"),
     ('bytea_output', "'hex'"),
     ('extra_float_digits', '1'),
-    # What PostgreSQL's BEGIN reads for the transaction it opens (Review 327i M1): bound, so no node can leave one
+    # What PostgreSQL's BEGIN reads for the transaction it opens: bound, so no node can leave one
     # for the next caller, and stated in every door opening (session_reset's SET TRANSACTION) whatever was left
     ('default_transaction_isolation', "'read committed'"),
     ('default_transaction_read_only', 'off'),
@@ -371,7 +371,7 @@ PINNED_SETTINGS: Tuple[Tuple[str, str], ...] = (
 #: (:data:`PINNED_SETTINGS`).
 BOUND_SETTINGS: FrozenSet[str] = frozenset(
     {
-        # What the door's shapers read (Doors Audit (a)): pinned first in every transaction, never changed after
+        # What the door's shapers read: pinned first in every transaction, never changed after
         'intervalstyle',
         'datestyle',
         'bytea_output',
@@ -381,7 +381,7 @@ BOUND_SETTINGS: FrozenSet[str] = frozenset(
         'transaction_read_only',
         'default_transaction_read_only',
         'transaction_isolation',
-        # Read by PostgreSQL's BEGIN, before any door statement of the next caller's transaction (Review 327i M1):
+        # Read by PostgreSQL's BEGIN, before any door statement of the next caller's transaction:
         # the isolation and DEFERRABLE a transaction opens with, and (PostgreSQL 17+) the timeout it opens under
         'default_transaction_isolation',
         'default_transaction_deferrable',
@@ -406,13 +406,13 @@ BOUND_SETTINGS: FrozenSet[str] = frozenset(
         'client_encoding',
         # How the server's scanner reads a literal (scan.l reads three settings: standard_conforming_strings,
         # backslash_quote, escape_string_warning): with them a backslash in '...' escapes, so a value psycopg2
-        # quoted could end a string early (Egres, the injection)
+        # quoted could end a string early
         'backslash_quote',
         'escape_string_warning',
         # How often the server checks that its client is still there while a statement runs (PostgreSQL 14+): the
         # database door sets it in every transaction it runs, so a statement whose client the door cut off (the
-        # watchdog's or a close's socket shut, after psycopg2's cancel did not land) is ended by the server
-        # (Status, 2026-12-05); set to 0, such a statement would run to its end
+        # watchdog's or a close's socket shut, after psycopg2's cancel did not land) is ended by the server;
+        # set to 0, such a statement would run to its end
         'client_connection_check_interval',
     }
 )
@@ -423,7 +423,7 @@ SESSION_ADVISORY_LOCKS: FrozenSet[str] = frozenset(
 )
 
 #: What the PostgreSQL doors send to clear the session they run on of every object an earlier client of the same
-#: server connection could have left (DA-12, proven behind PgBouncer in transaction mode: a held cursor, a temporary
+#: server connection could have left (proven behind PgBouncer in transaction mode: a held cursor, a temporary
 #: table that shadows a real one in an unqualified query, a prepared statement, a LISTEN, a session advisory lock),
 #: as one ``;``-chain. It is DISCARD ALL less the parts PostgreSQL refuses or the door does not want inside a
 #: transaction block: DISCARD ALL itself "cannot be executed inside a transaction block" (the DISCARD page; discard.c
@@ -435,7 +435,7 @@ SESSION_ADVISORY_LOCKS: FrozenSet[str] = frozenset(
 #: run, after the session pins and before the node's first statement, folded into the message the door already sends
 #: there; and before a COMMIT where the door sends a statement anyway, so a held cursor or a temporary table does not
 #: sit on the server connection until the pooler retires it. Every function is pg_catalog's (the node owns the
-#: search_path, DA-1). The advisory locks are released by a SELECT that returns NO row: pg_advisory_unlock_all()
+#: search_path). The advisory locks are released by a SELECT that returns NO row: pg_advisory_unlock_all()
 #: in FROM (volatile, so it runs), its void value never NULL, so ``IS NULL`` keeps no row and the planner cannot fold
 #: the test away. A row would pass through the PostgreSQL gate, which takes byte-pool memory for every DataRow (327):
 #: under memory pressure the opening message would wait the pool's bound and be flagged, where a message of SETs and
@@ -446,7 +446,7 @@ SESSION_CLEAR = (
     'DISCARD TEMP; DISCARD SEQUENCES'
 )
 
-#: The session settings back to the role's and database's defaults (DA-12, Status's ruling on Q1): a session-level
+#: The session settings back to the role's and database's defaults: a session-level
 #: SET an earlier client of the pooled server connection left (search_path above all, work_mem, row_security, a
 #: role a function set with set_config('role', ...)) never reaches this one. Sent first in every unit or transaction,
 #: after only the statement that must open it (``SET TRANSACTION READ ONLY``, ``SET LOCAL transaction_read_only =
@@ -454,7 +454,7 @@ SESSION_CLEAR = (
 #: bounds, which a RESET would undo. RESET ROLE and RESET SESSION AUTHORIZATION are named because RESET ALL skips
 #: both (GUC_NO_RESET_ALL); the door's rules refuse SET ROLE and SET SESSION AUTHORIZATION, but a function body is not
 #: scanned, and a role the tenant is a member of can be set from one. Every value it resets is one a fresh session of
-#: the role would start with, which is what the door's pins were written against (Doors Audit (a)).
+#: the role would start with, which is what the door's pins were written against.
 SESSION_RESET = 'RESET SESSION AUTHORIZATION; RESET ROLE; RESET ALL'
 
 #: The settings a transaction pooler tracks per client and libpq reads from each ParameterStatus (PgBouncer: its
@@ -479,7 +479,7 @@ _TRACKED_VALUE = re.compile(r'[\w ,:+\-./()@]*')
 
 def transaction_head(modes: Optional['TransactionModes'] = None) -> str:
     """
-    The isolation and DEFERRABLE every door transaction states, first (Review 327i M1).
+    The isolation and DEFERRABLE every door transaction states, first.
 
     psycopg2's BEGIN opens the transaction with the session's
     default_transaction_isolation and default_transaction_deferrable, read
@@ -508,7 +508,7 @@ def session_reset(
 
     Args:
         parameter_status: The pooler-tracked settings' values to set back: the database door gives those its
-            connection opened with (Review 327i L4: a node's session SET of TimeZone lasts one unit too), the
+            connection opened with (a node's session SET of TimeZone lasts one unit too), the
             vector and graph doors libpq's view; None (or a lookup that fails) sets nothing back.
         modes: The node's transaction modes for :func:`transaction_head`; None for a door transaction's own.
 
@@ -526,8 +526,8 @@ def session_reset(
     return '; '.join(parts)
 
 
-#: Functions that run a query given as text, which the door's rules never see (Egres's A3 residual: a session
-#: lock reached the server through ``query_to_xml('SELECT pg_advisory_lock(1)', ...)``). PostgreSQL's own:
+#: Functions that run a query given as text, which the door's rules never see (a session
+#: lock inside the text would reach the server unread). PostgreSQL's own:
 #: ``query_to_xml``, ``query_to_xmlschema``, ``query_to_xml_and_xmlschema`` (SQL/XML) and ``ts_stat`` (full text
 #: search). Extensions a database may have installed: ``dblink``, ``dblink_exec``, ``dblink_open``,
 #: ``dblink_send_query`` (dblink, which also reaches other databases), ``crosstab``, ``crosstab2``..``crosstab4``
@@ -1492,9 +1492,8 @@ def driver_sql(statement: Statement, params: Optional[Sequence[Any]], dialect: s
       caller sends it with no parameters, so psycopg2 leaves every ``%`` alone.
 
     On PostgreSQL a placeholder on a line after a quoted string, with only
-    whitespace and ``--`` comments between them, is refused (Egres's A3
-    residual): psycopg2 puts the value there as a quoted literal, and a
-    quoted string continued across a newline is ONE string read in the first
+    whitespace and ``--`` comments between them, is refused: psycopg2 puts
+    the value there as a quoted literal, and a quoted string continued across a newline is ONE string read in the first
     one's mode (scan.l's ``xqs``), so after ``E'a'`` the value's own ``\\'``
     would escape its quote and the rest of the value would run as code. The
     test is the scanner's own continuation rule: would a ``'`` where the
@@ -1557,8 +1556,8 @@ def driver_sql(statement: Statement, params: Optional[Sequence[Any]], dialect: s
 #: is the longest they read); the rules on calls read every token as it streams past.
 _HEAD_TOKENS = 8
 
-#: Tokens the wire re-check reads between giving up the interpreter (Doors Audit, Status: a frame-sized bound array
-#: was some 20 million tokens, about 37 s of scanning in one call). The check runs on a door worker: every this
+#: Tokens the wire re-check reads between giving up the interpreter (a frame-sized bound array
+#: is millions of tokens, a long scan for one call). The check runs on a door worker: every this
 #: many tokens it sleeps for zero seconds, which hands the interpreter to any other thread waiting for it, and looks
 #: at its operation's deadline. A long check costs its own operation its own time, nobody else's, and nothing is
 #: refused for its length (bound lists of numbers never reach it at all: wire_check_values).
@@ -1585,7 +1584,7 @@ def _plain(value: Any) -> bool:
 
 def wire_check_values(values: Any) -> Any:
     """
-    The bound values as the wire re-check reads them: each list of only numbers, bools and NULLs stood in for by one element (DA, Status).
+    The bound values as the wire re-check reads them: each list of only numbers, bools and NULLs stood in for by one element.
 
     psycopg2 writes a list as ``ARRAY[...]`` of its elements and a number,
     bool or NULL as plain digits or words: nothing in such a list can open a
@@ -1639,7 +1638,7 @@ def one_wire_statement(
     text, a second statement, another statement than the one judged, or
     anything :func:`refuse_statement`'s rules refuse on the same path (a
     session lock, a query run from text) is refused before anything is sent
-    (Egres's A3 residual: a value that continued a string ran a lock as code).
+    (a value that continued a string would be read as code).
 
     The text is not held to :data:`MAX_STATEMENT_CHARS` (bound values make it
     longer). It is read once, by the full scanner, with no token kept but
@@ -1660,7 +1659,7 @@ def one_wire_statement(
         rules: Whether the door's rules run on the wire text (the doors' paths, True). False is the CHECK ONLY:
             one statement, its first keyword the one read, text the scanner reads; nothing of the door's rules
             (transaction control, bound settings, EXECUTE, set_config, query-text functions, session locks).
-            R10's customer-database connections call it so (Status): on a customer's own database those
+            R10's customer-database connections call it so: on a customer's own database those
             statements are the customer's business, and R10 never ran the door's rules.
         deadline: When the operation's time ends, on ``clock``; None for no deadline.
         clock: The clock ``deadline`` is on.
@@ -1913,7 +1912,7 @@ def _row_size() -> str:
 
 def _op(symbol: str) -> str:
     """
-    An operator of the door's own SQL, named in pg_catalog: ``OPERATOR(pg_catalog.<symbol>)`` (Doors Audit DA-1).
+    An operator of the door's own SQL, named in pg_catalog: ``OPERATOR(pg_catalog.<symbol>)``.
 
     A node owns its session's search_path and may create operators in its
     own schema: ``CREATE OPERATOR public.<= ...`` with ``SET search_path =
@@ -1928,7 +1927,7 @@ def _op(symbol: str) -> str:
 
 def _text_of(value: str) -> str:
     """
-    A column's text as the wire carries it, for its size: ``pg_catalog.format('%s', value)`` (Doors Audit DA-3).
+    A column's text as the wire carries it, for its size: ``pg_catalog.format('%s', value)``.
 
     The guards measured each column as ``value::text``. For a type the node
     owns (a composite, an enum), that cast is a ``pg_cast`` entry the node
@@ -2026,8 +2025,8 @@ def null_guard(
 
     The lookahead is a SUM over a sliding frame, not a max: ``sum`` has an
     inverse transition, so PostgreSQL slides the frame in constant time per
-    row (a ``max`` frame is recomputed for each row: about K times the work,
-    Egres measured 100x on 25,000 rows). The next FETCH of k rows, k no more
+    row (a ``max`` frame is recomputed for each row: about K times the work).
+    The next FETCH of k rows, k no more
     than K (or M), holds no more than that frame's sum.
 
         <inner> = SELECT rr_q.rr_1_<s>, ..., COALESCE(octet_length(format('%s', rr_q.rr_1_<s>))::int8, 0) + ...
@@ -2099,7 +2098,7 @@ def guarded_query(statement: Statement, count: int, *, cap: int, suffix: str, ah
 
 def chunk_guard(source: str, count: int, *, cap: int, chunk: int, suffix: str, padded: Iterable[int] = ()) -> str:
     """
-    A SELECT of ``source``'s rows in which every row on the wire is bounded, with nothing buffered ahead (Egres R9).
+    A SELECT of ``source``'s rows in which every row on the wire is bounded, with nothing buffered ahead.
 
     For a result read page by page with no cap on its total (the door's own
     cursor, a node's DECLARE). Each source row is sent as:
@@ -2140,7 +2139,7 @@ def chunk_guard(source: str, count: int, *, cap: int, chunk: int, suffix: str, p
     buffers nothing ahead. A FETCH's own result is another matter: PostgreSQL
     runs FETCH as a utility statement and keeps its whole result in the
     portal's store under work_mem, spilling past it; the database door sizes
-    each FETCH to stay under work_mem (Egres, round 10). A whole row also
+    each FETCH to stay under work_mem. A whole row also
     carries its size (``rr_row_<s>``, NULL on a part), the reader's measure
     for that sizing. Each ``OFFSET 0`` keeps its level from being pulled up into
     the next: the node's query is evaluated once per source row (a volatile
@@ -2150,8 +2149,8 @@ def chunk_guard(source: str, count: int, *, cap: int, chunk: int, suffix: str, p
     read-only transaction and a hot standby all run it.
 
     The size is each column's ``octet_length(format('%s', value))``: its
-    output function's text, which no node can replace (:func:`_text_of`,
-    DA-3); a bpchar's own octet_length, padding included, for the ``padded``
+    output function's text, which no node can replace (:func:`_text_of`);
+    a bpchar's own octet_length, padding included, for the ``padded``
     positions, 0-based. As the null guard measures it.
 
     Args:
@@ -2174,7 +2173,7 @@ def chunk_guard(source: str, count: int, *, cap: int, chunk: int, suffix: str, p
     sized, held, spread = f'rr_s_{suffix}', f'rr_t_{suffix}', f'rr_u_{suffix}'
     chunk, cap = int(chunk), int(cap)
     # Level 1: the node's query once a row (OFFSET 0), then each row's size once
-    # Every operator in pg_catalog (_op, DA-1); the OPERATOR() form's generic precedence is parenthesised away
+    # Every operator in pg_catalog (_op); the OPERATOR() form's generic precedence is parenthesised away
     plus, minus, times, div = _op('+'), _op('-'), _op('*'), _op('/')
     eq, gt, le, cat = _op('='), _op('>'), _op('<='), _op('||')
     size = f' {plus} '.join(
@@ -2326,7 +2325,7 @@ _AFTER_FROM: FrozenSet[str] = frozenset(
 
 def _simply_updatable(statement: Statement, query: int) -> bool:
     """
-    Whether a cursor's query MAY be simply updatable, so ``UPDATE ... WHERE CURRENT OF`` works on it (Status, H2).
+    Whether a cursor's query MAY be simply updatable, so ``UPDATE ... WHERE CURRENT OF`` works on it.
 
     PostgreSQL's rule: a SELECT from one table (or a simple view on one),
     with no join, GROUP BY, HAVING, DISTINCT, window, aggregate or set
@@ -2839,8 +2838,8 @@ def _ends_transaction(statement: Statement) -> bool:
 _ALTER_DEFAULTS: FrozenSet[str] = frozenset({'role', 'user', 'database', 'system'})
 
 
-#: The statements that change the tenant's account, refused in every form on the door's shared server (Status's
-#: D23): ALTER ROLE, ALTER USER and ALTER GROUP (its alias), ALTER DATABASE, and the two the tenant role can run
+#: The statements that change the tenant's account, refused in every form on the door's shared server:
+#: ALTER ROLE, ALTER USER and ALTER GROUP (its alias), ALTER DATABASE, and the two the tenant role can run
 #: of its neighbours, DROP OWNED and REASSIGN OWNED. Verified as a hosted-shaped tenant role on PostgreSQL 18.3 (no
 #: SUPERUSER, CREATEROLE or CREATEDB, owning no database, member of no role): it runs ALTER ROLE / USER ... SET,
 #: RESET, IN DATABASE ... SET and PASSWORD on itself, DROP OWNED BY itself and REASSIGN OWNED BY itself TO itself;
@@ -2873,9 +2872,9 @@ def _changes_account(statement: Statement) -> Optional[str]:
     database (refuse_statement), so no body the rules do not read runs them.
 
     ``ALTER USER MAPPING FOR ...`` is no ALTER USER: it changes the options of
-    the caller's mapping to a foreign server, not the account (Review 327j
-    L2), and no rule of the door's refuses it. PostgreSQL reads it so only
-    with FOR after MAPPING; ``ALTER USER mapping SET ...`` alters a role
+    the caller's mapping to a foreign server, not the account, and no rule
+    of the door's refuses it. PostgreSQL reads it so only with FOR after
+    MAPPING; ``ALTER USER mapping SET ...`` alters a role
     named mapping, and is refused.
 
     Args:
@@ -2912,7 +2911,7 @@ def _alters_bound_default(statement: Statement) -> Optional[str]:
     return None
 
 
-#: The memory settings (Status's D12), refused in the words that say whose they are.
+#: The memory settings, refused in the words that say whose they are.
 _MEMORY_SETTINGS: FrozenSet[str] = frozenset(
     {'work_mem', 'hash_mem_multiplier', 'maintenance_work_mem', 'temp_buffers', 'logical_decoding_work_mem'}
 )
@@ -2935,7 +2934,7 @@ _ROUTINE_WORDS: Dict[str, FrozenSet[str]] = {
 
 def _routine_sets_bound(statement: Statement) -> Optional[str]:
     """
-    Whether a function's or procedure's own SET clause names a bound setting; its words when it does (Review 327j M2).
+    Whether a function's or procedure's own SET clause names a bound setting; its words when it does.
 
     ``CREATE FUNCTION big() ... SET work_mem = '1GB' AS '...'`` (and ``ALTER
     FUNCTION big() SET work_mem = '1GB'``) makes every call of it run under
@@ -3018,7 +3017,7 @@ def _changes_bounds(statement: Statement) -> Optional[str]:
     # Step 1: DISCARD, in any form, resets the session under the door
     if first == 'discard':
         return 'DISCARD resets the session the door runs on.'
-    # Step 1a: the tenant's account itself, in every form (Status's D23)
+    # Step 1a: the tenant's account itself, in every form
     account = _changes_account(statement)
     if account is not None:
         return account
@@ -3026,7 +3025,7 @@ def _changes_bounds(statement: Statement) -> Optional[str]:
     # standard_conforming_strings off by default makes psycopg2 quote for the other lexing)
     if first == 'alter' and statement.word(1) in _ALTER_DEFAULTS:
         return _alters_bound_default(statement)
-    # Step 1c: a function's or procedure's own SET clause holds while it runs, past the door's bounds (Review 327j M2)
+    # Step 1c: a function's or procedure's own SET clause holds while it runs, past the door's bounds
     routine = _routine_sets_bound(statement)
     if routine is not None:
         return routine
@@ -3072,7 +3071,7 @@ def _call_refusal(sql: str, tokens: Iterable[Tuple[int, int, int]], nested: bool
     bound setting or no plain literal at all. In a CREATE or ALTER, any of
     those functions named after ``=`` with no ``(`` (``SFUNC = set_config``,
     ``FINALFUNC = pg_catalog.pg_advisory_lock``) is refused too: the database
-    calls it itself, with arguments no rule reads (Review 327j M2). The
+    calls it itself, with arguments no rule reads. The
     tokens are read once and never kept, so the wire text of
     :func:`one_wire_statement` is read in flat memory.
 
@@ -3098,7 +3097,7 @@ def _call_refusal(sql: str, tokens: Iterable[Tuple[int, int, int]], nested: bool
         kind, start, end = token
         mark = sql[start:end] if kind == _U else ''
         # A refused function named with no call (SFUNC = set_config): the database calls it with arguments no rule
-        # reads (Review 327j M2)
+        # reads
         if referenced:
             if mark not in ('(', '.'):
                 return _support_words(referenced)
@@ -3160,7 +3159,7 @@ def _call_refusal(sql: str, tokens: Iterable[Tuple[int, int, int]], nested: bool
 
 #: Whether set_config whose first argument is not one plain string literal is refused on every path: its setting
 #: could be a bound one the door cannot read (the standard_conforming_strings injection). A loss only for a dynamic
-#: setting name; Rod's decisions item 57 may reverse it: then False, and only a literal naming a bound setting is
+#: setting name; a later decision may reverse it: then False, and only a literal naming a bound setting is
 #: refused (a dynamic name then reaches the server, where a bound one is still overridden by the door's SET LOCAL
 #: pins in every transaction and refused at the connect if it outlives one).
 SET_CONFIG_UNREAD_REFUSED = True
@@ -3202,7 +3201,7 @@ def _query_text_words(name: str) -> str:
 #: The functions the call rules refuse, which a CREATE or ALTER may also name without calling them, as a function
 #: the database calls itself (an aggregate's SFUNC, FINALFUNC, COMBINEFUNC, SERIALFUNC, DESERIALFUNC, MSFUNC,
 #: MINVFUNC or MFINALFUNC, an operator's FUNCTION, RESTRICT or JOIN): set_config, the session-level advisory locks,
-#: and the functions that run a query given as text (Review 327j M2).
+#: and the functions that run a query given as text.
 _CALLED_FUNCTIONS: FrozenSet[str] = frozenset(
     {'set_config'} | SESSION_ADVISORY_LOCKS | QUERY_TEXT_FUNCTIONS | frozenset(_QUERY_TEXT_BY_ARITY)
 )
@@ -3383,7 +3382,7 @@ def refuse_statement(statement: Statement, *, read_path: bool, in_transaction: b
     if bounds is not None:
         raise StatementError(f'This door refuses it: {bounds}')
     # Step 3b: COPY to or from the client (psycopg2 refuses both once the server has started the COPY, which left a
-    # backend mid-COPY until the gate's budget closed it: refused before it is sent; Doors Audit, Status)
+    # backend mid-COPY until the gate's budget closed it: refused before it is sent)
     if _copies_with_the_client(statement):
         raise StatementError(CLIENT_COPY_REFUSAL)
     # Step 4: a lock that would outlive the transaction, or a function that runs a query given as text
@@ -3397,8 +3396,8 @@ def refuse_statement(statement: Statement, *, read_path: bool, in_transaction: b
     # Step 5: a read takes no procedure and no anonymous block
     if read_path and statement.first_keyword in ('call', 'do'):
         raise StatementError('A read, explain or cursor takes no CALL or DO.')
-    # Step 6: EXECUTE of a prepared statement, while EXECUTE_REFUSED holds (Rod's decisions item 53), also behind
-    # EXPLAIN and as CREATE TABLE ... AS EXECUTE (Review 327j L1)
+    # Step 6: EXECUTE of a prepared statement, while EXECUTE_REFUSED holds, also behind EXPLAIN
+    # and as CREATE TABLE ... AS EXECUTE
     if EXECUTE_REFUSED and _executes_prepared(statement):
         raise StatementError(
             'This door refuses EXECUTE of a prepared statement: send the statement itself (with $1..$n and its '

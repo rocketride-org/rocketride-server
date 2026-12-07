@@ -88,7 +88,7 @@ def translate(
 
     # Firewall: resource caps and the reach rules (CALL, the function list) guard BOTH paths; only the
     # read-only rule (no write clauses) is mode-gated. A write is a write of graph data, never a licence to
-    # call Postgres (Status's review 327i H1).
+    # call Postgres.
     check_resource_caps(facts, config)
     check_reach(facts)
     if mode is TranslateMode.SAFE:

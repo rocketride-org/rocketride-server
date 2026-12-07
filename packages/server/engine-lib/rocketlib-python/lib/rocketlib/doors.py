@@ -1505,14 +1505,14 @@ class _TransactionDoor(_HandleDoor):
 #: The kind of a failure naming a database cursor that is no more.
 CURSOR_GONE = 'cursor_gone'
 
-#: What every fetch after one whose rows never arrived is told (Doors Audit DA-24), after that fetch's failure.
+#: What every fetch after one whose rows never arrived is told, after that fetch's failure.
 _FETCH_LOST = (
     "This cursor's last fetch did not arrive ({error}), and the database may already have moved the cursor past "
     'its rows, which a cursor cannot go back to, so it is not read on: open the cursor again (it reads from the '
     'first row).'
 )
 
-#: What a fetch whose page could not be decoded here is told, and every fetch after it (Review 327j L5).
+#: What a fetch whose page could not be decoded here is told, and every fetch after it.
 _PAGE_UNREAD = (
     "This cursor's last page arrived but could not be read here ({error}): its rows are lost, and the database has "
     'already moved the cursor past them, which a cursor cannot go back to, so it is not read on: open the cursor '
@@ -1562,8 +1562,8 @@ class DatabaseCursor:
         # Ended: read to its end (the server closed it) or closed here
         self._ended = False
         # Why a failed fetch ended it, (class, words, kind): every later fetch is told so in the same class, never a
-        # silent end of the result that would read as every row received (Doors Audit DA-24), and a memory refusal
-        # stays a DoorMemoryError, so a node that reopens on that class does so on any later fetch too (Review 327j L4)
+        # silent end of the result that would read as every row received, and a memory refusal stays a
+        # DoorMemoryError, so a node that reopens on that class does so on any later fetch too
         self._gone: Optional[Tuple[Type[DoorQueryError], str, str]] = None
 
     def __iter__(self) -> 'DatabaseCursor':
@@ -1601,7 +1601,7 @@ class DatabaseCursor:
                 raise
             except DoorError as e:
                 # The fetch's rows never arrived (the connection dropped, no answer in time): the server may have
-                # moved the cursor past them, so it is closed there, at best effort, and never read on (DA-24)
+                # moved the cursor past them, so it is closed there, at best effort, and never read on
                 self._ended = True
                 self._gone = (
                     DoorQueryError,
@@ -1610,7 +1610,7 @@ class DatabaseCursor:
                 )
                 self._close_quietly()
                 raise
-            # The page is decoded before its done is taken (Review 327j L5): a page this process cannot read has lost
+            # The page is decoded before its done is taken: a page this process cannot read has lost
             # its rows, and the server has moved the cursor past them, so the cursor ends here, closed on the server
             # unless the page said it was the last, and every later fetch is told why: never readable again
             try:

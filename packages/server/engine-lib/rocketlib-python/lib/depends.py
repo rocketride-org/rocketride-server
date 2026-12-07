@@ -818,8 +818,8 @@ def _absolute_include(line: str, base_dir: str) -> str:
     ``-r ../src/ai/requirements.txt`` read as cache/../src/...). An absolute
     path or a URL is left as written, as is every other line. The path is
     written with forward slashes on every platform: uv reads a backslash in a
-    requirements file as an escape, so ``C:\\tmp\\x`` became ``C:tmpx`` on
-    Windows (Doors Audit DA-4); Windows takes ``C:/tmp/x`` as the same file.
+    requirements file as an escape, so ``C:\\dir\\x`` became ``C:dirx`` on
+    Windows; Windows takes ``C:/dir/x`` as the same file.
 
     Args:
         line: One line of a requirements or overrides file.

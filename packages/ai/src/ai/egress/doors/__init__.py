@@ -101,7 +101,7 @@ def _holds_raw(value: Any) -> bool:
 
 #: How many levels of a frame's header :func:`encode_parts` walks, writing each member by itself: the reply, its body,
 #: the body's list or map (a vector door's ``items`` or ``paths``), so no reply's whole JSON is ever one str and its
-#: bytes at once (DA-13, M6); the members below are each one ``json.dumps``.
+#: bytes at once; the members below are each one ``json.dumps``.
 STREAM_DEPTH = 3
 
 
@@ -110,7 +110,7 @@ def _write_json(value: Any, out: List[bytes], depth: int = 0) -> None:
     Append a header value's compact JSON to ``out``: :class:`RawJSON` verbatim, the rest as ``json.dumps`` writes it.
 
     A container holding a :class:`RawJSON` is walked here, and any container
-    while ``depth`` levels are left (DA-13: a large reply is written a
+    while ``depth`` levels are left (a large reply is written a
     member at a time); anything else is one ``json.dumps`` call. The pieces
     join to ``json.dumps``'s own bytes for the whole.
 
@@ -162,7 +162,7 @@ def encode_message(header: Dict[str, Any], data: Optional[bytes] = None) -> byte
 
 def encode_parts(header: Dict[str, Any], data: Optional[bytes] = None) -> List[bytes]:
     """
-    One frame as its pieces, in order, never joined: what the listener writes, a piece at a time (DA-13).
+    One frame as its pieces, in order, never joined: what the listener writes, a piece at a time.
 
     The same bytes as :func:`encode_message`: the length prefix, then the
     compact JSON header (each row kept as its JSON, a :class:`RawJSON`, as
