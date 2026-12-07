@@ -4,15 +4,14 @@
 # =============================================================================
 
 """
-The LlamaParse node reaches LlamaParse through its connection at the egress proxy, never with a key of its own.
+The LlamaParse node reaches LlamaParse with the key of its connection, fetched when the pipeline starts.
 
 The node's service declares a ``llamaparse`` credential and no key, so its
 config holds none. Each parse configuration's client is built with
-``base_url=<the connection's URL>`` and ``api_key=<placeholder>``
+``base_url=<the connection's API base>`` and ``api_key=<its key>``
 (``parser.llama_parse_args``), and each document parses on a copy of it whose
-``custom_client`` is an httpx client of that request's own, on the connection
-(``ai.egress.client.async_http_client``), opened on the worker's event loop
-and closed on it.
+``custom_client`` is an httpx client of that request's own, opened on the
+worker's event loop and closed on it.
 
 Each test that parses runs twice: over a stand-in SDK, and over the installed
 llama-cloud-services 0.6.94 (skipped where the engine has none). The stand-in
@@ -21,7 +20,7 @@ makes the parse's three calls as 0.6.94 makes them (parse/base.py
 ``aclient`` property: the client's base URL, ``Authorization: Bearer
 <api_key>`` and timeout set from the fields), and swallows a failed request
 into an empty result as ``ignore_errors`` (on by default) does. Both run
-against a stand-in proxy on a local port.
+against a stand-in LlamaParse on a local port.
 """
 
 from __future__ import annotations
@@ -46,17 +45,18 @@ import pytest
 import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
 from rocketlib.process import ProcessApi
+from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
-from ai.egress.client import PLACEHOLDER_KEY
-from ai.egress.http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
-
-from test._egress import ENGINE_TOKEN, LABEL, egress_credential
 from test.framework.discovery import _parse_service_json
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'llamaparse'
 
-#: The connection's path at the proxy: the type's name (it has no clientBase; the SDK's routes carry /api/parsing).
-_BASE = '/h/llamaparse'
+#: The path of the stand-in's API base (the SDK's routes carry /api/parsing).
+_BASE = '/llamaparse'
+#: The key of the node's LlamaParse connection.
+_KEY = 'llx-test-key'
+#: An API base for the tests that build arguments only.
+_URL = 'http://127.0.0.1:7480/llamaparse'
 
 #: The SDK version whose calls and fields the node was converted against.
 _SDK_VERSION = '0.6.94'
@@ -75,7 +75,7 @@ _SECRETS = {
     'output_s3_path_prefix': 's3://bucket-name/out/',
 }
 
-#: What the stand-in proxy answers each call with, by the path's last segment.
+#: What the stand-in answers each call with, by the path's last segment.
 _REPLIES = {
     'upload': {'id': 'job-1'},
     'job-1': {'id': 'job-1', 'status': 'SUCCESS'},
@@ -228,7 +228,7 @@ class _PrintingLlamaParse(_LlamaParse):
 
 
 class _Upstream:
-    """A local HTTP server standing in for the proxy in front of LlamaParse: records each request, answers by path."""
+    """A local HTTP server standing in for LlamaParse: records each request, answers by path."""
 
     def __init__(self) -> None:
         self.requests: List[Dict[str, Any]] = []
@@ -334,20 +334,16 @@ def sdk(request):
 
 
 def _parser(module, sdk_class, upstream: _Upstream, settings=None):
-    """A parser for ``settings`` on the stand-in proxy's connection, its client built as the IGlobal builds it."""
+    """A parser for ``settings`` on the stand-in, its client built as the IGlobal builds it."""
     settings = dict(settings or {})
-    credential = egress_credential(upstream.url(_BASE))
-    client = sdk_class(**module.llama_parse_args(settings, credential))
-    return module.Parser('llamaparse', settings, client, _process(), credential)
+    client = sdk_class(**module.llama_parse_args(settings, _KEY, upstream.url(_BASE)))
+    return module.Parser('llamaparse', settings, client, _process())
 
 
-def _through_the_proxy(request: Dict[str, Any], method: str, path: str) -> None:
-    """One request reached the connection's URL with the label, the engine's token and the placeholder key only."""
-    headers = request['headers']
+def _direct(request: Dict[str, Any], method: str, path: str) -> None:
+    """One request reached the connection's API base with the connection's key."""
     assert (request['method'], request['path']) == (method, f'{_BASE}{path}')
-    assert headers[CREDENTIAL_HEADER] == LABEL
-    assert headers[ENGINE_HEADER] == ENGINE_TOKEN
-    assert headers['authorization'] == f'Bearer {PLACEHOLDER_KEY}'
+    assert request['headers']['authorization'] == f'Bearer {_KEY}'
 
 
 # =============================================================================
@@ -397,27 +393,25 @@ def test_no_node_module_reads_the_environment():
 # =============================================================================
 
 
-def test_every_client_is_built_on_the_connection_with_the_placeholder_key(parser_module):
-    credential = egress_credential('http://127.0.0.1:7480/h/llamaparse')
-
-    simple = parser_module.llama_parse_args({'parse_mode': 'cost_effective'}, credential)
+def test_every_client_is_built_on_the_connection_with_its_key(parser_module):
+    simple = parser_module.llama_parse_args({'parse_mode': 'cost_effective'}, _KEY, _URL)
     advanced = parser_module.llama_parse_args(
-        {'configMode': 'advanced', 'advanced_config': '{"premium_mode": true, "max_pages": 3}'}, credential
+        {'configMode': 'advanced', 'advanced_config': '{"premium_mode": true, "max_pages": 3}'}, _KEY, _URL
     )
 
     # The base URL and the key are always passed, so the SDK reads neither from the environment, and
     # the update check is off, so nothing calls PyPI
     assert simple == {
         'verbose': False,
-        'api_key': PLACEHOLDER_KEY,
-        'base_url': 'http://127.0.0.1:7480/h/llamaparse',
+        'api_key': _KEY,
+        'base_url': _URL,
         'check_for_updates': False,
         'parse_mode': 'parse_page_with_llm',
     }
     assert advanced == {
         'verbose': False,
-        'api_key': PLACEHOLDER_KEY,
-        'base_url': 'http://127.0.0.1:7480/h/llamaparse',
+        'api_key': _KEY,
+        'base_url': _URL,
         'check_for_updates': False,
         'premium_mode': True,
         'max_pages': 3,
@@ -427,7 +421,7 @@ def test_every_client_is_built_on_the_connection_with_the_placeholder_key(parser
 def test_the_options_llamaparse_itself_acts_on_are_passed_secrets_among_them(parser_module):
     """The keys, endpoint, webhook, proxy and bucket LlamaParse takes for the job stay allowed, each a secret."""
     block = json.dumps(_SECRETS)
-    args = parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, egress_credential())
+    args = parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, _KEY, _URL)
 
     assert {name: args[name] for name in _SECRETS} == _SECRETS
     # Every one of them is in the set the node never logs or quotes a value of
@@ -445,7 +439,7 @@ def test_an_advanced_block_that_sets_the_key_a_client_option_or_an_unknown_name_
         }
     )
     with pytest.raises(RuntimeError) as refused:
-        parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, egress_credential())
+        parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, _KEY, _URL)
 
     message = str(refused.value)
     assert message.startswith('LlamaParse: advanced configuration sets ') and option in message
@@ -457,7 +451,7 @@ def test_an_advanced_block_that_sets_the_key_a_client_option_or_an_unknown_name_
 def test_an_unknown_option_is_named_against_the_pinned_sdk(parser_module):
     block = json.dumps({'a_newer_option': True})
     with pytest.raises(RuntimeError) as refused:
-        parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, egress_credential())
+        parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, _KEY, _URL)
 
     assert str(refused.value) == (
         'LlamaParse: advanced configuration sets a_newer_option, which is not a LlamaParse option in '
@@ -497,7 +491,7 @@ def test_a_value_the_client_refuses_is_named_by_its_option_never_its_value(parse
 def test_a_base_url_on_llamaparses_own_host_names_the_region_to_choose(parser_module, base_url, region):
     block = json.dumps({'base_url': base_url})
     with pytest.raises(RuntimeError) as refused:
-        parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, egress_credential())
+        parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, _KEY, _URL)
 
     message = str(refused.value)
     assert f'choose a LlamaParse connection for the {region} region' in message
@@ -518,7 +512,7 @@ def test_a_base_url_anywhere_else_names_the_connections_custom_endpoint_without_
     """A self-hosted or BYOC LlamaCloud is the connection's Custom endpoint, never the node's config."""
     block = json.dumps({'base_url': base_url})
     with pytest.raises(RuntimeError) as refused:
-        parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, egress_credential())
+        parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, _KEY, _URL)
 
     message = str(refused.value)
     assert "set that address as the Custom endpoint of the node's LlamaParse connection" in message
@@ -529,7 +523,7 @@ def test_a_base_url_anywhere_else_names_the_connections_custom_endpoint_without_
 def test_every_refused_option_is_named_once_in_one_refusal(parser_module):
     block = json.dumps({'custom_client': 'x', 'max_pages': 2, 'bogus': 1})
     with pytest.raises(RuntimeError) as refused:
-        parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, egress_credential())
+        parser_module.llama_parse_args({'configMode': 'advanced', 'advanced_config': block}, _KEY, _URL)
 
     message = str(refused.value)
     assert message.count('custom_client') == 1 and message.count('bogus') == 1 and 'max_pages' not in message
@@ -551,11 +545,11 @@ def test_the_allow_list_is_the_installed_sdks_own_fields_less_the_refused_ones()
 
 
 # =============================================================================
-# The parse, through a stand-in proxy
+# The parse, on a stand-in LlamaParse
 # =============================================================================
 
 
-def test_a_parse_uploads_polls_and_reads_its_result_at_the_connections_url_with_no_key(parser_module, sdk):
+def test_a_parse_uploads_polls_and_reads_its_result_at_the_connections_url_with_its_key(parser_module, sdk):
     document = b'%PDF-1.7 ' + b'x' * 200_000
     with _Upstream() as upstream:
         parser = _parser(parser_module, sdk, upstream)
@@ -563,9 +557,9 @@ def test_a_parse_uploads_polls_and_reads_its_result_at_the_connections_url_with_
 
     assert result['text'] == 'Revenue grew.'
     upload, status, answer = upstream.requests
-    _through_the_proxy(upload, 'POST', '/api/parsing/upload')
-    _through_the_proxy(status, 'GET', '/api/parsing/job/job-1')
-    _through_the_proxy(answer, 'GET', '/api/parsing/job/job-1/result/text')
+    _direct(upload, 'POST', '/api/parsing/upload')
+    _direct(status, 'GET', '/api/parsing/job/job-1')
+    _direct(answer, 'GET', '/api/parsing/job/job-1/result/text')
 
     # The document went up whole, as a multipart file part named as the node named it
     content_type = upload['headers']['content-type']
@@ -605,21 +599,6 @@ def test_a_key_llamaparse_refuses_fails_the_parse_naming_the_connection(parser_m
     assert len(upstream.requests) == 1
 
 
-def test_a_parse_the_egress_proxy_refuses_fails_with_the_proxys_reason(parser_module, sdk):
-    refusal = {'error': 'request_not_allowed', 'message': 'the llamaparse connection does not allow this request'}
-    with _Upstream() as upstream:
-        upstream.answers['upload'] = (403, {'x-rr-proxy': 'refused'}, refusal)
-        parser = _parser(parser_module, sdk, upstream)
-        with pytest.raises(parser_module.LlamaParseRefused) as refused:
-            parser.parse(b'%PDF-1.7 a', 'a.pdf')
-
-    assert str(refused.value) == (
-        'LlamaParse request refused by the egress proxy: the llamaparse connection does not allow this request'
-    )
-    # The proxy's own address never reaches the message
-    assert '127.0.0.1' not in str(refused.value) and _BASE not in str(refused.value)
-
-
 def test_a_refusal_is_named_when_the_sdk_raises_too(parser_module, sdk):
     """With ignore_errors off the SDK raises its own error; the node names the refusal, the SDK's text in the cause."""
     settings = {'configMode': 'advanced', 'advanced_config': '{"ignore_errors": false}'}
@@ -641,17 +620,13 @@ def test_a_failure_that_is_no_refusal_is_still_an_empty_result(parser_module):
     assert result['text'] == ''
 
 
-#: The egress proxy's refusal of a request, as its body names it.
-_PROXY_REFUSAL = (
-    403,
-    {'x-rr-proxy': 'refused'},
-    {'error': 'request_not_allowed', 'message': 'the llamaparse connection does not allow this request'},
-)
+#: LlamaParse's refusal of a request's key.
+_REFUSAL = (403, {}, {'detail': 'Forbidden'})
 
 
 def test_a_refused_status_poll_stops_the_parse_at_once(parser_module, sdk):
     """
-    The upload is accepted and the job's status refused: the parse fails with the proxy's reason after one poll.
+    The upload is accepted and the job's status refused: the parse fails naming the key after one poll.
 
     The SDK's status loop polls again after a refused poll until
     ``max_timeout``; the node waits 300 seconds for it, so a refusal the loop
@@ -660,16 +635,14 @@ def test_a_refused_status_poll_stops_the_parse_at_once(parser_module, sdk):
     sdk_class = _PollingLlamaParse if sdk is _LlamaParse else sdk
     settings = {'configMode': 'advanced', 'advanced_config': json.dumps({'check_interval': 1, 'max_timeout': 30})}
     with _Upstream() as upstream:
-        upstream.answers['job-1'] = _PROXY_REFUSAL
+        upstream.answers['job-1'] = _REFUSAL
         parser = _parser(parser_module, sdk_class, upstream, settings)
         started = time.monotonic()
         with pytest.raises(parser_module.LlamaParseRefused) as refused:
             parser.parse(b'%PDF-1.7 a', 'a.pdf')
         elapsed = time.monotonic() - started
 
-    assert str(refused.value) == (
-        'LlamaParse request refused by the egress proxy: the llamaparse connection does not allow this request'
-    )
+    assert str(refused.value) == parser_module.KEY_REFUSED
     # One poll, refused, and nothing after it: no second poll, no result read, no retry of the parse
     polls = [request for request in upstream.requests if request['path'].endswith('/job/job-1')]
     assert len(polls) == 1
@@ -688,9 +661,9 @@ def test_a_parse_with_one_refused_segment_fails_though_the_others_brought_text(p
     block = {'partition_pages': 1, 'target_pages': '0,1', 'num_workers': 1}
     settings = {'configMode': 'advanced', 'advanced_config': json.dumps(block)}
     with _Upstream() as upstream:
-        upstream.answers['upload'] = [(200, {}, {'id': 'job-1'}), _PROXY_REFUSAL]
+        upstream.answers['upload'] = [(200, {}, {'id': 'job-1'}), _REFUSAL]
         parser = _parser(parser_module, sdk_class, upstream, settings)
-        with pytest.raises(parser_module.LlamaParseRefused, match='refused by the egress proxy'):
+        with pytest.raises(parser_module.LlamaParseRefused, match='refused the key'):
             parser.parse(b'%PDF-1.7 a', 'a.pdf')
 
     # The first segment was parsed through to its text before the second was refused
@@ -822,7 +795,8 @@ def test_no_log_line_or_lane_holds_a_value_of_the_blocks_secrets(parser_module, 
     with _Upstream() as upstream:
         upstream.answers['upload'] = (422, {}, echo)
         owner = SimpleNamespace(
-            _credential=egress_credential(upstream.url(_BASE)),
+            _apikey=_KEY,
+            _base_url=upstream.url(_BASE),
             _cacheLock=threading.Lock(),
             _parsers=OrderedDict(),
             process=_process(),
@@ -891,3 +865,51 @@ def test_the_validator_imports_no_sdk_and_installs_nothing():
         imported = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         imported |= {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
         assert not imported & {'llama_parse', 'llama_cloud_services', 'depends', 'httpx', 'requests'}, name
+
+
+# =============================================================================
+# The connection
+# =============================================================================
+
+
+def _iglobal(monkeypatch, server):
+    """The node's IGlobal on ``server`` (``depends`` a no-op, from ``parser_module``)."""
+    iglobal_class = importlib.import_module('nodes.llamaparse.IGlobal').IGlobal
+    # ``server`` is a property of the engine's base class: the node's own class shadows it
+    monkeypatch.setattr(iglobal_class, 'server', server)
+    return iglobal_class()
+
+
+def test_the_key_is_fetched_once_and_dropped_at_the_end(parser_module, monkeypatch):
+    server = StandInServer({'llamaparse': {'apikey': _KEY, 'region': 'eu'}})
+    iglobal = _iglobal(monkeypatch, server)
+    iglobal.beginGlobal()
+
+    assert server.fetches == [('llamaparse', ())], 'one fetch, in beginGlobal'
+    assert (iglobal._apikey, iglobal._base_url) == (_KEY, 'https://api.cloud.eu.llamaindex.ai')
+    iglobal.endGlobal()
+    assert iglobal._apikey is None and iglobal._parsers is None
+
+
+def test_a_refused_fetch_fails_the_start(parser_module, monkeypatch):
+    server = StandInServer({'llamaparse': {'apikey': _KEY}})
+    server.refuse('llamaparse', 'not_chosen', 'No connection is chosen for this node')
+    with pytest.raises(CredentialRefused, match='No connection is chosen'):
+        _iglobal(monkeypatch, server).beginGlobal()
+
+
+@pytest.mark.parametrize(
+    ('fields', 'base_url'),
+    [
+        ({}, 'https://api.cloud.llamaindex.ai'),
+        ({'region': 'eu'}, 'https://api.cloud.eu.llamaindex.ai'),
+        ({'region': 'eu', 'customEndpoint': 'https://llama.example/'}, 'https://llama.example'),
+    ],
+)
+def test_the_api_base_is_the_custom_endpoint_else_the_regions(parser_module, fields, base_url):
+    assert parser_module.api_base(fields) == base_url
+
+
+def test_the_node_imports_nothing_of_the_egress_proxy():
+    for source in NODE.glob('*.py'):
+        assert 'ai.egress' not in source.read_text(encoding='utf-8'), source.name

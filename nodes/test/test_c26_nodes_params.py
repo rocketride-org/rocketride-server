@@ -46,6 +46,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 from ai.common.schema import Question
+from rocketlib.testing.credentials import StandInServer
 
 from ._egress import egress_credential
 from .framework.controls import bind_call, control_config, resolved_config
@@ -720,16 +721,20 @@ def llamaparse_node(monkeypatch):
     for name in ('nodes.llamaparse.IGlobal', 'nodes.llamaparse.parser'):
         monkeypatch.delitem(sys.modules, name, raising=False)
     _RecordingLlamaParse.built = []
-    # The node's connection at the proxy: it holds no key of its own
+    # The node's connection: its key and custom endpoint
     iglobal_class = importlib.import_module('nodes.llamaparse.IGlobal').IGlobal
-    monkeypatch.setattr(iglobal_class, 'server', SimpleNamespace(credential=lambda: egress_credential(_LLAMAPARSE_URL)))
+    monkeypatch.setattr(
+        iglobal_class,
+        'server',
+        StandInServer({'llamaparse': {'apikey': 'llx-test-key', 'customEndpoint': _LLAMAPARSE_URL}}),
+    )
     glb = _control('nodes.llamaparse', 'llamaparse')
     yield glb
     glb.endGlobal()
 
 
-#: The llamaparse connection's URL at the stand-in proxy.
-_LLAMAPARSE_URL = 'http://127.0.0.1:7480/h/llamaparse'
+#: The llamaparse connection's custom endpoint.
+_LLAMAPARSE_URL = 'http://127.0.0.1:7480/llamaparse'
 
 
 def test_llamaparse_builds_one_client_per_parse_configuration(llamaparse_node):
@@ -742,12 +747,12 @@ def test_llamaparse_builds_one_client_per_parse_configuration(llamaparse_node):
     assert (first['parse_mode'], first['page_error_tolerance'], first['api_key']) == (
         'parse_page_with_lvm',
         0.05,
-        'rr-egress',
+        'llx-test-key',
     )
     # check_for_updates off: the SDK would call PyPI around the node's connection
     assert second == {
         'verbose': False,
-        'api_key': 'rr-egress',
+        'api_key': 'llx-test-key',
         'base_url': _LLAMAPARSE_URL,
         'check_for_updates': False,
         'parse_mode': 'parse_page_with_llm',
