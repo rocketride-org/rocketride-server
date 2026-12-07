@@ -85,6 +85,40 @@ def _require_current_settings() -> None:
         raise SystemExit(str(e))
 
 
+FETCH_KEY_EPHEMERAL_WARNING = (
+    'RR_SIGNING_KEY is not set: download links stop working when the engine restarts.'
+    ' Set a random value of at least 32 bytes to keep them.'
+)
+
+
+def _require_fetch_signing_key() -> None:
+    """Refuse to serve when this engine would sign download links with a key it must not use.
+
+    Only a store whose backend signs /task/fetch tokens here (the filesystem
+    store) uses the key. There a configured RR_SIGNING_KEY that
+    ``fetch_signing_key`` refuses stops the boot, and an unset one is warned
+    about: links then die at restart. An unusable RR_STORE_URL stops the boot
+    too, rather than failing every request that opens the store. A failure
+    importing the backend is not a bad URL and propagates as it is. Imports
+    are deferred as in ``_require_current_settings``.
+    """
+    from ai.account.file_store import fetch_signing_key, fetch_signing_key_is_ephemeral
+    from ai.account.store import Store
+
+    try:
+        Store.storage_scheme()
+    except (EnvironmentError, ValueError) as e:
+        raise SystemExit(f'RR_STORE_URL is not usable: {e}') from None
+    if not Store.signs_fetch_urls_locally():
+        return
+    try:
+        fetch_signing_key()
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+    if fetch_signing_key_is_ephemeral():
+        warning(FETCH_KEY_EPHEMERAL_WARNING)
+
+
 def _require_writable_task_data(path: str = CONST_TASK_DATA_PATH) -> None:
     """Refuse to serve when tasks could not write their data.
 
@@ -245,6 +279,10 @@ async def run(config: Dict[str, Any] = None) -> None:
     # After WebServer, which loads the engine's .env: a retired ROCKETRIDE_*
     # spelling of a server setting refuses the start before anything reads one
     _require_current_settings()
+
+    # After the settings check, and before any module mints or serves a
+    # download link: the store and its signing key must be usable
+    _require_fetch_signing_key()
 
     # After WebServer, which loads the engine's .env (RR_PROC_PRIVATE may live
     # there), and before serving, so before any task exists.

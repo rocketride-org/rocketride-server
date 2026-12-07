@@ -524,11 +524,10 @@ class WebServer:
             # get_port() publishes RR_BASE_URL once uvicorn has bound (the
             # startup wrapper below calls it then).
 
-        # RR_SIGNING_KEY (the FileStore URL-signing secret) is deliberately
-        # NOT provisioned here: the operator sets it in .env/.config like
-        # every other deployment secret, and when unset the readers fall
-        # back to CONST_DEFAULT_SIGNING_KEY (a self-describing development
-        # value) so a fresh install works out of the box.
+        # RR_SIGNING_KEY (the FileStore URL-signing secret) is NOT
+        # provisioned here: the operator sets it in .env like every other
+        # deployment secret, and when it is unset the signing key is a random
+        # one made once per process (file_store.fetch_signing_key).
 
         # Setup the Uvicorn configuration
         config = uvicorn.Config(

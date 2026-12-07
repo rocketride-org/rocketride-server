@@ -54,6 +54,9 @@ def boot_engine(monkeypatch: Any, tmp_path: Any, published: Iterable[Any] = ()) 
     (tmp_path / 'index.html').write_text(f'<html><head><title>shell</title></head><body>{SHELL_BODY}</body></html>')
     monkeypatch.setattr(shell_mod, '_shell_root', str(tmp_path))
     monkeypatch.setattr(eaas, '_require_writable_task_data', lambda *a, **k: None)
+    # Whatever store and signing key the machine that runs the tests holds:
+    # the download-link key check is tested on its own (test_eaas_fetch_signing_key)
+    monkeypatch.setattr(eaas, '_require_fetch_signing_key', lambda *a, **k: None)
     # An open local server, whatever keys the machine that runs the tests
     # holds: this server reads RR_APIKEY and refuses to start when only a
     # client's ROCKETRIDE_APIKEY is set, and WebServer loads the .env beside

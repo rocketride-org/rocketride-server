@@ -790,3 +790,186 @@ class TestSignedFetchUrls:
 
         response = await handle_fetch(request)
         assert response.status_code == 401, label
+
+
+# ============================================================================
+# The /task/fetch signing key (fetch_signing_key)
+# ============================================================================
+
+# The fallback key the engine once signed with when RR_SIGNING_KEY was unset.
+# It is public, so a token signed with it must never be served.
+_RETIRED_PUBLIC_KEY = '<your signing key here -- replace in production>'
+
+
+class TestFetchSigningKey:
+    """Both minting sites and the fetch handler sign and verify with fetch_signing_key."""
+
+    @pytest.fixture(autouse=True)
+    def _bound_store(self, monkeypatch, store):
+        """handle_fetch serves from Store.instance(): bind it to the throwaway store."""
+        monkeypatch.setattr(Store, '_instance', store)
+        monkeypatch.setenv('RR_BASE_URL', 'http://localhost:5565')
+        monkeypatch.delenv('RR_SIGNING_KEY', raising=False)
+
+    @staticmethod
+    def _token(url: str) -> str:
+        """The token of a query-token fetch URL."""
+        return url.split('token=', 1)[1]
+
+    @staticmethod
+    def _forge(claim: dict, key: str) -> str:
+        """A token for ``claim`` signed with ``key``."""
+        import time
+
+        import jwt
+
+        from ai.account.file_store import FETCH_CLAIM_VERSION
+
+        return jwt.encode({**claim, 'v': FETCH_CLAIM_VERSION, 'exp': int(time.time()) + 600}, key, algorithm='HS256')
+
+    @staticmethod
+    async def _fetch(token: str):
+        from ai.modules.task.fetch import handle_fetch
+
+        return await handle_fetch(SimpleNamespace(query_params={'token': token}))
+
+    @staticmethod
+    def _error(response) -> dict:
+        import json
+
+        return json.loads(response.body)
+
+    @pytest.mark.asyncio
+    async def test_unset_key_refuses_public_default_token(self, store):
+        fs = _fs(store, _account())
+        await fs.write('secret.txt', b'private')
+        token = self._forge({'sub': 'x', 'path': 'users/user-1/files/secret.txt'}, _RETIRED_PUBLIC_KEY)
+
+        response = await self._fetch(token)
+
+        assert response.status_code == 401
+        assert self._error(response) == {'error': 'Invalid token'}
+
+    @pytest.mark.asyncio
+    async def test_unset_key_serves_own_url(self, store):
+        fs = _fs(store, _account())
+        await fs.write('hello.txt', b'hello')
+
+        response = await self._fetch(self._token(await fs.get_url('hello.txt')))
+
+        assert response.status_code == 200
+        assert response.path == str(store._store._get_full_path('users/user-1/files/hello.txt'))
+
+    @pytest.mark.asyncio
+    async def test_configured_key_round_trip(self, store, monkeypatch):
+        import secrets
+
+        from ai.account.file_store import fetch_signing_key
+
+        monkeypatch.setenv('RR_SIGNING_KEY', _SIGNING_KEY)
+        assert fetch_signing_key() == _SIGNING_KEY
+        fs = _fs(store, _account())
+        await fs.write('hello.txt', b'hello')
+
+        assert (await self._fetch(self._token(await fs.get_url('hello.txt')))).status_code == 200
+        other = self._forge({'sub': 'x', 'path': 'users/user-1/files/hello.txt'}, secrets.token_urlsafe(32))
+        assert (await self._fetch(other)).status_code == 401
+
+    @pytest.mark.asyncio
+    async def test_restarted_process_refuses_old_link(self, store, monkeypatch):
+        import secrets
+
+        fs = _fs(store, _account())
+        await fs.write('hello.txt', b'hello')
+        token = self._token(await fs.get_url('hello.txt'))
+
+        # A new process makes a new key
+        monkeypatch.setattr(file_store, '_PROCESS_FETCH_SIGNING_KEY', secrets.token_urlsafe(32))
+
+        assert (await self._fetch(token)).status_code == 401
+
+    @pytest.mark.asyncio
+    async def test_directory_url_uses_engine_key(self, store, monkeypatch):
+        from ai.modules.task.fetch import handle_fetch_dir
+
+        fs = _fs(store, _account())
+        await fs.write('bundle/a.txt', b'a')
+        await fs.write('bundle/b.txt', b'b')
+        bundle = 'users/user-1/files/bundle'
+
+        async def fetch_dir(token: str, subpath: str):
+            return await handle_fetch_dir(SimpleNamespace(path_params={'token': token, 'subpath': subpath}))
+
+        for key in (None, _SIGNING_KEY):
+            if key:
+                monkeypatch.setenv('RR_SIGNING_KEY', key)
+            url = file_store.mint_directory_url(bundle, 'a.txt')
+            token = url.split('/task/fetch/', 1)[1].split('/', 1)[0]
+            assert (await fetch_dir(token, 'a.txt')).status_code == 200
+            assert (await fetch_dir(token, 'b.txt')).status_code == 200
+
+        forged = self._forge({'sub': 'x', 'dir': bundle}, _RETIRED_PUBLIC_KEY)
+        assert (await fetch_dir(forged, 'a.txt')).status_code == 401
+
+    @pytest.mark.asyncio
+    async def test_invalid_key_fails_closed(self, store, monkeypatch):
+        fs = _fs(store, _account())
+        await fs.write('hello.txt', b'hello')
+        token = self._token(await fs.get_url('hello.txt'))
+        short = 'k' * 31
+
+        monkeypatch.setenv('RR_SIGNING_KEY', short)
+
+        response = await self._fetch(token)
+        assert response.status_code == 401
+        assert self._error(response) == {'error': 'Invalid token'}
+        with pytest.raises(ValueError) as raised:
+            await fs.get_url('hello.txt')
+        assert short not in str(raised.value)
+        with pytest.raises(ValueError):
+            file_store.mint_directory_url('users/user-1/files', 'hello.txt')
+
+    @pytest.mark.parametrize(
+        ('value', 'accepted'),
+        [
+            ('k' * 32, True),
+            ('k' * 31, False),
+            (' ' * 40, False),
+            ('é' * 16, True),  # 32 bytes, 16 characters
+            ('é' * 15, False),  # 30 bytes
+            ('a' * 40 + '\udcff', False),  # a lone surrogate from a non-UTF-8 environment
+            ('a' * 40 + '\ud800', False),  # a lone surrogate outside surrogateescape's range
+        ],
+    )
+    def test_key_length_is_measured_in_bytes(self, monkeypatch, value, accepted):
+        import os
+
+        from ai.account.file_store import fetch_signing_key
+
+        # os.environ cannot hold every value under test (a lone surrogate outside
+        # surrogateescape's range), so the reader gets a plain mapping
+        monkeypatch.setattr(os, 'environ', {**os.environ, 'RR_SIGNING_KEY': value})
+        if accepted:
+            assert fetch_signing_key() == value
+            return
+        with pytest.raises(ValueError) as raised:
+            fetch_signing_key()
+        # No chained error carries the key, and the message names none of it
+        assert raised.value.__context__ is None
+        assert raised.value.__cause__ is None
+        assert str(raised.value).startswith('RR_SIGNING_KEY must be at least 32 bytes')
+        if value.strip():
+            assert value not in str(raised.value) + repr(raised.value)
+
+    @pytest.mark.asyncio
+    async def test_local_sign_fallback_still_guarded(self, store, monkeypatch):
+        # The filesystem backend returns None from get_url, as Azure does without
+        # an account key: FileStore then signs locally, through the same guard.
+        fs = _fs(store, _account())
+        await fs.write('hello.txt', b'hello')
+
+        monkeypatch.setenv('RR_SIGNING_KEY', 'k' * 31)
+        with pytest.raises(ValueError):
+            await fs.get_url('hello.txt')
+        monkeypatch.setenv('RR_SIGNING_KEY', _SIGNING_KEY)
+        assert '/task/fetch?token=' in await fs.get_url('hello.txt')
