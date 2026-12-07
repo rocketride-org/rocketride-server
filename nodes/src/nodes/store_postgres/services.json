@@ -196,8 +196,8 @@
 	//     (core/services.credentials.json), which holds the server's address,
 	//     its user and password and the databases it may open. The node's
 	//     config names none: each level (a person, a team, the workspace)
-	//     chooses one for the node, and the node logs in through the egress
-	//     proxy's login lane, which logs in to PostgreSQL for it. "write" is
+	//     chooses one for the node, and the node fetches it when the pipeline
+	//     starts and logs in to PostgreSQL with it directly. "write" is
 	//     the tier it asks for (it creates its table and writes chunks); the
 	//     database is its scope, so it is configuration, never a per-call
 	//     parameter, and the connection must allow it.
