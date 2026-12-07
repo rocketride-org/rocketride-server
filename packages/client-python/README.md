@@ -75,7 +75,7 @@ other agents. See [How agents run](https://docs.rocketride.ai/concepts/how-agent
 
 - **It needs an engine.** Pipelines run in the RocketRide engine, a separate process this SDK talks to. The VS Code extension starts a local one for you, a server runs it with one `docker run` command, or use RocketRide Cloud.
 - **Agents.** `agent_rocketride` plans, calls tools and hands tasks to other agents. It cannot yet resume a run after the engine stops, pause for a person, or keep a conversation without the history you send.
-- **Portable.** A pipeline is plain JSON (a `.pipe` file or an object in your code), MIT licensed, and runs on Cloud or your own engine, except nodes tied to one side (Cloud database nodes need Cloud; local-file and `remote` nodes do not run on Cloud).
+- **Portable.** A pipeline is plain JSON (a `.pipe` file or an object in your code), MIT licensed, and runs on Cloud or your own engine, except nodes tied to one side (Cloud database nodes need Cloud; local-file and `remote` nodes do not run on Cloud, and MCP client nodes there must use `streamable-http` or `sse`, not `stdio`).
 - **Testable and debuggable.** Build pipelines in code and test them; most nodes are Python, flow events show each step of a run that sets `pipelineTraceLevel`, and `on_sse` shows what nodes send while they work.
 
 The full list, with links, is in the [project README](https://github.com/rocketride-org/rocketride-server#what-you-should-know-before-choosing-rocketride).

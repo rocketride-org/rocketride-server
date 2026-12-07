@@ -15,9 +15,10 @@ RocketRide follows [Semantic Versioning](https://semver.org/)
 - MINOR for new features that are backward compatible.
 - PATCH for backward-compatible bug fixes.
 
-The repository produces five independently versioned packages: the server, the
-TypeScript client, the Python client, the MCP client and the VS Code extension. The n8n community node (`n8n-nodes-rocketride`) is released separately on `n8n-nodes-vX.Y.Z` tags.
-Each has its own version.
+The server, the TypeScript client, the Python client, the MCP client and the VS
+Code extension are versioned independently; each has its own version. The n8n
+community node (`n8n-nodes-rocketride`) is released separately on
+`n8n-nodes-vX.Y.Z` tags.
 
 ## Where changes are recorded
 
