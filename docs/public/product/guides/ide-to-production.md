@@ -1,10 +1,10 @@
 ---
-title: From IDE to Production, One Agent End to End
-sidebar_label: IDE to Production
+title: Take an Agent to Production
+sidebar_label: Agent to Production
 description: Take one RocketRide agent from VS Code and a local engine through the CLI, SDK and MCP, then deploy it, roll it back and read its runs.
 ---
 
-# From IDE to production, one agent end to end
+# Take an agent to production
 
 This guide follows a single agent from the first edit to a deployed, observable run. Every step uses the same `agent.pipe` file. Only the engine address changes between your laptop, your own server and RocketRide Cloud.
 
