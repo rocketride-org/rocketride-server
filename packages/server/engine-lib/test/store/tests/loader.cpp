@@ -135,6 +135,11 @@ TEST_CASE("store::ILoader::a handle kept past endLoad refuses instead of crashin
     // It works while the load is live
     REQUIRE(py::cast<int>(handle.attr("openMode")) >= 0);
 
+    // A config taken now, kept deliberately past the end
+    py::object keptConfig = handle.attr("jobConfig");
+    const auto configText = py::cast<std::string>(py::str(keptConfig));
+    REQUIRE_FALSE(configText.empty());
+
     // The endpoint is alive for as long as the handle is: the handle's own
     // reference is what guarantees it, not the loader's
     const auto before = loader.endpoint().use_count();
@@ -154,7 +159,19 @@ TEST_CASE("store::ILoader::a handle kept past endLoad refuses instead of crashin
     // alive. The wrapper re-checks when it is CALLED
     REQUIRE_THROWS(getPipe());
 
-    // Dropping the handle is safe, in either order
+    // Dropping the handle is safe, in either order. With these gone and the
+    // loader having let go, the endpoint itself is destroyed here
     getPipe = py::none();
     handle = py::none();
+
+    // The config read through the handle is a SNAPSHOT, not a view into the
+    // endpoint: it still carries its values now that the endpoint it came
+    // from is gone, and it is nobody's to refuse, because the data is its
+    // own. A view would have been a raw pointer into freed memory here.
+    //
+    // What this asserts deterministically is the snapshot property - the
+    // values outlive the endpoint AND the handle. It does not DEMONSTRATE
+    // the old dangle, because reading a freed json::Value is undefined
+    // rather than reliably wrong; that would want a sanitiser build
+    REQUIRE(py::cast<std::string>(py::str(keptConfig)) == configText);
 }

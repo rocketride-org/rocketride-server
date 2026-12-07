@@ -2279,6 +2279,27 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                  py::object endpoint = py::cast(
                      state->endpoint.get(), py::return_value_policy::reference);
                  py::object member = endpoint.attr(name.c_str());
+
+                 // An IJson is a VIEW, not a value: PYBIND_PROP_READONLY
+                 // builds it from a reference into the endpoint's config
+                 // (the macro at the top of this file returns (type)member),
+                 // and IJson's copy constructor keeps the SAME raw pointer,
+                 // so neither the property nor a copy of it owns anything.
+                 // A caller that kept one would read freed memory once the
+                 // endpoint went, and would also go on reading the config
+                 // after the end, which this handle exists to refuse.
+                 //
+                 // So hand out a SNAPSHOT: built through the class's own
+                 // dict constructor, the one constructor that owns its
+                 // value. It cannot dangle and it cannot see the endpoint
+                 // again. Built in Python rather than with py::cast of a C++
+                 // temporary, because casting one would invoke that same
+                 // non-owning copy constructor and leave the new instance
+                 // pointing into the dead temporary
+                 if (py::isinstance<IJson>(member))
+                     return member.attr("__class__")(
+                         member.attr("toDict")());
+
                  if (!py::isinstance<py::function>(member)) return member;
 
                  // Captures the state, so the wrapper itself keeps the
