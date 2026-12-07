@@ -16,6 +16,8 @@ those from files.
 import os
 import stat
 
+import pytest
+
 from ai.common.database.tls import libpq_connect_args, pem_file
 
 #: A certificate as a connection holds it: PEM text, not a path.
@@ -87,8 +89,9 @@ def test_a_certificate_is_written_to_a_file_libpq_can_read():
         _remove(files)
 
 
+@pytest.mark.skipif(os.name != 'posix', reason='Windows has no POSIX group or other bits: a file carries an ACL')
 def test_a_certificate_file_is_the_engine_users_alone():
-    """Nothing else on the host reads a connection's key."""
+    """Nothing else on the host reads a connection's key: mkstemp creates the file for this user alone."""
     args, files = _written({'sslcert': A_PEM, 'sslkey': A_PEM})
     try:
         for path in files:
@@ -98,6 +101,15 @@ def test_a_certificate_file_is_the_engine_users_alone():
     finally:
         _remove(files)
     assert args['sslcert'] != args['sslkey']
+
+
+def test_a_certificate_and_its_key_each_go_to_their_own_file():
+    """Two fields, two files: libpq is given a path for each, whatever the host's permission model."""
+    args, files = _written({'sslcert': A_PEM, 'sslkey': A_PEM})
+    _remove(files)
+
+    assert args['sslcert'] != args['sslkey']
+    assert len(set(files)) == 2
 
 
 def test_a_connection_with_no_certificates_writes_no_files():
