@@ -145,9 +145,29 @@ Aws::Client::AWSError<Aws::Client::CoreErrors> ProxyS3Client::BuildAWSError(
 //-----------------------------------------------------------------
 ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
     const IServiceConfig &config) noexcept {
-    // Step 1: where to send, the label and the token
-    auto credential = egress::nodeCredential(config);
-    if (!credential) return credential.ccode();
+    // Step 1: the connection's own fields, asked for from the server
+    auto fields = egress::credentialFields(config, "s3"_tv);
+    if (!fields) return fields.ccode();
+
+    const Text endpoint = fields->lookup<Text>("endpoint", "");
+    const Text region = fields->lookup<Text>("region", "");
+    const Text accessKeyId = fields->lookup<Text>("accessKeyId", "");
+    const Text secretAccessKey = fields->lookup<Text>("secretAccessKey", "");
+    const Text sessionToken = fields->lookup<Text>("sessionToken", "");
+    if (endpoint.empty() || accessKeyId.empty() || secretAccessKey.empty())
+        return APERR(Ec::InvalidParam,
+                     "This node's connection is missing its endpoint, access "
+                     "key id or secret");
+
+    // A connection's own CA is the certificate TEXT, trusted BESIDE the
+    // usual roots: the SDK replaces its trust set with the file it is
+    // given, so the bundle is the engine's roots PLUS this certificate, and
+    // it is held for as long as the client built from it
+    if (const Text ca = fields->lookup<Text>("caCertificate", ""); !ca.empty()) {
+        auto bundle = egress::TrustBundle::make(ca);
+        if (!bundle) return bundle.ccode();
+        m_trust = _mv(*bundle);
+    }
 
     return _call([&] {
         // Step 2: a client that reads nothing from its environment. With
@@ -160,9 +180,10 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         init.shouldDisableIMDS = true;
         Aws::Client::ClientConfiguration clientCfg{init};
         clientCfg.allowSystemProxy = false;
-        clientCfg.region = Text{ProxyRegion};
+        // The connection's region, or the SDK's default when it names none
+        if (!region.empty()) clientCfg.region = region;
 
-        // Step 3: unchanged through the proxy. The client is shared by the
+        // Step 3: the client is shared by the
         // scanner threads, so the connection pool must be large enough to
         // avoid serializing them. Keep this in sync with the thread-count
         // cap in store/core/scan.cpp (m_threadCount <= 64)
@@ -170,15 +191,20 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         clientCfg.requestTimeoutMs = 120'000;
         clientCfg.maxConnections = 64;
 
-        // Step 4: the proxy, its own TLS verified (under k8s with the CA
-        // the task file names), and no redirect followed: a redirect would
-        // carry the label and the token to wherever it pointed
-        clientCfg.endpointOverride = credential->url;
-        clientCfg.scheme = credential->url.startsWith("https://")
+        // Step 4: the PROVIDER's own address, its TLS verified unless the
+        // connection says otherwise, and no redirect followed: a redirect
+        // would carry the signature to wherever it pointed
+        clientCfg.endpointOverride = endpoint;
+        clientCfg.scheme = endpoint.startsWith("https://")
                                ? Aws::Http::Scheme::HTTPS
                                : Aws::Http::Scheme::HTTP;
-        clientCfg.verifySSL = true;
-        if (credential->ca) clientCfg.caFile = credential->ca;
+        clientCfg.verifySSL = egress::verifyCertificate(*fields);
+        if (!clientCfg.verifySSL)
+            LOG(Always, "This connection's certificate verification is OFF "
+                        "for an s3 endpoint: its traffic can be intercepted");
+        else if (m_trust)
+            // Its own CA beside the engine's roots, never instead of them
+            clientCfg.caFile = m_trust.path();
         clientCfg.followRedirects =
             Aws::Client::FollowRedirectsPolicy::NEVER;
 
@@ -199,12 +225,16 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         clientCfg.executor =
             Aws::MakeShared<BindingExecutor>(AllocTag, clientCfg.executor);
 
-        // Step 6: path style (the bucket is the path's first segment, which
-        // the connection's rules read), through the proxy signer
-        SharedPtr<Aws::S3::S3Client> client = Aws::MakeShared<ProxyS3Client>(
-            AllocTag, clientCfg,
-            Aws::MakeShared<ProxySigner>(AllocTag, credential->label,
-                                         credential->token));
+        // Step 6: path style (the bucket is the path's first segment),
+        // signed with the connection's OWN keys. A session token rides with
+        // them when the connection has one
+        Aws::Auth::AWSCredentials keys{std::string{accessKeyId},
+                                       std::string{secretAccessKey},
+                                       std::string{sessionToken}};
+        SharedPtr<Aws::S3::S3Client> client = Aws::MakeShared<Aws::S3::S3Client>(
+            AllocTag, _mv(keys), clientCfg,
+            Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
+            /*useVirtualAddressing*/ false);
         return client;
     });
 }

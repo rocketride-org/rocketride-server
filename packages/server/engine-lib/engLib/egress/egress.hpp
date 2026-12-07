@@ -182,6 +182,82 @@ ROCKETRIDE_CORE_API ErrorOr<NodeCredential> nodeCredential(
     const store::IServiceConfig &config,
     const std::vector<Text> &scopes = {}) noexcept;
 
+/// A C++ node's credential, ASKED FOR from the server: the fields the
+/// node's own credential form declares, as a json object of short name to
+/// value. The node builds its client from them and talks to the provider
+/// itself.
+///
+/// The request names the node from the engine's own record of it (the
+/// component id the server put in its config), and names no binding: a
+/// client is built in beginEndpoint, which is the control's own work rather
+/// than any one request's, and the server answers it as such on a private
+/// engine holding one control. It BLOCKS for one round trip, and takes the
+/// GIL only around that call - never around the client build.
+///
+/// Fails closed, with one message naming what is missing, when the config
+/// holds no credential record, the engine has no channel to its server, or
+/// the server refuses. No error quotes a field value
+ROCKETRIDE_CORE_API ErrorOr<json::Value> credentialFields(
+    const store::IServiceConfig &config, const Text &type,
+    const std::vector<Text> &scopes = {}) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
+///		A TRUST BUNDLE for one connection: the engine's own roots PLUS the
+///		certificate the connection names, in a file an SDK can be pointed
+///		at. A connection's CA is trusted BESIDE the usual roots, never
+///		instead of them, and neither the Azure nor the AWS SDK can be
+///		given extra certificates - one pins to what it is handed, the
+///		other replaces its trust set with the file it is given - so the
+///		bundle is built here and both are pointed at it.
+///
+///		The file lives in the engine's own cache, is written owner-only
+///		where the platform can say so, and is REMOVED when this object
+///		dies: a node holds one for as long as the client built from it.
+///
+///		WINDOWS: "the usual roots" means the ENGINE's roots, not the OS
+///		certificate store, which cannot be concatenated into a PEM. A
+///		Windows engine therefore trusts the engine's roots plus the
+///		connection's certificate and not the store; hosted engines are
+///		Linux, and the node documentation says so for the two types that
+///		take a CA
+//-------------------------------------------------------------------------
+class ROCKETRIDE_CORE_API TrustBundle {
+public:
+    TrustBundle() = default;
+    ~TrustBundle() noexcept;
+
+    TrustBundle(TrustBundle &&other) noexcept : m_path(_mv(other.m_path)) {
+        other.m_path = {};
+    }
+    TrustBundle &operator=(TrustBundle &&other) noexcept;
+    TrustBundle(const TrustBundle &) = delete;
+    TrustBundle &operator=(const TrustBundle &) = delete;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Write the engine's roots plus this certificate
+    ///	@param[in]	certificate
+    ///		The connection's CA, as PEM text
+    //-----------------------------------------------------------------
+    static ErrorOr<TrustBundle> make(TextView certificate) noexcept;
+
+    /// The file an SDK is pointed at; empty when there is none
+    const file::Path &path() const noexcept { return m_path; }
+    explicit operator bool() const noexcept { return bool(m_path); }
+
+private:
+    file::Path m_path;
+};
+
+/// Whether a connection's fields say to verify the endpoint's certificate.
+/// ON unless the value is the boolean false or the text "false": a value
+/// saved before the field was typed (a legacy 0) reads as ON, and an absent
+/// value is ON, which is the form's default. OFF means NO certificate check
+/// at all for that endpoint, which is a man-in-the-middle risk the form
+/// warns about, so a caller that honours it logs one line per client build
+ROCKETRIDE_CORE_API bool verifyCertificate(const json::Value &fields) noexcept;
+
 /// The task JSON for a log line: every secret under `egress`, every value
 /// of each `env` object at any depth, and every leaf of each component's
 /// config, replaced (env names and config keys stay)

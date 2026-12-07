@@ -431,6 +431,197 @@ ErrorOr<NodeCredential> nodeCredential(const store::IServiceConfig &config,
 
 //-------------------------------------------------------------------------
 /// @details
+///		Remove the bundle: a node holds one for as long as the client
+///		built from it, so this is the endpoint closing
+//-------------------------------------------------------------------------
+TrustBundle::~TrustBundle() noexcept {
+    if (m_path) file::remove(m_path);
+}
+
+TrustBundle &TrustBundle::operator=(TrustBundle &&other) noexcept {
+    if (this != &other) {
+        if (m_path) file::remove(m_path);
+        m_path = _mv(other.m_path);
+        other.m_path = {};
+    }
+    return *this;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The engine's own roots plus this connection's certificate, in one
+///		file. The roots come first, so a bundle is the usual trust set
+///		with one certificate ADDED rather than a pinned set of one.
+///
+///		The engine's roots are the bundle it ships beside itself
+///		(crypto::commonCertPath()). Where that file is absent - a Windows
+///		engine trusts the OS store instead, which cannot be read into a
+///		PEM - the bundle is the connection's certificate alone, which is
+///		the asymmetry the header describes
+///	@param[in]	certificate
+///		The connection's CA, as PEM text
+//-------------------------------------------------------------------------
+ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
+    if (certificate.empty())
+        return APERR(Ec::InvalidParam,
+                     "A trust bundle was asked for with no certificate");
+    if (certificate.find("-----BEGIN CERTIFICATE-----") == TextView::npos)
+        return APERR(Ec::InvalidParam,
+                     "This connection's CA certificate holds no certificate "
+                     "(no BEGIN CERTIFICATE line)");
+
+    // Step 1: the engine's own roots, when it ships them
+    Text bundle;
+    const auto roots = crypto::commonCertPath();
+    if (file::exists(roots)) {
+        auto text = file::fetchString(roots);
+        if (!text)
+            return APERR(Ec::InvalidParam,
+                         "The engine's own CA bundle cannot be read, so this "
+                         "connection's certificate cannot be added to it");
+        bundle = _mv(*text);
+        if (!bundle.empty() && bundle.back() != '\n') bundle += "\n";
+    }
+
+    // Step 2: the connection's certificate after them
+    bundle.append(certificate.data(), certificate.size());
+    if (bundle.back() != '\n') bundle += "\n";
+
+    // Step 3: in the engine's own cache, one file per connection. The name
+    // carries no value from the connection - a certificate is not a secret,
+    // but a file name is read by anything that lists the directory
+    static std::atomic<uint64_t> counter{0};
+    const auto folder = config::paths().cache / "trust";
+    if (!file::exists(folder))
+        if (auto ccode = file::mkdir(folder)) return ccode;
+
+    TrustBundle made;
+    made.m_path = folder / _ts("conn-", plat::processId(), "-",
+                               counter.fetch_add(1), ".pem");
+    if (auto ccode = file::put(made.m_path, bundle)) return ccode;
+
+    // Step 4: owner-only where the platform says so. On Windows the file
+    // inherits the engine's cache folder, which is the engine's own
+#if !ROCKETRIDE_PLAT_WIN
+    if (::chmod(made.m_path.gen().c_str(), S_IRUSR | S_IWUSR) != 0)
+        return APERRT(errno, "The trust bundle's permissions could not be set");
+#endif
+    return made;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether to verify the endpoint's certificate, as the connection's
+///		form means it: ON unless the served value is the boolean false or
+///		the text "false". A value saved before the field was typed (a
+///		legacy 0, say) reads as ON rather than quietly turning
+///		verification off, and an absent value is ON, the form's default
+///	@param[in]	fields
+///		The connection's fields
+//-------------------------------------------------------------------------
+bool verifyCertificate(const json::Value &fields) noexcept {
+    if (!fields.isObject() || !fields.isMember("verifyCertificate"))
+        return true;
+
+    const auto &value = fields["verifyCertificate"];
+    if (value.isBool()) return value.asBool();
+    if (value.isString()) return value.asString() != "false";
+
+    // Anything else - a number, a null, an object - is not the form's
+    // "false", and turning verification off needs saying outright
+    return true;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Ask the server for this node's credential and hand back the fields
+///		its form declares. The same call a Python node makes through
+///		self.server.credentials(type), made from C++ for the nodes that
+///		build their clients here.
+///
+///		The engine's channel to the server is Python, so this goes out
+///		through rocketlib: the GIL is taken only around that send, never
+///		around the caller's client build, and the frame's two identifying
+///		members are the engine's - the component id from the record the
+///		server put in this node's config, and no binding at all, because
+///		a client built in beginEndpoint belongs to the control rather
+///		than to any one request
+///	@param[in]	config
+///		The node's service config; its serviceConfig holds `credential`
+///	@param[in]	type
+///		The credential type the node declares
+///	@param[in]	scopes
+///		The scope names asked for; none given, the node's own
+///	@returns
+///		The fields, short name to value, or an error
+//-------------------------------------------------------------------------
+ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config,
+                                      const Text &type,
+                                      const std::vector<Text> &scopes) noexcept {
+    // Step 1: which node is asking, from the record the server put in its
+    // config. Never from anything the node chose: it is the component id the
+    // server matches its own credential record by
+    const auto &service = config.serviceConfig;
+    if (!service.isObject() || !service.isMember(CredentialKey)
+        || !service[CredentialKey].isObject())
+        return APERR(Ec::InvalidParam,
+                     "This node has no credential record: its config holds "
+                     "no connection under 'credential' (choose one for it in "
+                     "Settings > Agent Connections)");
+    const Text node = service[CredentialKey].lookup<Text>("node", "");
+    if (node.empty())
+        return APERR(Ec::InvalidParam,
+                     "This node's credential record names no node, so the "
+                     "server cannot tell which node is asking");
+    if (type.empty())
+        return APERR(Ec::InvalidParam,
+                     "A credential was asked for with no type");
+
+    // Step 2: one request, through the engine's own channel. The GIL is held
+    // for the send and let go again; a refusal comes back as the server's own
+    // sentence, which names no value
+    json::Value fields;
+    Error failure;
+    _block() {
+        engine::python::LockPython lock;
+        try {
+            py::dict arguments;
+            arguments["type"] = std::string(type);
+            py::list names;
+            for (const auto &scope : scopes) names.append(std::string(scope));
+            arguments["scopes"] = _mv(names);
+            arguments["node"] = std::string(node);
+
+            // No correlationId: see the header. The server answers a fetch
+            // with no binding as the control's own work
+            const py::object doors =
+                py::module_::import("rocketlib").attr("doors");
+            const py::object answer =
+                doors.attr("_send")("credential.get", arguments);
+
+            // (body, data): the fields are the body's
+            const py::object body = py::cast<py::tuple>(answer)[0];
+            if (py::isinstance<py::dict>(body)
+                && py::cast<py::dict>(body).contains("fields"))
+                fields = engine::python::pyjson::dictToJson(
+                    py::cast<py::dict>(body)["fields"]);
+        } catch (py::error_already_set &e) {
+            // The server's sentence, as a node author would read it
+            failure = APERR(Ec::InvalidParam, "This node's credential was not "
+                                              "served:",
+                            e.what());
+        }
+    }
+    if (failure) return failure;
+
+    if (!fields.isObject())
+        return APERR(Ec::InvalidParam,
+                     "The credential served for this node carries no fields");
+    return fields;
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		The task JSON for a log line, with three things replaced by ***:
 ///		under `egress`, every value whose key names a secret (token,
 ///		secret or key, in any case); every value of each `env` object at

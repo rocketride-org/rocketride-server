@@ -386,10 +386,18 @@ private:
     inline void setupSslOptions() noexcept(false);
 
     //-----------------------------------------------------------------
-    /// The Blob client's options for the egress proxy
+    /// The Blob client's options, from the connection's own fields: its
+    /// CA certificate when it names one, and whether to verify at all
     //-----------------------------------------------------------------
     static ErrorOr<Azure::Storage::Blobs::BlobClientOptions> clientOptions(
-        const egress::NodeCredential &credential) noexcept;
+        const json::Value &fields,
+        const egress::TrustBundle &trust) noexcept;
+
+    //-----------------------------------------------------------------
+    /// The connection's own CA beside the engine's roots, for as long as
+    /// the client built from it: the file goes when this does
+    //-----------------------------------------------------------------
+    egress::TrustBundle m_trust;
 
     //-----------------------------------------------------------------
     /// Update client and return path info

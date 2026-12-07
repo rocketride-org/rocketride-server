@@ -562,6 +562,11 @@ private:
     ///    so the next scan re-connects
     //-----------------------------------------------------------------
     SharedPtr<Aws::S3::S3Client> m_scanClient;
+    //-----------------------------------------------------------------
+    /// The connection's own CA beside the engine's roots, for as long as
+    /// the client built from it: the file goes when this does
+    //-----------------------------------------------------------------
+    egress::TrustBundle m_trust;
     mutable async::MutexLock m_scanClientLock;
 };
 

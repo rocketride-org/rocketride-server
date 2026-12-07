@@ -35,9 +35,6 @@
 #include <azure/core/http/curl_transport.hpp>
 #endif
 
-#include <fstream>
-#include <sstream>
-
 namespace engine::store::filter::azure {
 
 //-------------------------------------------------------------------------
@@ -80,16 +77,40 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
     // proxy: it checks the settings only (validateConfig is syntax only)
     // and builds no client, so no request can leave
     if (openMode_ != OPEN_MODE::CONFIG) {
-        auto credential = egress::nodeCredential(config);
-        if (!credential) return credential.ccode();
+        // The connection's own fields, asked for from the server. CONFIG
+        // mode (a save, a pipeline validation) asks nobody and builds no
+        // client, so no request can leave
+        auto fields = egress::credentialFields(config, "azure_blob"_tv);
+        if (!fields) return fields.ccode();
 
-        auto options = clientOptions(*credential);
+        const Text endpoint = fields->lookup<Text>("endpoint", "");
+        const Text account = fields->lookup<Text>("account", "");
+        const Text accountKey = fields->lookup<Text>("accountKey", "");
+        if (endpoint.empty() || account.empty() || accountKey.empty())
+            return APERR(Ec::InvalidParam,
+                         "This node's connection is missing its endpoint, "
+                         "account or key");
+
+        // Its own CA beside the engine's roots, held for as long as the
+        // client built from it
+        if (const Text ca = fields->lookup<Text>("caCertificate", "");
+            !ca.empty() && egress::verifyCertificate(*fields)) {
+            auto bundle = egress::TrustBundle::make(ca);
+            if (!bundle) return bundle.ccode();
+            m_trust = _mv(*bundle);
+        }
+
+        auto options = clientOptions(*fields, m_trust);
         if (!options) return options.ccode();
 
+        // The provider's own address, signed with the connection's key
         if (ccode = callAndCatch(_location, "Creating the Blob client", [&]() {
+                auto shared = std::make_shared<
+                    Azure::Storage::StorageSharedKeyCredential>(
+                    std::string{account}, std::string{accountKey});
                 m_client.m_blobServiceClient =
                     std::make_shared<Azure::Storage::Blobs::BlobServiceClient>(
-                        credential->url, *options);
+                        std::string{endpoint}, _mv(shared), *options);
             }))
             return ccode;
     }
@@ -179,50 +200,6 @@ private:
 ///		of the proxy's CA (R344 A11)
 ///	@param[in]	path
 ///		The CA bundle's path
-//-------------------------------------------------------------------------
-struct PemBundle {
-    std::string pem;
-    std::vector<std::string> bodies;
-};
-
-static ErrorOr<PemBundle> pemCertificates(TextView path) noexcept {
-    const std::string Begin = "-----BEGIN CERTIFICATE-----";
-    const std::string End = "-----END CERTIFICATE-----";
-
-    std::ifstream file{std::string{path.data(), path.size()}, std::ios::binary};
-    if (!file)
-        return APERR(Ec::InvalidParam,
-                     "The egress proxy's CA bundle cannot be read");
-    std::stringstream content;
-    content << file.rdbuf();
-    const auto text = content.str();
-
-    PemBundle bundle;
-    for (auto begin = text.find(Begin); begin != std::string::npos;
-         begin = text.find(Begin, begin + Begin.size())) {
-        // A block with no end is a damaged bundle, never the certificates
-        // before it alone: a trust set cut short is refused (CodeRabbit)
-        const auto end = text.find(End, begin);
-        if (end == std::string::npos)
-            return APERR(Ec::InvalidParam,
-                         "The egress proxy's CA bundle holds a certificate "
-                         "with no END CERTIFICATE line");
-
-        std::string body;
-        for (auto at = begin + Begin.size(); at < end; ++at)
-            if (!std::isspace((unsigned char)text[at])) body += text[at];
-        if (body.empty())
-            return APERR(Ec::InvalidParam,
-                         "The egress proxy's CA bundle holds no certificate");
-
-        bundle.pem += text.substr(begin, end + End.size() - begin) + "\n";
-        bundle.bodies.push_back(_mv(body));
-    }
-    if (bundle.bodies.empty())
-        return APERR(Ec::InvalidParam,
-                     "The egress proxy's CA bundle holds no certificate");
-    return bundle;
-}
 
 //-------------------------------------------------------------------------
 /// @details
@@ -237,53 +214,107 @@ static ErrorOr<PemBundle> pemCertificates(TextView path) noexcept {
 ///		The node's credential
 //-------------------------------------------------------------------------
 ErrorOr<Azure::Storage::Blobs::BlobClientOptions>
-IFilterEndpoint::clientOptions(
-    const egress::NodeCredential &credential) noexcept {
+IFilterEndpoint::clientOptions(const json::Value &fields,
+                              const egress::TrustBundle &trust) noexcept {
     using Azure::Core::Http::HttpStatusCode;
 
     Azure::Storage::Blobs::BlobClientOptions options;
-    options.PerOperationPolicies.emplace_back(
-        std::make_unique<EgressHeaders>(credential.label, credential.token));
 
     // MUST (E5): an empty proxy disables every proxy, the environment's
-    // included, on libcurl and WinHTTP alike
+    // included, on libcurl and WinHTTP alike. The node talks to the
+    // provider itself, so nothing is meant to sit in between
     options.Transport.HttpProxy = std::string{};
 
-    // The hop is TLS under k8s: trust every certificate of the proxy's CA
-    // bundle. TransportOptions.ExpectedTlsRootCertificate holds one, so the
-    // platform's own transport is built with them all, its proxy off as
-    // HttpProxy = "" sets it (libcurl: an empty proxy; WinHTTP: no system
-    // proxy and none named)
-    if (credential.ca) {
-        auto bundle = pemCertificates(credential.ca);
-        if (!bundle) return bundle.ccode();
-        // A transport of its own takes no TransportOptions beside it
-        // (azure-core aborts, transport_policy.cpp): its proxy setting is
-        // the transport's, below
+    // Verification off is the connection's own instruction (a test
+    // instance, an emulator), and the STRONGER one: the form does not
+    // forbid naming a CA beside it, and a CA is ignored when nothing is
+    // checked at all. One line per client build, naming the type and never
+    // the endpoint or a field value
+    const bool verify = egress::verifyCertificate(fields);
+    if (!verify)
+        LOG(Always, "This connection's certificate verification is OFF for "
+                    "an azure_blob endpoint: its traffic can be intercepted");
+
+    // A transport of its own takes no TransportOptions beside it
+    // (azure-core aborts, transport_policy.cpp), so its proxy setting is
+    // the transport's own
+    if (!verify || trust) {
         options.Transport.HttpProxy.Reset();
 #if ROCKETRIDE_PLAT_WIN
         Azure::Core::Http::WinHttpTransportOptions transport;
-        transport.ExpectedTlsRootCertificates = _mv(bundle->bodies);
+        if (!verify) {
+            transport.IgnoreUnknownCertificateAuthority = true;
+            transport.IgnoreInvalidCertificateCommonName = true;
+        } else {
+            // WINDOWS: the usual roots are the OS store, which cannot be
+            // read into a PEM, so this trusts the engine's roots plus the
+            // connection's certificate and not the store. Accepted (D93);
+            // hosted engines are Linux
+            auto bundle = file::fetchString(trust.path());
+            if (!bundle) return bundle.ccode();
+            transport.ExpectedTlsRootCertificates =
+                pemBodies(_cast<TextView>(*bundle));
+            if (transport.ExpectedTlsRootCertificates.empty())
+                return APERR(Ec::InvalidParam,
+                             "This connection's CA certificate could not be "
+                             "read, so nothing would be trusted");
+        }
         options.Transport.Transport =
             std::make_shared<Azure::Core::Http::WinHttpTransport>(transport);
 #else
         Azure::Core::Http::CurlTransportOptions transport;
         transport.Proxy = std::string{};
-        transport.SslOptions.PemEncodedExpectedRootCertificates =
-            _mv(bundle->pem);
+        transport.SslVerifyPeer = verify;
+        // The bundle is the engine's roots WITH this certificate added, so
+        // CAInfo is the whole trust set rather than a pinned one
+        if (verify) transport.CAInfo = trust.path().gen();
         options.Transport.Transport =
             std::make_shared<Azure::Core::Http::CurlTransport>(transport);
 #endif
     }
 
+    // A connection's own CA is the certificate TEXT, and the form promises
+    // it is trusted BESIDE the usual roots rather than instead of them.
+    // ExpectedTlsRootCertificates PINS to what it is given, which is a
+    // different promise, so this is refused rather than guessed
     // The SDK's own retries, named here so a refusal is never among them:
-    // a 400 or 403 from the proxy is final, so it fails at once
+    // a 400 or 403 from the provider is final, so it fails at once
     options.Retry.MaxRetries = 3;
     options.Retry.StatusCodes = {
         HttpStatusCode::RequestTimeout,      HttpStatusCode::TooManyRequests,
         HttpStatusCode::InternalServerError, HttpStatusCode::BadGateway,
         HttpStatusCode::ServiceUnavailable,  HttpStatusCode::GatewayTimeout};
     return options;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The base64 bodies of every certificate in a PEM text, which is
+///		what the WinHTTP transport trusts (ExpectedTlsRootCertificates).
+///		A block with no end line is a damaged bundle, and takes the whole
+///		bundle with it rather than trusting the certificates before it: a
+///		trust set cut short is worse than none
+///	@param[in]	text
+///		The PEM text, one or more certificates
+//-------------------------------------------------------------------------
+static std::vector<std::string> pemBodies(TextView text) noexcept {
+    const std::string Begin = "-----BEGIN CERTIFICATE-----";
+    const std::string End = "-----END CERTIFICATE-----";
+    const std::string pem{text.data(), text.size()};
+
+    std::vector<std::string> bodies;
+    for (auto begin = pem.find(Begin); begin != std::string::npos;
+         begin = pem.find(Begin, begin + Begin.size())) {
+        const auto end = pem.find(End, begin);
+        if (end == std::string::npos) return {};
+
+        std::string body;
+        for (auto at = begin + Begin.size(); at < end; ++at)
+            if (!std::isspace((unsigned char)pem[at])) body += pem[at];
+        if (body.empty()) return {};
+        bodies.push_back(_mv(body));
+    }
+    return bodies;
 }
 
 //-------------------------------------------------------------------------
