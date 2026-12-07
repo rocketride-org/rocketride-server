@@ -79,7 +79,12 @@ class IGlobal(StoreGlobalBase):
             'connect_timeout': CONNECT_TIMEOUT,
         }
         # Its TLS settings, and the libpq fallbacks pinned, as every node on a postgres connection reads them
-        params.update(libpq_connect_args(fields, self._pem_file))
+        try:
+            params.update(libpq_connect_args(fields, self._pem_file))
+        except BaseException:
+            # A start that fails here never reaches endGlobal: the files written so far go now
+            self._remove_pem_files()
+            raise
         return Login(params)
 
     def _pem_file(self, pem: str) -> str:
@@ -91,6 +96,10 @@ class IGlobal(StoreGlobalBase):
     def endGlobal(self) -> None:
         """Close the stores and the login (the base does), then remove the certificate files written for it."""
         super().endGlobal()
+        self._remove_pem_files()
+
+    def _remove_pem_files(self) -> None:
+        """Remove the certificate and key files written for the login."""
         for path in self.__dict__.pop('_pem_files', []):
             try:
                 os.remove(path)
