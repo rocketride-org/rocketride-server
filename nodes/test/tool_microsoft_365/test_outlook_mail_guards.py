@@ -312,6 +312,34 @@ class TestListMessagesSearchEscaping:
             url = urllib.parse.unquote_plus(u.call_args[0][0].full_url)
             assert '$search="say \\"hi\\" now"' in url
 
+    @pytest.mark.parametrize('query', ['réunion le lundi', 'facture le 3 mars', 'ne pas oublier', 'Q3 sales eq target'])
+    def test_words_like_le_or_ne_are_searched_not_filtered(self, query):
+        inst = _instance(tier='readonly')
+        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})) as u:
+            inst.outlook_mail_list_messages({'query': query})
+            url = urllib.parse.unquote_plus(u.call_args[0][0].full_url)
+            assert f'$search="{query}"' in url
+            assert '$filter' not in url
+
+    @pytest.mark.parametrize(
+        'query',
+        [
+            'isRead eq false',
+            "from/emailAddress/address eq 'a@b.com' and hasAttachments eq true",
+            'receivedDateTime ge 2026-01-01T00:00:00Z',
+            "startswith(subject,'Invoice')",
+            "not contains(subject,'spam')",
+            "toRecipients/any(r: r/emailAddress/address eq 'a@b.com')",
+        ],
+    )
+    def test_filter_expressions_are_sent_as_filter(self, query):
+        inst = _instance(tier='readonly')
+        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})) as u:
+            inst.outlook_mail_list_messages({'query': query})
+            url = urllib.parse.unquote_plus(u.call_args[0][0].full_url)
+            assert f'$filter={query}' in url
+            assert '$search' not in url
+
 
 class TestAddAttachmentSizeGuard:
     def test_attachment_at_or_above_3mb_is_rejected_before_request(self):
