@@ -52,19 +52,33 @@ def test_returns_response_on_success(monkeypatch):
     assert post_with_retry('https://api.example.com', base_delay=0) is ok
 
 
-def test_retries_timeout_then_succeeds(monkeypatch):
+def test_retries_connect_timeout_then_succeeds(monkeypatch):
     calls = {'n': 0}
     ok = _FakeResp(200, {})
 
     def fake_post(*a, **k):
         calls['n'] += 1
         if calls['n'] == 1:
-            raise requests.exceptions.Timeout()
+            raise requests.exceptions.ConnectTimeout()
         return ok
 
     _patch_post(monkeypatch, fake_post)
     assert post_with_retry('https://api.example.com', base_delay=0) is ok
     assert calls['n'] == 2
+
+
+def test_post_read_timeout_is_raised_without_sending_the_post_again(monkeypatch):
+    # The server may already be acting on the POST (a paid generation): sent again it would run twice
+    calls = {'n': 0}
+
+    def fake_post(*a, **k):
+        calls['n'] += 1
+        raise requests.exceptions.ReadTimeout()
+
+    _patch_post(monkeypatch, fake_post)
+    with pytest.raises(requests.exceptions.ReadTimeout):
+        post_with_retry('https://api.example.com', base_delay=0)
+    assert calls['n'] == 1
 
 
 def test_retries_429_then_succeeds(monkeypatch):
@@ -144,6 +158,21 @@ def test_get_returns_response_on_success(monkeypatch):
     ok = _FakeResp(200, {'ok': True})
     _patch_get(monkeypatch, lambda *a, **k: ok)
     assert get_with_retry('https://api.example.com', base_delay=0) is ok
+
+
+def test_get_retries_read_timeout_then_succeeds(monkeypatch):
+    calls = {'n': 0}
+    ok = _FakeResp(200, {})
+
+    def fake_get(*a, **k):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            raise requests.exceptions.ReadTimeout()
+        return ok
+
+    _patch_get(monkeypatch, fake_get)
+    assert get_with_retry('https://api.example.com', base_delay=0) is ok
+    assert calls['n'] == 2
 
 
 def test_get_retries_429_then_succeeds(monkeypatch):
