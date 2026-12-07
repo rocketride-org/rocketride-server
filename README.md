@@ -93,7 +93,7 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 
 ## What you should know before choosing RocketRide
 
-**Do I need a server?** Yes. Agents run in the RocketRide engine, a separate process your app talks to through the Python or TypeScript SDK. You do not set it up by hand for development: the VS Code extension starts a local engine for you. On a server it is one `docker run` command (see [Self-hosting](https://docs.rocketride.ai/operate/self-hosting/docker)), or use RocketRide Cloud.
+**Do I need a server?** Yes. Pipelines, and the agents in them, run in the RocketRide engine, a separate process your app talks to through the Python or TypeScript SDK. You do not set it up by hand for development: the VS Code extension starts a local engine for you. On a server it is one `docker run` command (see [Self-hosting](https://docs.rocketride.ai/operate/self-hosting/docker)), or use RocketRide Cloud.
 
 **Agents.** The native agent node, `agent_rocketride`, plans, calls tools, reads the results and plans again until it is done. It can be required to pass a check tool before it answers, and it can hand tasks to other agents, nested several levels deep. The `agent_crewai`, `agent_langchain`, `agent_llamaindex` and `agent_deepagent` nodes run those frameworks inside a pipeline when you already use them ([what each does and where it stops](https://docs.rocketride.ai/guides/framework-agents)). What agents do not do yet: resume a run after the engine stops, or pause a run to wait for a person. See [How agents run](https://docs.rocketride.ai/concepts/how-agents-run) and [Human approval and review loops](https://docs.rocketride.ai/guides/human-in-the-loop).
 
@@ -103,13 +103,13 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 
 **Debugging.** The engine core is C++, but most nodes are written in Python. You can read and change a node's code, and watch each step of a run live with the `on_sse` callback on `chat()` or with flow events. See [Debug a pipeline](https://docs.rocketride.ai/guides/debugging).
 
-**Scheduled runs.** A deployed agent can run on a cron schedule (`rocketride deploy schedule set`). See the [CLI reference](https://docs.rocketride.ai/connect/cli).
+**Scheduled runs.** A deployed pipeline can run on a cron schedule (`rocketride deploy schedule set`). See the [CLI reference](https://docs.rocketride.ai/connect/cli).
 
 **Webhooks.** A webhook call is one request and one answer: no retries and no deduplication. A failure inside the run is reported in the response body, so read the body, not only the HTTP status.
 
 **Where speed matters.** The C++ engine helps most with document-heavy work: parsing, chunking, embedding and many pipelines at once. For a single agent question, most of the time is spent waiting on the model.
 
-**Project status.** RocketRide follows semantic versioning ([RELEASE.md](RELEASE.md)). Every release is in the [CHANGELOG](CHANGELOG.md), security fixes follow [SECURITY.md](SECURITY.md), and the project is run under [GOVERNANCE.md](GOVERNANCE.md). Working agents and other examples are in [`examples/`](examples/). See [Versioning and stability](https://docs.rocketride.ai/support/versioning-and-stability).
+**Project status.** RocketRide follows semantic versioning ([RELEASE.md](RELEASE.md)). Every release is in the [CHANGELOG](CHANGELOG.md), security fixes follow [SECURITY.md](SECURITY.md), and the project is run under [GOVERNANCE.md](GOVERNANCE.md). Working pipelines, including agents, are in [`examples/`](examples/). See [Versioning and stability](https://docs.rocketride.ai/support/versioning-and-stability).
 
 ## Quick Start
 
@@ -282,7 +282,7 @@ _Let us handle the infrastructure, or own every layer._
 </tr>
 <tr>
 <td valign="top" align="left"><strong>Let us run it, zero ops</strong><br/><br/>The fastest way to get started. We operate the engine; you point a client at the endpoint and build. The same <code>.pipe</code> file runs unchanged, with no infrastructure to provision, from prototype to production.</td>
-<td valign="top" align="left"><strong>Run it yourself, free</strong><br/><br/>Docker, on-prem, or local. Full control and data residency. Open source, MIT, self-hostable, with agents in portable <code>.pipe</code> JSON.</td>
+<td valign="top" align="left"><strong>Run it yourself, free</strong><br/><br/>Docker, on-prem, or local. Full control and data residency. Open source, MIT, self-hostable, with pipelines in portable JSON.</td>
 </tr>
 <tr>
 <td align="center"><a href="https://cloud.rocketride.ai/"><strong>Get Started</strong></a></td>
@@ -337,7 +337,7 @@ ROCKETRIDE_APIKEY=your-api-key
 
 <p>
 <strong>Run the very same engine yourself, wherever your data lives.</strong><br/>
-Docker, on-premises, or a local process in your IDE. Full control, full data residency, and portable agents. The <code>.pipe</code> format you build on Cloud runs on your own hardware (see <a href="https://docs.rocketride.ai/operate/portability">Portability and licensing</a>).
+Docker, on-premises, or a local process in your IDE. Full control, full data residency, and portable pipelines. The <code>.pipe</code> format you build on Cloud runs on your own hardware (see <a href="https://docs.rocketride.ai/operate/portability">Portability and licensing</a>).
 </p>
 
 </div>
