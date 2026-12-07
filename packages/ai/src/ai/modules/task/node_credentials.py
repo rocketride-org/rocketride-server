@@ -170,8 +170,8 @@ def _read_row(row_id: str, type_name: str) -> Optional[Dict[str, Any]]:
     """
     A keyring row's fields and its secret fields, as stored: blocking, run off the loop.
 
-    A type with a ``scopes`` field is served the list the row allows there. A login type's connection serves
-    only the logins of the tiers it is granted (read only: the read-only user,
+    A type with a ``scopes`` field is served the list the row allows there. A form with a read-only login
+    (``readUser``) serves only the logins of the tiers the connection is granted (read only: the read-only user,
     never the write one). A row saved before its type had a ``url`` field holds its URL in the row's origin
     instead: it is served as ``url``.
 
@@ -195,10 +195,13 @@ def _read_row(row_id: str, type_name: str) -> Optional[Dict[str, Any]]:
         return None
     fields = {**row.fields, **secrets}
     ctype = credential_types().get(type_name)
-    for tier, login in (('write', getattr(ctype, 'login', None)), ('read', getattr(ctype, 'read_tier', None))):
-        if login is not None and getattr(ctype, 'protocol', None) and tier not in row.scopes:
-            for name in (*login.user.names, *login.password.names):
-                fields.pop(name, None)
+    # A form with a read-only login (readUser) has two tiers: the user and password log in to write, the read
+    # ones to read, and a connection is handed only those of the tiers it is granted
+    if ctype is not None and 'readUser' in ctype.fields:
+        for tier, names in (('write', ('user', 'password')), ('read', ('readUser', 'readPassword'))):
+            if tier not in row.scopes:
+                for name in names:
+                    fields.pop(name, None)
     if ctype is not None and 'url' in ctype.fields and not fields.get('url') and row.origin:
         fields['url'] = row.origin
     # What the connection allows (its buckets, collections, users, databases), as the row stores it
