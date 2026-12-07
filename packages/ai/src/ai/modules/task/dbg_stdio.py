@@ -186,8 +186,10 @@ class DbgStdio(DAPClient):
         if not self._process or not isinstance(self._process, asyncio.subprocess.Process):
             raise TypeError('DbgStdio requires an asyncio subprocess.Process instance')
 
-        # Save the transport
+        # Save the transport; its log lines are masked by the scrub the owner gives (credential call §3)
+        scrub = kwargs.pop('scrub', None)
         self._transport = TransportStdio(self._process)
+        self._transport.set_scrub(scrub)
 
         # Initialize the base DAP protocol handler
         super().__init__(module=f'DBIO-{self._id}', transport=self._transport, **kwargs)

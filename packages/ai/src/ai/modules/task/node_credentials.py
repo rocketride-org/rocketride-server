@@ -63,7 +63,7 @@ from typing import TYPE_CHECKING, Any, Deque, Dict, List, Mapping, Optional, Seq
 
 from rocketlib import debug
 
-from .credential_scrub import basic_form, register_values
+from .credential_scrub import handed_forms, register_values
 from .fetch_token import FETCH_TOKEN_KEY, token_matches
 from .task_channel import ChannelRefused, ChannelReply, register_channel_command
 
@@ -352,12 +352,13 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     else:
         fields = {**grant.fields, **grant.secrets}
 
-    # Step 6: every secret handed out is masked in this control's logs, traces and errors from now on
+    # Step 6: every secret handed out is masked in this control's logs, traces and errors from now on: each
+    # value, each line of a multi-line one (a login's PEM client key, sslkey), and each plain field paired with
+    # each secret as an HTTP Basic header's base64 of user:password
     secret_names = set(grant.secrets) | {'password', 'accessToken'}
     handed = [value for name, value in fields.items() if name in secret_names]
-    # A user and password also appear as an HTTP Basic header's base64 of user:password
-    basic = basic_form(fields.get('user') or fields.get('username'), fields.get('password'))
-    register_values(control.key, binding, handed + ([basic] if basic else []))
+    plain = [value for name, value in fields.items() if name not in secret_names]
+    register_values(control.key, binding, handed_forms(handed, plain))
 
     connection = connection_id(grant.row_id, grant.provider, grant.origin, grant.fields)
     body = {'type': type_name, 'fields': fields, 'targets': list(grant.targets), 'connection': connection}

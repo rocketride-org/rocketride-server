@@ -39,12 +39,20 @@ to appear in: as given, URL-encoded, base64 and JSON-escaped. A value shorter th
 
 import base64
 import json
+import re
 import threading
 import urllib.parse
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 #: The shortest value masked; a shorter one would mask common text
 MIN_LENGTH = 8
+
+#: The shortest line of a multi-line secret held on its own (a PEM body line is 64 characters): engine output
+#: arrives a line per event, so such a value is never whole in one string
+MIN_LINE_LENGTH = 16
+
+#: The longest plain field paired with a secret as an HTTP Basic user
+MAX_BASIC_USER = 256
 
 #: What a masked value reads as
 MASK = '***'
@@ -59,14 +67,18 @@ _lock = threading.Lock()
 _pins: Dict[str, Set[str]] = {}
 _retired: Set[str] = set()
 
-#: The engine events whose text is a log, a trace or an error, and the members of each that hold it. Output data
-#: (the pipeline's data frames, node-to-UI messages) is never masked; engine output text (stdout, stderr,
-#: tracebacks), status text and exit messages are logs and errors, and are
+#: The engine events whose text is a log, a trace, an error or a status shown as text, and the members of each that
+#: hold it. Output data (the pipeline's data frames, node-to-UI messages) is never masked, and neither is
+#: ``apaevt_status_info``: its values are consumed by what reads them (a port, an address), not shown, and masking
+#: could change them. Engine output text (stdout, stderr, tracebacks), status text, the object being processed,
+#: a download's name, the nodes' notes and exit messages are shown, and are masked
 TEXT_MEMBERS: Dict[str, Tuple[str, ...]] = {
     'apaevt_status_message': ('message',),
     'apaevt_status_warning': ('message',),
     'apaevt_status_error': ('message',),
-    'apaevt_status_info': ('info',),
+    'apaevt_status_object': ('object',),
+    'apaevt_status_download': ('info',),
+    'apaevt_status_user': ('notes',),
     'apaevt_trace': ('trace',),
     'apaevt_exit': ('message',),
     'output': ('output',),
@@ -106,6 +118,54 @@ def basic_form(user: Optional[str], password: Optional[str]) -> Optional[str]:
     if not isinstance(user, str) or not user or not isinstance(password, str) or not password:
         return None
     return base64.b64encode(f'{user}:{password}'.encode('utf-8')).decode('ascii')
+
+
+def lines_of(value: str) -> List[str]:
+    """
+    The lines of a multi-line secret worth holding on their own: a PEM key's body lines, a JSON key's lines.
+
+    Lines are split at real line breaks and at JSON-escaped ones (``\\n``, a key quoted inside JSON). A line
+    shorter than :data:`MIN_LINE_LENGTH` is left out, and so is a PEM armour line (``-----BEGIN ...``), which is
+    the same in every key.
+
+    Args:
+        value: A secret value.
+
+    Returns:
+        The lines; none for a one-line value.
+    """
+    if '\n' not in value and '\\n' not in value:
+        return []
+    lines = (line.strip() for line in re.split(r'\r?\n|\\r?\\n', value))
+    return [line for line in lines if len(line) >= MIN_LINE_LENGTH and not line.startswith('-----')]
+
+
+def handed_forms(secrets: Iterable[str], plain: Iterable[str]) -> List[str]:
+    """
+    Everything one fetch's secrets may appear as in a log: each secret, each line of a multi-line one, and the HTTP
+    Basic form of each plain field paired with each one-line secret (a client may send any two of a connection's
+    fields as ``user:password``).
+
+    Args:
+        secrets: The secret values handed out.
+        plain: The other field values handed out (users, client ids, hosts).
+
+    Returns:
+        The values to register (:func:`register_values` keeps the long-enough ones and their encodings).
+    """
+    secrets = [value for value in secrets if isinstance(value, str) and value]
+    users = {
+        value
+        for value in plain
+        if isinstance(value, str) and value and '\n' not in value and len(value) <= MAX_BASIC_USER
+    }
+    forms: List[str] = list(secrets)
+    for secret in secrets:
+        lines = lines_of(secret)
+        forms.extend(lines)
+        if not lines:
+            forms.extend(basic_form(user, secret) for user in users if user != secret)
+    return [form for form in forms if form]
 
 
 def register_values(control_key: str, binding: str, values: Iterable[str]) -> None:

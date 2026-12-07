@@ -824,3 +824,73 @@ async def test_an_indented_frame_line_is_output_never_a_frame(channel):
     assert [e['event'] for e in events] == ['output', 'output', 'output', 'apaevt_channel']
     assert [e['body']['output'] for e in events[:3]] == ['[22MB] x\n', '       >EXIT*0*bye\n', '\t>SSE*{"traceId":8}\n']
     assert stub._exit_judging is None
+
+
+# ---------------------------------------------------------------------------
+# What the transport logs is masked by the engine's scrub (credential call §3, security review B3)
+# ---------------------------------------------------------------------------
+
+#: A credential a fetch handed out, as the engine might print it
+_HANDED_OUT = 'sk-live-HANDED-OUT-0123456789'
+
+
+def _logging_transport(scrub):
+    """A real TransportStdio whose debug, protocol and disconnect lines are captured, with ``scrub`` set."""
+    transport = TransportStdio()
+    lines, disconnects = [], []
+
+    async def disconnected(reason, has_error):
+        disconnects.append(reason)
+
+    transport.bind(on_debug_message=lines.append, on_debug_protocol=lines.append, on_disconnected=disconnected)
+    transport.set_scrub(scrub)
+    return transport, lines, disconnects
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_line_an_unknown_control_and_the_exit_reason_are_logged_masked():
+    """The engine's raw lines are logged before the server reads them as events: masked there too."""
+    transport, lines, disconnects = _logging_transport(lambda text: text.replace(_HANDED_OUT, '***'))
+    transport._process = None
+    transport._exit_judging = None
+
+    await transport._process_message('stdout', f'>OBJ*zz*{_HANDED_OUT}')
+    await transport._process_message('stdout', f'>NOPE*{_HANDED_OUT}')
+    await transport._transport_disconnected(f'Process exited: auth {_HANDED_OUT} (code: 1)', has_error=True)
+
+    logged = '\n'.join(lines)
+    assert _HANDED_OUT not in logged and '***' in logged
+    assert disconnects == ['Process exited: auth *** (code: 1)']
+
+
+@pytest.mark.asyncio
+async def test_a_received_event_is_logged_masked_at_the_protocol_level():
+    transport, lines, _ = _logging_transport(lambda text: text.replace(_HANDED_OUT, '***'))
+
+    await transport._transport_receive({'type': 'event', 'event': 'output', 'body': {'output': _HANDED_OUT}})
+
+    assert lines and _HANDED_OUT not in '\n'.join(lines)
+
+
+def test_a_scrub_that_fails_withholds_the_line():
+    def broken(text):
+        raise RuntimeError('masking failed')
+
+    transport, lines, _ = _logging_transport(broken)
+
+    transport._debug_message(f'Malformed CNT message: {_HANDED_OUT}')
+
+    assert lines == ['<withheld: the line could not be masked>']
+
+
+def test_the_engines_stdio_reader_hands_its_scrub_to_its_transport():
+    from unittest.mock import MagicMock
+
+    from ai.modules.task.dbg_stdio import DbgStdio
+
+    def scrub(text):
+        return text
+
+    reader = DbgStdio(process=MagicMock(spec=asyncio.subprocess.Process), id='t', scrub=scrub)
+
+    assert reader._transport._scrub is scrub

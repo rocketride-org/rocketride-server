@@ -715,3 +715,43 @@ async def test_a_login_password_and_a_minted_token_handed_out_are_masked(served,
     assert credential_scrub.mask(f'Bearer {ACCESS_TOKEN}', [minted.key]) == 'Bearer ***'
     credential_scrub.release_control(login.key)
     credential_scrub.release_control(minted.key)
+
+
+#: A login's PEM client key (sslkey), in its shape: engine output arrives a line per event, so it is never whole in
+#: one string. Placeholder lines, not a key
+PEM_BODY = ['placeholder-pem-body-line-number-one', 'placeholder-pem-body-line-number-two']
+PEM_ARMOUR = '-----BEGIN EXAMPLE-----'
+SSL_KEY = PEM_ARMOUR + '\n' + '\n'.join(PEM_BODY) + '\n-----END EXAMPLE-----\n'
+
+
+@pytest.mark.asyncio
+async def test_each_line_of_a_multi_line_secret_handed_out_is_masked_on_its_own(served):
+    """Security review N3: a login hands out its PEM client key raw; a line printed alone is masked, the armour is not."""
+    grant = _login_grant(('write',))
+    grant.secrets['sslkey'] = SSL_KEY
+    served.ctype, served.decl, served.grant = _login_type('postgres'), SimpleNamespace(type='postgres'), grant
+    control = _control(provider='db_x', type_name='postgres')
+
+    await _fetch(_Engine({'cid-1': control}), 'cid-1', type_name='postgres')
+
+    for line in PEM_BODY:
+        assert credential_scrub.mask(f'stderr: {line}', [control.key]) == 'stderr: ***'
+    assert credential_scrub.mask(PEM_ARMOUR, [control.key]) == PEM_ARMOUR
+    credential_scrub.release_control(control.key)
+
+
+@pytest.mark.asyncio
+async def test_any_plain_field_with_any_secret_is_masked_as_a_basic_header(served):
+    """Security review N3: a client may send a client id and its secret as user:password, not only user and password."""
+    import base64
+
+    served.grant = _grant(
+        fields={'url': 'https://api.example', 'clientId': 'client-1234'}, secrets={'clientSecret': API_KEY}
+    )
+    control = _control()
+
+    await _fetch(_Engine({'cid-1': control}), 'cid-1')
+
+    basic = base64.b64encode(f'client-1234:{API_KEY}'.encode()).decode()
+    assert credential_scrub.mask(f'Authorization: Basic {basic}', [control.key]) == 'Authorization: Basic ***'
+    credential_scrub.release_control(control.key)

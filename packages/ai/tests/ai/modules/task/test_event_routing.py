@@ -565,11 +565,13 @@ def _everything_sent(*mocks):
         ('apaevt_status_error', {'message': f'connect failed with key {HANDED_OUT}'}),
         ('apaevt_status_warning', {'message': f'retrying with key {HANDED_OUT}'}),
         ('apaevt_status_message', {'message': f'using key {HANDED_OUT}'}),
-        ('apaevt_status_info', {'info': {'endpoint': 'x', 'note': f'key {HANDED_OUT}'}}),
+        ('apaevt_status_object', {'object': f'https://store.example/a.pdf?key={HANDED_OUT}', 'size': 1}),
+        ('apaevt_status_download', {'info': {'name': f'model?token={HANDED_OUT}'}}),
+        ('apaevt_status_user', {'notes': [{'nodeId': 'local_1', 'text': f'key {HANDED_OUT}'}]}),
         ('apaevt_trace', {'op': 'enter', 'pipeId': 1, 'componentId': 0, 'trace': {'data': f'key {HANDED_OUT}'}}),
         ('output', {'output': f'Traceback: AuthError({HANDED_OUT!r})'}),
     ],
-    ids=['error', 'warning', 'message', 'info', 'trace-as-flow', 'engine-output'],
+    ids=['error', 'warning', 'message', 'object', 'download', 'notes', 'trace-as-flow', 'engine-output'],
 )
 async def test_a_log_trace_or_error_from_the_engine_is_masked_before_anything_keeps_or_sends_it(
     catalog, engines, event, body
@@ -588,9 +590,28 @@ async def test_a_log_trace_or_error_from_the_engine_is_masked_before_anything_ke
 
     sent = _everything_sent(task_events, ops)
     kept = repr((control.task._status.errors, control.task._status.warnings, control.task._status.status))
-    kept += repr((control.task.info, control.task._status_trace))
+    kept += repr((control.task._status.currentObject, control.task._status.notes, control.task._status_trace))
     assert HANDED_OUT not in sent and HANDED_OUT not in kept
     assert '***' in sent + kept
+
+
+@pytest.mark.asyncio
+async def test_status_info_is_consumed_not_shown_and_is_delivered_unaltered(catalog, engines):
+    """Security review N4: info values are read by what consumes them (a port, an address); masking could change them."""
+    from ai.modules.task import credential_scrub
+
+    ts = _server()
+    control = await _start(ts, _pipeline(extra={'id': 'local_1', 'provider': 'local_tool', 'config': {}}))
+    task_events, ops = _capture(ts)
+    _unlogged(control.task)
+    credential_scrub.register_values(control.key, 'cid-1', [HANDED_OUT])
+    try:
+        await control.task.on_event({'event': 'apaevt_status_info', 'body': {'info': {'value': HANDED_OUT}}})
+    finally:
+        credential_scrub.release_control(control.key)
+
+    assert control.task.info == {'value': HANDED_OUT}
+    assert HANDED_OUT in _everything_sent(task_events, ops)
 
 
 @pytest.mark.asyncio

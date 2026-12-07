@@ -6167,10 +6167,13 @@ class TaskEngine(DAPBase):
             # it would leave the process unread, and its exit would release
             # nothing, so a reader that cannot be set up fails the start: the
             # handler below ends what was launched
+            # Its lines are logged on the server before they are read as events: masked with the values of every
+            # control this engine holds or let go of while it may print them (the server's log, never a caller's)
             self._debug_stdio = TaskEngine.TaskDbgStdio(
                 parent_task=self,
                 id=self.id,
                 process=self._launch.process,
+                scrub=lambda text: credential_scrub.mask(text, self.masking_keys()),
             )
             await self._debug_stdio.connect()
 
