@@ -478,7 +478,8 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         raw_limit = args.get('limit')
         try:
             limit = max(1, min(int(raw_limit), DEFAULT_MAX_EXECUTE_ROWS)) if raw_limit is not None else 250
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # Not a number, or one no integer holds (inf, 1e999): the default
             limit = 250
 
         sql_result = self.get_sql({'question': question, 'limit': limit})

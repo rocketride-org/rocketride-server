@@ -1311,6 +1311,18 @@ def test_get_data_returns_no_rows_as_a_valid_result(base):
     assert result == {'valid': True, 'rows': [], 'sql': 'SELECT id FROM widgets', 'row_limit': 250, 'truncated': False}
 
 
+@pytest.mark.parametrize('limit', [float('inf'), float('-inf'), 1e999, float('nan'), 'many'])
+def test_get_data_takes_the_default_limit_for_one_no_integer_holds(base, limit):
+    # inf and 1e999 raised OverflowError out of the tool; nan and a word were already the default
+    fake_global = _empty_widgets_global(base)
+    inst = _sql_instance(fake_global)
+    inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {
+        'isValid': True,
+        'query': 'SELECT id FROM widgets',
+    }
+    assert inst.get_data({'question': 'widgets', 'limit': limit})['row_limit'] == 250
+
+
 @pytest.mark.parametrize(
     'count, query, truncated',
     [
