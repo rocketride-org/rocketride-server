@@ -14,9 +14,20 @@ timeout.
 
 from __future__ import annotations
 
+import builtins
+import importlib
+import sys
+import types
+
 import pytest
 
-from ai.common.sandbox import execute_sandboxed
+from ai.common.sandbox import (
+    _DEFAULT_ALLOWED_MODULES,
+    _WITHHELD_MEMBERS,
+    _ModuleViews,
+    _script_getattr,
+    execute_sandboxed,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -237,3 +248,148 @@ def test_hosted_alone_keeps_extra_modules(monkeypatch):
 
     allowed = execute_sandboxed('import os\nresult = os.name', allowed_modules={'os'})
     assert allowed['exit_code'] == 0
+
+
+# ---------------------------------------------------------------------------
+# A default module comes as a view: no path through it leaves the allowlist
+# ---------------------------------------------------------------------------
+
+_UNSAFE_BUILTINS = tuple(
+    getattr(builtins, name)
+    for name in (
+        'open',
+        'eval',
+        'exec',
+        'compile',
+        '__import__',
+        'getattr',
+        'setattr',
+        'delattr',
+        'globals',
+        'vars',
+        'locals',
+        'breakpoint',
+        'input',
+    )
+)
+_WITHHELD = sorted((module, member) for module, members in _WITHHELD_MEMBERS.items() for member in members)
+
+
+def _foreign_modules(module_name):
+    """Public members of the real module that are modules outside the default list."""
+    module = importlib.import_module(module_name)
+    return sorted(
+        name
+        for name, value in vars(module).items()
+        if not name.startswith('_')
+        and isinstance(value, types.ModuleType)
+        and value.__name__.split('.')[0] not in _DEFAULT_ALLOWED_MODULES
+    )
+
+
+def test_some_default_module_holds_a_foreign_module():
+    # Keeps the next test from passing on an empty list.
+    assert any(_foreign_modules(name) for name in _DEFAULT_ALLOWED_MODULES)
+
+
+@pytest.mark.parametrize('module_name', sorted(_DEFAULT_ALLOWED_MODULES))
+def test_a_default_module_hands_out_no_foreign_module(module_name):
+    for name in _foreign_modules(module_name):
+        imported = execute_sandboxed(f'from {module_name} import {name}')
+        assert imported['exit_code'] == 1 and 'ImportError' in imported['stderr'], name
+        read = execute_sandboxed(f'import {module_name}\nresult = hasattr({module_name}, {name!r})')
+        assert read['result'] is False, name
+
+
+@pytest.mark.parametrize('module_name, member', _WITHHELD)
+def test_a_withheld_member_is_not_offered(module_name, member):
+    imported = execute_sandboxed(f'from {module_name} import {member}')
+    assert imported['exit_code'] == 1 and 'ImportError' in imported['stderr']
+    read = execute_sandboxed(f'import {module_name}\nresult = hasattr({module_name}, {member!r})')
+    assert read['result'] is False
+
+
+@pytest.mark.parametrize('code', ['import json.tool', 'from json import tool'])
+def test_a_withheld_submodule_is_not_importable(code):
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 1
+    assert "'json.tool' is not allowed" in out['stderr']
+
+
+@pytest.mark.filterwarnings('ignore::DeprecationWarning')
+def test_two_steps_through_the_guard_reach_nothing_outside_the_list():
+    views = _ModuleViews(set(_DEFAULT_ALLOWED_MODULES))
+    getattr_ = _script_getattr(views)
+    withheld = [getattr(importlib.import_module(module), member) for module, member in _WITHHELD]
+    todo = [(views.give(importlib.import_module(name), refresh=True), 0) for name in sorted(_DEFAULT_ALLOWED_MODULES)]
+    seen = set()
+    while todo:
+        obj, depth = todo.pop()
+        if id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        if isinstance(obj, types.ModuleType):
+            assert views.is_view(obj), obj.__name__
+            assert obj.__name__.split('.')[0] in _DEFAULT_ALLOWED_MODULES
+        assert not any(obj is unsafe for unsafe in (*_UNSAFE_BUILTINS, *withheld)), repr(obj)
+        if depth == 2:
+            continue
+        for name in dir(obj):
+            if name.startswith('_'):
+                continue
+            try:
+                value = getattr_(obj, name)
+            except Exception:
+                continue
+            todo.append((value, depth + 1))
+
+
+def test_an_extra_module_keeps_its_own_modules():
+    out = execute_sandboxed("import os\nresult = os.path.join('a', 'b')", allowed_modules={'os'})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == sys.modules['os'].path.join('a', 'b')
+
+
+def test_everyday_code_keeps_working():
+    code = """
+import collections, dataclasses, datetime, enum, functools, json, math, operator, re, statistics
+from typing import List
+
+Point = dataclasses.make_dataclass('Point', ['x', 'y'])
+
+
+class Color(enum.Enum):
+    RED = 1
+
+
+def total(values: List[int]) -> int:
+    return functools.reduce(operator.add, values, 0)
+
+
+result = {
+    'json': json.dumps({'a': 1}),
+    'point': dataclasses.asdict(Point(1, 2)),
+    'color': Color.RED.name,
+    'total': total([1, 2, 3]),
+    'top': collections.Counter('abca').most_common(1)[0][0],
+    'match': re.match('([0-9]+)', '42x').group(1),
+    'mean': statistics.mean([1, 2, 3]),
+    'second': operator.itemgetter(1)([5, 6]),
+    'year': datetime.date(2026, 1, 2).year,
+    'floor': math.floor(2.5),
+}
+"""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == {
+        'json': '{"a": 1}',
+        'point': {'x': 1, 'y': 2},
+        'color': 'RED',
+        'total': 6,
+        'top': 'a',
+        'match': '42',
+        'mean': 2,
+        'second': 6,
+        'year': 2026,
+        'floor': 2,
+    }

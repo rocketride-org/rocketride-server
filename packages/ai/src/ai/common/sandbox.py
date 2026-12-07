@@ -34,7 +34,9 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
 
 3. **Allowlist-only ``__import__``** — a gated ``__import__`` is injected that
    only permits modules explicitly listed in ``allowed_modules``.  Everything
-   else raises ``ImportError``.
+   else raises ``ImportError``.  A default module comes as a view of its public
+   members (``_ModuleViews``), so no path through it leads to a module outside
+   the allowlist.
 
 4. **stdout capture** via a ``StringIO``-backed ``print()`` override.
 
@@ -49,6 +51,7 @@ import operator
 import sys
 import threading
 import traceback
+import types
 import warnings
 from typing import Any, Dict, Set
 
@@ -161,6 +164,106 @@ def _guarded_getitem(obj: Any, key: Any) -> Any:
     return obj[key]
 
 
+# Members of default modules a script does not get, under any name. Each one
+# gets past the attribute guard: it reads or writes attributes by a name the
+# caller passes, evaluates a string as code, writes into another module, or is
+# a command-line entry point that reads sys.argv and files.
+_WITHHELD_MEMBERS: Dict[str, frozenset] = {
+    'base64': frozenset({'main'}),
+    'calendar': frozenset({'main'}),
+    'enum': frozenset({'global_enum'}),
+    'functools': frozenset({'singledispatch', 'singledispatchmethod', 'update_wrapper', 'wraps'}),
+    'operator': frozenset({'attrgetter', 'methodcaller'}),
+    'string': frozenset({'Formatter'}),
+    'typing': frozenset({'get_type_hints'}),
+}
+_WITHHELD_SUBMODULES = frozenset({'json.tool'})
+
+
+def _withheld_objects() -> tuple:
+    found = []
+    for module_name, members in _WITHHELD_MEMBERS.items():
+        module = importlib.import_module(module_name)
+        found.extend(getattr(module, member) for member in sorted(members) if hasattr(module, member))
+    return tuple(found)
+
+
+# Matched by identity, because another module can re-export one under its own
+# name; the tuple keeps them alive, so their ids stay theirs.
+_WITHHELD_OBJECTS = _withheld_objects()
+_WITHHELD_IDS = frozenset(map(id, _WITHHELD_OBJECTS))
+
+
+def _is_withheld_submodule(name: str) -> bool:
+    return any(name == sub or name.startswith(sub + '.') for sub in _WITHHELD_SUBMODULES)
+
+
+class _ModuleViews:
+    """
+    What one run's imports hand the script.
+
+    A default module comes as a view: a new module holding its public members,
+    minus the withheld ones and minus every module outside the allowlist, so
+    neither ``<module>.<name>`` nor ``from <module> import <name>`` reaches
+    one. An extra module the pipeline allowed comes as it is: its owner chose
+    to give the script that module's full reach.
+    """
+
+    def __init__(self, allowlist: Set[str]) -> None:
+        self._allowlist = allowlist
+        self._views: Dict[str, types.ModuleType] = {}
+        self._view_ids: Set[int] = set()
+
+    def allows(self, name: Any) -> bool:
+        return isinstance(name, str) and name.split('.')[0] in self._allowlist and not _is_withheld_submodule(name)
+
+    def is_view(self, obj: Any) -> bool:
+        return id(obj) in self._view_ids
+
+    def give(self, module: types.ModuleType, *, refresh: bool = False) -> types.ModuleType:
+        """The object the script gets for *module*; *refresh* adds members loaded since the view was made."""
+        name = getattr(module, '__name__', None)
+        if not self.allows(name):
+            raise AttributeError(f"Module '{name}' is not available in the sandbox")
+        if name.split('.')[0] not in _DEFAULT_ALLOWED_MODULES or self.is_view(module):
+            return module
+        view = self._views.get(name)
+        if view is None:
+            view = self._views[name] = types.ModuleType(name, module.__doc__)
+            self._view_ids.add(id(view))
+        elif not refresh:
+            return view
+        for member, value in list(vars(module).items()):
+            if member.startswith('_') or id(value) in _WITHHELD_IDS or member in vars(view):
+                continue
+            if isinstance(value, types.ModuleType):
+                if not self.allows(getattr(value, '__name__', None)):
+                    continue
+                value = self.give(value)
+            setattr(view, member, value)
+        return view
+
+
+def _script_getattr(views: _ModuleViews) -> Any:
+    """
+    RestrictedPython's ``safer_getattr`` that never returns a withheld member.
+
+    A module it returns goes through *views*, unless it was read off an extra
+    module the pipeline allowed (``os.path`` is ``ntpath``, not ``os``).
+    """
+
+    def getattr_(obj: Any, name: str, default: Any = None) -> Any:
+        value = safer_getattr(obj, name, default)
+        if id(value) in _WITHHELD_IDS:
+            raise AttributeError(f"'{name}' is not available in the sandbox")
+        extra_module = isinstance(obj, types.ModuleType) and not views.is_view(obj)
+        if isinstance(value, types.ModuleType) and not extra_module:
+            return views.give(value)
+        return value
+
+    return getattr_
+
+
 # warnings.catch_warnings() swaps the interpreter-GLOBAL filter list, so two
 # concurrent compiles would race on it (one thread's restore can clobber the
 # other's filter mid-compile). The compile step is fast — one lock serializes
@@ -237,22 +340,37 @@ def execute_sandboxed(
 
     # ── 2. Inject allowlist-only __import__ ────────────────────────────
     original_import = __builtins__.__import__ if hasattr(__builtins__, '__import__') else __import__
+    views = _ModuleViews(allowlist)
 
-    def restricted_import(name: str, *args: Any, **kwargs: Any) -> Any:
+    def restricted_import(
+        name: str, globals_: Any = None, locals_: Any = None, fromlist: Any = (), level: int = 0
+    ) -> Any:
         top_level = name.split('.')[0]
-        if top_level not in allowlist:
+        # `from json import tool` loads json.tool through the fromlist, so check those names too.
+        wanted = [name] + [f'{name}.{item}' for item in (fromlist or ())]
+        blocked = name if top_level not in allowlist else next((w for w in wanted if _is_withheld_submodule(w)), None)
+        if blocked:
             where = ' on RocketRide Cloud' if shared_host else ''
             raise ImportError(
-                f"Import of '{name}' is not allowed{where}. Allowed modules: {', '.join(sorted(allowlist))}"
+                f"Import of '{blocked}' is not allowed{where}. Allowed modules: {', '.join(sorted(allowlist))}"
             )
         try:
-            return original_import(name, *args, **kwargs)
+            module = original_import(name, globals_, locals_, fromlist, level)
         except ModuleNotFoundError:
             # Module is allowed but not installed — auto-install via pip
             if top_level not in _DEFAULT_ALLOWED_MODULES:
                 _pip_install(top_level)
-                return original_import(name, *args, **kwargs)
-            raise
+                module = original_import(name, globals_, locals_, fromlist, level)
+            else:
+                raise
+        if top_level not in _DEFAULT_ALLOWED_MODULES:
+            return module
+        parts = name.split('.')
+        for depth in range(1, len(parts) + 1):
+            loaded = sys.modules.get('.'.join(parts[:depth]))
+            if loaded is not None:
+                views.give(loaded, refresh=True)
+        return views.give(module, refresh=True)
 
     sandbox_builtins['__import__'] = restricted_import
 
@@ -261,7 +379,7 @@ def execute_sandboxed(
     # After execution, the collected output is in the ``printed`` variable.
     sandbox_globals: Dict[str, Any] = {
         '__builtins__': sandbox_builtins,
-        '_getattr_': safer_getattr,
+        '_getattr_': _script_getattr(views),
         '_getitem_': _guarded_getitem,
         '_getiter_': default_guarded_getiter,
         '_iter_unpack_sequence_': guarded_unpack_sequence,
