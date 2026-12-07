@@ -155,6 +155,56 @@ async function readNodeMeta(nodeDir) {
 }
 
 /**
+ * Provider IDs a node registers: the `protocol` of each services*.json without
+ * `://`, which is the `provider` value a .pipe file uses. It can differ from
+ * the folder name (tool_mcp_client registers mcp_client). Services marked
+ * internal are left out. Static regex, no JSON parse, like readNodeMeta.
+ * @param {string} nodeDir - the node's directory.
+ * @return {Promise<Array<{id: string, title: string}>>} one entry per distinct id, in file order.
+ */
+async function readProviderIds(nodeDir) {
+	const svcs = (await glob('services*.json', { cwd: nodeDir, nodir: true })).sort();
+	const ids = [];
+	for (const svc of svcs) {
+		const text = await readFile(path.join(nodeDir, svc));
+		const caps = /"capabilities"\s*:\s*\[([^\]]*)\]/.exec(text);
+		if (caps && /"internal"/.test(caps[1])) continue;
+		const id = (/"protocol"\s*:\s*"([^"]+?):\/\/"/.exec(text) || [])[1];
+		if (!id || ids.some((e) => e.id === id)) continue;
+		ids.push({ id, title: (/"title"\s*:\s*"([^"]*)"/.exec(text) || [])[1] || '' });
+	}
+	return ids;
+}
+
+/**
+ * Insert a node's provider IDs after the README's `# H1` and its summary
+ * paragraph, so the site page and its .md twin both say which `provider` value
+ * to write in a .pipe file. Going after the summary keeps that paragraph the
+ * page's meta description.
+ * @param {string} content - raw node README.
+ * @param {Array<{id: string, title: string}>} ids - from readProviderIds.
+ * @return {string} the README with the provider line added.
+ */
+function withProviderIds(content, ids) {
+	if (!ids.length) return content;
+	const item = (e) => `- \`${e.id}\`${e.title ? ` (${e.title})` : ''}`;
+	const block =
+		ids.length === 1
+			? `Provider ID in a \`.pipe\` file: \`${ids[0].id}\``
+			: ['Provider IDs in a `.pipe` file:', '', ...ids.map(item)].join('\n');
+	const fm = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(content);
+	const head = fm ? fm[0] : '';
+	const rest = content.slice(head.length);
+	const h1 = /^(?:\s*\r?\n)*#(?!#)\s+[^\n]*\r?\n+/.exec(rest);
+	let at = h1 ? h1[0].length : 0;
+	// The summary: a prose paragraph, not a heading, HTML, table or fence.
+	const summary = /^(?![#<|`])[^\n]+(?:\r?\n(?![#<|`])[^\n]+)*(?:\r?\n)*/.exec(rest.slice(at));
+	if (summary) at += summary[0].length;
+	const before = at ? rest.slice(0, at).replace(/\s*$/, '\n\n') : '';
+	return `${head}${before}${block}\n\n${rest.slice(at)}`;
+}
+
+/**
  * Whether every service a node registers is marked internal.
  */
 async function isNodeInternal(nodeDir) {
@@ -582,8 +632,8 @@ async function gather({ projectRoot, contentStaticDir, contentDir, staticDir, mo
 	for (const [name, rel] of [...docByNode.entries()].sort(([a], [b]) => a.localeCompare(b))) {
 		const srcAbs = path.join(projectRoot, rel);
 		const nodeDir = path.dirname(srcAbs);
-		const content = await readFile(srcAbs);
-		if (!content.includes(GENERATED_START)) continue; // legacy README, not a doc
+		const readmeContent = await readFile(srcAbs);
+		if (!readmeContent.includes(GENERATED_START)) continue; // legacy README, not a doc
 		if (await isNodeInternal(nodeDir)) {
 			skippedNodeCount++;
 			continue;
@@ -592,6 +642,8 @@ async function gather({ projectRoot, contentStaticDir, contentDir, staticDir, mo
 		const route = `${NODES_DIR}/${name}`; // flat public route, preserved via slug
 		claim(route, srcAbs);
 		const { classType, title, description } = await readNodeMeta(nodeDir);
+		// Say which `provider` value a .pipe file uses, on the page and its .md twin.
+		const content = withProviderIds(readmeContent, await readProviderIds(nodeDir));
 		const cat = NODE_CATEGORIES[classType] || FALLBACK_CATEGORY;
 		// Keep an authored front-matter title; only synthesize a canvas name for
 		// the raw-named docs that lack one (e.g. text_output, index_search, core).
@@ -878,6 +930,7 @@ function assertNoUnexpectedPlaceholders(manifest, allowed = EXPECTED_PLACEHOLDER
 
 module.exports = {
 	gather,
+	withProviderIds,
 	docIdFor,
 	pageDescription,
 	stampLastUpdate,

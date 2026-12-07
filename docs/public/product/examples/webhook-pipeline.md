@@ -138,6 +138,14 @@ fields left out:
 }
 ```
 
+### What a webhook call does
+
+A webhook call is one HTTP request and one answer: the reply to the `POST`
+carries the pipeline's result. A webhook call is not retried or deduplicated by RocketRide:
+if your caller retries, the pipeline processes the body again. An error inside the
+pipeline is reported in the body of that reply, not delivered later. Each
+result list under `body` has one entry per result the response node collected.
+
 ## Use the Chat UI variant
 
 Swap `webhook` for `chat` to get a browser-based chat window instead of a raw
