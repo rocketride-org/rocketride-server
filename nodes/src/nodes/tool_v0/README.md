@@ -33,8 +33,9 @@ in Settings → Agent Connections with your Vercel v0 API key, then name it in t
 starts; `ROCKETRIDE_V0_APIKEY` is not read. A pipeline started while the node names no connection is refused with
 `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
-Each request attempt has a 120-second timeout; timeouts, connection errors, 429 and 5xx
-responses are retried (four attempts in all, with exponential waits). A redirect is not
+Each request attempt has a 120-second timeout; connect timeouts, connection errors, 429 and
+5xx responses are retried (four attempts in all, with exponential waits). A read timeout, 504
+or 524 fails at once, since v0 may still be running the request. A redirect is not
 followed: a 3xx from v0 raises as a tool error. The `chat_id` a refinement sends is
 escaped as one path segment, so it can only ever name a chat.
 
