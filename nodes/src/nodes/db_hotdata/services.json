@@ -179,5 +179,37 @@
 	"credentials": {
 		"type": "hotdata",
 		"properties": ["hotdata.apikey", "hotdata.workspace", "hotdata.customEndpoint", "hotdata.caCertificate"]
+	},
+	"legacy": {
+		"selector": "profile",
+		"default": "default",
+		"profiles": {
+			"default": {
+				"title": "Hotdata",
+				"apikey": ""
+			}
+		},
+		// The key, the workspace and the endpoint are the connection's now. The key
+		// goes without a word; the workspace and an endpoint other than the default
+		// are named, so the connection is made for them
+		"dropped": ["apikey", "workspace_id", "api_url"],
+		"warn": [
+			{
+				"key": "workspace_id",
+				"message": "this pipe worked in the Hotdata workspace {value}: choose a Hotdata connection for that workspace in Settings > Agent Connections"
+			},
+			{
+				"key": "api_url",
+				"message": "this pipe reached Hotdata at {value}: choose a Hotdata connection whose Custom endpoint is that address in Settings > Agent Connections. An http:// address is reached exactly as written: the node no longer follows a redirect from it to https (that would leave the connection), so give its https:// address"
+			},
+			// Entry 4 (a): the variables the key came from, by name. Keyed on the
+			// workspace, which every old pipe stores, since a rule on the key itself
+			// would quote a key the pipe held as written; names both spellings, the
+			// field's marker and the one the example and the test block use
+			{
+				"key": "workspace_id",
+				"message": "this pipe's Hotdata API key is the Hotdata connection's now: if the pipe took it from ${ROCKETRIDE_DB_HOTDATA_APIKEY} or ${ROCKETRIDE_DB_HOTDATA_KEY}, put that key in the connection for the workspace {value}"
+			}
+		]
 	}
 }
