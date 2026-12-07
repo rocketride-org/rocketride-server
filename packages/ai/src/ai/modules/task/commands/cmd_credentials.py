@@ -149,6 +149,7 @@ from typing import (
 from ai.account import account
 from ai.account.models import home_team, team_order
 from ai.common.dap import DAPConn, TransportBase
+from ai.connections.catalogue import catalogue_types, field_paths, listing_entry
 from ai.egress.credential_types import (
     ConnectionFieldError,
     CredentialType,
@@ -157,7 +158,6 @@ from ai.egress.credential_types import (
     custom_origin_problem,
     held_fields,
     host_labels,
-    load_credential_types,
     normalize_connection_fields,
     one_of_problem,
     scope_pattern_refusal,
@@ -731,25 +731,6 @@ def _scoped(kind: str) -> bool:
     return ctype is not None and ctype.scoped
 
 
-def _served_types() -> Dict[str, Mapping[str, Any]]:
-    """
-    The credential types a connection can be of: each the engine resolved and the egress proxy serves, by name.
-
-    The one reading of them: ``types`` answers their fields, and ``create``
-    and ``update`` take only those fields (:func:`_check_declared`).
-
-    Returns:
-        ``{type: resolved type}`` (``properties``: its expanded fields, each
-        with its ``name`` and ``path``, ``secret`` and ``required`` when so).
-    """
-    served = credential_types()
-    return {
-        name: resolved
-        for name, resolved in load_credential_types().items()
-        if name in served and isinstance(resolved, Mapping)
-    }
-
-
 def _check_declared(
     kind: str,
     fields: Optional[Mapping[str, Any]],
@@ -805,16 +786,12 @@ def _check_declared(
     """
     if fields is None and secrets is None:
         return None
-    resolved = _served_types().get(kind)
+    resolved = catalogue_types().get(kind)
     if resolved is None:
         raise _refuse(field, f'{kind} is no credential type this server serves')
 
     # The type's fields by path, as ``types`` answers them: secret or not, required or not
-    plain: Dict[str, bool] = {}
-    sealed: Dict[str, bool] = {}
-    for prop in resolved.get('properties') or []:
-        if isinstance(prop, Mapping) and isinstance(prop.get('path'), str) and prop['path']:
-            (sealed if prop.get('secret') is True else plain)[prop['path']] = prop.get('required') is True
+    plain, sealed = field_paths(resolved)
 
     for argument, given, declared, what in (
         ('fields', fields, plain, 'field'),
@@ -952,7 +929,7 @@ def _key_guard(
         no sending field (a fixed origin and no TLS fields).
     """
     ctype = credential_types().get(kind)
-    resolved = _served_types().get(kind)
+    resolved = catalogue_types().get(kind)
     if ctype is None or resolved is None:
         return None
     sending = sending_fields(ctype)
@@ -1741,26 +1718,20 @@ class CredentialsCommands(DAPConn):
             one asks for the key again, as ``update`` refuses it without;
             ``scopePatterns: true`` on a type whose scopes may be patterns (a
             storage type: ``*`` is every bucket in the account), absent on
-            any other. Only the types the egress proxy serves; where a
-            credential goes and what it may reach (``auth``, ``allow``, its
-            origin's value) is not answered: the names say which fields, never where.
+            any other. Every type the engine parsed (``ai.connections.catalogue``),
+            whether or not the egress proxy serves it; where a credential goes
+            and what it may reach (``auth``, ``allow``, its origin's value) is
+            not answered: the names say which fields, never where.
         """
         self._credentials_caller()
         proxy_types = credential_types()
         types = []
-        for name, resolved in _served_types().items():
+        for name, resolved in catalogue_types().items():
             ctype = proxy_types.get(name)
-            types.append(
-                {
-                    'type': name,
-                    'label': str(resolved.get('label') or name),
-                    'description': str(resolved.get('description') or ''),
-                    'fields': copy.deepcopy(list(resolved.get('properties') or [])),
-                    # The one list update's key-again rule reads, so a form asks for the key exactly when it would
-                    'sendingFields': sorted(sending_fields(ctype)) if ctype is not None else [],
-                    **({'scopePatterns': True} if resolved.get('scopePatterns') is True else {}),
-                }
-            )
+            entry = listing_entry(name, resolved)
+            # The one list update's key-again rule reads, so a form asks for the key exactly when it would
+            entry['sendingFields'] = sorted(sending_fields(ctype)) if ctype is not None else []
+            types.append(entry)
         return self.build_response(request, body={'types': sorted(types, key=lambda kind: kind['label'].lower())})
 
     async def _credentials_agents(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
