@@ -31,7 +31,7 @@ dedicated deployment's own host under ``gmi-serving.com``.
 """
 
 from typing import Any, Dict
-from openai import AuthenticationError, APIError, RateLimitError, APIConnectionError
+from openai import AuthenticationError, APIError, RateLimitError, APIConnectionError, DefaultHttpxClient
 from ai.common.chat import ChatBase, UNBOUND_MODEL
 from langchain_openai import ChatOpenAI
 
@@ -64,18 +64,26 @@ class Chat(ChatBase):
         """
         super().__init__(provider, connConfig, bag)
 
+        # The chat's own HTTP client, closed by close(): without one LangChain hands every
+        # chat on the same URL one shared client.
+        self._http_client = DefaultHttpxClient()
+
         # One client for every call: the connection names the one endpoint
         # host, and each request binds its model and max_tokens; a stream asks
         # for its usage, so its tokens are counted
         self._llm = ChatOpenAI(
-            model=UNBOUND_MODEL, base_url=gmi_url(deployment), api_key=apikey, temperature=0, stream_usage=True
+            model=UNBOUND_MODEL,
+            base_url=gmi_url(deployment),
+            api_key=apikey,
+            temperature=0,
+            stream_usage=True,
+            http_client=self._http_client,
+            openai_proxy=None,
         )
 
     def close(self) -> None:
-        """Close the OpenAI client the chat opened."""
-        client = getattr(self._llm, 'root_client', None)
-        if client is not None:
-            client.close()
+        """Close the chat's own HTTP client, and nothing another chat shares."""
+        self._http_client.close()
 
     def is_retryable_error(self, error):
         """
