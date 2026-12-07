@@ -174,7 +174,7 @@ def test_a_connections_own_ca_is_what_the_client_checks_against():
         _IGlobal, driver = _load_iglobal(monkeypatch)
 
         with pytest.raises(ssl.SSLError):
-            driver.module._context('-----BEGIN CERTIFICATE-----\nnot a certificate\n-----END CERTIFICATE-----\n')
+            driver.module._ca_context('-----BEGIN CERTIFICATE-----\nnot a certificate\n-----END CERTIFICATE-----\n')
 
 
 def test_a_refused_connection_fails_the_start_with_the_servers_own_code():

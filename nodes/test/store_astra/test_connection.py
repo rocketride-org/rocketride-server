@@ -125,7 +125,7 @@ def test_the_service_declares_an_astra_credential_scoped_by_its_collection_per_c
 def test_the_node_holds_no_endpoint_or_token_of_its_own():
     """A saved pipeline's endpoint and token are dropped: they are the connection's now."""
     dropped = set(_service()['legacy']['dropped'])
-    assert 'host' in dropped or 'endpoint' in dropped
+    assert {'api_endpoint', 'application_token'} <= dropped
 
 
 # =============================================================================
