@@ -183,8 +183,12 @@ def _read_row(row_id: str, type_name: str) -> Optional[Dict[str, Any]]:
 
     backend = keyring_backend()
     row = backend.get(row_id) if backend is not None else None
-    if row is None or row.provider != type_name:
+    # A backend answers None for a row that is gone or no longer active; a row that still says it is not active
+    # is refused here too
+    if row is None or row.provider != type_name or getattr(row, 'status', 'active') != 'active':
         return None
+    # Two reads, the row and then its secret: the keyring has no call returning both, so a change committed
+    # between them can pair the row with the secret it was changed to (the next IGlobal build reads both again)
     secrets = secret_fields(backend.secret(row_id))
     if secrets is None:
         return None

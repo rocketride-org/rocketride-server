@@ -372,6 +372,17 @@ async def test_a_node_with_no_usable_row_is_unavailable(keyring, how):
 
 
 @pytest.mark.asyncio
+async def test_a_disabled_row_is_refused(keyring):
+    """A backend's get answers None for an inactive row; a row that still says it is disabled is refused too."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+    ref, owner, sealed = keyring.rows['row-a']
+    keyring.rows['row-a'] = (SimpleNamespace(provider='qdrant', fields=ref.fields, status='disabled'), owner, sealed)
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(_bound(_control('row-a')), 'cid-1')
+
+
+@pytest.mark.asyncio
 async def test_an_unexpected_failure_is_a_fixed_refusal_that_quotes_nothing(keyring):
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
     keyring.error = ValueError('something holding placeholder-a-key')
