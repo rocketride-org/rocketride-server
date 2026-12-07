@@ -63,6 +63,105 @@ def test_reports_cache_counters_separately():
     assert c['llm_cache_creation_tokens'] == 20
 
 
+def test_the_same_counts_are_booked_per_provider_and_model():
+    """R520: beside the plain totals, each count is booked as llm.<kind>:<provider>:<model> for the control's own status."""
+    report_llm_tokens(10, 4, model='gpt-4o', provider='openai', cache_read_tokens=100, cache_creation_tokens=20)
+    report_llm_tokens(5, 0, model='gpt-4o', provider='openai')
+    c = _counters()
+    assert c['llm.input:openai:gpt-4o'] == 15
+    assert c['llm.output:openai:gpt-4o'] == 4
+    assert c['llm.cache_read:openai:gpt-4o'] == 100
+    assert c['llm.cache_write:openai:gpt-4o'] == 20
+    assert c['llm_input_tokens'] == 15
+
+
+def test_64_models_of_10000_characters_keep_the_snapshot_small_and_drop_no_billable_figure():
+    """R520 (Status, M2): a model id longer than CONST_LLM_LABEL_MAX counts under ...:other; the GPU figure stays."""
+    import json
+
+    from ai.web.metrics.metrics import CONST_SNAPSHOT_BYTES
+
+    metrics._set_current_trace(3)
+    for index in range(64):
+        report_llm_tokens(10, 0, model=f'{index:02d}' + 'x' * 10_000, provider='openai_api')
+    metrics._add_engine_time({'gpu_compute': 25.0})
+    metrics._set_current_trace(None)
+    metrics._close_trace(3)
+    snapshot = metrics._take_snapshot()
+
+    tree = snapshot['traces']['3']
+    for counters in (snapshot['counters'], tree['counters']):
+        assert counters['llm.input:openai_api:other'] == 640
+        assert [name for name in counters if name.startswith('llm.input:') and not name.endswith(':other')] == []
+        assert counters['llm_input_tokens'] == 640
+    assert tree['timers'] == {'gpu_compute': 25.0}
+    assert 'names_dropped' not in snapshot['counters']
+    assert len(json.dumps(snapshot)) < CONST_SNAPSHOT_BYTES
+    assert len(json.dumps(snapshot)) < 16 * 1024
+
+
+def test_a_provider_or_model_not_known_is_booked_as_unknown():
+    report_llm_tokens(3, 0)
+    report_llm_tokens(2, 0, model='  ', provider='anthropic')
+    c = _counters()
+    assert c['llm.input:unknown:unknown'] == 3
+    assert c['llm.input:anthropic:unknown'] == 2
+
+
+def test_the_provider_of_a_langchain_model_with_no_node_is_its_integration_package():
+    """R520, the fallback: langchain_openai is openai; a binding names the model it wraps; anything else, or none, names nothing."""
+    from ai.common.llm_adapter import llm_provider_name
+
+    openai_cls = type('ChatOpenAI', (), {'__module__': 'langchain_openai.chat_models.base'})
+    genai_cls = type('ChatGoogleGenerativeAI', (), {'__module__': 'langchain_google_genai.chat_models'})
+    other_cls = type('HomeMadeChat', (), {'__module__': 'nodes.llm_custom.chat'})
+    binding = type('RunnableBinding', (), {'__module__': 'langchain_core.runnables.base'})()
+    binding.bound = openai_cls()
+
+    assert llm_provider_name(openai_cls()) == 'openai'
+    assert llm_provider_name(genai_cls()) == 'google_genai'
+    assert llm_provider_name(binding) == 'openai'
+    assert llm_provider_name(other_cls()) == ''
+    assert llm_provider_name(None) == ''
+
+
+@pytest.mark.parametrize(
+    'node_provider, named',
+    [
+        ('llm_deepseek', 'deepseek'),
+        ('llm_openai', 'openai'),
+        ('llm_nebius', 'nebius'),
+        ('image_vision_openai', 'openai'),
+        ('image_vision_gemini', 'gemini'),
+        ('', ''),
+    ],
+)
+def test_a_call_an_llm_node_makes_is_named_for_the_node(node_provider, named):
+    """R520: the node's provider name without its kind and its vision part, never the client it calls through."""
+    from ai.common.llm_adapter import usage_provider_name
+
+    assert usage_provider_name(node_provider) == named
+
+
+def test_a_chat_carries_its_nodes_name_and_a_node_on_another_providers_client_is_named_for_itself():
+    """R520: DeepSeek on ChatOpenAI books deepseek, not openai; with no node the model's package names it."""
+    from ai.common.chat import ChatBase
+    from ai.common.llm_adapter import report_usage_metadata
+
+    chat = ChatBase('llm_deepseek', {'model': 'deepseek-chat'}, {})
+    assert chat.usage_provider == 'deepseek'
+
+    openai_cls = type(
+        'ChatOpenAI', (), {'__module__': 'langchain_openai.chat_models.base', 'model_name': 'deepseek-chat'}
+    )
+    usage = {'input_tokens': 12, 'output_tokens': 3}
+    report_usage_metadata(usage, openai_cls(), provider=chat.usage_provider)
+    report_usage_metadata(usage, openai_cls())
+    c = _counters()
+    assert c['llm.input:deepseek:deepseek-chat'] == 12
+    assert c['llm.input:openai:deepseek-chat'] == 12
+
+
 def test_zero_usage_is_a_noop():
     report_llm_tokens(0, 0)
     assert _counters() == {}

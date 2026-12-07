@@ -62,6 +62,8 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Mapping, Optional, Tuple
 
 from rocketride.types.task import TASK_METRICS, TASK_STATE, TASK_STATUS, TASK_STATUS_FLOW, TASK_TOKENS
+
+from ai.llm_usage import fold_llm_models
 from rocketlib.config import CREDENTIAL_KEY, ENGINE_OWNED_KEYS, ConfigError, _coerce, _type_error
 
 from ai.account.audience import compose_owner, parse_audience
@@ -1865,7 +1867,11 @@ class TaskControl:
         return out
 
     def project_status(
-        self, status: Dict[str, Any], shared: bool, tokens: Optional[Dict[str, Any]] = None
+        self,
+        status: Dict[str, Any],
+        shared: bool,
+        tokens: Optional[Dict[str, Any]] = None,
+        advisory: Optional[Dict[str, int]] = None,
     ) -> Dict[str, Any]:
         """
         The status body THIS control's holders may see (plan 7.5).
@@ -1879,11 +1885,21 @@ class TaskControl:
         the body names this control, and no holder count rides anywhere
         (``pipeflow`` is empty).
 
+        On every engine, private or shared, ``advisoryUsage`` is this
+        control's own measured counts (R520): the engine keeps no engine-wide
+        map, because a shared engine serves callers of other orgs and nothing
+        crosses an org. On a shared engine, where the holder does not own the
+        pipe, the counts are per provider (``llm.<kind>:<provider>``), the
+        model ids folded away (D50); the owner of a private engine sees each
+        model.
+
         Args:
             status: The engine's ``TASK_STATUS`` as a dict (not modified).
             shared: Whether the engine is shared (its key names no owner).
             tokens: On a shared engine, what this control was charged there
                 (``TaskEngine.control_tokens``); None shows no tokens.
+            advisory: What was measured for this control there
+                (``TaskEngine.control_advisory``); None shows none.
 
         Returns:
             The projected status body.
@@ -1891,6 +1907,8 @@ class TaskControl:
         body = dict(status)
         # Step 1: the availability projection every holder is entitled to
         body['engine'] = {'availability': self.engine_state}
+        # Step 1c: this control's own measured counts, never another's (R520)
+        body['advisoryUsage'] = dict(advisory) if isinstance(advisory, dict) else {}
         # Step 1a: the engine aggregates by STACK INDEX; this control's user
         # reads the component ids they wrote (C.23)
         self._author_status(body)
@@ -1948,6 +1966,9 @@ class TaskControl:
         # Step 4: the tokens this control was charged, never the engine's sum (R107)
         if 'tokens' in body and isinstance(tokens, dict):
             body['tokens'] = tokens
+        # Step 5: a shared engine's holder does not own the pipe: its measured counts per provider, the
+        # model ids folded away (a model id can name the owner's fine-tune, account or deployment; D50)
+        body['advisoryUsage'] = fold_llm_models(body['advisoryUsage'])
         return body
 
     def status_view(self) -> Dict[str, Any]:
@@ -1986,13 +2007,27 @@ class TaskControl:
             return body
 
         # Step 2: otherwise its engine's status, projected to this control
-        return self.project_status(self.task.get_status().model_dump(), bool(self.task.shared), self.own_tokens())
+        return self.project_status(
+            self.task.get_status().model_dump(), bool(self.task.shared), self.own_tokens(), self.own_advisory()
+        )
 
     def own_tokens(self) -> Optional[Dict[str, Any]]:
         """What this control was charged on its shared engine (R107); None on a private one, whose tokens pass through."""
         if not self.task.shared:
             return None
         return self.task.control_tokens(self.key)
+
+    def own_advisory(self) -> Optional[Dict[str, int]]:
+        """
+        What was measured for this control on its engine, private or shared (R520); None when nothing is kept.
+
+        A control a restart moved holds no engine of its spec yet: the engine
+        it moved off is not its run any more, so nothing of it is shown (as
+        ``status_view`` shows a moved control).
+        """
+        if self.moved:
+            return None
+        return self.task.control_advisory(self.key)
 
     def _author_status(self, body: Dict[str, Any]) -> None:
         """

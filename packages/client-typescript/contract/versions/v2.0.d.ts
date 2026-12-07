@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: e7b536870bbb9309b10fb20d1456572367606784
+// Source commit: 9147e50e71b2eff55cc6025785a312867599f668
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -4504,6 +4504,15 @@ export interface TASK_STATUS {
     metrics: TASK_METRICS;
     /** Cumulative token usage for CPU, memory, GPU (100 tokens = $1.00) */
     tokens: TASK_TOKENS;
+    /**
+     * Counts measured for this caller and not charged, by counter name (R520): the LLM tokens its requests'
+     * model calls reported, `llm.<kind>:<provider>:<model>` (kind: `input`, `output`, `cache_read`,
+     * `cache_write`; provider: the node that made the call). A caller who does not own the pipe (a shared
+     * agent) gets `llm.<kind>:<provider>`, the model folded away. A request adds its counts when it ends;
+     * they are kept for the run. Only the caller's own control, never an engine-wide total. Absent from an
+     * older server.
+     */
+    advisoryUsage?: Record<string, number>;
     /** Per-component timing accumulated this run (requires tracing). */
     componentStats?: Record<string, TASK_STATUS_COMPONENT_STAT>;
     /** The 10 slowest completions this run, slowest first (requires tracing). */

@@ -52,11 +52,11 @@ from ai.egress.client import PLACEHOLDER_KEY, Credential
 from mistralai.client import Mistral
 
 
-def _report_mistral_usage(response: Any, model: str) -> None:
+def _report_mistral_usage(response: Any, model: str, provider: str = 'mistral') -> None:
     """Report a ``chat.complete`` response's usage on the token counters.
 
     This node overrides ``chat()`` and calls the Mistral SDK directly, so it never
-    reaches ``LangChainAdapter`` — without this the provider bills zero. ``UsageInfo``
+    reaches ``LangChainAdapter`` — without this its tokens go uncounted. ``UsageInfo``
     carries no cache detail, so both cache counters stay at zero.
     """
     usage = getattr(response, 'usage', None)
@@ -64,7 +64,12 @@ def _report_mistral_usage(response: Any, model: str) -> None:
         return
     # Passed through raw: report_llm_tokens coerces inside its own best-effort try, so a
     # non-numeric count is swallowed there rather than costing this turn its answer.
-    report_llm_tokens(getattr(usage, 'prompt_tokens', None), getattr(usage, 'completion_tokens', None), model=model)
+    report_llm_tokens(
+        getattr(usage, 'prompt_tokens', None),
+        getattr(usage, 'completion_tokens', None),
+        model=model,
+        provider=provider,
+    )
 
 
 class Chat(EgressChat, ChatBase):
@@ -284,7 +289,7 @@ class Chat(EgressChat, ChatBase):
                     random_seed=None,  # No fixed seed for variety
                 )
 
-                _report_mistral_usage(chat_response, self.call.model)
+                _report_mistral_usage(chat_response, self.call.model, self.usage_provider)
 
                 # Create and return the answer
                 answer = Answer(expectJson=question.expectJson)

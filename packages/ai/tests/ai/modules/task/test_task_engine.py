@@ -139,6 +139,7 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     # No metrics until a start sets them up, and no shares kept from a run, as __init__ leaves it
     t._task_metrics = None
     t._final_control_tokens = {}
+    t._final_control_advisory = {}
     # Run-log continuum state consulted by _forward_task_event's stamping
     # safety net (see TaskEngine.stamp_log_event): fresh-stream counter + no writer.
     t._log_seq_next = 1
@@ -5253,6 +5254,57 @@ async def test_a_failed_final_report_still_keeps_the_shares_posted_before_it():
     assert t._task_metrics is None and t.control_tokens('ctrl-a') == _SHARE
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+async def test_each_holder_keeps_its_own_measured_counts_after_the_teardown(shared):
+    """R520: the counts the final report left outlive the metrics as the tokens do; each control reads its own copy."""
+    t = _ending_task(0)
+    t.shared = shared
+    metrics = MagicMock()
+    metrics.stop_monitoring = AsyncMock()
+    metrics.all_control_tokens.return_value = {}
+    metrics.all_control_advisory.return_value = {'ctrl-a': {'llm.input:openai:gpt-4o': 1500}}
+    t._task_metrics = metrics
+
+    await TaskEngine._terminated(t)
+
+    metrics.all_control_advisory.assert_called_once_with()
+    assert t._task_metrics is None
+    assert t.control_advisory('ctrl-a') == {'llm.input:openai:gpt-4o': 1500}
+    assert t.control_advisory('ctrl-b') is None
+    t.control_advisory('ctrl-a')['llm.input:openai:gpt-4o'] = 0
+    assert t.control_advisory('ctrl-a') == {'llm.input:openai:gpt-4o': 1500}
+
+
+def test_a_running_engines_counts_are_read_from_its_metrics():
+    t = _ending_task(0)
+    metrics = MagicMock()
+    metrics.control_advisory.return_value = {'llm.output:openai:gpt-4o': 4096}
+    t._task_metrics = metrics
+    t._final_control_advisory = {'ctrl-a': {'llm.output:openai:gpt-4o': 1}}
+    assert t.control_advisory('ctrl-a') == {'llm.output:openai:gpt-4o': 4096}
+    metrics.control_advisory.assert_called_once_with('ctrl-a')
+
+
+def test_a_status_routed_to_a_control_a_restart_moved_carries_none_of_this_engines_counts():
+    """CodeRabbit (#3781, Aa9Ia): the live projection takes the control's own guarded counts, so a moved control sees none."""
+    from ai.modules.task.task_control import TaskControl
+
+    t = _ending_task(0)
+    metrics = MagicMock()
+    metrics.control_advisory.return_value = {'llm.input:openai:gpt-4o': 1500}
+    t._task_metrics = metrics
+    control = TaskControl()
+    control.key = 'ctrl-a'
+    control.task = t
+    control.engine_starting = False
+    t._server.control_by_key = lambda key: control
+
+    assert t._project_status('ctrl-a', {'tokens': {}})['advisoryUsage'] == {'llm.input:openai:gpt-4o': 1500}
+    control.moved_to = SimpleNamespace(key='enginehash:new')
+    assert t._project_status('ctrl-a', {'tokens': {}})['advisoryUsage'] == {}
+
+
 async def test_a_launch_that_fails_to_start_never_shows_the_last_runs_shares(monkeypatch):
     """R234: the last run's shares go at the top of start_task, before any status or await, so a launch that
     fails on its way up (here at the engine spawn) leaves no previous charges on show.
@@ -5261,6 +5313,7 @@ async def test_a_launch_that_fails_to_start_never_shows_the_last_runs_shares(mon
     t.shared = True
     key = 'dev.user-1.acme.proj-test.src-id'
     t._final_control_tokens = {key: {**_SHARE, 'custom': dict(_SHARE['custom'])}}
+    t._final_control_advisory = {key: {'llm.input:openai:gpt-4o': 1500}}
     assert t.control_tokens(key) == _SHARE
 
     with pytest.raises(_LaunchStop):
@@ -5268,6 +5321,8 @@ async def test_a_launch_that_fails_to_start_never_shows_the_last_runs_shares(mon
 
     assert t._final_control_tokens == {}
     assert t.control_tokens(key) is None
+    # The last run's measured counts go with its shares (R520)
+    assert t._final_control_advisory == {} and t.control_advisory(key) is None
 
 
 async def test_the_next_launch_drops_the_last_runs_shares(monkeypatch):

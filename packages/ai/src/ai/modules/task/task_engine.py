@@ -2299,6 +2299,9 @@ class TaskEngine(DAPBase):
         # report was through: shown after the metrics go, until the next
         # launch replaces them (R234)
         self._final_control_tokens: Dict[str, Dict[str, Any]] = {}
+        # What was measured for each control on the last run, kept with its
+        # tokens and for as long (R520)
+        self._final_control_advisory: Dict[str, Dict[str, int]] = {}
 
         # System identification
         self._hostname = socket.gethostname()
@@ -3857,6 +3860,7 @@ class TaskEngine(DAPBase):
                 # Each control's share as the final report left it: a shared
                 # engine's holders keep seeing theirs once the metrics are gone
                 self._final_control_tokens = metrics.all_control_tokens()
+                self._final_control_advisory = metrics.all_control_advisory()
         except Exception as e:
             self.debug_message(f'Error cleaning up metrics: {e}')
 
@@ -4141,6 +4145,26 @@ class TaskEngine(DAPBase):
         final = self._final_control_tokens.get(control_key)
         # A copy: the body is handed out and must not change what is kept
         return {**final, 'custom': dict(final['custom'])} if final is not None else None
+
+    def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
+        """
+        What was measured for one control on this engine so far, by counter name: shown, never charged (R520).
+
+        Kept as ``control_tokens`` is: from the running metrics, then as the
+        final report left it, until the next launch.
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            A copy of the counts, or None when the run (running or last ended)
+            has no metrics or the control has no entry on it.
+        """
+        metrics = self._task_metrics
+        if metrics is not None:
+            return metrics.control_advisory(control_key)
+        final = self._final_control_advisory.get(control_key)
+        return dict(final) if final is not None else None
 
     def _on_metrics_updated(self) -> None:
         """
@@ -4792,8 +4816,14 @@ class TaskEngine(DAPBase):
             control = self._server.control_by_key(key)
         except Exception:
             return body
-        # A shared engine's holder sees its own share of the tokens (R107)
-        return control.project_status(body, self.shared, tokens=self.control_tokens(key) if self.shared else None)
+        # A shared engine's holder sees its own share of the tokens (R107); every holder, the engine's owner
+        # included, sees only its own control's measured counts (R520)
+        return control.project_status(
+            body,
+            self.shared,
+            tokens=self.control_tokens(key) if self.shared else None,
+            advisory=control.own_advisory(),
+        )
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
         """
@@ -5823,6 +5853,7 @@ class TaskEngine(DAPBase):
         # new launch, or one that fails to start, never shows the previous
         # launch's charges
         self._final_control_tokens = {}
+        self._final_control_advisory = {}
 
         # A restart reuses this Task: drop the previous run's launch so a
         # startup failure before the new one exists is not recorded with the

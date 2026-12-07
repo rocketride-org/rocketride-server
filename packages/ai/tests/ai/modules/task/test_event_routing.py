@@ -288,6 +288,7 @@ def test_a_shared_engines_holder_sees_its_own_tokens_never_the_engines_sum():
         is_live=True,
         shared=True,
         control_tokens=lambda key: own if key == 'ctrl-a' else None,
+        control_advisory=lambda key: None,
         get_status=lambda: SimpleNamespace(model_dump=lambda: {'tokens': {'total': 9.0}}),
     )
     control.engine_starting = False
@@ -299,6 +300,78 @@ def test_a_shared_engines_holder_sees_its_own_tokens_never_the_engines_sum():
     control.task.shared = False
     assert control.own_tokens() is None
     assert control.project_status({'tokens': {'total': 9.0}}, shared=False, tokens=own)['tokens'] == {'total': 9.0}
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+def test_every_holder_sees_only_its_own_measured_counts_the_engines_owner_included(shared):
+    """R520: ``advisoryUsage`` is the holder's own control's counts on a shared engine and a private one alike.
+
+    There is no engine-wide map: a shared engine serves callers of other
+    orgs, and nothing crosses an org. Whatever the engine's body carries
+    under the name is replaced, and a control with nothing kept shows ``{}``.
+    On a shared engine the holder does not own the pipe: it sees its counts
+    per provider, the model ids folded away (D50); the owner of a private
+    engine sees each model.
+    """
+    counts = {
+        'ctrl-a': {'llm.input:openai:gpt-4o': 1500, 'llm.input:openai:ft:gpt-4o:acme::9abc': 500},
+        'ctrl-b': {'llm.output:deepseek:deepseek-chat': 40},
+    }
+    engine_body = {'tokens': {'total': 9.0}, 'advisoryUsage': {'llm.input:openai:gpt-4o': 999999}}
+    task = SimpleNamespace(
+        dormant_reason=None,
+        state=None,
+        is_live=True,
+        shared=shared,
+        control_tokens=lambda key: None,
+        control_advisory=lambda key: counts.get(key),
+        get_status=lambda: SimpleNamespace(model_dump=lambda: dict(engine_body)),
+    )
+    if shared:
+        expected = {
+            'ctrl-a': {'llm.input:openai': 2000},
+            'ctrl-b': {'llm.output:deepseek': 40},
+            'ctrl-c': {},
+        }
+    else:
+        expected = {'ctrl-a': counts['ctrl-a'], 'ctrl-b': counts['ctrl-b'], 'ctrl-c': {}}
+    views = {}
+    for key in ('ctrl-a', 'ctrl-b', 'ctrl-c'):
+        control = TaskControl()
+        control.key = key
+        control.task = task
+        control.engine_starting = False
+        views[key] = control.status_view()['advisoryUsage']
+        assert (
+            control.project_status(dict(engine_body), shared, advisory=counts.get(key))['advisoryUsage']
+            == expected[key]
+        )
+
+    assert views == expected
+    # No model id reaches a shared engine's holder
+    if shared:
+        assert not any(name.count(':') > 1 for view in views.values() for name in view)
+    # The body handed out is a copy: changing it changes nothing kept
+    views['ctrl-a'][next(iter(views['ctrl-a']))] = 0
+    assert counts['ctrl-a']['llm.input:openai:gpt-4o'] == 1500
+
+
+def test_a_moved_control_shows_none_of_the_engine_it_moved_off():
+    """CodeRabbit (#3781, AXx4s): a restart moved the spec; the engine it left is not its run, so no counts of it are shown."""
+    task = SimpleNamespace(
+        dormant_reason=None,
+        state=None,
+        is_live=True,
+        shared=False,
+        control_advisory=lambda key: {'llm.input:openai:gpt-4o': 1500},
+    )
+    control = TaskControl()
+    control.key = 'ctrl-a'
+    control.task = task
+    control.engine_starting = False
+    assert control.own_advisory() == {'llm.input:openai:gpt-4o': 1500}
+    control.moved_to = SimpleNamespace(key='enginehash:new')
+    assert control.own_advisory() is None
 
 
 def test_project_status_expands_the_notes_placeholders_with_the_controls_own_address():

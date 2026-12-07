@@ -20,6 +20,7 @@ Classes:
 
 import asyncio
 import hashlib
+import math
 import time
 import uuid
 import psutil
@@ -27,6 +28,7 @@ from collections import deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple
 from rocketlib import debug, error, warning
+from ai.llm_usage import llm_model_name_within
 from ai.constants import (
     CONST_METRICS_SAMPLE_INTERVAL,
     CONST_BILLING_REPORT_INTERVAL,
@@ -120,10 +122,10 @@ class BillableMetrics:
 #: (``gpu_compute``, ``gpu_memory``) from ``ai.common.models`` on the calling
 #: request's context. CPU memory (``cpu_memory``) is MONITORING only, shown and
 #: never priced: off the list, so a rate row for it prices nothing. No prefix is
-#: billable: the egress proxy's LLM and egress counts (``llm.*``,
-#: ``egress.*``, ``TaskMetrics.add_control_usage``) are ADVISORY, shown to the
-#: user and never priced or debited (Rod, 2026-12-05, item 18: "THIS IS ALL
-#: ADVISORY"), so no rate row can ever price them. Every other figure a node
+#: billable: LLM and egress counts (``llm.*``, ``egress.*``) are ADVISORY,
+#: never priced or debited (Rod, 2026-12-05, item 18: "THIS IS ALL
+#: ADVISORY"), so no rate row can ever price them; a request's own LLM token
+#: counts are shown to its caller (``CONST_ADVISORY_PREFIXES``, R520). Every other figure a node
 #: reports is recorded and shown, never billed. The saas imports this
 #: constant (its rates loader and rates admin), so its shape is stable
 CONST_BILLABLE_METRICS = BillableMetrics(
@@ -135,6 +137,13 @@ CONST_BILLABLE_METRICS = BillableMetrics(
 #: engine: the GPU time and memory ``ai.common.models`` books on the calling
 #: request's context. Everything else a tree carries is recorded, never priced
 CONST_TREE_PRICED = ('gpu_compute', 'gpu_memory')
+
+#: The counter names a request tree carries that its control's status shows
+#: as usage not charged (``advisoryUsage``, R520): the LLM tokens the engine's
+#: ``report_llm_tokens`` books per provider and model
+#: (``llm.<kind>:<provider>:<model>``). The engine alone books ``llm.`` names
+#: (``ai.web.metrics.CONST_ENGINE_PREFIXES``); none is on the billable list
+CONST_ADVISORY_PREFIXES = ('llm.',)
 
 
 def is_billable(name: str) -> bool:
@@ -219,6 +228,13 @@ class ControlUsage:
             request's own figures post its GPU alone
             (``TaskMetrics._trace_priced``).
         shown_custom: The same, for every other metered name.
+        advisory: The LLM tokens its requests' trees reported, by counter
+            name (``llm.<kind>:<provider>:<model>``, booked by the engine's
+            own ``report_llm_tokens``), for as long as the entry lives: what
+            its own status shows as ``advisoryUsage`` (R520). Added when a
+            tree is final (``_finalize_tree``) and when a late copy of it
+            carries more (``_top_up``). Counts, never tokens: they only grow,
+            and pricing never reads them.
         ended: Its control released this engine: the entry is dropped once
             everything it used is posted.
     """
@@ -230,6 +246,7 @@ class ControlUsage:
     counters: Dict[str, float] = field(default_factory=dict)
     shown: Dict[str, float] = field(default_factory=dict)
     shown_custom: Dict[str, float] = field(default_factory=dict)
+    advisory: Dict[str, int] = field(default_factory=dict)
     ended: bool = False
 
 
@@ -912,6 +929,11 @@ class TaskMetrics:
         # was not the engine's last (node code can forge one, R327), and what
         # it adds is booked then (_top_up), never dropped
         self._final_usage: Dict[int, TraceUsage] = {}
+        # The LLM counts a tree whose pricing failed already showed on its
+        # control, with when (R520): its late copy is claimed as a new tree, and
+        # shows only what it adds (_finalize_advisory). Forgotten after the
+        # closed-tree window, as _final_usage is
+        self._advisory_shown: Dict[int, Tuple[float, Dict[str, int]]] = {}
         # What the sink has already posted per resource, so the engine owner's
         # cumulative debit never charges a caller's request a second time
         self._attributed: Dict[str, float] = {}
@@ -1963,6 +1985,82 @@ class TaskMetrics:
         )
         return body
 
+    @staticmethod
+    def _add_advisory(control: ControlUsage, counts: Dict[str, int]) -> None:
+        """
+        Add a tree's LLM token counts to what its control shows as usage not charged (R520).
+
+        Only names under ``CONST_ADVISORY_PREFIXES``, and only positive
+        counts: the figures only grow. A control holds at most
+        ``CONST_LLM_MODEL_NAMES_MAX`` per-model names; past that a model counts
+        under its provider's overflow (``ai.llm_usage``). Nothing here is
+        priced or posted.
+
+        Args:
+            control: The tree's control.
+            counts: Counts by counter name.
+        """
+        for name, count in TaskMetrics._advisory_counts(counts).items():
+            # A model past the control's bound counts under its provider's overflow
+            booked = llm_model_name_within(control.advisory, name)
+            control.advisory[booked] = control.advisory.get(booked, 0) + count
+
+    @staticmethod
+    def _advisory_counts(counters: Dict[str, Any]) -> Dict[str, int]:
+        """
+        The LLM token counts among a tree's counters: names under ``CONST_ADVISORY_PREFIXES``, positive whole counts.
+
+        A figure that is not a finite number is skipped, never raised: these
+        counts are shown, and must never stop what is billed.
+
+        Args:
+            counters: A tree's counters.
+
+        Returns:
+            Counts by name.
+        """
+        counts: Dict[str, int] = {}
+        for name, value in (counters or {}).items():
+            if not str(name).startswith(CONST_ADVISORY_PREFIXES):
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(number) and number >= 1:
+                counts[str(name)] = int(number)
+        return counts
+
+    def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
+        """
+        The counts measured for one control on this engine so far, by counter name (R520).
+
+        The LLM tokens its requests' trees reported, per provider and model
+        (``ControlUsage.advisory``): shown, never charged. Each holder sees its
+        own control's counts only, the engine's owner included, so nothing
+        crosses an org.
+
+        Args:
+            control_key: The control's registry key.
+
+        Returns:
+            A copy of the counts, or None when the control has no entry here.
+        """
+        control = self._controls.get(control_key)
+        return dict(control.advisory) if control is not None else None
+
+    def all_control_advisory(self) -> Dict[str, Dict[str, int]]:
+        """
+        The counts of every control still on this engine, as ``control_advisory`` shows each.
+
+        Read with ``all_control_tokens`` once the final report is through, so a
+        control's status keeps its counts after the metrics are gone.
+
+        Returns:
+            ``{control_key: {counter name: count}}``.
+        """
+        return {key: dict(control.advisory) for key, control in self._controls.items()}
+
     def all_control_tokens(self) -> Dict[str, Dict[str, Any]]:
         """
         What every control still on this engine was charged here, as ``control_tokens`` shows each.
@@ -2724,19 +2822,89 @@ class TaskMetrics:
         if usage is None:
             return
         control = self._control(usage)
-        priced = self._trace_priced(usage)
-        tokens = self._by_resource(priced)
-        self.usage_sink.post(usage, tokens, requests=0)
-        self._show(control, usage, priced)
-        self._attribute_posted(usage, tokens)
-        # Its final split figures stay with its control for the reports to come
-        for name in CONST_SPLIT_TIMERS:
-            control.closed[name] = control.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
-        self._remember_closed(trace_id)
-        # A copy of its own, so nothing else that holds the accumulator moves it
-        self._final_usage[trace_id] = replace(usage, timers=dict(usage.timers), counters=dict(usage.counters))
+        try:
+            priced = self._trace_priced(usage)
+            tokens = self._by_resource(priced)
+            self.usage_sink.post(usage, tokens, requests=0)
+            self._show(control, usage, priced)
+            self._attribute_posted(usage, tokens)
+            # Its final split figures stay with its control for the reports to come
+            for name in CONST_SPLIT_TIMERS:
+                control.closed[name] = control.closed.get(name, 0.0) + float(usage.timers.get(name, 0.0))
+            self._remember_closed(trace_id)
+            # A copy of its own, so nothing else that holds the accumulator moves it
+            self._final_usage[trace_id] = replace(usage, timers=dict(usage.timers), counters=dict(usage.counters))
+        finally:
+            # Last, after everything billable, and whether or not pricing could run (the rates can fail to
+            # read): the LLM tokens it reported, shown on its control as usage not charged (R520). It skips
+            # what it cannot read and never raises
+            self._finalize_advisory(trace_id, control, usage)
+
+    def _finalize_advisory(self, trace_id: int, control: ControlUsage, usage: TraceUsage) -> None:
+        """
+        Show a final tree's LLM counts on its control, once (R520), whether or not its pricing ran.
+
+        When pricing ran, the tree is remembered with its figures
+        (\`\`_final_usage\`\`) and a late copy adds only its increase (\`\`_top_up\`\`).
+        When pricing failed, nothing of the billable bookkeeping is changed
+        here: the tree is not remembered, so a late copy of it is claimed as a
+        new tree, as it always was. Only for the counts shown, what this tree
+        showed is kept (\`\`_advisory_shown\`\`, for the closed-tree window) so
+        that new claim shows only its increase, never the counts twice.
+
+        Args:
+            trace_id: The engine's bare traceId.
+            control: The tree's control.
+            usage: The tree as it was made final.
+        """
+        now = time.time()
+        # A late copy can arrive only within the closed-tree window: older baselines are forgotten
+        for forgotten in [
+            key for key, (at, _counts) in self._advisory_shown.items() if now - at >= CONST_CLOSED_TREE_SECONDS
+        ]:
+            del self._advisory_shown[forgotten]
+        counts = self._advisory_counts(usage.counters)
+        _at, shown = self._advisory_shown.pop(trace_id, (now, {}))
+        self._add_advisory(control, {name: count - shown.get(name, 0) for name, count in counts.items()})
+        if trace_id not in self._final_usage:
+            # Pricing failed: no figures were remembered for a late copy to top up from
+            self._advisory_shown[trace_id] = (now, {**shown, **{n: max(c, shown.get(n, 0)) for n, c in counts.items()}})
 
     def _top_up(self, trace_id: int, bucket: Dict[str, Any]) -> None:
+        """
+        A copy of a tree already final: book what it adds to the billable figures, then to the counts shown (R327, R520).
+
+        The counts shown come second and cannot stop the billable top-up: a
+        figure they cannot read is skipped (``_advisory_counts``).
+
+        Args:
+            trace_id: The engine's bare traceId of a tree already final.
+            bucket: The late copy (``{'timers', 'counters', 'closed'}``).
+        """
+        try:
+            self._top_up_figures(trace_id, bucket)
+        finally:
+            self._top_up_advisory(trace_id, bucket)
+
+    def _top_up_advisory(self, trace_id: int, bucket: Dict[str, Any]) -> None:
+        """
+        The LLM tokens a late copy carries beyond what its control already shows, once (R520): a count only rises.
+
+        Args:
+            trace_id: The engine's bare traceId of a tree already final.
+            bucket: The late copy.
+        """
+        final = self._final_usage.get(trace_id)
+        if final is None:
+            return
+        counts = self._advisory_counts(bucket.get('counters') or {})
+        shown = self._advisory_counts(final.counters)
+        rises = {name: count - shown.get(name, 0) for name, count in counts.items() if count > shown.get(name, 0)}
+        if rises:
+            self._add_advisory(self._control(final), rises)
+            self._final_usage[trace_id] = replace(final, counters={**final.counters, **{n: counts[n] for n in rises}})
+
+    def _top_up_figures(self, trace_id: int, bucket: Dict[str, Any]) -> None:
         """
         A copy of a tree already final: book what it carries beyond the figures posted, once (R327).
 

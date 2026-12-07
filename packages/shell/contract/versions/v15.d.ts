@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-06T22:36:17.933Z
-// Source commit: 797d4ca128df8beaccc468ba59ef8f1f92fc29f0
+// Generated:     2026-12-07T00:26:40.217Z
+// Source commit: c8a0dea0a3905b312d67bd87a8ed96268254a748
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -4565,6 +4565,15 @@ export interface TASK_STATUS {
     metrics: TASK_METRICS;
     /** Cumulative token usage for CPU, memory, GPU (100 tokens = $1.00) */
     tokens: TASK_TOKENS;
+    /**
+     * Counts measured for this caller and not charged, by counter name (R520): the LLM tokens its requests'
+     * model calls reported, `llm.<kind>:<provider>:<model>` (kind: `input`, `output`, `cache_read`,
+     * `cache_write`; provider: the node that made the call). A caller who does not own the pipe (a shared
+     * agent) gets `llm.<kind>:<provider>`, the model folded away. A request adds its counts when it ends;
+     * they are kept for the run. Only the caller's own control, never an engine-wide total. Absent from an
+     * older server.
+     */
+    advisoryUsage?: Record<string, number>;
     /** Per-component timing accumulated this run (requires tracing). */
     componentStats?: Record<string, TASK_STATUS_COMPONENT_STAT>;
     /** The 10 slowest completions this run, slowest first (requires tracing). */

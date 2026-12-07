@@ -94,8 +94,8 @@ class Chat(EgressChat, ChatBase):
         llm = self.bound_llm()
         results = llm.invoke(prompt)
         # This override bypasses LangChainAdapter.collect(), the capture point that
-        # meters every other non-streaming call, so report from here or the call bills zero.
-        report_usage_metadata(getattr(results, 'usage_metadata', None), llm)
+        # meters every other non-streaming call, so report from here or the call is not counted.
+        report_usage_metadata(getattr(results, 'usage_metadata', None), llm, provider=self.usage_provider)
         return _THINK_BLOCK_RE.sub('', results.content)
 
     def map_exception(self, error: Exception) -> Exception:

@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Optional, Protocol, runtime_checkable
 
 from ai.common.utils import flatten_content_blocks
+from ai.llm_usage import llm_usage_name
 
 # Per-turn LLM usage collector. Every model call appends one entry to the open turn's
 # list; a scope (turn_usage) reads the entries added while it was open and hangs them on
@@ -324,11 +325,57 @@ def debug_usage_failure(exc: BaseException) -> None:
         pass
 
 
+#: LangChain packages that hold many providers' models, so their name names none
+_GENERIC_LANGCHAIN_PACKAGES = frozenset({'core', 'community', 'experimental', 'classic'})
+
+
+def usage_provider_name(node_provider: Any) -> str:
+    """Return the provider a usage counter names for a call an LLM node made: the node itself (R520).
+
+    The node's provider name (its protocol, as ``ChatBase`` is built with it)
+    without its ``llm_`` or ``image_`` kind and its ``vision_`` part:
+    ``llm_deepseek`` is ``deepseek``, ``image_vision_openai`` is ``openai``,
+    ``llm_nebius`` is ``nebius``. A node on another provider's client (the
+    OpenAI-compatible ones on ``ChatOpenAI``) is named for itself, never for
+    that client. Empty for no name.
+    """
+    name = str(node_provider or '').strip()
+    for kind in ('llm_', 'image_'):
+        if name.startswith(kind):
+            name = name[len(kind) :]
+            break
+    if name.startswith('vision_'):
+        name = name[len('vision_') :]
+    return name
+
+
+def llm_provider_name(llm: Any) -> str:
+    """Return the provider a LangChain chat model calls: the fallback for an adapter built with no node's chat (R520).
+
+    A call an LLM node makes is named for the node (``usage_provider_name``).
+    With no node, the integration package names it: ``langchain_openai`` is
+    ``openai``, ``langchain_anthropic`` is ``anthropic``. A binding
+    (``llm.bind(...)``) names the model it wraps. Empty (booked as
+    ``unknown``) for no model, one from no ``langchain_*`` package, or one
+    from a package of many providers (``langchain_core``, ``langchain_community``).
+    """
+    target = getattr(llm, 'bound', None) or llm
+    if target is None:
+        return ''
+    root = str(getattr(type(target), '__module__', '') or '').split('.')[0]
+    if root.startswith('langchain_') and len(root) > len('langchain_'):
+        name = root[len('langchain_') :]
+        # A package of many providers names none of them
+        return '' if name in _GENERIC_LANGCHAIN_PACKAGES else name
+    return ''
+
+
 def report_llm_tokens(
     input_tokens: int = 0,
     output_tokens: int = 0,
     *,
     model: str = '',
+    provider: str = '',
     cache_read_tokens: int = 0,
     cache_creation_tokens: int = 0,
 ) -> None:
@@ -342,6 +389,12 @@ def report_llm_tokens(
     ``input_tokens`` is fresh (non-cached) input. Cache-read and cache-creation tokens
     ride their own counters because providers bill them at rates distinct from fresh
     input; the four counters are disjoint. Best-effort: never break a chat turn.
+
+    The same counts are also booked per provider and model,
+    ``llm.{input,output,cache_read,cache_write}:<provider>:<model>``: the
+    request's own control shows them as usage that is not charged
+    (``advisoryUsage``, R520). ``llm.`` is a name only the engine books, so
+    node code cannot write those counters itself.
     """
     try:
         it = int(input_tokens or 0)
@@ -353,15 +406,16 @@ def report_llm_tokens(
         # The engine's own reference: rebinding the public name redirects nothing (R389)
         from ai.web.metrics import _metrics
 
-        if it:
-            _metrics._count_engine('llm_input_tokens', it)
-        if ot:
-            _metrics._count_engine('llm_output_tokens', ot)
-        if cr:
-            _metrics._count_engine('llm_cache_read_tokens', cr)
-        if cc:
-            _metrics._count_engine('llm_cache_creation_tokens', cc)
-        # The counters (above) carry the billable totals; task_metrics rolls them up.
+        for count, plain, named in (
+            (it, 'llm_input_tokens', 'llm.input'),
+            (ot, 'llm_output_tokens', 'llm.output'),
+            (cr, 'llm_cache_read_tokens', 'llm.cache_read'),
+            (cc, 'llm_cache_creation_tokens', 'llm.cache_write'),
+        ):
+            if count:
+                _metrics._count_engine(plain, count)
+                _metrics._count_engine(llm_usage_name(named, provider, model), count)
+        # The counters (above) carry the totals; task_metrics rolls them up.
         # Record the per-call detail on the turn collector for the Trace instead of a
         # per-call metrics.event — that fed an unbounded events list re-serialized in
         # full after every object (multi-MB metric lines on long-lived chat tasks).
@@ -434,11 +488,13 @@ def llm_model_name(llm: Any) -> str:
     return str(getattr(llm, 'model', None) or getattr(llm, 'model_name', '') or '')
 
 
-def report_usage_metadata(usage: Any, llm: Any) -> None:
+def report_usage_metadata(usage: Any, llm: Any, provider: str = '') -> None:
     """Extract LangChain ``usage_metadata`` and report it (fresh input + cache split).
 
     Public because a driver that overrides ``ChatBase._chat`` bypasses ``collect()``
-    and has to report from its own call site to be metered at all.
+    and has to report from its own call site to be metered at all. ``provider``
+    is the calling node's (``ChatBase.usage_provider``); without one the model's
+    package names it (``llm_provider_name``).
     """
     if not isinstance(usage, dict):
         return
@@ -447,11 +503,12 @@ def report_usage_metadata(usage: Any, llm: Any) -> None:
     # response into a failed turn (a retry loop reads the raise as a provider error).
     try:
         model = llm_model_name(llm)
+        provider = provider or llm_provider_name(llm)
         fresh, out, cr, cc = _split_input_cache(usage)
     except Exception as exc:
         debug_usage_failure(exc)
         return
-    report_llm_tokens(fresh, out, model=str(model), cache_read_tokens=cr, cache_creation_tokens=cc)
+    report_llm_tokens(fresh, out, model=str(model), provider=provider, cache_read_tokens=cr, cache_creation_tokens=cc)
 
 
 class LangChainAdapter:
@@ -462,8 +519,12 @@ class LangChainAdapter:
     message list) and keep the model's whole message, tool calls included, on ``message``.
     """
 
-    def __init__(self, llm: Any, history: list[Any] | None = None, stream_kwargs: dict | None = None):
+    def __init__(
+        self, llm: Any, history: list[Any] | None = None, stream_kwargs: dict | None = None, provider: str = ''
+    ):
         self.llm = llm
+        # The node that makes the calls, named on its usage counters (R520); '' falls back to the model's package
+        self.provider = provider
         self.history: list[Any] = history if history is not None else []
         self.stream_kwargs = stream_kwargs or {}
         self.finish_reason: Optional[str] = None
@@ -488,7 +549,7 @@ class LangChainAdapter:
         # lacks it (ChatBedrock) would reject it as an unknown kwarg. langchain-openai
         # sends stream_options.include_usage only when this is on, so without it every
         # custom-base-URL provider (xAI, DeepSeek, Qwen, Together, Groq, self-hosted vLLM)
-        # bills zero. So we ask unconditionally and RETRY once without it if the endpoint
+        # counts no tokens. So we ask unconditionally and RETRY once without it if the endpoint
         # rejects it before the first chunk — the old-vLLM/strict-proxy case. That makes
         # metering the default for the whole OpenAI-compatible family while the
         # incompatible minority still streams (it just goes unmetered). An explicit
@@ -586,6 +647,7 @@ class LangChainAdapter:
                 max(0, total_in - cache_read - cache_creation),
                 out_toks,
                 model=llm_model_name(self.llm),
+                provider=self.provider or llm_provider_name(self.llm),
                 cache_read_tokens=cache_read,
                 cache_creation_tokens=cache_creation,
             )
@@ -619,7 +681,7 @@ class LangChainAdapter:
                 result = self.llm.invoke(payload, **kwargs)
             else:
                 raise
-        report_usage_metadata(getattr(result, 'usage_metadata', None), self.llm)
+        report_usage_metadata(getattr(result, 'usage_metadata', None), self.llm, provider=self.provider)
         self.message = result
         text, self.reasoning = flatten_content_parts(getattr(result, 'content', ''))
         assistant = {'role': 'assistant', 'content': text}
@@ -701,6 +763,7 @@ class NativeOpenAIResponsesAdapter:
                 max(0, input_tokens - cache_read),
                 output_tokens,
                 model=str(call.model or ''),
+                provider=getattr(self.chat, 'usage_provider', '') or 'openai',
                 cache_read_tokens=cache_read,
             )
         assistant = {'role': 'assistant', 'content': ''.join(parts)}
