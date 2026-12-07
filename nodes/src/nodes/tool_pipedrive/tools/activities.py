@@ -282,5 +282,7 @@ class ActivitiesMixin(PipedriveToolsBase):
     def activity_mark_done(self, args):
         args = args_of(args)
         activity_id = require_id(args, 'activity_id', 'activity_mark_done')
-        done = 0 if str(args.get('done', '1')) == '0' else 1
-        return self._write('PUT', f'/activities/{activity_id}', clean_activity, body={'done': done})
+        done = str(args.get('done', '1'))
+        if done not in ('0', '1'):
+            raise ValueError(f'activity_mark_done: "done" must be "0" (reopen) or "1" (done), not {args["done"]!r}')
+        return self._write('PUT', f'/activities/{activity_id}', clean_activity, body={'done': int(done)})

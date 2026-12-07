@@ -851,6 +851,18 @@ class TestRequestShapes:
             _instance(tool_groups=ALL_GROUPS).file_create({'file_name': 'a.txt', 'content_base64': 'not base64!!'})
         mock_request.assert_not_called()
 
+    @patch.object(requests.Session, 'request')
+    def test_activity_mark_done_reopens_on_0_and_refuses_any_other_done(self, mock_request):
+        """A done of false, "false" or 0.0 used to mark the activity done, the opposite of the request."""
+        mock_request.return_value = _ok({'id': 7, 'done': False})
+        _instance(tool_groups=ALL_GROUPS).activity_mark_done({'activity_id': 7, 'done': '0'})
+        assert mock_request.call_args[1]['json'] == {'done': 0}
+
+        for done in (False, 'false', 0.0):
+            with pytest.raises(ValueError, match='"done" must be "0" \\(reopen\\) or "1" \\(done\\)'):
+                _instance(tool_groups=ALL_GROUPS).activity_mark_done({'activity_id': 7, 'done': done})
+        assert mock_request.call_count == 1
+
 
 class TestNonDictPayloads:
     """Some endpoints answer with a bare list; the cleaner must not assume a dict."""
