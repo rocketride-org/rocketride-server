@@ -9,10 +9,9 @@ store_astra reaches the Data API on the caller's own connection, holding no endp
 The node's service declares an ``astra`` credential whose scope is the
 collection, per call: the collection stays a parameter and the node is
 granted every collection its connection lists. ``beginGlobal`` is served the
-caller's connection and builds ONE client from its fields: the Data API
-endpoint it names, its application token, and one pooled HTTP client that
-every astrapy handle sends on in place of the one astrapy builds for itself.
-``endGlobal`` closes it.
+caller's connection and opens ONE database handle from its fields: the Data
+API endpoint it names and its application token. ``endGlobal`` closes the
+HTTP client astrapy opened for it.
 
 The node's IGlobal is loaded with the store base and astrapy stood in, so
 these run without the engine, without astrapy installed and without Astra
@@ -78,6 +77,7 @@ def _load_iglobal(monkeypatch):
     astrapy.DataAPIClient = MagicMock(name='DataAPIClient')
     driver = types.ModuleType(f'{PACKAGE}.astra_db')
     driver.Store = MagicMock(name='Store')
+    driver.close_handle = MagicMock(name='close_handle')
     package = types.ModuleType(PACKAGE)
     package.__path__ = []
     for name, module in {
@@ -179,3 +179,15 @@ def test_end_global_lets_the_callers_handle_go():
         iglobal.endGlobal()
 
         assert iglobal.client is None
+
+
+def test_the_database_handle_is_closed_through_its_http_client_and_never_by_a_close_call():
+    """The Database has no close() in astrapy: calling one would open a collection named "close"."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        iglobal, _astrapy, driver, _server = _begun(monkeypatch)
+        database = iglobal.client
+
+        iglobal._close_client(database)
+
+        driver.close_handle.assert_called_once_with(database)
+        database.close.assert_not_called()

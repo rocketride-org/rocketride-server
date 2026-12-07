@@ -42,6 +42,17 @@ class IGlobal(StoreGlobalBase):
 
         return DataAPIClient().get_database(creds.fields['url'], token=creds.fields['applicationToken'])
 
+    def _close_client(self, client: Any) -> None:
+        """Close the database handle's HTTP client, after its stores closed theirs; a client that fails to close is let go."""
+        from .astra_db import close_handle
+
+        try:
+            close_handle(client)
+        except Exception as e:  # noqa: BLE001 - nothing more can be done with a client that will not close
+            from rocketlib import warning
+
+            warning(f'A vector store client did not close cleanly: {e}')
+
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
         """Return the driver's Store on the caller's database handle."""
         from .astra_db import Store

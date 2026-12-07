@@ -49,6 +49,25 @@ _COUNT_UPPER_BOUND = 10_000
 _SERVER_COUNT_LIMIT = 1_000
 
 
+def close_handle(handle: Any) -> None:
+    """
+    Close the HTTP client astrapy opened for a database or collection handle.
+
+    astrapy 2.3.2 gives neither handle a ``close()`` (``database.close`` would
+    name a collection called "close"), so the client is closed where the
+    handle keeps it: its ``_api_commander``, an internal of this version. The
+    commander's async client is never used by the node and opened nothing.
+
+    Args:
+        handle: A ``Database`` or ``Collection``, or None.
+    """
+    # vars(), not getattr(): a Database answers an unknown attribute with a collection handle
+    commander = vars(handle).get('_api_commander') if handle is not None else None
+    client = getattr(commander, 'client', None)
+    if client is not None:
+        client.close()
+
+
 def _count_floor(exc: TooManyDocumentsToCountException) -> int:
     """The number of rows a collection is known to exceed when astrapy refuses to count it."""
     if not exc.server_max_count_exceeded:
@@ -101,6 +120,13 @@ class Store(DocumentStoreBase):
         self.collection = self.database.get_collection(self.collection_name)
         return
 
+    def close(self) -> None:
+        """
+        Close the HTTP client of this store's collection handle; the IGlobal closes the database handle's.
+        """
+        collection, self.collection = self.collection, None
+        close_handle(collection)
+
     def __del__(self):
         """
         Let go of the caller's handles; the IGlobal holds the database handle.
@@ -145,8 +171,8 @@ class Store(DocumentStoreBase):
                 lexical=CollectionLexicalOptions(enabled=True, analyzer='standard'),
             )
 
-            # Create the collection
-            self.database.create_collection(name=self.collection_name, definition=collection_definition)
+            # Create the collection; the handle it answers with is not used, so its HTTP client is closed
+            close_handle(self.database.create_collection(name=self.collection_name, definition=collection_definition))
 
             return True
 
