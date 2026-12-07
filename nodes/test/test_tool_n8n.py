@@ -440,6 +440,9 @@ def test_safe_path_rejects_urls_and_whitespace(bad):
 # n8n_client: async polling helpers
 # ---------------------------------------------------------------------------
 
+#: The caller's HTTP session, as the polling helpers pass it on; ``call`` is stubbed wherever it is used
+_HTTP = object()
+
 
 def test_find_workflow_id_by_path_matches(monkeypatch):
     workflows = {
@@ -449,14 +452,14 @@ def test_find_workflow_id_by_path_matches(monkeypatch):
         ]
     }
     monkeypatch.setattr(client, 'call', lambda *a, **kw: workflows)
-    assert client.find_workflow_id_by_path('http://x', 'key', 'enrich') == 'b'
-    assert client.find_workflow_id_by_path('http://x', 'key', '/enrich') == 'b'
+    assert client.find_workflow_id_by_path(_HTTP, 'http://x', 'key', 'enrich') == 'b'
+    assert client.find_workflow_id_by_path(_HTTP, 'http://x', 'key', '/enrich') == 'b'
 
 
 def test_find_workflow_id_by_path_no_match_raises(monkeypatch):
     monkeypatch.setattr(client, 'call', lambda *a, **kw: {'data': []})
     with pytest.raises(ValueError, match='No workflow with webhook path'):
-        client.find_workflow_id_by_path('http://x', 'key', 'missing')
+        client.find_workflow_id_by_path(_HTTP, 'http://x', 'key', 'missing')
 
 
 def _fake_clock(monkeypatch, *, step=1.0):
@@ -478,7 +481,7 @@ def test_wait_for_execution_succeeds_on_later_poll(monkeypatch):
     _fake_clock(monkeypatch)
     polls = {'n': 0}
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             polls['n'] += 1
             if polls['n'] < 3:
@@ -488,7 +491,7 @@ def test_wait_for_execution_succeeds_on_later_poll(monkeypatch):
         return {'id': '7', 'status': 'success', 'data': {'echo': 'cid-123'}}
 
     monkeypatch.setattr(client, 'call', fake_call)
-    result = client.wait_for_execution('http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
+    result = client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
     assert result['id'] == '7'
     assert polls['n'] == 3
 
@@ -496,7 +499,7 @@ def test_wait_for_execution_succeeds_on_later_poll(monkeypatch):
 def test_wait_for_execution_skips_non_matching_correlation(monkeypatch):
     _fake_clock(monkeypatch)
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             return {
                 'data': [
@@ -509,41 +512,41 @@ def test_wait_for_execution_skips_non_matching_correlation(monkeypatch):
         return {'id': 'mine', 'status': 'success', 'data': {'echo': 'cid-123'}}
 
     monkeypatch.setattr(client, 'call', fake_call)
-    result = client.wait_for_execution('http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
+    result = client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
     assert result['id'] == 'mine'
 
 
 def test_wait_for_execution_raises_on_failed_run(monkeypatch):
     _fake_clock(monkeypatch)
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             return {'data': [{'id': '9', 'status': 'error', 'startedAt': '2026-06-10T00:00:01Z'}]}
         return {'id': '9', 'status': 'error', 'data': {'echo': 'cid-123'}}
 
     monkeypatch.setattr(client, 'call', fake_call)
     with pytest.raises(ValueError, match='finished with status "error"'):
-        client.wait_for_execution('http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
+        client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', correlation_id='cid-123', timeout=60)
 
 
 def test_wait_for_execution_times_out(monkeypatch):
     _fake_clock(monkeypatch, step=5.0)
     monkeypatch.setattr(client, 'call', lambda *a, **kw: {'data': []})
     with pytest.raises(ValueError, match='Timed out'):
-        client.wait_for_execution('http://x', 'key', 'wf', timeout=10)
+        client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', timeout=10)
 
 
 def test_wait_for_execution_ignores_runs_started_before(monkeypatch):
     _fake_clock(monkeypatch, step=5.0)
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             return {'data': [{'id': 'old', 'status': 'success', 'startedAt': '2026-06-09T00:00:00Z'}]}
         raise AssertionError('stale execution must not be fetched')
 
     monkeypatch.setattr(client, 'call', fake_call)
     with pytest.raises(ValueError, match='Timed out'):
-        client.wait_for_execution('http://x', 'key', 'wf', started_after='2026-06-10T00:00:00Z', timeout=10)
+        client.wait_for_execution(_HTTP, 'http://x', 'key', 'wf', started_after='2026-06-10T00:00:00Z', timeout=10)
 
 
 def test_wait_for_execution_skips_stale_run_across_iso_formats(monkeypatch):
@@ -553,14 +556,16 @@ def test_wait_for_execution_skips_stale_run_across_iso_formats(monkeypatch):
     # at 00:00:01.0, before our 00:00:01.5 trigger, and must be ignored.
     _fake_clock(monkeypatch, step=5.0)
 
-    def fake_call(base_url, api_key, method, path, **kw):
+    def fake_call(http, base_url, api_key, method, path, **kw):
         if path == '/executions':
             return {'data': [{'id': 'stale', 'status': 'success', 'startedAt': '2026-06-10T00:00:01Z'}]}
         raise AssertionError('a run started before started_after must not be fetched')
 
     monkeypatch.setattr(client, 'call', fake_call)
     with pytest.raises(ValueError, match='Timed out'):
-        client.wait_for_execution('http://x', 'key', 'wf', started_after='2026-06-10T00:00:01.500000+00:00', timeout=10)
+        client.wait_for_execution(
+            _HTTP, 'http://x', 'key', 'wf', started_after='2026-06-10T00:00:01.500000+00:00', timeout=10
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -572,6 +577,7 @@ class _FakeGlobal:
     base_url = 'http://localhost:5678'
     api_key = 'key'
     webhook_auth = None
+    http = None  # the caller's HTTP session; the client functions are stubbed wherever it is used
 
 
 #: The run options a test's call starts from (the call's settings).
@@ -665,11 +671,11 @@ def test_async_injects_correlation_id_and_polls(monkeypatch):
     inst = _make_instance()
     seen = {}
 
-    def fake_trigger(base_url, path, payload, **kw):
+    def fake_trigger(http, base_url, path, payload, **kw):
         seen['payload'] = payload
         return {'message': 'Workflow was started'}
 
-    def fake_wait(base_url, api_key, workflow_id, *, correlation_id, **kw):
+    def fake_wait(http, base_url, api_key, workflow_id, *, correlation_id, **kw):
         seen['workflow_id'] = workflow_id
         seen['wait_correlation'] = correlation_id
         return {'id': '5', 'status': 'success', 'data': {'out': 1}}
@@ -753,9 +759,8 @@ def test_call_retries_transient_get_then_succeeds(monkeypatch):
         calls['n'] += 1
         return r
 
-    monkeypatch.setattr(client.requests, 'request', fake_request)
     monkeypatch.setattr(client.time, 'sleep', lambda *a, **kw: None)
-    out = client.call('http://x', 'k', 'GET', '/workflows')
+    out = client.call(SimpleNamespace(request=fake_request), 'http://x', 'k', 'GET', '/workflows')
     assert out == {'data': [1]} and calls['n'] == 2
 
 
@@ -766,10 +771,9 @@ def test_call_does_not_retry_post(monkeypatch):
         calls['n'] += 1
         return _FakeResp(503, {'message': 'boom'})
 
-    monkeypatch.setattr(client.requests, 'request', fake_request)
     monkeypatch.setattr(client.time, 'sleep', lambda *a, **kw: None)
     with pytest.raises(ValueError):
-        client.call('http://x', 'k', 'POST', '/workflows/1/activate')
+        client.call(SimpleNamespace(request=fake_request), 'http://x', 'k', 'POST', '/workflows/1/activate')
     assert calls['n'] == 1  # POST must not be replayed
 
 
@@ -791,13 +795,13 @@ def test_find_workflow_id_paginates(monkeypatch):
     ]
     calls = {'n': 0}
 
-    def fake_call(base, key, method, path, **kw):
+    def fake_call(http, base, key, method, path, **kw):
         i = calls['n']
         calls['n'] += 1
         return pages[i]
 
     monkeypatch.setattr(client, 'call', fake_call)
-    assert client.find_workflow_id_by_path('http://x', 'k', 'enrich') == 'b'
+    assert client.find_workflow_id_by_path(_HTTP, 'http://x', 'k', 'enrich') == 'b'
     assert calls['n'] == 2  # had to page to the 2nd page
 
 
@@ -805,7 +809,7 @@ def test_wait_for_execution_timeout_hints_correlation(monkeypatch):
     _fake_clock(monkeypatch, step=5.0)
     monkeypatch.setattr(client, 'call', lambda *a, **kw: {'data': []})
     with pytest.raises(ValueError, match='_rr_correlation_id'):
-        client.wait_for_execution('http://x', 'k', 'wf', correlation_id='cid', timeout=10)
+        client.wait_for_execution(_HTTP, 'http://x', 'k', 'wf', correlation_id='cid', timeout=10)
 
 
 # ---------------------------------------------------------------------------

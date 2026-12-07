@@ -39,6 +39,7 @@ Thin wrapper around requests with two distinct surfaces:
 ``preflight`` turns an unreachable instance into an actionable, deploy-aware
 error (the localhost-in-Docker footgun). All requests thread a ``verify`` flag
 so a self-signed local n8n over HTTPS can be reached with verification off.
+Every function takes the caller's one ``requests.Session`` (``open_http_session``).
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ import json
 import os
 import time
 from datetime import datetime, timezone
+from http.cookiejar import DefaultCookiePolicy
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -71,12 +73,28 @@ _STARTED_ACK = 'workflow was started'
 _LOCAL_HOSTS = {'localhost', '127.0.0.1', '0.0.0.0', '::1'}
 
 
+def open_http_session() -> requests.Session:
+    """Build the one HTTP session a caller's n8n calls share.
+
+    It carries no credential: the API key and the webhook auth stay per-call
+    headers, so a webhook never sees the REST key. It reads nothing from the
+    process environment (no proxy, CA bundle or netrc settings), and keeps no
+    cookie from one call for the next, as the per-call requests it replaces
+    did not. The owner closes it when the pipeline ends.
+    """
+    http = requests.Session()
+    http.trust_env = False
+    http.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+    return http
+
+
 # ---------------------------------------------------------------------------
 # Public REST API ({base_url}/api/v1/...)
 # ---------------------------------------------------------------------------
 
 
 def call(
+    http: requests.Session,
     base_url: str,
     api_key: str,
     method: str,
@@ -108,7 +126,7 @@ def call(
     attempt = 0
     while True:
         try:
-            resp = requests.request(
+            resp = http.request(
                 method_u, url, headers=headers, params=clean_params, json=body, timeout=timeout, verify=verify
             )
         except requests.RequestException as exc:
@@ -144,6 +162,7 @@ def call(
 
 
 def trigger_webhook(
+    http: requests.Session,
     base_url: str,
     path: str,
     payload: Optional[Dict[str, Any]] = None,
@@ -185,7 +204,7 @@ def trigger_webhook(
         kwargs['params'] = payload
 
     try:
-        resp = requests.request(method.upper(), url, **kwargs)
+        resp = http.request(method.upper(), url, **kwargs)
     except requests.RequestException as exc:
         raise ValueError(f'n8n webhook request failed: {exc}') from exc
 
@@ -239,6 +258,7 @@ _FINISHED_STATES = {'success', 'error', 'crashed', 'canceled'}
 
 
 def find_workflow_id_by_path(
+    http: requests.Session,
     base_url: str,
     api_key: str,
     path: str,
@@ -259,7 +279,7 @@ def find_workflow_id_by_path(
         params: Dict[str, Any] = {'limit': 100}
         if cursor:
             params['cursor'] = cursor
-        data = call(base_url, api_key, 'GET', '/workflows', params=params, verify=verify)
+        data = call(http, base_url, api_key, 'GET', '/workflows', params=params, verify=verify)
         items = data.get('data', []) if isinstance(data, dict) else (data or [])
         for workflow in items:
             if not isinstance(workflow, dict):
@@ -267,7 +287,7 @@ def find_workflow_id_by_path(
             # The list endpoint normally embeds nodes; fall back to a detail fetch if not.
             if 'nodes' not in workflow and workflow.get('id'):
                 try:
-                    workflow = call(base_url, api_key, 'GET', f'/workflows/{workflow["id"]}', verify=verify)
+                    workflow = call(http, base_url, api_key, 'GET', f'/workflows/{workflow["id"]}', verify=verify)
                 except ValueError:
                     continue
             if target in extract_webhook_paths(workflow):
@@ -301,6 +321,7 @@ def _parse_iso(ts: Any) -> Optional[datetime]:
 
 
 def wait_for_execution(
+    http: requests.Session,
     base_url: str,
     api_key: str,
     workflow_id: str,
@@ -328,7 +349,13 @@ def wait_for_execution(
 
     while time.monotonic() < deadline:
         data = call(
-            base_url, api_key, 'GET', '/executions', params={'workflowId': workflow_id, 'limit': 50}, verify=verify
+            http,
+            base_url,
+            api_key,
+            'GET',
+            '/executions',
+            params={'workflowId': workflow_id, 'limit': 50},
+            verify=verify,
         )
         items = data.get('data', []) if isinstance(data, dict) else (data or [])
         for summary in items:
@@ -345,7 +372,9 @@ def wait_for_execution(
             if summary.get('status') not in _FINISHED_STATES:
                 continue  # still running — recheck next round
 
-            full = call(base_url, api_key, 'GET', f'/executions/{eid}', params={'includeData': 'true'}, verify=verify)
+            full = call(
+                http, base_url, api_key, 'GET', f'/executions/{eid}', params={'includeData': 'true'}, verify=verify
+            )
             checked.add(eid)
             if correlation_id and correlation_id not in json.dumps(full.get('data') or {}, default=str):
                 continue  # finished, but not our run
@@ -375,14 +404,16 @@ def wait_for_execution(
 # ---------------------------------------------------------------------------
 
 
-def preflight(base_url: str, *, verify: bool = True, timeout: float = PREFLIGHT_TIMEOUT) -> None:
+def preflight(
+    http: requests.Session, base_url: str, *, verify: bool = True, timeout: float = PREFLIGHT_TIMEOUT
+) -> None:
     """Probe the n8n instance; raise a deploy-aware ``ValueError`` if unreachable.
 
     Converts the opaque connection error users hit when RocketRide runs in Docker
     (where ``localhost`` is the container, not the host) into a concrete fix.
     """
     try:
-        requests.get(f'{base_url}/healthz', timeout=timeout, verify=verify)
+        http.get(f'{base_url}/healthz', timeout=timeout, verify=verify)
         return
     except requests.RequestException as exc:
         raise ValueError(_unreachable_message(base_url, exc)) from exc

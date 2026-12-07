@@ -34,19 +34,23 @@ IInstance via @tool_function; pipeline lane handlers live there too (dual node).
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from rocketlib import IGlobalBase
+
+from . import n8n_client
 
 DEFAULT_BASE_URL = 'http://localhost:5678'
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_n8n."""
+    """Global state for tool_n8n: one caller's HTTP session to n8n, built once and closed in endGlobal."""
 
     base_url: str = DEFAULT_BASE_URL
     api_key: str = ''
     webhook_auth: Optional[Dict[str, str]] = None
+    #: The caller's one ``requests.Session``; the key and webhook auth ride each call as headers
+    http: Any = None
 
     def beginGlobal(self) -> None:
         # The resolved config: the selected webhook auth's credential flattened
@@ -66,6 +70,9 @@ class IGlobal(IGlobalBase):
             raise ValueError('tool_n8n: baseUrl must not be blank')
         self.api_key = str(cfg.apiKey or '').strip()
         self.webhook_auth = self._build_webhook_auth(cfg)
+
+        # One HTTP session for every call this caller makes, to the API and the webhooks alike
+        self.http = n8n_client.open_http_session()
 
     @staticmethod
     def _build_webhook_auth(cfg: Mapping) -> Optional[Dict[str, str]]:
@@ -89,5 +96,9 @@ class IGlobal(IGlobalBase):
         return None
 
     def endGlobal(self) -> None:
+        """Close the caller's HTTP session and drop the credentials."""
+        http, self.http = self.http, None
+        if http is not None:
+            http.close()
         self.api_key = ''
         self.webhook_auth = None
