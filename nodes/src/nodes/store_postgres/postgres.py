@@ -107,9 +107,8 @@ class Store(PgVectorStoreBase):
         @param provider: The name of the provider.
         @param config: The resolved node config (defaults applied, keys by short name).
         @param bag: A dictionary of additional parameters.
-        @param client: The caller's session (``IGlobal.CallerSession``): the
-            psycopg2 connection and the lock every store on it holds while it
-            uses it.
+        @param client: The caller's login (``IGlobal.Login``), which opens
+            this store's own session.
         """
         # Init the base
         super().__init__(provider, config, bag)
@@ -129,24 +128,33 @@ class Store(PgVectorStoreBase):
         # The similarity metric is an enum of the schema: the operator class follows it
         self.similarity = self.similarityDict[config['similarity']]
 
-        # The caller's session, opened once by the IGlobal
-        self.client = client.connection
-
-        # Reads must not hold transactions between calls, and SET LOCAL and its
-        # query must not overlap another statement on the same session: every
-        # store of this caller holds the session's one lock, not its own
-        self._lock = client.lock
+        # This store's own session, opened with the caller's login. Reads must not
+        # hold transactions between calls, and the base's lock keeps a search's
+        # SET LOCAL and its query to themselves on this connection.
+        self.client = client.connect()
 
         return
 
+    def close(self) -> None:
+        """
+        Close this store's session; the IGlobal closes every store it holds when the control ends.
+        """
+        connection, self.client = self.client, None
+        if connection is not None:
+            connection.close()
+
     def __del__(self):
         """
-        Lets go of the caller's session; the IGlobal closes it.
+        Deinitializes the postgres client.
         """
         # Deinit everything we did
         self.collection = ''
         self.renderChunkSize = 0
         self.similarity = 'cosine'
+
+        # Close the client to omit memory leaks
+        if self.client is not None:
+            self.client.close()
         self.client = None
 
         self.vectorSize = 0

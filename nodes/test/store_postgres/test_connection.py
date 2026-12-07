@@ -6,11 +6,10 @@
 """
 store_postgres logs in to the caller's own PostgreSQL, holding no address, user or password.
 
-``beginGlobal`` is served the caller's ``postgres`` connection and opens ONE
-session with it, on the database the node names. Every store that caller
-opens works on that session and holds its one lock, so a search's
-``SET LOCAL`` and its query never overlap another store's statement.
-``endGlobal`` closes the session.
+``beginGlobal`` is served the caller's ``postgres`` connection and takes the
+login from it, on the database the node names. Each store opens its own
+session with that login, as the node did before the proxy, and closes it when
+the control ends.
 
 The node's IGlobal is loaded with the store base, psycopg2 and pgvector stood
 in, so these run without the engine and without a database: what is checked
@@ -65,8 +64,10 @@ class _StoreGlobalBase:
     def endGlobal(self):
         self.ended += 1
         client, self.client = self.client, None
-        if client is not None:
-            client.close()
+        # The real base closes the client where it has a close; a login has none
+        close = getattr(client, 'close', None)
+        if callable(close):
+            close()
 
 
 def _load_iglobal(monkeypatch):
@@ -144,13 +145,23 @@ def test_the_database_is_the_nodes_own_field_not_a_per_call_parameter():
 # =============================================================================
 
 
-def test_begin_global_logs_in_once_with_the_connections_own_fields():
-    """The host, port, user, password and sslmode are the connection's; the database is the node's."""
+def test_begin_global_takes_the_login_from_the_connection_and_opens_nothing_yet():
+    """The connection is fetched once; the session is a store's, so nothing is dialled at the start."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        iglobal, psycopg2, _register, _driver = _begun(monkeypatch)
+
+        assert iglobal.server.fetches == [('postgres', ())]
+        assert psycopg2.connect.call_count == 0
+        assert iglobal.client is not None
+
+
+def test_a_session_is_opened_with_the_connections_own_fields():
+    """The host, port, user, password and TLS mode are the connection's; the database is the node's."""
     with pytest.MonkeyPatch.context() as monkeypatch:
         iglobal, psycopg2, register_vector, _driver = _begun(monkeypatch)
 
-        assert iglobal.server.fetches == [('postgres', ())]
-        assert psycopg2.connect.call_count == 1
+        session = iglobal.client.connect()
+
         sent = psycopg2.connect.call_args.kwargs
         assert (sent['host'], sent['port'], sent['user'], sent['password']) == (
             FIELDS['host'],
@@ -161,15 +172,17 @@ def test_begin_global_logs_in_once_with_the_connections_own_fields():
         assert sent['sslmode'] == 'verify-full'
         assert sent['dbname'] == 'sales'
         # Reads hold no transaction between calls, and the vector type is registered on the session
-        assert psycopg2.connect.return_value.autocommit is True
-        register_vector.assert_called_once_with(psycopg2.connect.return_value)
+        assert session.autocommit is True
+        register_vector.assert_called_once_with(session)
 
 
 def test_a_connection_naming_no_tls_mode_prefers_tls():
     """A connection that says nothing about TLS keeps libpq's prefer, as the node always did."""
     fields = {key: value for key, value in FIELDS.items() if key != 'sslmode'}
     with pytest.MonkeyPatch.context() as monkeypatch:
-        _iglobal, psycopg2, _register, _driver = _begun(monkeypatch, fields=fields)
+        iglobal, psycopg2, _register, _driver = _begun(monkeypatch, fields=fields)
+
+        iglobal.client.connect()
 
         assert psycopg2.connect.call_args.kwargs['sslmode'] == 'prefer'
 
@@ -188,26 +201,28 @@ def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
 # =============================================================================
 
 
-def test_every_store_of_the_caller_works_on_one_session_and_shares_its_lock():
-    """Two collections, one session: the lock is the session's, so their statements cannot overlap."""
+def test_every_store_is_handed_the_same_login_and_opens_its_own_session():
+    """Two collections, two sessions, as the node had before the proxy: each store's statements stay on its own."""
     with pytest.MonkeyPatch.context() as monkeypatch:
         iglobal, psycopg2, _register, driver = _begun(monkeypatch)
 
         iglobal._open_store('postgres', {'collection': 'docs', 'score': 0.5}, {}, iglobal.client)
         iglobal._open_store('postgres', {'collection': 'notes', 'score': 0.5}, {}, iglobal.client)
 
-        assert psycopg2.connect.call_count == 1
-        sessions = [call.args[3] for call in driver.Store.call_args_list]
-        assert sessions == [iglobal.client, iglobal.client]
-        assert sessions[0].lock is sessions[1].lock
+        logins = [call.args[3] for call in driver.Store.call_args_list]
+        assert logins == [iglobal.client, iglobal.client]
+        # Each store opens its own session from that login; two calls of connect, two sessions
+        iglobal.client.connect()
+        iglobal.client.connect()
+        assert psycopg2.connect.call_count == 2
 
 
-def test_end_global_closes_the_callers_session():
-    """The session the caller's control opened is closed when it ends."""
+def test_a_store_closes_its_own_session():
+    """The store's session is the store's to close, and the base closes every store when the control ends."""
     with pytest.MonkeyPatch.context() as monkeypatch:
         iglobal, psycopg2, _register, _driver = _begun(monkeypatch)
+        session = iglobal.client.connect()
 
-        iglobal.endGlobal()
+        session.close()
 
         assert psycopg2.connect.return_value.close.called
-        assert iglobal.client is None

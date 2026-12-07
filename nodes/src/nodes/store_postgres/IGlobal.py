@@ -32,56 +32,54 @@ from ai.common.store import StoreGlobalBase
 CONNECT_TIMEOUT = 60
 
 
-class CallerSession:
-    """One caller's PostgreSQL session: the connection, and the lock a store holds while it uses it.
+class Login:
+    """What the caller's connection says to log in with; each store opens its own session with it.
 
-    Every store of the caller works on this one session, so they share one
-    lock: a search's ``SET LOCAL`` and its query must not overlap another
-    store's statement, which on separate connections could not happen.
+    A store's session is its own, as it was before the proxy: a search's
+    ``SET LOCAL`` and its query stay on one connection, which the store's own
+    lock keeps to itself.
     """
 
-    def __init__(self, connection: Any, lock: Any) -> None:
-        """Hold ``connection`` and the ``lock`` that serialises its statements."""
-        self.connection = connection
-        self.lock = lock
+    def __init__(self, params: Dict[str, Any]) -> None:
+        """Hold the login ``params`` psycopg2 takes; nothing is read from them anywhere else."""
+        self._params = params
 
-    def close(self) -> None:
-        """Close the session; the IGlobal calls it when the caller's control ends."""
-        self.connection.close()
+    def connect(self) -> Any:
+        """Open a session: reads hold no transaction between calls, and the vector type is registered on it."""
+        import psycopg2
+
+        from pgvector.psycopg2 import register_vector
+
+        connection = psycopg2.connect(**self._params)
+        connection.autocommit = True
+        register_vector(connection)
+        return connection
 
 
 class IGlobal(StoreGlobalBase):
-    """One caller's PostgreSQL session, opened on the node's ``postgres`` connection, and the stores on it."""
+    """The PostgreSQL login of one caller, from the node's ``postgres`` connection, and the stores on it."""
 
     serverName: str = 'postgres'
 
     CREDENTIAL_TYPE = 'postgres'
 
     def _build_client(self, creds: Any) -> Any:
-        """Log in to the connection's PostgreSQL as its user, on the node's database."""
-        import threading
-
-        import psycopg2
-
-        from pgvector.psycopg2 import register_vector
-
+        """Take the login from the connection: its server, its user and its TLS mode, on the node's database."""
         fields = creds.fields
-        connection = psycopg2.connect(
-            host=fields['host'],
-            port=fields['port'],
-            user=fields['user'],
-            password=fields['password'],
-            dbname=self.config['database'],
-            sslmode=fields.get('sslmode') or 'prefer',
-            connect_timeout=CONNECT_TIMEOUT,
+        return Login(
+            {
+                'host': fields['host'],
+                'port': fields['port'],
+                'user': fields['user'],
+                'password': fields['password'],
+                'dbname': self.config['database'],
+                'sslmode': fields.get('sslmode') or 'prefer',
+                'connect_timeout': CONNECT_TIMEOUT,
+            }
         )
-        # Reads must not hold transactions between calls
-        connection.autocommit = True
-        register_vector(connection)
-        return CallerSession(connection, threading.RLock())
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
-        """Return the driver's Store on the caller's session."""
+        """Return the driver's Store on a session of its own, opened with the caller's login."""
         from .postgres import Store
 
         return Store(logical_type, config, bag, client)
