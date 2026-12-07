@@ -113,12 +113,19 @@ const LOCK_FILE = 'rr-lock.json';
  *
  * @param folder - The app's .appdev folder name.
  * @param view - The workspace view the app lives in.
+ * @returns The map, and whether the file was read (so is there; a map that does not parse still counts).
  */
-async function readLockMap(folder: string, view: IWorkspaceFileSystem): Promise<Record<string, string>> {
+async function readLockMap(folder: string, view: IWorkspaceFileSystem): Promise<{ map: Record<string, string>; read: boolean }> {
+	let text: string;
 	try {
-		return JSON.parse(String(await view.read(`apps/${folder}/${LOCK_FILE}`))) as Record<string, string>;
+		text = String(await view.read(lockFilePath(folder)));
 	} catch {
-		return {};
+		return { map: {}, read: false };
+	}
+	try {
+		return { map: JSON.parse(text) as Record<string, string>, read: true };
+	} catch {
+		return { map: {}, read: true };
 	}
 }
 
@@ -244,6 +251,8 @@ export interface DependencyResolution {
 	readonly problems: readonly string[];
 	/** The lock file's new text when a version was settled; null when the lock map already held every version. */
 	readonly lockText: string | null;
+	/** Whether the lock file was read, so is there; false when it could not be read, or no dependency needed it. */
+	readonly lockRead: boolean;
 }
 
 /**
@@ -265,9 +274,9 @@ export async function resolveDependencies(folder: string, pkg: PackageJsonLike, 
 
 	// step: platform packages never resolve from the registry
 	const declared = Object.entries((pkg.dependencies as Record<string, string> | undefined) ?? {}).filter(([name]) => !['react', 'react-dom', 'shell', 'rocketride'].includes(name));
-	if (declared.length === 0) return { entries, problems, lockText: null };
+	if (declared.length === 0) return { entries, problems, lockText: null, lockRead: false };
 
-	const lock = await readLockMap(folder, view);
+	const { map: lock, read: lockRead } = await readLockMap(folder, view);
 	let changed = false;
 	for (const [name, range] of declared) {
 		// step: the name goes into a URL, so only a valid npm package name is resolved
@@ -292,7 +301,7 @@ export async function resolveDependencies(folder: string, pkg: PackageJsonLike, 
 		}
 	}
 	signal?.throwIfAborted();
-	return { entries, problems, lockText: changed ? `${JSON.stringify(lock, null, '\t')}\n` : null };
+	return { entries, problems, lockText: changed ? `${JSON.stringify(lock, null, '\t')}\n` : null, lockRead };
 }
 
 /**

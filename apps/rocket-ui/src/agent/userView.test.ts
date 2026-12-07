@@ -29,7 +29,8 @@ import { ConnectionManager, Documents, type ChatAskCard, type ChatAsking, type L
 import type { WatchStatus } from 'shared/tools/appdev';
 import { grantsFrom, type ApprovalPrefs } from 'shared/modules/agent/host';
 import { Approvals } from 'shared/modules/agent/toolkits/approval';
-import { AGENT_ORIGIN } from 'shared/modules/agent/toolkits/filesystem';
+import { AGENT_ORIGIN, isBuildWrite } from 'shared/modules/agent/toolkits/filesystem';
+import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import { createDocs, destroyDocs } from '../docs';
 import { registerUntitledSave, saveUntitledCanvas } from '../surfaces/pipelines/canvasDocument';
 import { builderDocKey, parseBuilderDocKey, pickStoredApp, type StoredApp } from '../surfaces/preview/session/appStore';
@@ -832,6 +833,45 @@ test('a build reads the registry right before its boot card shows, so the card c
 	await inner.queueBuild();
 	assert.deepEqual(events, ['registry', 'card']);
 	assert.deepEqual(settledDeps(hidden), ['left-pad']);
+	hidden.dispose();
+});
+
+test("the build's lock write counts as making the file only when the file was known to be absent: one the view does not list (its tree not loaded) but can read is not made by the build, so a stamp without it does not cover the write", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'lock-not-listed' } });
+	const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
+	const lock = 'apps/daybook-ui/rr-lock.json';
+	const files = new Map([
+		['apps/daybook-ui/package.json', JSON.stringify({ dependencies: { 'left-pad': '^1' } })],
+		[lock, `${JSON.stringify({ 'is-odd': '3.0.1', 'is-odd#range': '^3' }, null, '\t')}\n`],
+	]);
+	const versions = new Map<string, number>();
+	// step: a view whose tree is not loaded: it lists nothing and knows no path's kind, yet reads what the store holds
+	const view = {
+		version: (path: string) => versions.get(path) ?? 0,
+		read: async (path: string) => {
+			const text = files.get(path);
+			if (text === undefined) throw new Error(`No such file: ${path}`);
+			return text;
+		},
+		stat: async () => null,
+		entryType: () => null,
+		listEntries: () => [],
+		write: (path: string, text: string) => {
+			versions.set(path, (versions.get(path) ?? 0) + 1);
+			files.set(path, text);
+			return Promise.resolve();
+		},
+	};
+	(hidden as unknown as { workspace: { view: unknown } }).workspace = { view };
+	t.mock.method(globalThis, 'fetch', async (url: string | URL) => (String(url).endsWith('/package.json') ? registryAnswer('1.3.0') : new Response('export default 1;\n')));
+	const inner = hidden as unknown as { resolveDeps(): Promise<unknown>; settleDeps(pending: unknown, confirmed: Map<string, number> | null, scope: object): Promise<boolean> };
+	const pending = await inner.resolveDeps();
+	assert.equal(await inner.settleDeps(pending, new Map([['apps/daybook-ui/package.json', 0], [lock, 0]]), {}), true);
+	assert.equal(view.version(lock), 1, 'the build wrote the lock file');
+	assert.equal(isBuildWrite(view as unknown as IWorkspaceFileSystem, lock, undefined, 1), false, 'a stamp that did not list the file does not cover the write');
+	assert.equal(isBuildWrite(view as unknown as IWorkspaceFileSystem, lock, 0, 1), true, 'a stamp that saw the file at the version written over does');
 	hidden.dispose();
 });
 
