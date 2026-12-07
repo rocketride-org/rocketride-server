@@ -157,7 +157,9 @@ class Chat(ChatBase):
                     # Fresh client per attempt — avoids exhausting a shared HTTP connection pool
                     # when daemon threads from prior timed-out attempts are still running; the
                     # thread closes it when its request ends
-                    client = openai_sdk.OpenAI(api_key=self._api_key, max_retries=0)
+                    client = openai_sdk.OpenAI(
+                        api_key=self._api_key, base_url='https://api.openai.com/v1', max_retries=0
+                    )
                     try:
                         content = [
                             {
