@@ -20,8 +20,6 @@ from ai.common.chat import ChatCall
 from ai.common.llm_base import LLMBase
 from ai.common.schema import Answer, Question
 
-from test._egress import egress_credential
-
 ROOT = Path(__file__).resolve().parents[3]
 NODES_SRC = ROOT / 'nodes' / 'src' / 'nodes'
 while str(NODES_SRC) in sys.path:
@@ -174,25 +172,20 @@ def _anthropic_chat(monkeypatch, bodies):
         bodies.append(json.loads(request.content))
         return lib.Response(200, headers={'content-type': 'application/json'}, content=json.dumps(reply).encode())
 
-    # The chat is built as the IGlobal builds it, from the control's view and the node's
-    # connection at the proxy; the model and its windows are the call's, resolved from the
-    # node's settings (the same view here). Its clients answer from the mocked transport
+    monkeypatch.setattr(
+        lca,
+        '_get_default_httpx_client',
+        lambda **kw: lib.Client(transport=lib.MockTransport(transport), base_url=kw['base_url']),
+    )
+    # The chat is built as the IGlobal builds it, from the control's view and the connection's
+    # key; the model and its windows are the call's, resolved from the node's settings (the same view here)
     schema = rocketlib.getServiceSchema('llm_anthropic')
     assert schema is not None, 'llm_anthropic is not registered with the engine'
     view = resolveConfig(schema, {'model': 'claude-sonnet-4-6'})
     spec = importlib.util.spec_from_file_location('_turn_llm_anthropic', NODES_SRC / 'llm_anthropic' / 'anthropic.py')
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    monkeypatch.setattr(
-        mod.Chat,
-        '_egress_clients',
-        lambda self, credential, http2=False: (
-            lib.Client(transport=lib.MockTransport(transport)),
-            lib.AsyncClient(transport=lib.MockTransport(transport)),
-        ),
-    )
-    credential = egress_credential('http://127.0.0.1:7480/h/anthropic')
-    return mod.Chat('llm_anthropic', view.restricted(refuse_params=True), {}, credential), view
+    return mod.Chat('llm_anthropic', view.restricted(refuse_params=True), {}, 'sk-ant-test'), view
 
 
 class _LLMInner:
