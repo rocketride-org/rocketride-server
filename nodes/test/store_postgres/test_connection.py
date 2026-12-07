@@ -17,6 +17,7 @@ is which values reach the login, not what PostgreSQL answers.
 """
 
 import importlib.util
+import os
 import sys
 import types
 
@@ -185,6 +186,26 @@ def test_a_connection_naming_no_tls_mode_prefers_tls():
         iglobal.client.connect()
 
         assert psycopg2.connect.call_args.kwargs['sslmode'] == 'prefer'
+
+
+def test_the_connections_certificates_become_files_the_login_names():
+    """A certificate is read from a file by libpq, so a verify-full connection's own root reaches it as one."""
+    pem = '-----BEGIN CERTIFICATE-----\nMIIBmTCCAUOgAwIBAgIUP\n-----END CERTIFICATE-----\n'
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        iglobal, psycopg2, _register, _driver = _begun(monkeypatch, fields={**FIELDS, 'sslrootcert': pem})
+        iglobal.client.connect()
+
+        sent = psycopg2.connect.call_args.kwargs
+        written = sent['sslrootcert']
+        with open(written, encoding='utf-8') as written_pem:
+            assert written_pem.read() == pem
+        # libpq would otherwise fall back to the engine's own password file and Kerberos identity
+        assert sent['passfile'] == os.devnull
+        assert sent['gssencmode'] == 'disable'
+
+        iglobal.endGlobal()
+
+        assert not os.path.exists(written)
 
 
 def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
