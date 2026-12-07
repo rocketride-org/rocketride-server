@@ -54,6 +54,8 @@ class _ClientShell(EventMixin):
         self._monitor_keys = {}
         self._monitor_adds = {}
         self._monitor_add_id = 0
+        self._monitor_adds_landed = set()
+        self._monitor_resyncs = set()
         # The restore-retry registry __init__ would make (R403)
         self._monitor_retries = {}
         self._monitor_restore_generation = 0
@@ -963,3 +965,36 @@ async def test_f77_a_refused_add_takes_back_only_its_own_reference():
     assert shell._monitor_keys == {'t:tk-other': {'output': 1, 'flow': 1}}
     # The server holds what the last request it processed carried, the later add's
     assert shell.calls[-1]['types'] == ['output', 'flow']
+
+
+@pytest.mark.asyncio
+async def test_n2_a_remove_gives_up_a_landed_reference_so_a_refused_add_takes_back_its_own():
+    key = {'token': 'tk-other'}
+    # A's add (unanswered), B's add of the same type (lands), B's remove (lands), then A's add is refused
+    shell = _RetryShell(['hold', True, True, True])
+    first = asyncio.ensure_future(shell.add_monitor(key, ['output']))
+    while shell.release is None:
+        await asyncio.sleep(0)
+    await asyncio.wait_for(shell.add_monitor(key, ['output']), timeout=2)
+    await asyncio.wait_for(shell.remove_monitor(key, ['output']), timeout=2)
+    # The remove went out while A's add was unanswered, so it still carried A's type
+    assert shell.calls[2]['types'] == ['output']
+    shell.release.set_result(False)
+    with pytest.raises(_Refusal):
+        await first
+    await _settle()
+    # No reference is left without a caller, and the key's set goes once more, now empty
+    assert shell._monitor_keys == {}
+    assert shell.calls[-1]['types'] == []
+    assert len(shell.calls) == 4
+
+
+@pytest.mark.asyncio
+async def test_n3_a_refused_remove_that_empties_a_key_drops_its_entry():
+    key = {'token': 'tk-other'}
+    shell = _RetryShell([True, False])
+    await asyncio.wait_for(shell.add_monitor(key, ['output']), timeout=2)
+    with pytest.raises(_Refusal):
+        await asyncio.wait_for(shell.remove_monitor(key, ['output']), timeout=2)
+    assert shell._monitor_keys == {}
+    assert shell._monitor_adds == {}

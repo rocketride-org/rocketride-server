@@ -224,6 +224,57 @@ describe('a refused monitor restore (R403)', () => {
 		await flushLifecycleMicrotasks(20);
 	});
 
+	it('N2: a remove gives up a landed reference, so a refused add takes back its own and none is stranded', async () => {
+		const { client, socket } = await loginWithRefusedRestore();
+		const inFlight = await expectRetryAfter(socket, 1_000);
+		const key = { token: 'other-monitor' };
+		const forKey = (): ReturnType<typeof lifecycleRequests> => lifecycleRequests('rrext_monitor', socket).filter((request) => request.message.arguments?.token === 'other-monitor');
+		const registry = (client as unknown as { _monitorKeys: Map<string, Map<string, number>> })._monitorKeys;
+
+		// A's add (unanswered), B's add of the same type (lands), B's remove (lands), then A's add is refused
+		const first = client.addMonitor(key, ['output']);
+		const second = client.addMonitor(key, ['output']);
+		await flushLifecycleMicrotasks(20);
+		socket.respond(forKey()[1].message, {});
+		await second;
+		const remove = client.removeMonitor(key, ['output']);
+		await flushLifecycleMicrotasks(20);
+		// The remove went out while A's add was unanswered, so it still carried A's type
+		expect(forKey()[2].message.arguments?.types).toEqual(['output']);
+		socket.respond(forKey()[2].message, {});
+		await remove;
+		socket.respond(forKey()[0].message, {}, false);
+		await expect(first).rejects.toBeDefined();
+		await flushLifecycleMicrotasks(20);
+
+		// No reference is left without a caller, and the key's set goes once more, now empty
+		expect(registry.has('t:other-monitor')).toBe(false);
+		expect(forKey()[3]?.message.arguments?.types).toEqual([]);
+		socket.respond(forKey()[3].message, {});
+		socket.respond(inFlight.message, {});
+		await flushLifecycleMicrotasks(20);
+	});
+
+	it('N3: a refused remove that empties a key drops its entry', async () => {
+		const { client, socket } = await loginWithRefusedRestore();
+		const inFlight = await expectRetryAfter(socket, 1_000);
+		const key = { token: 'other-monitor' };
+		const forKey = (): ReturnType<typeof lifecycleRequests> => lifecycleRequests('rrext_monitor', socket).filter((request) => request.message.arguments?.token === 'other-monitor');
+		const internals = client as unknown as { _monitorKeys: Map<string, Map<string, number>>; _monitorAdds: Map<string, unknown> };
+		const add = client.addMonitor(key, ['output']);
+		await flushLifecycleMicrotasks(20);
+		socket.respond(forKey()[0].message, {});
+		await add;
+		const remove = client.removeMonitor(key, ['output']);
+		await flushLifecycleMicrotasks(20);
+		socket.respond(forKey()[1].message, {}, false);
+		await expect(remove).rejects.toBeDefined();
+		expect(internals._monitorKeys.has('t:other-monitor')).toBe(false);
+		expect(internals._monitorAdds.has('t:other-monitor')).toBe(false);
+		socket.respond(inFlight.message, {});
+		await flushLifecycleMicrotasks(20);
+	});
+
 	it('stops when a retry is refused as not registered', async () => {
 		const { client, socket, debug } = await loginWithRefusedRestore();
 		const first = await expectRetryAfter(socket, 1_000);
