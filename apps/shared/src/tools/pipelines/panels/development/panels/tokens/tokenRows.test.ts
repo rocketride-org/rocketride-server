@@ -133,3 +133,12 @@ test('usageRows: a raw name never shares a row id with a grouped row', () => {
 	const ids = usageRows({ 'llm.input:openai:gpt-4o': 5, 'llm:openai:gpt-4o': 2 }).map((row) => row.id);
 	assert.equal(new Set(ids).size, ids.length);
 });
+
+test('breakableLabel: a break never falls inside a surrogate pair (F81)', () => {
+	// 23 letters and an emoji (two UTF-16 units): the 24th character is the emoji, kept whole
+	const label = 'a'.repeat(23) + '\u{1F600}' + 'b'.repeat(5);
+	const broken = breakableLabel(label);
+	assert.equal(broken, 'a'.repeat(23) + '\u{1F600}' + '​' + 'b'.repeat(5));
+	assert.equal(broken.replace(/​/g, ''), label);
+	assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(broken), false);
+});

@@ -24,7 +24,7 @@ import math
 import time
 import uuid
 import psutil
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple
 from rocketlib import debug, error, warning
@@ -144,6 +144,11 @@ CONST_TREE_PRICED = ('gpu_compute', 'gpu_memory')
 #: (``llm.<kind>:<provider>:<model>``). The engine alone books ``llm.`` names
 #: (``ai.web.metrics.CONST_ENGINE_PREFIXES``); none is on the billable list
 CONST_ADVISORY_PREFIXES = ('llm.',)
+
+#: How many pruned controls' shown figures an engine keeps aside, so a control
+#: that holds the engine again shows what it showed before (F75, display
+#: only); the oldest go first
+CONST_CARRIED_CONTROLS_MAX = 1024
 
 
 def is_billable(name: str) -> bool:
@@ -929,6 +934,11 @@ class TaskMetrics:
         # was not the engine's last (node code can forge one, R327), and what
         # it adds is booked then (_top_up), never dropped
         self._final_usage: Dict[int, TraceUsage] = {}
+        # The shown figures of the controls a report pruned (F75): (shown, shown_custom, advisory) by key, the
+        # most recent last, taken back when the control's entry is made again (_control)
+        self._carried_shown: 'OrderedDict[str, Tuple[Dict[str, float], Dict[str, float], Dict[str, int]]]' = (
+            OrderedDict()
+        )
         # The LLM counts a tree whose pricing failed already showed on its
         # control, with when (R520): its late copy is claimed as a new tree, and
         # shows only what it adds (_finalize_advisory). Forgotten after the
@@ -1577,6 +1587,11 @@ class TaskMetrics:
             control = self._controls[usage.control_key] = ControlUsage(
                 attribution=usage, ended=usage.control_key in self._ended
             )
+            # A control a report pruned after it released this engine shows, when it comes back, the figures it
+            # showed before (display only: nothing here is charged), so what it sees never goes down (F75)
+            carried = self._carried_shown.pop(usage.control_key, None)
+            if carried is not None:
+                control.shown, control.shown_custom, control.advisory = carried
         return control
 
     def release_control(self, control_key: str) -> None:
@@ -1805,11 +1820,13 @@ class TaskMetrics:
         and not yet posted, stays. The end of a control is remembered while a
         late claim of one of its trees can still land (an orphaned bucket's
         grace, then the closed-tree window), so an entry that claim makes
-        again is dropped in turn. Two consequences, both display-only: a
-        pruned control that holds the engine again starts its "so far"
-        tokens at 0 (everything before was posted), and an entry a claim
-        rebuilds after that window is not marked ended, so it stays until the
-        engine ends (one small entry; nothing in it is charged twice).
+        again is dropped in turn. A pruned control's shown figures (its "so
+        far" tokens and its usage not charged) are kept aside, so if it holds
+        the engine again it shows them, never less (F75; display only, the
+        most recent ``CONST_CARRIED_CONTROLS_MAX`` controls). An entry a
+        claim rebuilds after that window is not marked ended, so it stays
+        until the engine ends (one small entry; nothing in it is charged
+        twice).
         """
         now = time.time()
         window = CONST_ORPHAN_BUCKET_SECONDS + CONST_CLOSED_TREE_SECONDS
@@ -1826,7 +1843,12 @@ class TaskMetrics:
             and not control.timers
             and not control.counters
         ]:
-            del self._controls[key]
+            pruned = self._controls.pop(key)
+            # What it showed, for if it holds the engine again (F75): the most recent ones only
+            self._carried_shown[key] = (pruned.shown, pruned.shown_custom, pruned.advisory)
+            self._carried_shown.move_to_end(key)
+            while len(self._carried_shown) > CONST_CARRIED_CONTROLS_MAX:
+                self._carried_shown.popitem(last=False)
         # In-flight figures go once nothing can read them again: no entry, nothing in flight or left to post, and
         # no late claim of one of the control's trees still to land (its end is remembered, _ended): a share
         # reserved for such a tree is held to the control's bound when the claim lands (_settle_claim), so the

@@ -3705,30 +3705,56 @@ def test_a_pricing_failure_then_a_late_copy_shows_the_llm_counts_once(fake_psuti
 
 
 @pytest.mark.parametrize('report_between', [False, True], ids=['re-held-before-a-report', 'pruned-by-a-report'])
-def test_a_released_control_held_again_continues_or_restarts_by_whether_a_report_pruned_it(
+def test_a_released_control_held_again_shows_figures_that_never_go_down(
     fake_psutil, no_gpu, monkeypatch, report_between
 ):
-    """CodeRabbit (#3781, AXx4v / AaL6C), as the control's tokens behave (R107, ``_prune_controls``).
+    """F75: a control releases the engine and holds it again; what it is shown continues, whether or not a report ran.
 
-    A control releases the engine and holds it again. Held again before the
-    next billing report, its entry is kept and its counts continue. If a
-    report ran in between, the report pruned the released entry (everything
-    it used is posted), so the counts start again from nothing: across the
-    release and the re-hold the control's figure goes down, as its "so far"
-    tokens do.
+    Held again before the next billing report, its entry is kept. If a report
+    ran in between, it pruned the released entry, and the figures it showed
+    (its usage not charged and its "so far" tokens) are carried to the entry
+    made again, so across the release and the re-hold nothing it sees goes
+    down.
     """
     tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'a'})
-    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, {_LLM_INPUT: 700})))
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, {_LLM_INPUT: 700}, gpu_ms=200.0)))
     assert tm.control_advisory('a') == {_LLM_INPUT: 700}
+    tokens_before = tm.control_tokens('a')['total']
 
     tm.release_control('a')
     if report_between:
         _report(tm, monkeypatch)
-        assert tm.control_advisory('a') is None  # pruned: nothing kept for it on this engine
+        assert tm.control_advisory('a') is None  # pruned: no entry on this engine until it comes back
     tm.hold_control('a')
-    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(2, {_LLM_INPUT: 50})))
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(2, {_LLM_INPUT: 50}, gpu_ms=200.0)))
 
-    assert tm.control_advisory('a') == ({_LLM_INPUT: 50} if report_between else {_LLM_INPUT: 750})
+    assert tm.control_advisory('a') == {_LLM_INPUT: 750}
+    assert tm.control_tokens('a')['total'] >= tokens_before
+
+
+def test_the_figures_carried_for_pruned_controls_are_bounded(fake_psutil, no_gpu, monkeypatch):
+    """F75: only the most recent CONST_CARRIED_CONTROLS_MAX pruned controls' figures are kept aside."""
+    monkeypatch.setattr(task_metrics, 'CONST_CARRIED_CONTROLS_MAX', 2)
+    owners = {1: 'a', 2: 'b', 3: 'c'}
+    tm, _, _posts = _engine_metrics(fake_psutil, owners)
+    for trace_id, key in owners.items():
+        tm.merge_subprocess_metrics(_ended(tm, _tree_copy(trace_id, {_LLM_INPUT: trace_id})))
+        tm.release_control(key)
+    _report(tm, monkeypatch)
+    assert list(tm._carried_shown) == ['b', 'c']
+
+
+def test_a_release_a_prune_and_a_re_hold_bill_what_they_billed_before_this_change(fake_psutil, no_gpu, monkeypatch):
+    """F75 changes the display only: the billed amounts of a release, a report's prune and a re-hold are unchanged (passes on the base)."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'a'})
+    tm.merge_subprocess_metrics(_ended(tm, _gpu_copy(1, 200.0, closed=True)))
+    tm.release_control('a')
+    _report(tm, monkeypatch)
+    tm.hold_control('a')
+    tm.merge_subprocess_metrics(_ended(tm, _gpu_copy(2, 400.0, closed=True)))
+    _report(tm, monkeypatch)
+
+    assert [post for post in posts if post[1]] == [('a', {'tokens': 1.0}, 0), ('a', {'tokens': 2.0}, 0)]
 
 
 def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake_psutil, no_gpu, monkeypatch):
