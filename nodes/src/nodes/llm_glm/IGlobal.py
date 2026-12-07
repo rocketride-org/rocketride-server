@@ -50,9 +50,9 @@ class IGlobal(IGlobalBase):
         # Get our bag
         bag = self.IEndpoint.endpoint.bag
 
-        # The node's Z.ai connection; one with no region is International
+        # The node's Z.ai connection; one with no region (or a blank one) is International
         creds = self.server.credentials('zai')
-        region = creds.fields.get('region') or 'global'
+        region = (creds.fields.get('region') or '').strip() or 'global'
 
         # Get this nodes config
         config = self.config
