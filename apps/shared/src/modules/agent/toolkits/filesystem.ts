@@ -133,10 +133,18 @@ export function envRefusal(path: string): string {
 	return envFileKind(path) === 'credentials' ? `${path} is a credentials file; credentials live in Agent Connections, and the agent does not read or write it.` : ENV_REFUSAL;
 }
 
-/** Folder checks before a move or delete: the most entries (files and folders) one walk lists. */
-const FOLDER_CHECK_MAX_ENTRIES = 5_000;
+/**
+ * Folder checks before a move or delete: the most entries (files and folders) one walk lists. Each costs a
+ * name test and its folder's listing, nothing is read, so a folder with a large node_modules, dist or .git
+ * still checks in full. What the key check reads has its own cap (SECRET_CHECK_MAX_FILES).
+ */
+const FOLDER_CHECK_MAX_ENTRIES = 100_000;
 /** Folder checks before a move or delete: the deepest folder level one walk enters below the folder named. */
 const FOLDER_CHECK_MAX_DEPTH = 32;
+/** Folder checks before a move or delete: how many folders one walk lists at once, so the store's round trips overlap. */
+const FOLDER_CHECK_LISTS_AT_ONCE = 8;
+/** The key check before a move: the most text files it reads (those outside the build trees, see uncheckedOrSecret). */
+const SECRET_CHECK_MAX_FILES = 5_000;
 /**
  * The key check before a move: the longest text file, in characters, it reads. A longer one stops the
  * move, since it cannot be checked. Set to the write cap, so every file the agent could write passes,
@@ -652,28 +660,48 @@ export class FilesystemTools extends AgentToolkit {
 	 * Every file at or under a folder, with no folder skipped, within FOLDER_CHECK_MAX_ENTRIES entries and
 	 * FOLDER_CHECK_MAX_DEPTH levels. From a build tree (SKIP_DIRS) down, which the view lists as empty, it
 	 * lists the store (listStored) when the host gives that listing; without it those trees read as empty.
+	 * It lists a level at a time, FOLDER_CHECK_LISTS_AT_ONCE folders at once, and gives the files in
+	 * depth-first order, each folder's entries as listed.
 	 *
 	 * @returns The files' paths, or null when the folder is over either cap.
 	 * @throws When the store could not list a folder inside a build tree.
 	 */
 	private async folderFiles(dir: string): Promise<string[] | null> {
-		const files: string[] = [];
-		let entries = 0;
+		type Listed = Array<{ name: string; type: 'file' | 'dir' }>;
 		const stored = this.listStored;
-		const list = (folder: string, inBuildTree: boolean): Promise<Array<{ name: string; type: 'file' | 'dir' }>> => (inBuildTree && stored ? stored(folder) : this.vfs.list(folder));
-		const walk = async (folder: string, depth: number, inBuildTree: boolean): Promise<boolean> => {
-			if (depth > FOLDER_CHECK_MAX_DEPTH) return false;
-			for (const entry of await list(folder, inBuildTree)) {
-				entries += 1;
-				if (entries > FOLDER_CHECK_MAX_ENTRIES) return false;
+		const list = (folder: string, inBuildTree: boolean): Promise<Listed> => (inBuildTree && stored ? stored(folder) : this.vfs.list(folder));
+		const listed = new Map<string, Listed>();
+		let entries = 0;
+		// step: a folder named inside a build tree is not listed by the view either
+		let level = [{ folder: dir, depth: 0, inBuildTree: dir.split('/').some((segment) => SKIP_DIRS.has(segment)) }];
+		while (level.length > 0) {
+			const next: typeof level = [];
+			for (let i = 0; i < level.length; i += FOLDER_CHECK_LISTS_AT_ONCE) {
+				const batch = level.slice(i, i + FOLDER_CHECK_LISTS_AT_ONCE);
+				const lists = await Promise.all(batch.map(({ folder, inBuildTree }) => list(folder, inBuildTree)));
+				for (const [k, { folder, depth, inBuildTree }] of batch.entries()) {
+					entries += lists[k].length;
+					if (entries > FOLDER_CHECK_MAX_ENTRIES) return null;
+					listed.set(folder, lists[k]);
+					for (const entry of lists[k]) {
+						if (entry.type !== 'dir') continue;
+						if (depth + 1 > FOLDER_CHECK_MAX_DEPTH) return null;
+						next.push({ folder: `${folder}/${entry.name}`, depth: depth + 1, inBuildTree: inBuildTree || SKIP_DIRS.has(entry.name) });
+					}
+				}
+			}
+			level = next;
+		}
+		const files: string[] = [];
+		const collect = (folder: string): void => {
+			for (const entry of listed.get(folder) ?? []) {
 				const path = `${folder}/${entry.name}`;
 				if (entry.type !== 'dir') files.push(path);
-				else if (!(await walk(path, depth + 1, inBuildTree || SKIP_DIRS.has(entry.name)))) return false;
+				else collect(path);
 			}
-			return true;
 		};
-		// step: a folder named inside a build tree is not listed by the view either
-		return (await walk(dir, 0, dir.split('/').some((segment) => SKIP_DIRS.has(segment)))) ? files : null;
+		collect(dir);
+		return files;
 	}
 
 	/**
@@ -691,6 +719,7 @@ export class FilesystemTools extends AgentToolkit {
 		const where = found.path === oldPath ? '' : ` (inside ${oldPath})`;
 		const holder = `${found.path}${where}`;
 		if (found.why === 'key') throw new RefusedError(`rename refused: ${holder} holds a key in plain text (a value hidden from you), and moving it would take the key to ${newPath}. Ask the user to move the key into Agent Connections and take it out of the file first.`);
+		if (found.why === 'many') throw new RefusedError(`rename refused: ${oldPath} holds more than ${SECRET_CHECK_MAX_FILES} text files outside node_modules, dist, build and .git, more than the check for keys reads. Move its subfolders individually, or ask the user to move it.`);
 		const why = found.why === 'unread' ? 'could not be read' : `is longer than ${SECRET_CHECK_MAX_CHARS} characters`;
 		throw new RefusedError(`rename refused: ${holder} ${why}, so it could not be checked for a key, and a key in it would move to ${newPath}. Move the other files individually, or ask the user to move this one.`);
 	}
@@ -698,12 +727,13 @@ export class FilesystemTools extends AgentToolkit {
 	/**
 	 * The first of a move's files whose text holds a hidden key, or that is text and cannot be checked.
 	 * Binary files (by extension, see isTextLike) are not read; neither is anything in a platform-owned
-	 * build tree below the folder moved, as search does. Reads go in batches of SEARCH_READ_BATCH.
+	 * build tree below the folder moved, as search does. Reads go in batches of SEARCH_READ_BATCH, and
+	 * more than SECRET_CHECK_MAX_FILES files to read stops the move before any is read.
 	 *
 	 * @param root - The path moved; build trees are looked for below it only.
-	 * @returns The file and why, or null when every file is clear.
+	 * @returns The file and why (`many`: the root, with too many files to read), or null when every file is clear.
 	 */
-	private async uncheckedOrSecret(root: string, files: string[]): Promise<{ path: string; why: 'key' | 'unread' | 'large' } | null> {
+	private async uncheckedOrSecret(root: string, files: string[]): Promise<{ path: string; why: 'key' | 'unread' | 'large' | 'many' } | null> {
 		const inBuildTree = (path: string) =>
 			path
 				.slice(root.length + 1)
@@ -711,6 +741,7 @@ export class FilesystemTools extends AgentToolkit {
 				.slice(0, -1)
 				.some((segment) => SKIP_DIRS.has(segment));
 		const toRead = files.filter((path) => isTextLike(path) && !inBuildTree(path));
+		if (toRead.length > SECRET_CHECK_MAX_FILES) return { path: root, why: 'many' };
 		for (let i = 0; i < toRead.length; i += SEARCH_READ_BATCH) {
 			const batch = toRead.slice(i, i + SEARCH_READ_BATCH);
 			const read = await this.vfs.readMany(batch);

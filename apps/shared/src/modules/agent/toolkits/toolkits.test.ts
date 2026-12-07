@@ -2901,24 +2901,55 @@ test('rocketride_client checks a filepath for a .env file as it reads it, trimme
 	assert.deepEqual(calls, [], 'no .env file reached the client');
 });
 
-test('a folder move or delete is checked within 5,000 entries and 32 folder levels below the folder, and refused past either', async () => {
+test('a folder move or delete is checked within 100,000 entries and 32 folder levels below the folder, and refused past either', async () => {
 	const many = (n: number): Record<string, string> => Object.fromEntries(Array.from({ length: n }, (_, i) => [`big/f${i}.png`, 'x']));
 	const deep = (levels: number): Record<string, string> => ({ [`deep/${'a/'.repeat(levels)}f.png`]: 'x' });
 	// step: at the caps the check passes and the move goes on to the store (the memory workspace models no moves)
 	const notModeled = /The memory workspace does not model moves\./;
-	await assert.rejects(run(new MemoryWorkspace(many(5000)), 'rename', { oldPath: 'big', newPath: 'moved' }), notModeled);
+	await assert.rejects(run(new MemoryWorkspace(many(100_000)), 'rename', { oldPath: 'big', newPath: 'moved' }), notModeled);
 	await assert.rejects(run(new MemoryWorkspace(deep(32)), 'rename', { oldPath: 'deep', newPath: 'moved' }), notModeled);
 	// step: past either, nothing moves or goes
-	await assert.rejects(run(new MemoryWorkspace(many(5001)), 'rename', { oldPath: 'big', newPath: 'moved' }), {
+	await assert.rejects(run(new MemoryWorkspace(many(100_001)), 'rename', { oldPath: 'big', newPath: 'moved' }), {
 		name: 'RefusedError',
-		message: 'rename refused: big is too large to check for .env files and keys (more than 5000 entries, or folders nested more than 32 deep). Move its files individually instead.',
+		message: 'rename refused: big is too large to check for .env files and keys (more than 100000 entries, or folders nested more than 32 deep). Move its files individually instead.',
 	});
 	const tooDeep = new MemoryWorkspace(deep(33));
 	await assert.rejects(run(tooDeep, 'delete_file', { path: 'deep', recursive: true }), {
 		name: 'RefusedError',
-		message: 'delete_file refused: deep is too large to check for .env files (more than 5000 entries, or folders nested more than 32 deep). Delete its files individually instead.',
+		message: 'delete_file refused: deep is too large to check for .env files (more than 100000 entries, or folders nested more than 32 deep). Delete its files individually instead.',
 	});
 	assert.deepEqual(tooDeep.log, []);
+});
+
+test('an app folder large only by its node_modules (6,000 entries) is checked in full and moves, a .env file deep in its node_modules still stops the move, and past 5,000 text files to read for keys a move is refused before any is read', async () => {
+	const notModeled = /The memory workspace does not model moves\./;
+	const app = (extra: Record<string, string> = {}): Record<string, string> => ({
+		'apps/x-ui/src/App.tsx': 'export default function App() { return null; }\n',
+		...Object.fromEntries(Array.from({ length: 6000 }, (_, i) => [`apps/x-ui/node_modules/p${i % 300}/f${i}.js`, 'module.exports = 1;\n'])),
+		...extra,
+	});
+	// step: the node_modules files are named, not read, so the size costs no key reads
+	await assert.rejects(run(new MemoryWorkspace(app()), 'rename', { oldPath: 'apps/x-ui', newPath: 'apps/y-ui' }), notModeled);
+	const held = new MemoryWorkspace(app({ 'apps/x-ui/node_modules/p7/deep/.env.local': 'TOKEN=1\n' }));
+	await assert.rejects(run(held, 'rename', { oldPath: 'apps/x-ui', newPath: 'apps/y-ui' }), {
+		name: 'RefusedError',
+		message: 'rename refused: apps/x-ui holds apps/x-ui/node_modules/p7/deep/.env.local. Credentials live in Agent Connections; the agent does not read or write .env files.',
+	});
+	// step: text files outside the build trees are each read for keys, so their number keeps the old bound
+	const sources = (n: number): Record<string, string> => Object.fromEntries(Array.from({ length: n }, (_, i) => [`src/m${i}.ts`, `export const m${i} = ${i};\n`]));
+	await assert.rejects(run(new MemoryWorkspace(sources(5000)), 'rename', { oldPath: 'src', newPath: 'lib' }), notModeled);
+	const tooMany = new MemoryWorkspace(sources(5001));
+	let reads = 0;
+	const readMany = tooMany.readMany;
+	tooMany.readMany = async (paths) => {
+		reads += paths.length;
+		return readMany(paths);
+	};
+	await assert.rejects(run(tooMany, 'rename', { oldPath: 'src', newPath: 'lib' }), {
+		name: 'RefusedError',
+		message: 'rename refused: src holds more than 5000 text files outside node_modules, dist, build and .git, more than the check for keys reads. Move its subfolders individually, or ask the user to move it.',
+	});
+	assert.equal(reads, 0, 'nothing was read');
 });
 
 test('a folder move or delete looks inside node_modules through the store listing, since the real workspace view (CachedVfs) lists nothing there; a store that cannot list refuses it', async () => {
