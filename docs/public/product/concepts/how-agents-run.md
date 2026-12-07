@@ -50,7 +50,7 @@ a second call in wave 2, and then answers.
 | Setting | What it does |
 | --- | --- |
 | `max_waves` | Caps the number of waves (default 10, from 1 to 50). When the cap is reached, the agent writes a best-effort answer from what it has, and the run stops with the reason `max_waves`. |
-| `verify_tool` | Names a connected tool that checks the work, such as a test runner. The agent must call it after its last change, and it cannot finish until that check passes. |
+| `verify_tool` | Names a connected tool that checks the work, such as a test runner. The agent must call it after its last change, and it cannot finish with the reason `done` until that check has run without failing. If `max_waves` is reached first, it still answers, with the reason `max_waves`, so check the stop reason. |
 | `require_tool_call` | Refuses an answer unless the agent called at least one real tool, so an answer cannot come from the model alone. |
 | `instructions` | Rules added to every planning step. |
 
@@ -90,9 +90,10 @@ loop with its own LLM, memory and tools, then returns its answer.
 - Handoffs nest: a sub-agent can have sub-agents of its own.
 - The agent that receives questions on a data lane cannot also be another
   agent's tool. The engine refuses to start that pipeline.
-- Two sub-agents can be wired as tools of each other. Nothing stops them from
-  calling back and forth except each agent's `max_waves`, so prefer a tree:
-  one coordinator, specialists below it.
+- Two sub-agents can be wired as tools of each other. Nothing in the
+  engine stops them from calling back and forth: each call starts a new run
+  with its own `max_waves`, so prefer a tree: one coordinator, specialists
+  below it.
 - The `agent_description` setting is what the parent reads when it decides
   whether to delegate.
 
@@ -111,7 +112,7 @@ What the agent remembers depends on where the memory lives:
 
 | What you want | How it works today |
 | --- | --- |
-| Keep tool results while answering one question | The agent's memory node (`memory_internal`) does this. It is cleared when the answer is sent. |
+| Keep tool results while answering one question | The agent's memory node (`memory_internal`) does this. The run deletes what it stored there when the answer is sent. |
 | Continue a conversation | Send the earlier messages with each question as history (below). The engine does not keep the conversation between messages. |
 | Chat in the chat page (the chat source in VS Code or a browser) | The page sends the last six messages as history with each question. |
 | Remember across separate chats or after a restart | Keep the history in your application and send it with each question, or let the agent keep notes with a tool (below). The engine has no built-in conversation store yet. |
@@ -142,18 +143,23 @@ live:
 { "id": "agent_1", "provider": "agent_rocketride",
   "config": { "instructions": ["Your long-term memory is the file memory/notes.md. At the start of every question, read it if it exists. When the user asks you to remember something, add it to that file."] },
   "input": [{ "lane": "questions", "from": "chat_1" }] },
-{ "id": "fs_1", "provider": "tool_filesystem", "config": {},
+{ "id": "fs_1", "provider": "tool_filesystem",
+  "config": { "pathWhitelist": [{ "whitelistPattern": "^memory/" }] },
   "control": [{ "classType": "tool", "from": "agent_1" }] }
 ```
+
+The `pathWhitelist` keeps the agent to the `memory/` folder.
 
 The agent reads the file at the start of a chat and writes to it when asked to
 remember something, so the notes carry over to later chats and engine
 restarts. Keep in mind:
 
 - It works because the agent follows its instructions; nothing forces it.
-- Chats from the same caller share one file. To keep users apart when they share
-  one key, name the file per user (for example `memory/<user_id>.md`) and
-  include the user id in the question.
+- Chats from the same caller share one file store. Naming a file per user (for
+  example `memory/<user_id>.md`) only separates the notes; it does not stop one
+  user from asking the agent to read another user's file. If users must not see
+  each other's notes, give each user their own key or keep the notes in your
+  application.
 - Two chats writing at the same moment can overwrite each other.
 - In Docker, the file store is inside the container (under
   `/home/rocketride/.rocketlib/store`), not on the `/opt/data` volume: it
@@ -184,8 +190,9 @@ response = await client.chat(token=token, question=question, on_sse=on_step)
 
 The stop reason is `done` when the agent finished, `max_waves` when it hit its
 wave cap, `empty_plan` when the planner returned no steps, and `error` when the
-run failed or an answer was refused. The callback must be an `async` function:
-the SDK awaits it.
+run failed or an answer was refused. A refused answer can report `done` first
+and `error` after it, so act on the last stop reason you receive. The callback
+must be an `async` function: the SDK awaits it.
 
 ## Build it in code
 
@@ -236,12 +243,15 @@ async with RocketRideClient() as client:
 The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment,
 and sends your `ROCKETRIDE_*` variables with the pipeline, so
 `${ROCKETRIDE_ANTHROPIC_KEY}` is filled from that variable. Some engines take a
-model node's key from a connection instead of the pipeline: there, delete the
-`apikey` line and choose a connection for the node in Settings > Agent
+model node's key from a connection instead of the pipeline: there, remove
+the `{'apikey': ...}` value so the entry reads `'claude-haiku-4-5': {}` and
+choose a connection for the node in Settings > Agent
 Connections.
 
 `tool_python` runs code the agent writes in a sandbox: a default list of standard
-modules (you can allow more), no network access. To give the agent your own function, expose it
+modules with no network or file access. On a self-hosted engine you can allow
+more modules, and they keep their normal abilities, so allowing a networking
+module gives the code network access. To give the agent your own function, expose it
 through an MCP server and attach [`tool_mcp_client`](/nodes/tool_mcp_client),
 or call an HTTP endpoint with [`tool_http_request`](/nodes/tool_http_request).
 

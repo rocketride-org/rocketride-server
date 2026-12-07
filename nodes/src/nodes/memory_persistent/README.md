@@ -1,5 +1,9 @@
 # memory_persistent
 
+Experimental: a `Question` has no metadata field today, so no `session_id`
+reaches the node and it stores nothing. To continue a conversation, send the
+history with each question.
+
 A RocketRide filter node that carries session memory across pipeline work by
 `session_id`. Pick it when downstream nodes need prior session state; use
 `memory_internal` for temporary, instance-scoped agent scratch space.

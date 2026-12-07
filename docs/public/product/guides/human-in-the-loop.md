@@ -86,8 +86,9 @@ Approve? [y/N] Rejected. Nothing ran.
 ```
 
 The `apikey` line is for engines that read a model key from the pipeline. Where
-the engine takes the key from a connection instead, delete that line and choose
-a connection for the `llm_1` node in Settings > Agent Connections.
+the engine takes the key from a connection instead, remove the `{'apikey': ...}`
+value so the entry reads `'claude-haiku-4-5': {}` and choose a connection for
+the `llm_1` node in Settings > Agent Connections.
 
 Keep the pipeline running while the person decides. A pipeline started with
 `use()` stops after its `ttl`, so size `ttl` for the wait.
@@ -104,7 +105,9 @@ text, so check the version your engine runs.
 ## 3. Approval in a workflow tool
 
 Use [`tool_n8n`](/nodes/tool_n8n) in async mode with n8n's Wait node, which
-holds the run until a person acts. See
+holds the call until a person acts or the node's `asyncTimeout` runs out (120
+seconds by default, at most 3600). For an agent, raise its `tool_timeout` (300
+by default) as well. An approval that comes later does not reach the run. See
 [Human-in-the-loop (approvals)](/connect/n8n#human-in-the-loop-approvals).
 
 ## 4. Review loops inside an agent
@@ -114,7 +117,7 @@ check on its own loop (see [How agents run](/concepts/how-agents-run)):
 
 | Setting | Effect |
 | --- | --- |
-| `verify_tool` | Names a connected tool that checks the work. The agent must call it after its last change and fix what it reports before it may finish. |
+| `verify_tool` | Names a connected tool that checks the work. The agent must call it after its last change and call it again until it does not fail before it may finish with `done`; a check fails when the call errors or reports failure (for `tool_python`, a failed assert). At `max_waves` it still answers. |
 | `verify_args` | The exact arguments of the check, as JSON text. Set it when the check tool can also change things, such as a code runner. |
 | `require_tool_call` | Refuses an answer from a run that called no real tool. |
 | `max_waves` | The most rounds the agent may take. At the limit it writes a best-effort answer and stops with the reason `max_waves`. |
@@ -133,6 +136,9 @@ Here `py_2` is a second `tool_python` node wired to the agent as a tool, and
 With `max_waves` set to 1 and a question that needs two rounds, it stopped after
 one with the stop reason `max_waves` and an answer that said the work was
 incomplete.
+
+This check asserts a fixed fact, so it only shows the wiring; a real check reads
+what the work produced, such as running the tests of the code the agent changed.
 
 One agent can also call another as a tool, so a reviewer agent can check a
 writer agent's work; see

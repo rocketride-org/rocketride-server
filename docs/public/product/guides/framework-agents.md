@@ -36,7 +36,8 @@ between questions; see [How agents run](/concepts/how-agents-run).
   tools. It is driven by the Manager, never by a question lane.
 
 Wire the LLM to the node's `llm` connection and tools to `tool`, as for any
-agent. Role, goal, backstory and task are fields on the node.
+agent. Role, goal, backstory and task are fields on the Agent and Subagent nodes; the
+Manager has goal and backstory only.
 
 ## LlamaIndex
 
