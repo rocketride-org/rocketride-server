@@ -835,7 +835,9 @@ def test_reducto_parses_each_call_by_its_own_mode(monkeypatch):
     monkeypatch.setitem(sys.modules, 'reducto', _stub_module('reducto', Reducto=_RecordingReducto))
     _RecordingReducto.runs = []
     config = control_config('reducto', {})
-    parser = importlib.import_module('nodes.reducto.parser').Parser('reducto', {}, egress_credential(), None)
+    parser = importlib.import_module('nodes.reducto.parser').Parser(
+        'reducto', {}, 'reducto-key', 'https://platform.reducto.ai', None
+    )
     glb = SimpleNamespace(config=config, parser=parser)
     calls = (
         {},
