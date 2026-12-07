@@ -170,7 +170,8 @@ def _read_row(row_id: str, type_name: str) -> Optional[Dict[str, Any]]:
     """
     A keyring row's fields and its secret fields, as stored: blocking, run off the loop.
 
-    A login type's connection serves only the logins of the tiers it is granted (read only: the read-only user,
+    A type with a ``scopes`` field is served the list the row allows there. A login type's connection serves
+    only the logins of the tiers it is granted (read only: the read-only user,
     never the write one). A row saved before its type had a ``url`` field holds its URL in the row's origin
     instead: it is served as ``url``.
 
@@ -200,6 +201,9 @@ def _read_row(row_id: str, type_name: str) -> Optional[Dict[str, Any]]:
                 fields.pop(name, None)
     if ctype is not None and 'url' in ctype.fields and not fields.get('url') and row.origin:
         fields['url'] = row.origin
+    # What the connection allows (its buckets, collections, users, databases), as the row stores it
+    if ctype is not None and 'scopes' in ctype.fields:
+        fields['scopes'] = list(row.scopes)
     return fields
 
 

@@ -206,7 +206,7 @@ async def test_a_binding_gets_its_controls_row_as_stored(keyring):
 
     body = await _fetch(_bound(_control('row-a')), 'cid-1')
 
-    assert body == {'type': 'qdrant', 'fields': {'url': URL, 'apikey': 'placeholder-a-key'}}
+    assert body == {'type': 'qdrant', 'fields': {'url': URL, 'apikey': 'placeholder-a-key', 'scopes': ['docs']}}
 
 
 @pytest.mark.asyncio
@@ -283,7 +283,7 @@ async def test_a_row_holding_its_url_only_as_its_origin_serves_it_as_url(keyring
 
     body = await _fetch(_bound(_control('row-old')), 'cid-1')
 
-    assert body['fields'] == {'url': URL, 'apikey': 'placeholder-old-key'}
+    assert body['fields'] == {'url': URL, 'apikey': 'placeholder-old-key', 'scopes': ['docs']}
 
 
 # ==== The binding ================================================================================
