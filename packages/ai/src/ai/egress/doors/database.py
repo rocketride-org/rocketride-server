@@ -352,6 +352,7 @@ from ai.common.database.statements import (
 from . import RawJSON, sqlite_guard
 from .charge import ESCAPE_RATE, GROWTH_RATE, GROWTH_STEP, CHARGE_JSON, Charge, Reply, json_text_cost, row_charge
 from .backend import (
+    forget_frames,
     CANCEL_GRACE_SECONDS,
     DIALECTS,
     KIND_ABORTED,
@@ -1264,8 +1265,9 @@ def _reflect(conn: Connection, deadline: float, limit: Callable[[float], None]) 
         for column in inspector.get_columns(table):
             try:
                 sql_type = str(column['type'])
-            except Exception:
+            except Exception as caught:
                 # A type the dialect cannot write back as SQL still has a column
+                forget_frames(caught)
                 sql_type = 'UNKNOWN'
             columns.append({'name': column['name'], 'type': sql_type, 'nullable': bool(column.get('nullable', True))})
         tables[table] = columns
@@ -1451,7 +1453,8 @@ def _opening_values(dbapi_connection: Any) -> Dict[str, Optional[str]]:
     for name in POOLER_TRACKED:
         try:
             values[name] = dbapi_connection.get_parameter_status(name)
-        except Exception:
+        except Exception as caught:
+            forget_frames(caught)
             values[name] = None
     return values
 
@@ -1481,7 +1484,8 @@ def _pg_session_reset(
         return session_reset(values.get, modes)
     try:
         status = conn.connection.dbapi_connection.get_parameter_status
-    except Exception:
+    except Exception as caught:
+        forget_frames(caught)
         status = None
     return session_reset(status, modes)
 
@@ -1938,11 +1942,13 @@ def _probe_client_check(dbapi_connection: Any) -> Optional[bool]:
         finally:
             cursor.close()
     except Exception as exc:
+        forget_frames(exc)
         taken = False if getattr(exc, 'pgcode', None) == _PG_INVALID_PARAMETER else None
         _log.debug('database door: the client check probe failed (%s)', type(exc).__name__)
     try:
         dbapi_connection.rollback()
     except Exception as exc:
+        forget_frames(exc)
         _log.debug('database door: rolling back the client check probe failed (%s)', type(exc).__name__)
     return taken
 
@@ -4146,6 +4152,7 @@ def _close_result(result: Any) -> None:
     try:
         result.close()
     except Exception as exc:
+        forget_frames(exc)
         _log.debug('database door: closing a result failed (%s)', type(exc).__name__)
 
 
@@ -4231,10 +4238,12 @@ def _discard(conn: Connection) -> None:
     try:
         conn.close()
     except Exception as exc:
+        forget_frames(exc)
         _log.debug('database door: closing a cursor connection failed (%s)', type(exc).__name__)
         try:
             conn.invalidate()
-        except Exception:
+        except Exception as caught:
+            forget_frames(caught)
             pass
 
 
@@ -4258,7 +4267,8 @@ def _dbapi_closed(dbapi: Any) -> bool:
         return bool(closed)
     try:
         dbapi.total_changes
-    except Exception:
+    except Exception as caught:
+        forget_frames(caught)
         return True
     return False
 
@@ -4273,6 +4283,7 @@ def _driver_cancel(dbapi: Any) -> None:
     try:
         dbapi.cancel()
     except Exception as exc:
+        forget_frames(exc)
         _log.debug('database door: the driver cancel failed (%s)', type(exc).__name__)
 
 
@@ -4288,11 +4299,13 @@ def _sever(dbapi: Any) -> None:
     try:
         sock = socket.fromfd(dbapi.fileno(), socket.AF_INET, socket.SOCK_STREAM)
     except Exception as exc:
+        forget_frames(exc)
         _log.debug('database door: no socket to close under the operation (%s)', type(exc).__name__)
         return
     try:
         sock.shutdown(socket.SHUT_RDWR)
     except Exception as exc:
+        forget_frames(exc)
         _log.debug('database door: closing the socket under the operation failed (%s)', type(exc).__name__)
     finally:
         sock.close()
@@ -4680,6 +4693,7 @@ class DatabaseBackend:
             # Step 2: the database's cancel, then the grace and the sever
             self._cut(seq)
         except Exception as exc:
+            forget_frames(exc)
             _log.debug('database door: cancel failed (%s)', type(exc).__name__)
 
     def _cut(self, seq: int) -> None:
@@ -4716,6 +4730,7 @@ class DatabaseBackend:
                 if gate is not None:
                     gate.close()
         except Exception as exc:
+            forget_frames(exc)
             _log.debug('database door: cancel failed (%s)', type(exc).__name__)
 
     def close(self) -> None:
@@ -4733,11 +4748,13 @@ class DatabaseBackend:
         try:
             self._pc.close()
         except Exception as exc:
+            forget_frames(exc)
             _log.debug('database door: closing the connection failed (%s)', type(exc).__name__)
         self._settle()
         try:
             self._engine.dispose()
         except Exception as exc:
+            forget_frames(exc)
             _log.debug('database door: disposing of the engine failed (%s)', type(exc).__name__)
         # Every gate still open closes with its connection (each closes itself once libpq's side is gone, too)
         with self._cancel_lock:
@@ -4746,6 +4763,7 @@ class DatabaseBackend:
             try:
                 gate.close()
             except Exception as exc:
+                forget_frames(exc)
                 _log.debug('database door: closing a gate failed (%s)', type(exc).__name__)
 
     # ---- Operations ---------------------------------------------------------
@@ -4821,7 +4839,8 @@ class DatabaseBackend:
         """
         try:
             return self._unit_once(statement, params, row_mode, max_rows, timeout, wrap=True)
-        except _WrapRefused:
+        except _WrapRefused as caught:
+            forget_frames(caught)
             return self._unit_once(statement, params, row_mode, max_rows, timeout, wrap=False)
 
     def _unit_once(
@@ -5742,6 +5761,7 @@ class DatabaseBackend:
         try:
             cursor.result.close()
         except Exception as exc:
+            forget_frames(exc)
             _log.debug('database door: closing a cursor result failed (%s)', type(exc).__name__)
         _discard(cursor.conn)
 
@@ -5835,6 +5855,7 @@ class DatabaseBackend:
             try:
                 conn.exec_driver_sql(f'PRAGMA query_only = {"ON" if was_query_only else "OFF"}')
             except Exception as exc:
+                forget_frames(exc)
                 _log.debug('database door: could not put query_only back (%s)', type(exc).__name__)
                 conn.invalidate()
 
@@ -6188,7 +6209,8 @@ class DatabaseBackend:
         conn.exec_driver_sql(f'SAVEPOINT {_REDECLARE_SAVEPOINT}; CLOSE {_cursor_ref(declared.cursor)}; {_JIT_OFF}')
         try:
             result = conn.exec_driver_sql(sql, values, execution_options=options)
-        except Exception:
+        except Exception as caught:
+            forget_frames(caught)
             conn.exec_driver_sql(
                 f'ROLLBACK TO SAVEPOINT {_REDECLARE_SAVEPOINT}; RELEASE SAVEPOINT {_REDECLARE_SAVEPOINT}'
             )
@@ -6771,8 +6793,9 @@ class DatabaseBackend:
         if failure.kind != KIND_ABORTED:
             try:
                 conn.exec_driver_sql(f'CLOSE {_cursor_ref(name)}')
-            except Exception:
+            except Exception as caught:
                 # The cursor is forgotten either way; the failure that stopped it is the one raised
+                forget_frames(caught)
                 pass
         words = (
             f'The cursor "{name}" was closed: the rows that FETCH moved over could not be read, so where it stands is '
@@ -6794,8 +6817,9 @@ class DatabaseBackend:
             return
         try:
             conn.exec_driver_sql(f'CLOSE {_cursor_ref(name)}')
-        except Exception:
+        except Exception as caught:
             # The cursor is forgotten either way; the failure that stopped it is the one raised
+            forget_frames(caught)
             pass
         words = (
             f'The cursor "{name}" stopped inside a row (the door reads a large row in parts) and was closed; '
@@ -7153,6 +7177,7 @@ class DatabaseBackend:
                 arriving = parts is not None and parts.open and self._row_held > 0
                 prepay(max(0, self._row_held - parts.held) if arriving and parts is not None else 0)
         except Exception as exc:
+            forget_frames(exc)
             _log.debug('database door: settling a gate failed (%s)', type(exc).__name__)
 
     def _held(self, parts: Optional['_Parts'] = None) -> int:
@@ -7259,6 +7284,7 @@ class DatabaseBackend:
             try:
                 reserved = bool(gate.reserve(short, self._deadline))
             except Exception as exc:
+                forget_frames(exc)
                 _log.debug('database door: topping up a reply failed (%s)', type(exc).__name__)
                 reserved = False
             if not reserved:
@@ -7267,6 +7293,7 @@ class DatabaseBackend:
         try:
             charge = gate.hand_over(size)
         except Exception as exc:
+            forget_frames(exc)
             _log.debug('database door: handing a reply its bytes failed (%s)', type(exc).__name__)
             charge = None
         moved = getattr(charge, 'size', 0) if charge is not None else 0
@@ -7293,7 +7320,8 @@ class DatabaseBackend:
             return 0
         try:
             return max(0, int(gate.flagged_rows()))
-        except Exception:
+        except Exception as caught:
+            forget_frames(caught)
             return 0
 
     def _arm_next(self, mode: str = 'keep', frames: int = 0) -> None:
@@ -7343,6 +7371,7 @@ class DatabaseBackend:
                 try:
                     invalidate()
                 except Exception as exc:
+                    forget_frames(exc)
                     _log.debug(
                         'database door: invalidating a connection whose gate died failed (%s)', type(exc).__name__
                     )
@@ -7357,6 +7386,7 @@ class DatabaseBackend:
             try:
                 gate.arm_default(None, deadline=deadline)
             except Exception as exc:
+                forget_frames(exc)
                 _log.debug('database door: setting a gate default failed (%s)', type(exc).__name__)
 
     def _begin_gates(self) -> None:
@@ -7384,6 +7414,7 @@ class DatabaseBackend:
         try:
             begin(self._wait_budget)
         except Exception as exc:
+            forget_frames(exc)
             _log.debug('database door: starting a gate operation failed (%s)', type(exc).__name__)
 
     def _pool_wait_limit(self, seconds: float) -> Optional[str]:
@@ -7462,6 +7493,7 @@ class DatabaseBackend:
                 else:
                     gate.release()
             except Exception as exc:
+                forget_frames(exc)
                 _log.debug('database door: releasing a gate failed (%s)', type(exc).__name__)
 
     def _flagged_failure(
@@ -7763,7 +7795,8 @@ class DatabaseBackend:
         """
         try:
             dbapi = conn.connection.dbapi_connection
-        except Exception:
+        except Exception as caught:
+            forget_frames(caught)
             dbapi = None
         values = getattr(self, '_session_values', {}).get(id(dbapi)) if dbapi is not None else None
         return _pg_session_reset(conn, values, modes)
@@ -7781,7 +7814,8 @@ class DatabaseBackend:
             return False
         try:
             dbapi = conn.connection.dbapi_connection
-        except Exception:
+        except Exception as caught:
+            forget_frames(caught)
             return False
         if self._server_versions.get(id(dbapi), 0) < _CLIENT_CHECK_SINCE:
             return False
@@ -7880,6 +7914,7 @@ class DatabaseBackend:
             try:
                 gate.close()
             except Exception as exc:
+                forget_frames(exc)
                 _log.debug('database door: closing a gate failed (%s)', type(exc).__name__)
 
     def _on_do_connect(self, dialect: Any, connection_record: Any, cargs: Any, cparams: Any) -> Any:
@@ -7985,6 +8020,7 @@ class DatabaseBackend:
             try:
                 stale.close()
             except Exception as exc:
+                forget_frames(exc)
                 _log.debug('database door: closing a gate failed (%s)', type(exc).__name__)
         return dbapi
 
@@ -8021,6 +8057,7 @@ class DatabaseBackend:
             try:
                 gate.close()
             except Exception as exc:
+                forget_frames(exc)
                 _log.debug('database door: closing a gate failed (%s)', type(exc).__name__)
 
 

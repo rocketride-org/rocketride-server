@@ -209,7 +209,7 @@ def _concurrent_cursor_pages(sql):
     from ai.egress.doors.charge import release_reply
     from ai.egress.doors.database import DatabaseBackend
     from ai.egress.doors.memory import memory_bytes
-    from ai.egress.doors.service import forget_frames
+    from ai.egress.doors.backend import forget_frames
     from ai.egress.doors.targets import Target
 
     pool = memory_bytes()

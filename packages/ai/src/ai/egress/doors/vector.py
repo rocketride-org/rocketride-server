@@ -105,6 +105,7 @@ from ai.common.store.pgvector_store import MIN_SIMILARITY_SCORE
 
 from . import sqlite_guard
 from .backend import (
+    forget_frames,
     KIND_ABORTED,
     KIND_ABORTED_COMMIT,
     KIND_LOST,
@@ -1045,7 +1046,8 @@ def _close_quietly(cursor: Any) -> None:
     """Close a cursor, swallowing whatever the close raises (a failed transaction's own error is the one raised)."""
     try:
         cursor.close()
-    except Exception:  # noqa: BLE001 - the cursor is gone either way
+    except Exception as caught:  # noqa: BLE001 - the cursor is gone either way
+        forget_frames(caught)
         pass
 
 
@@ -2160,7 +2162,8 @@ class _PgStore(_Store):
             return
         try:
             self._conn.rollback()
-        except Exception:  # noqa: BLE001 - a connection that cannot roll back is dropped
+        except Exception as caught:  # noqa: BLE001 - a connection that cannot roll back is dropped
+            forget_frames(caught)
             self.drop_connection()
 
     @contextmanager
@@ -2207,7 +2210,8 @@ class _PgStore(_Store):
                 self._fail_in_outer(cur, exc)
             try:
                 conn.rollback()
-            except Exception:  # noqa: BLE001 - a connection that cannot roll back is dropped
+            except Exception as caught:  # noqa: BLE001 - a connection that cannot roll back is dropped
+                forget_frames(caught)
                 self.drop_connection()
             if not isinstance(exc, psycopg2.Error):
                 raise
@@ -2249,7 +2253,8 @@ class _PgStore(_Store):
             try:
                 cur.execute(f'ROLLBACK TO SAVEPOINT {_OP_SAVEPOINT}')
                 cur.execute(f'RELEASE SAVEPOINT {_OP_SAVEPOINT}')
-            except Exception:  # noqa: BLE001 - a savepoint that cannot be rolled back leaves the transaction unknown
+            except Exception as caught:  # noqa: BLE001 - a savepoint that cannot be rolled back leaves the transaction unknown
+                forget_frames(caught)
                 self._aborted = True
             raise exc
         self._aborted = True
@@ -2566,7 +2571,8 @@ class _SqliteStore(_Store):
         try:
             if conn.in_transaction:
                 conn.execute('ROLLBACK')
-        except Exception:  # noqa: BLE001 - a connection that cannot roll back is dropped
+        except Exception as caught:  # noqa: BLE001 - a connection that cannot roll back is dropped
+            forget_frames(caught)
             self.drop_connection()
 
     @contextmanager
@@ -2608,7 +2614,8 @@ class _SqliteStore(_Store):
             try:
                 if conn.in_transaction:
                     conn.execute('ROLLBACK')
-            except Exception:  # noqa: BLE001 - a connection that cannot roll back is dropped
+            except Exception as caught:  # noqa: BLE001 - a connection that cannot roll back is dropped
+                forget_frames(caught)
                 self.drop_connection()
             if timed_out and isinstance(exc, sqlite3.Error):
                 raise DoorQueryFailure(KIND_TIMEOUT, _timeout_message()) from None
@@ -2641,7 +2648,8 @@ class _SqliteStore(_Store):
             try:
                 cur.execute(f'ROLLBACK TO SAVEPOINT {_OP_SAVEPOINT}')
                 cur.execute(f'RELEASE SAVEPOINT {_OP_SAVEPOINT}')
-            except Exception:  # noqa: BLE001 - a savepoint that cannot be rolled back leaves the transaction unknown
+            except Exception as caught:  # noqa: BLE001 - a savepoint that cannot be rolled back leaves the transaction unknown
+                forget_frames(caught)
                 self._abort_outer(conn)
             if isinstance(exc, OverflowError):
                 raise ValueError(_TOO_LARGE) from None
@@ -2661,7 +2669,8 @@ class _SqliteStore(_Store):
         try:
             if conn.in_transaction:
                 conn.execute('ROLLBACK')
-        except Exception:  # noqa: BLE001 - a connection that cannot roll back is dropped (and the transaction ends)
+        except Exception as caught:  # noqa: BLE001 - a connection that cannot roll back is dropped (and the transaction ends)
+            forget_frames(caught)
             self.drop_connection()
 
     def any_of(self, column: str) -> str:
@@ -3091,7 +3100,8 @@ class VectorBackend:
         if self._lock.acquire(blocking=False):
             try:
                 self._store.drop_connection()
-            except Exception:  # noqa: BLE001 - close never raises
+            except Exception as caught:  # noqa: BLE001 - close never raises
+                forget_frames(caught)
                 pass
             finally:
                 self._lock.release()

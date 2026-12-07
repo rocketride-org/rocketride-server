@@ -180,7 +180,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import inspect
 import json
 import logging
 import math
@@ -188,7 +187,6 @@ import re
 import secrets
 import threading
 import time
-import types
 from collections import OrderedDict, deque
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -197,6 +195,7 @@ from typing import TYPE_CHECKING, Any, Callable, Deque, Dict, Iterator, List, Ma
 from . import MAX_FRAME, MAX_HELLO_FRAME, PAGE_BYTES, FrameError, RawJSON, decode_message, encode_parts, frame_length
 from .authorize import AUDIT_ALLOW_SECONDS, audit_door, authorize_door
 from .backend import (
+    forget_frames,
     DOORS,
     KIND_BUSY,
     KIND_TIMEOUT,
@@ -3200,50 +3199,6 @@ def _forfeit_on(backend: Optional[Backend], op: str, args: Dict[str, Any], why: 
         forfeit(op, args, why)
     except Exception as error:  # noqa: BLE001 - logged by its type, never its text
         _log.warning('A door backend did not take a lost reply: %s', type(error).__name__)
-
-
-def forget_frames(error: BaseException) -> None:
-    """
-    Let go now of what a failure's finished frames held, never when the cycle collector next runs (Doors Audit, H2 on 327).
-
-    A failure's traceback keeps every frame it passed through, with their
-    locals: a row the door fetched, the value it was shaping, the batch
-    around it. Asyncio's future keeps the traceback as well, and the future
-    is a local of one of those frames, so the failure, its frames and their
-    rows form a cycle that a quiet process keeps indefinitely, uncharged once
-    the refusal gave its bytes back (a 34 MiB raw row per refused graph
-    collect). Once a failure is answered, the frames of plain functions in it
-    and in its causes are cleared: the door's own calls, which ran on its
-    worker threads and have returned. A frame still running (a worker
-    thread's loop, the answer's own) refuses to clear and is left. So is a
-    coroutine's or a generator's: clearing one that is only suspended would
-    close it, and the doors' coroutine frames hold nothing of a row
-    (:func:`_wait_on` lets its future go as the failure passes).
-
-    Args:
-        error: The failure, answered.
-    """
-    suspendable = (
-        inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR | inspect.CO_ITERABLE_COROUTINE
-    )
-    seen: Set[int] = set()
-    pending: List[Optional[BaseException]] = [error]
-    while pending:
-        failure = pending.pop()
-        if failure is None or id(failure) in seen:
-            continue
-        seen.add(id(failure))
-        tb: Optional[types.TracebackType] = failure.__traceback__
-        while tb is not None:
-            frame = tb.tb_frame
-            if not frame.f_code.co_flags & suspendable:
-                try:
-                    frame.clear()
-                except RuntimeError:
-                    # Still running (the answer's own frame, a worker thread's loop)
-                    pass
-            tb = tb.tb_next
-        pending.extend((failure.__cause__, failure.__context__))
 
 
 def _lose(undelivered: List[Callable[[str], None]], why: str) -> None:

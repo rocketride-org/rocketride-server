@@ -127,9 +127,10 @@ from .backend import (
     DoorRefusal,
     DoorTargetMissing,
     Target,
+    forget_frames,
 )
 from .charge import release_reply
-from .service import MAX_PROBE_OPERATIONS, forget_frames
+from .service import MAX_PROBE_OPERATIONS
 from .targets import TargetNotCreated
 
 if TYPE_CHECKING:

@@ -47,9 +47,11 @@ that value is the node's own, and the door promises no more (review A16).
 
 from __future__ import annotations
 
+import inspect
+import types
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional, Protocol, Tuple
+from typing import Any, Dict, List, Optional, Protocol, Set, Tuple
 
 # ==== The three doors ========================================================
 
@@ -134,6 +136,46 @@ DROP_CONNECTION_AFTER_ROW_BYTES = 1024 * 1024
 
 #: libpq's input buffer at its start (``PQ_BUFFER_SIZE`` in libpq-int.h, 16 KiB); it doubles from there.
 LIBPQ_BUFFER_START = 16 * 1024
+
+
+def forget_frames(error: BaseException) -> None:
+    """
+    Clear the finished frames a failure's traceback keeps, once the door is done with the failure.
+
+    A traceback keeps every frame the failure passed through, with their
+    locals, which can be rows the door read. The door calls this when it has
+    answered a failure (the listener's answer, the probe) and wherever it
+    handles a driver's or the database layer's failure and carries on (a
+    rollback, a close, a retry), so those frames and what they hold are freed
+    at once, whatever else still refers to the failure. The frames of plain
+    functions in the failure and in its causes are cleared. A frame still
+    running refuses to clear and is left; so is a coroutine's or a
+    generator's, since clearing one that is only suspended would close it.
+
+    Args:
+        error: The failure the door is done with.
+    """
+    suspendable = (
+        inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR | inspect.CO_ITERABLE_COROUTINE
+    )
+    seen: Set[int] = set()
+    pending: List[Optional[BaseException]] = [error]
+    while pending:
+        failure = pending.pop()
+        if failure is None or id(failure) in seen:
+            continue
+        seen.add(id(failure))
+        tb: Optional[types.TracebackType] = failure.__traceback__
+        while tb is not None:
+            frame = tb.tb_frame
+            if not frame.f_code.co_flags & suspendable:
+                try:
+                    frame.clear()
+                except RuntimeError:
+                    # Still running (the answer's own frame, a worker thread's loop)
+                    pass
+            tb = tb.tb_next
+        pending.extend((failure.__cause__, failure.__context__))
 
 
 def wire_length(values: Any) -> int:

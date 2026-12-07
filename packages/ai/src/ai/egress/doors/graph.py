@@ -133,6 +133,7 @@ from ai.common.graph.age.decode import MAX_AGTYPE_TOKENS, MAX_AGTYPE_VALUE_BYTES
 from ai.common.graph.age.emit import VALID_GRAPH_NAME
 
 from .backend import (
+    forget_frames,
     KIND_BUSY,
     KIND_OVERFLOW,
     KIND_QUERY,
@@ -447,7 +448,8 @@ def _close_quietly(conn: Any) -> None:
     """Close a connection, swallowing whatever the close raises."""
     try:
         conn.close()
-    except Exception:
+    except Exception as caught:
+        forget_frames(caught)
         pass
 
 
@@ -455,7 +457,8 @@ def _rollback_quietly(conn: Any) -> None:
     """Roll back a connection's transaction, swallowing whatever the rollback raises."""
     try:
         conn.rollback()
-    except Exception:
+    except Exception as caught:
+        forget_frames(caught)
         pass
 
 
@@ -484,7 +487,8 @@ def _transaction_status(conn: Any) -> Optional[int]:
     """
     try:
         status = getattr(getattr(conn, 'info', None), 'transaction_status', None)
-    except Exception:
+    except Exception as caught:
+        forget_frames(caught)
         return None
     return status if isinstance(status, int) and not isinstance(status, bool) else None
 
@@ -555,7 +559,8 @@ def _quietly(fn: Callable[[], Any]) -> None:
     """Call ``fn``, swallowing whatever it raises (a cancel never raises)."""
     try:
         fn()
-    except Exception:
+    except Exception as caught:
+        forget_frames(caught)
         pass
 
 
@@ -573,7 +578,8 @@ def shut_socket(conn: Any) -> None:
     """
     try:
         sock = socket.fromfd(conn.fileno(), socket.AF_INET, socket.SOCK_STREAM)
-    except Exception:
+    except Exception as caught:
+        forget_frames(caught)
         return
     try:
         sock.shutdown(socket.SHUT_RDWR)
@@ -725,7 +731,8 @@ class Operation:
                 ended = self.lock.wait_for(lambda: not self._running or self._seq != seq, CANCEL_GRACE)
                 if not ended and self._shut is not None:
                     _quietly(self._shut)
-        except Exception:
+        except Exception as caught:
+            forget_frames(caught)
             pass
 
     def settle(self) -> bool:
@@ -1503,7 +1510,8 @@ class GraphBackend:
                 if conn is not None:
                     _rollback_quietly(conn)
                     self._let_go(conn)
-        except Exception:
+        except Exception as caught:
+            forget_frames(caught)
             pass
 
     def _note_received(self, size: int) -> None:
@@ -1691,6 +1699,7 @@ class GraphBackend:
         try:
             return hand_over(self._kept)
         except Exception as exc:  # noqa: BLE001 - the reply goes out; its bytes go back with the reservation
+            forget_frames(exc)
             _log.debug('graph door: handing a reply its bytes failed (%s)', type(exc).__name__)
             return None
 
@@ -2214,6 +2223,7 @@ class GraphBackend:
             self._roll_back(conn)
             raise
         except Exception as e:
+            forget_frames(e)
             valid, error = False, format_db_error(e)
         self._roll_back(conn)
         return {'valid': valid, 'error': error}
@@ -2294,6 +2304,7 @@ class GraphBackend:
                 (graph,),
             )
         except Exception as e:  # noqa: BLE001 - best effort, as the node's reflection was
+            forget_frames(e)
             self._raise_when_over(e)
             _log.warning('graph door: cannot list the labels of graph %r: %s', graph, _failure(e))
             return {'nodes': {}, 'edges': [], _UNREFLECTED: True}
@@ -2316,6 +2327,7 @@ class GraphBackend:
             rows = self._catalog(sql.SQL('SELECT properties FROM {} LIMIT 1').format(sql.Identifier(graph, label)))
             properties = decode_agtype(rows[0][0]) if rows else None
         except Exception as e:
+            forget_frames(e)
             self._raise_when_over(e)
             _log.warning('graph door: cannot sample label %r of graph %r: %s', label, graph, _failure(e))
             return []
@@ -2340,6 +2352,7 @@ class GraphBackend:
             )
             rows, _ = self._run_plan(plan, 1, overflow=False, raw=False)
         except Exception as e:
+            forget_frames(e)
             self._raise_when_over(e)
             _log.warning('graph door: cannot sample edge %r of graph %r: %s', etype, graph, e)
             return '', ''

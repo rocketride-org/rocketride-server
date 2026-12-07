@@ -38,6 +38,8 @@ from datetime import date, datetime, timedelta, timezone
 from datetime import time as clock_time
 from decimal import Decimal
 from enum import IntEnum
+import gc
+import inspect
 import json
 import logging
 import os
@@ -6698,3 +6700,97 @@ def test_a_timeout_after_a_commit_was_sent_and_a_pool_wait_says_the_outcome_is_n
     assert backend._pool_wait_limit(7.0) is None
     backend._gates, backend._closed_gates = {1: SimpleNamespace(close=lambda: None)}, {}
     assert backend._pool_wait_limit(5.0) is None
+
+
+# ==== A failure the door handles itself keeps nothing of its frames ============================================
+
+
+def _door_frames_in_garbage() -> list:
+    """The door backends' frames a collection finds unreachable (gc.DEBUG_SAVEALL): what only the collector would free."""
+    gc.set_debug(gc.DEBUG_SAVEALL)
+    try:
+        gc.collect()
+        # The backends' own plain-function frames: a coroutine's frame (the listener's or the gate's loop) is left
+        # alone by forget_frames by design, and the gate's cancelled tasks are not this pin's subject
+        suspendable = inspect.CO_COROUTINE | inspect.CO_GENERATOR | inspect.CO_ASYNC_GENERATOR
+        backends = tuple(f'egress/doors/{name}' for name in ('database.py', 'vector.py', 'graph.py'))
+        return [
+            obj.f_code.co_name
+            for obj in gc.garbage
+            if type(obj).__name__ == 'frame'
+            and obj.f_code.co_filename.replace('\\', '/').endswith(backends)
+            and not obj.f_code.co_flags & suspendable
+        ]
+    finally:
+        gc.garbage.clear()
+        gc.set_debug(0)
+
+
+def test_live_postgres_a_retried_returning_leaves_no_door_frame_for_the_collector(live_pg_backend):
+    # The door sends DML ... RETURNING on a view with a multi-statement rule again, unwrapped, after the database
+    # refuses the wrapper: the refusal it handled lets its frames go, so nothing of the operation (the reply's rows
+    # among it) waits for the cycle collector, and the pool is back where it was
+    from ai.egress.doors.charge import release_reply
+    from ai.egress.doors.memory import MEMORY
+
+    backend, schema = live_pg_backend
+    sql = f'INSERT INTO {schema}.v VALUES ($1) RETURNING a'
+    release_reply(backend.call('execute', {'sql': sql, 'params': [1]}, None)[0])
+    enabled = gc.isenabled()
+    gc.collect()
+    gc.disable()
+    try:
+        used = MEMORY.used
+        for n in range(3):
+            body, _ = backend.call('execute', {'sql': sql, 'params': [10 + n]}, None)
+            assert _decoded(body)['rows'] == [{'a': 10 + n}]
+            release_reply(body)
+            body = None
+        assert MEMORY.used == used
+        assert _door_frames_in_garbage() == []
+    finally:
+        if enabled:
+            gc.enable()
+
+
+@pytest.mark.slow
+def test_live_postgres_a_large_retried_returning_holds_nothing_after_its_reply_is_released(live_pg_backend):
+    # The same at scale: an 8 MB value inserted through the ruled view, its row returned. Once its reply is released
+    # the process holds none of it, with the cycle collector off (one process: it reads traced bytes)
+    from ai.egress.doors.charge import release_reply
+    from ai.egress.doors.memory import MEMORY
+
+    backend, schema = live_pg_backend
+    _call(backend, 'execute', sql=f'CREATE TABLE {schema}.big (t text)')
+    _call(backend, 'execute', sql=f'CREATE TABLE {schema}.big_log (n int)')
+    _call(backend, 'execute', sql=f'CREATE VIEW {schema}.bigv AS SELECT t FROM {schema}.big')
+    _call(
+        backend,
+        'execute',
+        sql=f'CREATE RULE ins AS ON INSERT TO {schema}.bigv DO INSTEAD (INSERT INTO {schema}.big VALUES (new.t) '
+        f'RETURNING {schema}.big.t; INSERT INTO {schema}.big_log VALUES (pg_catalog.length(new.t)))',
+    )
+    sql = f"INSERT INTO {schema}.bigv VALUES (pg_catalog.repeat('k', 8000000)) RETURNING t"
+    enabled = gc.isenabled()
+    gc.collect()
+    gc.disable()
+    tracemalloc.start()
+    try:
+        used, before = MEMORY.used, tracemalloc.get_traced_memory()[0]
+        body, _ = backend.call('execute', {'sql': sql}, None)
+        assert len(bytes(body['rows'][0])) >= 8000000
+        peak = tracemalloc.get_traced_memory()[1] - before
+        release_reply(body)
+        body = None
+        after = tracemalloc.get_traced_memory()[0] - before
+        print(
+            f'\nretried 8 MB RETURNING: peak {peak / 2**20:.0f} MiB traced; after its release {after / 2**20:.1f} MiB'
+        )
+        assert peak >= 8000000
+        assert after < 2 * 2**20, f'{after / 2**20:.1f} MiB still held'
+        assert MEMORY.used == used
+        assert _door_frames_in_garbage() == []
+    finally:
+        tracemalloc.stop()
+        if enabled:
+            gc.enable()
