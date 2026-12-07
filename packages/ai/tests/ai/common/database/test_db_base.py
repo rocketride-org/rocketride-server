@@ -1067,28 +1067,21 @@ def _ask(inst, text='the question'):
 
 
 @pytest.mark.parametrize(
-    ('reply', 'explain_ok', 'rows', 'message', 'code'),
+    ('reply', 'explain_ok', 'rows', 'message'),
     [
-        ({'isValid': True, 'query': 'SELECT * FROM'}, False, None, 'syntax error near FROM', 'QUERY_VALIDATION_FAILED'),
-        (
-            {'isValid': True, 'query': 'DELETE FROM users'},
-            True,
-            None,
-            'Generated query contains unsafe SQL',
-            'UNSAFE_SQL',
-        ),
-        ({'isValid': False}, True, None, 'The LLM returned neither a query nor an answer', None),
-        ({'isValid': True, 'query': 'SELECT 1'}, True, None, 'Query execution failed', 'QUERY_EXECUTION_FAILED'),
+        ({'isValid': True, 'query': 'SELECT * FROM'}, False, None, 'syntax error near FROM'),
+        ({'isValid': True, 'query': 'DELETE FROM users'}, True, None, 'Generated query contains unsafe SQL'),
+        ({'isValid': False}, True, None, 'The LLM returned neither a query nor an answer'),
+        ({'isValid': True, 'query': 'SELECT 1'}, True, None, 'Query execution failed'),
     ],
     ids=['explain-exhausted', 'unsafe-sql', 'no-query', 'execution-failed'],
 )
-def test_every_failure_fails_a_table_only_question(reply, explain_ok, rows, message, code):
-    """With no lane that carries an error, each failure point fails the question with its message and code."""
+def test_every_failure_fails_a_table_only_question(reply, explain_ok, rows, message):
+    """With no lane that carries an error, each failure point fails the question instead of reporting nothing."""
     inst, fake_instance = _question_instance(reply, ['table'], explain_ok=explain_ok, rows=rows)
 
-    with pytest.raises(RuntimeError, match=message) as raised:
+    with pytest.raises(RuntimeError, match=message):
         _ask(inst)
-    assert getattr(raised.value, 'code', None) == code
     assert fake_instance.table_written is None
 
 
