@@ -20,6 +20,13 @@
 	//		every tool places it in its own request (query, body or path).
 	//
 	"propertyDefinitions": {
+		"gohighlevel.apikey": {
+			"type": "string",
+			"title": "Private Integration Token",
+			"description": "The sub-account Private Integration Token (Settings > Private Integrations). One token reaches exactly one sub-account; agency tokens, OAuth access tokens and v1 API keys are not accepted.",
+			"secret": true,
+			"required": true
+		},
 		"gohighlevel.locationId": {
 			"type": "string",
 			"title": "Location ID",
@@ -88,15 +95,15 @@
 	"properties": ["type", "gohighlevel.locationId", "gohighlevel.readOnly", "gohighlevel.toolGroups", "gohighlevel.allowRawRequest"],
 	//
 	// Optional:
-	//		The connection this node reaches GoHighLevel with: a keyring
-	//		connection of the shared "gohighlevel" type
-	//		(core/services.credentials.json), which holds the sub-account
-	//		Private Integration Token. The node's config names none and holds
-	//		no token: each level (a person, a team, the workspace) chooses a
-	//		connection for the node, and the node fetches its token when the
-	//		pipeline starts.
+	//		The fields of this node's GoHighLevel connection: its Private
+	//		Integration Token. They are this node's own fields, defined above;
+	//		beginGlobal reads them with
+	//		self.server.credentials('gohighlevel').
 	//
-	"credentials": { "type": "gohighlevel" },
+	"credentials": {
+		"type": "gohighlevel",
+		"properties": ["gohighlevel.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "connection" is the
