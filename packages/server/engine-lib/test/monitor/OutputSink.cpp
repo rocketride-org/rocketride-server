@@ -27,16 +27,24 @@
 #include <fstream>
 #include <iterator>
 
-#if ROCKETRIDE_PLAT_WIN
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
 #include <fcntl.h>
+#if ROCKETRIDE_PLAT_WIN
 #include <io.h>
 #include <sys/stat.h>
+#else
+#include <unistd.h>
 #endif
 
 // The output sink's line splitter (R299 part C): what node output becomes
-// before it reaches the server's reader, and on Windows the move that keeps
-// the handles fd 1 and fd 2 held (R351). The sink itself, on a real engine,
-// is tested from Python (tests/rocketlib/test_frame_injection.py)
+// before it reaches the server's reader; a reader of its own held in its
+// write (R572); and on Windows the move that keeps the handles fd 1 and fd 2
+// held (R351). The sink itself, on a real engine, is tested from Python
+// (tests/rocketlib/test_frame_injection.py)
 
 namespace {
 using engine::monitor::LineSplitter;
@@ -111,6 +119,117 @@ TEST_CASE("monitor::sink::splitter") {
         for (size_t end; (end = out.find('\n', start)) != std::string::npos;
              start = end + 1)
             REQUIRE(end - start <= 65536);
+    }
+}
+
+namespace {
+/// The real stream a test reader writes on: a file of its own in the temp
+/// directory, opened for writing as a descriptor
+struct RealStream {
+    std::filesystem::path path;
+    int fd = -1;
+
+    explicit RealStream(const char *name) {
+#if ROCKETRIDE_PLAT_WIN
+        path = std::filesystem::temp_directory_path() /
+               (std::string{"rr-sink-"} + name + "-" +
+                std::to_string(::GetCurrentProcessId()) + ".txt");
+        fd = ::_wopen(path.c_str(), _O_CREAT | _O_TRUNC | _O_WRONLY | _O_BINARY,
+                      _S_IREAD | _S_IWRITE);
+#else
+        path = std::filesystem::temp_directory_path() /
+               (std::string{"rr-sink-"} + name + "-" +
+                std::to_string(::getpid()) + ".txt");
+        fd = ::open(path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
+#endif
+    }
+    std::string read() const {
+        std::ifstream in{path, std::ios::binary};
+        return {std::istreambuf_iterator<char>{in}, {}};
+    }
+};
+
+void writeFd(int fd, std::string_view text) {
+#if ROCKETRIDE_PLAT_WIN
+    REQUIRE(::_write(fd, text.data(), static_cast<unsigned>(text.size())) ==
+            static_cast<int>(text.size()));
+#else
+    REQUIRE(::write(fd, text.data(), text.size()) ==
+            static_cast<ssize_t>(text.size()));
+#endif
+}
+
+void closeFd(int fd) {
+#if ROCKETRIDE_PLAT_WIN
+    ::_close(fd);
+#else
+    ::close(fd);
+#endif
+}
+
+/// The hook that holds the reader in its first write until released: the
+/// write to a real stream nobody reads yet
+struct HeldWrite {
+    std::mutex lock;
+    std::condition_variable changed;
+    bool entered = false;
+    bool released = false;
+    bool first = true;
+};
+HeldWrite g_held;
+
+void holdFirstWrite() {
+    std::unique_lock guard{g_held.lock};
+    if (!g_held.first) return;
+    g_held.first = false;
+    g_held.entered = true;
+    g_held.changed.notify_all();
+    g_held.changed.wait(guard, [] { return g_held.released; });
+}
+}  // namespace
+
+// R572: a reader held in its write (a real stream read slowly: back-pressure)
+// did not count that time against PartialMs of the line it held, so a held
+// line whose rest was already waiting in the pipe was ended in two
+TEST_CASE("monitor::sink::reader") {
+    using namespace engine::monitor::sink;
+
+    SECTION("a line held while output is blocked is delivered whole") {
+        RealStream real{"held-line"};
+        REQUIRE(real.fd >= 0);
+        testing::setForwardHook(&holdFirstWrite);
+        const int node = testing::startReader(real.fd);
+        REQUIRE(node >= 0);
+
+        // A whole line and the start of the next, in one write: the reader
+        // writes the whole line on, holding the rest, and is held in that write
+        writeFd(node, "first\nsecond ha");
+        {
+            std::unique_lock guard{g_held.lock};
+            REQUIRE(g_held.changed.wait_for(guard, std::chrono::seconds(10),
+                                            [] { return g_held.entered; }));
+        }
+
+        // Held there far past PartialMs, while the rest of the line arrives
+        std::this_thread::sleep_for(std::chrono::milliseconds(3 * PartialMs));
+        writeFd(node, "lf\n");
+        {
+            std::lock_guard guard{g_held.lock};
+            g_held.released = true;
+        }
+        g_held.changed.notify_all();
+
+        // The node's writer ends, so the reader ends once all is written on
+        closeFd(node);
+        std::string got;
+        for (int i = 0; i < 200; ++i) {
+            got = real.read();
+            if (got.size() >= 6 && got.compare(got.size() - 3, 3, "lf\n") == 0)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        testing::setForwardHook(nullptr);
+        REQUIRE(got == "first\nsecond half\n");
     }
 }
 
