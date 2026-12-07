@@ -420,6 +420,12 @@ def _gemini_sdk(sent):
         def __init__(self, api_key, vertexai=None, http_options=None):
             self.models = self
 
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
         def generate_content(self, model, contents, config=None):
             config = config or {}
             sent.append(
