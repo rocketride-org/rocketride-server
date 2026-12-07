@@ -88,15 +88,17 @@ describe('a refused monitor restore (R403)', () => {
 	 *
 	 * @param config - Extra client config.
 	 * @param fields - Extra fields on the refusal (a `code`).
+	 * @param token - The monitor key's token (an address-like name by default; or a control id).
 	 * @returns The client, its socket and the debug lines it reported.
 	 */
 	async function loginWithRefusedRestore(
 		config: ConstructorParameters<typeof RocketRideClient>[0] = {},
 		fields: Record<string, unknown> = {},
+		token = 'refused-monitor',
 	): Promise<{ client: RocketRideClient; socket: LifecycleBrowserWebSocket; debug: string[] }> {
 		const debug: string[] = [];
 		const client = makeClient({ onDebugMessage: (message) => debug.push(message), ...config });
-		await client.addMonitor({ token: 'refused-monitor' }, ['output']);
+		await client.addMonitor({ token }, ['output']);
 		const login = loginOutcome(client.login('refused-restore-key'));
 		await flushLifecycleMicrotasks();
 		const socket = LifecycleBrowserWebSocket.instances[0];
@@ -176,14 +178,28 @@ describe('a refused monitor restore (R403)', () => {
 		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(1);
 	});
 
-	it('F67: does not ask again when the restore is refused for want of permission, and says so once', async () => {
-		const { client, socket, debug } = await loginWithRefusedRestore({}, { code: 'TASK_PERMISSION_DENIED' });
+	it('does not ask again when a control id\'s restore is refused for want of permission, and says so once', async () => {
+		const { client, socket, debug } = await loginWithRefusedRestore({}, { code: 'TASK_PERMISSION_DENIED' }, `=control/${'a'.repeat(32)}`);
 		expect(debug.filter((line) => line.includes('asking again cannot help (TASK_PERMISSION_DENIED)'))).toHaveLength(1);
 		expect(debug.some((line) => line.includes('asking again in'))).toBe(false);
 		expect((client as unknown as RetryInternals)._monitorRetries.size).toBe(0);
 
 		await advance(120_000);
 		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(1);
+	});
+
+	it('an address key refused for want of permission is asked for again, then reported as having run out', async () => {
+		const { client, socket, debug } = await loginWithRefusedRestore({}, { code: 'TASK_PERMISSION_DENIED' });
+		expect(debug.some((line) => line.includes('t:refused-monitor was not restored') && line.includes('asking again in 1 s'))).toBe(true);
+		for (const wait of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000]) {
+			const retry = await expectRetryAfter(socket, wait);
+			socket.respond(retry.message, {}, false, { code: 'TASK_PERMISSION_DENIED' });
+			await flushLifecycleMicrotasks(20);
+		}
+		expect(debug.filter((line) => line.includes('not restored after 6 attempts') && line.includes('giving up until the next login'))).toHaveLength(1);
+		expect((client as unknown as RetryInternals)._monitorRetries.size).toBe(0);
+		await advance(600_000);
+		expect(lifecycleRequests('rrext_monitor', socket)).toHaveLength(7);
 	});
 
 	it('F77: a refused add takes back only its own reference, so a later add of the same type keeps it', async () => {
@@ -830,7 +846,7 @@ describe('a refused monitor restore (R403)', () => {
 		expect(lastSentPerKey(second.socket)).toEqual({ 'refused-monitor': [] });
 	});
 
-	it('N1: a key re-added while the clear is still sending keeps the add\'s set: the clear does not follow it with []', async () => {
+	it('a key re-added while the clear is still sending keeps the add\'s set: the clear does not follow it with []', async () => {
 		const client = makeClient();
 		await client.addMonitor({ token: 'key-a' }, ['output']);
 		await client.addMonitor({ token: 'key-b' }, ['output']);

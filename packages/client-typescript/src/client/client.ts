@@ -64,9 +64,19 @@ const MONITOR_RESTORE_RETRY_ATTEMPTS = 6;
  * the caller's, a team or org it may not watch, a missing task.monitor), the
  * key names no registered run (TASK_NOT_REGISTERED), or the key itself is
  * malformed (TASK_INVALID_ARGUMENT). Any other refusal is told from a passing
- * failure only by the attempt limit.
+ * failure only by the attempt limit. TASK_PERMISSION_DENIED counts only for a
+ * key whose token is a control id (MONITOR_CONTROL_KEY_PREFIX).
  */
 const MONITOR_RESTORE_FINAL_CODES: ReadonlySet<string> = new Set(['TASK_PERMISSION_DENIED', 'TASK_NOT_REGISTERED', 'TASK_INVALID_ARGUMENT']);
+
+/**
+ * The registry string of a key whose token is a control id. Control ids are random and never reused,
+ * so a permission refusal for one never changes on that connection. Any other key (an address in the token
+ * slot, the wildcard, a project key) resolves afresh each time, and its permission refusal can pass: the run
+ * that answers may change, as when the caller's own run starts. Its refusal is asked for again within the
+ * attempt limit, then reported as one that ran out.
+ */
+const MONITOR_CONTROL_KEY_PREFIX = 't:=control/';
 
 /** What a restore, retry or reconcile notes when it sends (R403): the key's explicit-request counts (sent, and landed), and the monitor session. */
 interface MonitorSendNote {
@@ -3377,7 +3387,7 @@ export class RocketRideClient extends DAPClient {
 	 */
 	private _monitorRestoreRefused(keyStr: string, error: unknown, attempt: number): boolean {
 		const code = (error as { code?: unknown } | null)?.code;
-		if (typeof code === 'string' && MONITOR_RESTORE_FINAL_CODES.has(code)) {
+		if (typeof code === 'string' && MONITOR_RESTORE_FINAL_CODES.has(code) && (code !== 'TASK_PERMISSION_DENIED' || keyStr.startsWith(MONITOR_CONTROL_KEY_PREFIX))) {
 			this._reportMonitorRestore(`Monitor ${keyStr} was not restored: ${error}; asking again cannot help (${code}), so it waits for the next login`);
 			return false;
 		}

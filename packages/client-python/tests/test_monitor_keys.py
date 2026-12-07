@@ -895,7 +895,7 @@ async def test_round_3_4_an_add_answered_after_a_session_change_does_not_cancel_
 
 
 @pytest.mark.asyncio
-async def test_n1_a_key_re_added_while_the_clear_is_still_sending_keeps_the_adds_set():
+async def test_a_key_re_added_while_the_clear_is_still_sending_keeps_the_adds_set():
     key_b = {'token': 'tk-b'}
     shell = _RetryShell(['hold'])
     shell._monitor_keys = {'t:tk-refused': {'output': 1}, 't:tk-b': {'output': 1}}
@@ -930,13 +930,29 @@ async def test_a_clear_stops_at_a_logout_and_sends_nothing_after_it():
 
 
 @pytest.mark.asyncio
-async def test_f67_a_restore_refused_for_want_of_permission_is_not_asked_for_again():
-    shell, retry = await _refused_restore([], restore='TASK_PERMISSION_DENIED')
-    assert retry is None
+async def test_a_control_ids_restore_refused_for_want_of_permission_is_not_asked_for_again():
+    control = {'token': '=control/' + 'a' * 32}
+    shell = _RetryShell([True, 'TASK_PERMISSION_DENIED'])
+    await shell.add_monitor(control, ['output'])
+    await shell._resubscribe_all_monitors()
+    assert shell._monitor_retries == {}
     assert shell.debug == [
-        'Monitor t:tk-refused was not restored: refused; asking again cannot help (TASK_PERMISSION_DENIED), so it waits for the next login'
+        f'Monitor t:{control["token"]} was not restored: refused; asking again cannot help (TASK_PERMISSION_DENIED), so it waits for the next login'
     ]
     assert len(shell.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_an_address_key_refused_for_want_of_permission_is_asked_for_again_then_reported_as_run_out():
+    shell, retry = await _refused_restore(['TASK_PERMISSION_DENIED'] * 6, restore='TASK_PERMISSION_DENIED')
+    assert retry is not None
+    await retry.task
+    assert shell.waits == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0]
+    assert shell.debug[0].endswith('asking again in 1 s')
+    assert shell.debug[-1] == (
+        'Monitor t:tk-refused was not restored after 6 attempts: refused; giving up until the next login'
+    )
+    assert len(shell.calls) == 8
 
 
 @pytest.mark.asyncio

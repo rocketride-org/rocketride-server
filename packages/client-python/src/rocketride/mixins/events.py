@@ -75,6 +75,15 @@ _MONITOR_RESTORE_RETRY_ATTEMPTS = 6
 # failure only by the attempt limit.
 _MONITOR_RESTORE_FINAL_CODES = frozenset({'TASK_PERMISSION_DENIED', 'TASK_NOT_REGISTERED', 'TASK_INVALID_ARGUMENT'})
 
+# The registry string of a key whose token is a control id. Control ids
+# are random and never reused, so a permission refusal for one never changes on
+# that connection. Any other key (an address in the token slot, the wildcard, a
+# project key) resolves afresh each time, and its permission refusal can pass:
+# the run that answers may change, as when the caller's own run starts. Its
+# refusal is asked for again within the attempt limit, then reported as one
+# that ran out. TASK_PERMISSION_DENIED is final only for a control-id key.
+_MONITOR_CONTROL_KEY_PREFIX = 't:=control/'
+
 
 class _MonitorRetry:
     """One key's pending restore retry (R403): its stop signal and the task that asks."""
@@ -1062,7 +1071,11 @@ class EventMixin(DAPClient):
             True when the key is to be asked for again.
         """
         code = getattr(error, 'code', None)
-        if isinstance(code, str) and code in _MONITOR_RESTORE_FINAL_CODES:
+        if (
+            isinstance(code, str)
+            and code in _MONITOR_RESTORE_FINAL_CODES
+            and (code != 'TASK_PERMISSION_DENIED' or key_str.startswith(_MONITOR_CONTROL_KEY_PREFIX))
+        ):
             self._report_monitor_restore(
                 f'Monitor {key_str} was not restored: {error}; asking again cannot help ({code}), so it waits for the next login'
             )
