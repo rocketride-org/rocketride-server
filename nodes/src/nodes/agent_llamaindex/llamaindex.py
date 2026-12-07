@@ -37,6 +37,16 @@ from ai.common.utils import safe_str
 # LlamaIndex's ReAct loop by hand (call_llm/call_tool) rather than its async agents.
 _MAX_ITERATIONS = 10
 
+# Each later LLM call re-sends every observation, so each one is cut to this many characters.
+_MAX_OBSERVATION_CHARS = 6000
+
+# Sent back as the observation when the parser rejects a reply, so the model can fix the format.
+_FORMAT_ERROR = (
+    'Error while parsing the output: {error}\n\n'
+    'To call a tool reply with "Thought:", "Action:" and "Action Input:" lines; '
+    'to answer reply with "Thought:" and "Answer:" lines.'
+)
+
 
 def _build_tools(descriptors: List[Any]) -> List[Any]:
     """Wrap host tool descriptors as LlamaIndex FunctionTools (metadata only; we execute via call_tool)."""
@@ -70,12 +80,11 @@ def _messages_to_text(messages: List[Any]) -> str:
     return '\n\n'.join(parts).strip()
 
 
-def _clean_answer(text: str) -> str:
-    """Strip a leading ReAct 'Thought:' so loop scaffolding doesn't leak to the user."""
-    cleaned = safe_str(text).strip()
-    if cleaned.startswith('Thought:'):
-        cleaned = cleaned[len('Thought:') :].strip()
-    return cleaned
+def _cap_observation(text: str) -> str:
+    """Cut *text* to _MAX_OBSERVATION_CHARS and say how much was left out."""
+    if len(text) <= _MAX_OBSERVATION_CHARS:
+        return text
+    return f'{text[:_MAX_OBSERVATION_CHARS]}\n... (truncated, {len(text) - _MAX_OBSERVATION_CHARS} more characters)'
 
 
 class LlamaIndexDriver(AgentBase):
@@ -111,9 +120,10 @@ class LlamaIndexDriver(AgentBase):
 
             try:
                 step = parser.parse(raw)
-            except Exception:
-                # Unparseable output means the model answered directly; strip scaffolding.
-                return _clean_answer(raw), stack
+            except Exception as e:
+                # Plain prose parses as an answer, so this is a broken call: send the error back.
+                current_reasoning.append(ObservationReasoningStep(observation=_FORMAT_ERROR.format(error=e)))
+                continue
 
             if step.is_done:
                 return safe_str(getattr(step, 'response', raw)), stack
@@ -128,7 +138,7 @@ class LlamaIndexDriver(AgentBase):
                 json.dumps(observation, default=str) if isinstance(observation, (dict, list)) else observation
             )
             current_reasoning.append(step)
-            current_reasoning.append(ObservationReasoningStep(observation=obs_text))
+            current_reasoning.append(ObservationReasoningStep(observation=_cap_observation(obs_text)))
             stack.append({'action': step.action, 'action_input': step.action_input, 'observation': obs_text})
 
         # Iteration budget exhausted without a final Answer.
