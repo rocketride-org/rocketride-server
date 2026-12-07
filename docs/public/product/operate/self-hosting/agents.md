@@ -1,0 +1,106 @@
+---
+title: Self-host Production Agents
+sidebar_label: Production Agents
+description: Run RocketRide agents on your own servers with Docker Compose. Keys, storage, models and upgrades, and where Dify is the better fit for self-hosting agents.
+---
+
+# Self-host production agents
+
+This guide runs RocketRide agents on a machine you control: one engine container, a volume, your model keys and your clients. It ends with an honest comparison with Dify, which is also open source and self-hostable, and says when it is the better choice.
+
+The steps were run with the engine image `ghcr.io/rocketride-org/rocketride-engine` (tag `3.6.0`, engine 3.6.0.38) and Python SDK and CLI 1.6.0, on one Docker host. Deployment on Kubernetes is on its [own page](/operate/self-hosting/kubernetes).
+
+## 1. Run the engine with Docker Compose
+
+Save this as `compose.yaml` next to an `.env` file that holds your provider credentials. Pin a version tag instead of `latest`:
+
+```yaml
+services:
+  engine:
+    image: ghcr.io/rocketride-org/rocketride-engine:3.6.0
+    platform: linux/amd64
+    ports:
+      - '127.0.0.1:5565:5565'
+    volumes:
+      - rocketride-data:/opt/data
+    env_file: .env
+    environment:
+      ROCKETRIDE_APIKEY: ${ROCKETRIDE_APIKEY}
+      ROCKETRIDE_URI: ws://127.0.0.1:5565
+    restart: unless-stopped
+
+volumes:
+  rocketride-data:
+```
+
+```bash
+docker compose up -d
+docker compose ps
+curl http://localhost:5565/version
+```
+
+`docker compose ps` first shows `Up ... (health: starting)` and, after under a minute in this test, `Up ... (healthy)`. `/version` needs no key and answers `{"status":"OK","data":{"version":"3.6.0.38",...}}`. The image is `linux/amd64` only and runs as a non-root user (uid 1000); see [Run the Engine in Docker](/operate/self-hosting/docker) for the image details and signature check.
+
+## 2. Keys and exposure
+
+- **Engine key.** `ROCKETRIDE_APIKEY` is the key your clients must send. It must start with `rr_` for the built-in MCP server. Generate a long random value instead of `rr_local` for anything beyond your laptop. An engine started without a key accepts any non-empty one.
+- **Model and database keys** go in the engine's environment (`.env` above) and are referenced from node config as `${ROCKETRIDE_...}`. See [provider credentials](/operate/self-hosting#provider-credentials). A client can also forward `ROCKETRIDE_*` variables for one run; the SDK does this from its own environment.
+- **Pipeline parameter tokens.** Set `RR_PARAM_TOKEN_SECRET` to a random value of at least 32 bytes and keep the same value on every engine you run. See [Production](/operate/self-hosting/production#parameter-token-key).
+- **Exposure.** The `127.0.0.1:` prefix keeps the port on the host. To reach the engine from other machines, put TLS and authentication in front of it first. [Security](/operate/security) covers ports, TLS and MCP authentication.
+
+## 3. Storage
+
+The engine's data volume is `/opt/data`, and it must be writable by uid 1000. Back up that volume and your `.pipe` files.
+
+Keep every `.pipe` file in git. In a test on this image, a deploy version added with `rocketride deploy add` and published with `--deploy-to @me` was gone after `docker compose down` and `docker compose up -d`, even though the `rocketride-data` volume was kept: `rocketride deploy list` answered `No deployments found`. The volume itself was empty. Until you have confirmed otherwise on your engine version, treat the deploy registry as something you re-create from the files in git, and check after a restart. The [IDE-to-production guide](/guides/ide-to-production#6-deploy-it) shows the deploy commands.
+
+## 4. Models
+
+An agent's model is a node in the pipeline. Hosted providers need their key in the environment; local servers need none. [Run agents on local and open-weight models](/guides/local-models) covers Ollama and llama.cpp. Swapping the provider is a config change, and `rocketride diff` shows it in review.
+
+## 5. Run and call an agent
+
+With the engine up, run the agent from [the Upgrade page](/operate/upgrading#6-review-what-changed-with-rocketride-diff) from any machine that can reach it:
+
+```bash
+export ROCKETRIDE_URI=ws://localhost:5565
+export ROCKETRIDE_APIKEY=<the key you set>
+export ROCKETRIDE_ANTHROPIC_KEY=<your Anthropic key>
+rocketride start --pipeline ./agent.pipe
+```
+
+The SDKs and the MCP server at `http://localhost:5565/mcp` talk to the same engine. A run executes in its own process. A run that crashes is re-run, not resumed.
+
+## 6. Upgrades
+
+Pin the image tag, pull the new one, replace the container and keep the volume:
+
+```bash
+docker compose pull
+docker compose up -d
+curl http://localhost:5565/version
+```
+
+Read the [CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md) first and re-validate your pipelines afterwards. [Upgrade](/operate/upgrading) has the SDK and CLI steps.
+
+## RocketRide or Dify
+
+[Dify](https://docs.dify.ai/en/introduction) is an open-source platform for building AI applications: agents, agentic workflows and chatbots that use your own data, published as web apps or through a REST API. It has a plugin marketplace, a CLI (`difyctl`), and an Enterprise edition that adds multiple workspaces, SSO, access control and audit logs. Its self-hosted Community Edition runs from Docker Compose and needs at least 2 CPU cores and 4 GiB of RAM; its default stack includes PostgreSQL, Weaviate, Redis, a code sandbox, a plugin daemon and Nginx ([Dify Docker Compose guide](https://docs.dify.ai/en/self-host/quick-start/docker-compose)).
+
+| | RocketRide | Dify |
+| --- | --- | --- |
+| What you run | One engine container with a data volume. Your code, coding agents and CI talk to it over SDK, CLI, WebSocket or MCP. | A multi-service Compose stack with its own web console and database. |
+| How an agent is defined | A `.pipe` JSON file in your repository, built in VS Code or by a coding agent. `rocketride diff` reviews changes in a pull request. | Built in Dify's web studio and published from there. |
+| Models | A node per provider; local servers work too. | Model providers and plugins from the marketplace. |
+| Frameworks | CrewAI, LangChain, LlamaIndex and Deep Agents agents run as nodes next to RocketRide's own agent. | Dify's own agents and workflows. |
+| Ready-made end-user app | You build your own UI or use RocketRide apps. | Publish an app as a web app or API from the studio. |
+| Team features | Teams and deploy versions, as the engine provides them. | The Enterprise edition adds workspaces, SSO, access control and audit logs. |
+
+Dify is the better fit when you want a point-and-click studio that non-developers use to build and publish chatbots and workflows, a marketplace of plugins and templates, or Enterprise SSO and audit logs out of the box. RocketRide is the better fit when agents are code in a repository that developers and coding agents change, when you want one process to operate, when you need to mix agent frameworks, or when you want to review each change as a diff before it ships.
+
+## Related
+
+- [Run the Engine in Docker](/operate/self-hosting/docker)
+- [Production](/operate/self-hosting/production)
+- [Security](/operate/security)
+- [From IDE to Production](/guides/ide-to-production)

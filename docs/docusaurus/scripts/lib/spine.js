@@ -67,6 +67,7 @@ const SPINE = [
 			{ id: 'guides/advanced-agents', label: 'Advanced Agents' },
 			{ id: 'guides/claude-code', label: 'Claude Code' },
 			{ id: 'guides/ide-to-production', label: 'IDE to Production' },
+			{ id: 'guides/local-models', label: 'Local Models' },
 			{ id: 'guides/best-practices', label: 'Best Practices' },
 			// Placeholder until the content pass (plan phase 2).
 			{ id: 'guides/observability', label: 'Observability' },
@@ -121,6 +122,7 @@ const SPINE = [
 					{ id: 'operate/self-hosting/docker', label: 'Docker' },
 					{ id: 'operate/self-hosting/kubernetes', label: 'Kubernetes' },
 					{ id: 'operate/self-hosting/production', label: 'Production' },
+					{ id: 'operate/self-hosting/agents', label: 'Production Agents' },
 				],
 			},
 			{ id: 'operate/security', label: 'Security' },
