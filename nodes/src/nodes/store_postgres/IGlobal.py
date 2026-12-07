@@ -42,7 +42,7 @@ class IGlobal(StoreGlobalBase):
 
     serverName: str = 'postgres'
 
-    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any]):
+    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
         """
         Return the driver's Store on the control's connection, imported lazily so the validator path never loads the driver.
 

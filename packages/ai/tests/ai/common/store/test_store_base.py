@@ -64,9 +64,10 @@ class _TestableGlobal(StoreGlobalBase):
         self.opened = False
         self.opened_with = None
 
-    def _open_store(self, logical_type, config, bag):
+    def _open_store(self, logical_type, config, bag, client=None):
         self.opened = True
         self.opened_with = (logical_type, config, bag)
+        self.opened_on = client
         return self._store_to_return
 
 
@@ -130,8 +131,8 @@ def test_store_for_hands_the_calls_settings_to_the_driver():
 class _CountingGlobal(_TestableGlobal):
     """Opens a new fake store per call of the hook, and counts them."""
 
-    def _open_store(self, logical_type, config, bag):
-        super()._open_store(logical_type, config, bag)
+    def _open_store(self, logical_type, config, bag, client=None):
+        super()._open_store(logical_type, config, bag, client)
         store = _FakeStore()
         store.collection = config['collection']
         self.opened_count = getattr(self, 'opened_count', 0) + 1
@@ -449,3 +450,147 @@ def test_a_driver_without_credential_fields_is_not_checked():
     g.store_for(_call(g))
 
     assert g.opened
+
+
+# ---------------------------------------------------------------------------
+# 5. One client per caller: fetched and built in beginGlobal, closed in endGlobal
+# ---------------------------------------------------------------------------
+
+
+class _FakeClient:
+    """A driver client that records its own close."""
+
+    def __init__(self, creds):
+        self.creds = creds
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class _ClosingStore(_FakeStore):
+    """A store that records its own close, to pin the order endGlobal closes in."""
+
+    def __init__(self, order):
+        super().__init__()
+        self._order = order
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+        self._order.append('store')
+
+
+class _ConnectedGlobal(StoreGlobalBase):
+    """A converted store node: one client per caller, its collection chosen per call."""
+
+    serverName = 'qdrant'
+    CREDENTIAL_TYPE = 'qdrant'
+
+    def __init__(self, store=None):
+        self.built = 0
+        self.closed_order = []
+        self.opened_on = []
+
+    def _build_client(self, creds):
+        self.built += 1
+        return _FakeClient(creds)
+
+    def _close_client(self, client):
+        self.closed_order.append('client')
+        client.close()
+
+    def _open_store(self, logical_type, config, bag, client=None):
+        self.opened_on.append(client)
+        return _ClosingStore(self.closed_order)
+
+
+def _connected(**grant):
+    """A converted global whose server serves one qdrant connection."""
+    from rocketlib.testing.credentials import StandInServer
+
+    g = _make({}, cls=_ConnectedGlobal)
+    g.server = StandInServer({'qdrant': grant or {'url': 'https://q.example:6333', 'apikey': 'k'}})
+    return g
+
+
+def test_the_credential_is_fetched_once_and_the_client_built_once_per_caller():
+    """The fetch and the build happen once in beginGlobal; every store of that caller is opened on the one client."""
+    g = _connected()
+    g.beginGlobal()
+
+    first = g.store_for(_call(g, collection='docs'))
+    second = g.store_for(_call(g, collection='other'))
+
+    assert g.server.fetches == [('qdrant', ())]
+    assert g.built == 1
+    assert first is not second
+    assert g.opened_on[0] is g.client and g.opened_on[1] is g.client
+
+
+def test_the_client_is_built_from_the_connections_own_fields():
+    """What the connection says reaches the driver's client, and nothing else does."""
+    g = _connected(url='https://q.example:6333', apikey='the-key')
+    g.beginGlobal()
+
+    assert g.client.creds.fields['url'] == 'https://q.example:6333'
+    assert g.client.creds.fields['apikey'] == 'the-key'
+
+
+def test_a_refused_connection_fails_the_start_with_the_servers_own_reason():
+    """A refused fetch is the start's failure, with the server's code: no client, and no store is served."""
+    from rocketlib.testing.credentials import CredentialRefused
+
+    g = _connected()
+    g.server.refuse('qdrant', 'connection_not_chosen', 'No Qdrant connection is chosen for this component')
+
+    with pytest.raises(CredentialRefused) as refusal:
+        g.beginGlobal()
+
+    assert refusal.value.code == 'connection_not_chosen'
+    assert g.client is None and g.built == 0
+
+
+def test_end_global_closes_the_stores_and_then_the_client():
+    """Every store is closed first, then the client they shared: no store outlives its client."""
+    g = _connected()
+    g.beginGlobal()
+    first = g.store_for(_call(g, collection='docs'))
+    second = g.store_for(_call(g, collection='other'))
+    client = g.client
+
+    g.endGlobal()
+
+    assert first.closed and second.closed and client.closed
+    assert g.closed_order == ['store', 'store', 'client']
+    assert g.client is None and g._stores is None
+
+
+def test_a_store_that_will_not_close_does_not_stop_the_rest():
+    """One store's failure to close is reported; the others and the client still close."""
+
+    class _Stubborn(_ClosingStore):
+        def close(self):
+            raise RuntimeError('this store will not close')
+
+    g = _connected()
+    g.beginGlobal()
+    g._stores['stubborn'] = _Stubborn(g.closed_order)
+    good = g.store_for(_call(g, collection='docs'))
+    client = g.client
+
+    g.endGlobal()
+
+    assert good.closed and client.closed
+
+
+def test_a_node_that_names_no_type_fetches_nothing_and_opens_on_no_client():
+    """A node whose secret is a configuration field is served as before: no fetch, and no client of the base's."""
+    g = _make({'tenant': 't1', 'collection': 'docs'})
+    g.beginGlobal()
+
+    g.store_for(_call(g))
+
+    assert g.client is None
+    assert g.opened_on is None
+    assert not hasattr(g, 'server')
