@@ -3,13 +3,15 @@
 import aiofiles
 import aiofiles.os
 import asyncio
+import hashlib
 import os
 import shutil
 import sys
 import tempfile
+import unicodedata
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 import fnmatch
 from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, run_to_end
 
@@ -25,6 +27,12 @@ _CREATE_PREFIX = '.rr-create-'
 
 # ... and ends with: the pair names ONLY this store's own temporaries, never a user's file that happens to share the prefix
 _CREATE_SUFFIX = '.new'
+
+#: The folder, directly under the store's root, holding the lock file of every path a locked operation names
+#: (``FilesystemStore._lock_path``). It is outside every user, team and org tree, so no client path resolves into
+#: it: a lock file is never listed, never blocks a directory delete, never moves with a rename, and cannot be read
+#: or deleted through the file API.
+_LOCK_DIR = '.rr-locks'
 
 
 def _read_umask() -> int:
@@ -75,9 +83,16 @@ def _write_in_place(target: Path, data: bytes) -> None:
         f.write(data)
 
 
-def _replace_or_write_in_place(temporary: str, target: Path) -> bool:
+def _replace_or_write_in_place(temporary: str, target: Path, in_place: bool = True) -> bool:
     """
     Give a finished temporary the target's name, or past a reader that holds the target open, copy it in place.
+
+    ``in_place`` False (a conditional write, ``write_object_if_version``) never
+    copies in place: a copy truncates the target first, so a failure during it
+    leaves the file short, and a copy that completes writes a time of its own.
+    When the reader still holds the target after the retries, the call fails
+    and the target is exactly as it was (the temporary is left for the caller
+    to remove).
 
     THE replace rule of this store (``write_object`` and a write handle's
     ``close_write`` both end here): ``os.replace``, one step, so a reader sees
@@ -122,6 +137,12 @@ def _replace_or_write_in_place(temporary: str, target: Path) -> bool:
             # write_bytes always has
             if attempt < _REPLACE_RETRIES:
                 time.sleep(_REPLACE_RETRY_SECONDS)
+    if not in_place:
+        # A conditional write is whole or nothing: the target was never touched
+        raise StorageError(
+            f'{target.name} was not written: a reader held it open past every attempt to replace it whole. '
+            f'The file is unchanged'
+        )
     try:
         with open(temporary, 'rb') as source, open(target, 'wb') as destination:
             shutil.copyfileobj(source, destination)
@@ -137,6 +158,98 @@ def _replace_or_write_in_place(temporary: str, target: Path) -> bool:
 
 class _KeptTemporary(StorageError):
     """An in-place write failed partway; the temporary holding the whole new content is kept (its path is in the message)."""
+
+
+#: How far a conditional write moves a file's modification time past the one it replaced, at least: a file's
+#: version here is its modification time, which the clock can leave unchanged across two quick writes (one tick of
+#: a coarse filesystem clock), and a version that does not change cannot refuse the writer that held the old one.
+#: One microsecond is more than the 100 ns a Windows timestamp resolves and the ~240 ns a float ``st_mtime`` resolves
+#: today, so the version string differs too.
+_VERSION_STEP_NS = 1_000
+
+#: The steps a conditional write tries, in turn, to set a modification time that moved: a volume that keeps coarse
+#: times (10 ms, 1 s, 2 s: FAT/exFAT, ext3, some network shares and container mounts) truncates the smaller ones
+#: back onto the old version, so a larger step is tried until the time read back has moved.
+_VERSION_STEPS_NS = (_VERSION_STEP_NS, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000, 2_000_000_000)
+
+
+def _version_moved(before_ns: int, after_ns: int) -> bool:
+    """Whether a modification time moved far enough past the one replaced to be another version (string included)."""
+    return after_ns - before_ns >= _VERSION_STEP_NS
+
+
+def _move_version_past(path: str, before_ns: int) -> bool:
+    """
+    Set the file's modification time to the first step past ``before_ns`` that the volume keeps (read back).
+
+    Returns:
+        True when the time read back moved past ``before_ns`` (``_version_moved``); False when no step did.
+    """
+    stat = os.stat(path)
+    for step in _VERSION_STEPS_NS:
+        os.utime(path, ns=(stat.st_atime_ns, max(stat.st_mtime_ns, before_ns + step)))
+        if _version_moved(before_ns, os.stat(path).st_mtime_ns):
+            return True
+    return False
+
+
+def _replace_whole(
+    target: Path, data: bytes, prepare: Optional[Callable[[str], None]] = None, in_place: bool = True
+) -> None:
+    """
+    Store ``data`` as the whole file: written to a temporary beside the target, which then takes its name.
+
+    THE whole-object write of this store (``write_object``, ``write_object_if_version``): one blocking unit, for a
+    worker thread. A reader sees the old file or the whole new one (``_replace_or_write_in_place`` says when a
+    Windows reader's hold makes it an in-place write instead, unless ``in_place`` is False).
+
+    Args:
+        target: The file to replace.
+        data: Its whole new content.
+        prepare: Called with the finished temporary before it takes the target's name; what it raises stops the
+            write, and the target is left as it was.
+        in_place: False for a conditional write: never an in-place copy past a reader's hold; the write fails
+            instead and the target is left as it was.
+
+    Raises:
+        _KeptTemporary: The in-place write failed partway; the temporary is kept, named in the message.
+        OSError: If the write or the replace fails.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=str(target.parent), prefix=_CREATE_PREFIX, suffix=_CREATE_SUFFIX)
+    try:
+        with os.fdopen(descriptor, 'wb') as f:
+            f.write(data)
+        if os.name != 'nt':
+            os.chmod(temporary, _NEW_FILE_MODE)
+        if prepare is not None:
+            prepare(temporary)
+        if _replace_or_write_in_place(temporary, target, in_place):
+            temporary = None
+    except _KeptTemporary:
+        # Named in the error: it holds the whole new content, so it is not removed
+        temporary = None
+        raise
+    finally:
+        if temporary is not None:
+            _remove_temporary(temporary)
+
+
+def _lock_blocking(lock_fd: int, shared: bool) -> None:
+    """Take a file's lock (``FilesystemStore._acquire_lock``'s rule), blocking: for a worker thread."""
+    if sys.platform == 'win32':
+        # Windows: only exclusive locks, so reads and writes are serialized
+        msvcrt.locking(lock_fd, msvcrt.LK_LOCK, 1)
+    else:
+        fcntl.flock(lock_fd, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+
+
+def _unlock_blocking(lock_fd: int) -> None:
+    """Release a file's lock taken by ``_lock_blocking``: for a worker thread."""
+    if sys.platform == 'win32':
+        msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
+    else:
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
 
 
 def _remove_temporary(temporary: str) -> None:
@@ -230,7 +343,7 @@ class FilesystemStore(IStore):
                 raise StorageNotFoundError(f'File not found: {filename}')
 
             # Create lock file for this resource
-            lock_path = full_path.parent / f'.{full_path.name}.lock'
+            lock_path = self._lock_path(full_path)
 
             # Ensure parent directory exists
             full_path.parent.mkdir(parents=True, exist_ok=True)
@@ -269,7 +382,7 @@ class FilesystemStore(IStore):
                 raise StorageNotFoundError(f'File not found: {filename}')
 
             # Create lock file for this resource
-            lock_path = full_path.parent / f'.{full_path.name}.lock'
+            lock_path = self._lock_path(full_path)
 
             # Ensure parent directory exists
             full_path.parent.mkdir(parents=True, exist_ok=True)
@@ -281,12 +394,12 @@ class FilesystemStore(IStore):
                 # Acquire shared lock (allows multiple concurrent reads)
                 await self._acquire_lock(lock_fd, shared=True)
 
-                # Read file while holding shared lock
+                # Read file while holding shared lock; the version is the modification time of the file
+                # just read (its open descriptor), not of whatever the name points at by now: a writer
+                # that replaces the file without this lock cannot pair the old content with its version
                 async with aiofiles.open(full_path, 'r', encoding='utf-8') as f:
                     content = await f.read()
-
-                # Use modification time as version identifier
-                mtime = full_path.stat().st_mtime
+                    mtime = os.fstat(f.fileno()).st_mtime
                 return (content, str(mtime))
 
             finally:
@@ -312,7 +425,7 @@ class FilesystemStore(IStore):
             full_path.parent.mkdir(parents=True, exist_ok=True)
 
             # Create lock file for this resource
-            lock_path = full_path.parent / f'.{full_path.name}.lock'
+            lock_path = self._lock_path(full_path)
 
             # Open/create lock file
             lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
@@ -364,7 +477,7 @@ class FilesystemStore(IStore):
                 raise StorageNotFoundError(f'File not found: {filename}')
 
             # Create lock file for this resource
-            lock_path = full_path.parent / f'.{full_path.name}.lock'
+            lock_path = self._lock_path(full_path)
 
             # Open/create lock file
             lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
@@ -392,16 +505,11 @@ class FilesystemStore(IStore):
                 full_path.unlink()
 
             finally:
-                # Release lock and close file descriptor
+                # Release lock and close file descriptor. The lock file itself stays: another caller may be
+                # waiting on it, and one removed under a waiter lets a newcomer lock a new file while the
+                # waiter locks the old one, two callers inside one critical section (_lock_path)
                 await self._release_lock(lock_fd)
                 os.close(lock_fd)
-
-                # Clean up lock file if it exists
-                try:
-                    if lock_path.exists():
-                        lock_path.unlink()
-                except Exception:  # noqa: S110
-                    pass  # Ignore cleanup errors
 
         except StorageError:
             raise
@@ -507,30 +615,111 @@ class FilesystemStore(IStore):
         Raises:
             StorageError: If the write fails.
         """
+        try:
+            await asyncio.to_thread(_replace_whole, self._get_full_path(filename), data)
+        except Exception as e:
+            raise StorageError(f'Failed to write file {filename}: {e}') from e
 
-        def replace(target: Path) -> None:
-            """Write the bytes aside, then give them the target's name: one blocking unit."""
-            target.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary = tempfile.mkstemp(
-                dir=str(target.parent), prefix=_CREATE_PREFIX, suffix=_CREATE_SUFFIX
-            )
+    async def write_object_if_version(self, filename: str, data: bytes, expected_version: str) -> str:
+        """
+        Replace the file with ``data`` only while it is at ``expected_version`` (its modification time); absent is a mismatch.
+
+        Under the file's exclusive lock (the lock ``write_file_atomic``,
+        ``read_file_with_metadata`` and ``delete_file`` take), so the check and
+        the write cannot interleave with another of those on any process
+        sharing the volume: of two writers holding one version exactly one
+        succeeds. The write is ``write_object``'s whole-file replace, so a
+        reader never sees it half done. The lock, the check, the write and the
+        release are one blocking unit off the loop that runs to its end (a
+        cancelled caller cannot release the lock under a write still running).
+
+        The new version always differs from the replaced one, or the write
+        does not report success. The new content's modification time is set
+        on the temporary BEFORE it takes the file's name, to the first step
+        past the replaced time that the volume keeps (``_VERSION_STEPS_NS``,
+        read back: a coarse volume truncates the small steps). When no step
+        moves it, the write stops there and the file is left exactly as it
+        was.
+
+        The replace is atomic or the write does not happen. Unlike
+        ``write_object`` it never falls back to an in-place copy: when a
+        Windows reader holds the file open past every retry, the call fails
+        and the file is exactly as it was (a copy would truncate it first,
+        and could leave it short, or holding new content under the old time).
+        After the replace the time is read again, as a last check that the
+        volume kept the temporary's time through the rename; if it did not,
+        the call fails saying the file holds the NEW content at the OLD
+        version (a writer holding that version can still replace it).
+
+        The guarantee holds among the writers that take this lock. A writer
+        that does not (``write_object``, ``write_bytes_if_absent``,
+        ``move_file``, a write handle) is not ordered against this check.
+
+        Returns:
+            The new version.
+
+        Raises:
+            VersionMismatchError: If the file is absent or at another version; nothing was written.
+            StorageError: If the write fails (the message says when the new content landed nonetheless).
+        """
+        full_path = self._get_full_path(filename)
+        if not full_path.is_file():
+            raise VersionMismatchError(filename=filename, expected_version=expected_version)
+        lock_path = self._lock_path(full_path)
+
+        def replace_at_version() -> str:
+            """Lock, check, replace, move the version on, unlock: one blocking unit."""
+            lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
             try:
-                with os.fdopen(descriptor, 'wb') as f:
-                    f.write(data)
-                if os.name != 'nt':
-                    os.chmod(temporary, _NEW_FILE_MODE)
-                if _replace_or_write_in_place(temporary, target):
-                    temporary = None
-            except _KeptTemporary:
-                # Named in the error: it holds the whole new content, so it is not removed
-                temporary = None
-                raise
+                _lock_blocking(lock_fd, shared=False)
+                try:
+                    # 1. Only the version the caller read may be replaced (gone meanwhile: a mismatch too)
+                    try:
+                        before = full_path.stat()
+                    except FileNotFoundError:
+                        raise VersionMismatchError(filename=filename, expected_version=expected_version) from None
+                    if str(before.st_mtime) != expected_version:
+                        raise VersionMismatchError(
+                            filename=filename, expected_version=expected_version, actual_version=str(before.st_mtime)
+                        )
+
+                    # 2. The whole new content, as write_object stores it, its new version set before it takes
+                    #    the name: a volume that keeps no time past the old one stops the write here, untouched
+                    def moved_on(temporary: str) -> None:
+                        """Give the new content a modification time the volume keeps past the replaced one."""
+                        if not _move_version_past(temporary, before.st_mtime_ns):
+                            raise StorageError(
+                                f'{filename} was not written: this volume keeps no modification time past the '
+                                f'current one, so the new content could not take a new version. The file is unchanged'
+                            )
+
+                    # The replace is whole or nothing: never an in-place copy past a reader's hold
+                    _replace_whole(full_path, data, prepare=moved_on, in_place=False)
+
+                    # 3. The version moved (a rename keeps the temporary's time); a volume that did not keep it is
+                    #    moved on here, or the call fails naming what the file now holds
+                    after = full_path.stat()
+                    if not _version_moved(before.st_mtime_ns, after.st_mtime_ns):
+                        try:
+                            moved = _move_version_past(str(full_path), before.st_mtime_ns)
+                        except OSError:
+                            moved = False
+                        if not moved:
+                            raise StorageError(
+                                f'{filename} holds the new content, but its version could not be moved past the one '
+                                f'it replaced: a writer holding that version can still replace it'
+                            )
+                        after = full_path.stat()
+                    return str(after.st_mtime)
+                finally:
+                    _unlock_blocking(lock_fd)
             finally:
-                if temporary is not None:
-                    _remove_temporary(temporary)
+                os.close(lock_fd)
 
         try:
-            await asyncio.to_thread(replace, self._get_full_path(filename))
+            return await run_to_end(asyncio.to_thread(replace_at_version))
+        except StorageError:
+            raise
         except Exception as e:
             raise StorageError(f'Failed to write file {filename}: {e}') from e
 
@@ -667,6 +856,8 @@ class FilesystemStore(IStore):
                 elif search_path.is_dir():
                     # If prefix points to a directory, list all files recursively
                     for item in search_path.rglob('*'):
+                        if self._is_lock_entry(item):
+                            continue
                         if item.is_file() and (temporaries or not _is_temporary(item)):
                             relative_path = str(item.relative_to(self._root_path))
                             files.append(relative_path.replace('\\', '/'))
@@ -710,6 +901,9 @@ class FilesystemStore(IStore):
             items = search_path.rglob(pattern) if recursive else search_path.glob(pattern)
 
             for item in items:
+                # The store's own lock folder (at its root) is not a folder of the store
+                if self._is_lock_entry(item):
+                    continue
                 if item.is_file():
                     # A write in flight (or one a crash left) is not a file of the store
                     if include_files and not _is_temporary(item):
@@ -926,33 +1120,11 @@ class FilesystemStore(IStore):
 
         Note: Windows doesn't support shared locks, so all locks are exclusive on Windows.
         """
-
-        def _lock():
-            if sys.platform == 'win32':
-                # Windows: Only supports exclusive locks
-                # All operations (read/write) will be serialized
-                msvcrt.locking(lock_fd, msvcrt.LK_LOCK, 1)
-            else:
-                # Unix: Support both shared and exclusive locks
-                if shared:
-                    fcntl.flock(lock_fd, fcntl.LOCK_SH)  # Shared lock for reads
-                else:
-                    fcntl.flock(lock_fd, fcntl.LOCK_EX)  # Exclusive lock for writes
-
-        await asyncio.get_event_loop().run_in_executor(None, _lock)
+        await asyncio.get_event_loop().run_in_executor(None, _lock_blocking, lock_fd, shared)
 
     async def _release_lock(self, lock_fd: int) -> None:
         """Release file lock (platform-specific)."""
-
-        def _unlock():
-            if sys.platform == 'win32':
-                # Windows: Unlock first byte of file
-                msvcrt.locking(lock_fd, msvcrt.LK_UNLCK, 1)
-            else:
-                # Unix: Use flock (works for both shared and exclusive)
-                fcntl.flock(lock_fd, fcntl.LOCK_UN)
-
-        await asyncio.get_event_loop().run_in_executor(None, _unlock)
+        await asyncio.get_event_loop().run_in_executor(None, _unlock_blocking, lock_fd)
 
     def _get_full_path(self, path: str) -> Path:
         """Convert relative path to full filesystem path (canonical spelling)."""
@@ -970,3 +1142,35 @@ class FilesystemStore(IStore):
             raise StorageError(f'Path traversal detected: {path}') from exc
 
         return full_path
+
+    def _lock_path(self, full_path: Path) -> Path:
+        """
+        The lock file of one store path: in the store's own lock folder, named by a hash of the path.
+
+        Every locked operation on a path (``read_file``, ``read_file_with_metadata``, ``write_file_atomic``,
+        ``write_object_if_version``, ``delete_file``) takes the same file, on every process sharing the volume.
+        It lives under ``_LOCK_DIR`` at the store root, outside every user tree, so a client never sees, moves,
+        reads or deletes it. A lock file is never removed: one removed while another caller waits on it would let
+        a newcomer lock a new file while the waiter locks the old one, both inside one critical section. Each is
+        an empty file, one per path a locked operation ever named.
+
+        Args:
+            full_path: The file's canonical path (``_get_full_path``).
+
+        Returns:
+            The path of its lock file (the lock folder is created when missing).
+        """
+        # The key is the path folded to one spelling (Unicode NFC, then case-folded): on a case-insensitive volume
+        # (Windows, macOS by default) 'a.json' and 'A.JSON' are one file, and the resolved path keeps the caller's
+        # spelling for a file that does not exist yet (and on macOS for one that does), so unfolded keys would give
+        # one file two locks. Folding on a case-sensitive volume only makes two files share a lock: they wait for
+        # each other, and nothing is lost
+        relative = unicodedata.normalize('NFC', full_path.relative_to(self._root_path).as_posix()).casefold()
+        folder = self._root_path / _LOCK_DIR
+        folder.mkdir(exist_ok=True)
+        return folder / f'{hashlib.sha256(relative.encode("utf-8")).hexdigest()}.lock'
+
+    def _is_lock_entry(self, item: Path) -> bool:
+        """Whether a listed item is the store's lock folder or inside it (only a listing of the root can meet one)."""
+        parts = item.relative_to(self._root_path).parts
+        return bool(parts) and parts[0] == _LOCK_DIR

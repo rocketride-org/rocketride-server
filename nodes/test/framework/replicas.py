@@ -349,12 +349,13 @@ class ReplicaServer:
         """
         Every file this server's store holds, relative to its root, sorted: what a leak test scans.
 
-        The filesystem store's own bookkeeping beside a file (its ``.<name>.lock``
-        lock file, a ``.<name>.*.new`` write in progress) is left out: no node names it.
+        The filesystem store's own bookkeeping is left out: no node names it. That is
+        its lock folder at the root (``.rr-locks``), a ``.<name>.lock`` lock file an
+        older store kept beside a file, and a ``.<name>.*.new`` write in progress.
         """
-        # Every regular file under the root, less the store's lock and temporary files
+        # Every regular file under the root, less the store's lock folder, lock and temporary files
         root = Path(self._files_root)
-        found = [path for path in root.rglob('*') if path.is_file()]
+        found = [path for path in root.rglob('*') if path.is_file() and path.relative_to(root).parts[0] != '.rr-locks']
         own = [path for path in found if not (path.name.startswith('.') and path.name.endswith(('.lock', '.new')))]
         return sorted(path.relative_to(root) for path in own)
 

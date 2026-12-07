@@ -372,8 +372,15 @@ def content_store(monkeypatch, tmp_path):
 
 
 def _written(root):
-    """Physical files under the temp store root: relative posix path -> bytes."""
-    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*') if p.is_file()}
+    """Physical files under the temp store root: relative posix path -> bytes.
+
+    The filesystem store's own lock folder (``.rr-locks``, its lock files kept on purpose) holds no content.
+    """
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in root.rglob('*')
+        if p.is_file() and p.relative_to(root).parts[0] != '.rr-locks'
+    }
 
 
 @pytest.fixture
