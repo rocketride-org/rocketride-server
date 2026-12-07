@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import threading
+import types
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
@@ -991,10 +992,28 @@ async def test_a_versioned_write_and_a_versioned_delete_pass_the_sdks_enum(azure
     assert mock_blob.delete_blob.call_args.kwargs['match_condition'] == core.MatchConditions.IfNotModified
 
 
+def _mocked_azure_modules():
+    """The azure entries of sys.modules that are not real modules: what a test left behind in place of the SDK."""
+    return sorted(
+        name
+        for name, module in list(sys.modules.items())
+        if (name == 'azure' or name.startswith('azure.')) and not isinstance(module, types.ModuleType)
+    )
+
+
 @pytest.fixture
 def real_conditions(monkeypatch):
-    """The installed SDK's own header builders, beside a blob client that never dials (azure.core stays real)."""
+    """The installed SDK's own header builders, beside a blob client that never dials (azure.core stays real).
+
+    It takes the real modules explicitly: a mock another test left in sys.modules fails this test loudly, naming
+    the entry, instead of reaching the real builder as a mock condition.
+    """
+    leaked = _mocked_azure_modules()
+    if leaked:
+        pytest.fail(f'a mock stands in sys.modules for {leaked}: a test patched the azure SDK and did not restore it')
+    core = pytest.importorskip('azure.core')
     serialize = pytest.importorskip('azure.storage.blob._serialize')
+    assert serialize.MatchConditions is core.MatchConditions, 'the builder compares against the installed enum'
     mock_storage = MagicMock()
     monkeypatch.setitem(sys.modules, 'azure.storage.blob', mock_storage)
     mock_service, mock_blob = Mock(), Mock()
