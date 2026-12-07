@@ -23,45 +23,36 @@
  */
 
 /**
- * Monitor restore, retry and reconcile under random interleavings (R403), offline.
+ * Monitor restore, retry and the drain rule under random interleavings (R403), offline.
  *
  * A seeded generator drives a real RocketRideClient, over the fake browser
  * socket and fake timers, through random interleavings of the login replay,
  * retries, addMonitor, removeMonitor, clearAllMonitors, logout and login, with
- * every request answered in any order and some refused (final codes
- * included). A fake server keeps, per key, the type set of the last request it
- * processed, in the order the answers are released. When everything settles:
+ * every request committed in any order and any of them refused (final codes
+ * included), and an answer sometimes held back, to reach the client after
+ * answers the server committed later. Updates for one key overlap freely: adds of the same or different
+ * types, removes, a clear. A fake server keeps, per key, the type set of the
+ * last request it processed, in the order the answers are released. When
+ * everything settles:
  *
  * (a) the server's set equals the registry's set for every key;
  * (b) no monitor request is sent while no login is accepted: after a logout's deauth, or while a login is
  *     not yet answered, until the login is answered;
- * (c) no timer, retry or reconcile is left;
+ * (c) no timer, retry or request is left;
  * (d) every reference the registry holds has a caller behind it: each type's
  *     count is the successful adds less the removes (a remove gives up a
- *     reference a landed add holds, as an app's remove does), reset by a clear.
+ *     reference a landed add holds, as an app's remove does), reset by a clear
+ *     (an add still in flight when the clear starts holds nothing after it).
  *
  * Declared out of scope, so excluded by construction rather than by loosening
  * the assertion:
- * - EXPLICIT_VS_EXPLICIT ("5"): two explicit requests for one key in flight
- *   together can be finished in either order. No add or remove starts for a
- *   key while another explicit request for it (an add, a remove, or the
- *   clear's [] for it) is unanswered, and a clear's request is answered only
- *   while no add or remove is in flight, so a clear never reaches a key whose
- *   add is unanswered. An add or a remove may still come between a clear's
- *   per-key sends (N1). The one overlap generated is F77's: an add in flight,
- *   optionally a remove of its type (answered at once), another add of the
- *   same type, and the first add refused in the same step. A refused add
- *   changes nothing on the server, so the order of the two cannot matter.
- * - OPTIMISTIC_RECONCILE ("5"): a reconcile sent while an add is unanswered
- *   carries its types; refusing the add then leaves them on the server. An add
- *   is refused only when no restore, retry or reconcile for its key followed it.
- * - F76: a request that times out locally and commits late. No request
- *   timeout is set, and the clock does not move while a deauth is unanswered.
- * - NO_ROLLBACK: removeMonitor and clearAllMonitors keep their local change
- *   when refused (they always have); they are never refused here.
+ * - A request that times out locally and commits late. No request timeout is
+ *   set, and the clock does not move while a deauth is unanswered.
+ * - A remove issued before the caller's own add is answered: a remove here
+ *   gives up only a type a landed add holds.
  *
  * The stop rule is by design: a key whose restore was refused with a final
- * code, given up after six attempts, or whose reconcile was refused, is left
+ * code, given up after six attempts, or whose resync was refused, is left
  * until the next login or explicit update, and compared only once resynchronised.
  */
 
@@ -87,6 +78,9 @@ function generator(seed: number): () => number {
 	};
 }
 
+/** Which method sent a monitor request: an explicit call (add, remove, clear), or the SDK's own restore, retry or resync. */
+type Kind = 'add' | 'remove' | 'clear' | 'restore' | 'retry' | 'resync';
+
 /** What the driver knows about one request the client sent. */
 interface Sent {
 	seq: number;
@@ -94,9 +88,11 @@ interface Sent {
 	token?: string;
 	types: string[];
 	explicit: boolean;
-	kind?: 'add' | 'remove' | 'clear';
+	kind: Kind;
 	add: boolean;
-	followed: boolean;
+	/** The server committed it (its set is the server's, or it was refused). */
+	committed: boolean;
+	/** Its answer reached the client. */
 	answered: boolean;
 }
 
@@ -141,27 +137,51 @@ describe('monitor restore under random interleavings (R403)', () => {
 				if (at >= 0 && STOP_RULE_MARKERS.some((marker) => message.includes(marker))) stopped.add(message.slice(at + 8).split(' ')[0]);
 			},
 		});
-		const internals = client as unknown as { _monitorKeys: Map<string, Map<string, number>>; _monitorRetries: Map<string, unknown>; _monitorReconciles: Map<string, unknown>; _sendMonitorExplicit: (keyStr: string, key: unknown, types: string[]) => Promise<boolean> };
+		const internals = client as unknown as {
+			_monitorKeys: Map<string, Map<string, number>>;
+			_monitorRetries: Map<string, unknown>;
+			_monitorInFlight: Map<string, number>;
+			_sendMonitor: (keyStr: string, key: unknown, types: string[]) => Promise<boolean>;
+			_resyncMonitor: (keyStr: string, key: unknown, types: string[]) => Promise<void>;
+			_retryMonitorRestore: (keyStr: string, retry: unknown) => Promise<void>;
+		};
 
-		// Every explicit request is sent synchronously inside _sendMonitorExplicit; tag it there
-		let explicitKind: 'add' | 'remove' | 'clear' = 'clear';
-		const explicitSeqs = new Map<number, 'add' | 'remove' | 'clear'>();
-		const sendExplicit = internals._sendMonitorExplicit.bind(client);
-		internals._sendMonitorExplicit = (keyStr, key, types) => {
+		// Every monitor request is sent synchronously inside _sendMonitor; tag it there with the method that asked. An
+		// explicit call, a resync and a retry each set the kind around their synchronous start; a request with no kind
+		// set is a later key of a clear's loop ([] always) or of the login replay (never [])
+		let sending: Kind | null = null;
+		const kinds = new Map<number, Kind>();
+		const sendMonitor = internals._sendMonitor.bind(client);
+		internals._sendMonitor = (keyStr, key, types) => {
 			const before = LifecycleBrowserWebSocket.requests.length;
-			const kind = explicitKind;
-			explicitKind = 'clear';
-			const result = sendExplicit(keyStr, key, types);
-			for (const entry of LifecycleBrowserWebSocket.requests.slice(before)) explicitSeqs.set(entry.message.seq ?? -1, kind);
+			const kind: Kind = sending ?? (types.length === 0 ? 'clear' : 'restore');
+			sending = null;
+			const result = sendMonitor(keyStr, key, types);
+			for (const entry of LifecycleBrowserWebSocket.requests.slice(before)) kinds.set(entry.message.seq ?? -1, kind);
 			return result;
 		};
+		const as = <T>(kind: Kind, call: () => T): T => {
+			const outer = sending;
+			sending = kind;
+			try {
+				return call();
+			} finally {
+				sending = outer;
+			}
+		};
+		const resync = internals._resyncMonitor.bind(client);
+		internals._resyncMonitor = (keyStr, key, types) => as('resync', () => resync(keyStr, key, types));
+		const retryRestore = internals._retryMonitorRestore.bind(client);
+		internals._retryMonitorRestore = (keyStr, retry) => as('retry', () => retryRestore(keyStr, retry));
+		// What a clear resets: an add in flight when the clear starts holds nothing after it
+		let clears = 0;
 
 		const sent: Sent[] = [];
 		const server = new Map<string, string[]>();
 		let deauthWindow = false;
 		let authAnswered = false;
 		const violations: string[] = [];
-		// Explicit add/remove calls in flight, per key (two at once only in the F77 step)
+		// Explicit add/remove calls in flight, per key
 		const explicitInFlight = new Map<string, number>();
 		const enter = (key: string): void => {
 			explicitInFlight.set(key, (explicitInFlight.get(key) ?? 0) + 1);
@@ -187,8 +207,6 @@ describe('monitor restore under random interleavings (R403)', () => {
 			else held?.delete(type);
 		};
 		const modelHeld = (key: string): string[] => Array.from(model.get(key)?.keys() ?? []);
-		// Any explicit request for the key still unanswered (an add, a remove, a clear's [], the SDK's own resend)
-		const explicitPendingFor = (key: string): boolean => pending().some((item) => item.explicit && item.token === key);
 		let clearInFlight = false;
 		const calls: Promise<unknown>[] = [];
 		let session: Promise<unknown> = Promise.resolve();
@@ -197,24 +215,22 @@ describe('monitor restore under random interleavings (R403)', () => {
 		const scan = (): void => {
 			for (const entry of LifecycleBrowserWebSocket.requests.slice(sent.length)) {
 				const message = entry.message;
-				const kind = explicitSeqs.get(message.seq ?? -1);
+				const kind = kinds.get(message.seq ?? -1) ?? 'restore';
 				const item: Sent = {
 					seq: message.seq ?? -1,
 					command: message.command ?? '',
 					token: message.arguments?.token as string | undefined,
 					types: (message.arguments?.types as string[] | undefined) ?? [],
-					explicit: kind !== undefined,
+					explicit: kind === 'add' || kind === 'remove' || kind === 'clear',
 					kind,
 					add: kind === 'add',
-					followed: false,
+					committed: false,
 					answered: false,
 				};
 				if (item.command === 'deauth') deauthWindow = true;
 				else if (item.command === 'rrext_monitor' && deauthWindow) violations.push(`#${item.seq} ${item.token} ${JSON.stringify(item.types)} sent after the deauth`);
-				if (item.command === 'rrext_monitor' && !item.explicit) {
-					for (const other of sent) if (other.add && !other.answered && other.token === item.token) other.followed = true;
-				}
-				trace.push(`send #${item.seq} ${item.command}${item.token ? ` ${item.token} ${JSON.stringify(item.types)}` : ''}${item.explicit ? ` explicit ${kind}` : ''}`);
+				const via = item.command !== 'rrext_monitor' ? '' : item.explicit ? ` explicit ${kind}` : ` ${kind}`;
+				trace.push(`send #${item.seq} ${item.command}${item.token ? ` ${item.token} ${JSON.stringify(item.types)}` : ''}${via}`);
 				sent.push(item);
 			}
 		};
@@ -224,12 +240,39 @@ describe('monitor restore under random interleavings (R403)', () => {
 		};
 		const socket = (): LifecycleBrowserWebSocket => LifecycleBrowserWebSocket.instances[LifecycleBrowserWebSocket.instances.length - 1];
 		const pending = (): Sent[] => sent.filter((item) => !item.answered);
-		// A deauth is processed only after every request sent before it; a clear's request only while no add or remove is in flight
-		const releasable = (): Sent[] =>
-			pending().filter((item) => (item.command !== 'deauth' || !pending().some((other) => other.seq < item.seq)) && (item.kind !== 'clear' || explicitInFlight.size === 0));
-		const clearPendingFor = (key: string): boolean => pending().some((item) => item.kind === 'clear' && item.token === key);
+		// A deauth is processed only after every request sent before it
+		const uncommitted = (): Sent[] => sent.filter((item) => !item.committed);
+		const releasable = (): Sent[] => uncommitted().filter((item) => item.command !== 'deauth' || !uncommitted().some((other) => other.seq < item.seq));
+		// Committed requests whose answer is held back: the server answers them later, after answers it committed after them
+		const late: Array<{ item: Sent; refuse: boolean; code?: string }> = [];
 		const message = (item: Sent): import('../src/client').DAPMessage => LifecycleBrowserWebSocket.requests.find((entry) => entry.message.seq === item.seq)!.message;
-		const release = (item: Sent, refuse = false, code?: string): void => {
+		// The server's answer reaching the client
+		const deliver = (item: Sent, refuse: boolean, code?: string): void => {
+			item.answered = true;
+			if (refuse) {
+				socket().respond(message(item), {}, false, code ? { code } : {});
+				trace.push(`refuse #${item.seq} ${item.token}${code ? ` ${code}` : ''}`);
+			} else {
+				socket().respond(message(item), {});
+				trace.push(`answer #${item.seq} ${item.token} ${JSON.stringify(item.types)}`);
+			}
+		};
+		// The server commits the request; a monitor request's answer may be held back (later) and delivered out of order
+		const release = (item: Sent, refuse = false, code?: string, later = false): void => {
+			item.committed = true;
+			if (item.command === 'rrext_monitor') {
+				if (!refuse) {
+					server.set(item.token ?? '', item.types);
+					// An explicit request processed: the server holds what the registry asked for the key, so the stop rule's
+					// mark (set before this, in release order) goes. A key a clear skipped keeps its mark
+					if (item.explicit) stopped.delete(`t:${item.token}`);
+				}
+				if (later) {
+					late.push({ item, refuse, code });
+					trace.push(`commit #${item.seq} ${item.token}${refuse ? ' (refused)' : ` ${JSON.stringify(item.types)}`}, answer held back`);
+				} else deliver(item, refuse, code);
+				return;
+			}
 			item.answered = true;
 			if (item.command === 'auth') {
 				authAnswered = true;
@@ -242,24 +285,9 @@ describe('monitor restore under random interleavings (R403)', () => {
 				server.clear();
 				socket().respond(message(item), {});
 				trace.push(`answer #${item.seq} deauth`);
-			} else if (refuse) {
-				socket().respond(message(item), {}, false, code ? { code } : {});
-				trace.push(`refuse #${item.seq} ${item.token}${code ? ` ${code}` : ''}`);
-			} else {
-				server.set(item.token ?? '', item.types);
-				// An explicit request processed: the server holds what the registry asked for the key, so the stop rule's
-				// mark (set before this, in release order) goes. A key a clear skipped keeps its mark
-				if (item.explicit) stopped.delete(`t:${item.token}`);
-				socket().respond(message(item), {});
-				trace.push(`answer #${item.seq} ${item.token} ${JSON.stringify(item.types)}`);
 			}
 		};
-		const mayRefuse = (item: Sent): boolean => {
-			if (item.command !== 'rrext_monitor') return false;
-			if (item.explicit && !item.add) return false; // NO_ROLLBACK
-			if (item.add) return !item.followed; // OPTIMISTIC_RECONCILE
-			return true;
-		};
+		const mayRefuse = (item: Sent): boolean => item.command === 'rrext_monitor';
 		const track = (promise: Promise<unknown>, done: () => void): void => {
 			calls.push(
 				promise.then(
@@ -284,6 +312,49 @@ describe('monitor restore under random interleavings (R403)', () => {
 			);
 		};
 
+		// An app's add: its references count once it lands, unless a clear started while it was in flight
+		const doAdd = (key: string, types: string[], note = ''): void => {
+			enter(key);
+			addTypes.set(key, types);
+			trace.push(`add ${key} ${JSON.stringify(types)}${note}`);
+			const epoch = clears;
+			track(
+				as('add', () => client.addMonitor({ token: key }, types)).then(() => {
+					if (epoch === clears) modelAdd(key, types);
+				}),
+				() => {
+					leave(key);
+					if (!explicitInFlight.has(key)) addTypes.delete(key);
+				}
+			);
+			scan();
+		};
+		// (d): an app's remove gives up a reference a landed add holds
+		const doRemove = (key: string, type: string, note = ''): void => {
+			enter(key);
+			modelRemove(key, type);
+			trace.push(`remove ${key} ${JSON.stringify([type])}${note}`);
+			track(
+				as('remove', () => client.removeMonitor({ token: key }, [type])),
+				() => leave(key)
+			);
+			scan();
+		};
+		const doClear = (note = ''): void => {
+			clearInFlight = true;
+			clears += 1;
+			model.clear();
+			trace.push(`clear${note}`);
+			track(
+				as('clear', () => client.clearAllMonitors()),
+				() => {
+					clearInFlight = false;
+				}
+			);
+			scan();
+		};
+		const newest = (kind: Kind, key: string): Sent | undefined => sent.filter((item) => item.kind === kind && !item.committed && item.token === key).pop();
+
 		// Monitors exist before the first login
 		for (const key of KEYS) {
 			if (rng() >= 0.8) continue;
@@ -300,75 +371,75 @@ describe('monitor restore under random interleavings (R403)', () => {
 			const live = authAnswered && !deauthWindow;
 			const roll = rng();
 			const key = pick(KEYS);
-			if (roll < 0.15 && live && !explicitInFlight.has(key) && !explicitPendingFor(key)) {
-				const types = [pick(TYPES)];
-				enter(key);
-				addTypes.set(key, types);
-				trace.push(`add ${key} ${JSON.stringify(types)}`);
-				explicitKind = 'add';
-				track(
-					client.addMonitor({ token: key }, types).then(() => modelAdd(key, types)),
-					() => {
-						leave(key);
-						if (!explicitInFlight.has(key)) addTypes.delete(key);
-					}
-				);
-			} else if (roll < 0.22 && live && !explicitInFlight.has(key) && !explicitPendingFor(key)) {
-				// (d): a remove gives up a reference a landed add holds
+			if (roll < 0.15 && live) {
+				// Any add, whatever else for the key is in flight: adds of the same or different types overlap
+				doAdd(key, [pick(TYPES)]);
+			} else if (roll < 0.22 && live) {
 				const held = modelHeld(key);
-				if (held.length > 0) {
-					const types = [pick(held)];
-					enter(key);
-					modelRemove(key, types[0]);
-					trace.push(`remove ${key} ${JSON.stringify(types)}`);
-					explicitKind = 'remove';
-					track(client.removeMonitor({ token: key }, types), () => {
-						leave(key);
-					});
+				if (held.length > 0) doRemove(key, pick(held));
+			} else if (roll < 0.25 && live && !clearInFlight) {
+				const held = Array.from(internals._monitorKeys.keys());
+				const variant = held.length >= 2 ? rng() : 1;
+				const emptying = variant < 0.2;
+				const putBack = variant >= 0.2 && variant < 0.4;
+				doClear(emptying ? ', with a remove that empties a later key refused' : putBack ? ', with an add that puts a later key back refused' : '');
+				if (putBack || emptying) {
+					// While the clear's [] for the first key is unanswered, the later key is added again; the clear then
+					// reaches it and skips it. Either the add is refused, or it lands and a remove empties the key and is refused
+					const later = held[1].slice(2);
+					const type = pick(TYPES);
+					await settle();
+					doAdd(later, [type]);
+					const add = newest('add', later);
+					const first = newest('clear', held[0].slice(2));
+					if (emptying) {
+						if (add) release(add);
+						await settle();
+						if (modelHeld(later).includes(type)) {
+							doRemove(later, type);
+							const removal = newest('remove', later);
+							if (first) release(first);
+							await settle();
+							if (removal) release(removal, true);
+						}
+					} else {
+						if (first) release(first);
+						await settle();
+						if (add) release(add, true);
+					}
 				}
-			} else if (roll < 0.25 && live && explicitInFlight.size === 0 && !clearInFlight && !pending().some((item) => item.explicit)) {
-				clearInFlight = true;
-				model.clear();
-				trace.push('clear');
-				track(client.clearAllMonitors(), () => {
-					clearInFlight = false;
-				});
-			} else if (roll < 0.29 && live && explicitInFlight.get(key) === 1 && addTypes.has(key) && !clearPendingFor(key)) {
-				// F77: the add in flight is refused while a later add of its type is in flight; N2: after that add
+			} else if (roll < 0.29 && live && explicitInFlight.get(key) === 1 && addTypes.has(key)) {
+				// An add in flight is refused while a later add of its type is in flight; or, after that later add
 				// landed and a remove gave up a reference (it must give up the landed add's, never the first's)
-				const first = sent.find((item) => item.add && !item.answered && item.token === key);
-				if (first && mayRefuse(first)) {
+				const first = newest('add', key);
+				if (first) {
 					const type = (addTypes.get(key) ?? [])[0];
-					const n2 = rng() < 0.5;
-					trace.push(`${n2 ? 'N2' : 'F77'} ${key} ${type}`);
-					enter(key);
-					explicitKind = 'add';
-					track(
-						client.addMonitor({ token: key }, [type]).then(() => modelAdd(key, [type])),
-						() => leave(key)
-					);
-					scan();
-					if (n2) {
-						const second = sent.find((item) => item.add && !item.answered && item.token === key && item.seq > first.seq);
-						if (second) release(second);
+					const landed = rng() < 0.5;
+					trace.push(`${landed ? 'second add lands, then a remove' : 'second add'} ${key} ${type}`);
+					doAdd(key, [type]);
+					if (landed) {
+						const second = newest('add', key);
+						if (second && second !== first) release(second);
 						await settle();
 						if (modelHeld(key).includes(type)) {
-							enter(key);
-							modelRemove(key, type);
-							explicitKind = 'remove';
-							track(client.removeMonitor({ token: key }, [type]), () => leave(key));
-							scan();
-							const removal = sent.find((item) => item.kind === 'remove' && !item.answered && item.token === key);
+							doRemove(key, type);
+							const removal = newest('remove', key);
 							if (removal) release(removal);
 							await settle();
 						}
 					}
-					if (!first.answered && mayRefuse(first)) {
+					if (!first.answered) {
 						release(first, true);
-						// The SDK's resend of the key's set after the rollback (N2), answered in the same step
 						await settle();
-						const resend = sent.find((item) => item.explicit && !item.answered && item.token === key && item.seq > first.seq);
-						if (resend && n2) release(resend);
+						// The key drained: the SDK's resync, which a newer add may overtake (the server finishing the resync last)
+						const resync = newest('resync', key);
+						if (resync && rng() < 0.5) {
+							doAdd(key, [pick(TYPES)], ' (overtakes the resync)');
+							const later = newest('add', key);
+							if (later) release(later);
+							await settle();
+							release(resync);
+						}
 					}
 				}
 			} else if (roll < 0.32 && sessionDone && live && explicitInFlight.size === 0) {
@@ -381,41 +452,28 @@ describe('monitor restore under random interleavings (R403)', () => {
 				});
 			} else if (roll < 0.35 && sessionDone && !authAnswered) {
 				login();
-			} else if (roll < 0.38 && !live && !explicitInFlight.has(key) && !explicitPendingFor(key) && !clearInFlight) {
-				// an explicit call while no login is accepted (logged out, or a login not yet answered): it records
+			} else if (roll < 0.38 && !live) {
+				// An explicit call while no login is accepted (logged out, or a login not yet answered): it records
 				// locally and sends nothing; the next accepted login's replay sends the set
 				const kind = pick(['add', 'remove', 'clear']);
-				if (kind === 'add') {
-					const types = [pick(TYPES)];
-					enter(key);
-					trace.push(`add ${key} ${JSON.stringify(types)} (no login)`);
-					explicitKind = 'add';
-					track(client.addMonitor({ token: key }, types).then(() => modelAdd(key, types)), () => leave(key));
-				} else if (kind === 'remove' && modelHeld(key).length > 0) {
-					const types = [pick(modelHeld(key))];
-					enter(key);
-					modelRemove(key, types[0]);
-					trace.push(`remove ${key} ${JSON.stringify(types)} (no login)`);
-					explicitKind = 'remove';
-					track(client.removeMonitor({ token: key }, types), () => leave(key));
-				} else if (kind === 'clear' && explicitInFlight.size === 0 && !pending().some((item) => item.explicit)) {
-					clearInFlight = true;
-					model.clear();
-					trace.push('clear (no login)');
-					track(client.clearAllMonitors(), () => {
-						clearInFlight = false;
-					});
-				}
+				if (kind === 'add') doAdd(key, [pick(TYPES)], ' (no login)');
+				else if (kind === 'remove' && modelHeld(key).length > 0) doRemove(key, pick(modelHeld(key)), ' (no login)');
+				else if (kind === 'clear' && !clearInFlight) doClear(' (no login)');
 			} else if (roll < 0.48 && !sent.some((item) => item.command === 'deauth' && !item.answered)) {
 				const ms = pick([500, 1_000, 4_000, 30_000]);
 				trace.push(`tick ${ms}`);
 				jest.advanceTimersByTime(ms);
 			} else {
 				const open = releasable();
-				if (open.length > 0) {
+				if (late.length > 0 && (open.length === 0 || rng() < 0.4)) {
+					// A held-back answer reaches the client, after answers the server committed later
+					const [held] = late.splice(Math.floor(rng() * late.length), 1);
+					deliver(held.item, held.refuse, held.code);
+				} else if (open.length > 0) {
 					const item = pick(open);
-					if (mayRefuse(item) && rng() < 0.3) release(item, true, rng() < 0.15 ? 'TASK_NOT_REGISTERED' : undefined);
-					else release(item);
+					const later = rng() < 0.3;
+					if (mayRefuse(item) && rng() < 0.3) release(item, true, rng() < 0.15 ? 'TASK_NOT_REGISTERED' : undefined, later);
+					else release(item, false, undefined, later);
 				}
 			}
 			await settle();
@@ -424,14 +482,17 @@ describe('monitor restore under random interleavings (R403)', () => {
 		// Settle: log in if logged out, then answer everything with success until nothing is left
 		for (let round = 0; round < 300; round += 1) {
 			const open = releasable();
-			if (open.length > 0) release(open[0]);
+			if (late.length > 0) {
+				const held = late.shift()!;
+				deliver(held.item, held.refuse, held.code);
+			} else if (open.length > 0) release(open[0]);
 			else if (sessionDone && !authAnswered) login();
 			else {
 				trace.push('tick 60000 (settle)');
 				jest.advanceTimersByTime(60_000);
 			}
 			await settle();
-			const busy = pending().length > 0 || internals._monitorRetries.size > 0 || internals._monitorReconciles.size > 0 || !sessionDone || explicitInFlight.size > 0 || clearInFlight;
+			const busy = pending().length > 0 || internals._monitorRetries.size > 0 || internals._monitorInFlight.size > 0 || !sessionDone || explicitInFlight.size > 0 || clearInFlight;
 			if (!busy && authAnswered && jest.getTimerCount() === 0) break;
 		}
 		await Promise.all(calls);
@@ -440,7 +501,7 @@ describe('monitor restore under random interleavings (R403)', () => {
 		const fail = (what: string): string => `seed ${seed}: ${what}\n${trace.map((line) => `  ${line}`).join('\n')}`;
 		let failure: string | null = null;
 		if (pending().length > 0) failure = fail(`requests left unanswered: ${pending().map((item) => item.seq).join(', ')}`);
-		else if (jest.getTimerCount() > 0 || internals._monitorRetries.size > 0 || internals._monitorReconciles.size > 0) failure = fail(`left behind: ${jest.getTimerCount()} timers, ${internals._monitorRetries.size} retries, ${internals._monitorReconciles.size} reconciles`);
+		else if (jest.getTimerCount() > 0 || internals._monitorRetries.size > 0 || internals._monitorInFlight.size > 0) failure = fail(`left behind: ${jest.getTimerCount()} timers, ${internals._monitorRetries.size} retries, ${internals._monitorInFlight.size} keys with requests in flight`);
 		else if (violations.length > 0) failure = fail(violations.join('; '));
 		else {
 			// (d): every reference the registry holds has a caller behind it

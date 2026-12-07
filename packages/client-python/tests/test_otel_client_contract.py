@@ -120,6 +120,40 @@ def offline_client(**kwargs) -> RocketRideClient:
     return client
 
 
+@pytest.mark.asyncio
+async def test_the_connect_the_bridge_uses_lets_its_monitor_subscription_go_out():
+    """
+    The bridge connects with ``client.connect()`` (attach, then login), at startup and on every reconnect.
+
+    The login's answer is what lets monitor requests go out; without it the bridge's add_monitor would only
+    record locally, and the bridge would see no events. Only the socket is stubbed: connect, login and the
+    event mixin's on_connected run for real.
+    """
+    client = RocketRideClient(uri='http://localhost:5565', auth='TESTKEY')
+    sent = []
+
+    async def attach(timeout=None):
+        return None
+
+    async def request(message, timeout=None):
+        return {'success': True, 'body': {}}
+
+    async def fake_call(command, **kwargs):
+        sent.append((command, kwargs))
+        return {}
+
+    client.attach = attach
+    client.is_attached = lambda: True
+    client.request = request
+    client.call = fake_call
+    client.is_connected = lambda: True
+    assert client._monitor_session_live is False
+    await client.connect()
+    assert client._monitor_session_live is True
+    await client.add_monitor(dict(MONITOR_KEY), list(MONITOR_TYPES))
+    assert [command for command, _ in sent] == ['rrext_monitor']
+
+
 def event_envelope(event: str, body: dict, seq: int = 0) -> dict:
     """One DAP event envelope in the shape the SDK receives off the socket."""
     return {'type': 'event', 'event': event, 'seq': seq, 'body': body}

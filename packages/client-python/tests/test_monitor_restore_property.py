@@ -20,49 +20,37 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Monitor restore, retry and reconcile under random interleavings (R403) — no server required.
+"""Monitor restore, retry and the drain rule under random interleavings (R403) — no server required.
 
 A seeded generator drives the event mixin through random interleavings of
 the login replay, retries, add_monitor, remove_monitor, clear_all_monitors,
-logout and login, with every request answered in any order and some refused
-(final codes included). A fake server keeps, per key, the type set of the
-last request it processed, in the order the answers are released. When
-everything settles, three properties hold:
+logout and login, with every request committed in any order and any of them
+refused (final codes included), and an answer sometimes held back, to reach
+the client after answers the server committed later. Updates for one key overlap freely: adds of
+the same or different types, removes, a clear. A fake server keeps, per key,
+the type set of the last request it processed, in the order the answers are
+released. When everything settles, four properties hold:
 
 (a) the server's set equals the registry's set for every key;
 (b) no monitor request is sent while no login is accepted: after a logout's
     deauth, or while a login is not yet answered, until the login is answered;
-(c) no retry, reconcile or explicit call is left running;
+(c) no retry, request or explicit call is left running;
 (d) every reference the registry holds has a caller behind it: each type's
     count is the successful adds less the removes (a remove gives up a
-    reference a landed add holds, as an app's remove does), reset by a clear.
+    reference a landed add holds, as an app's remove does), reset by a clear
+    (an add still in flight when the clear starts holds nothing after it).
 
 Declared out of scope, so excluded by construction rather than by loosening
 the assertion:
 
-- EXPLICIT_VS_EXPLICIT (the class tracked as "5"): two explicit requests for
-  one key in flight together can be finished by the server in either order.
-  The generator never starts an add or remove for a key while another
-  explicit request for it (an add, a remove, or the clear's [] for it) is
-  unanswered, and answers a clear's request only while no add or remove is
-  in flight, so a clear never reaches a key whose add is unanswered. An add
-  or a remove may still come between a clear's per-key sends (N1). The one
-  overlap generated is F77's: an add in flight, optionally a remove of its
-  type (answered at once, and only while that add is the type's sole
-  holder), another add of the same type, and the first add refused. A
-  refused add changes nothing on the server, so the order cannot matter.
-- OPTIMISTIC_RECONCILE (also "5"): a reconcile sent while an add is
-  unanswered carries the add's types; if the add is then refused the server
-  keeps them. The generator refuses an add only when no restore, retry or
-  reconcile for its key went out after it.
-- F76: a request that times out locally and commits late. Requests here
-  have no timeout.
-- NO_ROLLBACK: remove_monitor and clear_all_monitors keep their local change
-  when refused (they always have). The generator never refuses them.
+- A request that times out locally and commits late. Requests here have no
+  timeout.
+- A remove issued before the caller's own add is answered: a remove here
+  gives up only a type a landed add holds.
 
 The stop rule is by design, not out of scope: a key whose restore was
-refused with a final code, given up after six attempts, or whose reconcile
-was refused, is reported and left until the next login or explicit update.
+refused with a final code, given up after six attempts, or whose resync was
+refused, is reported and left until the next login or explicit update.
 Such a key is compared only once one of those has resynchronised it.
 """
 
@@ -80,7 +68,8 @@ TYPES = ('a', 'b', 'c')
 STEPS = 40
 STOP_RULE_MARKERS = ('asking again cannot help', 'giving up until the next login', 'was not reconciled')
 
-# Which explicit call (add, remove, clear) the current task is running, if any; every request it sends is explicit
+# Which explicit call (add, remove, clear) the current task is running, or 'resync' in a resync's task; None in a
+# restore's or a retry's
 _EXPLICIT = contextvars.ContextVar('explicit', default=None)
 
 
@@ -103,7 +92,6 @@ class _Request:
         self.explicit = explicit
         self.add = add
         self.kind = kind
-        self.followed = False
         self.future = asyncio.get_running_loop().create_future()
 
 
@@ -119,14 +107,17 @@ class _Harness(EventMixin):
         self._monitor_resyncs = set()
         self._monitor_retries = {}
         self._monitor_restore_generation = 0
-        self._monitor_sends = {}
-        self._monitor_landed = {}
         self._monitor_session = 0
-        self._monitor_reconciles = {}
+        self._monitor_acked = {}
+        self._monitor_in_flight = {}
+        self._monitor_overlapped = set()
         self._connect_subscribers = []
         self._authenticated = False
         self.rng = rng
+        # Requests the server has not committed yet
         self.pending = []
+        # Committed requests whose answer is held back: (request, result), delivered later and out of order
+        self.late = []
         self.sent = 0
         self.server = {}
         self.server_authenticated = False
@@ -140,14 +131,16 @@ class _Harness(EventMixin):
         # (d): the references callers hold, per key and type: successful adds less removes
         self.model = {}
         self.clear_in_flight = False
+        # How many clears started: an add in flight when one starts holds nothing after it
+        self.clears = 0
         self.tick = asyncio.Event()
         self.trace = []
 
-    def _resync_monitor(self, *args):
-        """The SDK's resend after a refused add's rollback (N2), tagged as such (never refused here)."""
-        token = _EXPLICIT.set('resend')
+    def _monitor_drained(self, *args):
+        """The drain check; a resync task it starts inherits the 'resync' tag, never the explicit call's."""
+        token = _EXPLICIT.set('resync')
         try:
-            super()._resync_monitor(*args)
+            super()._monitor_drained(*args)
         finally:
             _EXPLICIT.reset(token)
 
@@ -175,19 +168,14 @@ class _Harness(EventMixin):
     async def call(self, command, **kwargs):
         self.sent += 1
         token = kwargs.get('token')
-        explicit = _EXPLICIT.get()
-        request = _Request(
-            self.sent, command, token, list(kwargs.get('types', [])), explicit is not None, explicit == 'add', explicit
-        )
-        if not request.explicit:
-            # OPTIMISTIC_RECONCILE: an unanswered add for this key is now followed by a non-explicit request
-            for other in self.pending:
-                if other.add and other.token == token:
-                    other.followed = True
+        kind = _EXPLICIT.get()
+        explicit = kind in ('add', 'remove', 'clear')
+        request = _Request(self.sent, command, token, list(kwargs.get('types', [])), explicit, kind == 'add', kind)
         if self.deauth_sent is not None:
             self.violations.append(f'request {self.sent} ({command} {token} {request.types}) sent after the deauth')
         self.pending.append(request)
-        self.trace.append(f'send #{request.number} {token} {request.types}{" explicit" if request.explicit else ""}')
+        via = f' explicit {kind}' if explicit else f' {kind or "restore/retry"}'
+        self.trace.append(f'send #{request.number} {token} {request.types}{via}')
         answer = await request.future
         if answer is not True:
             raise _Refusal(answer)
@@ -211,8 +199,10 @@ async def _explicit(harness, kind, key, types):
     _EXPLICIT.set(kind)
     try:
         if kind == 'add':
+            clears = harness.clears
             await harness.add_monitor({'token': key}, types)
-            harness.model_add(key, types)
+            if clears == harness.clears:
+                harness.model_add(key, types)
         else:
             await harness.remove_monitor({'token': key}, types)
     except _Refusal:
@@ -235,35 +225,31 @@ async def _clear(harness):
 
 
 def _releasable(harness):
-    """The requests whose answer may be released now.
-
-    A deauth only once every request sent before it is answered; a clear's
-    request only while no add or remove is in flight.
-    """
-    out = []
-    for request in harness.pending:
-        if request.command == 'deauth' and any(
-            other.number < request.number for other in harness.pending if other is not request
-        ):
-            continue
-        if request.kind == 'clear' and harness.explicit_in_flight:
-            continue
-        out.append(request)
-    return out
+    """The requests whose answer may be released now: a deauth only once every request sent before it is answered."""
+    return [
+        request
+        for request in harness.pending
+        if request.command != 'deauth'
+        or not any(other.number < request.number for other in harness.pending if other is not request)
+    ]
 
 
-def _explicit_pending_for(harness, key):
-    """Whether any explicit request for the key is unanswered (an add, a remove, a clear's [], the SDK's resend)."""
-    return any(request.explicit and request.token == key for request in harness.pending)
+def _newest(harness, kind, key):
+    """The newest unanswered request of this kind for the key."""
+    return next((r for r in reversed(harness.pending) if r.kind == kind and r.token == key), None)
 
 
-def _clear_pending_for(harness, key):
-    """Whether the clear's [] for this key is unanswered."""
-    return any(request.kind == 'clear' and request.token == key for request in harness.pending)
+def _deliver(harness, request, result):
+    """The server's answer reaching the client."""
+    request.future.set_result(result)
+    if result is True:
+        harness.trace.append(f'answer #{request.number} {request.token} {request.types}')
+    else:
+        harness.trace.append(f'refuse #{request.number} {request.token}{" " + result if result else ""}')
 
 
-def _release(harness, request, refuse=False, code=None):
-    """The fake server processes one request, in release order."""
+def _release(harness, request, refuse=False, code=None, later=False):
+    """The fake server commits one request, in release order; a monitor request's answer may be held back."""
     harness.pending.remove(request)
     if request.command == 'deauth':
         harness.server_authenticated = False
@@ -277,29 +263,30 @@ def _release(harness, request, refuse=False, code=None):
         request.future.set_result(True)
         harness.trace.append(f'answer #{request.number} auth')
         return
-    if refuse:
-        request.future.set_result(code)
-        harness.trace.append(f'refuse #{request.number} {request.token}{" " + code if code else ""}')
-        return
-    harness.server[request.token] = list(request.types)
-    if request.explicit:
-        # An explicit request processed: the server holds what the registry asked for the key, so the stop
-        # rule's mark (set before this, in release order) goes. A key a clear skipped keeps its mark
-        harness.stopped.discard(f't:{request.token}')
-    request.future.set_result(True)
-    harness.trace.append(f'answer #{request.number} {request.token} {request.types}')
+    if not refuse:
+        harness.server[request.token] = list(request.types)
+        if request.explicit:
+            # An explicit request processed: the server holds what the registry asked for the key, so the stop
+            # rule's mark (set before this, in release order) goes. A key a clear skipped keeps its mark
+            harness.stopped.discard(f't:{request.token}')
+    result = code if refuse else True
+    if later:
+        harness.late.append((request, result))
+        what = ' (refused)' if refuse else f' {request.types}'
+        harness.trace.append(f'commit #{request.number} {request.token}{what}, answer held back')
+    else:
+        _deliver(harness, request, result)
+
+
+def _deliver_late(harness, index):
+    """A held-back answer reaches the client, after answers the server committed later."""
+    request, result = harness.late.pop(index)
+    _deliver(harness, request, result)
 
 
 def _may_refuse(harness, request):
-    """Whether the generator may refuse this request without stepping into a declared out-of-scope case."""
-    if request.command in ('auth', 'deauth'):
-        return False
-    if request.explicit and not request.add:
-        return False  # NO_ROLLBACK
-    if request.add:
-        # OPTIMISTIC_RECONCILE: no restore, retry or reconcile for the key went out after the add
-        return not request.followed
-    return True
+    """Whether the generator may refuse this request: any monitor request."""
+    return request.command not in ('auth', 'deauth')
 
 
 async def _login(harness):
@@ -351,131 +338,114 @@ async def _run_case(seed):
     session_task = asyncio.ensure_future(_login(harness))
     await _settle_tasks()
 
+    def add(key, types, note=''):
+        """An app's add, whatever else for the key is in flight."""
+        harness.explicit_in_flight[key] = harness.explicit_in_flight.get(key, 0) + 1
+        harness.add_types[key] = types
+        harness.trace.append(f'add {key} {types}{note}')
+        tasks.append(asyncio.ensure_future(_explicit(harness, 'add', key, types)))
+
+    def remove(key, type_, note=''):
+        """(d): an app's remove gives up a reference a landed add holds."""
+        harness.explicit_in_flight[key] = harness.explicit_in_flight.get(key, 0) + 1
+        harness.model_remove(key, type_)
+        harness.trace.append(f'remove {key} {[type_]}{note}')
+        tasks.append(asyncio.ensure_future(_explicit(harness, 'remove', key, [type_])))
+
+    def clear(note=''):
+        harness.clear_in_flight = True
+        harness.clears += 1
+        harness.model.clear()
+        harness.trace.append(f'clear{note}')
+        tasks.append(asyncio.ensure_future(_clear(harness)))
+
     for _ in range(STEPS):
         authenticated = harness.server_authenticated and harness._authenticated and harness.deauth_sent is None
         roll = rng.random()
         key = rng.choice(KEYS)
-        if (
-            roll < 0.15
-            and authenticated
-            and key not in harness.explicit_in_flight
-            and not _explicit_pending_for(harness, key)
-        ):
-            types = [rng.choice(TYPES)]
-            harness.explicit_in_flight[key] = 1
-            harness.add_types[key] = types
-            harness.trace.append(f'add {key} {types}')
-            tasks.append(asyncio.ensure_future(_explicit(harness, 'add', key, types)))
-        elif (
-            roll < 0.22
-            and authenticated
-            and key not in harness.explicit_in_flight
-            and not _explicit_pending_for(harness, key)
-        ):
-            # (d): a remove gives up a reference a landed add holds
+        if roll < 0.15 and authenticated:
+            # Adds of the same or different types overlap
+            add(key, [rng.choice(TYPES)])
+        elif roll < 0.22 and authenticated:
             held = list(harness.model.get(key, {}))
             if held:
-                types = [rng.choice(held)]
-                harness.explicit_in_flight[key] = 1
-                harness.model_remove(key, types[0])
-                harness.trace.append(f'remove {key} {types}')
-                tasks.append(asyncio.ensure_future(_explicit(harness, 'remove', key, types)))
-        elif (
-            roll < 0.27
-            and authenticated
-            and harness.explicit_in_flight.get(key) == 1
-            and key in harness.add_types
-            and not _clear_pending_for(harness, key)
-        ):
-            # F77: the add in flight is refused while a later add of its type is in flight; N2: after that add
+                remove(key, rng.choice(held))
+        elif roll < 0.27 and authenticated and harness.explicit_in_flight.get(key) == 1 and key in harness.add_types:
+            # An add in flight is refused while a later add of its type is in flight; or, after that later add
             # landed and a remove gave up a reference (it must give up the landed add's, never the first's)
-            first = next((r for r in harness.pending if r.add and r.token == key), None)
-            if first is not None and _may_refuse(harness, first):
+            first = _newest(harness, 'add', key)
+            if first is not None:
                 type_ = harness.add_types[key][0]
-                n2 = rng.random() < 0.5
-                harness.trace.append(f'{"N2" if n2 else "F77"} {key} {type_}')
-                harness.explicit_in_flight[key] = harness.explicit_in_flight.get(key, 0) + 1
-                tasks.append(asyncio.ensure_future(_explicit(harness, 'add', key, [type_])))
+                landed = rng.random() < 0.5
+                harness.trace.append(f'{"second add lands, then a remove" if landed else "second add"} {key} {type_}')
+                add(key, [type_])
                 await asyncio.sleep(0)
-                if n2:
-                    second = next(
-                        (r for r in harness.pending if r.add and r.token == key and r.number > first.number), None
-                    )
-                    if second is not None:
+                if landed:
+                    second = _newest(harness, 'add', key)
+                    if second is not None and second is not first:
                         _release(harness, second)
                     await _settle_tasks()
                     if harness.model.get(key, {}).get(type_, 0) > 0:
-                        harness.explicit_in_flight[key] = harness.explicit_in_flight.get(key, 0) + 1
-                        harness.model_remove(key, type_)
-                        tasks.append(asyncio.ensure_future(_explicit(harness, 'remove', key, [type_])))
+                        remove(key, type_)
                         await asyncio.sleep(0)
-                        removal = next((r for r in harness.pending if r.kind == 'remove' and r.token == key), None)
+                        removal = _newest(harness, 'remove', key)
                         if removal is not None:
                             _release(harness, removal)
                         await _settle_tasks()
-                # Refused only while still refusable (no restore, retry or reconcile carried its type meanwhile)
-                if first in harness.pending and _may_refuse(harness, first):
-                    # F1: a logout, a clear or another add may run in the gap between the refused add's rollback
-                    # and its resend's first step (woken in the same loop turn, after the refusal is handled)
-                    gap = None
-                    if n2 and rng.random() < 0.5 and session_task.done() and set(harness.explicit_in_flight) <= {key}:
-                        gap = rng.choice(['logout', 'clear', 'add'])
-                        if gap == 'clear' and harness.clear_in_flight:
-                            gap = None
-                    ready = asyncio.Event()
-                    if gap is not None:
-                        harness.trace.append(f'gap {gap}')
-                        if gap == 'logout':
-
-                            async def gap_logout():
-                                await ready.wait()
-                                await _logout(harness)
-
-                            session_task = asyncio.ensure_future(gap_logout())
-                        elif gap == 'clear':
-                            harness.clear_in_flight = True
-
-                            async def gap_clear():
-                                await ready.wait()
-                                harness.model.clear()
-                                await _clear(harness)
-
-                            tasks.append(asyncio.ensure_future(gap_clear()))
-                        else:
-                            extra = [rng.choice(TYPES)]
-                            harness.explicit_in_flight[key] = harness.explicit_in_flight.get(key, 0) + 1
-
-                            async def gap_add(extra=extra):
-                                await ready.wait()
-                                await _explicit(harness, 'add', key, extra)
-
-                            tasks.append(asyncio.ensure_future(gap_add()))
-                        await asyncio.sleep(0)
+                if first in harness.pending:
                     _release(harness, first, refuse=True)
-                    ready.set()
-                    # The SDK's resend of the key's set after the rollback (N2), answered in the same step, and the
-                    # gap's own explicit requests with it, in the order they went out
                     await _settle_tasks()
-                    if gap is None:
-                        resend = next((r for r in harness.pending if r.kind == 'resend' and r.token == key), None)
-                        if resend is not None:
-                            _release(harness, resend)
-                    elif gap != 'logout':
-                        for _ in range(4):
-                            for request in sorted((r for r in harness.pending if r.explicit), key=lambda r: r.number):
-                                _release(harness, request)
-                            await _settle_tasks()
-        elif (
-            roll < 0.30
-            and authenticated
-            and not harness.explicit_in_flight
-            and not harness.clear_in_flight
-            and not any(request.explicit for request in harness.pending)
-        ):
-            harness.clear_in_flight = True
-            harness.model.clear()
-            harness.trace.append('clear')
-            tasks.append(asyncio.ensure_future(_clear(harness)))
+                    # The key drained: the SDK's resync, which a newer add may overtake (the server finishing it last)
+                    resync = _newest(harness, 'resync', key)
+                    if resync is not None and rng.random() < 0.5:
+                        add(key, [rng.choice(TYPES)], ' (overtakes the resync)')
+                        await asyncio.sleep(0)
+                        later = _newest(harness, 'add', key)
+                        if later is not None:
+                            _release(harness, later)
+                        await _settle_tasks()
+                        _release(harness, resync)
+        elif roll < 0.30 and authenticated and not harness.clear_in_flight:
+            held = list(harness._monitor_keys)
+            variant = rng.random() if len(held) >= 2 else 1
+            emptying = variant < 0.2
+            put_back = 0.2 <= variant < 0.4
+            if emptying:
+                clear(', with a remove that empties a later key refused')
+            elif put_back:
+                clear(', with an add that puts a later key back refused')
+            else:
+                clear()
+            if emptying or put_back:
+                # While the clear's [] for the first key is unanswered, the later key is added again; the clear
+                # then reaches it and skips it. Either the add is refused, or it lands and a remove empties the
+                # key and is refused
+                later = held[1][2:]
+                type_ = rng.choice(TYPES)
+                await _settle_tasks()
+                add(later, [type_])
+                await asyncio.sleep(0)
+                added = _newest(harness, 'add', later)
+                first = _newest(harness, 'clear', held[0][2:])
+                if emptying:
+                    if added is not None:
+                        _release(harness, added)
+                    await _settle_tasks()
+                    if harness.model.get(later, {}).get(type_, 0) > 0:
+                        remove(later, type_)
+                        await asyncio.sleep(0)
+                        removal = _newest(harness, 'remove', later)
+                        if first is not None:
+                            _release(harness, first)
+                        await _settle_tasks()
+                        if removal is not None:
+                            _release(harness, removal, refuse=True)
+                else:
+                    if first is not None:
+                        _release(harness, first)
+                    await _settle_tasks()
+                    if added is not None:
+                        _release(harness, added, refuse=True)
         elif roll < 0.33 and session_task.done() and authenticated and not harness.explicit_in_flight:
             # A logout may come while a clear is in flight: the clear must send nothing after the deauth
             harness.trace.append('logout')
@@ -483,33 +453,16 @@ async def _run_case(seed):
         elif roll < 0.36 and session_task.done() and not harness._authenticated:
             harness.trace.append('login')
             session_task = asyncio.ensure_future(_login(harness))
-        elif (
-            roll < 0.39
-            and not authenticated
-            and key not in harness.explicit_in_flight
-            and not _explicit_pending_for(harness, key)
-            and not harness.clear_in_flight
-        ):
-            # an explicit call while no login is accepted (logged out, or a login not yet answered): it
-            # records locally and sends nothing; the next accepted login's replay sends the set
+        elif roll < 0.39 and not authenticated:
+            # An explicit call while no login is accepted (logged out, or a login not yet answered): it records
+            # locally and sends nothing; the next accepted login's replay sends the set
             kind = rng.choice(['add', 'remove', 'clear'])
             if kind == 'add':
-                types = [rng.choice(TYPES)]
-                harness.explicit_in_flight[key] = 1
-                harness.add_types[key] = types
-                harness.trace.append(f'add {key} {types} (no login)')
-                tasks.append(asyncio.ensure_future(_explicit(harness, 'add', key, types)))
+                add(key, [rng.choice(TYPES)], ' (no login)')
             elif kind == 'remove' and harness.model.get(key):
-                types = [rng.choice(list(harness.model[key]))]
-                harness.explicit_in_flight[key] = 1
-                harness.model_remove(key, types[0])
-                harness.trace.append(f'remove {key} {types} (no login)')
-                tasks.append(asyncio.ensure_future(_explicit(harness, 'remove', key, types)))
-            elif kind == 'clear' and not harness.explicit_in_flight and not any(r.explicit for r in harness.pending):
-                harness.clear_in_flight = True
-                harness.model.clear()
-                harness.trace.append('clear (no login)')
-                tasks.append(asyncio.ensure_future(_clear(harness)))
+                remove(key, rng.choice(list(harness.model[key])), ' (no login)')
+            elif kind == 'clear' and not harness.clear_in_flight:
+                clear(' (no login)')
         elif roll < 0.49:
             harness.trace.append('tick')
             harness.tick.set()
@@ -517,19 +470,24 @@ async def _run_case(seed):
             harness.tick = asyncio.Event()
         else:
             releasable = _releasable(harness)
-            if releasable:
+            if harness.late and (not releasable or rng.random() < 0.4):
+                _deliver_late(harness, rng.randrange(len(harness.late)))
+            elif releasable:
                 request = rng.choice(releasable)
+                later = rng.random() < 0.3
                 if _may_refuse(harness, request) and rng.random() < 0.3:
                     code = 'TASK_NOT_REGISTERED' if rng.random() < 0.15 else None
-                    _release(harness, request, refuse=True, code=code)
+                    _release(harness, request, refuse=True, code=code, later=later)
                 else:
-                    _release(harness, request)
+                    _release(harness, request, later=later)
         await _settle_tasks()
 
     # Settle: log in if logged out, then answer everything with success until nothing is left
     for _ in range(200):
         releasable = _releasable(harness)
-        if releasable:
+        if harness.late:
+            _deliver_late(harness, 0)
+        elif releasable:
             _release(harness, releasable[0])
         elif session_task.done() and not harness._authenticated:
             harness.trace.append('login (settle)')
@@ -542,8 +500,9 @@ async def _run_case(seed):
         await _settle_tasks()
         busy = (
             harness.pending
+            or harness.late
             or harness._monitor_retries
-            or harness._monitor_reconciles
+            or harness._monitor_in_flight
             or not session_task.done()
             or any(not task.done() for task in tasks)
         )
@@ -561,12 +520,14 @@ async def test_monitor_restore_under_random_interleavings_keeps_server_and_regis
     for seed in SEEDS:
         harness, tasks, session_task = await _run_case(seed)
         # (c) nothing left running
-        assert not harness.pending, _failure(
-            seed, harness, f'requests left unanswered: {[r.number for r in harness.pending]}'
+        assert not harness.pending and not harness.late, _failure(
+            seed,
+            harness,
+            f'requests left unanswered: {[r.number for r in harness.pending] + [r.number for r, _ in harness.late]}',
         )
         assert not harness._monitor_retries, _failure(seed, harness, f'retries left: {list(harness._monitor_retries)}')
-        assert not harness._monitor_reconciles, _failure(
-            seed, harness, f'reconciles left: {list(harness._monitor_reconciles)}'
+        assert not harness._monitor_in_flight, _failure(
+            seed, harness, f'requests left in flight: {harness._monitor_in_flight}'
         )
         assert session_task.done() and all(task.done() for task in tasks), _failure(
             seed, harness, 'a call is still running'

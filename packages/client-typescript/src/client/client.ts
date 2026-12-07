@@ -78,11 +78,15 @@ const MONITOR_RESTORE_FINAL_CODES: ReadonlySet<string> = new Set(['TASK_PERMISSI
  */
 const MONITOR_CONTROL_KEY_PREFIX = 't:=control/';
 
-/** What a restore, retry or reconcile notes when it sends (R403): the key's explicit-request counts (sent, and landed), and the monitor session. */
-interface MonitorSendNote {
-	sends: number;
-	landed: number;
-	session: number;
+/**
+ * Whether two monitor type lists hold the same types, in any order.
+ *
+ * @param a - One list.
+ * @param b - The other.
+ * @returns True when they hold the same types.
+ */
+function sameMonitorTypes(a: readonly string[], b: readonly string[]): boolean {
+	return a.length === b.length && a.every((type) => b.includes(type));
 }
 
 /** One key's pending restore retry (R403): its timer while it waits, which retry it is (1 to MONITOR_RESTORE_RETRY_ATTEMPTS), and the restore generation it belongs to. */
@@ -691,22 +695,9 @@ export class RocketRideClient extends DAPClient {
 	private _monitorRestoreGeneration = 0;
 
 	/**
-	 * How many explicit monitor requests (addMonitor, removeMonitor,
-	 * clearAllMonitors) each key has sent in this session (R403). A restore,
-	 * retry or reconcile notes the count when it sends; if the count moved
-	 * by the time it is answered, an explicit request went out meanwhile,
-	 * and the server, which finishes requests in any order and keeps the
-	 * type set it finished last, may hold either one's types.
-	 */
-	private _monitorSends = new Map<string, number>();
-
-	/** How many explicit monitor requests each key had answered with success in this session (R403); a refused restore or retry is discarded only after one of these. */
-	private _monitorLanded = new Map<string, number>();
-
-	/**
 	 * The monitor session (R403): moved on by logout, the start of a login,
-	 * a detach and a replaced or lost transport. A reconcile sends only in
-	 * the session its request was answered in.
+	 * a detach and a replaced or lost transport. An answer counts only in
+	 * the session its request was sent in.
 	 */
 	private _monitorSession = 0;
 
@@ -719,8 +710,31 @@ export class RocketRideClient extends DAPClient {
 	 */
 	private _monitorSessionLive = false;
 
-	/** The key whose reconcile is in flight (R403), at most one per key; `again` asks it for one more round. */
-	private _monitorReconciles = new Map<string, { again: boolean }>();
+	/**
+	 * How many monitor requests each key has sent and not yet had answered in this session, of any kind:
+	 * an explicit call's (addMonitor, removeMonitor, clearAllMonitors), a restore, a retry or a resync.
+	 * When the count comes back to zero the key's requests have drained, and _monitorDrained checks it.
+	 */
+	private _monitorInFlight = new Map<string, number>();
+
+	/**
+	 * The keys that had two or more requests in flight together since they last drained, in this session.
+	 * The server may answer such requests in another order than it commits them, so at the drain the last
+	 * answered set is not trusted and the registry's set goes once (_monitorDrained).
+	 */
+	private _monitorOverlapped = new Set<string>();
+
+	/**
+	 * The type set of the last monitor request each key had answered with success in this session, of
+	 * any kind: what the server holds for the key, as far as the answers tell. A key with no entry holds
+	 * nothing; an answer that carried `[]` removes the entry.
+	 *
+	 * It records the last ANSWER, not the last commit: two requests for one key in flight together could
+	 * be committed in one order and answered in the other. So it is read only when the key's requests have
+	 * drained (_monitorDrained), and only when no two of them overlapped since the last drain: a lone
+	 * request's answer is its commit. After an overlap the drain does not trust it (_monitorOverlapped).
+	 */
+	private _monitorAcked = new Map<string, string[]>();
 
 	/** Lazily-created account API namespace. */
 	private _account?: AccountApi;
@@ -2976,22 +2990,18 @@ export class RocketRideClient extends DAPClient {
 		// Send merged types to server at once — on failure, take back only this call's references. The types
 		// are this call's, taken now: a later call's change is its own request's
 		const sending = Array.from(refCounts.keys());
-		// The key's explicit-request count as this call's own request leaves it: a later move means another went out meanwhile
 		const session = this._monitorSession;
-		const sendsAfterOwn = (this._monitorSends.get(keyStr) ?? 0) + (this._monitorRequestsGo() ? 1 : 0);
 		try {
-			const landed = await this._sendMonitorExplicit(keyStr, key, sending);
+			const landed = await this._sendMonitor(keyStr, key, sending);
 			this._markMonitorAddLanded(keyStr, id);
 			// Landed in this session: the server holds this key's subscription now, so a pending restore retry has nothing left to do
 			if (landed) this._cancelMonitorRetry(keyStr);
+			this._monitorDrained(keyStr, key, session);
 		} catch (error) {
-			// Another explicit request for the key went out while this one was unanswered, and it carried this
-			// call's types: once they are taken back, the key's set goes once more if it changed (N2), in the background
-			if (this._takeBackMonitorAdd(keyStr, types, id) && session === this._monitorSession && (this._monitorSends.get(keyStr) ?? 0) !== sendsAfterOwn) {
-				const current = this._monitorKeys.get(keyStr);
-				// Only when the key's set changed: a type this call held alone is gone, which the other request still carried
-				if (types.some((t) => !current?.has(t))) void this._sendMonitorExplicit(keyStr, key, current ? Array.from(current.keys()) : []).catch(() => undefined);
-			}
+			// Refused: the registry gives back only this call's references, and once the key's requests drain the
+			// server is brought to the registry's set if it holds another (a request that carried these types may land)
+			this._takeBackMonitorAdd(keyStr, types, id);
+			this._monitorDrained(keyStr, key, session);
 			throw error;
 		}
 	}
@@ -3038,18 +3048,21 @@ export class RocketRideClient extends DAPClient {
 			}
 		}
 
+		const session = this._monitorSession;
 		try {
 			// Send merged types (or unsubscribe if empty) at once, as this call leaves them
-			const landed = await this._sendMonitorExplicit(keyStr, key, Array.from(refCounts.keys()));
+			const landed = await this._sendMonitor(keyStr, key, Array.from(refCounts.keys()));
 			// The sync landed in this session, or nothing is left to restore: a pending restore retry has nothing left to do
 			if (landed || refCounts.size === 0) this._cancelMonitorRetry(keyStr);
 		} finally {
 			// Clean up empty keys, refused or not (N3): the map this call changed, not one a clear and a later
-			// add put in its place. A refused remove keeps its local change, as it always has
+			// add put in its place. A refused remove keeps its local change; once the key's requests drain, the
+			// server is brought to it
 			if (refCounts.size === 0 && this._monitorKeys.get(keyStr) === refCounts) {
 				this._monitorKeys.delete(keyStr);
 				this._dropMonitorAdds(keyStr);
 			}
+			this._monitorDrained(keyStr, key, session);
 		}
 	}
 
@@ -3123,12 +3136,11 @@ export class RocketRideClient extends DAPClient {
 	 */
 	async clearAllMonitors(): Promise<void> {
 		this._cancelMonitorRetries();
-		// The map is emptied before the first request (R403): a restore, retry or reconcile answered
-		// while the clear is under way finds its key gone and follows the clear's [] with another [],
-		// never with the old types. A key added while the clear is under way is not cleared by it,
-		// whether or not the clear held it before: when the loop reaches a key that is back in the
-		// registry, the add (or a remove after it) sent its own request with the key's set, so the clear
-		// skips it. A key re-added and removed again before the loop reaches it is gone, and gets []
+		// The map is emptied before the first request (R403). A key added while the clear is under way is not
+		// cleared by it, whether or not the clear held it before: when the loop reaches a key that is back in
+		// the registry, the add (or a remove after it) sent its own request with the key's set, so the clear
+		// skips it, and that request's answer drains the key. A key re-added and removed again before the loop
+		// reaches it is gone, and gets []
 		const keys = Array.from(this._monitorKeys.keys());
 		this._monitorKeys.clear();
 		this._monitorAdds.clear();
@@ -3143,10 +3155,11 @@ export class RocketRideClient extends DAPClient {
 			const key = this._monitorStringToKey(keyStr);
 			if (key) {
 				try {
-					await this._sendMonitorExplicit(keyStr, key, []);
+					await this._sendMonitor(keyStr, key, []);
 				} catch {
-					// Best-effort — server may have already cleared
+					// Best-effort — server may have already cleared; the drain below follows a refusal up
 				}
+				this._monitorDrained(keyStr, key, session);
 			}
 		}
 	}
@@ -3165,126 +3178,130 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
-	 * Sends an explicit monitor request (addMonitor, removeMonitor,
-	 * clearAllMonitors) at once and counts it for the key (R403), so a
-	 * restore, retry or reconcile answered after it knows it was overtaken.
+	 * Sends one monitor request for a key, of any kind (an explicit call's, a restore, a retry or a resync),
+	 * and counts it in flight until it is answered (_monitorInFlight). Answered with success in the
+	 * session it was sent in, its set becomes the key's last answered set (_monitorAcked). The caller makes
+	 * its own registry change for the answer, then calls _monitorDrained.
 	 *
 	 * @param keyStr - The key's registry string.
 	 * @param key - The key.
-	 * @param types - The types to send, as the calling method left them.
+	 * @param types - The types to send, as the caller took them.
 	 * @returns True when it was sent and answered with success in the session it was sent in; its refusal is thrown.
 	 */
-	private async _sendMonitorExplicit(keyStr: string, key: MonitorKey, types: string[]): Promise<boolean> {
+	private async _sendMonitor(keyStr: string, key: MonitorKey, types: string[]): Promise<boolean> {
+		if (!this._monitorRequestsGo()) return false;
 		const session = this._monitorSession;
-		const sent = this._monitorRequestsGo();
-		if (sent) this._monitorSends.set(keyStr, (this._monitorSends.get(keyStr) ?? 0) + 1);
-		await this._syncMonitor(key, types);
-		if (!sent || session !== this._monitorSession) return false;
-		this._monitorLanded.set(keyStr, (this._monitorLanded.get(keyStr) ?? 0) + 1);
+		const inFlight = (this._monitorInFlight.get(keyStr) ?? 0) + 1;
+		this._monitorInFlight.set(keyStr, inFlight);
+		if (inFlight > 1) this._monitorOverlapped.add(keyStr);
+		try {
+			await this._syncMonitor(key, types);
+		} finally {
+			if (session === this._monitorSession) {
+				const left = (this._monitorInFlight.get(keyStr) ?? 0) - 1;
+				if (left > 0) this._monitorInFlight.set(keyStr, left);
+				else this._monitorInFlight.delete(keyStr);
+			}
+		}
+		if (session !== this._monitorSession) return false;
+		if (types.length > 0) this._monitorAcked.set(keyStr, types);
+		else this._monitorAcked.delete(keyStr);
 		return true;
 	}
 
 	/**
-	 * What a restore, retry or reconcile notes when it sends (R403): the key's explicit-request count and the session.
+	 * The one rule that keeps the server in step with the registry. Once the last request in flight for a
+	 * key is answered, with success or refused (an explicit call's, a restore, a retry or a resync alike),
+	 * and the set the server last answered for the key (_monitorAcked) is not the registry's set, the
+	 * registry's set goes once more (_resyncMonitor). That send is a request for the key too, so its own
+	 * answer drains the key and is checked the same way.
 	 *
-	 * @param keyStr - The key's registry string.
-	 * @returns The note.
-	 */
-	private _noteMonitorSend(keyStr: string): MonitorSendNote {
-		return { sends: this._monitorSends.get(keyStr) ?? 0, landed: this._monitorLanded.get(keyStr) ?? 0, session: this._monitorSession };
-	}
-
-	/**
-	 * Handles the answer to a restore or retry when that answer is no longer
-	 * the key's own (R403), and says whether it was.
+	 * When two or more requests for the key were in flight together since it was last drained, the
+	 * registry's set goes once even if the last answered set matches it: the server may answer overlapping
+	 * requests in another order than it commits them (_monitorOverlapped). The resync alone overlaps
+	 * nothing, so its own answer gets the plain check, and the rule ends.
 	 *
-	 * - The session moved on since it was sent (logout, a new login, a
-	 *   detach, a lost or replaced transport): the answer is dropped.
-	 * - An explicit request for the key went out since it was sent: the
-	 *   server may have finished the two in either order. Answered, the key
-	 *   is reconciled (its current types sent once more).
-	 * - Refused, after an explicit request for the key was answered with
-	 *   success since: that request owns the key, so the refusal is
-	 *   discarded and reported once, and nothing is retried. Refused while
-	 *   the explicit requests since were refused too, or are unanswered, the
-	 *   refusal is the key's own (a later landing ends the retry it begins).
+	 * Otherwise nothing goes out while the session has moved on or no login is accepted (the next login
+	 * replays the registry), while another request for the key is unanswered (its answer drains the key),
+	 * or when the answer being handled is the server refusing this very set to a restore, a retry or a
+	 * resync: asking again at once cannot help, and a retry, if one is due, asks later. A request the server
+	 * never answers holds its key's drain until the session ends; a requestTimeout bounds that wait.
 	 *
 	 * @param keyStr - The key's registry string.
 	 * @param key - The key.
-	 * @param note - What the request noted when it was sent.
-	 * @param error - The refusal, or undefined for an answer.
-	 * @returns True when the answer was handled here; false when it is the key's own, for the caller to handle.
+	 * @param session - The monitor session the answered request was sent in.
+	 * @param refused - The set a refused restore, retry or resync carried, when that refusal is the answer handled.
 	 */
-	private _monitorAnswerOvertaken(keyStr: string, key: MonitorKey, note: MonitorSendNote, error?: unknown): boolean {
-		if (note.session !== this._monitorSession) return true;
-		if ((this._monitorSends.get(keyStr) ?? 0) === note.sends) return false;
-		if (error === undefined) this._reconcileMonitor(keyStr, key);
-		else if ((this._monitorLanded.get(keyStr) ?? 0) === note.landed) return false;
-		else this._reportMonitorRestore(`Monitor ${keyStr} was not restored: ${error}; a newer update for it went out meanwhile and owns it, so it is not asked for again`);
-		return true;
+	private _monitorDrained(keyStr: string, key: MonitorKey, session: number, refused?: string[]): void {
+		if (session !== this._monitorSession || !this._monitorRequestsGo()) return;
+		if ((this._monitorInFlight.get(keyStr) ?? 0) > 0) return;
+		const current = this._monitorKeys.get(keyStr);
+		const want = current ? Array.from(current.keys()) : [];
+		// Requests that overlapped may have been answered in another order than the server committed them, so
+		// the last answer need not be what the server holds: the registry's set goes once, whatever it says
+		if (!this._monitorOverlapped.delete(keyStr)) {
+			if (sameMonitorTypes(want, this._monitorAcked.get(keyStr) ?? [])) return;
+			if (refused && sameMonitorTypes(want, refused)) return;
+		}
+		// The target is the one the registry entry names, not the caller's key object, which it may have changed since
+		void this._resyncMonitor(keyStr, this._monitorStringToKey(keyStr) ?? key, want);
 	}
 
 	/**
-	 * Sends a key's current types once more, because a restore, retry or
-	 * reconcile for it was answered after an explicit request went out and
-	 * the server may have kept the older type set (R403). A key no longer in
-	 * the registry sends `[]`. It runs in the background and never rejects.
-	 *
-	 * It ends: at most one reconcile is in flight per key (a second ask
-	 * marks the running one for one more round instead), and each further
-	 * round needs an explicit request, or an overtaken restore or retry
-	 * answer, that came in while the round before was in flight. A refused
-	 * round is reported once and never repeated. It stops when the session
-	 * moves on.
+	 * Sends the registry's set for a key whose requests drained while the server held another
+	 * (_monitorDrained). It is sent at once, so it is in flight before anything else can drain the key,
+	 * and its answer drains the key again. A refusal is reported once; the same set is not asked for again
+	 * (a later change of the key's set is). It never rejects.
 	 *
 	 * @param keyStr - The key's registry string.
 	 * @param key - The key.
+	 * @param types - The registry's set, as _monitorDrained read it.
 	 */
-	private _reconcileMonitor(keyStr: string, key: MonitorKey): void {
-		const running = this._monitorReconciles.get(keyStr);
-		if (running) {
-			running.again = true;
+	private async _resyncMonitor(keyStr: string, key: MonitorKey, types: string[]): Promise<void> {
+		const session = this._monitorSession;
+		try {
+			await this._sendMonitor(keyStr, key, types);
+		} catch (error) {
+			if (session !== this._monitorSession) return;
+			this._reportMonitorRestore(`Monitor ${keyStr} was not reconciled: ${error}; it is not asked for again`);
+			this._monitorDrained(keyStr, key, session, types);
 			return;
 		}
-		const entry = { again: false };
-		const session = this._monitorSession;
-		this._monitorReconciles.set(keyStr, entry);
-		void (async () => {
-			try {
-				for (;;) {
-					if (session !== this._monitorSession || !this.isConnected()) return;
-					entry.again = false;
-					const current = this._monitorKeys.get(keyStr);
-					const sends = this._monitorSends.get(keyStr) ?? 0;
-					try {
-						await this._syncMonitor(key, current ? Array.from(current.keys()) : []);
-					} catch (error) {
-						if (session === this._monitorSession) this._reportMonitorRestore(`Monitor ${keyStr} was not reconciled: ${error}; it is not asked for again`);
-						return;
-					}
-					if (session !== this._monitorSession) return;
-					if ((this._monitorSends.get(keyStr) ?? 0) === sends && !entry.again) return;
-				}
-			} finally {
-				if (this._monitorReconciles.get(keyStr) === entry) this._monitorReconciles.delete(keyStr);
-			}
-		})();
+		// Landed alone with the set the registry still holds: the server holds it, so a restore retry pending for the
+		// key has nothing left to do. Not when the registry moved on meanwhile, or another request overlapped it
+		// (the server may hold another set, and the drain below follows up; the retry stays as the fallback)
+		if (session === this._monitorSession && (this._monitorInFlight.get(keyStr) ?? 0) === 0 && !this._monitorOverlapped.has(keyStr)) {
+			const current = this._monitorKeys.get(keyStr);
+			if (sameMonitorTypes(types, current ? Array.from(current.keys()) : [])) this._cancelMonitorRetry(keyStr);
+		}
+		this._monitorDrained(keyStr, key, session);
 	}
 
 	/**
-	 * Ends the monitor session (R403): its restore retries end, a reconcile
-	 * in flight stops at its next step, and the explicit-request counts
-	 * start again. For logout, the start of a login, a detach and a replaced
-	 * or lost transport; not for clearAllMonitors, whose `[]` a reconcile
-	 * must still be able to follow.
+	 * Whether a refused restore or retry for a key is moot, because a newer update for the key owns it: a
+	 * clear or remove dropped the key from the registry meanwhile, or another request landed the
+	 * registry's set (the key's last answered set is the registry's).
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @returns True when the refusal is moot.
+	 */
+	private _monitorRefusalMoot(keyStr: string): boolean {
+		const current = this._monitorKeys.get(keyStr);
+		return !current || current.size === 0 || sameMonitorTypes(Array.from(current.keys()), this._monitorAcked.get(keyStr) ?? []);
+	}
+
+	/**
+	 * Ends the monitor session (R403): its restore retries end, and what it counted in flight and last
+	 * answered starts again (a deauth drops every monitor on the server, and the next login replays the
+	 * registry). A request of the ended session that is answered later neither counts nor drains its key.
+	 * For logout, the start of a login, a detach and a replaced or lost transport; not for clearAllMonitors.
 	 */
 	private _endMonitorSession(): void {
 		this._monitorSession++;
 		this._monitorSessionLive = false;
-		this._monitorSends.clear();
-		this._monitorLanded.clear();
-		// A reconcile of the ended session must not stand in for one of the next (its own steps see the session moved and stop)
-		this._monitorReconciles.clear();
+		this._monitorInFlight.clear();
+		this._monitorOverlapped.clear();
+		this._monitorAcked.clear();
 		this._cancelMonitorRetries();
 	}
 
@@ -3308,7 +3325,7 @@ export class RocketRideClient extends DAPClient {
 		if (!this._monitorRequestsGo()) return;
 
 		if ('token' in key) {
-			await this.call('rrext_monitor', { types: mergedTypes }, { token: key.token });
+			await this._callMonitor({ types: mergedTypes }, key.token);
 		} else {
 			const args: Record<string, unknown> = {
 				projectId: key.projectId,
@@ -3330,8 +3347,31 @@ export class RocketRideClient extends DAPClient {
 			if (key.version !== undefined) {
 				args.version = key.version;
 			}
-			await this.call('rrext_monitor', args);
+			await this._callMonitor(args);
 		}
+	}
+
+	/**
+	 * Sends one rrext_monitor request the way call() does, but checks the monitor session once more after the
+	 * trace callback has run, right before the write. A trace callback that ends the session (a logout) must
+	 * not have the request go out after it: the server ends an unauthenticated socket that sends one. A
+	 * request that does not go out resolves without an answer; its session has ended, so nothing counts it.
+	 *
+	 * @param args - The request's arguments.
+	 * @param token - The task token, for a key that names one.
+	 * @throws CommandException if the server refuses it; `code` says why, when the server sends one.
+	 */
+	private async _callMonitor(args: Record<string, unknown>, token?: string): Promise<void> {
+		const session = this._monitorSession;
+		const message = this.buildRequest('rrext_monitor', { arguments: args, token });
+		this._onTrace?.(TraceType.Request, redactProtocolMessage(message));
+		if (session !== this._monitorSession || !this._monitorRequestsGo()) return;
+		const response = await this.request(message);
+		if (response.success === false) {
+			this._onTrace?.(TraceType.Error, redactProtocolMessage(response));
+			throw new CommandException({ ...response, message: response.message || 'rrext_monitor failed' });
+		}
+		this._onTrace?.(TraceType.Success, redactProtocolMessage(response));
 	}
 
 	/**
@@ -3346,9 +3386,9 @@ export class RocketRideClient extends DAPClient {
 	 * restore replaces every retry an earlier connection left, and stops
 	 * before its next key once it is superseded (clearAllMonitors, logout, a
 	 * disconnect, a replaced transport or a newer restore), so it never
-	 * subscribes a key again after the registry was cleared. A restore
-	 * answered after an explicit request for its key went out is reconciled
-	 * or discarded (_monitorAnswerOvertaken).
+	 * subscribes a key again after the registry was cleared. Each answer
+	 * drains its key (_monitorDrained); a refusal is moot when another request
+	 * for the key landed the registry's set meanwhile (_monitorRefusalMoot).
 	 */
 	private async _resubscribeAllMonitors(operation: LoginLifecycleOperation): Promise<void> {
 		this._cancelMonitorRetries();
@@ -3359,14 +3399,19 @@ export class RocketRideClient extends DAPClient {
 			const key = this._monitorStringToKey(keyStr);
 			const current = this._monitorKeys.get(keyStr);
 			if (!key || !current || current.size === 0) continue;
-			const note = this._noteMonitorSend(keyStr);
+			const session = this._monitorSession;
+			const types = Array.from(current.keys());
 			try {
-				await this._syncMonitor(key, Array.from(current.keys()));
-				this._monitorAnswerOvertaken(keyStr, key, note);
+				await this._sendMonitor(keyStr, key, types);
+				this._monitorDrained(keyStr, key, session);
 			} catch (error) {
 				this._assertCurrentOperation(operation);
-				if (!this._monitorAnswerOvertaken(keyStr, key, note, error) && generation === this._monitorRestoreGeneration && this._monitorRestoreRefused(keyStr, error, 0)) {
-					this._scheduleMonitorRetry(keyStr, MONITOR_RESTORE_RETRY_FIRST_MS, 1, generation);
+				if (session === this._monitorSession) {
+					if (this._monitorRefusalMoot(keyStr)) this._reportMonitorOwned(keyStr, error);
+					else if (generation === this._monitorRestoreGeneration && this._monitorRestoreRefused(keyStr, error, 0)) {
+						this._scheduleMonitorRetry(keyStr, MONITOR_RESTORE_RETRY_FIRST_MS, 1, generation);
+					}
+					this._monitorDrained(keyStr, key, session, types);
 				}
 			}
 			this._assertCurrentOperation(operation);
@@ -3410,6 +3455,17 @@ export class RocketRideClient extends DAPClient {
 	}
 
 	/**
+	 * Reports a refused restore or retry that another request for the key overtook: it landed the registry's
+	 * set meanwhile and owns the key, so the refusal is not asked for again.
+	 *
+	 * @param keyStr - The key's registry string.
+	 * @param error - The refusal.
+	 */
+	private _reportMonitorOwned(keyStr: string, error: unknown): void {
+		this._reportMonitorRestore(`Monitor ${keyStr} was not restored: ${error}; a newer update for it went out meanwhile and owns it, so it is not asked for again`);
+	}
+
+	/**
 	 * Says one line about a monitor restore on the debug channel. A caller's
 	 * debug callback that throws must not end a retry (R403), so its failure
 	 * is caught here and goes no further.
@@ -3450,9 +3506,9 @@ export class RocketRideClient extends DAPClient {
 	 * cancelled or replaced, when a newer restore, clearAllMonitors or the
 	 * end of the session (logout, a new login, a detach, a lost or replaced
 	 * transport) moved the generation on, when the key was dropped, or when
-	 * the connection is gone. An answer that an explicit request for the key
-	 * overtook is reconciled or discarded (_monitorAnswerOvertaken). A
-	 * refusal of its own is reported and, unless _monitorRestoreRefused
+	 * the connection is gone. Its answer drains the key (_monitorDrained); a
+	 * refusal is moot when another request for the key landed the registry's
+	 * set meanwhile (_monitorRefusalMoot). A refusal of its own is reported and, unless _monitorRestoreRefused
 	 * gives up, asked for again after the next wait. It never rejects.
 	 *
 	 * @param keyStr - The key's registry string.
@@ -3466,26 +3522,25 @@ export class RocketRideClient extends DAPClient {
 			if (this._monitorRetries.get(keyStr) === retry) this._monitorRetries.delete(keyStr);
 			return;
 		}
-		const note = this._noteMonitorSend(keyStr);
+		const session = this._monitorSession;
+		const types = Array.from(current.keys());
 		try {
-			await this._syncMonitor(key, Array.from(current.keys()));
-			if (this._monitorAnswerOvertaken(keyStr, key, note)) {
-				if (this._monitorRetries.get(keyStr) === retry) this._monitorRetries.delete(keyStr);
-				return;
+			await this._sendMonitor(keyStr, key, types);
+			if (live()) {
+				this._monitorRetries.delete(keyStr);
+				this._reportMonitorRestore(`Monitor ${keyStr} restored on a retry`);
 			}
-			if (!live()) return;
-			this._monitorRetries.delete(keyStr);
-			this._reportMonitorRestore(`Monitor ${keyStr} restored on a retry`);
+			this._monitorDrained(keyStr, key, session);
 		} catch (error) {
-			if (this._monitorAnswerOvertaken(keyStr, key, note, error)) {
-				if (this._monitorRetries.get(keyStr) === retry) this._monitorRetries.delete(keyStr);
-				return;
-			}
-			if (!live()) return;
-			this._monitorRetries.delete(keyStr);
-			if (this._monitorRestoreRefused(keyStr, error, retry.attempt)) {
+			// Still this key's current retry: not replaced, cancelled, or ended with its restore generation
+			const current = live();
+			if (this._monitorRetries.get(keyStr) === retry) this._monitorRetries.delete(keyStr);
+			if (session !== this._monitorSession) return;
+			if (this._monitorRefusalMoot(keyStr)) this._reportMonitorOwned(keyStr, error);
+			else if (current && this._monitorRestoreRefused(keyStr, error, retry.attempt)) {
 				this._scheduleMonitorRetry(keyStr, this._monitorRetryDelay(retry.attempt + 1), retry.attempt + 1, retry.generation);
 			}
+			this._monitorDrained(keyStr, key, session, types);
 		}
 	}
 
