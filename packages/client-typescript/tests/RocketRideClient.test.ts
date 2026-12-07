@@ -30,6 +30,8 @@ import { describe, it, expect, beforeEach, afterEach, beforeAll, jest } from '@j
 import { getEchoPipeline } from './echo.pipeline';
 import { connectChatLLM, getChatPipeline } from './chat.pipeline';
 import { withTimeoutGuard } from './timeoutGuard';
+import { LifecycleBrowserWebSocket, connectResult, flushLifecycleMicrotasks, lifecycleRequests, lifecycleSettlesSoon, loginOutcome, waitForLifecycle } from './lifecycleSocket';
+import type { LoginOutcome } from './lifecycleSocket';
 // Skip chat tests when no LLM API key is available (must match env vars used by chat.pipeline.ts)
 const hasLLMKey = !!(process.env.ROCKETRIDE_OPENAI_KEY || process.env.ROCKETRIDE_ANTHROPIC_KEY || process.env.ROCKETRIDE_GEMINI_KEY || process.env.ROCKETRIDE_OLLAMA_HOST);
 const describeIfLLM = hasLLMKey ? describe : describe.skip;
@@ -2361,130 +2363,6 @@ Integration tests may fail. Please ensure:
 	}
 	// No timeout: a failed root hook fails every spec in the file, and this one only warns.
 });
-
-type LifecycleSentRequest = {
-	socket: LifecycleBrowserWebSocket;
-	message: DAPMessage;
-};
-
-class LifecycleBrowserWebSocket {
-	static readonly CONNECTING = 0;
-	static readonly OPEN = 1;
-	static readonly CLOSING = 2;
-	static readonly CLOSED = 3;
-	static instances: LifecycleBrowserWebSocket[] = [];
-	static requests: LifecycleSentRequest[] = [];
-
-	readonly url: string;
-	readyState = LifecycleBrowserWebSocket.CONNECTING;
-	binaryType = '';
-	onopen: ((event: Event) => unknown) | null = null;
-	onmessage: ((event: MessageEvent) => unknown) | null = null;
-	onclose: ((event: CloseEvent) => unknown) | null = null;
-	onerror: ((event: Event) => unknown) | null = null;
-
-	constructor(url: string) {
-		this.url = url;
-		LifecycleBrowserWebSocket.instances.push(this);
-	}
-
-	open(): void {
-		this.readyState = LifecycleBrowserWebSocket.OPEN;
-		void this.onopen?.({} as Event);
-	}
-
-	error(): void {
-		void this.onerror?.({} as Event);
-	}
-
-	send(data: string | ArrayBufferLike | Blob | ArrayBufferView): void {
-		if (typeof data !== 'string') throw new Error('Lifecycle tests expect JSON DAP requests');
-		LifecycleBrowserWebSocket.requests.push({
-			socket: this,
-			message: JSON.parse(data) as DAPMessage,
-		});
-	}
-
-	close(code = 1000, reason = ''): void {
-		if (this.readyState === LifecycleBrowserWebSocket.CLOSED) return;
-		this.readyState = LifecycleBrowserWebSocket.CLOSING;
-		queueMicrotask(() => this.serverClose(code, reason));
-	}
-
-	serverClose(code = 1000, reason = ''): void {
-		this.readyState = LifecycleBrowserWebSocket.CLOSED;
-		void this.onclose?.({ code, reason, wasClean: code === 1000 } as CloseEvent);
-	}
-
-	respond(request: DAPMessage, body: Record<string, unknown>, success = true): void {
-		const response: DAPMessage = {
-			type: 'response',
-			seq: 10_000 + (request.seq ?? 0),
-			request_seq: request.seq,
-			command: request.command,
-			success,
-			body,
-			message: success ? undefined : 'rejected',
-		};
-		queueMicrotask(() => {
-			void this.onmessage?.({ data: JSON.stringify(response) } as MessageEvent);
-		});
-	}
-}
-
-type LoginOutcome =
-	| { status: 'resolved'; value: Record<string, unknown> }
-	| { status: 'rejected'; error: unknown };
-
-function loginOutcome(promise: Promise<unknown>): Promise<LoginOutcome> {
-	return promise.then(
-		(value) => ({ status: 'resolved' as const, value: value as Record<string, unknown> }),
-		(error) => ({ status: 'rejected' as const, error }),
-	);
-}
-
-async function lifecycleSettlesSoon(promise: Promise<LoginOutcome>): Promise<LoginOutcome | { status: 'pending' }> {
-	return Promise.race([
-		promise,
-		new Promise<{ status: 'pending' }>((resolve) => setTimeout(() => resolve({ status: 'pending' }), 25)),
-	]);
-}
-
-async function flushLifecycleMicrotasks(turns = 8): Promise<void> {
-	for (let turn = 0; turn < turns; turn += 1) await Promise.resolve();
-}
-
-async function waitForLifecycle(
-	predicate: () => boolean,
-	description: string,
-): Promise<void> {
-	for (let attempt = 0; attempt < 100; attempt += 1) {
-		if (predicate()) return;
-		await new Promise<void>((resolve) => setTimeout(resolve, 1));
-	}
-	throw new Error(`Timed out waiting for ${description}`);
-}
-
-function lifecycleRequests(command: string, socket?: LifecycleBrowserWebSocket): LifecycleSentRequest[] {
-	return LifecycleBrowserWebSocket.requests.filter(
-		(entry) => entry.message.command === command && (!socket || entry.socket === socket),
-	);
-}
-
-function connectResult(key: string): Record<string, unknown> {
-	return {
-		userToken: `rr_${key}`,
-		userId: `user_${key}`,
-		displayName: key,
-		givenName: key,
-		familyName: 'Tester',
-		preferredUsername: key,
-		email: `${key}@example.test`,
-		emailVerified: true,
-		organization: { id: `org_${key}`, name: key, permissions: [], teams: [] },
-		organizations: [],
-	};
-}
 
 describe('RocketRideClient lifecycle operations', () => {
 	let originalWindow: PropertyDescriptor | undefined;

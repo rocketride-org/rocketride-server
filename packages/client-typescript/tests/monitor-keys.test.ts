@@ -51,6 +51,13 @@ function makeClientShell(): { client: RocketRideClient; calls: Array<{ args?: un
 		calls.push({ args, opts });
 	};
 	(client as unknown as { _monitorKeys: Map<string, Map<string, number>> })._monitorKeys = new Map();
+	// The restore-retry registry the constructor would make (R403)
+	(client as unknown as { _monitorRetries: Map<string, unknown>; _monitorRestoreGeneration: number })._monitorRetries = new Map();
+	(client as unknown as { _monitorRestoreGeneration: number })._monitorRestoreGeneration = 0;
+	(client as unknown as { _monitorSends: Map<string, number> })._monitorSends = new Map();
+	(client as unknown as { _monitorLanded: Map<string, number> })._monitorLanded = new Map();
+	(client as unknown as { _monitorSession: number })._monitorSession = 0;
+	(client as unknown as { _monitorReconciles: Map<string, unknown> })._monitorReconciles = new Map();
 	return { client, calls };
 }
 

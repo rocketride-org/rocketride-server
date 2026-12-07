@@ -29,6 +29,8 @@ reconnect replays subscriptions through that pair, so an encoder-only
 change would silently drop the team scope after a reconnect.
 """
 
+import asyncio
+
 import pytest
 
 from rocketride.core.dap_client import DAPClient
@@ -50,6 +52,13 @@ class _ClientShell(EventMixin):
         # Deliberately skip DAPClient.__init__ — these tests exercise only
         # the monitor bookkeeping, never the transport.
         self._monitor_keys = {}
+        # The restore-retry registry __init__ would make (R403)
+        self._monitor_retries = {}
+        self._monitor_restore_generation = 0
+        self._monitor_sends = {}
+        self._monitor_landed = {}
+        self._monitor_session = 0
+        self._monitor_reconciles = {}
         self.calls = []
 
     def is_connected(self) -> bool:
@@ -281,3 +290,634 @@ async def test_a_pinned_keys_subscription_sends_its_version():
     client = _ClientShell()
     await client.add_monitor({'project_id': 'p1', 'source': 's1', 'team_id': '=team/t1', 'version': 3}, ['all'])
     assert client.calls[-1] == {'projectId': 'p1', 'source': 's1', 'types': ['all'], 'teamId': '=team/t1', 'version': 3}
+
+
+# ---------------------------------------------------------------------------
+# A refused monitor restore is reported and asked for again (R403)
+# ---------------------------------------------------------------------------
+
+
+class _Refusal(Exception):
+    """A refusal as the client raises it: the server's message, and its code when it sent one."""
+
+    def __init__(self, code=None):
+        super().__init__('refused')
+        self.code = code
+
+
+class _RetryShell(_ClientShell):
+    """A detached shell whose rrext_monitor answers are scripted and whose retry waits are recorded.
+
+    ``answers`` holds one entry per call: True accepts, False refuses, a
+    string refuses with that code, and ``'hold'`` keeps the request in
+    flight until the test answers it through its future in ``held`` (the
+    latest is ``release``), with True or False. A call with no entry left is
+    accepted. A call whose types include one of ``refuse_types`` is refused,
+    as the server refuses OPS on a key that is not the wildcard. With
+    ``hold`` set, a retry's wait lasts until the retry is cancelled, so a
+    test can act while it waits.
+    """
+
+    def __init__(self, answers):
+        super().__init__()
+        self.answers = list(answers)
+        self.waits = []
+        self.debug = []
+        self.connected = True
+        self.hold = False
+        self.held = []
+        self.release = None
+        self.refuse_types = set()
+        self.debug_raises = False
+
+    def is_connected(self) -> bool:
+        return self.connected
+
+    async def call(self, command, **kwargs):
+        self.calls.append(kwargs)
+        if self.refuse_types & set(kwargs.get('types', [])):
+            raise _Refusal()
+        answer = self.answers.pop(0) if self.answers else True
+        if answer == 'hold':
+            self.release = asyncio.get_running_loop().create_future()
+            self.held.append(self.release)
+            answer = await self.release
+        if answer is True:
+            return
+        raise _Refusal(answer if isinstance(answer, str) else None)
+
+    def debug_message(self, msg: str) -> None:
+        self.debug.append(msg)
+        if self.debug_raises:
+            raise RuntimeError('the debug callback failed')
+
+    async def _monitor_retry_wait(self, delay, stop):
+        self.waits.append(delay)
+        if self.hold:
+            await stop.wait()
+            return True
+        await asyncio.sleep(0)
+        return stop.is_set()
+
+
+_KEY = {'token': 'tk-refused'}
+
+
+async def _refused_restore(answers, *, restore=False):
+    """A shell holding one monitor whose restore the server refuses (or answers ``restore``), with the retry it left."""
+    shell = _RetryShell([True, restore] + list(answers))
+    await shell.add_monitor(_KEY, ['output'])
+    await shell._resubscribe_all_monitors()
+    return shell, shell._monitor_retries.get('t:tk-refused')
+
+
+@pytest.mark.asyncio
+async def test_a_refused_restore_is_reported_and_asked_for_again_with_a_doubling_wait_until_it_lands():
+    shell, retry = await _refused_restore([False, False, True])
+    await retry.task
+    assert shell.waits == [1.0, 2.0, 4.0]
+    # The subscribe, the refused restore, two refused retries and the one that lands
+    assert len(shell.calls) == 5
+    assert all(call == {'token': 'tk-refused', 'types': ['output']} for call in shell.calls)
+    assert shell.debug == [
+        'Monitor t:tk-refused was not restored: refused; asking again in 1 s',
+        'Monitor t:tk-refused was not restored: refused; asking again in 2 s',
+        'Monitor t:tk-refused was not restored: refused; asking again in 4 s',
+        'Monitor t:tk-refused restored on a retry',
+    ]
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_it_gives_up_after_the_sixth_retry_is_refused_and_says_so_once():
+    shell, retry = await _refused_restore([False] * 6)
+    await retry.task
+    assert shell.waits == [1.0, 2.0, 4.0, 8.0, 16.0, 30.0]
+    # The subscribe, the refused restore and six refused retries; nothing after
+    assert len(shell.calls) == 8
+    assert (
+        shell.debug[-1]
+        == 'Monitor t:tk-refused was not restored after 6 attempts: refused; giving up until the next login'
+    )
+    assert sum('giving up' in line for line in shell.debug) == 1
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_a_restore_refused_as_not_registered_is_not_asked_for_again():
+    shell, retry = await _refused_restore([], restore='TASK_NOT_REGISTERED')
+    assert retry is None
+    assert shell.debug == [
+        'Monitor t:tk-refused was not restored: refused; asking again cannot help (TASK_NOT_REGISTERED), so it waits for the next login'
+    ]
+    assert len(shell.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_retry_refused_as_not_registered_ends_the_retry():
+    shell, retry = await _refused_restore(['TASK_NOT_REGISTERED'])
+    await retry.task
+    assert shell.waits == [1.0]
+    assert len(shell.calls) == 3
+    assert shell.debug[-1].endswith('asking again cannot help (TASK_NOT_REGISTERED), so it waits for the next login')
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_dropping_the_key_ends_its_retry():
+    shell, retry = await _refused_restore([])
+    shell.hold = True
+    await asyncio.sleep(0)
+    await shell.remove_monitor(_KEY, ['output'])
+    await retry.task
+    # The subscribe, the refused restore and the unsubscribe; no retry asked
+    assert [call['types'] for call in shell.calls] == [['output'], ['output'], []]
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_a_retry_stops_when_the_connection_is_gone():
+    shell, retry = await _refused_restore([])
+    shell.connected = False
+    await retry.task
+    assert len(shell.calls) == 2
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_ends_the_retry(monkeypatch):
+    shell, retry = await _refused_restore([])
+    shell.hold = True
+    shell._caller_connected = False
+    shell._caller_on_disconnected = None
+
+    # The transport's own teardown, which this detached shell has nothing for
+    async def nothing(self, *args):
+        return None
+
+    monkeypatch.setattr(DAPClient, 'on_disconnected', nothing)
+    await asyncio.sleep(0)
+    await shell.on_disconnected('lost', True)
+    await retry.task
+    assert len(shell.calls) == 2
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_a_later_subscribe_that_lands_ends_the_retry_so_the_key_is_not_asked_for_twice():
+    shell, retry = await _refused_restore([])
+    shell.hold = True
+    await asyncio.sleep(0)
+    await shell.add_monitor(_KEY, ['summary'])
+    await retry.task
+    assert [call['types'] for call in shell.calls] == [['output'], ['output'], ['output', 'summary']]
+    assert shell._monitor_retries == {}
+
+
+async def _settle(turns=20):
+    """Let background tasks (a retry, a reconcile) run their next steps."""
+    for _ in range(turns):
+        await asyncio.sleep(0)
+
+
+async def _held_retry(answers):
+    """A shell whose monitor restore was refused and whose retry's request is held in flight."""
+    shell, retry = await _refused_restore(['hold'] + list(answers))
+    while not shell.held:
+        await asyncio.sleep(0)
+    return shell, retry
+
+
+@pytest.mark.asyncio
+async def test_a_retry_overtaken_in_flight_by_clear_all_monitors_is_discarded_reported_once_and_not_asked_again():
+    shell, retry = await _held_retry([])
+    lines = len(shell.debug)
+    # clear_all_monitors sends its unsubscribe at once, beside the unanswered retry
+    await asyncio.wait_for(shell.clear_all_monitors(), timeout=2)
+    assert [call['types'] for call in shell.calls] == [['output'], ['output'], ['output'], []]
+    # The overtaken retry's refusal: reported once, never asked again
+    shell.held[0].set_result(False)
+    await retry.task
+    assert sum('a newer update for it went out meanwhile' in line for line in shell.debug[lines:]) == 1
+    assert shell.waits == [1.0]
+    assert len(shell.calls) == 4
+    assert shell._monitor_retries == {}
+
+
+async def _held_restore(keys):
+    """A shell holding monitors for ``keys`` whose restore is under way, the first key's request held in flight."""
+    shell = _RetryShell([True] * len(keys) + ['hold'])
+    for key in keys:
+        await shell.add_monitor(key, ['output'])
+    restore = asyncio.ensure_future(shell._resubscribe_all_monitors())
+    while shell.release is None:
+        await asyncio.sleep(0)
+    return shell, restore
+
+
+@pytest.mark.asyncio
+async def test_out_of_order_answers_a_retry_answered_after_a_newer_subscribe_is_reconciled_once_with_the_current_types():
+    shell, retry = await _held_retry([True, True])
+    # The subscribe goes out at once, beside the unanswered retry, and lands
+    await asyncio.wait_for(shell.add_monitor(_KEY, ['summary']), timeout=2)
+    assert shell.calls[3]['types'] == ['output', 'summary']
+    # The retry is answered last: the server may hold its older ['output'], so the current types go once more
+    shell.held[0].set_result(True)
+    await retry.task
+    await _settle()
+    assert [call['types'] for call in shell.calls] == [
+        ['output'],
+        ['output'],
+        ['output'],
+        ['output', 'summary'],
+        ['output', 'summary'],
+    ]
+    assert shell._monitor_reconciles == {}
+
+
+@pytest.mark.asyncio
+async def test_refused_after_explicit_a_restore_refused_after_a_subscribe_for_its_key_is_discarded_and_never_retried():
+    """T2/T3: the subscribe owns the key."""
+    shell, restore = await _held_restore([_KEY])
+    await asyncio.wait_for(shell.add_monitor(_KEY, ['summary']), timeout=2)
+    assert [call['types'] for call in shell.calls] == [['output'], ['output'], ['output', 'summary']]
+    shell.release.set_result(False)
+    await restore
+    await _settle()
+    assert sum('a newer update for it went out meanwhile' in line for line in shell.debug) == 1
+    assert shell._monitor_retries == {}
+    assert len(shell.calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_restore_superseded_by_clear_all_monitors_subscribes_no_further_key():
+    """T1: once the registry is cleared, the restore that was under way sends no further key."""
+    key_b = {'token': 'tk-b'}
+    shell, restore = await _held_restore([_KEY, key_b])
+    await asyncio.wait_for(shell.clear_all_monitors(), timeout=2)
+    shell.release.set_result(True)
+    await restore
+    await _settle()
+    for_b = [call['types'] for call in shell.calls if call.get('token') == 'tk-b']
+    # The subscribe from before the restore, then only the unsubscribe
+    assert for_b == [['output'], []]
+    assert shell._monitor_keys == {}
+
+
+@pytest.mark.asyncio
+async def test_logout_and_detach_end_the_pending_retries():
+    """T5 and T4: no retry asks after a deauth, nor on the transport an attach to another server opens."""
+    from rocketride import RocketRideClient
+
+    for end in ('logout', 'detach'):
+        client = RocketRideClient(uri='http://127.0.0.1:9', auth='unused')
+        client._monitor_keys['t:tk-refused'] = {'output': 1}
+        client._schedule_monitor_retry('t:tk-refused', client._monitor_restore_generation)
+        retry = client._monitor_retries['t:tk-refused']
+        await getattr(client, end)()
+        assert client._monitor_retries == {}, end
+        await asyncio.wait_for(retry.task, timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_a_raising_debug_callback_does_not_end_the_retry():
+    shell = _RetryShell([True, False, False, True])
+    shell.debug_raises = True
+    await shell.add_monitor(_KEY, ['output'])
+    await shell._resubscribe_all_monitors()
+    retry = shell._monitor_retries['t:tk-refused']
+    await retry.task
+    assert retry.task.exception() is None
+    assert shell.waits == [1.0, 2.0]
+    assert len(shell.calls) == 4
+    assert shell.debug[-1] == 'Monitor t:tk-refused restored on a retry'
+
+
+@pytest.mark.asyncio
+async def test_an_older_restore_does_not_replace_a_newer_ones_retry():
+    shell = _RetryShell([True])
+    shell.hold = True
+    await shell.add_monitor(_KEY, ['output'])
+    # The newer restore's retry for the key
+    shell._cancel_monitor_retries()
+    newer_generation = shell._monitor_restore_generation
+    shell._schedule_monitor_retry('t:tk-refused', newer_generation)
+    newer = shell._monitor_retries['t:tk-refused']
+    # A restore from before it, still running, asks to schedule its own: refused, and the newer one stays
+    shell._schedule_monitor_retry('t:tk-refused', newer_generation - 1)
+    assert shell._monitor_retries['t:tk-refused'] is newer
+    assert not newer.stop.is_set()
+    shell._cancel_monitor_retries()
+    await newer.task
+
+
+@pytest.mark.asyncio
+async def test_a_new_restore_replaces_the_old_retry():
+    shell, retry = await _refused_restore([True])
+    shell.hold = True
+    await asyncio.sleep(0)
+    await shell._resubscribe_all_monitors()
+    await retry.task
+    # The subscribe, the refused restore, and the next connection's restore that lands
+    assert len(shell.calls) == 3
+    assert shell._monitor_retries == {}
+
+
+@pytest.mark.asyncio
+async def test_the_real_wait_ends_early_when_the_retry_is_cancelled_during_it():
+    shell = _ClientShell()
+    stop = asyncio.Event()
+    waiting = asyncio.ensure_future(EventMixin._monitor_retry_wait(shell, 60.0, stop))
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    stop.set()
+    assert await asyncio.wait_for(waiting, timeout=5) is True
+    # Not cancelled, it waits the delay out
+    assert await EventMixin._monitor_retry_wait(shell, 0.001, asyncio.Event()) is False
+
+
+@pytest.mark.asyncio
+async def test_1_5_an_explicit_subscribe_goes_out_at_once_before_a_logout_and_nothing_goes_out_after_it():
+    shell, restore = await _held_restore([_KEY])
+    # The subscribe goes out at once, while the restore is unanswered
+    await asyncio.wait_for(shell.add_monitor(_KEY, ['summary']), timeout=2)
+    assert len(shell.calls) == 3
+    # What logout does to the monitors, then the restore's late answer
+    shell._end_monitor_session()
+    shell._authenticated = False
+    calls = len(shell.calls)
+    shell.release.set_result(True)
+    await restore
+    await _settle()
+    assert len(shell.calls) == calls
+
+
+@pytest.mark.asyncio
+async def test_1b_a_later_adds_types_stay_out_of_an_earlier_adds_request():
+    shell, restore = await _held_restore([_KEY])
+    shell.refuse_types = {'OPS'}
+    # Both adds start together, as two callers would
+    summary = asyncio.ensure_future(shell.add_monitor(_KEY, ['summary']))
+    ops = asyncio.ensure_future(shell.add_monitor(_KEY, ['OPS']))
+    await asyncio.wait_for(summary, timeout=2)
+    with pytest.raises(_Refusal):
+        await asyncio.wait_for(ops, timeout=2)
+    # The summary add went out with its own types and stands; only the OPS add failed
+    assert shell.calls[2]['types'] == ['output', 'summary']
+    assert shell.calls[3]['types'] == ['output', 'summary', 'OPS']
+    assert shell._monitor_keys['t:tk-refused'] == {'output': 1, 'summary': 1}
+    shell.release.set_result(True)
+    await restore
+    await _settle()
+
+
+@pytest.mark.asyncio
+async def test_2_a_disconnect_callback_that_awaits_monitor_calls_does_not_hang(monkeypatch):
+    shell, restore = await _held_restore([_KEY])
+    shell._connect_subscribers = []
+    shell._caller_connected = True
+    shell.connected = False
+
+    async def on_disconnected(reason, has_error):
+        await shell.add_monitor(_KEY, ['summary'])
+        await shell.remove_monitor(_KEY, ['summary'])
+        await shell.clear_all_monitors()
+
+    shell._caller_on_disconnected = on_disconnected
+
+    # The transport's own teardown, which this detached shell has nothing for
+    async def nothing(self, *args):
+        return None
+
+    monkeypatch.setattr(DAPClient, 'on_disconnected', nothing)
+    await asyncio.wait_for(shell.on_disconnected('lost', True), timeout=2)
+    assert shell._monitor_keys == {}
+    shell.release.set_result(True)
+    await restore
+
+
+@pytest.mark.asyncio
+async def test_4_an_earlier_adds_refusal_does_not_empty_a_later_adds_request():
+    shell = _RetryShell(['hold'])
+    key = {'token': 'tk-other'}
+    first = asyncio.ensure_future(shell.add_monitor(key, ['output']))
+    while shell.release is None:
+        await asyncio.sleep(0)
+    remove = asyncio.ensure_future(shell.remove_monitor(key, ['output']))
+    second = asyncio.ensure_future(shell.add_monitor(key, ['output']))
+    await _settle()
+    shell.release.set_result(False)
+    with pytest.raises(_Refusal):
+        await first
+    await remove
+    await second
+    # Each call sent its own types, at the call: the second add asked for output
+    assert [call['types'] for call in shell.calls] == [['output'], [], ['output']]
+
+
+@pytest.mark.asyncio
+async def test_b_clear_then_a_stale_retry_answered_sends_empty_once_more_exactly_once_and_not_after_a_session_change():
+    for session_changes in (False, True):
+        shell, retry = await _held_retry([])
+        await asyncio.wait_for(shell.clear_all_monitors(), timeout=2)
+        if session_changes:
+            shell._end_monitor_session()
+        # The retry's ['output'] is answered after the clear's []: the server may hold ['output'] now
+        shell.held[0].set_result(True)
+        await retry.task
+        await _settle()
+        empties = [call['types'] for call in shell.calls[3:]]
+        assert empties == ([[]] if session_changes else [[], []]), session_changes
+
+
+@pytest.mark.asyncio
+async def test_the_reconcile_ends_at_most_one_in_flight_per_key_and_one_more_per_overlapping_explicit_send():
+    """Three explicit sends overlap; three reconciles go out, then nothing (bound: 1 in flight, +1 per overlapping send)."""
+    shell, retry = await _held_retry([True, 'hold', True, 'hold', True, 'hold'])
+    for number, type_ in enumerate(['summary', 'flow', 'trace']):
+        # An explicit subscribe goes out while the retry, or the reconcile before, is unanswered
+        await asyncio.wait_for(shell.add_monitor(_KEY, [type_]), timeout=2)
+        # The older request is answered: one reconcile, held, with every type so far
+        shell.held[number].set_result(True)
+        await _settle()
+        assert len(shell.held) == number + 2
+        assert type_ in shell.calls[-1]['types']
+    # Quiet: the last reconcile is answered and nothing more goes out
+    shell.held[3].set_result(True)
+    await _settle()
+    await retry.task
+    # The subscribe, the restore, the retry, three subscribes and three reconciles
+    assert len(shell.calls) == 9
+    assert shell._monitor_reconciles == {}
+
+
+@pytest.mark.asyncio
+async def test_a_refused_reconcile_is_reported_once_and_never_asked_again():
+    shell, retry = await _held_retry([True, False])
+    await asyncio.wait_for(shell.add_monitor(_KEY, ['summary']), timeout=2)
+    shell.held[0].set_result(True)
+    await retry.task
+    await _settle()
+    assert sum('was not reconciled' in line for line in shell.debug) == 1
+    assert len(shell.calls) == 5
+    assert shell._monitor_reconciles == {}
+
+
+@pytest.mark.asyncio
+async def test_the_session_guard_a_reconcile_in_flight_at_logout_sends_nothing_after_it():
+    shell, retry = await _held_retry([True, 'hold'])
+    await asyncio.wait_for(shell.add_monitor(_KEY, ['summary']), timeout=2)
+    shell.held[0].set_result(True)
+    await retry.task
+    await _settle()
+    # The reconcile is in flight; what logout does to the monitors, then its answer
+    assert len(shell.held) == 2
+    shell._end_monitor_session()
+    shell.held[1].set_result(True)
+    await _settle()
+    assert len(shell.calls) == 5
+    assert shell._monitor_reconciles == {}
+
+
+def _last_sent_per_key(shell):
+    """The types of the last rrext_monitor request sent for each token."""
+    last = {}
+    for call in shell.calls:
+        last[call['token']] = call['types']
+    return last
+
+
+@pytest.mark.asyncio
+async def test_round_3_1_a_clear_during_a_restore_or_a_retry_leaves_the_last_request_for_every_key_empty():
+    # Two keys; the restore of the first and the clear's first [] are both held, and the restore answers first
+    key_b = {'token': 'tk-b'}
+    shell = _RetryShell([True, True, 'hold', 'hold'])
+    await shell.add_monitor(_KEY, ['output'])
+    await shell.add_monitor(key_b, ['output'])
+    restore = asyncio.ensure_future(shell._resubscribe_all_monitors())
+    while len(shell.held) < 1:
+        await asyncio.sleep(0)
+    clear = asyncio.ensure_future(shell.clear_all_monitors())
+    while len(shell.held) < 2:
+        await asyncio.sleep(0)
+    shell.held[0].set_result(True)
+    await _settle()
+    shell.held[1].set_result(True)
+    await asyncio.wait_for(clear, timeout=2)
+    await restore
+    await _settle()
+    assert _last_sent_per_key(shell) == {'tk-refused': [], 'tk-b': []}
+
+    # One key; its retry and the clear's [] are both held, and the retry answers first
+    shell, retry = await _held_retry(['hold'])
+    clear = asyncio.ensure_future(shell.clear_all_monitors())
+    while len(shell.held) < 2:
+        await asyncio.sleep(0)
+    shell.held[0].set_result(True)
+    await _settle()
+    shell.held[1].set_result(True)
+    await asyncio.wait_for(clear, timeout=2)
+    await retry.task
+    await _settle()
+    assert _last_sent_per_key(shell) == {'tk-refused': []}
+
+
+@pytest.mark.asyncio
+async def test_round_3_2_a_restore_refused_after_an_explicit_add_that_was_refused_too_is_still_retried_and_lands():
+    shell, restore = await _held_restore([_KEY])
+    shell.answers = [False]
+    with pytest.raises(_Refusal):
+        await asyncio.wait_for(shell.add_monitor(_KEY, ['summary']), timeout=2)
+    # No explicit request landed, so the restore's refusal is the key's own: it is retried, and the retry lands
+    shell.release.set_result(False)
+    await restore
+    retry = shell._monitor_retries['t:tk-refused']
+    await retry.task
+    assert shell.calls[-1]['types'] == ['output']
+    assert shell.debug[-1] == 'Monitor t:tk-refused restored on a retry'
+
+
+@pytest.mark.asyncio
+async def test_round_3_3_a_reconcile_left_unanswered_across_a_session_change_does_not_swallow_the_next_sessions():
+    shell, retry = await _held_retry([True, 'hold'])
+    await asyncio.wait_for(shell.add_monitor(_KEY, ['summary']), timeout=2)
+    shell.held[0].set_result(True)
+    await retry.task
+    await _settle()
+    assert len(shell.held) == 2
+    # Logout and login: two session ends; the old reconcile stays unanswered
+    shell._end_monitor_session()
+    shell._end_monitor_session()
+    shell.answers = ['hold', True, 'hold']
+    restore = asyncio.ensure_future(shell._resubscribe_all_monitors())
+    while len(shell.held) < 3:
+        await asyncio.sleep(0)
+    await asyncio.wait_for(shell.add_monitor(_KEY, ['flow']), timeout=2)
+    shell.held[2].set_result(True)
+    await restore
+    await _settle()
+    # The new session's reconcile went out
+    assert len(shell.held) == 4
+    assert shell.calls[-1]['types'] == ['output', 'summary', 'flow']
+    shell.held[3].set_result(True)
+    shell.held[1].set_result(True)
+    await _settle()
+    assert shell._monitor_reconciles == {}
+
+
+@pytest.mark.asyncio
+async def test_round_3_4_an_add_answered_after_a_session_change_does_not_cancel_the_next_sessions_retry():
+    shell = _RetryShell(['hold'])
+    shell._monitor_keys['t:tk-refused'] = {'output': 1}
+    add = asyncio.ensure_future(shell.add_monitor(_KEY, ['summary']))
+    while shell.release is None:
+        await asyncio.sleep(0)
+    stale = shell.release
+    # Logout and login: two session ends; the new session's restore is refused and leaves a retry
+    shell._end_monitor_session()
+    shell._end_monitor_session()
+    shell.hold = True
+    shell.answers = [False]
+    await shell._resubscribe_all_monitors()
+    assert 't:tk-refused' in shell._monitor_retries
+    # The old add is answered now: it belongs to the ended session and ends nothing
+    stale.set_result(True)
+    await add
+    assert 't:tk-refused' in shell._monitor_retries
+    shell._cancel_monitor_retries()
+    await _settle()
+
+
+@pytest.mark.asyncio
+async def test_n1_a_key_re_added_while_the_clear_is_still_sending_keeps_the_adds_set():
+    key_b = {'token': 'tk-b'}
+    shell = _RetryShell(['hold'])
+    shell._monitor_keys = {'t:tk-refused': {'output': 1}, 't:tk-b': {'output': 1}}
+    # The clear sends the first key's [] and waits; meanwhile the next app adds tk-b, and that lands
+    clear = asyncio.ensure_future(shell.clear_all_monitors())
+    while shell.release is None:
+        await asyncio.sleep(0)
+    await asyncio.wait_for(shell.add_monitor(key_b, ['x']), timeout=2)
+    # The clear finishes: tk-b keeps the add's set on the server and in the registry
+    shell.release.set_result(True)
+    await asyncio.wait_for(clear, timeout=2)
+    await _settle()
+    assert _last_sent_per_key(shell) == {'tk-refused': [], 'tk-b': ['x']}
+    assert shell._monitor_keys == {'t:tk-b': {'x': 1}}
+
+
+@pytest.mark.asyncio
+async def test_a_clear_stops_at_a_logout_and_sends_nothing_after_it():
+    shell = _RetryShell(['hold'])
+    shell._monitor_keys = {'t:tk-refused': {'output': 1}, 't:tk-b': {'output': 1}}
+    # The clear sends the first key's [] and waits; a logout ends the session
+    clear = asyncio.ensure_future(shell.clear_all_monitors())
+    while shell.release is None:
+        await asyncio.sleep(0)
+    shell._end_monitor_session()
+    calls = len(shell.calls)
+    # The first [] is answered: the clear stops, and nothing more goes out
+    shell.release.set_result(True)
+    await asyncio.wait_for(clear, timeout=2)
+    await _settle()
+    assert len(shell.calls) == calls
