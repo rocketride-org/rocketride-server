@@ -174,8 +174,8 @@ below.
    | Client secret | the client secret value from step 4 |
    | Users | the user principal names the app may act as |
 
-   The egress proxy trades the secret for a short-lived Graph token and
-   writes it into each request; neither reaches the node.
+   The node reads the connection when it starts and trades the secret for
+   a short-lived Graph token itself.
 6. Fill in the node config:
 
    | Field | Value |
