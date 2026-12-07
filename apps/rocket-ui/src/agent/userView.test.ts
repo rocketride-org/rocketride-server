@@ -746,6 +746,34 @@ test("a package.json change that lands while a build settles the dependencies is
 	hidden.dispose();
 });
 
+test('a package.json change that lands while a build links the resolved dependencies is not overwritten by the linked set either: the build resolves again from the new one', async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'deps-overwrite-link' } });
+	await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ dependencies: { 'left-pad': '^1' } }), 'editor');
+	const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
+	hidden.confirmNextBuild(async () => undefined);
+	const inner = hidden as unknown as ChangeInner;
+	inner.monaco = {};
+	inner.previewWindow = fakePreview().win;
+	// step: the registry answers at once; while the first module source is fetched (the link), package.json is saved with another dependency
+	let changed = false;
+	t.mock.method(globalThis, 'fetch', async (url: string | URL) => {
+		const text = String(url);
+		if (text.endsWith('/package.json')) return registryAnswer(text.includes('is-odd') ? '3.0.1' : '1.3.0');
+		if (!changed) {
+			changed = true;
+			await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ dependencies: { 'is-odd': '^3' } }), 'editor');
+			inner.onFsChange(daybookStorePath('package.json'), 'editor');
+		}
+		return new Response('export default 1;\n');
+	});
+	await inner.queueBuild();
+	assert.ok(changed, 'package.json changed during the link');
+	assert.deepEqual(settledDeps(hidden), ['is-odd'], 'the dependencies are those of the package.json now in the folder');
+	hidden.dispose();
+});
+
 /**
  * A hidden preview of daybook-ui whose package.json declares left-pad and whose lock file holds nothing, its
  * builds gated by a real boot approval (Approvals.confirmBoot) whose cards `answer` answers; the registry
