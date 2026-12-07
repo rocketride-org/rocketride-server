@@ -31,14 +31,17 @@ surface: run a read, run a raw statement, EXPLAIN a statement, reflect the
 schema. The query hooks below are that surface; the transport lives in the
 driver.
 
-Every hook that reaches the database takes a ``session``: what the statement
-runs on, supplied per call by the instance (``GraphInstanceBase._graph_session``).
-A node whose IGlobal holds a connection of its own (``graph_neo4j``,
-``graph_falkordb``) hands its driver as the session (``driver_session``), so
-its hooks behave exactly as before. A node served by a door
-(``rocketride_graph``, plan R7 §7.6) holds no connection on its IGlobal: its
-instance hands ``self.graph`` for the configured scope, which belongs to that
-binding and is never shared.
+A node that supplies a session takes it on every hook that reaches the
+database: what the statement runs on, supplied per call by the instance
+(``GraphInstanceBase._graph_session``). A node whose IGlobal holds a
+connection hands its driver as the session (``driver_session``). A node served
+by a door (``rocketride_graph``, plan R7 §7.6) holds no connection on its
+IGlobal: its instance hands ``self.graph`` for the configured scope, which
+belongs to that binding and is never shared. A node that supplies no session
+(it overrides neither ``driver_session`` nor ``_graph_session``, as
+``graph_neo4j`` and ``graph_falkordb`` do not) keeps its driver on its IGlobal
+and its hooks take no ``session``: the base calls them without one
+(``uses_driver_session``, ``GraphInstanceBase._session_args``).
 
 The IGlobal keeps only what is the same for every call of the control: a
 driver's connection and its reflected schema (a cache), or, for a door node,
@@ -194,6 +197,18 @@ class GraphGlobalBase(IGlobalBase, ABC):
             f'{type(self).__name__} holds no connection on its IGlobal: its instance supplies the session'
         )
 
+    def uses_driver_session(self) -> bool:
+        """Return True when this node overrides ``driver_session``, so its hooks take its driver as ``session``.
+
+        A node that does not override it supplies no session from its IGlobal:
+        ``beginGlobal`` then reflects with no ``session`` argument, as the
+        hooks of such a node take none.
+
+        Returns:
+            bool: True when ``driver_session`` is the node's own.
+        """
+        return type(self).driver_session is not GraphGlobalBase.driver_session
+
     # ------------------------------------------------------------------
     # Abstract interface: the query hooks every graph node implements. Each
     # takes the session it runs on, supplied per call by the instance
@@ -308,7 +323,7 @@ class GraphGlobalBase(IGlobalBase, ABC):
         """
         return max_execute_rows(settings)
 
-    def schema_for(self, settings: Mapping, *, session: Any) -> Dict[str, Any]:
+    def schema_for(self, settings: Mapping, *, session: Any = None) -> Dict[str, Any]:
         """Return the schema of the graph this call addresses.
 
         The default serves the one graph the control's config names, reflected
@@ -318,7 +333,8 @@ class GraphGlobalBase(IGlobalBase, ABC):
 
         Args:
             settings: The calling instance's ``self.settings``.
-            session: What a reflection runs on, supplied by the calling instance.
+            session: What a reflection runs on, supplied by the calling
+                instance; none is passed for a node that supplies no session.
 
         Returns:
             Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``.
@@ -335,8 +351,9 @@ class GraphGlobalBase(IGlobalBase, ABC):
         Only the control's config is read here: every parameter (description,
         gates, caps, budgets) is per call and reaches the hooks as ``settings``.
         The reflection at start runs on the driver's own session
-        (``driver_session``): a node with no connection on its IGlobal sets
-        ``reflect_at_start`` False or overrides this method.
+        (``driver_session``) when the node supplies one, and with no
+        ``session`` argument when it does not: a node with no connection on
+        its IGlobal sets ``reflect_at_start`` False or overrides this method.
         """
         self.graph_schema = {'nodes': {}, 'relationships': []}
 
@@ -351,7 +368,10 @@ class GraphGlobalBase(IGlobalBase, ABC):
         # Reflection is a convenience for the LLM prompt, not a prerequisite for a
         # working connection — a driver bug here must not take down a live node.
         try:
-            self.graph_schema = self._reflect_schema(session=self.driver_session())
+            if self.uses_driver_session():
+                self.graph_schema = self._reflect_schema(session=self.driver_session())
+            else:
+                self.graph_schema = self._reflect_schema()
         except Exception as e:
             warning(f'{self.config.node.provider}: schema reflection failed, continuing without it: {e}')
             self.graph_schema = {'nodes': {}, 'relationships': []}
