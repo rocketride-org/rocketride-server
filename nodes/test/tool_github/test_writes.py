@@ -16,7 +16,7 @@ from unittest.mock import Mock
 import pytest
 import requests
 
-from ._fake_github import RATE, RATE_HEADERS, FakeGitHub, app_config, dispatch, real_node, response
+from ._fake_github import CONNECTION_TOKEN, RATE, RATE_HEADERS, FakeGitHub, app_config, dispatch, real_node, response
 
 TOKEN = 'ghp_sentinel_writes_2592pr3'
 PR = {
@@ -59,12 +59,11 @@ def test_request_reviewers_posts_the_logins_and_teams(github):
         'next_page': None,
     }
     [call] = github.calls
-    # A PAT node with no map writes through its connection: the proxy, not the node, sends the token
-    assert (call.method, call.path, call.bearer, call.proxied) == (
+    # A PAT node with no map writes with its connection's token
+    assert (call.method, call.path, call.bearer) == (
         'POST',
         '/repos/acme/api/pulls/7/requested_reviewers',
-        '',
-        True,
+        CONNECTION_TOKEN,
     )
     assert call.body == {'reviewers': ['octocat', 'hubot'], 'team_reviewers': ['core']}
 

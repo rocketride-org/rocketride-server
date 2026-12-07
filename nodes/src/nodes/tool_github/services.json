@@ -238,8 +238,8 @@
 	//		mode: a keyring connection of the shared "github" type
 	//		(core/services.credentials.json), which holds the token. The node's
 	//		config names none and holds no token: each level (a person, a team,
-	//		the workspace) chooses a connection for the node, and the egress proxy
-	//		writes its token into each request as Authorization: Bearer. "when"
+	//		the workspace) chooses a connection for the node, which fetches its
+	//		token when it starts and sends it as Authorization: Bearer. "when"
 	//		applies the declaration only to a PAT node with no credential map: a
 	//		GitHub App node, and a PAT node with a map (its rows hold their own
 	//		credentials, and its token serves the repositories no row names), reach
