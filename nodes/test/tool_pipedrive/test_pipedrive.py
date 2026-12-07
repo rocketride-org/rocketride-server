@@ -846,6 +846,17 @@ class TestRequestShapes:
         assert result['size'] == 5
 
     @patch.object(requests.Session, 'request')
+    def test_file_download_decodes_on_1_and_refuses_any_other_as_text(self, mock_request):
+        """An as_text of true or "true" used to return base64, not the text asked for."""
+        mock_request.return_value = _resp(200, json_data={'success': True}, content=b'hello')
+        assert _instance(tool_groups=ALL_GROUPS).file_download({'file_id': 1, 'as_text': '1'})['text'] == 'hello'
+
+        for as_text in (True, 'true', 'yes'):
+            with pytest.raises(ValueError, match='"as_text" must be "1" \\(text\\) or "0" \\(base64\\)'):
+                _instance(tool_groups=ALL_GROUPS).file_download({'file_id': 1, 'as_text': as_text})
+        assert mock_request.call_count == 1
+
+    @patch.object(requests.Session, 'request')
     def test_file_create_rejects_bad_base64(self, mock_request):
         with pytest.raises(ValueError, match='not valid base64'):
             _instance(tool_groups=ALL_GROUPS).file_create({'file_name': 'a.txt', 'content_base64': 'not base64!!'})
