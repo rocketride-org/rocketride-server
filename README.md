@@ -200,6 +200,8 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
    export ROCKETRIDE_APIKEY=<the key your engine uses>
    ```
 
+   The Python package needs Python 3.10 or newer (check with `python3 --version`); on older Pythons pip quietly installs an outdated 1.0 release.
+
    The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment or from a `.env` in the current folder (the IDE extension writes one when it deploys a local engine). With neither, it falls back to RocketRide Cloud.
 
    ```python
