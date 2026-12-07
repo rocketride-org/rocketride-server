@@ -68,9 +68,8 @@ The named profiles provide their declared model values. Use Custom only when the
 The node has no `apikey` field and holds no key. Its service declares a `cohere`
 credential, so the key is the one held by an **Agent Connections** connection of the
 Cohere type: add one in Settings → Agent Connections with your Cohere API key, then
-choose it for the node (for yourself, your team or the workspace). The node reaches
-Cohere through the egress proxy, which writes the connection's key into each request;
-the node's client carries only a placeholder key. A pipeline started with no connection
+choose it for the node (for yourself, your team or the workspace). The node fetches
+its key when the pipeline starts. A pipeline started with no connection
 chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
 connection chosen"). A pipe saved before connections existed still opens: the
 `apikey` it stored is dropped when it is converted.
