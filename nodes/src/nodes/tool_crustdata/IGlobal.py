@@ -50,7 +50,7 @@ class IGlobal(IGlobalBase):
         """Fetch the node's Crustdata connection and build the control's HTTP client from its key."""
         creds = self.server.credentials('crustdata')
         self.client = httpx.Client(
-            base_url=CRUSTDATA_API_URL, headers={'authorization': f'Bearer {creds.fields["apikey"]}'}
+            trust_env=False, base_url=CRUSTDATA_API_URL, headers={'authorization': f'Bearer {creds.fields["apikey"]}'}
         )
 
     def endGlobal(self) -> None:

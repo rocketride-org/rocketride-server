@@ -206,6 +206,26 @@ def keyed_client(fields: Mapping[str, Any], project: str, database: str) -> Any:
     return client
 
 
+def close_transport(client: Any) -> None:
+    """
+    Close the gRPC transport the SDK built for a client, when it built one.
+
+    The SDK builds its API and the transport under it on the first call
+    (``_firestore_api_internal``, None until then), and the client's own
+    ``close`` closes only its HTTP session. A client that made no call has
+    no transport, and none is built here just to close it. An SDK version
+    that keeps the API elsewhere is skipped.
+
+    Args:
+        client: The Firestore client.
+    """
+    api = getattr(client, '_firestore_api_internal', None)
+    transport = getattr(api, '_transport', None) if api is not None else None
+    close = getattr(transport, 'close', None)
+    if callable(close):
+        close()
+
+
 class IGlobal(IGlobalBase):
     """Global state for Firestore node."""
 
@@ -276,7 +296,15 @@ class IGlobal(IGlobalBase):
             )
 
     def endGlobal(self) -> None:
-        """Close the Firestore client; it is let go first, so a close that raises leaves none behind."""
+        """
+        Close the Firestore client and the gRPC transport the SDK built for it.
+
+        The client is let go first, so a close that raises leaves none behind;
+        the transport is closed even when the client's own close raises.
+        """
         client, self.client = self.client, None
         if client is not None:
-            client.close()
+            try:
+                client.close()
+            finally:
+                close_transport(client)

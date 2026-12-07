@@ -18,7 +18,7 @@ _HTTP_TIMEOUT_SEC = 120
 
 def client(api_key: str) -> httpx.Client:
     """The node's httpx client on ElevenLabs' API, sending the connection's key."""
-    return httpx.Client(base_url=_ELEVENLABS_API_BASE, headers={'xi-api-key': api_key})
+    return httpx.Client(trust_env=False, base_url=_ELEVENLABS_API_BASE, headers={'xi-api-key': api_key})
 
 
 def synthesize(client: Any, text: str, model: str, voice: str) -> bytes:

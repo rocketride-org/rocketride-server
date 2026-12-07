@@ -16,7 +16,10 @@ those from files.
 import os
 import stat
 
-from ai.common.database.tls import libpq_connect_args, pem_file
+import pytest
+
+from ai.common.database import tls
+from ai.common.database.tls import libpq_connect_args, libpq_hosts, pem_file
 
 #: A certificate as a connection holds it: PEM text, not a path.
 A_PEM = '-----BEGIN CERTIFICATE-----\nMIIBmTCCAUOgAwIBAgIUP\n-----END CERTIFICATE-----\n'
@@ -87,8 +90,31 @@ def test_a_certificate_is_written_to_a_file_libpq_can_read():
         _remove(files)
 
 
+def test_a_verifying_mode_with_no_root_certificate_trusts_the_system_roots_where_libpq_can(monkeypatch):
+    """From libpq 16, 'system' reads the system's roots; an older libpq is left to its own default."""
+    monkeypatch.setattr(tls, '_libpq_reads_system_roots', lambda: True)
+    for mode in ('verify-ca', 'verify-full'):
+        args, files = _written({'sslmode': mode})
+        _remove(files)
+        assert args['sslrootcert'] == 'system', mode
+
+    args, files = _written({'sslmode': 'require'})
+    _remove(files)
+    assert 'sslrootcert' not in args
+
+    args, files = _written({'sslmode': 'verify-full', 'sslrootcert': A_PEM})
+    _remove(files)
+    assert args['sslrootcert'] == files[0]
+
+    monkeypatch.setattr(tls, '_libpq_reads_system_roots', lambda: False)
+    args, files = _written({'sslmode': 'verify-full'})
+    _remove(files)
+    assert 'sslrootcert' not in args
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='Windows has no POSIX group or other bits: a file carries an ACL')
 def test_a_certificate_file_is_the_engine_users_alone():
-    """Nothing else on the host reads a connection's key."""
+    """Nothing else on the host reads a connection's key: mkstemp creates the file for this user alone."""
     args, files = _written({'sslcert': A_PEM, 'sslkey': A_PEM})
     try:
         for path in files:
@@ -98,6 +124,15 @@ def test_a_certificate_file_is_the_engine_users_alone():
     finally:
         _remove(files)
     assert args['sslcert'] != args['sslkey']
+
+
+def test_a_certificate_and_its_key_each_go_to_their_own_file():
+    """Two fields, two files: libpq is given a path for each, whatever the host's permission model."""
+    args, files = _written({'sslcert': A_PEM, 'sslkey': A_PEM})
+    _remove(files)
+
+    assert args['sslcert'] != args['sslkey']
+    assert len(set(files)) == 2
 
 
 def test_a_connection_with_no_certificates_writes_no_files():
@@ -117,6 +152,40 @@ def test_the_session_fields_are_passed_as_libpq_names_them():
     assert args['sslpassword'] == 'the-key-password'
     assert args['options'] == '-c statement_timeout=5s'
     assert args['target_session_attrs'] == 'read-write'
+
+
+# =============================================================================
+# Where a connection's hosts go
+# =============================================================================
+
+
+def test_one_host_takes_the_connections_port():
+    assert libpq_hosts('db.example.com', 5432) == {'host': 'db.example.com', 'port': '5432'}
+
+
+def test_a_host_carrying_its_own_port_keeps_it():
+    """A port is read only from libpq's own keyword: a host written with one would be looked up whole."""
+    assert libpq_hosts('db2.example.com:5433', 5432) == {'host': 'db2.example.com', 'port': '5433'}
+
+
+def test_a_list_of_hosts_becomes_two_lists_of_the_same_length():
+    """They are tried in order, each paired with the port at the same position."""
+    assert libpq_hosts('db1.example.com,db2.example.com:5433,db3.example.com', 5432) == {
+        'host': 'db1.example.com,db2.example.com,db3.example.com',
+        'port': '5432,5433,5432',
+    }
+
+
+def test_a_bracketed_ipv6_address_keeps_its_own_colons():
+    """The brackets are what tell a port from the address's own colons; libpq takes the address without them."""
+    assert libpq_hosts('[2001:db8::1]:5433,[::1]', 5432) == {'host': '2001:db8::1,::1', 'port': '5433,5432'}
+
+
+def test_spaces_and_empty_entries_in_the_list_are_dropped():
+    assert libpq_hosts(' db1.example.com , , db2.example.com ', 5432) == {
+        'host': 'db1.example.com,db2.example.com',
+        'port': '5432,5432',
+    }
 
 
 def test_an_empty_field_is_not_sent_at_all():

@@ -55,7 +55,9 @@ class IGlobal(IGlobalBase):
 
         # Bland AI takes the key raw in the authorization header, with no Bearer
         creds = self.server.credentials('bland')
-        self.client = httpx.Client(base_url=BLAND_API_URL, headers={'authorization': creds.fields['apikey']})
+        self.client = httpx.Client(
+            trust_env=False, base_url=BLAND_API_URL, headers={'authorization': creds.fields['apikey']}
+        )
 
     def endGlobal(self) -> None:
         """Close the control's HTTP client and let it go."""

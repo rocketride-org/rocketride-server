@@ -49,7 +49,7 @@ class IGlobal(IGlobalBase):
         """Fetch the node's Notion connection and build the control's HTTP client from its secret."""
         creds = self.server.credentials('notion')
         self.client = httpx.Client(
-            base_url=NOTION_API_URL, headers={'Authorization': f'Bearer {creds.fields["apikey"]}'}
+            trust_env=False, base_url=NOTION_API_URL, headers={'Authorization': f'Bearer {creds.fields["apikey"]}'}
         )
 
     def endGlobal(self) -> None:

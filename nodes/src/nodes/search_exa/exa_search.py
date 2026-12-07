@@ -72,7 +72,7 @@ class ExaSearch(ChatBase):
         super().__init__(provider, config, bag)
 
         # The client's base URL is Exa's API, and every request carries the key
-        self._client = httpx.Client(base_url=_EXA_API_URL, headers={'x-api-key': apikey})
+        self._client = httpx.Client(trust_env=False, base_url=_EXA_API_URL, headers={'x-api-key': apikey})
 
     def close(self) -> None:
         """Close the HTTP client."""

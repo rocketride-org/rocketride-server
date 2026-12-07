@@ -50,7 +50,7 @@ class IGlobal(IGlobalBase):
         """Fetch the node's Tavily connection and build the control's HTTP client from its key."""
         creds = self.server.credentials('tavily')
         self.client = httpx.Client(
-            base_url=TAVILY_API_URL, headers={'authorization': f'Bearer {creds.fields["apikey"]}'}
+            trust_env=False, base_url=TAVILY_API_URL, headers={'authorization': f'Bearer {creds.fields["apikey"]}'}
         )
 
     def endGlobal(self) -> None:

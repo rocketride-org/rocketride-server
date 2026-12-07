@@ -149,6 +149,7 @@ def test_the_key_is_fetched_once_and_reaches_the_client_and_endglobal_closes_it(
     assert server.fetches == [('hydradb', ())], 'one fetch, in beginGlobal'
     (client,) = _Client.built
     assert client.kwargs == {
+        'trust_env': False,
         'base_url': 'https://api.hydradb.com',
         'headers': {'Authorization': f'Bearer {CONNECTION_KEY}'},
         'verify': True,

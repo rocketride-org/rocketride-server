@@ -22,8 +22,6 @@ import types
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from rocketlib.testing.credentials import StandInServer
-
 from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_chroma'
@@ -189,6 +187,8 @@ def _load():
         spec.loader.exec_module(module)
     finally:
         _restore(saved)
+
+    from rocketlib.testing.credentials import StandInServer
 
     iglobal = object.__new__(module.IGlobal)
     # ``server`` and ``config`` are properties of the engine's base class; the stand-in base has neither

@@ -33,6 +33,9 @@ from ai.common.chat import ChatBase, UNBOUND_MODEL
 from langchain_xai import ChatXAI
 from openai import DefaultHttpxClient
 
+#: The xAI API, named here so the engine's environment (XAI_API_BASE) cannot send the key elsewhere
+XAI_API = 'https://api.x.ai/v1/'
+
 
 class Chat(ChatBase):
     """
@@ -59,12 +62,17 @@ class Chat(ChatBase):
 
         # The chat's own HTTP client, closed by close(): without one ChatXAI builds two
         # OpenAI clients, each with a transport of its own, and closes neither
-        self._http_client = DefaultHttpxClient()
+        self._http_client = DefaultHttpxClient(trust_env=False)
 
         # Get the llm: one for every call, each request binds its model and max_tokens;
         # a stream asks for its usage, so its tokens are counted
         self._llm = ChatXAI(
-            model=UNBOUND_MODEL, api_key=apikey, temperature=0, stream_usage=True, http_client=self._http_client
+            model=UNBOUND_MODEL,
+            api_key=apikey,
+            xai_api_base=XAI_API,
+            temperature=0,
+            stream_usage=True,
+            http_client=self._http_client,
         )
 
     def close(self) -> None:

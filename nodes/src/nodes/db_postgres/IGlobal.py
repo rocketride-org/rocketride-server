@@ -35,7 +35,10 @@ depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 from sqlalchemy.engine import URL, Engine
 
 from ai.common.database import NO_CONNECTION, DatabaseGlobalBase
-from ai.common.database.tls import libpq_connect_args, pem_file
+from ai.common.database.tls import libpq_connect_args, libpq_hosts, pem_file
+
+CONNECT_TIMEOUT = 30
+"""Seconds libpq waits for a login before it gives up."""
 
 
 class IGlobal(DatabaseGlobalBase):
@@ -81,11 +84,16 @@ class IGlobal(DatabaseGlobalBase):
             'postgresql+psycopg2',
             username=fields['user'],
             password=fields.get('password') or '',
-            host=fields['host'],
-            port=int(fields['port']) if fields.get('port') else None,
             database=params['database'],
         )
-        connect_args = libpq_connect_args(fields, self._pem_file)
+        # A finite login timeout, so a server that accepts the socket and then stalls cannot hang the start;
+        # the caller's own connect_args (validateConfig's 5-second probe) override it. The hosts and their ports
+        # go to libpq as its own lists, so a host with its own port, or several hosts, connect
+        connect_args = {
+            'connect_timeout': CONNECT_TIMEOUT,
+            **libpq_hosts(fields['host'], fields.get('port')),
+            **libpq_connect_args(fields, self._pem_file),
+        }
         connect_args.update(kwargs.pop('connect_args', {}))
         return self._create_engine(url, connect_args=connect_args, **kwargs)
 
@@ -98,6 +106,14 @@ class IGlobal(DatabaseGlobalBase):
         path = pem_file(pem, prefix='rr-pg-')
         self.__dict__.setdefault('_pem_files', []).append(path)
         return path
+
+    def beginGlobal(self) -> None:
+        """Start as the base does; if the start fails, remove the certificate files at once, since endGlobal will not run."""
+        try:
+            super().beginGlobal()
+        except BaseException:
+            self.endGlobal()
+            raise
 
     def endGlobal(self) -> None:
         """Dispose of the engine and remove the certificate files written for it."""

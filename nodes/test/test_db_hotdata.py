@@ -17,7 +17,6 @@ outcomes, and the IGlobal's connection comes from the test stand-in server.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import importlib.util
 import json
 import sys
@@ -995,20 +994,17 @@ _KEY = 'hd-test-connection-key'  # gitleaks:allow
 #: The workspace of the begun IGlobals' connection
 _WORKSPACE = 'ws-test-1'
 
-#: The begun IGlobals' connection, by the stable id the server names it with (R377): 32 hex digits, no secret.
-_CONNECTION = 'c0ffee00c0ffee00c0ffee00c0ffee00'
-_OTHER_CONNECTION = 'beef0000beef0000beef0000beef0000'
+#: Another workspace: another connection
+_OTHER_WORKSPACE = 'ws-test-2'
 
 
-def _server(connection=_CONNECTION, **fields):
-    """``self.server`` for a node with a Hotdata connection (by its id): the test stand-in."""
-    return StandInServer(
-        {'hotdata': {'apikey': _KEY, 'workspace': _WORKSPACE, **fields}}, connections={'hotdata': connection}
-    )
+def _server(connection=_WORKSPACE, **fields):
+    """``self.server`` for a node with a Hotdata connection (by its workspace): the test stand-in."""
+    return StandInServer({'hotdata': {'apikey': _KEY, 'workspace': connection, **fields}})
 
 
-def _begun(connection=_CONNECTION, server=None, **cfg):
-    """An IGlobal after beginGlobal over ``cfg``, on a Hotdata connection (by its id) the stand-in serves."""
+def _begun(connection=_WORKSPACE, server=None, **cfg):
+    """An IGlobal after beginGlobal over ``cfg``, on a Hotdata connection (by its workspace) the stand-in serves."""
     g = type('_Global', (iglobal_mod.IGlobal,), {'config': None, 'server': None})()
     g.config = SimpleNamespace(**{'database_id': '', 'ttl': '24h', **cfg})
     g.server = server or _server(connection)
@@ -1022,7 +1018,7 @@ def test_begin_global_fetches_the_connection_once_and_builds_the_api_client_from
         assert g.server.fetches == [('hotdata', ())], 'one fetch, in beginGlobal'
         api = g.client.http
         # Hotdata's API, with the connection's key and workspace on every request
-        assert str(api.base_url) == 'https://api.hotdata.dev/'
+        assert str(api.base_url) == 'https://api.hotdata.dev'
         assert api.headers['authorization'] == f'Bearer {_KEY}'
         assert api.headers['x-workspace-id'] == _WORKSPACE
         # The uploads go to the presigned storage URL on a client of their own, with no key
@@ -1036,9 +1032,70 @@ def test_begin_global_fetches_the_connection_once_and_builds_the_api_client_from
 def test_begin_global_aims_the_api_client_at_the_connections_custom_endpoint():
     g = _begun(server=_server(customEndpoint='https://staging.hotdata.example/'))
     try:
-        assert str(g.client.http.base_url) == 'https://staging.hotdata.example/'
+        assert str(g.client.http.base_url) == 'https://staging.hotdata.example'
     finally:
         g.endGlobal()
+
+
+def _private_ca() -> str:
+    """A self-signed CA certificate, PEM, that no usual trusted root list holds."""
+    import datetime
+
+    x509 = pytest.importorskip('cryptography.x509')
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Hotdata test private CA')])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return certificate.public_bytes(serialization.Encoding.PEM).decode('ascii')
+
+
+def test_a_connections_ca_is_trusted_beside_the_usual_roots_never_instead_of_them(monkeypatch):
+    import ssl
+
+    import certifi
+
+    # The contexts the start builds, as real ones
+    built = []
+
+    def create_default_context(*args, **kwargs):
+        context = ssl.create_default_context(*args, **kwargs)
+        built.append(context)
+        return context
+
+    monkeypatch.setattr(iglobal_mod, 'ssl', SimpleNamespace(create_default_context=create_default_context))
+    usual = ssl.create_default_context(cafile=certifi.where()).get_ca_certs()
+
+    g = _begun(server=_server(customEndpoint='https://hd.internal.example/', caCertificate=_private_ca()))
+    try:
+        [context] = built
+        trusted = context.get_ca_certs()
+        subjects = [dict(part[0] for part in cert['subject']).get('commonName') for cert in trusted]
+        assert 'Hotdata test private CA' in subjects, 'the connection CA is trusted'
+        assert len(trusted) == len(usual) + 1, 'the usual roots are kept beside it'
+    finally:
+        g.endGlobal()
+
+
+def test_no_ca_keeps_the_clients_default_trust(monkeypatch):
+    def create_default_context(*_args, **_kwargs):
+        raise AssertionError('no context is built without a CA')
+
+    monkeypatch.setattr(iglobal_mod, 'ssl', SimpleNamespace(create_default_context=create_default_context))
+    _begun().endGlobal()
 
 
 def test_a_refused_fetch_fails_the_start_with_its_code():
@@ -1062,7 +1119,7 @@ def test_end_global_closes_both_clients():
 
 
 def test_different_lifetimes_keep_different_databases():
-    """A caller's database is named by its connection and lifetime, so different lifetimes never share one."""
+    """A caller's database is named by its connection's key and workspace and the lifetime, so different lifetimes never share one."""
     day, again, hour, attached = _begun(), _begun(), _begun(ttl='1h'), _begun(database_id='db-x')
     try:
         assert day.area == again.area and day.area != hour.area
@@ -1092,10 +1149,10 @@ def _on_connection(connection, state, created, queried, database):
 
 
 def test_two_connections_give_one_caller_two_databases_and_using_them_in_turn_replaces_neither():
-    """R377: as the old key-and-workspace digest kept them, two connections never share a scratch database."""
+    """Two connections (two workspaces) never share a scratch database."""
     state, created, queried = _FakeState(), [], []
-    first = _on_connection(_CONNECTION, state, created, queried, 'db-a')
-    second = _on_connection(_OTHER_CONNECTION, state, created, queried, 'db-b')
+    first = _on_connection(_WORKSPACE, state, created, queried, 'db-a')
+    second = _on_connection(_OTHER_WORKSPACE, state, created, queried, 'db-b')
     assert first.area != second.area
 
     for g in (first, second, first, second):
@@ -1107,34 +1164,15 @@ def test_two_connections_give_one_caller_two_databases_and_using_them_in_turn_re
     assert not any('no longer exists' in message for message in _WARNING_CALLS)
 
 
-def test_a_connections_key_rotation_keeps_its_database():
-    """The id is the same across the connection's edits and key rotations: the caller's database is found again."""
-    state, created, queried = _FakeState(), [], []
-    before = _on_connection(_CONNECTION, state, created, queried, 'db-a')
-    _instance(before)._run_sql('SELECT 1', 10)
-    # A rotated key keeps the connection's id
-    after = _on_connection(_CONNECTION, state, created, queried, 'db-a')
-    _instance(after)._run_sql('SELECT 2', 10)
-
-    assert before.area == after.area
-    assert created == ['db-a'] and queried == ['db-a', 'db-a']
-
-
-def test_a_server_that_names_no_connection_keeps_the_lifetime_only_key():
-    """With no id the area is exactly the lifetime-only one, and a gone database is replaced on use as before."""
-    g = _begun('')
+def test_a_rotated_key_names_a_new_database():
+    """The key is part of the name, as it was before the proxy: a rotated key starts a new scratch database."""
+    old = _begun()
+    new = _begun(server=_server(apikey='hd-rotated-key'))  # gitleaks:allow
     try:
-        expected = hashlib.sha256(json.dumps(['hotdata', '24h']).encode('utf-8')).hexdigest()[:16]
-        assert g.area == expected and g.area != _begun_area(_CONNECTION)
+        assert old.area != new.area
     finally:
-        g.endGlobal()
-
-
-def _begun_area(connection):
-    """The area a begun IGlobal on ``connection`` keeps a caller's scratch database under."""
-    g = _begun(connection)
-    g.endGlobal()
-    return g.area
+        old.endGlobal()
+        new.endGlobal()
 
 
 def test_the_node_holds_no_key_and_no_workspace():

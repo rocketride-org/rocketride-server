@@ -22,10 +22,16 @@
 # =============================================================================
 
 
+import re
 import os
 from typing import Optional
 from rocketlib import IGlobalBase
 from ai.common.chat import ChatBase
+
+#: The endpoint host a GMI Cloud connection may name: one to three DNS labels, before .gmi-serving.com
+_DEPLOYMENT = re.compile(
+    r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?){0,2}', re.IGNORECASE
+)
 
 
 class IGlobal(IGlobalBase):
@@ -52,6 +58,12 @@ class IGlobal(IGlobalBase):
         # The node's GMI Cloud connection; an empty or blank endpoint host is the serverless API
         creds = self.server.credentials('gmi')
         deployment = (creds.fields.get('deployment') or '').strip() or 'api'
+        # The key goes only to <deployment>.gmi-serving.com: one to three DNS labels, nothing that moves the host
+        if not _DEPLOYMENT.fullmatch(deployment):
+            raise ValueError(
+                f"The GMI Cloud connection's endpoint host {deployment!r} is not one to three labels of a "
+                '<host>.gmi-serving.com address; a URL of any other shape is refused'
+            )
 
         self._chat = Chat(self.config.node.provider, self.config, bag, creds.fields['apikey'], deployment)
 

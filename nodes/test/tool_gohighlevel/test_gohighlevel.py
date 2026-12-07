@@ -2054,10 +2054,37 @@ class TestIGlobalGroups:
             assert glob.base_url == GHL_API
             assert glob.location_id == LOCATION_ID
             assert isinstance(session, requests.Session)
-            assert session.headers['Authorization'] == f'Bearer {TOKEN}'
+            prepared = session.prepare_request(requests.Request('GET', f'{GHL_API}/contacts/'))
+            assert prepared.headers['Authorization'] == f'Bearer {TOKEN}'
             glob.endGlobal()
 
         assert glob.session is None and glob.base_url == '' and glob.location_id == ''
+
+    def test_a_netrc_entry_never_replaces_the_connections_token(self, tmp_path, monkeypatch):
+        """A .netrc entry, which requests reads for a session that trusts the environment, never replaces the token."""
+        netrc = tmp_path / 'netrc'
+        netrc.write_text('default login engine-user password engine-password\n', encoding='utf-8')
+        monkeypatch.setenv('NETRC', str(netrc))
+        with _iglobal_harness(self._config()) as glob:
+            glob.beginGlobal()
+            session = glob.session
+            try:
+                # The first request
+                prepared = session.prepare_request(requests.Request('GET', f'{GHL_API}/contacts/'))
+                assert prepared.headers['Authorization'] == f'Bearer {TOKEN}'
+
+                # A redirect on GoHighLevel keeps the token; one off it carries no credential at all
+                response = types.SimpleNamespace(request=prepared)
+                same = prepared.copy()
+                same.prepare_url(f'{GHL_API}/contacts/?page=2', None)
+                session.rebuild_auth(same, response)
+                assert same.headers['Authorization'] == f'Bearer {TOKEN}'
+                away = prepared.copy()
+                away.prepare_url('https://elsewhere.example/x', None)
+                session.rebuild_auth(away, response)
+                assert 'Authorization' not in away.headers
+            finally:
+                glob.endGlobal()
 
     def test_a_refused_fetch_fails_begin_global(self):
         from rocketlib.testing.credentials import CredentialRefused

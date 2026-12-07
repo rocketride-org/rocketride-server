@@ -63,6 +63,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from rocketlib import IGlobalBase, warning
 
 from ai.common.config import check_credential_resolved
+from ai.common.targets import admit
 
 from .document_store import DocumentStoreBase
 
@@ -100,6 +101,20 @@ class StoreGlobalBase(IGlobalBase, ABC):
     # secret is a field of the pipeline's configuration, or its stores open
     # their own connection: ``_build_client`` is then called with None.
     CREDENTIAL_TYPE: str = ''
+
+    # The call setting holding what the connection's scopes list, where they list what a call names: the
+    # collection, for a type whose scopes are collections. A call naming one the connection does not
+    # list is refused before anything is sent, since nothing in front of the node judges that now.
+    # Empty for a node whose connection lists something its calls do not name (a tenant, a database).
+    CREDENTIAL_TARGET: str = ''
+
+    # The node's own settings whose values the connection's list must admit: a tenant or a database the
+    # node names rather than a call. They are known when the control starts, so one the connection does
+    # not list fails the start instead of every call.
+    CREDENTIAL_CONFIG_TARGETS: Tuple[str, ...] = ()
+
+    # What the caller's connection lists, as the fetch reported it; empty for a type with no scopes
+    scopes: Tuple[str, ...] = ()
 
     # The driver's default namespace prefix for agent-facing tool names
     # (``<serverName>.search`` ...); a call's ``serverName`` setting overrides it.
@@ -217,7 +232,32 @@ class StoreGlobalBase(IGlobalBase, ABC):
         creds = None
         if self.CREDENTIAL_TYPE:
             creds = self.server.credentials(self.CREDENTIAL_TYPE)
+            self.scopes = tuple(creds.fields.get('scopes') or ())
+            # What the node itself names must be covered, before anything is built on the connection
+            self._admit_config_targets()
         self.client = self._build_client(creds)
+
+    def _admit_config_targets(self) -> None:
+        """Refuse at the start what the connection does not list among the node's own settings (a tenant, a database)."""
+        for setting in self.CREDENTIAL_CONFIG_TARGETS:
+            admit(self.scopes, setting, str(self.config[setting] or ''))
+
+    def _admit_target(self, settings: Mapping) -> None:
+        """Refuse a call naming what the caller's connection does not list, before anything is sent.
+
+        Only for a node whose connection lists what its calls name
+        (``CREDENTIAL_TARGET``): a collection, for a type whose scopes are
+        collections.
+
+        Args:
+            settings: The call's settings.
+
+        Raises:
+            TargetRefused: The connection does not list what the call names.
+        """
+        if not self.CREDENTIAL_TYPE or not self.CREDENTIAL_TARGET:
+            return
+        admit(self.scopes, self.CREDENTIAL_TARGET, str(settings.get(self.CREDENTIAL_TARGET) or ''))
 
     def store_for(self, settings: Mapping) -> DocumentStoreBase:
         """Return the driver store for this call's settings, opening it on the caller's client on first use.
@@ -232,18 +272,21 @@ class StoreGlobalBase(IGlobalBase, ABC):
         Returns:
             DocumentStoreBase: The store for those settings.
         """
-        # Step 1: the store-shaping settings, as one digest
+        # Step 1: the call may only name what the caller's connection lists
+        self._admit_target(settings)
+
+        # Step 2: the store-shaping settings, as one digest
         shape = {key: settings[key] for key in settings if key not in TOOL_SURFACE_KEYS}
         key = hashlib.sha256(json.dumps(shape, sort_keys=True, default=str).encode('utf-8')).hexdigest()
 
         with self._stores_lock:
-            # Step 2: a store already open for these settings is served from the cache
+            # Step 3: a store already open for these settings is served from the cache
             store = self._stores.get(key)
             if store is not None:
                 self._stores.move_to_end(key)
                 return store
 
-            # Step 3: open it from the call's settings on the caller's client and keep it, bounded.
+            # Step 4: open it from the call's settings on the caller's client and keep it, bounded.
             # An evicted store is dropped unclosed on purpose: it holds no connection of its own,
             # and closing one here could pull it out from under a call still using it.
             store = self._open_store(self.config.node.provider, settings, self.IEndpoint.endpoint.bag, self.client)

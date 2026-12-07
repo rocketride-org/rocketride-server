@@ -82,12 +82,13 @@ def _call_kwargs(*, temperature=None, reasoning=False):
 
 
 def test_the_client_is_built_on_the_connection_alone():
-    """No call value: the connection's key, the chat's own HTTP client, and the model left for each call."""
+    """No call value: the connection's key, the OpenAI API by name, the chat's own HTTP client, and the model left for each call."""
     chat, _ = _call_kwargs(temperature=1.4)
 
     assert chat._llm.kwargs == {
         'model': openai_client.UNBOUND_MODEL,
         'api_key': _KEY,
+        'base_url': openai_client.OPENAI_API,
         'http_client': chat._http_client,
         'openai_proxy': None,
     }

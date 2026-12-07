@@ -71,7 +71,7 @@ class IGlobal(IGlobalBase):
             verify.load_verify_locations(cadata=fields['caCertificate'])
 
         # The calls name /api/v1/...; each sends its own timeout (the call's request_timeout)
-        self.client = httpx.Client(base_url=fields['url'], headers=headers, verify=verify)
+        self.client = httpx.Client(trust_env=False, base_url=fields['url'], headers=headers, verify=verify)
 
     def endGlobal(self) -> None:
         """Close the control's HTTP client and let it go."""

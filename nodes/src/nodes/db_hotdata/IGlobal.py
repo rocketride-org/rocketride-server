@@ -57,6 +57,7 @@ import ssl
 import uuid
 from typing import Any, Dict, Optional
 
+import certifi
 import httpx
 from rocketlib import IGlobalBase, debug
 
@@ -97,7 +98,12 @@ class IGlobal(IGlobalBase):
         # one of Hotdata's alternate environments its address and private CA
         creds = self.server.credentials('hotdata')
         fields = creds.fields
-        ca = fields.get('caCertificate')
+        verify: Any = True
+        if fields.get('caCertificate'):
+            # The connection's CA is trusted beside the usual roots (certifi's, which httpx otherwise uses), never
+            # instead of them
+            verify = ssl.create_default_context(cafile=certifi.where())
+            verify.load_verify_locations(cadata=fields['caCertificate'])
 
         # Step 3: the clients. The API client sends the key and workspace to
         # the connection's Hotdata API; the upload client PUTs to the storage
@@ -106,25 +112,23 @@ class IGlobal(IGlobalBase):
         # budget (its job_timeout_secs) rides a per-call view
         self.client = HotdataClient(
             http=httpx.Client(
+                trust_env=False,
                 base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
                 headers={
                     'Authorization': f'Bearer {fields["apikey"].strip()}',
                     'X-Workspace-Id': fields['workspace'].strip(),
                 },
-                verify=ssl.create_default_context(cadata=ca) if ca else True,
+                verify=verify,
             ),
-            uploads=httpx.Client(),
+            uploads=httpx.Client(trust_env=False),
         )
 
         # Step 4: the name a caller's scratch database of this configuration is
-        # kept under: a digest of the connection, by its stable id (R377: the
-        # same across its edits and key rotations, another for another
-        # connection, no secret), and the lifetime, as the key and workspace
-        # kept it apart before. A server that names no connection gives '':
-        # then exactly the lifetime-only key, and a saved database Hotdata says
-        # is gone is replaced on use (IInstance._on_database)
-        connection = creds.connection
-        shape = ['hotdata', connection, self.ttl] if connection else ['hotdata', self.ttl]
+        # kept under: the key, the workspace, the API and the lifetime, hashed
+        # so no key appears in the caller's state. A saved database Hotdata
+        # says is gone is replaced on use (IInstance._on_database)
+        api_url = (fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/')
+        shape = [fields['apikey'].strip(), fields['workspace'].strip(), api_url, self.ttl]
         self.area = hashlib.sha256(json.dumps(shape).encode('utf-8')).hexdigest()[:16]
 
     def attached_database(self) -> Dict[str, Any]:

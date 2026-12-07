@@ -69,6 +69,17 @@ def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_
     assert llm.kwargs['http_client'].is_closed, 'endGlobal closed the client'
 
 
+def test_a_connection_holding_the_full_endpoint_is_not_given_the_path_twice(monkeypatch):
+    server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/'}})
+    node = _node(monkeypatch, server)
+
+    node.beginGlobal()
+    (llm,) = _ChatOpenAI.built
+    node.endGlobal()
+
+    assert llm.kwargs['base_url'] == 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1'
+
+
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
     server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'https://dashscope-intl.aliyuncs.com/'}})
     server.refuse(_TYPE, 'not_chosen', 'No connection is chosen for this node')

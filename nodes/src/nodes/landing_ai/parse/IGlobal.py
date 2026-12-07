@@ -55,7 +55,7 @@ class IGlobal(IGlobalBase):
         from .parse import Parser
 
         # One httpx client, shared by every parse's ADE client
-        self._http_client = httpx.Client()
+        self._http_client = httpx.Client(trust_env=False)
 
         bag = self.IEndpoint.endpoint.bag
         self._parser = Parser(self.config.node.provider, bag, creds.fields['apikey'], base_url, self._http_client)

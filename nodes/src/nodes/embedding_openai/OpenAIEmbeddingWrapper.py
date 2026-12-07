@@ -42,6 +42,19 @@ from typing import List, Dict, Any
 from langchain_openai import OpenAIEmbeddings
 from ai.common.schema import Doc, Question
 
+#: The OpenAI API, named here so the engine's environment (OPENAI_BASE_URL, OPENAI_API_BASE) cannot send the key elsewhere
+OPENAI_API = 'https://api.openai.com/v1'
+
+
+def _close(embedding: OpenAIEmbeddings) -> None:
+    """
+    Close the OpenAI client one embedder sends through.
+
+    Args:
+        embedding: The embedder.
+    """
+    embedding.client._client.close()
+
 
 class OpenAIEmbeddingWrapper:
     """
@@ -98,12 +111,21 @@ class OpenAIEmbeddingWrapper:
             with self._lock:
                 entry = self._models.get(model)
             if entry is None:
-                embedding = OpenAIEmbeddings(openai_api_key=self._apikey, model=model)
-                entry = {
-                    'embedding': embedding,
-                    'vectorSize': len(embedding.embed_query('dummy')),
-                    'tokenSize': embedding.embedding_ctx_length,
-                }
+                embedding = OpenAIEmbeddings(openai_api_key=self._apikey, base_url=OPENAI_API, model=model)
+                try:
+                    entry = {
+                        'embedding': embedding,
+                        'vectorSize': len(embedding.embed_query('dummy')),
+                        'tokenSize': embedding.embedding_ctx_length,
+                    }
+                except BaseException:
+                    # Never cached, so close() cannot reach it: closed here before the failure propagates; a failed
+                    # close never hides why the probe failed
+                    try:
+                        _close(embedding)
+                    except Exception:
+                        pass
+                    raise
                 with self._lock:
                     self._models[model] = entry
 
@@ -118,7 +140,7 @@ class OpenAIEmbeddingWrapper:
         with self._lock:
             entries = list(self._models.values())
         for entry in entries:
-            entry['embedding'].client._client.close()
+            _close(entry['embedding'])
 
     def getVectorSize(self, model: str) -> int:
         """

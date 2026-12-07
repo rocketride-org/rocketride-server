@@ -169,7 +169,7 @@
 	//     connection for the node, and the node's client sends its token with
 	//     each request. The collection stays a per-call parameter: the scope
 	//     is per call, so the node is granted every collection the connection
-	//     lists and refuses a call naming another one before anything is sent.
+	//     lists; Astra checks the token for the collection a call names.
 	//
 	"credentials": {
 		"type": "astra",

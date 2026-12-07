@@ -156,13 +156,12 @@
 	// Optional:
 	//     The connection this node reaches Milvus with: a keyring connection
 	//     of the shared "milvus" type (core/services.credentials.json), which
-	//     holds the cluster's URL (a Zilliz Cloud cluster or your own Milvus)
-	//     and its key, if it takes one. The node's config names none and
-	//     holds no key: each level (a person, a team, the workspace) chooses
-	//     a connection for the node, and the egress proxy's gRPC listener
-	//     writes its key into each call. The type has no scopes: the proxy
-	//     cannot read a collection's name inside a gRPC message, so the
-	//     collection stays a per-call parameter.
+	//     holds the cluster's URL (a Zilliz Cloud cluster or your own Milvus),
+	//     its key, if it takes one, and a private CA, if its certificate needs
+	//     one. The node's config names none and holds no key: each level (a
+	//     person, a team, the workspace) chooses a connection for the node,
+	//     and the node fetches its key when the pipeline starts. The type has
+	//     no scopes, so the collection stays a per-call parameter.
 	//
 	"credentials": { "type": "milvus" },
 	"legacy": {

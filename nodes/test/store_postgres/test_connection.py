@@ -26,11 +26,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from rocketlib.testing.credentials import CredentialRefused
-
 from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_postgres'
+
+#: The node's own TLS module, read from its file. The node reads a connection's TLS fields through it,
+#: so the test uses the real thing; loading the file rather than importing the database package keeps
+#: this test clear of the engine's database bases, which that package's __init__ brings in.
+TLS_FILE = Path(__file__).parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'database' / 'tls.py'
 
 #: The package the node's modules are loaded under, so their relative imports resolve to the stubs.
 PACKAGE = '_store_postgres_under_test'
@@ -50,6 +53,21 @@ def _service() -> dict:
     service = _parse_service_json(str(NODE / 'services.json'))
     assert service is not None, 'store_postgres/services.json does not parse'
     return service
+
+
+def _real_tls():
+    """The node's TLS module, loaded from :data:`TLS_FILE` under the name the node imports it by."""
+    spec = importlib.util.spec_from_file_location('ai.common.database.tls', str(TLS_FILE))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _database_package():
+    """A stand-in for the package that holds it: the node imports nothing else of the database bases."""
+    package = types.ModuleType('ai.common.database')
+    package.__path__ = [str(TLS_FILE.parent)]
+    return package
 
 
 class _StoreGlobalBase:
@@ -93,6 +111,11 @@ def _load_iglobal(monkeypatch):
         'ai': MagicMock(),
         'ai.common': MagicMock(),
         'ai.common.store': store_base,
+        # The node's TLS handling is the real one: the test stands in for psycopg2 and pgvector, never
+        # for what turns a connection's fields into libpq's arguments. It is named here so the node's
+        # import finds it whatever another test has left in sys.modules for ai.common.
+        'ai.common.database': _database_package(),
+        'ai.common.database.tls': _real_tls(),
         'psycopg2': psycopg2,
         'pgvector': pgvector,
         'pgvector.psycopg2': pgvector_psycopg2,
@@ -164,17 +187,27 @@ def test_a_session_is_opened_with_the_connections_own_fields():
         session = iglobal.client.connect()
 
         sent = psycopg2.connect.call_args.kwargs
-        assert (sent['host'], sent['port'], sent['user'], sent['password']) == (
-            FIELDS['host'],
-            FIELDS['port'],
-            FIELDS['user'],
-            FIELDS['password'],
-        )
+        # The host and the port go as the lists libpq takes, one entry each for this connection
+        assert (sent['host'], sent['port']) == (FIELDS['host'], str(FIELDS['port']))
+        assert (sent['user'], sent['password']) == (FIELDS['user'], FIELDS['password'])
         assert sent['sslmode'] == 'verify-full'
         assert sent['dbname'] == 'sales'
         # Reads hold no transaction between calls, and the vector type is registered on the session
         assert session.autocommit is True
         register_vector.assert_called_once_with(session)
+
+
+def test_a_connection_naming_several_hosts_opens_on_the_lists_libpq_takes():
+    """The field allows up to eight hosts, each with its own port: libpq reads the ports from its own keyword."""
+    fields = {**FIELDS, 'host': 'db1.example,db2.example:5433'}
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        iglobal, psycopg2, _register, _driver = _begun(monkeypatch, fields=fields)
+
+        iglobal.client.connect()
+
+        sent = psycopg2.connect.call_args.kwargs
+        assert sent['host'] == 'db1.example,db2.example'
+        assert sent['port'] == '5432,5433'
 
 
 def test_a_connection_naming_no_tls_mode_prefers_tls():
@@ -210,6 +243,8 @@ def test_the_connections_certificates_become_files_the_login_names():
 
 def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
     """A refusal is the start's failure, and its code is kept."""
+    from rocketlib.testing.credentials import CredentialRefused
+
     with pytest.MonkeyPatch.context() as monkeypatch:
         with pytest.raises(CredentialRefused) as refusal:
             _begun(monkeypatch, refuse=('connection_not_chosen', 'No PostgreSQL connection is chosen'))

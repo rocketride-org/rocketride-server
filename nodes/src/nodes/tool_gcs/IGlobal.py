@@ -68,6 +68,9 @@ GCS_API = 'https://storage.googleapis.com'
 #: The node only reads
 _GCS_SCOPES = ['https://www.googleapis.com/auth/devstorage.read_only']
 
+#: Google's token endpoint, for a key that names none (Google's own key files name it; a hand-edited one may not)
+GOOGLE_TOKEN_URI = 'https://oauth2.googleapis.com/token'
+
 
 def project_of(config: Any) -> Optional[str]:
     """
@@ -103,10 +106,12 @@ class IGlobal(IGlobalBase):
         from google.oauth2 import service_account
 
         creds = self.server.credentials('google_storage')
-        self.buckets = tuple(creds.targets)
-        credentials = service_account.Credentials.from_service_account_info(
-            json.loads(creds.fields['serviceAccountKey']), scopes=_GCS_SCOPES
-        )
+        self.buckets = tuple(creds.fields.get('scopes') or ())
+        info = json.loads(creds.fields['serviceAccountKey'])
+        # The SDK requires token_uri, which the connection's save check does not: Google's endpoint when it is absent
+        if isinstance(info, dict) and not info.get('token_uri'):
+            info['token_uri'] = GOOGLE_TOKEN_URI
+        credentials = service_account.Credentials.from_service_account_info(info, scopes=_GCS_SCOPES)
         self.client = storage.Client(
             project=project_of(self.config),
             credentials=credentials,

@@ -106,7 +106,9 @@ def shared_global(monkeypatch):
     _FakeLlamaParse.loads = []
     _FakeLlamaParse.results = []
 
-    # Step 2: the IGlobal every caller of this configuration is bound to, on the node's connection's key
+    # Step 2: the IGlobal every caller of this configuration is bound to, on the node's connection's key. The
+    # parser is imported first: it loads the engine's metrics, which must not first load inside beginGlobal
+    importlib.import_module('nodes.llamaparse.parser')
     iglobal_class = importlib.import_module('nodes.llamaparse.IGlobal').IGlobal
     monkeypatch.setattr(
         iglobal_class,

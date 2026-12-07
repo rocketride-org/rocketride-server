@@ -64,7 +64,7 @@ class Chat(ChatBase):
 
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client.
-        self._http_client = DefaultHttpxClient()
+        self._http_client = DefaultHttpxClient(trust_env=False)
 
         # Get the llm using OpenAI-compatible endpoint: one for every call,
         # each request binds its model and max_tokens; a stream asks for its
@@ -72,7 +72,7 @@ class Chat(ChatBase):
         self._llm = ChatOpenAI(
             model=UNBOUND_MODEL,
             api_key=apikey,
-            base_url=url.rstrip('/') + DASHSCOPE_PATH,
+            base_url=url.rstrip('/').removesuffix(DASHSCOPE_PATH) + DASHSCOPE_PATH,
             temperature=0,
             stream_usage=True,
             http_client=self._http_client,

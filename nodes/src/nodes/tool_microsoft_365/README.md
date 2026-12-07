@@ -146,7 +146,7 @@ Register the app in the Entra admin center (`entra.microsoft.com` → App regist
 
 In the `service` (app) mode the node takes its credential from a **Microsoft 365 users connection** (Settings > Agent Connections), kept encrypted in the server's keyring: the app registration's tenant (its Directory ID or a domain such as `contoso.onmicrosoft.com`), its client ID and a client secret, and the **users** (user principal names) it may act as. Choose the connection for the node (for yourself, your team or the workspace). The `user` mode asks for none.
 
-- The node fetches the tenant, client ID and secret when the pipeline starts and signs in with them itself, as an app (client credentials). A connection changed later is used when the node next starts.
+- The node fetches the tenant, client ID and secret when the pipeline starts, and signs in with them itself, as an app (client credentials), on its first Graph request: a secret that Microsoft no longer accepts passes the start and fails that request. A connection changed later is used when the node next starts.
 - `microsoft.userPrincipalName` must be one of the users the connection lists, spelled exactly as the connection lists it; the node refuses to start otherwise.
 - A pipe saved with the app's tenant, client ID and secret in the node converts with notices naming the tenant and the client ID (never the secret): make a Microsoft 365 users connection from them and choose it. The acting user stays in the node.
 

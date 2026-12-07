@@ -85,9 +85,7 @@ def _iglobal(gcs, monkeypatch, server):
 
 
 def _server():
-    return StandInServer(
-        {'google_storage': {'serviceAccountKey': json.dumps(KEY)}}, targets={'google_storage': BUCKETS}
-    )
+    return StandInServer({'google_storage': {'serviceAccountKey': json.dumps(KEY), 'scopes': list(BUCKETS)}})
 
 
 def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(gcs, monkeypatch):
@@ -96,13 +94,44 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(gcs, monkeypat
 
     iglobal.beginGlobal()
     assert server.fetches == [('google_storage', ())], 'one fetch, in beginGlobal'
-    assert gcs.keys == [(KEY, ['https://www.googleapis.com/auth/devstorage.read_only'])]
+    # KEY names no token_uri: Google's token endpoint is the one it signs in at
+    assert gcs.keys == [
+        (
+            {**KEY, 'token_uri': 'https://oauth2.googleapis.com/token'},
+            ['https://www.googleapis.com/auth/devstorage.read_only'],
+        )
+    ]
     [client] = _Client.built
     assert (client.project, client.credentials) == ('acme-prod', 'service-account-credentials')
     assert client.client_options.api_endpoint == 'https://storage.googleapis.com'
 
     iglobal.endGlobal()
     assert client.closed and iglobal.client is None
+
+
+def test_a_key_saved_without_token_uri_signs_in_at_googles_token_endpoint(gcs, monkeypatch):
+    """The real key parse requires token_uri; a key that names its own keeps it."""
+    from google.oauth2 import service_account
+
+    def parse(info, scopes=None):
+        # As google-auth's own parse: a key without token_uri is refused
+        if not info.get('token_uri'):
+            raise ValueError('Service account info was not in the expected format, missing fields token_uri.')
+        gcs.keys.append(info)
+        return 'service-account-credentials'
+
+    monkeypatch.setattr(service_account.Credentials, 'from_service_account_info', staticmethod(parse))
+    for key, expected in (
+        (KEY, 'https://oauth2.googleapis.com/token'),
+        ({**KEY, 'token_uri': 'https://oauth2.example/token'}, 'https://oauth2.example/token'),
+    ):
+        server = StandInServer({'google_storage': {'serviceAccountKey': json.dumps(key), 'scopes': list(BUCKETS)}})
+        iglobal = _iglobal(gcs, monkeypatch, server)
+        iglobal.beginGlobal()
+        try:
+            assert gcs.keys[-1]['token_uri'] == expected
+        finally:
+            iglobal.endGlobal()
 
 
 def test_a_refused_fetch_fails_begin_global(gcs, monkeypatch):

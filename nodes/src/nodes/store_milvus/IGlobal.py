@@ -24,6 +24,8 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task
 # ------------------------------------------------------------------------------
+import os
+
 from typing import Any, Dict, Mapping
 
 from ai.common.store import StoreGlobalBase
@@ -37,15 +39,40 @@ class IGlobal(StoreGlobalBase):
     CREDENTIAL_TYPE = 'milvus'
 
     def _build_client(self, creds: Any) -> Any:
-        """Build the Milvus client from the connection's URL and its token if it has one."""
+        """Build the Milvus client from the connection's URL, its token if it has one, and its CA if it names one."""
         from .milvus import DEFAULT_TIMEOUT, MilvusClient, connect_failure
 
         token = str(creds.fields.get('apikey') or '')
+        tls: Dict[str, Any] = {}
+        ca = str(creds.fields.get('caCertificate') or '').strip()
+        if ca:
+            from ai.common.database.tls import pem_file
+
+            # pymilvus reads its CA from a file, again each time it rebuilds its channel: endGlobal removes it
+            self._ca_file = pem_file(ca, prefix='rr-milvus-ca-')
+            tls['server_pem_path'] = self._ca_file
         try:
-            return MilvusClient(uri=creds.fields['url'], token=token, timeout=DEFAULT_TIMEOUT)
+            return MilvusClient(uri=creds.fields['url'], token=token, timeout=DEFAULT_TIMEOUT, **tls)
         except Exception as e:
+            # A start that fails here never reaches endGlobal: the CA file goes now
+            self._remove_ca_file()
             # Not chained: pymilvus's own error can quote the connection settings, its token among them
             raise Exception(connect_failure(e, token)) from None
+
+    def _remove_ca_file(self) -> None:
+        """Remove the CA file written for the client, if one was."""
+        path = self.__dict__.pop('_ca_file', None)
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                # A file already gone is gone; nothing else can be done with it
+                pass
+
+    def endGlobal(self) -> None:
+        """Close the stores and the client (the base does), then remove the CA file written for it."""
+        super().endGlobal()
+        self._remove_ca_file()
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
         """Return the driver's Store on the caller's client."""

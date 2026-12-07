@@ -29,7 +29,8 @@ credential, so the caller's control is served the connection its levels
 chose, and the client sends every request straight to that connection's URL
 with its token (``x-chroma-token``, or ``Authorization: Bearer``, as the type
 says, and neither where the connection has none), under the node's tenant and
-database.
+database. A connection's CA certificate is what the client checks the server's
+certificate against.
 
 The client's ``Settings`` come from the node alone: the fields that could
 send a request elsewhere or add a credential are pinned, and no environment
@@ -46,6 +47,7 @@ depends(requirements)
 from typing import Any, Optional
 
 import httpx
+from ai.common.database.tls import pem_file
 from chromadb.api.client import Client
 from chromadb.config import APIVersion, Settings
 from chromadb.errors import ChromaError
@@ -54,7 +56,8 @@ from chromadb.errors import ChromaError
 from .chroma import _MIN_CHROMA_VERSION
 
 #: The settings the environment or a .env must not change: where requests go, what TLS they
-#: use, the credential added to them, and the tenant and database they name.
+#: use, the credential added to them, and the tenant and database they name. A connection with
+#: a CA certificate sets ``chroma_server_ssl_verify`` to it (see settings_for).
 PINNED_SETTINGS = {
     'chroma_api_impl': 'chromadb.api.fastapi.FastAPI',
     'chroma_server_ssl_enabled': False,
@@ -105,7 +108,7 @@ class _NodeSettings(Settings):
         return (init_settings,)
 
 
-def settings_for(server_url: str, headers: Optional[dict] = None) -> Settings:
+def settings_for(server_url: str, headers: Optional[dict] = None, ca_file: Optional[str] = None) -> Settings:
     """
     The chromadb settings for a client of the connection's URL, taken from nothing but the node.
 
@@ -120,24 +123,34 @@ def settings_for(server_url: str, headers: Optional[dict] = None) -> Settings:
     Args:
         server_url: The connection's URL.
         headers: The headers every request carries, or None for none.
+        ca_file: A file holding the connection's CA certificate, which the
+            server's certificate is checked against, or None for the usual roots.
 
     Returns:
         The settings.
     """
     url = httpx.URL(server_url)
     port = url.port or (443 if url.scheme == 'https' else 80)
+    pinned = dict(PINNED_SETTINGS)
+    if ca_file:
+        # chromadb takes a CA as a file path, which httpx reads when the client is built
+        pinned['chroma_server_ssl_verify'] = ca_file
     return _NodeSettings(
         chroma_server_host=server_url,
         chroma_server_http_port=port,
         chroma_server_headers=headers or None,
         anonymized_telemetry=False,
-        **PINNED_SETTINGS,
+        **pinned,
     )
 
 
 def connect(creds: Any, tenant: str, database: str) -> Client:
     """
-    Open the caller's Chroma client on its own connection: its URL, and its token in the header Chroma takes.
+    Open the caller's Chroma client on its own connection: its URL, its token in the header Chroma takes, and its CA.
+
+    The CA certificate is written to a file for chromadb, which loads it while
+    the client is built; the file is removed as soon as the client is built
+    or fails to be, so none is left behind.
 
     Args:
         creds: The caller's ``chroma`` credential.
@@ -156,9 +169,11 @@ def connect(creds: Any, tenant: str, database: str) -> Client:
         headers['x-chroma-token'] = str(fields['apikey'])
     if fields.get('bearerToken'):
         headers['authorization'] = f'Bearer {fields["bearerToken"]}'
+    ca = str(fields.get('caCertificate') or '').strip()
+    ca_file = pem_file(ca, prefix='rr-chroma-ca-') if ca else None
 
     try:
-        return Client(tenant=tenant, database=database, settings=settings_for(str(fields['url']), headers))
+        return Client(tenant=tenant, database=database, settings=settings_for(str(fields['url']), headers, ca_file))
     except Exception as e:
         floor = f'{_MIN_CHROMA_VERSION[0]}.{_MIN_CHROMA_VERSION[1]}'
         # Not chained: an httpx error's text can quote the request, the connection's address in it
@@ -168,3 +183,10 @@ def connect(creds: Any, tenant: str, database: str) -> Client:
             f'database its Chroma does not hold, or an incompatible/too-old Chroma server (RocketRide '
             f'requires Chroma server >= {floor}). Reason: {_failure(e)}'
         ) from None
+    finally:
+        if ca_file:
+            try:
+                os.remove(ca_file)
+            except OSError:
+                # A file already gone is gone; nothing else can be done with it
+                pass

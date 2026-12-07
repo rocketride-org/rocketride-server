@@ -132,8 +132,7 @@ def stand_in_gcs(monkeypatch):
     # ``self.server`` (a property of the engine's base class, which each replica's own
     # IGlobal subclasses) serves the connection's key and buckets; the key is never parsed
     server = StandInServer(
-        {'google_storage': {'serviceAccountKey': '{"type": "service_account"}'}},
-        targets={'google_storage': ['docs', 'other']},
+        {'google_storage': {'serviceAccountKey': '{"type": "service_account"}', 'scopes': ['docs', 'other']}},
     )
     monkeypatch.setattr(rocketlib.IGlobalBase, 'server', server)
     monkeypatch.setattr(

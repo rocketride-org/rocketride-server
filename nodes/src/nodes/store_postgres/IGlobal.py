@@ -28,7 +28,7 @@ import os
 
 from typing import Any, Dict, Mapping
 
-from ai.common.database.tls import libpq_connect_args, pem_file
+from ai.common.database.tls import libpq_connect_args, libpq_hosts, pem_file
 from ai.common.store import StoreGlobalBase
 
 # How long the login may take, in seconds
@@ -66,19 +66,29 @@ class IGlobal(StoreGlobalBase):
 
     CREDENTIAL_TYPE = 'postgres'
 
+    # Its connection lists the databases it may open, and the node names one
+    CREDENTIAL_CONFIG_TARGETS = ('database',)
+
     def _build_client(self, creds: Any) -> Any:
         """Take the login from the connection: its server, its user and its TLS settings, on the node's database."""
         fields = creds.fields
         params: Dict[str, Any] = {
-            'host': fields['host'],
-            'port': fields['port'],
             'user': fields['user'],
             'password': fields['password'],
-            'dbname': self.config['database'],
+            # Trimmed, as the store reads it, so the session opens the database the node names
+            'dbname': (self.config['database'] or '').strip(),
             'connect_timeout': CONNECT_TIMEOUT,
         }
+        # The field holds up to eight hosts, each with its own port where it differs: libpq
+        # reads a port only from its own keyword, so the hosts and the ports go as two lists
+        params.update(libpq_hosts(fields['host'], fields['port']))
         # Its TLS settings, and the libpq fallbacks pinned, as every node on a postgres connection reads them
-        params.update(libpq_connect_args(fields, self._pem_file))
+        try:
+            params.update(libpq_connect_args(fields, self._pem_file))
+        except BaseException:
+            # A start that fails here never reaches endGlobal: the files written so far go now
+            self._remove_pem_files()
+            raise
         return Login(params)
 
     def _pem_file(self, pem: str) -> str:
@@ -90,6 +100,10 @@ class IGlobal(StoreGlobalBase):
     def endGlobal(self) -> None:
         """Close the stores and the login (the base does), then remove the certificate files written for it."""
         super().endGlobal()
+        self._remove_pem_files()
+
+    def _remove_pem_files(self) -> None:
+        """Remove the certificate and key files written for the login."""
         for path in self.__dict__.pop('_pem_files', []):
             try:
                 os.remove(path)

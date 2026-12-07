@@ -677,11 +677,10 @@ def _trash_store(monkeypatch, node):
         return _make_store(cls, {'collection': 'rr_vec'})
     import nodes.store_postgres.postgres as driver
 
-    monkeypatch.setattr(driver.psycopg2, 'connect', lambda *a, **kw: _FakeClient())
-    monkeypatch.setattr(driver, 'register_vector', lambda client: None)
-    # The node reaches its database through its connection's login (E6): the server opens it with the driver's connect
-    server = SimpleNamespace(db_connect=lambda connect, database, **kwargs: connect())
-    return driver.Store('postgres', _resolved('postgres', {'collection': 'pg_vec'}), {}, server)
+    # The store opens its own session with the caller's login, which the IGlobal took from the
+    # node's connection; psycopg2 and the vector-type registration are the login's, not the driver's
+    login = SimpleNamespace(connect=_FakeClient)
+    return driver.Store('postgres', _resolved('postgres', {'collection': 'pg_vec'}), {}, login)
 
 
 @pytest.mark.parametrize('node', ['rocketride_vector', 'store_postgres'])
