@@ -66,14 +66,10 @@ def test_the_engine_opens_on_the_fetched_login_and_end_global_removes_its_files(
 
     assert server.fetches == [('postgres', ())], 'one fetch, when the engine opens'
     url = node.engine.url
-    assert (url.username, url.password, url.host, url.port, url.database) == (
-        'writer',
-        PASSWORD,
-        'db.example.com',
-        5433,
-        'sales',
-    )
+    assert (url.username, url.password, url.database) == ('writer', PASSWORD, 'sales')
     args = node.recorded['connect_args']
+    # The host and its port reach libpq as its own lists
+    assert (args['host'], args['port']) == ('db.example.com', '5433')
     root = node.__dict__['_pem_files'][0]
     assert open(root, encoding='utf-8').read() == FIELDS['sslrootcert']
     assert args['sslmode'] == 'verify-full'
@@ -126,3 +122,14 @@ def test_a_refused_fetch_fails_the_start_with_its_code(module):
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for name in ('IGlobal.py', 'IInstance.py'):
         assert 'ai.egress' not in (NODE / name).read_text(encoding='utf-8'), name
+
+
+def test_a_host_with_its_own_port_and_several_hosts_reach_libpq_as_lists(module):
+    server = StandInServer({'postgres': {**FIELDS, 'host': 'db1.example.com,db2.example.com:5434', 'sslrootcert': ''}})
+    node = _node(module, server)
+
+    node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
+
+    args = node.recorded['connect_args']
+    assert (args['host'], args['port']) == ('db1.example.com,db2.example.com', '5433,5434')
+    node.endGlobal()
