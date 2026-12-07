@@ -70,7 +70,7 @@ _Drop pipelines into any Python or TypeScript app with a few lines of code, no i
 
 **Open source, MIT.** The whole engine is MIT-licensed and OSI-compliant. No enterprise edition, nothing behind a paywall.
 
-**Building agents?** An agent is a pipeline: an agent node (`agent_rocketride`, CrewAI, LangChain, LlamaIndex or Deep Agents) wired to a model and tools in a `.pipe` file; agents can call other agents as tools. Start from [`examples/agent-templates/`](examples/agent-templates/) or [Build your first agent](https://docs.rocketride.ai/quickstart/first-agent/).
+**Building agents?** An agent is a pipeline: an agent node wired to a model and tools in a `.pipe` file. Start from [`examples/agent-templates/`](examples/agent-templates/).
 
 **Using a coding agent?** If you added RocketRide in claude.ai, Claude Code signed in with the same account already has it: run `/mcp` in Claude Code. Otherwise, connect Claude Code to the hosted MCP server, then run `/mcp` to sign in:
 
@@ -78,13 +78,13 @@ _Drop pipelines into any Python or TypeScript app with a few lines of code, no i
 claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp
 ```
 
-For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/http/connect/). For a self-hosted engine, or an API key instead of sign-in, follow the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/). For a full walkthrough in Claude Code, see [Use RocketRide with Claude Code](https://docs.rocketride.ai/guides/claude-code/).
+For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/http/connect/). For a self-hosted engine, or an API key instead of sign-in, follow the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/).
 
 ## Features
 
 | Feature                           | Description                                                                                                                                                                                                                          |
 | :-------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Agents, MCP, CLI and SDKs**    | `agent_rocketride` (experimental) plans, calls tools and calls other agents; CrewAI, LangChain, LlamaIndex and Deep Agents run as nodes next to it. Your coding agent builds, runs and deploys them over the built-in MCP server; the CLI and SDKs do the same from a terminal or code. Each run lands on one run log, with step traces when it sets `pipelineTraceLevel`. |
+| **Agents, MCP, CLI and SDKs**    | `agent_rocketride` (experimental) plans, calls tools and calls other agents. Your coding agent builds and runs them over the built-in MCP server; the CLI and SDKs do the same. |
 | **Pipeline Nodes**                | LLM providers, vector databases, OCR, NER, PII anonymization, chunking strategies, embedding models, and more. All nodes are Python-extensible, build and publish your own.                                                          |
 | **Multi-Agent Workflows**         | Built-in CrewAI, LangChain, LlamaIndex and Deep Agents support. Chain agents and manage multi-step reasoning at scale.                                                                                                    |
 | **Coding Agent Ready**            | RocketRide auto-detects your coding agent: Claude, Cursor, and more. Build, modify, and deploy pipelines through natural language.                                                                                                  |
@@ -95,18 +95,9 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 
 ## Quick Start
 
-Pick the way you work. Every path drives the same engine and the same `.pipe` format.
-
 ### From a coding agent (MCP)
 
-Claude Code: the `claude mcp add` command above, then `/mcp` to sign in. Codex, with an API key from the **API Keys** page of the RocketRide web app:
-
-```bash
-export ROCKETRIDE_APIKEY=rr_...
-codex mcp add rocketride --url https://api.rocketride.ai/mcp --bearer-token-env-var ROCKETRIDE_APIKEY
-```
-
-Cursor: the **Add to Cursor** button on [Connect a Client](https://docs.rocketride.ai/connect/mcp/http/connect/); Cursor CLI: `grok mcp add --transport http rocketride https://api.rocketride.ai/mcp`. Check it by asking "Which RocketRide components can I use?" (the agent calls `list_components`). For an engine on your own machine, see the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/).
+Claude Code: the `claude mcp add` command above. Codex, Cursor and other clients: [Connect a Client](https://docs.rocketride.ai/connect/mcp/http/connect/).
 
 ### From the terminal (CLI)
 
@@ -117,11 +108,7 @@ pip install rocketride
 rocketride login --uri https://api.rocketride.ai
 ```
 
-`login` signs in through the browser and saves `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env` (no browser: add `--apikey rr_...`; Node: `npx rocketride`). Next: [Run from the CLI](https://docs.rocketride.ai/quickstart/cli/).
-
-### From your code (SDK)
-
-`pip install rocketride` or `npm install rocketride`. Both read `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment (Python also from `.env`; for Node, `--env-file=.env`). [Your first agent](#your-first-agent) has a full example.
+`login` saves `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env`. Next: [Run from the CLI](https://docs.rocketride.ai/quickstart/cli/).
 
 ### In your IDE
 
@@ -142,7 +129,7 @@ rocketride login --uri https://api.rocketride.ai
 
 ### With Docker
 
-Run the engine in Docker. The key must start with `rr_`, and clients send the same one; set it as both `RR_APIKEY` and `ROCKETRIDE_APIKEY` so the command works on current and upcoming images:
+Run the engine in Docker. Clients send the same `rr_` key; set it as both `RR_APIKEY` and `ROCKETRIDE_APIKEY`:
 
 ```bash
 docker run -d --name rocketride-engine --platform linux/amd64 \
@@ -172,9 +159,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 1. **Run it locally.** Follow the [Quick Start](#quick-start) and pick **Local** when asked. That's the whole install.
 
-2. **Start from a tested agent.** [`support-triage.pipe`](examples/agent-templates/support-triage.pipe) is a manager agent that hands a support ticket to a billing or a technical specialist agent, on Claude. Put your key in `ROCKETRIDE_ANTHROPIC_KEY`; the pipeline reads it from the environment, never from the file.
-
-   On engines that take model keys from a connection, delete the template's `apikey` line and choose a connection for `llm_1` in Settings > Agent Connections.
+2. **Start from a tested agent.** [`support-triage.pipe`](examples/agent-templates/support-triage.pipe) routes a support ticket to a billing or technical specialist agent. Put your key in `ROCKETRIDE_ANTHROPIC_KEY`; it never goes in the file. [More templates](https://docs.rocketride.ai/examples/agent-templates/).
 
 3. **Call it from your code.**
 
@@ -183,7 +168,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
    export ROCKETRIDE_ANTHROPIC_KEY=<your Anthropic API key>
    ```
 
-   Run it from the root of a clone of this repository. The IDE's **Local** engine writes `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to a `.env` there (it picks its own port); for the Docker engine, export `ROCKETRIDE_URI=ws://localhost:5565` and `ROCKETRIDE_APIKEY=rr_local`. With neither, the client uses RocketRide Cloud.
+   Run it from the root of a clone of this repository. The IDE's **Local** engine writes `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env`; for Docker, export `ROCKETRIDE_URI=ws://localhost:5565` and `ROCKETRIDE_APIKEY=rr_local`.
 
    ```python
    import asyncio
@@ -206,7 +191,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
    asyncio.run(main())
    ```
 
-   TypeScript works the same way: [`npm install rocketride`](https://www.npmjs.com/package/rocketride) · [SDK docs](https://docs.rocketride.ai/clients/typescript). The other agent templates (review loop, research assistant, nightly report, booking, lead qualification) run the same way.
+   TypeScript works the same way ([SDK docs](https://docs.rocketride.ai/clients/typescript)).
 
    No model key yet? [`examples/document-processor.pipe`](examples/document-processor.pipe) runs on local models: it reads a PDF or image, finds personal data and returns the text with that data anonymized.
 
@@ -238,7 +223,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 2. All pipelines begin with a source node: _webhook_, _chat_, or _dropper_. For specific usage, examples, and inspiration on how to build pipelines, check out our [guides and documentation](https://docs.rocketride.ai/).
 
-3. Connect input and output lanes by type. An agent gets its model, memory and tools through its own connections, and one agent can call another as a tool. Below, a Discord agent with memory and tools hands work to a second agent through the Pipeline Tool:
+3. Connect input and output lanes by type. One agent can call another as a tool, as below:
 
    <p align="center">
      <img src="docs/public/assets/agent-canvas.png" alt="Canvas: a Discord agent with memory and tools that hands work to a second agent" width="100%">
