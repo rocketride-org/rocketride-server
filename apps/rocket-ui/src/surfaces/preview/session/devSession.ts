@@ -92,6 +92,12 @@ const FEED_BACKLOG = 500;
 /** The linked entry module — the MF expose root's source. */
 const ENTRY_PATH = 'src/AppDescriptor.ts';
 
+/**
+ * The longest a build resolves its dependencies right before a boot card (resolveEarly), in milliseconds:
+ * the registry requests are aborted then. The same as the card's own wait for it (approval.ts).
+ */
+const EARLY_RESOLVE_MS = 10_000;
+
 /** Marker owner for the session's diagnostics. */
 const MARKER_OWNER = 'rr-appdev';
 
@@ -1093,16 +1099,40 @@ export class WebDevSession {
 	 * Resolves the dependencies a build is to settle, right before its boot card or after its approval: reads package.json and the lock map
 	 * and asks the registry for the versions the lock map lacks. Nothing is written and no app code runs.
 	 *
+	 * @param signal - Aborts the registry requests (resolveDependencies).
 	 * @returns What was resolved, with package.json and the lock file's versions taken before either was read.
 	 */
-	private async resolveDeps(): Promise<PendingDeps> {
+	private async resolveDeps(signal?: AbortSignal): Promise<PendingDeps> {
 		const view = this.workspace.view;
 		const manifest = `apps/${this.folder}/package.json`;
 		const lock = lockFilePath(this.folder);
 		const versions = { manifest: view.version(manifest), lock: view.version(lock) };
 		const pkg = await readAppPackage(this.folder, view).catch(() => ({}));
-		const resolution = await resolveDependencies(this.folder, pkg, view);
+		const resolution = await resolveDependencies(this.folder, pkg, view, signal);
 		return { pkg, resolution, versions };
+	}
+
+	/**
+	 * resolveDeps right before a boot card, within EARLY_RESOLVE_MS: past it the registry requests are
+	 * aborted and it answers null, as does a resolve that fails, and the build resolves after the approval
+	 * instead, as when no card shows. So neither the card nor the build waits on the registry without end.
+	 *
+	 * @returns What was resolved, or null when it was not done in time.
+	 */
+	private resolveEarly(): Promise<PendingDeps | null> {
+		const abort = new AbortController();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const bound = new Promise<null>((resolve) => {
+			timer = setTimeout(() => {
+				abort.abort(new Error(`the registry did not answer within ${EARLY_RESOLVE_MS / 1000} s`));
+				resolve(null);
+			}, EARLY_RESOLVE_MS);
+		});
+		const resolving = this.resolveDeps(abort.signal).then(
+			(pending) => (abort.signal.aborted ? null : pending),
+			() => null
+		);
+		return Promise.race([resolving, bound]).finally(() => clearTimeout(timer));
 	}
 
 	/**
@@ -1405,8 +1435,8 @@ export class WebDevSession {
 		// registry metadata only, nothing written to the folder and no app code run, so the one card covers the build
 		// and the versions it settles, written once it is given (settleDeps). With no card (the folder already
 		// approved, Auto or a grant), nobody to ask, or a held builder, nothing is resolved before the approval
-		const early: { deps?: Promise<PendingDeps> } = {};
-		const beforeCard = !relink && !this.deps ? (): Promise<void> => (early.deps ??= this.resolveDeps()).then(() => undefined, () => undefined) : undefined;
+		const early: { deps?: Promise<PendingDeps | null> } = {};
+		const beforeCard = !relink && !this.deps ? (): Promise<void> => (early.deps ??= this.resolveEarly()).then(() => undefined) : undefined;
 		const confirmed = gated ? await this.confirmFiles(beforeCard) : null;
 		if (gated && !confirmed) return;
 		if (this.disposed) return;
@@ -1431,7 +1461,7 @@ export class WebDevSession {
 				// the workspace manifest is the truth for name/icon/settings too
 				// step: resolved before the card, or now. A package.json change adopted since the resolve clears this.deps,
 				// and what was resolved from the old package.json must not be kept over it: the next pass resolves again
-				if (!this.deps && !(await this.settleDeps(await (early.deps ?? this.resolveDeps()), confirmed, scope))) {
+				if (!this.deps && !(await this.settleDeps((early.deps && (await early.deps)) ?? (await this.resolveDeps()), confirmed, scope))) {
 					this.unbuilt = true;
 					this.buildQueued = true;
 					return;

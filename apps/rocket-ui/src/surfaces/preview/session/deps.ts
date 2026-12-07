@@ -141,9 +141,10 @@ export function lockFilePath(folder: string): string {
  * @param name - Package name.
  * @param range - The declared range.
  * @param lock - The current lock map (mutated when a version is settled).
+ * @param signal - Aborts the registry request.
  * @returns The exact version, and whether the map changed.
  */
-async function settleVersion(name: string, range: string, lock: Record<string, string>): Promise<{ version: string; changed: boolean }> {
+async function settleVersion(name: string, range: string, lock: Record<string, string>, signal?: AbortSignal): Promise<{ version: string; changed: boolean }> {
 	const existing = lock[name];
 	const rangeKey = `${name}#range`;
 	if (existing && lock[rangeKey] === (range || 'latest')) {
@@ -151,7 +152,7 @@ async function settleVersion(name: string, range: string, lock: Record<string, s
 		if (isExactVersion(existing)) return { version: existing, changed: false };
 		console.log(`[deps] ${LOCK_FILE} holds ${JSON.stringify(existing)} for ${name}, which is not an exact version; resolving ${range || 'latest'} again`);
 	}
-	const response = await fetch(`${BASE_URL}/${name}@${encodeURIComponent(range || 'latest')}/package.json`);
+	const response = await fetch(`${BASE_URL}/${name}@${encodeURIComponent(range || 'latest')}/package.json`, { signal });
 	if (!response.ok) throw new Error(`Cannot resolve ${name}@${range || 'latest'}: registry answered ${response.status}.`);
 	const pkg = (await response.json()) as { version?: unknown };
 	if (!pkg.version) throw new Error(`Cannot resolve ${name}@${range || 'latest'}: no version in its package.json.`);
@@ -254,9 +255,11 @@ export interface DependencyResolution {
  * @param folder - The app's .appdev folder name.
  * @param pkg - The parsed package.json.
  * @param view - The workspace view the lock map is read from.
+ * @param signal - Aborts the registry requests; an aborted resolve rejects with the signal's reason, never
+ *   with what it resolved before.
  * @returns What was resolved, and the lock file's new text.
  */
-export async function resolveDependencies(folder: string, pkg: PackageJsonLike, view: IWorkspaceFileSystem): Promise<DependencyResolution> {
+export async function resolveDependencies(folder: string, pkg: PackageJsonLike, view: IWorkspaceFileSystem, signal?: AbortSignal): Promise<DependencyResolution> {
 	const problems: string[] = [];
 	const entries = new Map<string, string>();
 
@@ -279,13 +282,16 @@ export async function resolveDependencies(folder: string, pkg: PackageJsonLike, 
 			continue;
 		}
 		try {
-			const settled = await settleVersion(name, declaredRange, lock);
+			const settled = await settleVersion(name, declaredRange, lock, signal);
 			changed ||= settled.changed;
 			entries.set(name, `${BASE_URL}/${name}@${settled.version}?external=react,react-dom`);
 		} catch (err) {
+			// step: an aborted resolve is no answer at all, not a problem of the dependency
+			signal?.throwIfAborted();
 			problems.push(`${name}: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	}
+	signal?.throwIfAborted();
 	return { entries, problems, lockText: changed ? `${JSON.stringify(lock, null, '\t')}\n` : null };
 }
 

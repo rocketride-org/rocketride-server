@@ -779,13 +779,14 @@ test('a package.json change that lands while a build links the resolved dependen
  * A hidden preview of daybook-ui whose package.json declares left-pad and whose lock file holds nothing, its
  * builds gated by a real boot approval (Approvals.confirmBoot) whose cards `answer` answers; the registry
  * resolves every range to 1.3.0. `events` records each registry read ('registry') and card ('card') in
- * order. `opts.noChat` leaves the approvals no chat to ask in; `opts.mode` sets the approval mode.
+ * order. `opts.noChat` leaves the approvals no chat to ask in; `opts.mode` sets the approval mode; `opts.registry` answers
+ * the registry reads in place of 1.3.0, given each read's abort signal.
  */
 async function lockSettling(
 	t: TestContext,
 	teamId: string,
 	answer: (card: number, ws: Awaited<ReturnType<typeof createWorkspace>>) => Promise<'approve'>,
-	opts: { noChat?: boolean; mode?: ApprovalPrefs['mode'] } = {}
+	opts: { noChat?: boolean; mode?: ApprovalPrefs['mode']; registry?: (signal: AbortSignal | undefined) => Promise<Response> } = {}
 ): Promise<{ cards: string[]; events: string[]; hidden: WebDevSession; inner: ChangeInner; confirm: () => Promise<void>; ws: Awaited<ReturnType<typeof createWorkspace>>; approvals: Approvals }> {
 	const client = storeClient();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
@@ -795,10 +796,10 @@ async function lockSettling(
 	await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ appManifest: { id: 'daybook', name: 'Daybook' }, dependencies: { 'left-pad': '^1' } }), 'editor');
 	await ws.view.write('apps/daybook-ui/src/App.tsx', 'export default 1;\n', 'editor');
 	const events: string[] = [];
-	t.mock.method(globalThis, 'fetch', async (url: string | URL) => {
+	t.mock.method(globalThis, 'fetch', async (url: string | URL, init?: RequestInit) => {
 		if (!String(url).endsWith('/package.json')) return new Response('export default 1;\n');
 		events.push('registry');
-		return registryAnswer('1.3.0');
+		return opts.registry ? opts.registry(init?.signal ?? undefined) : registryAnswer('1.3.0');
 	});
 	const cards: string[] = [];
 	const mode = opts.mode ?? 'ask';
@@ -830,6 +831,39 @@ test('a build reads the registry right before its boot card shows, so the card c
 	const { events, hidden, inner } = await lockSettling(t, 'registry-before-card', async () => 'approve');
 	await inner.queueBuild();
 	assert.deepEqual(events, ['registry', 'card']);
+	assert.deepEqual(settledDeps(hidden), ['left-pad']);
+	hidden.dispose();
+});
+
+test("a registry that never answers holds neither the boot card nor the build: at 10 s the read is aborted, the card shows, and the build resolves again after the approval", async (t) => {
+	// step: the first registry read never answers until it is aborted; later reads answer
+	const aborted: string[] = [];
+	let reads = 0;
+	const { cards, events, hidden, inner } = await lockSettling(t, 'registry-hangs', async () => 'approve', {
+		registry: (signal) => {
+			reads += 1;
+			if (reads > 1) return Promise.resolve(registryAnswer('1.3.0'));
+			return new Promise<Response>((_resolve, reject) => {
+				signal?.addEventListener('abort', () => {
+					aborted.push(String(signal.reason));
+					reject(signal.reason);
+				});
+			});
+		},
+	});
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	let ended = false;
+	const build = inner.queueBuild().finally(() => (ended = true));
+	// step: the clock moves a second at a time; nothing else ends the hung read
+	for (let i = 0; i < 60 && !ended; i++) {
+		await new Promise((resolve) => setImmediate(resolve));
+		t.mock.timers.tick(1_000);
+	}
+	assert.ok(ended, 'the build ended');
+	await build;
+	assert.deepEqual(aborted, ['Error: the registry did not answer within 10 s'], 'the hung read was aborted');
+	assert.deepEqual(events, ['registry', 'card', 'registry'], 'the card showed, then the build resolved after the approval');
+	assert.equal(cards.length, 1);
 	assert.deepEqual(settledDeps(hidden), ['left-pad']);
 	hidden.dispose();
 });
