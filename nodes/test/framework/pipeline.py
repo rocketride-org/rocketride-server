@@ -155,14 +155,42 @@ def _is_secret_field(node: Any, field: str) -> bool:
     """
     Whether ``field`` (a short config name) is a secret setting of ``node``: a local or shared definition of that name.
 
-    A local definition is merged over a shared one of the same name (the engine's lookup), so a local
-    one that sets ``secret`` decides; otherwise the shared one does.
+    Each candidate definition resolves as the engine's lookup resolves it: a local definition is merged over a
+    shared one of the same name, and a ``base`` chain is followed to its end, each layer over the one it names.
+    So a local ``{"base": "demo.apikey"}`` is secret when ``demo.apikey`` is, though it carries no flag itself.
     """
-    for definitions in ((node.property_definitions or {}) if node else {}, _global_definitions()):
-        for name, definition in definitions.items():
-            if name.split('.')[-1] == field and isinstance(definition, dict) and 'secret' in definition:
-                return definition.get('secret') is True
+    local = (node.property_definitions or {}) if node else {}
+    shared = _global_definitions()
+    names = [name for name in (*local, *shared) if name.split('.')[-1] == field]
+    for name in dict.fromkeys(names):
+        definition = _resolved_definition(name, local, shared)
+        if isinstance(definition, dict) and 'secret' in definition:
+            return definition.get('secret') is True
     return False
+
+
+def _resolved_definition(name: str, local: Dict[str, Any], shared: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    One definition as the engine resolves it: the local one over a shared one of that name, its ``base`` chain followed.
+
+    Members merge shallowly, each layer over the one it names (enough for the flags read here). A chain that
+    names a definition twice, or an unknown one, stops where it is.
+    """
+
+    def lookup(key: str) -> Optional[Dict[str, Any]]:
+        layers = [d for d in (shared.get(key), local.get(key)) if isinstance(d, dict)]
+        return {k: v for layer in layers for k, v in layer.items()} if layers else None
+
+    definition = lookup(name)
+    followed = {name}
+    while isinstance(definition, dict) and isinstance(definition.get('base'), str):
+        base_name = definition['base']
+        base = lookup(base_name) if base_name not in followed else None
+        if base is None:
+            break
+        followed.add(base_name)
+        definition = {**base, **{k: v for k, v in definition.items() if k != 'base'}}
+    return definition
 
 
 def _declares(node: Any, field: str) -> bool:

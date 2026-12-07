@@ -497,6 +497,10 @@ CREDENTIAL_PAIRS = frozenset(
 
 #: Settings named like a key that hold none, each with what it holds instead (rule 3). Only shrinks.
 NAME_EXCUSED = {
+    'tool_github/services.json: (unreached) github.credentialRepository': (
+        "a credential map row's repository pattern (owner/repo, owner/* or *), never a key: the row's key is "
+        'github.credentialValue, marked secret'
+    ),
     'tool_tenki/services.json: git_auth_secret': (
         "the NAME of a Luxor secret (a placeholder's name), never its value: the node refuses a value that "
         'looks like an issued token (IGlobal.py, _git_auth_settings), and Luxor adds the value outside the VM'
@@ -525,20 +529,30 @@ def _named_not_secret(field: dict, name: str) -> bool:
 
 
 def named_entries(services: dict, shared: dict) -> dict:
-    """Every setting named like a key and not marked secret, one ``"<folder>/<file>: <path>"`` entry each, with its label."""
+    """
+    Every setting named like a key and not marked secret, one ``"<folder>/<file>: <path>"`` entry each, with its label.
+
+    As rule 2 counts them (:func:`secrets_in_context`): what the ``properties`` reach, by config path, and each
+    local definition they do not reach (keyed ``"(unreached) <name>"``: it is declared), unless only the node's
+    own credential type uses it (a connection field is not a setting).
+    """
     entries = {}
     for where, (folder, service) in services.items():
-        found = []
-        _walk(
-            service.get('properties'),
-            service.get('propertyDefinitions') or {},
-            shared,
-            found,
-            set(),
-            keep=_named_not_secret,
-        )
+        local = service.get('propertyDefinitions') or {}
+        found, used = [], set()
+        _walk(service.get('properties'), local, shared, found, used, keep=_named_not_secret)
+        connection_used: set = set()
+        credentials = service.get('credentials')
+        if isinstance(credentials, dict):
+            _walk(credentials.get('properties'), local, shared, [], connection_used, keep=_named_not_secret)
         for path, label, _branches in found:
             entries[f'{folder}/{Path(where).name}: {path}'] = label
+        for name in local:
+            if name in used or name in connection_used:
+                continue
+            field, label = _resolve(name, local, shared)
+            if isinstance(field, dict) and _named_not_secret(field, name.split('.')[-1]):
+                entries[f'{folder}/{Path(where).name}: {UNREACHED}{name}'] = label
     return entries
 
 
@@ -953,3 +967,22 @@ def test_rule_three_catches_a_key_whose_secret_flag_was_taken_off_and_a_stale_ex
     assert (
         name_problems(services, SHARED, {'plain/services.json: password', 'nested/services.json: auth.apiToken'}) == []
     )
+
+
+def test_rule_three_counts_a_local_definition_no_property_reaches_unless_only_the_connection_uses_it():
+    """A declared local definition named like a key counts though no property reaches it, as rule 2 counts one."""
+    services = {
+        'nodes/src/nodes/stray/services.json': (
+            'stray',
+            _service(propertyDefinitions={'stray.apiToken': {'type': 'string'}}, properties=['demo.host']),
+        ),
+        'nodes/src/nodes/held/services.json': (
+            'held',
+            _service(
+                propertyDefinitions={'held.apiToken': {'type': 'string'}},
+                properties=['demo.host'],
+                credentials={'type': 'held', 'properties': ['held.apiToken']},
+            ),
+        ),
+    }
+    assert named_entries(services, SHARED) == {'stray/services.json: (unreached) stray.apiToken': 'stray.apiToken'}
