@@ -77,6 +77,9 @@ class IGlobal(IGlobalBase):
         creds = self.server.credentials('gohighlevel')
         self.base_url = GOHIGHLEVEL_API
         self.session = requests.Session()
+        # The session reads nothing from the environment: a .netrc entry would replace the connection's token, and
+        # the address the key goes to and the roots it trusts are the node's and its connection's alone
+        self.session.trust_env = False
         self.session.headers['Authorization'] = f'Bearer {creds.fields["apikey"]}'
 
     def endGlobal(self) -> None:
