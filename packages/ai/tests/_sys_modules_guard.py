@@ -332,6 +332,8 @@ class SysModulesGuard:
         #: Each name a fixture finalized during the current test (its setup or its teardown) had changed: (what
         #: it found there, what it put there), _MISSING for none
         self._finalized: Dict[str, Tuple[Any, Any]] = {}
+        #: Each of those names -> id(fixturedef) of the finalized fixture the record is from
+        self._finalized_by: Dict[str, int] = {}
         #: The test of this tree between its setup and the end of its teardown
         self._current: Optional[Any] = None
         #: Expected leaks matched at import time, not yet handed to a test report
@@ -526,6 +528,7 @@ class SysModulesGuard:
                 if before is not None:
                     # Also when this test failed: a record left over would judge the next test's names
                     self._finalized.clear()
+                    self._finalized_by.clear()
                     self._current = None
         return result
 
@@ -558,6 +561,7 @@ class SysModulesGuard:
                 # or its own first real import left in place), this one's own find stands
                 for name in changed:
                     record = self._finalized.pop(name, None)
+                    self._finalized_by.pop(name, None)
                     if record is not None and not self._record_satisfied(name, record, before):
                         changed[name] = (record[0], changed[name][1])
                 self._owned[id(fixturedef)] = changed
@@ -570,6 +574,7 @@ class SysModulesGuard:
             return
         for name, record in owned.items():
             self._finalized[name] = record
+            self._finalized_by[name] = id(fixturedef)
 
     def _after_teardown(self, before: Dict[str, Any]) -> Tuple[List[Tuple[str, str]], Dict[str, Any]]:
         """
@@ -646,7 +651,8 @@ class SysModulesGuard:
         Whether what a finalized fixture left under a name it added is its own first real import.
 
         A module loaded from disk is; so is a submodule its package built (in C),
-        when the fixture added that package too.
+        when the same fixture added that package too (a package another fixture
+        first imported does not vouch for a child this one added).
 
         Args:
             name: The name.
@@ -660,6 +666,8 @@ class SysModulesGuard:
             return True
         top = name.partition('.')[0]
         if top == name or top not in self._finalized or self._finalized[top][0] is not _MISSING:
+            return False
+        if self._finalized_by.get(top) != self._finalized_by.get(name):
             return False
         package = now.get(top, _MISSING)
         return package is not _MISSING and not is_stand_in(package) and _built_by_its_package(name, mod, now)
