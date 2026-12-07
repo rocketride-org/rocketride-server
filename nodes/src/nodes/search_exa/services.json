@@ -53,7 +53,7 @@
 	// Optional:
 	//		Description to of this driver
 	//
-	"description": ["A direct Exa web search node.", "Accepts user questions and returns Exa's raw search JSON as the answer.", "The API key is the node's Exa connection's (Agent Connections), which the egress proxy writes into each request."],
+	"description": ["A direct Exa web search node.", "Accepts user questions and returns Exa's raw search JSON as the answer.", "The API key is the node's Exa connection's (Agent Connections); the node fetches its key when the pipeline starts."],
 	//
 	// Optional:
 	//		Tile text shown in the node card UI
@@ -127,7 +127,7 @@
 	//		the shared "exa" type (core/services.credentials.json), which holds
 	//		the API key. The node's config names none and holds no key: each
 	//		level (a person, a team, the workspace) chooses a connection for the
-	//		node, and the egress proxy writes its key into each request.
+	//		node, and the node fetches its key when the pipeline starts.
 	//
 	"credentials": { "type": "exa" },
 	"legacy": {
