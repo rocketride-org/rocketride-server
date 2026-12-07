@@ -86,7 +86,7 @@ before starting:
 
 ```bash
 # Debian / Ubuntu
-sudo apt-get update && sudo apt-get install libc++1 libc++abi1 libgomp1
+sudo apt-get update && sudo apt-get install -y libc++1 libc++abi1 libgomp1
 # Fedora / RHEL
 sudo dnf install libcxx libcxxabi libgomp
 # Alpine
