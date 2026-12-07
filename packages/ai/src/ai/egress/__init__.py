@@ -30,7 +30,7 @@ Credentials and the server-side services that use them.
   each type's connection holds and the scopes it may grant.
 - A node's credential is read by the plain credential call
   (``self.server.credentials(type)``), which the server answers from the
-  caller's keyring row (:mod:`.task_identity`'s ``grant_for_row``).
+  caller's keyring row.
 - The engine tokens and the service a database door listens on
   (:mod:`.service`, :mod:`.core`, :mod:`.identity`), with the login
   client's pieces they use (:mod:`.login`, :mod:`.trust`).

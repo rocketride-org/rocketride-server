@@ -840,31 +840,19 @@ async def test_a_by_reference_run_whose_app_key_is_too_long_is_refused_before_an
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'origin, usable',
-    [('https://elsewhere.example.com', False), ('https://api.openai.com', True), ('', True)],
-    ids=['an address of its own', 'the type origin', 'none'],
+    'origin', ['https://elsewhere.example.com', 'https://api.openai.com', ''], ids=['its own', 'the old one', 'none']
 )
-async def test_a_chosen_connection_saved_with_an_address_its_fixed_origin_type_does_not_take_is_unusable(
-    keyring, origin, usable
-):
-    """A row saved before its type with another address: its key was given for that address, never sent elsewhere."""
+async def test_a_chosen_connection_is_usable_whatever_address_it_was_saved_with(keyring, origin):
+    """A row's own saved address is not read: the node reads the connection's fields itself."""
     decl = CredentialDecl('openai')
     keyring.rows['row-9'] = AccountRef('row-9', 'user', 'openai', 'llm', origin, {}, ())
     keyring.choose('user', 'user-a', 'llm_1', 'row-9')
 
-    if usable:
-        assert (await select_account(_control(), 'llm_1', decl)).row_id == 'row-9'
-        return
-    with pytest.raises(CredentialMissing) as missing:
-        await select_account(_control(), 'llm_1', decl)
-    assert missing.value.entry == {'node': 'llm_1', 'type': 'openai', 'reason': REASON_CHOICE_UNUSABLE}
-
-    # A validation walks the same ladder (check_credentials' V4) and says the same
-    with pytest.raises(CredentialMissing) as missing:
-        await ladder_account(
-            org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, node_id='llm_1', decl=decl
-        )
-    assert missing.value.entry['reason'] == REASON_CHOICE_UNUSABLE
+    assert (await select_account(_control(), 'llm_1', decl)).row_id == 'row-9'
+    found = await ladder_account(
+        org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, node_id='llm_1', decl=decl
+    )
+    assert found.row_id == 'row-9'
 
 
 def test_choices_are_kept_under_the_registry_name_of_a_publication_and_the_dev_form_of_any_other_run():
@@ -2569,52 +2557,20 @@ async def test_a_connection_whose_value_agrees_is_bound(matched, keyring):
     assert [entry['status'] for entry in check.bindings] == ['bound']
 
 
-# ==== Scope patterns: a node's buckets, and its connection's ===========================
+# ==== Targets are names ==============================================================
 
 
-def _buckets_type():
+def test_a_target_holding_pattern_characters_is_the_name_it_spells():
     from ai.egress.credential_types import parse_type
 
     from ...egress.types_fixture import bearer
 
-    return parse_type(
-        'buckets',
-        bearer(
-            scoped=True, allow=[{'url': '^/c/($scopes)/.'}], objectPaths=['/c/{scope}/{object*}'], scopePatterns=True
-        ),
-    )
-
-
-def test_a_run_starts_with_a_bucket_its_connections_pattern_names_and_names_one_it_does_not():
-    ctype = _buckets_type()
-    scopes = NodeScopes((), ('logs-a', 'logs-*', 'other'))
-    assert needs_beyond(ctype, ['logs-*'], scopes) == ['other']
-    assert needs_beyond(ctype, ['*'], scopes) == []
-    # a node's pattern within another is not judged: only the same one or "*" covers it
-    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-b*',))) == ['logs-b*']
-
-
-def test_a_nodes_pattern_is_checked_where_its_type_takes_them_and_is_a_name_elsewhere():
-    taking = CredentialDecl('buckets', (ScopeField('bucket'),), None, False, (), True)
-    assert node_scopes(taking, {'bucket': ['logs-*', 'plain']}, 'store_1').targets == ('logs-*', 'plain')
-    with pytest.raises(TaskError) as refused:
-        node_scopes(taking, {'bucket': 'logs-[a'}, 'store_1')
-    assert 'bucket holds a pattern where a "[" opens a class it never closes' in str(refused.value)
-    # a type that takes none: "logs-[a" is the name it spells
-    plain = CredentialDecl('qdrant', (ScopeField('collection'),), None, False)
-    assert node_scopes(plain, {'collection': 'logs-[a'}, 'store_1').targets == ('logs-[a',)
-
-
-def test_a_declaration_carries_whether_its_type_takes_patterns():
-    from ai.egress.credential_types import CredentialTypes
-
-    service = {'credentials': {'type': 'buckets', 'scopes': [{'field': 'bucket'}]}, 'properties': []}
-    schema = {'properties': [{'name': 'bucket', 'path': 'bucket', 'type': 'string'}]}
-    # the type as the engine resolves it: a scopes field, so the node's bucket field may name one
-    scopes = {'name': 'scopes', 'path': 'scopes', 'type': 'array', 'item': {'name': 'bucket', 'type': 'string'}}
-    schemas = {'buckets': {'properties': [scopes]}}
-    decl = credential_decl(service, schema, CredentialTypes([_buckets_type()]), schemas=schemas)
-    assert decl.patterns is True
+    ctype = parse_type('buckets', bearer(scoped=True))
+    decl = CredentialDecl('buckets', (ScopeField('bucket'),), None, False)
+    assert node_scopes(decl, {'bucket': ['logs-*', 'logs-[a']}, 'store_1').targets == ('logs-*', 'logs-[a')
+    # A connection allows a target by its name only
+    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-a', 'logs-*'))) == ['logs-a']
+    assert needs_beyond(ctype, ['*'], NodeScopes((), ('logs-a',))) == ['logs-a']
 
 
 # ==== What a node needs of its database ("needs", postgres item 14) ==================

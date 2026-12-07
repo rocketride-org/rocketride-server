@@ -74,9 +74,9 @@ def test_a_listed_types_fields_are_copies():
     assert RESOLVED['properties'][2]['items']['enum'] == ['a', 'b']
 
 
-def test_scope_patterns_is_listed_only_where_the_type_has_it():
-    assert catalogue.listing_entry('s3', {'scopePatterns': True})['scopePatterns'] is True
-    assert 'scopePatterns' not in catalogue.listing_entry('s3', {'scopePatterns': False})
+def test_a_listed_type_is_its_form_and_nothing_an_older_answer_carries_beside_it():
+    entry = catalogue.listing_entry('s3', {'scopePatterns': True, 'origin': '$endpoint', 'properties': []})
+    assert set(entry) == {'type', 'label', 'description', 'fields'}
 
 
 def test_field_paths_split_plain_and_secret_fields_with_their_required_flag():

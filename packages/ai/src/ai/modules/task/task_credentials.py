@@ -106,6 +106,7 @@ from rocketlib.config import CREDENTIAL_KEY, _enum_values, _flatten_conn_config,
 
 from ai.common import node_config
 from ai.egress.credential_types import (
+    LOGIN_TYPES,
     CredentialType,
     CredentialTypes,
     allowed_scopes,
@@ -113,12 +114,9 @@ from ai.egress.credential_types import (
     load_credential_types,
 )
 from ai.egress.keyring import AccountRef, keyring_backend
-from ai.egress.origins import origin_problem
 from ai.egress.rules import (
     RuleError,
     compile_pattern,
-    is_scope_pattern,
-    scope_pattern_problem,
     scopes_admit,
     target_refusal,
     usable_target,
@@ -315,9 +313,6 @@ class CredentialDecl:
             whose values must be equal (``matches``): azure's account label
             and its connection's account (R344 A2), compared at a start and a
             validation, never derived one from the other.
-        patterns: The type takes patterns (``scopePatterns``): a target the
-            node's config names may be one (``logs-*``), checked as a
-            pattern and not against ``rule``.
         needs: What the node needs of its database (``needs``,
             :data:`KNOWN_NEEDS`): a connection's Test run for the node fails
             a database that lacks it.
@@ -334,7 +329,6 @@ class CredentialDecl:
     # A login type (E6): its tier names and its databases share one scopes list
     login: bool = field(default=False, compare=False)
     matches: Tuple[Tuple[str, str], ...] = ()
-    patterns: bool = field(default=False, compare=False)
     needs: Tuple[str, ...] = field(default=(), compare=False)
     when: Tuple[Tuple[str, Tuple[Optional[str], ...]], ...] = ()
 
@@ -545,7 +539,7 @@ def credential_decl(
             if per_call:
                 # D3 amended: a per-call scope's field may be a parameter, since
                 # its value takes no part in the grant (the connection's whole list)
-                if bool(getattr(table.get(kind), 'protocol', None)):
+                if kind in LOGIN_TYPES:
                     raise ValueError(
                         f'The scope of "{field}" is per call, which a database login type cannot take: '
                         'its scopes hold its tiers beside its databases'
@@ -582,22 +576,20 @@ def credential_decl(
     fields_read = [scope for scope in scopes if isinstance(scope, ScopeField)]
     if any(scope.per_call for scope in fields_read) and len(fields_read) > 1:
         raise ValueError('A per-call scope is the only scope a node reads from a field')
-    login = bool(getattr(table.get(kind), 'protocol', None))
+    login = kind in LOGIN_TYPES
     resolved = (schemas if schemas is not None else load_credential_types()).get(kind)
     matches = _read_matches(block.get('matches'), kind, table.get(kind), resolved)
-    ctype = table.get(kind)
-    patterns = ctype is not None and ctype.scope_patterns
-    needs = _read_needs(block.get('needs'), kind, ctype)
+    needs = _read_needs(block.get('needs'), kind)
     # No member is no when; an explicit null is refused by read_when, as the engine's checkWhen refuses it
     when = read_when(block['when'], schema) if 'when' in block else ()
-    return CredentialDecl(kind, tuple(scopes), rule, login, matches, patterns, needs, when)
+    return CredentialDecl(kind, tuple(scopes), rule, login, matches, needs, when)
 
 
 #: What a node may declare it needs of its database, and the login protocol that can meet each.
 KNOWN_NEEDS = {'pgvector': 'postgres'}
 
 
-def _read_needs(raw: Any, kind: str, ctype: Any) -> Tuple[str, ...]:
+def _read_needs(raw: Any, kind: str) -> Tuple[str, ...]:
     """
     A block's ``needs``: what the node needs of its database (``["pgvector"]``), which its connection's Test checks.
 
@@ -606,8 +598,7 @@ def _read_needs(raw: Any, kind: str, ctype: Any) -> Tuple[str, ...]:
 
     Args:
         raw: The block's ``needs`` as authored, or None.
-        kind: The credential type.
-        ctype: The type as the proxy serves it.
+        kind: The credential type: a login type's name is its wire protocol.
 
     Returns:
         The needs, in the block's order; none when absent.
@@ -628,7 +619,7 @@ def _read_needs(raw: Any, kind: str, ctype: Any) -> Tuple[str, ...]:
         )
     for need in raw:
         protocol = KNOWN_NEEDS[need]
-        if getattr(ctype, 'protocol', None) != protocol:
+        if kind != protocol:
             raise ValueError(
                 f'"{CREDENTIALS_BLOCK}.needs" names {need}, which only a {protocol} connection has, not a {kind} one'
             )
@@ -1125,8 +1116,7 @@ def declared_names(type_name: str, providers: Iterable[str]) -> FrozenSet[str]:
     A connection's scopes hold names (``read``, ``points_read``) beside
     targets (collections, buckets); only a node's declaration tells them
     apart. A connection's Test (R344 group 4b) runs its type's request for
-    targets only, so it leaves these out, as a per-call node's grant does
-    (``task_identity.granted_scopes``).
+    targets only, so it leaves these out, as a per-call node's grant does.
 
     Args:
         type_name: The credential type.
@@ -1400,16 +1390,7 @@ def node_scopes(
                 # D1): a database named as a tier would grant that tier too
                 if decl.login and any(name in LOGIN_TIERS for name in found):
                     raise refuse(f'{scope.field}: {LOGIN_TIER_REFUSAL}')
-                # A pattern (a converted pipe's path) where the type takes them: one
-                # the proxy reads, never one matching nothing; else each a name
-                literal = found
-                if decl.patterns:
-                    for name in found:
-                        reason = scope_pattern_problem(name) if is_scope_pattern(name) else None
-                        if reason is not None:
-                            raise refuse(f'{scope.field} holds a pattern where {reason}')
-                    literal = [name for name in found if not is_scope_pattern(name)]
-                if decl.rule is not None and not all(decl.rule.takes(name) for name in literal):
+                if decl.rule is not None and not all(decl.rule.takes(name) for name in found):
                     raise refuse(f'{scope.field} holds a value a {decl.type} connection cannot allow')
                 into = targets
         for name in found:
@@ -1524,8 +1505,8 @@ def needs_beyond(ctype: CredentialType, allowed: Iterable[str], scopes: NodeScop
     """
     What a node needs that its connection does not allow: names first, then targets, each once.
 
-    The egress proxy grants the same intersection at each request
-    (``task_identity.granted_scopes``); this is the run's start saying so first.
+    The node's credential call grants the same intersection; this is the
+    run's start saying so first.
 
     Args:
         ctype: The connection's type; a connection of one with no scopes allows nothing.
@@ -1540,9 +1521,9 @@ def needs_beyond(ctype: CredentialType, allowed: Iterable[str], scopes: NodeScop
     for need in scopes.names:
         if need not in allows and need not in beyond:
             beyond.append(need)
-    # A target, as the proxy grants it: by name, or by a pattern on a type that takes them
+    # A target, by name
     for need in scopes.targets:
-        if not scopes_admit(allows, need, patterns=ctype.scope_patterns) and need not in beyond:
+        if not scopes_admit(allows, need, patterns=False) and need not in beyond:
             beyond.append(need)
     return beyond
 
@@ -1551,8 +1532,7 @@ def lists_no_target(ctype: CredentialType, allowed: Iterable[str], scopes: NodeS
     """
     Whether a per-call node's connection lists no target at all, so every call would be refused.
 
-    Such a node is granted every target its connection lists
-    (``task_identity.granted_scopes``); with none, it is refused at start
+    Such a node is granted every target its connection lists; with none, it is refused at start
     (:data:`REASON_LISTS_NOTHING`), never left to fail at each call.
 
     Args:
@@ -1732,9 +1712,8 @@ async def ladder_account(
     keyring refuses any other when the choice is kept), and nothing is
     chosen for anyone: no automatic choice of an only row, none borrowed
     from another node. The first level that chose decides: a choice whose
-    row is gone, disabled, of another type, or saved with an address of its
-    own its type's fixed origin is not (``origins.origin_problem``) is that
-    level's to change, never passed over for a lower level's behind its back, so the node is
+    row is gone, disabled or of another type is that level's to change,
+    never passed over for a lower level's behind its back, so the node is
     one entry of the run's refusal. A run (:func:`select_account`) and a
     validation (:func:`check_credentials`) walk it alike.
 
@@ -1756,12 +1735,9 @@ async def ladder_account(
     if backend is None:
         raise CredentialMissing(node_id, decl.type, REASON_NO_KEYRING)
     ladder = [(kind, owner) for kind, owner in (('user', user_id), ('team', team_id), ('org', org_id)) if owner]
-    ctype = credential_types().get(decl.type)
 
     def walk() -> AccountRef:
-        # Step 1: the first level that chose a row for this node. A row saved
-        # before its type, with an address of its own the type's fixed origin
-        # is not (``origins.origin_problem``), is that level's to replace
+        # Step 1: the first level that chose a row for this node
         for kind, owner in ladder:
             row_id = backend.choice(org_id=org_id, owner_kind=kind, owner_id=owner, pipeline_key=key, node_id=node_id)
             if row_id is None:
@@ -1771,8 +1747,6 @@ async def ladder_account(
                 # Gone or no longer active: one text for the run, the code says which kind
                 raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE, code='disabled')
             if ref.scope != kind or ref.provider != decl.type:
-                raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE)
-            if ctype is not None and origin_problem(ref, ctype) is not None:
                 raise CredentialMissing(node_id, decl.type, REASON_CHOICE_UNUSABLE)
             return ref
 
@@ -2321,6 +2295,10 @@ def _plain_field(type_name: str, name: str) -> bool:
     return bool(found) and not any(prop.get('secret') is True for prop in found)
 
 
+#: The connection field a converted store node's connection keeps its store's address in.
+_STORE_FIELD = 'endpoint'
+
+
 def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     """
     The old endpoint key a converted store node runs with, from its pin and its run's connection (O14/A9).
@@ -2330,9 +2308,8 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     authority of every object URL it produced. The pin holds while the run's
     connection is for the store the key belongs to: the host (and a port
     other than 80 or 443, and a base path: ``task_convert.store_pattern``,
-    the one normalisation both sides use) of the origin the proxy sends its requests to (its
-    endpoint field, else its saved origin:
-    :func:`~ai.egress.task_identity.routed_origin`) matches one of the pin's
+    the one normalisation both sides use) of the connection's store (its
+    ``endpoint`` field, else its saved origin) matches one of the pin's
     ``store`` patterns, exactly or as a ``.suffix``; on AWS's own domains a
     suffix holds only for an S3 service endpoint (``task_convert.store_holds``).
     A connection for another store gets no key, so the node keys by its
@@ -2393,15 +2370,13 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
         warning(PIN_NOT_CONVERTERS)
         return None
 
-    # Step 1: the store the key belongs to, judged by where the proxy sends the connection's
-    # requests (a connection saved with its endpoint in a field and no origin of its own included)
-    from ai.egress.task_identity import routed_origin
-
+    # Step 1: the store the key belongs to: the connection's endpoint field (both converted
+    # store types, s3 and azure_blob, keep their address there), else its saved origin
     from .task_convert import store_holds, store_pattern
 
-    ctype = credential_types().get(account.provider)
-    routed = routed_origin(account, ctype) if ctype is not None else None
-    store = store_pattern(routed if routed is not None else account.origin)
+    endpoint = (account.fields or {}).get(_STORE_FIELD)
+    address = endpoint.strip() if isinstance(endpoint, str) and endpoint.strip() else (account.origin or '')
+    store = store_pattern(address)
     if not store or not any(store_holds(store, pattern) for pattern in patterns):
         return None
 

@@ -28,8 +28,7 @@ Which engine is calling, and the fields a keyring row grants.
   (:class:`Identity`, answered by ``task_identity.TaskIdentity``), as the
   database doors' listener asks.
 - :class:`Grant`: one keyring row's fields, secrets and the scopes and
-  targets it allows, as the credential call hands them to a node
-  (``task_identity.grant_for_row``).
+  targets it allows, as the credential call hands them to a node.
 """
 
 from __future__ import annotations
