@@ -25,7 +25,7 @@
 // =============================================================================
 //
 // Rendered when server capabilities do NOT include 'saas' — OSS servers have
-// no Zitadel; the shell connects directly with the server's ROCKETRIDE_APIKEY.
+// no Zitadel; the shell connects directly with the server's RR_APIKEY.
 // Built from the stock library (InputField / Button / Banner / RocketRideMark):
 // masked key input with a reveal toggle, an explicit blank-key affordance (the
 // primary button says so), the target server for context, and an error banner
@@ -267,7 +267,7 @@ export function ApiKeyLogin({ onSubmit, onCancel, appName = 'RocketRide', initia
 
 					{/* The blank-key rule, spelled out next to the field it governs. */}
 					<div style={styles.hint}>
-						The key is whatever the server&apos;s <code>ROCKETRIDE_APIKEY</code> setting holds.
+						The key is whatever the server&apos;s <code>RR_APIKEY</code> setting holds.
 						If the server does not require one, leave the field blank.
 					</div>
 
