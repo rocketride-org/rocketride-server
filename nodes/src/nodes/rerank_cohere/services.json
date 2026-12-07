@@ -96,6 +96,13 @@
 	//		referenced by every entry, so they are shared and stored flat.
 	//
 	"propertyDefinitions": {
+		"rerank_cohere.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
 		"rerank_cohere.custom.model": {
 			"param": true,
 			"type": "string",
@@ -159,13 +166,16 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Cohere with: a keyring connection
-	//		of the shared "cohere" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The fields of this node's Cohere connection: its API key. They are
+	//		this node's own fields, defined above; beginGlobal reads them with
+	//		self.server.credentials('cohere').
 	//
-	"credentials": { "type": "cohere" },
+	"credentials": {
+		"type": "cohere",
+		"label": "Cohere",
+		"description": "The Cohere API, with an API key.",
+		"properties": ["rerank_cohere.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
