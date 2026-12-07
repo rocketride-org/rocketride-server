@@ -156,6 +156,33 @@ def test_a_connection_without_a_key_sends_none():
         assert driver.QdrantClient.call_args.kwargs['api_key'] is None
 
 
+def test_a_key_is_never_sent_in_clear_to_another_machine():
+    """The SDK only warns about this; a key readable in transit is refused before the client is built."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with pytest.raises(Exception) as problem:
+            _begun(monkeypatch, fields={'url': 'http://qdrant.example:6333', 'apikey': FIELDS['apikey']})
+
+    assert 'clear text' in str(problem.value)
+    assert FIELDS['apikey'] not in str(problem.value)
+
+
+def test_a_qdrant_on_this_machine_may_take_a_key_over_plain_http():
+    """Nothing leaves the host, and this is how the node has always been run in development."""
+    for url in ('http://localhost:6333', 'http://127.0.0.1:6333'):
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            _iglobal, driver, _server = _begun(monkeypatch, fields={'url': url, 'apikey': FIELDS['apikey']})
+
+            assert driver.QdrantClient.call_args.kwargs['api_key'] == FIELDS['apikey']
+
+
+def test_a_keyless_connection_over_plain_http_is_left_alone():
+    """There is no key to leak, so the node says nothing about the scheme."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _iglobal, driver, _server = _begun(monkeypatch, fields={'url': 'http://qdrant.example:6333'})
+
+        assert driver.QdrantClient.call_args.kwargs['api_key'] is None
+
+
 def test_a_connection_naming_no_ca_is_verified_against_the_usual_roots():
     """Verification is never turned off: with no CA of its own the client uses the usual roots."""
     with pytest.MonkeyPatch.context() as monkeypatch:

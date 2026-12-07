@@ -46,10 +46,18 @@ class IGlobal(StoreGlobalBase):
         """Build the Qdrant client from the connection's URL, its key if it has one, and its CA if it names one."""
         from .qdrant import QdrantClient
 
+        url = str(creds.fields['url'])
+        key = str(creds.fields.get('apikey') or '').strip() or None
+        if key and _in_clear(url):
+            # The SDK only warns; a key crossing a network unencrypted is the connection's own undoing
+            raise Exception(
+                'This Qdrant connection would send its API key in clear text: its URL is http://, not '
+                'https://, to a server that is not this machine. Use https for it, or clear its API key.'
+            )
         ca = str(creds.fields.get('caCertificate') or '').strip()
         return QdrantClient(
-            url=creds.fields['url'],
-            api_key=creds.fields.get('apikey') or None,
+            url=url,
+            api_key=key,
             prefer_grpc=False,
             timeout=REQUEST_TIMEOUT,
             verify=_ca_context(ca) if ca else True,
@@ -60,6 +68,37 @@ class IGlobal(StoreGlobalBase):
         from .qdrant import Store
 
         return Store(logical_type, config, bag, client)
+
+
+def _in_clear(url: str) -> bool:
+    """
+    Whether a key sent to this URL would cross a network unencrypted: plain HTTP to another machine.
+
+    A Qdrant on this machine over plain HTTP is how the node has always been
+    run in development, and nothing leaves the host, so a key is allowed
+    there. Anywhere else, http:// means the key is readable in transit.
+
+    Args:
+        url: The connection's URL.
+
+    Returns:
+        True when the key would be sent in clear text.
+    """
+    import ipaddress
+
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    if parts.scheme != 'http':
+        return False
+    host = (parts.hostname or '').strip().lower()
+    if host in ('localhost', '::1'):
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        # A name that is not an address, and not localhost: it resolves somewhere else
+        return True
 
 
 def _ca_context(ca: str) -> Any:
