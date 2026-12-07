@@ -667,14 +667,14 @@ def _destination_refusal(reason, sentence, body=True):
 @pytest.mark.parametrize(
     ('reason', 'proxy_sentence', 'expected'),
     [
-        # http_relay._PublicBackend.connect_tcp: plain http to a public address, wherever the server runs
+        # ai.connections.upstream._PublicBackend.connect_tcp: plain http to a public address, wherever the server runs
         (
             'plain_http_public',
             'Cognee: the proxy does not reach its destination: '
             'the proxy sends a key to a public address over TLS only, not over plain http',
             f'Cognee: the egress proxy will not send the Cognee key over plain http to a public address: {_TLS_FIX}',
         ),
-        # http_relay._PublicTransport.handle_async_request: plain http where no private address is allowed
+        # ai.connections.upstream._PublicTransport.handle_async_request: plain http where no private address is allowed
         (
             'plain_http',
             'Cognee: the proxy does not reach its destination: the proxy sends a key over TLS only, not over http',

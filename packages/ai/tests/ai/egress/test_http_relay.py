@@ -48,13 +48,15 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from ai.connections import upstream as upstream_module
+from ai.connections.upstream import _PublicBackend, create_upstream_client
 from ai.egress import core as core_module
 from ai.egress import http_relay
 from ai.egress.core import ProxyCore
 from ai.egress.credential_types import CredentialTypes
 from ai.egress.destination import DestinationRefused
 from ai.egress.flows import FLOWS, TokenFlow, register
-from ai.egress.http_relay import _PublicBackend, create_http_app, create_upstream_client
+from ai.egress.http_relay import create_http_app
 from ai.egress.identity import CachedIdentity, EngineRef, Grant, IdentityError
 from ai.egress.label import Label
 from ai.egress.rules import parse_body_target
@@ -1910,7 +1912,7 @@ def _connect(backend, host, scheme='https'):
     """One connect, for a request of that scheme, as the transport sets it."""
 
     async def connect():
-        http_relay._SCHEME.set(scheme)
+        upstream_module._SCHEME.set(scheme)
         return await backend.connect_tcp(host, 443)
 
     return asyncio.run(connect())
@@ -2046,7 +2048,7 @@ def test_a_proxy_refusing_a_tunnel_for_its_own_reasons_ends_the_attempt_before_t
             raise ProxyTunnelError('the proxy at https://127.0.0.1:1 failed TLS verification')
         raise ProxyTunnelError(f'the proxy at http://127.0.0.1:1 refused the tunnel: {status}', status)
 
-    monkeypatch.setattr(http_relay, 'tunnel_httpcore', refused)
+    monkeypatch.setattr(upstream_module, 'tunnel_httpcore', refused)
 
     def resolve(host, port, type=0):
         # a public address (through the proxy) first, then a private one (direct)

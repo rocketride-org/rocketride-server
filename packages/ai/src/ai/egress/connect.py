@@ -111,7 +111,7 @@ CONNECT_TIMEOUT = 10.0
 
 #: Seconds a plain-HTTP request's destination may send nothing, once the
 #: request has been sent whole, before both sides are closed: the HTTP relay's
-#: default read timeout (http_relay.DEFAULT_TIMEOUT).
+#: default read timeout (ai.connections.upstream.DEFAULT_TIMEOUT).
 RESPONSE_IDLE_TIMEOUT = 300.0
 
 #: Bytes read per step while relaying a tunnel.

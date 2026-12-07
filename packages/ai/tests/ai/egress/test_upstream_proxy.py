@@ -52,9 +52,11 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from ai.egress import destination, http_relay, upstream_proxy
+from ai.connections import upstream as upstream_module
+from ai.connections.upstream import create_upstream_client
+from ai.egress import destination, upstream_proxy
 from ai.egress.destination import DestinationRefused
-from ai.egress.http_relay import create_upstream_client, unreachable_cause
+from ai.egress.http_relay import unreachable_cause
 from ai.egress.trust import OperatorRoots, http_context
 from ai.egress.upstream_proxy import (
     PRIVATE_GOES_DIRECT,
@@ -513,8 +515,8 @@ def world(monkeypatch, tmp_path):
 
         return destination.check_proxy_name(host, port, **{**kwargs, 'resolver': getaddrinfo})
 
-    monkeypatch.setattr(http_relay, 'resolve_destination', resolve)
-    monkeypatch.setattr(http_relay, 'check_proxy_name', by_name)
+    monkeypatch.setattr(upstream_module, 'resolve_destination', resolve)
+    monkeypatch.setattr(upstream_module, 'check_proxy_name', by_name)
     try:
         yield {
             'ca': ca,

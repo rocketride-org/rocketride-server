@@ -64,12 +64,14 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Mapping, Opti
 
 import httpx
 
+from ai.connections.upstream import create_upstream_client
+
 from .connect import TypeConnectPolicy, connect_handler, default_checker
 from .credential_types import CredentialTypes, credential_types
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
 from .grpc_relay import GrpcRelay, upstream_context
 from .http_logs import UntestedHttpcore, check_httpcore, quiet_http_logs
-from .http_relay import Meter, TlsClients, create_http_app, create_upstream_client
+from .http_relay import Meter, TlsClients, create_http_app
 from .identity import CachedIdentity
 from .label import Label
 from .login.lane import SERVED_PROTOCOLS, LoginLane
