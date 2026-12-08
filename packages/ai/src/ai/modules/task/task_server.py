@@ -4745,8 +4745,11 @@ class TaskServer(DAPBase):
         # row a level chose for its caller, and the value its config carries under
         # ``credential``. Before the global key, which
         # hashes that value: it names this control, so a pipeline with a
-        # credential never shares an IGlobal with another control
-        await resolve_credentials(control, told)
+        # credential never shares an IGlobal with another control. Another
+        # person's restart runs the run's own pipeline, whose requirements
+        # cannot change: it records none, so one refused after its awaits
+        # leaves the person's requirements as they are
+        await resolve_credentials(control, told, record=kept_env is None)
 
         # Step 6: the config the open will carry, built once here: an env
         # value that does not fit the typed leaf its placeholder sits on is
@@ -4788,9 +4791,51 @@ class TaskServer(DAPBase):
             shared=shared,
             threads=threads,
             launch_args=launch_args,
-            env_source=None if shared else self._owner_chain(control, overrides),
+            env_source=self._engine_env_source(control, overrides, shared, content.self_driven, kept_env),
             self_driven=content.self_driven,
         )
+
+    def _engine_env_source(
+        self,
+        control: TaskControl,
+        overrides: Dict[str, str],
+        shared: bool,
+        self_driven: bool,
+        kept_env: Optional[Dict[str, str]],
+    ) -> Optional[Callable[[], Awaitable[Dict[str, str]]]]:
+        """
+        Where an engine's default environment comes from: none for a shared engine, else its owner's chain.
+
+        Another person's restart reruns the run with exactly the values it had
+        (``kept_env``). Where the engine is that run's alone (a source that
+        drives itself gets an engine per control, and a user-owned engine is
+        its one person's), its default is that snapshot, never the chain read
+        again, which would fill a name the run left unresolved with a value
+        saved since. A team- or org-owned engine serves every caller of the
+        publication: its default stays its owner's chain, which never carried
+        a person's values.
+
+        Args:
+            control: The control the spec is built for.
+            overrides: The call's own values (the top layer of the chain).
+            shared: Whether the engine is shared (no default environment).
+            self_driven: Whether the spec's source drives itself.
+            kept_env: The run's own values on another person's restart; None otherwise.
+
+        Returns:
+            The awaitable source of the engine's default values, or None for a shared engine.
+        """
+        if shared:
+            return None
+        if kept_env is not None and (self_driven or control.owner_type not in ('team', 'org')):
+            snapshot = dict(kept_env)
+
+            async def kept() -> Dict[str, str]:
+                """The run's own values, as they were."""
+                return dict(snapshot)
+
+            return kept
+        return self._owner_chain(control, overrides)
 
     @staticmethod
     def _identity_stamps(

@@ -2685,7 +2685,7 @@ async def connection_id_of(row_id: str) -> Optional[str]:
     return await asyncio.get_running_loop().run_in_executor(None, method, row_id)
 
 
-async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
+async def resolve_credentials(control: 'TaskControl', told: Any = None, *, record: bool = True) -> None:
     """
     Resolve every node with a credential: its keyring row, its scopes and the value its config carries (spec §5).
 
@@ -2720,6 +2720,11 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
         told: The person the refusal goes to (``AccountInfo``): the caller
             on a start, the restarting person on a restart; None for a run
             no person is told of as it starts (a run-now, a schedule).
+        record: Whether the pipeline's needs are recorded as its requirements
+            (:func:`record_requirements`). False for another person's restart
+            of the run's own pipeline: its requirements cannot change, and a
+            restart refused later (the run's person restarted it meanwhile)
+            must leave the person's requirements as they are.
 
     Raises:
         TaskError: TASK_INVALID_ARGUMENT for a pipeline that writes the
@@ -2813,7 +2818,8 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
         publisher = control.by_reference.org_id
     else:
         publisher = ''
-    await record_requirements(control.orgId, key, needs, control.userId, served_org=publisher)
+    if record:
+        await record_requirements(control.orgId, key, needs, control.userId, served_org=publisher)
 
     async def shown_to_told(account: AccountRef) -> bool:
         """Whether the person told can view the row: their own list's reach, read once, and never on another's ladder."""

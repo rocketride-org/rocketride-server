@@ -2594,6 +2594,72 @@ async def test_another_persons_restart_installs_the_runs_values_with_no_chain_re
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'owner_type, self_driven, frozen',
+    [
+        # The run's own engine: a user-owned one, or a source that drives itself (one engine per control)
+        ('user', False, True),
+        ('user', True, True),
+        ('team', True, True),
+        ('org', True, True),
+        # An engine every caller of the publication shares: its default stays its owner's chain
+        ('team', False, False),
+        ('org', False, False),
+    ],
+)
+async def test_another_persons_restart_freezes_the_engine_default_only_where_the_engine_is_the_runs(
+    catalog, engines, deployments, monkeypatch, owner_type, self_driven, frozen
+):
+    """
+    With the run's values kept, the engine's default environment is that snapshot wherever the engine is the run's alone.
+
+    A chain read again would fill a name the run left unresolved with a value saved since, and a self-driven source
+    reads the engine's default, not the control's values.
+    """
+
+    async def saved_since(user_id, org_id, team_id):
+        return {'ROCKETRIDE_EXTRA': 'saved since'}
+
+    monkeypatch.setattr(deployments, 'get_merged_env', saved_since)
+    ts = _server()
+    control = await _team_run(ts, _pipeline())
+    monkeypatch.setattr(type(control), 'owner_type', property(lambda self: owner_type), raising=False)
+    kept = {TONE: 'dry'}
+
+    source = ts._engine_env_source(control, dict(kept), False, self_driven, kept)
+
+    # Not frozen: a team- or org-owned shared engine's default is its owner's chain alone (no person's values)
+    assert (await source()) == (kept if frozen else {'ROCKETRIDE_EXTRA': 'saved since'})
+    # No values kept (an own-person restart, a start): the owner's chain, read now
+    assert (await ts._engine_env_source(control, {}, False, self_driven, None)()) == {'ROCKETRIDE_EXTRA': 'saved since'}
+    # A shared engine has no default environment
+    assert ts._engine_env_source(control, {}, True, self_driven, kept) is None
+
+
+@pytest.mark.asyncio
+async def test_another_persons_restart_records_no_requirements_and_the_persons_own_restart_does(
+    catalog, engines, monkeypatch
+):
+    """Another person's restart runs the run's own pipeline: it records none, so a refused one cannot overwrite the person's."""
+    calls = []
+    real = task_server_module.resolve_credentials
+
+    async def resolve(control, told=None, *, record=True):
+        calls.append(record)
+        return await real(control, told, record=record)
+
+    monkeypatch.setattr(task_server_module, 'resolve_credentials', resolve)
+    ts = _server()
+    control = await _team_run(ts, _pipeline())
+    calls.clear()
+
+    await _restart_as(ts, control, _pipeline(), _person('user-b'))
+    await _restart_as(ts, control, _pipeline(), _person('user-a'))
+
+    assert calls == [False, True]
+
+
+@pytest.mark.asyncio
 async def test_another_persons_restart_is_refused_when_the_runs_person_restarted_it_meanwhile(
     catalog, engines, monkeypatch
 ):
