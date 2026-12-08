@@ -314,6 +314,9 @@ reads that lane; anything unmatched falls through to the raw/tags lane.
 
 The prefix `lane/<name>` bypasses detection and targets a lane directly.
 
+On the `json` lane a body nested deeper than 256 levels (objects and arrays
+inside one another) fails the request.
+
 On the `text` lane the body is decoded as UTF-8 and delivered as **one** text when
 the pipe closes, however many `write` calls carried it. A node such as `question`
 makes one question per text, so a webhook body that arrives in two chunks still

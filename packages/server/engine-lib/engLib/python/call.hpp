@@ -96,10 +96,18 @@ inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
                     ? std::string(py::str(e.type().attr("__name__")))
                     : "<Unknown>";
 
+            // An int outside Ec reads past EcNames when the error is printed
+            auto toEc = [](const py::object &value) {
+                const int code = py::cast<int>(value);
+                return code >= 0 && code < static_cast<int>(Ec::_end)
+                           ? static_cast<Ec>(code)
+                           : Ec::Exception;
+            };
+
             // Has it already been formatted?
             if (py::hasattr(e.value(), "__formatted")) {
                 // If we have already formatted it, get its values
-                errorCode = (Ec)py::cast<int>(e.value().attr("code"));
+                errorCode = toEc(e.value().attr("code"));
                 errorMessage = py::cast<std::string>(e.value().attr("message"));
                 excPath = py::cast<std::string>(e.value().attr("filename"));
                 excFunction = py::cast<std::string>(e.value().attr("function"));
@@ -109,9 +117,7 @@ inline auto __call(Location location, Call &&call, Args &&...args) noexcept {
                 // If this is our custom APERR exception
                 if (exception_type == "APERR") {
                     if (py::hasattr(e.value(), "ec")) {
-                        py::object ec_obj = e.value().attr("ec");
-                        errorCode = static_cast<Ec>(py::cast<int>(
-                            ec_obj));  // Assuming `ec` is an integer
+                        errorCode = toEc(e.value().attr("ec"));
                     } else {
                         errorCode = Ec::Exception;
                     }
