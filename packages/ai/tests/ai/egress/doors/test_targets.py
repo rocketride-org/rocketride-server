@@ -41,6 +41,8 @@ from ai.common.server_env import check_server_environment
 from ai.egress.doors.backend import DoorRefusal
 from ai.egress.doors.targets import (
     DSN_TTL,
+    WHY_NOT_CACHED,
+    WHY_NOT_PROVISIONED,
     TargetNotCreated,
     TargetResolver,
     TargetRetired,
@@ -55,11 +57,19 @@ BROKER = {'RR_DB_BROKER_URL': 'https://broker.example/provision', 'RR_DB_BROKER_
 
 
 class FakeProvisioner:
-    """The account's ``resolve_db_dsn``: a DSN per call, or a raise."""
+    """The account's ``resolve_db_dsn``: a DSN per call, or a raise; and its ``db_exists``: a fixed answer."""
 
-    def __init__(self, error: Exception = None) -> None:
+    def __init__(self, error: Exception = None, exists: Any = None) -> None:
         self.calls: List[Tuple[str, str, str]] = []
         self.error = error
+        self.exists = exists
+        self.exists_calls: List[Tuple[str, str, str]] = []
+
+    async def db_exists(self, client_id: str, scope: str = 'org', owner_id: str = '') -> Any:
+        self.exists_calls.append((client_id, scope, owner_id))
+        if isinstance(self.exists, Exception):
+            raise self.exists
+        return self.exists
 
     async def resolve_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> str:
         self.calls.append((client_id, scope, owner_id))
@@ -180,7 +190,8 @@ def test_without_create_a_broker_target_is_answered_from_the_cache_only(tmp_path
     clock = Clock()
     resolver = TargetResolver(environ=BROKER, clock=clock, root=lambda: tmp_path)
     scope = DoorScope('org-1', '=org/org-1')
-    # Not cached: the provisioner, whose one call creates, is never asked, and whether it exists is not known
+    # Not cached, and the account cannot tell (db_exists None): resolve_db_dsn, which creates, is never called,
+    # and whether it exists is not known
     with pytest.raises(TargetNotCreated) as missing:
         asyncio.run(resolver.target_for(account, scope, create=False))
     assert missing.value.known is False and missing.value.target.url == '' and missing.value.target.key == 'org-1'
@@ -194,6 +205,47 @@ def test_without_create_a_broker_target_is_answered_from_the_cache_only(tmp_path
     with pytest.raises(TargetNotCreated):
         asyncio.run(resolver.target_for(account, scope, create=False))
     assert len(account.calls) == 1
+    assert account.exists_calls == [('org-1', 'org', '')] * 2
+
+
+@pytest.mark.parametrize(
+    ('exists', 'why'),
+    [
+        (False, WHY_NOT_PROVISIONED),
+        (None, WHY_NOT_CACHED),
+        (RuntimeError('broker down'), WHY_NOT_CACHED),
+        ('true', WHY_NOT_CACHED),
+    ],
+)
+def test_without_create_an_uncached_broker_target_is_resolved_only_when_the_account_says_it_exists(
+    tmp_path, exists, why
+):
+    scope = DoorScope('org-1', '=team/t1')
+    account = FakeProvisioner(exists=exists)
+    resolver = TargetResolver(environ=BROKER, root=lambda: tmp_path)
+    with pytest.raises(TargetNotCreated) as missing:
+        asyncio.run(resolver.target_for(account, scope, create=False))
+    assert missing.value.why == why
+    assert missing.value.known is (why == WHY_NOT_PROVISIONED)
+    assert missing.value.target.key == 'team:t1' and missing.value.target.url == ''
+    assert account.exists_calls == [('org-1', 'team', 't1')]
+    # resolve_db_dsn creates: never called without a True
+    assert account.calls == []
+
+    # The pair: True resolves (an active database's /provision creates nothing) and caches the DSN
+    account = FakeProvisioner(exists=True)
+    target = asyncio.run(resolver.target_for(account, scope, create=False))
+    assert target.url.startswith('postgresql+psycopg2://') and target.key == 'team:t1'
+    assert account.exists_calls == [('org-1', 'team', 't1')] and account.calls == [('org-1', 'team', 't1')]
+    assert asyncio.run(resolver.target_for(account, scope, create=False)).url == target.url
+    assert len(account.exists_calls) == 1 and len(account.calls) == 1
+
+
+def test_a_door_open_never_asks_whether_the_database_exists(tmp_path):
+    account = FakeProvisioner(exists=False)
+    resolver = TargetResolver(environ=BROKER, root=lambda: tmp_path)
+    assert _resolve(resolver, account, '=org/org-1').url
+    assert account.exists_calls == [] and len(account.calls) == 1
 
 
 # ==== With a broker ==============================================================

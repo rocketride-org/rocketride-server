@@ -58,12 +58,16 @@ yet is one passing row, :data:`NOT_CREATED`: the decision passed, a SQLite
 file needs no extension (C25), and the first run that uses the door creates
 it, so the door is usable and a failing row would tell a new person
 otherwise (the graph door, which refuses SQLite whatever the file, answers
-its refusal as always). With a broker, the provisioner's one call
-(``resolve_db_dsn``, ``/provision``) creates the database when it is not
-there, and it has none that only looks, so the probe never asks it: a target
-whose DSN the listener has not cached (:data:`~.targets.DSN_TTL`) is one
-passing row, :data:`NOT_CHECKED`, which says it was not reached and why
-(whether that database exists cannot be told without creating it). The
+its refusal as always). With a broker, ``resolve_db_dsn`` (``/provision``)
+creates the database when it is not there, so the probe calls it only when
+that is safe. A target whose DSN the listener cached
+(:data:`~.targets.DSN_TTL`) is reached as always. Otherwise the account's
+``db_exists``, which only looks, is asked first: True, and the DSN is
+resolved (an active database's ``/provision`` creates nothing) and reached;
+False is one passing row, :data:`NOT_PROVISIONED` (not created yet, or
+retired), with nothing created or reached; None or a raise is one passing
+row, :data:`NOT_CHECKED`, which says it was not reached and why (whether that
+database exists could not be told without creating it). The
 checks' backends are built on the target marked as a probe's
 (``Target.probe``): a SQLite file is opened only if it is there (``mode=rw``)
 and its journal mode is left as it is, so a file removed after the resolver
@@ -132,7 +136,7 @@ from .backend import (
 from .authorize import AUDIT_UNWRITTEN, audit_door
 from .charge import release_reply
 from .service import MAX_PROBE_OPERATIONS
-from .targets import TargetNotCreated
+from .targets import WHY_NO_FILE, WHY_NOT_PROVISIONED, TargetNotCreated
 
 if TYPE_CHECKING:
     from ai.account.models import AccountInfo
@@ -211,11 +215,18 @@ TOO_MANY_PROBES = (
 #: The passing row of an OSS scope whose SQLite file is not there yet: the probe creates nothing.
 NOT_CREATED = 'not created yet: the first run that uses this door creates it'
 
-#: The passing row of a broker target whose DSN is not cached: asking the provisioner would create it.
+#: The passing row of a broker target the account says is not active: never created, or retired or being dropped.
+NOT_PROVISIONED = (
+    'not created yet, or retired: this database is not active, so the test created nothing and reached nothing; '
+    'if it is new, the first run that uses this door creates it, and if it was retired (its team was deleted, or '
+    'its user left the organization) it cannot be used'
+)
+
+#: The passing row of a broker target whose DSN is not cached and whose existence the account could not tell.
 NOT_CHECKED = (
-    'not reached: a connection test never asks the provisioner for this database, since asking creates it when '
-    'it is not created yet, and no door has opened it on this server in the last few minutes; the first run that '
-    'uses this door opens it (creating it if it is new), and a test after that run checks it'
+    'not reached: whether this database exists could not be told without creating it, and no door has opened it '
+    'on this server in the last few minutes; the first run that uses this door opens it (creating it if it is '
+    'new), and a test after that run checks it'
 )
 
 #: The name of the thread a probe runs on once the doors' worker pool has stopped.
@@ -535,6 +546,12 @@ def _not_there(label: str, door: str, missing: TargetNotCreated) -> Dict[str, An
     The graph door refuses SQLite whatever the file (C26): its refusal is the
     row, as on a file already there. Otherwise the row passes: the decision
     passed, so the door is usable, and its first run creates the database.
+    Its words say why: :data:`NOT_CREATED` (no OSS file),
+    :data:`NOT_PROVISIONED` (the account said the database is not active) or
+    :data:`NOT_CHECKED` (the account could not say). A database the account
+    calls not active passes too: the scope resolved for a live person, team
+    and org, so it is in practice one not created yet, and a retired one is
+    refused by the run's open in the retired sentence.
 
     Args:
         label: The scope word the rows name.
@@ -548,7 +565,7 @@ def _not_there(label: str, door: str, missing: TargetNotCreated) -> Dict[str, An
 
     if door == 'graph' and missing.target.dialect != 'postgresql':
         return _answer(label, door, [_row(label, False, GRAPH_NEEDS_AGE)])
-    words = NOT_CREATED if missing.known else NOT_CHECKED
+    words = {WHY_NO_FILE: NOT_CREATED, WHY_NOT_PROVISIONED: NOT_PROVISIONED}.get(missing.why, NOT_CHECKED)
     return {
         'ok': True,
         'available': True,
@@ -619,8 +636,9 @@ async def _decide(service: 'DoorsService', info: 'AccountInfo', door: str, word:
     ):
         raise DoorRefusal(f'the {door} door: {AUDIT_UNWRITTEN}')
 
-    # Step 4: the physical target, creating nothing: no OSS folder or file, and no provisioner call, whose
-    # one call creates; a resolver failure is the server's own, never its text
+    # Step 4: the physical target, creating nothing: no OSS folder or file, and resolve_db_dsn (which creates) only
+    # for a DSN not cached that the account's db_exists said is active; a resolver failure is the server's own,
+    # never its text
     try:
         return await service._target_resolver().target_for(account, scope, create=False)
     except (DoorRefusal, TargetNotCreated):
@@ -954,6 +972,7 @@ __all__ = [
     'MAX_USER_PROBES_PER_MINUTE',
     'NOT_CHECKED',
     'NOT_CREATED',
+    'NOT_PROVISIONED',
     'NO_AGE',
     'NO_GRAPH',
     'NO_PGVECTOR',

@@ -849,6 +849,36 @@ class AccountBase(ABC):
 
         return await asyncio.to_thread(self._call_db_broker, broker_url, broker_token, body, extra_headers=headers)
 
+    async def db_exists(self, client_id: str, scope: str = 'org', owner_id: str = '') -> Optional[bool]:
+        """
+        Whether one RocketRide cloud database exists, asked without creating it.
+
+        ``resolve_db_dsn`` creates the database when it does not exist yet, so
+        the doors' on-demand probe, which must create nothing, asks this first
+        about a database whose DSN the doors have not cached. It takes the
+        same arguments as ``resolve_db_dsn`` and names the same database.
+
+        Default implementation (both editions): None, since the provisioner
+        is reached only through ``resolve_db_dsn``; the probe then answers
+        that the database was not checked. The SaaS edition asks its
+        provisioner, which looks and never creates. Without a broker the
+        doors never call this: the open-source edition keeps one SQLite file
+        per owner, and the doors look for that file themselves
+        (``ai.egress.doors.targets``).
+
+        Args:
+            client_id: The tenant's org id (the resolved scope's org).
+            scope: ``'org'``, ``'team'`` or ``'user'``.
+            owner_id: The team id or user id for team and user scope; empty for org scope.
+
+        Returns:
+            True when the database is registered and active, so
+            ``resolve_db_dsn`` on it creates nothing. False when it was never
+            created, or is retired or being dropped (no login on it would
+            work). None when this account cannot tell. A raise is read as None.
+        """
+        return None
+
     def db_broker_headers(self, body: dict) -> dict:
         """
         Extra headers for one broker call. Default: none.

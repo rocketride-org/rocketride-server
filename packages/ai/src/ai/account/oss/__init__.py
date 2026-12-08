@@ -611,6 +611,9 @@ class Account(AccountBase):
     # resolve_db_dsn is inherited from AccountBase: env-gated broker call
     # (RR_DB_BROKER_URL/_TOKEN); raises NotImplementedError when
     # the environment is not configured — the open-source default.
+    # db_exists is inherited too: None (cannot tell). Without a broker the
+    # doors never ask it: whether an owner's SQLite file exists is answered
+    # by the doors' own target resolver, which looks for the file.
 
     # =========================================================================
     # APP MANIFEST — registry-only resolution (apps.json is only the seed)

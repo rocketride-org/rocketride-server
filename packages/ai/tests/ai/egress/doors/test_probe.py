@@ -66,6 +66,7 @@ from ai.egress.doors.probe import (
     NO_TURN,
     NOT_CHECKED,
     NOT_CREATED,
+    NOT_PROVISIONED,
     PGVECTOR_SQL,
     PROBE_CONTROL,
     PROBE_WINDOW,
@@ -119,7 +120,7 @@ def _fresh_gate(monkeypatch):
 
 
 class FakeAccount:
-    """The account layer: a fixed decision and a DSN per target, every question recorded."""
+    """The account layer: a fixed decision, a DSN per target and a db_exists answer, every question recorded."""
 
     def __init__(
         self,
@@ -127,17 +128,28 @@ class FakeAccount:
         reason: str = 'single_tenant',
         limits: Any = None,
         dsn: str = 'postgresql://t_role:s3cret@pg-tenant.internal:6432/t_org',
+        exists: Any = None,
     ) -> None:
         self.allowed = allowed
         self.reason = reason
         self.limits = {'kind': 'session'} if limits is None else limits
         self.dsn = dsn
+        self.exists = exists
         self.limit_calls: List[Tuple[str, bool]] = []
         self.targets: List[Dict[str, Any]] = []
         self.audits: List[Dict[str, Any]] = []
+        self.dsn_calls: List[Tuple[str, str, str]] = []
+        self.exists_calls: List[Tuple[str, str, str]] = []
 
     async def resolve_db_dsn(self, client_id: str, scope: str = 'org', owner_id: str = '') -> str:
+        self.dsn_calls.append((client_id, scope, owner_id))
         return self.dsn
+
+    async def db_exists(self, client_id: str, scope: str = 'org', owner_id: str = '') -> Optional[bool]:
+        self.exists_calls.append((client_id, scope, owner_id))
+        if isinstance(self.exists, Exception):
+            raise self.exists
+        return self.exists
 
     async def credential_limits(self, info: AccountInfo, *, deploy: bool) -> Dict[str, Any]:
         self.limit_calls.append((info.userId, deploy))
@@ -220,7 +232,7 @@ def _probe(
     Probe through a listener made current for the call; its pools are stopped after it.
 
     With a broker and ``opened``, a run's open of the org's target comes first, so its DSN is cached as a run
-    leaves it (the probe never asks the provisioner).
+    leaves it (the probe then reaches it from the cache, as a run would).
     """
     account = account or FakeAccount()
     resolver = (resolver or RecordingResolver)(environ=environ or {}, root=root or (lambda: tmp_path))
@@ -405,33 +417,156 @@ def test_a_probe_of_a_wal_file_reads_it_and_leaves_no_wal_or_shm_file_behind(tmp
         assert sorted(p.name for p in path.parent.iterdir()) == ['org.sqlite'], door
 
 
-def test_with_a_broker_an_uncached_target_is_never_provisioned_and_is_not_checked(tmp_path):
-    # The provisioner's one call (/provision) creates a database that is not there, and it has none
-    # that only looks, so the probe never asks it; a target no run cached is one passing row saying it was not
-    # reached (whether it exists cannot be told without creating it)
-    class Recording(FakeAccount):
-        def __init__(self) -> None:
-            super().__init__()
-            self.dsn_calls = 0
-
-        async def resolve_db_dsn(self, client_id, scope='org', owner_id=''):
-            self.dsn_calls += 1
-            return await super().resolve_db_dsn(client_id, scope, owner_id)
-
+def test_with_a_broker_an_uncached_target_the_account_cannot_tell_of_is_never_provisioned_and_is_not_checked(
+    tmp_path,
+):
+    # The provisioner's /provision creates a database that is not there; an account whose db_exists cannot
+    # tell (None, the default) leaves a target no run cached as one passing row saying it was not reached
     made: List[FakeBackend] = []
     backends = _fakes(made, database={'read': {'rows': [{'x': 1}]}})
-    account = Recording()
+    account = FakeAccount()
     probed = _probe(tmp_path, 'database', account=account, backends=backends, environ=BROKER, opened=False)
-    assert account.dsn_calls == 0 and made == []
+    assert account.exists_calls == [('org-1', 'org', '')]
+    assert account.dsn_calls == [] and made == []
     assert _rows(probed.answer) == [(True, NOT_CHECKED)]
-    assert probed.answer['ok'] is True and 'never asks the provisioner' in probed.answer['message']
+    assert probed.answer['ok'] is True and 'could not be told without creating it' in probed.answer['message']
     assert len(account.targets) == 1
 
-    # The pair: once a run opened it (its DSN cached), the probe reaches it, and still never asks the provisioner
-    account = Recording()
+    # The pair: once a run opened it (its DSN cached), the probe reaches it from the cache: db_exists is not
+    # asked, and the one resolve is the run's open
+    account = FakeAccount()
     probed = _probe(tmp_path, 'database', account=account, backends=backends, environ=BROKER)
-    assert account.dsn_calls == 1
+    assert len(account.dsn_calls) == 1 and account.exists_calls == []
     assert _rows(probed.answer) == [(True, 'reached (postgresql): SELECT 1 answered')]
+
+
+# ==== With a broker and no DSN cached: db_exists first (R391) ======================
+
+#: Each door's fake backends on an active Postgres database, and the rows they answer.
+_ACTIVE = {
+    'database': (
+        {'database': {'read': {'rows': [{'x': 1}]}}},
+        [(True, 'reached (postgresql): SELECT 1 answered')],
+    ),
+    'vector': (
+        {
+            'vector': {'info': {'exists': False}},
+            'database': {'read': {'columns': ['?column?'], 'rows': [{'?column?': 1}], 'affectedRows': 0}},
+        },
+        [(True, 'reached (postgresql)'), (True, 'pgvector is installed')],
+    ),
+    'graph': (
+        {'graph': {'info': {'engine': 'age', 'version': '1.5.0'}}},
+        [(True, 'reached (postgresql)'), (True, 'Apache AGE 1.5.0 is installed')],
+    ),
+}
+
+
+@pytest.mark.parametrize('door', ['database', 'vector', 'graph'])
+def test_a_cached_dsn_is_probed_without_asking_whether_the_database_exists(tmp_path, door):
+    made: List[FakeBackend] = []
+    scripts, rows = _ACTIVE[door]
+    account = FakeAccount(exists=False)
+    probed = _probe(tmp_path, door, account=account, backends=_fakes(made, **scripts), environ=BROKER)
+    # The cache is the first look: db_exists, which would have said False, is never asked
+    assert account.exists_calls == []
+    assert len(account.dsn_calls) == 1
+    assert _rows(probed.answer) == rows
+    assert all(backend.closed for backend in made)
+
+
+@pytest.mark.parametrize('door', ['database', 'vector', 'graph'])
+def test_an_uncached_database_the_account_says_exists_is_resolved_and_probed(tmp_path, door):
+    made: List[FakeBackend] = []
+    scripts, rows = _ACTIVE[door]
+    account = FakeAccount(exists=True)
+    probed = _probe(tmp_path, door, account=account, backends=_fakes(made, **scripts), environ=BROKER, opened=False)
+    # Asked first, then resolved (an active database's /provision creates nothing), then reached
+    assert account.exists_calls == [('org-1', 'org', '')]
+    assert account.dsn_calls == [('org-1', 'org', '')]
+    _assert_shape(probed.answer, '@org')
+    assert _rows(probed.answer) == rows
+    assert probed.answer['ok'] is True
+    assert made and all(backend.target.url.startswith('postgresql+psycopg2://') for backend in made)
+    assert all(backend.closed for backend in made)
+    assert not any(secret in json.dumps(probed.answer) for secret in SECRETS)
+
+
+@pytest.mark.parametrize('door', ['database', 'vector', 'graph'])
+def test_an_uncached_database_the_account_says_is_not_active_is_neither_created_nor_reached(tmp_path, door):
+    made: List[FakeBackend] = []
+    scripts, _ = _ACTIVE[door]
+    account = FakeAccount(exists=False)
+    probed = _probe(tmp_path, door, account=account, backends=_fakes(made, **scripts), environ=BROKER, opened=False)
+    assert account.exists_calls == [('org-1', 'org', '')]
+    # Never resolved (which would create it) and never connected
+    assert account.dsn_calls == [] and made == []
+    _assert_shape(probed.answer, '@org')
+    assert _rows(probed.answer) == [(True, NOT_PROVISIONED)]
+    assert probed.answer['ok'] is True
+    assert probed.answer['message'] == f"The {door} door's @org database: {NOT_PROVISIONED}"
+    assert NOT_PROVISIONED.startswith('not created yet, or retired: ')
+
+
+@pytest.mark.parametrize('exists', [None, RuntimeError('broker down: https://broker.example s3cret'), 'yes', 1])
+def test_an_uncached_database_the_account_cannot_tell_of_is_not_checked_and_never_resolved(tmp_path, exists):
+    # None, a raise, and any answer that is not a bool: the probe cannot tell, and says so
+    made: List[FakeBackend] = []
+    account = FakeAccount(exists=exists)
+    probed = _probe(
+        tmp_path,
+        'database',
+        account=account,
+        backends=_fakes(made, database={'read': {'rows': [{'x': 1}]}}),
+        environ=BROKER,
+        opened=False,
+    )
+    assert account.exists_calls == [('org-1', 'org', '')]
+    assert account.dsn_calls == [] and made == []
+    assert _rows(probed.answer) == [(True, NOT_CHECKED)]
+    assert not any(secret in json.dumps(probed.answer) for secret in ('s3cret', 'broker.example'))
+
+
+@pytest.mark.parametrize(
+    ('scope', 'asked'), [('@team', ('org-1', 'team', 'team-dev')), ('', ('org-1', 'user', 'alice'))]
+)
+def test_db_exists_is_asked_with_the_same_arguments_resolve_db_dsn_takes(tmp_path, scope, asked):
+    made: List[FakeBackend] = []
+    account = FakeAccount(exists=True)
+    _probe(
+        tmp_path,
+        'database',
+        scope,
+        account=account,
+        backends=_fakes(made, database={'read': {'rows': [{'x': 1}]}}),
+        environ=BROKER,
+        opened=False,
+    )
+    assert account.exists_calls == [asked]
+    assert account.dsn_calls == [asked]
+
+
+@pytest.mark.parametrize('door', ['database', 'vector'])
+def test_on_oss_the_account_is_never_asked_and_a_missing_file_is_not_created(tmp_path, door):
+    # Without a broker the doors look for the owner's SQLite file themselves: the account's db_exists (None on
+    # OSS) and resolve_db_dsn are never called, whether the file is there or not
+    account = FakeAccount(exists=False)
+    probed = _probe(tmp_path, door, account=account)
+    assert account.exists_calls == [] and account.dsn_calls == []
+    assert _rows(probed.answer) == [(True, NOT_CREATED)]
+    _existing(tmp_path)
+    account = FakeAccount(exists=False)
+    probed = _probe(tmp_path, door, account=account)
+    assert account.exists_calls == [] and account.dsn_calls == []
+    assert probed.answer['ok'] is True and probed.answer['results'][0]['message'].startswith('reached (sqlite)')
+
+
+def test_the_oss_account_cannot_tell_whether_a_broker_database_exists():
+    # The open-source account inherits the default: None, so with a broker on OSS the probe says "not checked"
+    from ai.account.oss import Account as OssAccount
+
+    assert OssAccount.db_exists is AccountBase.db_exists
+    assert asyncio.run(object.__new__(OssAccount).db_exists('org-1', 'team', 't1')) is None
 
 
 # ==== The decision: one row, in the refusal's own words ===========================
