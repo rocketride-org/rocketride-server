@@ -862,6 +862,33 @@ def test_a_client_built_with_both_is_not_reported(tmp_path):
     assert rules(node) == []
 
 
+def test_a_client_inside_a_try_is_reported_once(tmp_path):
+    """One client is one finding, wherever it stands.
+
+    The walker reads each statement and then read that statement's whole subtree, while the helper
+    that hands it statements already yields the ones inside an ``if``, ``try``, ``with`` or ``for``.
+    So a client built inside any of those was reported twice. It did not show when the rule landed
+    because every client in the catalog stood at a function's top level -- it would have shown on
+    the next node that built one in a ``try``.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                def build():
+                    try:
+                        return httpx.Client()
+                    except Exception:
+                        return None
+            """
+        },
+    )
+    # trust_env and the cookie store, once each
+    assert rules(node) == ['http-client', 'http-client']
+
+
 def test_a_requests_session_built_directly_is_refused(tmp_path):
     """``requests`` keeps a cookie through a redirect in a store of its own; the helper does not."""
     node = write_node(

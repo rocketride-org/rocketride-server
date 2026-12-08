@@ -2292,7 +2292,10 @@ class FileLint:
                 if isinstance(stmt, ast.ClassDef):
                     scope(stmt.body, bound, mappings, shares=False)
                     continue
-                for sub in ast.walk(stmt):
+                # The statement's OWN expressions. own_statements already yields the statements
+                # inside an if / try / with / for, so walking the whole subtree here reached a
+                # call in one of those twice and reported it twice
+                for sub in own_expressions(stmt):
                     if isinstance(sub, ast.Call):
                         check(sub, builds(sub, bound), mappings)
 
