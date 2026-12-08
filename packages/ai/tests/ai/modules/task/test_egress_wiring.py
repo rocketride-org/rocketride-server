@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import json
+import os
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -416,3 +417,44 @@ async def test_a_keyring_module_that_cannot_load_is_a_server_with_no_keyring(mon
 
     assert keyring_backend() is None and ts._egress is built.return_value
     await ts.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# The default keyring: registered with the server whatever egress.enabled says, dropped on shutdown
+# ---------------------------------------------------------------------------
+
+
+async def test_the_server_registers_the_keyring_file_beside_its_own_state_and_drops_it_on_shutdown(
+    monkeypatch, file_keyring
+):
+    """No keyring yet: credentials.json in the engine's directory, beside the .env."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server()
+
+    ts.start_egress()
+
+    backend = keyring_backend()
+    assert isinstance(backend, _FileKeyring)
+    assert backend.path == os.path.join(os.path.dirname(sys.executable), 'credentials.json')
+    await ts.shutdown()
+    assert keyring_backend() is None
+
+
+async def test_with_the_egress_service_turned_off_the_keyring_file_is_still_registered_and_dropped_on_shutdown(
+    monkeypatch, file_keyring
+):
+    """Nodes read their connections through the keyring, so a server with the egress service off still needs one."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config={'egress': {'enabled': False}})
+
+    ts.start_egress()
+
+    built.assert_not_called()
+    assert ts._egress is None
+    backend = keyring_backend()
+    assert isinstance(backend, _FileKeyring)
+    assert backend.path == os.path.join(os.path.dirname(sys.executable), 'credentials.json')
+    await ts.shutdown()
+    assert keyring_backend() is None
