@@ -8,7 +8,7 @@ description: Upgrade the RocketRide engine, the Python and TypeScript SDKs and t
 
 The engine, the Python SDK and the TypeScript SDK are separate packages with their own version numbers. Upgrade each one the way you installed it, then check the result and re-validate your pipelines. This page covers each step, and ends with `rocketride diff`, which shows what changed in a `.pipe` file between two versions. If you are moving from engine 3.x, read [From 3.x to 4.0](#from-3x-to-40) first.
 
-The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and keeps a [CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md) in the Keep a Changelog format. Read it, or the release notes on the [releases page](https://github.com/rocketride-org/rocketride-server/releases), before each upgrade.
+We aim to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html); the [CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md), in the Keep a Changelog format, lists every breaking change. Read it, or the release notes on the [releases page](https://github.com/rocketride-org/rocketride-server/releases), before each upgrade.
 
 ## From 3.x to 4.0
 
