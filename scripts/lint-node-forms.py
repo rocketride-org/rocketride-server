@@ -43,7 +43,10 @@ rule:
   undefined-property   a name the block lists that the file does not define.
   nested-field         a form's fields are top-level fields: a name defined
                        only inside a group, or a field that is a group or a
-                       selector, is refused, as the engine refuses it.
+                       selector once its base is followed, is refused, as the
+                       engine refuses it.
+  base-cycle           a listed field whose ``base`` leads back to itself.
+  duplicate-field      two listed names that resolve to the same field.
   type-agrees          two files of one credential type must offer the same
                        form: the same label and description, the same fields,
                        and each field the same once resolved, compared whole,
@@ -179,7 +182,7 @@ def without_comments(text: str) -> str:
     """
     The JSON of a service file: its ``//`` comments dropped and its trailing commas removed.
 
-    Strings are left alone, so a URL keeps its ``//``.
+    Strings are left alone, so a URL keeps its ``//`` and a sentence its ``,}``.
 
     Args:
         text: The file's text.
@@ -210,9 +213,25 @@ def without_comments(text: str) -> str:
             while index < len(text) and text[index] != '\n':
                 index += 1
             continue
+        if char == ',' and _closes_next(text, index + 1):
+            index += 1
+            continue
         out.append(char)
         index += 1
-    return re.sub(r',(\s*[}\]])', r'\1', ''.join(out))
+    return ''.join(out)
+
+
+def _closes_next(text: str, index: int) -> bool:
+    """Whether the next thing from ``index``, past white space and ``//`` comments, closes an object or a list."""
+    while index < len(text):
+        if text[index].isspace():
+            index += 1
+        elif text.startswith('//', index):
+            while index < len(text) and text[index] != '\n':
+                index += 1
+        else:
+            return text[index] in '}]'
+    return False
 
 
 def service_files(root: Path, rev: str | None) -> list[tuple[str, str]]:
@@ -225,6 +244,9 @@ def service_files(root: Path, rev: str | None) -> list[tuple[str, str]]:
 
     Returns:
         ``[(name, text)]``, the name being ``<folder>/<file>`` as the report names it.
+
+    Raises:
+        SystemExit: git could not list the revision's files or read one of them.
     """
     if rev is None:
         found = sorted(Path(path) for path in glob.glob(f'{root}/{NODES}/*/services*.json'))
@@ -237,6 +259,8 @@ def service_files(root: Path, rev: str | None) -> list[tuple[str, str]]:
         errors='replace',
         check=False,
     )
+    if listed.returncode != 0:
+        raise SystemExit(f'git could not list {NODES}/ at {rev}: {listed.stderr.strip()}')
     wanted = re.compile(rf'{NODES}/[^/]+/services[^/]*\.json')
     out = []
     for path in sorted(line for line in listed.stdout.splitlines() if wanted.fullmatch(line)):
@@ -247,8 +271,9 @@ def service_files(root: Path, rev: str | None) -> list[tuple[str, str]]:
             errors='replace',
             check=False,
         )
-        if shown.returncode == 0:
-            out.append(('/'.join(path.split('/')[-2:]), shown.stdout))
+        if shown.returncode != 0:
+            raise SystemExit(f'git could not read {path} at {rev}: {shown.stderr.strip()}')
+        out.append(('/'.join(path.split('/')[-2:]), shown.stdout))
     return out
 
 
@@ -318,6 +343,10 @@ def merged(under, over):
     return out
 
 
+class SelfReference(LookupError):
+    """A ``base`` that leads back to a name already followed: the field never resolves."""
+
+
 def _lookup(name: str, local: dict, shared: dict):
     """
     A definition by name: the file's own laid over the global one of the same name, as the engine looks one up.
@@ -354,7 +383,8 @@ def resolve_field(spec, local: dict, shared: dict, prefix: str = '') -> dict:
         The resolved field.
 
     Raises:
-        LookupError: A name, or a base, that nothing defines, or a base that leads back to itself.
+        LookupError: A name, or a base, that nothing defines.
+        SelfReference: A base that leads back to itself.
     """
     original = None
     if isinstance(spec, str):
@@ -374,7 +404,7 @@ def resolve_field(spec, local: dict, shared: dict, prefix: str = '') -> dict:
     while isinstance(field.get('base'), str):
         alias = field['base']
         if alias in followed:
-            raise LookupError(f'{alias} (it refers back to itself)')
+            raise SelfReference(alias)
         followed.append(alias)
         field = merged(_lookup(alias, local, shared), {k: v for k, v in field.items() if k != 'base'})
 
@@ -645,12 +675,23 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
     missing = [one for one in missing if one not in inside]
     if missing:
         out.append(Finding('undefined-property', name, f'lists {", ".join(missing)}, which the file does not define'))
-    # ...and each is a field: a definition that is itself a group (its own properties) or a selector
-    # (an enum whose choices carry properties) is not one value a person enters
+    # ...and each is a field, once every base is followed: a definition that is itself a group (its
+    # own properties) or a selector (an enum whose choices carry properties) is not one value a
+    # person enters. A base that leads back to itself never resolves; two names that resolve to one
+    # field would have one hide the other, and the engine refuses them.
+    keys: dict = {}
     for one in listed:
-        definition = own.get(one)
-        if not isinstance(definition, dict):
+        try:
+            definition = resolve_field(one, own, context.survives)
+        except SelfReference as error:
+            out.append(Finding('base-cycle', name, f'lists {one}, whose base {error} leads back to itself'))
             continue
+        except LookupError:
+            continue  # a name nothing defines: the rules above and unresolved-property report it
+        key = _key(definition)
+        if key in keys:
+            out.append(Finding('duplicate-field', name, f'lists {keys[key]} and {one}, which are both the field {key}'))
+        keys.setdefault(key, one)
         choices = definition.get('enum')
         selector = isinstance(choices, dict) or (
             isinstance(choices, list) and any(isinstance(choice, dict) and 'properties' in choice for choice in choices)

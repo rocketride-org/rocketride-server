@@ -32,6 +32,8 @@ cut is held on: every property name every catalog file names resolves with the c
 import importlib.util
 import json
 
+import pytest
+
 from pathlib import Path
 
 SCRIPT = Path(__file__).parents[1] / 'scripts' / 'lint-node-forms.py'
@@ -206,6 +208,44 @@ def test_a_form_field_that_is_a_group_or_a_selector_is_refused(tmp_path):
     }
     assert rules(write_tree(tmp_path / 'group', {'a_node/services.json': group})) == ['nested-field']
     assert rules(write_tree(tmp_path / 'selector', {'a_node/services.json': selector})) == ['nested-field']
+
+
+def test_a_field_whose_base_is_a_group_is_refused_as_a_group_written_out_is(tmp_path):
+    """The shape is judged once the base is followed, so an alias of a group is still a group."""
+    aliased = form()
+    aliased['propertyDefinitions'] = {
+        'thing.key': {'base': 'thing.box'},
+        'thing.box': {'type': 'object', 'properties': [{'name': 'inner', 'type': 'string'}]},
+    }
+
+    assert rules(write_tree(tmp_path, {'a_node/services.json': aliased})) == ['nested-field']
+
+
+def test_a_field_whose_base_leads_back_to_itself_is_reported(tmp_path):
+    looped = form()
+    looped['propertyDefinitions'] = {'thing.key': {'base': 'thing.key', 'secret': True}}
+
+    assert rules(write_tree(tmp_path, {'a_node/services.json': looped})) == ['base-cycle']
+
+
+def test_two_names_that_are_one_field_are_refused(tmp_path):
+    """Both shorten to ``key``: one would hide the other, a secret flag included, and the engine refuses them."""
+    twice = form(properties=['thing.key', 'other.key'])
+    twice['propertyDefinitions']['other.key'] = {'type': 'string', 'title': 'Key', 'secret': False}
+
+    assert rules(write_tree(tmp_path, {'a_node/services.json': twice})) == ['duplicate-field']
+
+
+def test_a_trailing_comma_inside_a_string_is_kept():
+    """Only a comma that closes an object or a list goes; a sentence keeps its own, and a comment may sit between."""
+    text = '{"description": "Use ,} and ,] literally", "list": [1, 2, // last\n], // end\n}'
+
+    assert json.loads(LINT.without_comments(text)) == {'description': 'Use ,} and ,] literally', 'list': [1, 2]}
+
+
+def test_a_revision_git_cannot_read_fails_the_lint_rather_than_passing_it():
+    with pytest.raises(SystemExit, match='git could not list'):
+        LINT.service_files(ROOT, 'no-such-revision-of-this-repository')
 
 
 def test_a_name_the_file_defines_only_inside_a_group_is_refused(tmp_path):
