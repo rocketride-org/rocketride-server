@@ -368,6 +368,8 @@ def test_scram_with_a_non_ascii_password_is_saslprepped_as_the_server_does():
         try:
             messages = await GateWalk((server.port,), password='pass wo­rd').login()
             assert logged_in(messages)
+            # The login went as the connection's own user, to its own database
+            assert server.startups == [{'user': UPSTREAM_USER, 'database': 'appdb'}]
         finally:
             server.close()
 
@@ -401,6 +403,25 @@ def test_an_invalid_sqlstate_is_checked_before_it_is_logged(caplog):
     records = [record.getMessage() for record in caplog.records]
     assert any('refused a login lane login (28P01)' in text for text in records)
     assert not any(UPSTREAM_PASSWORD in text for text in records)
+
+
+def test_a_password_in_the_databases_message_or_detail_is_scrubbed_from_the_log(caplog):
+    # A valid SQLSTATE, so the text is logged: the diagnostic stays, the password the login sent does not
+    caplog.set_level(logging.DEBUG)
+    fields = [
+        ('S', 'FATAL'),
+        ('C', '28P01'),
+        ('M', f'password authentication failed for password {UPSTREAM_PASSWORD}'),
+        ('D', f'Connection matched pg_hba.conf line 7 with {UPSTREAM_PASSWORD} in it'),
+    ]
+
+    refusal = _upstream_refusal(upstream_for(), body_of(error_from(fields)), [UPSTREAM_PASSWORD])
+    assert refusal.sqlstate == '28P01'
+    logged = '\n'.join(record.getMessage() for record in caplog.records)
+    assert 'refused a login lane login (28P01)' in logged
+    assert 'password authentication failed for password' in logged
+    assert 'Connection matched pg_hba.conf line 7 with' in logged
+    assert UPSTREAM_PASSWORD not in logged
 
 
 @pytest.mark.parametrize(
@@ -462,6 +483,27 @@ def test_a_server_that_refuses_the_kind_of_server_query_is_reported_by_its_sqlst
             messages = await walk.login()
             assert logged_in(messages)
             assert walk._target is not None and walk._target.port == second.port
+            assert first.queries == ['SHOW transaction_read_only']
+            assert second.queries == ['SHOW transaction_read_only']
+        finally:
+            first.close()
+            second.close()
+
+    run(scenario())
+
+
+def test_a_host_list_that_runs_out_after_a_refused_query_reports_the_refusal_not_no_suitable_host():
+    # The first host refuses the kind-of-server query; the second answers it, but as a read-only server. No host
+    # suits read-write, and the node is told the database's own refusal, not the gate's no_suitable_host
+    async def scenario():
+        first = await FakePostgres(key=(1, 1), query_refusal='42501').start()
+        second = await FakePostgres(key=(2, 2), answers={'SHOW transaction_read_only': 'on'}).start()
+        try:
+            walk = GateWalk((first.port, second.port), attrs='read-write')
+            with pytest.raises(_Refusal) as caught:
+                await walk.login()
+            assert pg_gate._login_words(caught.value) == ('42501', login_failed_text('42501'))
+            assert walk._target is None
             assert first.queries == ['SHOW transaction_read_only']
             assert second.queries == ['SHOW transaction_read_only']
         finally:
