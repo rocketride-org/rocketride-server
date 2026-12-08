@@ -431,9 +431,9 @@ def _drop_sealed(
     """
     A component's config with every ``secureParameters`` block an earlier version sealed removed, unopened.
 
-    The engine no longer reads a ``secureParameters`` block (Rod, 2026-12-06: the
-    pipeline schema has none, nothing supports one, and a node's secrets are its
-    credentials'), and the conversion never opens one. A block is removed from
+    The engine no longer reads a ``secureParameters`` block (the pipeline schema
+    has none, nothing supports one, and a node's secrets are its credentials'),
+    and the conversion never opens one. A block is removed from
     the three places a version wrote one: the config root (v3's encrypt), the
     selected profile's block and the ``parameters`` group a C++ node reads
     (develop's encrypt); an emptied ``parameters`` group goes with it. Another
