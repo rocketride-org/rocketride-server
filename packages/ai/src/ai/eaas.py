@@ -257,6 +257,13 @@ async def run(config: Dict[str, Any] = None) -> None:
     # the boot stops here, naming why, as the checks above do
     from ai.modules.task.task_server import EgressStartError
 
+    # The nodes the server does not carry: their definitions now, their code on demand. Read before the task
+    # module starts its scheduler: an installed server's Python nodes are these, so a schedule due while the
+    # account starts must find them in the catalogue (the node index is the build's own; it needs no account)
+    from ai.modules.task import node_store
+
+    node_store.start()
+
     try:
         server.use('task')
     except EgressStartError as e:
@@ -271,11 +278,6 @@ async def run(config: Dict[str, Any] = None) -> None:
     from ai.account import account
 
     await account.init_account(server)
-
-    # The nodes the server does not carry: their definitions now, their code on demand
-    from ai.modules.task import node_store
-
-    node_store.start()
 
     # The public-page catch-all registers LAST, after every module and account
     # route, so every real route wins (FastAPI matches in registration order).

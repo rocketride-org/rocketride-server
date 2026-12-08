@@ -104,13 +104,16 @@ def _start() -> None:
         _replace_stale(index)
     except Exception as e:
         warning(
-            f'NODE_REGISTRY_UNAVAILABLE: the node index could not be used ({e}); only the nodes the server carries are available'
+            f'NODE_REGISTRY_UNAVAILABLE: the node index could not be used ({e}); only the nodes the server carries are '
+            'available until the server is restarted'
         )
         return
     problem = _unwritable(node_release.nodes_dir()) if nodes else None
     if problem:
         # A read-only install: say so once, rather than refuse every run that names one
-        warning(f'NODE_REGISTRY_UNAVAILABLE: {problem}; not available: {", ".join(sorted(nodes))}')
+        warning(
+            f'NODE_REGISTRY_UNAVAILABLE: {problem}; not available until the server is restarted: {", ".join(sorted(nodes))}'
+        )
         return
     _nodes.update(nodes)
     _providers.update(providers)
@@ -129,10 +132,17 @@ def _listed(nodes: Dict[str, Any], providers: Dict[str, str], definitions: Dict[
     """
     The engine's listing with the served definitions, leaving out each node the engine refuses.
 
-    One call lists them all. Only when the engine refuses that call is each node asked about alone:
-    a node it refuses is dropped from ``nodes``, ``providers`` and ``definitions`` (in place) with a
-    warning naming it and giving the engine's sentence, and the rest are listed together again. The
+    One call lists them all. Only when the engine refuses that call is the served set built again,
+    a node at a time in name order: the set accepted so far plus the next node, in ONE call; a node
+    whose call is refused waits, the set stays, and the nodes that waited are asked again, against
+    the grown set, until a pass accepts none of them (a node that references a type another served
+    node declares is so taken once its declarer is in). Each node still refused then is dropped from
+    nodes, providers and definitions (in place) with a warning naming it and giving the
+    engine's sentence. The set served is by construction one the engine accepted together. The
     node's publisher has no channel from here: the warning, in the server's log, is what says it.
+
+    On the failure path only: about one call per served node, each listing the set accepted so far
+    (about 60 ms for every node of a release, so a few seconds in all, once, at the start).
 
     Args:
         nodes: The served nodes, name -> index entry; a refused one is removed.
@@ -140,31 +150,41 @@ def _listed(nodes: Dict[str, Any], providers: Dict[str, str], definitions: Dict[
         definitions: Provider -> definition; a refused node's definitions are removed.
 
     Returns:
-        What ``getServiceDefinitions`` listed for the nodes left.
-
-    Raises:
-        Exception: The engine refused the nodes left together, though it took each alone: the index
-            cannot be used, as before.
+        What getServiceDefinitions listed for the nodes left; None when none is left.
     """
     try:
         return getServiceDefinitions(list(definitions.values()), True)
-    except Exception:  # noqa: BLE001 - each node is asked about alone next, and its refusal named
+    except Exception:  # noqa: BLE001 - the set is built again a node at a time, and each refusal named
         pass
-    for name in sorted(nodes):
-        own = [
-            definitions[provider] for provider, owner in providers.items() if owner == name and provider in definitions
-        ]
-        if not own:
-            continue
-        try:
-            getServiceDefinitions(own, True)
-        except Exception as e:  # noqa: BLE001 - the engine's sentence is the refusal; the node is left out
-            warning(f'NODE_REFUSED: {name} is not served: {e}')
-            del nodes[name]
-            for provider in [provider for provider, owner in providers.items() if owner == name]:
-                providers.pop(provider, None)
-                definitions.pop(provider, None)
-    return getServiceDefinitions(list(definitions.values()), True) if definitions else None
+
+    def own(name: str) -> List[Any]:
+        return [definitions[p] for p, owner in providers.items() if owner == name and p in definitions]
+
+    accepted: List[Any] = []
+    listing: Any = None
+    refused: Dict[str, str] = {}
+    waiting = [name for name in sorted(nodes) if own(name)]
+    while waiting:
+        still: List[str] = []
+        for name in waiting:
+            try:
+                listing = getServiceDefinitions(accepted + own(name), True)
+            except Exception as e:  # noqa: BLE001 - the engine's sentence is the refusal; the node waits
+                refused[name] = str(e)
+                still.append(name)
+                continue
+            accepted.extend(own(name))
+            refused.pop(name, None)
+        if len(still) == len(waiting):
+            break
+        waiting = still
+    for name in sorted(refused):
+        warning(f'NODE_REFUSED: {name} is not served: {refused[name]}')
+        del nodes[name]
+        for provider in [provider for provider, owner in providers.items() if owner == name]:
+            providers.pop(provider, None)
+            definitions.pop(provider, None)
+    return listing if accepted else None
 
 
 def _schemas_of(listed: Any, providers: Iterable[str]) -> Dict[str, Dict[str, Any]]:
@@ -216,8 +236,9 @@ def _served(index: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str], Dict
 def _replace_stale(index: Dict[str, Any]) -> None:
     """Replace the copies an earlier release unpacked into nodes/ with this index's, so the next run loads them.
 
-    The start-up scan loads such a folder like any other node, so it is never served and never placed again;
-    a copy of a node this index no longer lists is named, so it can be deleted.
+    The engine's start-up scan does not load a folder whose digest this index does not name: such a node is
+    served from this release's definition, and its folder is replaced here, so the engines started from now
+    on load this release's code. A copy of a node this index no longer lists is named, so it can be deleted.
     """
     for name, entry in index['nodes'].items():
         folder = os.path.join(node_release.nodes_dir(), name)
@@ -241,9 +262,10 @@ def _replace_stale(index: Dict[str, Any]) -> None:
             warning(f"Node {name}: {folder} holds an earlier release's copy and could not be replaced ({e}); delete it")
             continue
         warning(
-            f"Node {name}: replaced the copy an earlier release unpacked; EaaS lists this release's definition after a restart"
+            f"Node {name}: replaced the copy an earlier release unpacked with this release's; the engines started from now on load it"
         )
-    # A folder with a digest is EaaS's own copy: one this release does not list is still loaded by every scan
+    # A folder with a digest is EaaS's own copy: one this release does not list is not loaded (no digest of this
+    # index is its own), and is named so it can be deleted
     nodes_dir = node_release.nodes_dir()
     for name in sorted(os.listdir(nodes_dir)) if os.path.isdir(nodes_dir) else []:
         folder = os.path.join(nodes_dir, name)
