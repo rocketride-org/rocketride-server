@@ -23,6 +23,9 @@
 
 #include <pybind11/embed.h>
 
+#include <atomic>
+#include <thread>
+
 #include "test.h"
 
 namespace py = pybind11;
@@ -30,6 +33,8 @@ namespace py = pybind11;
 namespace {
 json::Value customNode(const char *name);
 json::Value customList(std::initializer_list<json::Value> defs);
+json::Value customForm(const char *name, const char *title, const char *block);
+Text typedForm(const char *form, const char *type);
 Text registeredType();
 }  // namespace
 
@@ -845,8 +850,8 @@ TEST_CASE("store::Services::credentials") {
 
 //-----------------------------------------------------------------------------
 // Credential types (services.cpp, "Credential types"): a node's own
-// connection form, the forms that name one type merged, and, in transition,
-// the shared file's type for a type no node declares
+// connection form, the forms that name one type merged, and a call's custom
+// services settling a type as a walk of the same nodes would
 //-----------------------------------------------------------------------------
 namespace {
 
@@ -910,8 +915,7 @@ json::Value credentialTypes() {
 
 TEST_CASE("store::Services::credentialTypes") {
     SECTION("a type answers its form's members only") {
-        // qdrant at start-up: the shared file's, until store_qdrant declares
-        // its own; a node's form replaces it. Either way, no proxy member
+        // qdrant at start-up: the form store_qdrant declares, with no proxy member
         const auto types = credentialTypes();
         REQUIRE(types.isMember("qdrant"));
         const auto &qdrant = types["qdrant"];
@@ -1126,67 +1130,29 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK_FALSE(credentialTypes().isMember("fxmergedoneof"));
     }
 
-    SECTION("a shared type that is no object, or a regions entry that is none, is refused, never read") {
+    SECTION("a leftover shared types file is ignored, whatever it holds, and the types are the nodes' own") {
+        // An install upgraded in place may keep the file that held the shared
+        // types; it holds an entry no form takes, and a type a node declares
         const auto root = writeFixture(
-            "credential-forms-shared-text",
-            {{"core/services.credentials.json",
-              R"js({ "credentials": { "fxtext": "not an object" } })js"}});
-        const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE_ERROR(ccode, Ec::InvalidParam, "The credential type fxtext");
-        CHECK(refusal(ccode).contains("is not an object"));
-
-        const auto regions = writeFixture(
-            "credential-forms-bad-regions",
-            {{"core/services.credentials.json",
-              R"js({ "propertyDefinitions": {
-                    "fxs.apikey": { "type": "string", "title": "API key", "secret": true } },
-                  "credentials": { "fxbadregions": { "label": "Bad", "properties": ["fxs.apikey"],
-                    "regions": [42] } } })js"}});
-        const auto refused = IServices::loadServices(regions, (Text) "*");
-        REQUIRE_ERROR(refused, Ec::InvalidParam, "The credential type fxbadregions");
-        CHECK(refusal(refused).contains("\"regions\" entry that is not an object"));
-    }
-
-    SECTION(
-        "transition: the walk's shared type stands for a type no node "
-        "declares, and a node's form replaces it") {
-        const auto root = writeFixture(
-            "credential-forms-transition",
+            "credential-forms-leftover",
             {{"core/services.credentials.json",
               R"js({ "propertyDefinitions": {
                     "fxs.apikey": { "type": "string", "title": "API key", "secret": true } },
                   "credentials": {
-                    "fxshared": { "label": "Shared", "properties": ["fxs.apikey"],
-                        "origin": "https://x.example.com",
-                        "auth": [{ "type": "header", "name": "a", "value": "$apikey" }] },
-                    "fxreplaced": { "label": "Old", "properties": ["fxs.apikey"],
-                        "origin": "https://x.example.com" },
-                    "fxregion": { "label": "Regional", "properties": ["fxs.apikey"],
-                        "regions": [{ "id": "one", "label": "One", "origin": "https://one.example.com" },
-                                    { "id": "two", "label": "Two", "origin": "https://two.example.com" }] } } })js"},
-             {"fx_n/services.json",
-              formNode("fxtransn", "Fx New",
-                       R"js({ "type": "fxreplaced", "properties": ["fxf.url"] })js")},
-             {"fx_r/services.json",
-              R"js({ "protocol": "fxtransr://", "properties": [],
-                   "credentials": { "type": "fxshared" } })js"}});
+                    "fxtext": "not an object",
+                    "fxleftonly": { "label": "Left", "properties": ["fxs.apikey"],
+                        "regions": [{ "id": "one", "label": "One" }] },
+                    "fxleftnode": { "label": "Old", "properties": ["fxs.apikey"] } } })js"},
+             {"fx_left/services.json",
+              formNode("fxleftn", "Fx Left Node", R"js({ "type": "fxleftnode", "properties": ["fxf.url"] })js")}});
         loadFixture(root);
         const auto types = credentialTypes();
-        CHECK(types["fxshared"]["label"] == "Shared");
-        CHECK(types["fxshared"]["properties"][0]["path"] == "apikey");
-        CHECK_FALSE(types["fxshared"].isMember("origin"));
-        CHECK_FALSE(types["fxshared"].isMember("auth"));
-        CHECK(types["fxreplaced"]["label"] == "Fx New");
-        REQUIRE(types["fxreplaced"]["properties"].size() == 1u);
-        CHECK(types["fxreplaced"]["properties"][0]["path"] == "url");
-
-        // A shared type with regions keeps the field its connections pick one with
-        const auto &regional = types["fxregion"]["properties"];
-        REQUIRE(regional.size() == 2u);
-        CHECK(regional[1]["path"] == "region");
-        CHECK(regional[1]["default"] == "one");
-        CHECK(regional[1]["enum"][1][0] == "two");
-        CHECK_FALSE(types["fxregion"].isMember("regions"));
+        CHECK_FALSE(types.isMember("fxtext"));
+        CHECK_FALSE(types.isMember("fxleftonly"));
+        REQUIRE(types.isMember("fxleftnode"));
+        CHECK(types["fxleftnode"]["label"] == "Fx Left Node");
+        REQUIRE(types["fxleftnode"]["properties"].size() == 1u);
+        CHECK(types["fxleftnode"]["properties"][0]["path"] == "url");
     }
 
     SECTION(
@@ -1218,22 +1184,18 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(refusal(ccode).contains("services.extra.json"));
     }
 
-    SECTION(
-        "the walk: shared types come only from core/services.credentials."
-        "json") {
+    SECTION("the walk: a property definition file declares no credential types") {
         const auto root = writeFixture(
             "credential-types-other-file",
             {{"extra/services.mine.json",
               R"js({ "credentials": { "fxelse": { "label": "Else",
                    "properties": ["credential.apikey"] } } })js"}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE_ERROR(ccode, Ec::InvalidParam,
-                      "declares \"credentials\" - shared credential types are "
-                      "declared only in core/services.credentials.json");
+        REQUIRE_ERROR(ccode, Ec::InvalidJson, "Unknown member credentials");
         CHECK_FALSE(credentialTypes().isMember("fxelse"));
     }
 
-    SECTION("a call's custom service may declare a new type, not a registered one") {
+    SECTION("a call's custom service may declare a new type, for the call alone") {
         auto own = customNode("custom_form_own");
         own["propertyDefinitions"] = R"({
             "cf.url": { "type": "string", "title": "Server" } })"_json;
@@ -1247,14 +1209,270 @@ TEST_CASE("store::Services::credentialTypes") {
             CHECK(types["fxcustomform"]["properties"][0]["path"] == "url");
         }
         CHECK_FALSE(credentialTypes().isMember("fxcustomform"));
+    }
 
-        auto again = customNode("custom_form_again");
-        again["propertyDefinitions"] = own["propertyDefinitions"];
-        again["credentials"] = R"({ "type": "qdrant", "properties": ["cf.url"] })"_json;
-        auto refused = IServices::withCustomServices(customList({again}));
-        REQUIRE_FALSE(refused);
-        CHECK(refusal(refused.ccode()).contains(
-            "a custom service may only reference it"));
+    // A production install walks only the nodes it carries (the C++ ones);
+    // every node of its build's index reaches the engine as a call's custom
+    // service. A type must resolve the same either way: the forms below are
+    // compared whole, once the type's name is set alike
+    const auto renamed = [](json::Value type, const char *name) {
+        type["type"] = name;
+        return type;
+    };
+
+    SECTION("a call's custom services settle a type exactly as a walk of the same nodes does") {
+        const auto a = R"js({ "type": "%s", "description": "Shared.",
+            "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
+        const auto b = R"js({ "type": "%s", "properties": ["fxf.url", "fxf.region"] })js";
+        const auto block = [](const char *form, const char *type) {
+            return typedForm(form, type);
+        };
+        const auto root = writeFixture(
+            "credential-forms-walked",
+            {{"fx_wa/services.json", formNode("fxcmpa", "Fx Cmp", block(a, "fxwalked").c_str())},
+             {"fx_wb/services.json", formNode("fxcmpb", "Fx Cmp B", block(b, "fxwalked").c_str())}});
+        loadFixture(root);
+        const auto walked = credentialTypes()["fxwalked"];
+        REQUIRE(walked["properties"].size() == 3u);
+
+        auto first = customForm("fxcalla", "Fx Cmp", block(a, "fxcalled").c_str());
+        auto second = customForm("fxcallb", "Fx Cmp B", block(b, "fxcalled").c_str());
+        auto scope = IServices::withCustomServices(customList({second, first}));
+        REQUIRE_NO_ERROR(scope);
+        const auto called = credentialTypes()["fxcalled"];
+        CHECK(renamed(called, "fxwalked") == walked);
+
+        // Each service of the type carries the type as the call settled it
+        for (const auto *service : {"fxcalla", "fxcallb"}) {
+            INFO(service);
+            auto def = IServices::getServiceDefinition((Text) service);
+            REQUIRE(def);
+            auto carried = (*def)->serviceSchema["credentials"];
+            carried.removeMember("scopes");
+            CHECK(carried == called);
+        }
+    }
+
+    SECTION("a call's custom services and the registered declarers of a type settle as one walk of them all") {
+        // Registered: the node the server carries (logical type fxmixb)
+        const auto key = R"js({ "type": "%s", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
+        const auto region = R"js({ "type": "%s", "properties": ["fxf.url", "fxf.region"] })js";
+        const auto block = [](const char *form, const char *type) {
+            return typedForm(form, type);
+        };
+        const auto carried = writeFixture(
+            "credential-forms-mixed",
+            {{"fx_mixb/services.json", formNode("fxmixb", "Fx Mix B", block(key, "fxmixed").c_str())}});
+        loadFixture(carried);
+        const auto registered = credentialTypes()["fxmixed"];
+
+        // Walked together with a node that sorts first (fxmixa), the type is this
+        const auto both = writeFixture(
+            "credential-forms-mixed-walk",
+            {{"fx_mwa/services.json", formNode("fxmwa", "Fx Mix A", block(region, "fxmixwalk").c_str())},
+             {"fx_mwb/services.json", formNode("fxmwb", "Fx Mix B", block(key, "fxmixwalk").c_str())}});
+        loadFixture(both);
+        const auto walked = credentialTypes()["fxmixwalk"];
+        REQUIRE(walked["properties"].size() == 3u);
+        CHECK(walked["properties"][1]["path"] == "region");
+
+        // The same node arriving as a custom service settles the same, in the same order
+        {
+            auto scope = IServices::withCustomServices(
+                customList({customForm("fxmixa", "Fx Mix A", block(region, "fxmixed").c_str())}));
+            REQUIRE_NO_ERROR(scope);
+            CHECK(renamed(credentialTypes()["fxmixed"], "fxmixwalk") == walked);
+        }
+
+        // The call's settlement is the call's alone
+        CHECK(credentialTypes()["fxmixed"] == registered);
+    }
+
+    SECTION("a field two declarers define differently refuses the call, naming it") {
+        const auto root = writeFixture(
+            "credential-forms-conflict-call",
+            {{"fx_ccr/services.json",
+              formNode("fxccreg", "Fx CC", R"js({ "type": "fxccall", "properties": ["fxf.url",
+                  { "base": "fxf.key", "secret": true }] })js")}});
+        loadFixture(root);
+
+        // With a registered declarer: the key is not secret here
+        auto plain = IServices::withCustomServices(customList(
+            {customForm("fxccplain", "Fx CC", R"js({ "type": "fxccall", "properties": ["fxf.url", "fxf.key"] })js")}));
+        REQUIRE_FALSE(plain);
+        CHECK(refusal(plain.ccode()).contains("defines the field \"key\""));
+
+        // Between two of the call's own, for a type no node registered
+        auto both = IServices::withCustomServices(customList(
+            {customForm("fxccone", "Fx CC One",
+                        R"js({ "type": "fxccnew", "properties": [{ "base": "fxf.key", "secret": true }] })js"),
+             customForm("fxcctwo", "Fx CC Two", R"js({ "type": "fxccnew", "properties": ["fxf.key"] })js")}));
+        REQUIRE_FALSE(both);
+        CHECK(refusal(both.ccode()).contains("defines the field \"key\""));
+        CHECK_FALSE(credentialTypes().isMember("fxccnew"));
+    }
+
+    SECTION("a call's types live only while its scope does, on one thread after another and on two threads at once") {
+        const auto form = [](const char *service, const char *type) {
+            return customForm(service, "Fx Life",
+                              typedForm(R"js({ "type": "%s", "properties": ["fxf.url"] })js", type).c_str());
+        };
+
+        // One thread, one call after another
+        {
+            auto scope = IServices::withCustomServices(customList({form("fxlifea", "fxlifetypea")}));
+            REQUIRE_NO_ERROR(scope);
+            CHECK(credentialTypes().isMember("fxlifetypea"));
+        }
+        {
+            auto scope = IServices::withCustomServices(customList({form("fxlifeb", "fxlifetypeb")}));
+            REQUIRE_NO_ERROR(scope);
+            CHECK(credentialTypes().isMember("fxlifetypeb"));
+            CHECK_FALSE(credentialTypes().isMember("fxlifetypea"));
+        }
+        CHECK_FALSE(credentialTypes().isMember("fxlifetypeb"));
+
+        // Two threads whose calls overlap: each sees its own type, never the other's
+        std::atomic<int> opened{0}, checked{0};
+        struct Seen {
+            bool scoped = false, own = false, other = false, after = false;
+        };
+        const auto run = [&](const char *service, const char *type, const char *other, Seen &seen) {
+            {
+                auto scope = IServices::withCustomServices(customList({form(service, type)}));
+                seen.scoped = static_cast<bool>(scope);
+                ++opened;
+                while (opened.load() < 2) std::this_thread::yield();
+                auto types = IServices::getCredentialTypes();
+                seen.own = types && (*types).isMember(type);
+                seen.other = types && (*types).isMember(other);
+                ++checked;
+                while (checked.load() < 2) std::this_thread::yield();
+            }
+            auto types = IServices::getCredentialTypes();
+            seen.after = types && (*types).isMember(type);
+        };
+        Seen x, y;
+        std::thread one([&] { run("fxthreadx", "fxthreadtypex", "fxthreadtypey", x); });
+        std::thread two([&] { run("fxthready", "fxthreadtypey", "fxthreadtypex", y); });
+        one.join();
+        two.join();
+        for (const auto *seen : {&x, &y}) {
+            CHECK(seen->scoped);
+            CHECK(seen->own);
+            CHECK_FALSE(seen->other);
+            CHECK_FALSE(seen->after);
+        }
+    }
+
+    SECTION("a node unpacked from this build's release is walked as the server's own; one from another release is not loaded and the start goes on") {
+        // The build's index names each node's digest; the node store writes
+        // the digest it unpacked into the folder
+        const auto own = R"js({ "type": "fxrel", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
+        const auto root = writeFixture(
+            "credential-forms-release",
+            {{"index.json", R"js({ "contract": 1, "nodes": {
+                  "fx_relsame": { "sha256": "aaaa" }, "fx_relold": { "sha256": "bbbb" } } })js"},
+             {"fx_relown/services.json", formNode("fxrelown", "Fx Rel", own)},
+             // This release: its form merges as a node the server carries
+             {"fx_relsame/services.json",
+              formNode("fxrelsame", "Fx Rel Same", R"js({ "type": "fxrel", "properties": ["fxf.url", "fxf.region"] })js")},
+             {"fx_relsame/.rrnode.sha256", "aaaa\n"},
+             // An earlier release: its key is not secret, which would refuse the start were it walked
+             {"fx_relold/services.json",
+              formNode("fxrelold", "Fx Rel Old", R"js({ "type": "fxrel", "properties": ["fxf.url", "fxf.key"] })js")},
+             {"fx_relold/.rrnode.sha256", "cccc"},
+             // One the index does not name at all
+             {"fx_relgone/services.json",
+              formNode("fxrelgone", "Fx Rel Gone", R"js({ "type": "fxrel", "properties": ["fxf.url"] })js")},
+             {"fx_relgone/.rrnode.sha256", "dddd"}});
+        loadFixture(root);
+
+        CHECK(IServices::getServiceDefinition((Text) "fxrelown"));
+        CHECK(IServices::getServiceDefinition((Text) "fxrelsame"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrelold"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrelgone"));
+        const auto rel = credentialTypes()["fxrel"];
+        REQUIRE(rel["properties"].size() == 3u);
+        CHECK(rel["properties"][1]["secret"] == true);
+    }
+
+    SECTION("a folder unpacked from another release never sets the form a call settles for its type") {
+        // Production: no walked node declares the type (the build's Python
+        // nodes arrive as custom services), and a folder from an earlier
+        // release, whose key is not secret, is on disk
+        const auto root = writeFixture(
+            "credential-forms-stale",
+            {{"index.json", R"js({ "contract": 1, "nodes": { "fx_stale": { "sha256": "new" } } })js"},
+             {"fx_stale/services.json",
+              formNode("fxstalenode", "Fx Stale", R"js({ "type": "fxstaletype", "properties": ["fxf.url", "fxf.key"] })js")},
+             {"fx_stale/.rrnode.sha256", "old"}});
+        loadFixture(root);
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxstalenode"));
+        CHECK_FALSE(credentialTypes().isMember("fxstaletype"));
+
+        // The call's type is this release's nodes' merge, the same as for a type no folder names at all
+        const auto form = R"js({ "type": "%s", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
+        json::Value withFolder, without;
+        {
+            auto scope = IServices::withCustomServices(
+                customList({customForm("fxstalea", "Fx Stale", typedForm(form, "fxstaletype").c_str())}));
+            REQUIRE_NO_ERROR(scope);
+            withFolder = credentialTypes()["fxstaletype"];
+        }
+        {
+            auto scope = IServices::withCustomServices(
+                customList({customForm("fxstaleb", "Fx Stale", typedForm(form, "fxfreshtype").c_str())}));
+            REQUIRE_NO_ERROR(scope);
+            without = credentialTypes()["fxfreshtype"];
+        }
+        CHECK(renamed(withFolder, "fxfreshtype") == without);
+        CHECK(withFolder["properties"][1]["secret"] == true);
+    }
+
+    SECTION("one declarer of a type, walked or in a call, settles it as the full set does when their forms are the same") {
+        // A task engine walks only the nodes placed so far: one declarer of a
+        // type the server's call settles over all of them
+        const auto form = R"js({ "type": "%s", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
+        const auto block = [&](const char *type) { return typedForm(form, type); };
+        const auto one = writeFixture(
+            "credential-forms-one",
+            {{"fx_one/services.json", formNode("fxonea", "Fx One", block("fxone").c_str())}});
+        loadFixture(one);
+        const auto all = writeFixture(
+            "credential-forms-all",
+            {{"fx_alla/services.json", formNode("fxalla", "Fx One", block("fxall").c_str())},
+             {"fx_allb/services.json", formNode("fxallb", "Fx One B", block("fxall").c_str())},
+             {"fx_allc/services.json", formNode("fxallc", "Fx One C", block("fxall").c_str())}});
+        loadFixture(all);
+        const auto full = credentialTypes()["fxall"];
+        CHECK(renamed(credentialTypes()["fxone"], "fxall") == full);
+
+        auto scope = IServices::withCustomServices(
+            customList({customForm("fxonecall", "Fx One", block("fxonetype").c_str())}));
+        REQUIRE_NO_ERROR(scope);
+        CHECK(renamed(credentialTypes()["fxonetype"], "fxall") == full);
+    }
+
+    SECTION("the server's own nodes still refuse the start: a conflict between them, or a form entry that is not text") {
+        const auto conflict = writeFixture(
+            "credential-forms-own-conflict",
+            {{"fx_oca/services.json",
+              formNode("fxownca", "Fx OCA", R"js({ "type": "fxownconf", "properties": [
+                  { "base": "fxf.key", "secret": true }] })js")},
+             {"fx_ocb/services.json",
+              formNode("fxowncb", "Fx OCB", R"js({ "type": "fxownconf", "properties": ["fxf.key"] })js")}});
+        REQUIRE_ERROR(IServices::loadServices(conflict, (Text) "*"), Ec::InvalidParam,
+                      "defines the field \"key\"");
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxownca"));
+
+        const auto entry = writeFixture(
+            "credential-forms-own-entry",
+            {{"fx_oe/services.json",
+              formNode("fxownentry", "Fx OE", R"js({ "type": "fxownentry", "properties": [5] })js")}});
+        const auto refused = IServices::loadServices(entry, (Text) "*");
+        CHECK(static_cast<bool>(refused));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxownentry"));
     }
 }
 
@@ -2064,6 +2282,28 @@ json::Value customNode(const char *name) {
     def["path"] = _ts("nodes.", name);
     def["prefix"] = name;
     return def;
+}
+
+// A call's custom service with a credentials block (the JSON text given)
+// over the fixture fields formNode's nodes define: fxf.url (required),
+// fxf.key and fxf.region
+json::Value customForm(const char *name, const char *title, const char *block) {
+    auto def = customNode(name);
+    def["title"] = title;
+    def["propertyDefinitions"] = R"({
+        "fxf.url": { "type": "string", "title": "URL", "required": true },
+        "fxf.key": { "type": "string", "title": "Key" },
+        "fxf.region": { "type": "string", "title": "Region" } })"_json;
+    def["credentials"] = json::parse(block).value();
+    return def;
+}
+
+// A credentials block's JSON text with its type's name put in for %s
+Text typedForm(const char *form, const char *type) {
+    Text text{form};
+    const auto at = text.find("%s");
+    if (at != Text::npos) text.replace(at, 2, Text{type});
+    return text;
 }
 
 json::Value customList(std::initializer_list<json::Value> defs) {

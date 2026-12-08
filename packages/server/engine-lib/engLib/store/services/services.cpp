@@ -112,8 +112,7 @@ static Error checkDepth(const json::Value &definition) noexcept {
 /// @details
 ///		The members a node's "credentials" block declares its connection's
 ///		form with. A block holding any of them declares the form; one
-///		holding none references a type that another node declares (or,
-///		while some type has no node that declares it, the shared file)
+///		holding none references a type that another node declares
 //-------------------------------------------------------------------------
 static constexpr std::array<const char *, 4> TypeKeys{"label", "description",
                                                       "properties", "oneOf"};
@@ -168,7 +167,7 @@ static bool isTypeName(const std::string &name) noexcept {
 ///		"oneOf" (two or more groups of field names, a connection holding
 ///		exactly one group)
 ///	@param[in] decl
-///		The block, or the shared file's type, as authored
+///		The block, as authored
 //-------------------------------------------------------------------------
 static Text checkFormShape(const json::Value &decl) {
     if (!decl.isObject()) return "is not an object";
@@ -663,15 +662,15 @@ static Error mergeForm(json::Value &into, const json::Value &form,
 //	naming both files. A block with none of the form's members references
 //	a type another node declares.
 //
-//	Transition: when core/services.credentials.json is present, a type
-//	it declares that no node declares is read from it: its "label",
-//	"description", "properties" and "oneOf" as a node's are, its other
-//	members ignored. A node's form replaces the shared one. No node relies
-//	on it: the file is removed, and an absent file is simply not read.
+//	core/services.credentials.json, which held the shared types before
+//	every node declared its own form, is ignored when an install upgraded
+//	in place still has it.
 //
 //	A type's name is 1 to 64 lowercase letters, digits or "_". A call's
-//	custom services may declare a type of a name no registered node or
-//	shared file declares, or reference a registered one.
+//	custom services (a production install's Python nodes arrive so) may
+//	declare forms and reference types: the forms they declare settle with
+//	the registered declarers of their type by the same merge, for the call
+//	alone (settleCallTypes).
 //
 //	Service definition file
 //	-----------------------------------
@@ -868,8 +867,9 @@ Error IServices::declareDefaultUrlMappers() noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		The one file that declares the shared credential types, relative
-///		to the nodes directory a walk starts at
+///		The file that held the shared credential types before every node
+///		declared its own form, relative to the nodes directory a walk
+///		starts at. A copy an earlier release left there is ignored
 //-------------------------------------------------------------------------
 static constexpr const char *SharedCredentialsDir = "core";
 static constexpr const char *SharedCredentialsFile =
@@ -877,15 +877,63 @@ static constexpr const char *SharedCredentialsFile =
 
 //-------------------------------------------------------------------------
 /// @details
+///		The file the node store writes into a node folder it unpacked
+///		(ai.common.node_packages.DIGEST_FILE): its package's digest. A
+///		folder under the walk's root that holds it is a served node, not
+///		one the server carries
+//-------------------------------------------------------------------------
+static constexpr const char *ServedMarker = ".rrnode.sha256";
+
+//-------------------------------------------------------------------------
+/// @details
+///		The build's node index beside the nodes it ships (the file
+///		ai.common.node_release reads): {nodes: {<name>: {sha256, ...}}}
+//-------------------------------------------------------------------------
+static constexpr const char *NodeIndexFile = "index.json";
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether a node folder the node store unpacked is this build's
+///		release of it: its ServedMarker holds the digest the build's
+///		index under the walk's root names for it. The index is read once
+///		per walk; one that is missing or unreadable names nothing
+///	@param[in,out] scan
+///		The walk
+///	@param[in] folder
+///		The node's folder under the walk's root
+//-------------------------------------------------------------------------
+bool IServices::isThisRelease(Scan &scan, const Text &folder) {
+    if (!scan.digests) {
+        scan.digests.emplace();
+        if (auto text = file::fetch<TextChr>(scan.root / NodeIndexFile)) {
+            if (auto index = json::parse(*text)) {
+                const auto &nodes = (*index)["nodes"];
+                if (nodes.isObject())
+                    for (const auto &name : nodes.getMemberNames())
+                        if (nodes[name]["sha256"].isString())
+                            (*scan.digests)[Text{name}] =
+                                Text{nodes[name]["sha256"].asString()};
+            }
+        }
+    }
+    const auto named = scan.digests->find(folder);
+    if (named == scan.digests->end()) return false;
+    auto marker = file::fetchString<TextChr>(scan.root / folder / ServedMarker);
+    if (!marker) return false;
+    Text digest{*marker};
+    return digest.trim() == named->second;
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Reads a property definition file (one that names no protocol) into
 ///		the walk: its propertyDefinitions join the global property name
-///		space and its credential types wait for the walk to end, when they
-///		are settled (settleCredentialTypes). "propertyDefinitions" and
-///		"credentials" are its only members; anything else refuses the
-///		file, so nothing it holds is ever silently ignored. Only
-///		SharedCredentialsFile, under the walk's root, may hold
-///		"credentials": the shared types, read only for a type no node
-///		declares yet (transition; see settleCredentialTypes)
+///		space. "propertyDefinitions" is its only member; anything else
+///		refuses the file, so nothing it holds is ever silently ignored. A
+///		credential type is the form the nodes that use it declare: the
+///		file that held the shared types (SharedCredentialsFile, under the
+///		walk's root), which an install upgraded in place may still hold,
+///		is ignored whole and named in the log
 ///	@param[in] definition
 ///		The full parsed json definition
 ///	@param[in] definitionPath
@@ -895,12 +943,18 @@ static constexpr const char *SharedCredentialsFile =
 //-------------------------------------------------------------------------
 Error IServices::readSharedFile(const json::Value &definition,
                                 const Path &definitionPath, Scan &scan) {
+    if (definitionPath ==
+        scan.root / SharedCredentialsDir / SharedCredentialsFile) {
+        LOG(Always, "The credential types file", definitionPath,
+            "is ignored: a credential type is the form its nodes declare");
+        return {};
+    }
+
     for (const auto &member : definition.getMemberNames())
-        if (member != "propertyDefinitions" && member != "credentials")
+        if (member != "propertyDefinitions")
             return APERR(Ec::InvalidJson, "Unknown member", member,
                          "in the property definition file", definitionPath,
-                         "- it may declare only \"propertyDefinitions\" and "
-                         "\"credentials\"");
+                         "- it may declare only \"propertyDefinitions\"");
 
     if (definition.isMember("propertyDefinitions")) {
         const auto &fields = definition["propertyDefinitions"];
@@ -910,31 +964,6 @@ Error IServices::readSharedFile(const json::Value &definition,
                          definitionPath);
         for (const auto &field : fields.getMemberNames())
             scan.fields[field] = fields[field];
-    }
-
-    if (definition.isMember("credentials")) {
-        if (definitionPath !=
-            scan.root / SharedCredentialsDir / SharedCredentialsFile)
-            return APERR(Ec::InvalidParam, "The property definition file",
-                         definitionPath,
-                         "declares \"credentials\" - shared credential types "
-                         "are declared only in",
-                         _ts(SharedCredentialsDir, "/", SharedCredentialsFile),
-                         "under the nodes directory");
-
-        const auto &types = definition["credentials"];
-        if (!types.isObject())
-            return APERR(Ec::InvalidJson,
-                         "\"credentials\" is not an object of credential "
-                         "types in",
-                         definitionPath);
-        for (const auto &name : types.getMemberNames()) {
-            if (!isTypeName(name))
-                return APERR(Ec::InvalidParam, "The credential type name", name,
-                             "in", definitionPath,
-                             "is not 1 to 64 lowercase letters, digits or _");
-            scan.types[name].emplace_back(definitionPath, types[name]);
-        }
     }
     return {};
 }
@@ -1753,11 +1782,11 @@ Error IServices::buildSchema(ServiceDefinition &def, size_t *total) {
 
     json::Value schema;
 
-    // A node's credential: the type its block names, as the walk settled it
-    // (every node's form of it merged, settleCredentialTypes), or, for a
-    // call's custom service, the form it declares for itself (a name no
-    // registered type has, checkDeclarations); the node's "scopes" ride
-    // along as authored
+    // A node's credential: the type its block names, as settled for it -
+    // by the walk (every node's form of it merged, settleCredentialTypes),
+    // or, while a call's custom services are built, by the call (the same
+    // merge over the registered declarers and the call's own,
+    // settleCallTypes); the node's "scopes" ride along as authored
     if (def.serviceDefinition.isMember("credentials")) {
         const auto &block = def.serviceDefinition["credentials"];
         if (auto wrong = checkCredentialsBlock(block))
@@ -1765,18 +1794,12 @@ Error IServices::buildSchema(ServiceDefinition &def, size_t *total) {
                          describeService(def), wrong);
 
         const auto name = block.lookup<Text>("type");
-        const auto known = m_credentialTypes.find(name);
+        const auto *known = findType(name);
 
         json::Value credential;
-        if (known != m_credentialTypes.end()) {
-            credential = known->second.schema;
+        if (known) {
+            credential = known->schema;
             if (auto ccode = charge(context, weigh(credential))) return ccode;
-        } else if (declaresType(block)) {
-            auto resolved = resolveCredentialType(context, name, block);
-            if (!resolved) return resolved.ccode();
-            credential = _mv(*resolved);
-            if (!credential.isMember("label"))
-                credential["label"] = formLabel(def);
         } else
             return APERR(Ec::InvalidParam, "The credentials block of",
                          describeService(def), "references the type", name,
@@ -2439,45 +2462,181 @@ Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Checks a call's custom services' credential blocks against the
-///		registered types: a form one declares names a type no registered
-///		node or shared file declares, and no other of them declares; a
-///		block that references a type names a registered one
+///		Checks a call's custom services' credential blocks: a block that
+///		references a type names one a registered node declares or one of
+///		them declares. The forms they declare are settled with the
+///		registered ones by settleCallTypes
 ///	@param[in] services
 ///		The call's custom services
 //-------------------------------------------------------------------------
 Error IServices::checkDeclarations(const ServiceDefinitions &services) {
-    std::map<Text, std::vector<Text>> declared;
+    std::set<Text> declared;
+    for (const auto &item : services) {
+        const auto &block = item.second.serviceDefinition["credentials"];
+        if (block.isObject() && block["type"].isString() && declaresType(block))
+            declared.insert(Text{block["type"].asString()});
+    }
     for (const auto &item : services) {
         const auto &def = item.second;
         if (!def.serviceDefinition.isMember("credentials")) continue;
         const auto &block = def.serviceDefinition["credentials"];
-        if (!block["type"].isString()) continue;
+        if (!block["type"].isString() || declaresType(block)) continue;
         const Text name{block["type"].asString()};
-        if (declaresType(block)) {
-            declared[name].push_back(describeService(def));
-            continue;
-        }
-        if (m_credentialTypes.find(name) == m_credentialTypes.end())
+        if (m_credentialTypes.find(name) == m_credentialTypes.end() &&
+            declared.find(name) == declared.end())
             return APERR(Ec::InvalidParam, "The credentials block of",
                          describeService(def), "references the type", name,
                          "which no node declares");
     }
+    return {};
+}
 
-    for (const auto &[name, who] : declared) {
+//-------------------------------------------------------------------------
+/// @details
+///		Resolves the form a call's custom service declares, in its own
+///		context: its local property definitions, over the registered
+///		global ones (lookupField). A form with no label takes the
+///		service's title (formLabel)
+///	@param[in] def
+///		The custom service
+///	@param[in] block
+///		Its credentials block, which declares a form
+//-------------------------------------------------------------------------
+ErrorOr<json::Value> IServices::resolveCustomForm(ServiceDefinition &def,
+                                                  const json::Value &block) {
+    // Its local definitions only: lookupField lays them over the registered
+    // global ones, local members winning, as the walk's context does
+    ServiceContext context(def);
+    const auto &local = def.serviceDefinition["propertyDefinitions"];
+    if (local.isObject())
+        for (const auto &field : local.getMemberNames())
+            context.privateFields[field] = local[field];
+
+    auto resolved =
+        resolveCredentialType(context, block.lookup<Text>("type"), block);
+    if (!resolved) return resolved.ccode();
+    if (!resolved->isMember("label")) (*resolved)["label"] = formLabel(def);
+    return resolved;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Settles the credential types a call's custom services declare by
+///		the walk's own rule (settleCredentialTypes), so a type resolves
+///		the same whether its nodes were walked or arrive as custom
+///		services (a production install serves its Python nodes so): for
+///		each type one of them declares, the declarers are the registered
+///		nodes that declare it (each one's kept form) and the call's, in
+///		logical type order, merged by mergeForm; a field two of them
+///		define differently refuses the call. What is settled is the
+///		call's alone: it is
+///		read before the registered types while the call's scope lives,
+///		and never registered
+///	@param[in,out] services
+///		The call's custom services
+//-------------------------------------------------------------------------
+ErrorOr<IServices::CredentialTypes> IServices::settleCallTypes(
+    ServiceDefinitions &services) {
+    // Step 1: the call's own declarers, by type
+    std::map<Text, std::map<iText, std::pair<json::Value, Path>>> declarers;
+    for (auto &[logicalType, def] : services) {
+        if (!def.serviceDefinition.isMember("credentials")) continue;
+        const auto &block = def.serviceDefinition["credentials"];
+        if (auto wrong = checkCredentialsBlock(block))
+            return APERR(Ec::InvalidParam, "The credentials block of",
+                         describeService(def), wrong);
+        if (!declaresType(block)) continue;
+        auto form = resolveCustomForm(def, block);
+        if (!form) return form.ccode();
+        declarers[block.lookup<Text>("type")][logicalType] = {
+            _mv(*form), def.definitionPath.empty()
+                            ? Path{_ts("custom service ", logicalType)}
+                            : def.definitionPath};
+    }
+
+    // Step 2: with the registered declarers, merged in logical type order
+    CredentialTypes settled;
+    for (auto &[name, own] : declarers) {
+        auto all = own;
         if (const auto registered = m_credentialTypes.find(name);
             registered != m_credentialTypes.end())
-            return APERR(Ec::InvalidParam, "The credential type", name,
-                         "is declared by", joinNames(who),
-                         "and is already registered from",
-                         registered->second.definitionPath,
-                         "- a custom service may only reference it");
-        if (who.size() > 1)
-            return APERR(Ec::InvalidParam, "The credential type", name,
-                         "is declared by", joinNames(who),
-                         "- a custom service's type is declared once");
+            for (const auto &[logicalType, form] : registered->second.forms)
+                all.emplace(logicalType, form);
+
+        CredentialType type;
+        std::vector<Text> givers;
+        for (const auto &[logicalType, form] : all) {
+            const auto who = _ts(logicalType, " (", form.second, ")");
+            if (givers.empty()) {
+                type.schema = form.first;
+                type.definitionPath = form.second;
+            } else if (auto ccode = mergeForm(type.schema, form.first, name,
+                                              givers, who))
+                return ccode;
+            type.forms[logicalType] = form;
+            givers.push_back(who);
+        }
+        settled[name] = _mv(type);
     }
-    return {};
+    return settled;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		A credential type by name: the call's settled one while a call's
+///		custom services are in scope on this thread, else the registered
+///		one; nullptr when neither has it
+///	@param[in] name
+///		The type's name
+//-------------------------------------------------------------------------
+const IServices::CredentialType *IServices::findType(const Text &name) {
+    if (t_customTypes)
+        if (const auto found = t_customTypes->find(name);
+            found != t_customTypes->end())
+            return &found->second;
+    if (const auto found = m_credentialTypes.find(name);
+        found != m_credentialTypes.end())
+        return &found->second;
+    return nullptr;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Resolves the form a node's credentials block declares, in the
+///		node's own context: its local property definitions laid over the
+///		walk's global ones, local members winning, as lookupField does
+///		once the walk's definitions are registered. A form with no label
+///		takes the node's title (formLabel)
+///	@param[in] def
+///		The node
+///	@param[in] fields
+///		The walk's global property definitions
+///	@param[in] block
+///		The node's credentials block, which declares a form
+//-------------------------------------------------------------------------
+ErrorOr<json::Value> IServices::resolveNodeForm(ServiceDefinition &def,
+                                                const ServiceFields &fields,
+                                                const json::Value &block) {
+    ServiceContext context(def);
+    context.privateFields = fields;
+    const auto &local = def.serviceDefinition["propertyDefinitions"];
+    if (local.isObject())
+        for (const auto &field : local.getMemberNames()) {
+            const auto global = fields.find(field);
+            if (global != fields.end() && global->second.isObject() &&
+                local[field].isObject()) {
+                auto merged = global->second;
+                merged.merge(local[field]);
+                context.privateFields[field] = _mv(merged);
+            } else
+                context.privateFields[field] = local[field];
+        }
+
+    auto resolved =
+        resolveCredentialType(context, block.lookup<Text>("type"), block);
+    if (!resolved) return resolved.ccode();
+    if (!resolved->isMember("label")) (*resolved)["label"] = formLabel(def);
+    return resolved;
 }
 
 //-------------------------------------------------------------------------
@@ -2488,9 +2647,6 @@ Error IServices::checkDeclarations(const ServiceDefinitions &services) {
 ///		  property definitions over the walk's global ones) and the forms
 ///		  that name one type are merged (mergeForm), refusing a field two
 ///		  of them define differently;
-///		- transition: a type the shared file declares and no node does is
-///		  resolved from the shared file, reading its form's members only;
-///		  a node's form replaces the shared one;
 ///		- every block that references a type names a settled one.
 ///		Only when everything holds are the types registered
 ///	@param[in,out] scan
@@ -2509,92 +2665,23 @@ Error IServices::settleCredentialTypes(Scan &scan) {
                          describeService(def), wrong);
         if (!declaresType(block)) continue;
 
-        ServiceContext context(def);
-        context.privateFields = scan.fields;
-        const auto &local = def.serviceDefinition["propertyDefinitions"];
-        if (local.isObject())
-            for (const auto &field : local.getMemberNames()) {
-                // Laid over the global definition, local members winning, as
-                // lookupField does once the walk's definitions are registered
-                const auto global = scan.fields.find(field);
-                if (global != scan.fields.end() && global->second.isObject() &&
-                    local[field].isObject()) {
-                    auto merged = global->second;
-                    merged.merge(local[field]);
-                    context.privateFields[field] = _mv(merged);
-                } else
-                    context.privateFields[field] = local[field];
-            }
-
         const auto name = block.lookup<Text>("type");
-        auto resolved = resolveCredentialType(context, name, block);
+        auto resolved = resolveNodeForm(def, scan.fields, block);
         if (!resolved) return resolved.ccode();
-        if (!resolved->isMember("label"))
-            (*resolved)["label"] = formLabel(def);
 
+        // Each declarer's own form is kept: a call's custom services settle
+        // the type over the same declarers (settleCallTypes)
         auto found = settled.find(name);
         if (found == settled.end())
-            settled[name] = CredentialType{_mv(*resolved), def.definitionPath};
+            found = settled.emplace(name, CredentialType{*resolved, def.definitionPath, {}}).first;
         else if (auto ccode = mergeForm(found->second.schema, *resolved, name,
                                         givers[name], describeService(def)))
             return ccode;
+        found->second.forms[logicalType] = {_mv(*resolved), def.definitionPath};
         givers[name].push_back(describeService(def));
     }
 
-    // Step 2 (transition): the shared file's type for a type no node
-    // declares yet, resolved against the walk's global definitions
-    ServiceDefinition holder;
-    ServiceContext context(holder);
-    context.privateFields = scan.fields;
-    for (const auto &[name, declarations] : scan.types) {
-        if (settled.find(name) != settled.end()) continue;
-        if (declarations.size() > 1) {
-            std::vector<Text> files;
-            for (const auto &declaration : declarations)
-                files.push_back(_ts(declaration.first));
-            return APERR(Ec::InvalidParam, "The credential type", name,
-                         "is declared by", joinNames(files),
-                         "- a shared type is declared once");
-        }
-        const auto &[definitionPath, decl] = declarations.front();
-        holder.definitionPath = definitionPath;
-        holder.logicalType = name;
-        context.expanded = 0;
-        auto resolved = resolveCredentialType(context, name, decl);
-        if (!resolved) return resolved.ccode();
-
-        // A shared type with "regions" gets the field its connections pick
-        // one with, as before: the enum of its region ids, the first the
-        // default (a node's own form declares that field itself)
-        const auto &regions = decl["regions"];
-        if (regions.isArray() && !regions.empty()) {
-            for (const auto &region : regions)
-                if (!region.isObject() || !region["id"].isString() ||
-                    !region["label"].isString())
-                    return APERR(Ec::InvalidParam, "The credential type", name,
-                                 "in", definitionPath,
-                                 "has a \"regions\" entry that is not an object "
-                                 "with an id and a label");
-            json::Value options{json::arrayValue};
-            for (const auto &region : regions) {
-                json::Value option{json::arrayValue};
-                option.append(region["id"]);
-                option.append(region["label"]);
-                options.append(option);
-            }
-            json::Value field;
-            field["name"] = "region";
-            field["path"] = "region";
-            field["type"] = "string";
-            field["title"] = "Region";
-            field["enum"] = _mv(options);
-            field["default"] = regions[0u]["id"];
-            (*resolved)["properties"].append(_mv(field));
-        }
-        settled[name] = CredentialType{_mv(*resolved), definitionPath};
-    }
-
-    // Step 3: a block that references a type names one settled here, or
+    // Step 2: a block that references a type names one settled here, or
     // one already registered
     for (const auto &[logicalType, def] : scan.services) {
         if (!def.serviceDefinition.isMember("credentials")) continue;
@@ -2645,6 +2732,18 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
         // If this is a directory, walk into it
         if (entry->second.isDir) {
             auto newPath = path / entry->first;
+            // A node the node store unpacked is walked as one of the server's
+            // own when it is this build's release; one unpacked from another
+            // release (an install upgraded in place) is never loaded, so it
+            // can neither change a type nor refuse the start: the node store
+            // serves this release's copy and replaces the folder
+            if (path == scan.root && file::exists(newPath / ServedMarker) &&
+                !isThisRelease(scan, Text{entry->first})) {
+                LOG(Always, "NODE_REFUSED:", entry->first,
+                    "is not loaded: it was unpacked from another release (its "
+                    "digest is not the one this build's index.json names)");
+                continue;
+            }
             if (auto ccode =
                     scanServices(newPath, (Text) "services.*json", scan))
                 return ccode;
@@ -2779,6 +2878,7 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
         return APERR(Ec::InvalidParam, "Custom services must be an array");
 
     // jsoncpp throws on a member of the wrong type; that refuses the call
+    CredentialTypes types;
     auto resolved = _call([&]() -> ErrorOr<ServiceDefinitions> {
         ServiceDefinitions services;
         for (const auto &serviceInfo : custom) {
@@ -2806,19 +2906,33 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
             services[logicalType] = _mv(**def);
         }
 
-        // A credential type one of them declares is not a registered one,
-        // nor declared by another of them
+        // A type one of them references is declared, and the types they
+        // declare settle with the registered declarers, as a walk of every
+        // node would settle them
         if (auto ccode = checkDeclarations(services)) return ccode;
+        auto settled = settleCallTypes(services);
+        if (!settled) return settled.ccode();
+        types = _mv(*settled);
 
         // The same property expansion as the start-up scan, bounded for
-        // the whole call as well as per definition
+        // the whole call as well as per definition; each service's schema
+        // carries its type as the call settled it. The call's types are in
+        // front of the registered ones only while its services are built,
+        // and then for as long as the scope lives
+        struct Overlay {
+            CredentialTypes *outer = t_customTypes;
+            explicit Overlay(CredentialTypes *types) noexcept {
+                t_customTypes = types;
+            }
+            ~Overlay() noexcept { t_customTypes = outer; }
+        } overlay{&types};
         size_t total = 0;
         if (auto ccode = updateDefinitions(services, &total)) return ccode;
         return _mv(services);
     });
     if (!resolved) return resolved.ccode();
 
-    return CustomServicesScope{_mv(*resolved)};
+    return CustomServicesScope{_mv(*resolved), _mv(types)};
 }
 
 //-------------------------------------------------------------------------
@@ -3002,32 +3116,20 @@ ErrorOr<json::Value> IServices::getServiceSchemas(
 //-------------------------------------------------------------------------
 /// @details
 ///		Returns every credential type this thread can see, resolved, by
-///		name: the registered ones (every node's form of a type merged,
-///		and, in transition, the shared file's for a type no node declares)
-///		and the ones the calling thread's custom services declare, each
-///		{type, label, description, properties, oneOf}. A custom service's
-///		type is read from its resolved schema without the node's own
-///		"scopes"
+///		name: the registered ones (every node's form of a type merged)
+///		and, in front of them while a call's custom services are in scope
+///		on this thread, the ones the call settled (settleCallTypes), each
+///		{type, label, description, properties, oneOf}
 //-------------------------------------------------------------------------
 ErrorOr<json::Value> IServices::getCredentialTypes() noexcept {
+    // The registered types, and in front of them the types the call's
+    // custom services settle (settleCallTypes), while its scope lives
     json::Value types{json::objectValue};
     for (const auto &[name, type] : m_credentialTypes)
         types[name] = type.schema;
-
-    std::vector<ServiceDefinitions *> sources;
-    if (t_custom) sources.push_back(t_custom);
-    for (auto *services : sources)
-        for (const auto &item : *services) {
-            const auto &def = item.second;
-            if (!def.serviceDefinition.isMember("credentials") ||
-                !declaresType(def.serviceDefinition["credentials"]) ||
-                !def.serviceSchema.isMember("credentials"))
-                continue;
-            auto type = def.serviceSchema["credentials"];
-            type.removeMember("scopes");
-            const auto name = type.lookup<Text>("type");
-            types[name] = _mv(type);
-        }
+    if (t_customTypes)
+        for (const auto &[name, type] : *t_customTypes)
+            types[name] = type.schema;
 
     types.clearComments();
     return types;
