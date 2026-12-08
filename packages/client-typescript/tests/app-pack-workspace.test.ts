@@ -552,6 +552,25 @@ describe('packAppSource containment', () => {
 		expect(packedText(packAppSource(ws, 'apps/clock'))).toContain(SECRET);
 	});
 
+	it('names a path left out once, even when two pack roots reach it', () => {
+		// An `include` under the app folder makes two roots whose walks both meet the same link.
+		// Each walk skips it, so without deduplication the one path is announced twice and
+		// verify counts two -- a report that invents a second problem is as misleading as one
+		// that hides the first.
+		const outside = secretOutside();
+		writeApp('apps/clock', { id: 'clock', name: 'Clock', include: ['apps/clock/src'] });
+		fs.mkdirSync(path.join(ws, 'apps', 'clock', 'src'), { recursive: true });
+		fs.writeFileSync(path.join(ws, 'apps', 'clock', 'src', 'a.txt'), 'a');
+		link(outside, path.join(ws, 'apps', 'clock', 'src', 'shared'));
+
+		const progress: string[] = [];
+		packAppSource(ws, 'apps/clock', (line) => progress.push(line));
+
+		expect(progress.filter((line) => line.startsWith('left out'))).toEqual(['left out "apps/clock/src/shared" - it resolves outside the workspace']);
+		const note = verifyAppSource(ws, 'apps/clock').checks.find((check) => check.id === 'left-out');
+		expect(note?.note).toContain('1 path(s) left out');
+	});
+
 	it('packs no byte of an app folder that is itself a link out of the workspace', () => {
 		// The one case the walk's own link handling cannot reach. That handling resolves links it
 		// meets WHILE walking; this link IS the root the walk starts at, so it is never an entry

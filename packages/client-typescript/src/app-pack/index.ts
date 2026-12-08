@@ -483,6 +483,12 @@ export function collectPackedFiles(workspaceRoot: string, packRoots: string[], l
 		}
 	}
 
+	// A path reachable from two roots — an `include` under the app folder, say — is skipped by each
+	// walk that reaches it, so without this it is named twice: two progress lines for one path, and
+	// a count of two in verify's note. Order is kept. Each root keeps its OWN `visited` set, which
+	// is a different job.
+	leftOut.splice(0, leftOut.length, ...new Set(leftOut));
+
 	// Code-unit comparison (NOT localeCompare, which follows the host ICU
 	// locale) so the entry order — and therefore the zip bytes of an
 	// immutable registry version — is identical on every machine.
@@ -851,13 +857,24 @@ export async function preflightApp(appFolder: string, workspaceRoot?: string): P
 	// pack, so it fails here first, by name.
 	const includeEntries = listing.include ?? [];
 	if (includeEntries.length > 0) {
-		const missing = includeEntries.filter((entry) => !workspaceRoot || !fs.existsSync(path.join(workspaceRoot, ...entry.split('/'))));
+		// Separators are normalized the way readIncludeEntries normalizes them, BEFORE either
+		// check. That reader rewrites a backslash as a forward slash, so the pack reads a
+		// Windows-style entry as a posix path; reading the raw text here asked POSIX about a
+		// single filename with a backslash IN it, and preflight then disagreed with the pack
+		// about the same entry.
+		const asTyped = (entry: string): string[] =>
+			entry
+				.replace(/[\\]/g, '/')
+				.replace(/[/]+$/, '')
+				.split('/')
+				.filter((part) => part !== '');
+		const missing = includeEntries.filter((entry) => !workspaceRoot || !fs.existsSync(path.join(workspaceRoot, ...asTyped(entry))));
 		// An entry that EXISTS can still lead out of the workspace, and pack and verify refuse one
 		// that does. Checking only existence here had the App Builder report "2 paths resolve" for
 		// an app whose deploy then failed on the very entry it had just approved, which is the
 		// worst shape a preflight can take: confident, and wrong in the direction of go-ahead.
 		const containRoot = workspaceRoot ? realRoot(workspaceRoot) : null;
-		const outside = containRoot === null ? [] : includeEntries.filter((entry) => !missing.includes(entry) && !contained(containRoot, path.join(workspaceRoot as string, ...entry.split('/'))));
+		const outside = containRoot === null ? [] : includeEntries.filter((entry) => !missing.includes(entry) && !contained(containRoot, path.join(workspaceRoot as string, ...asTyped(entry))));
 		const note = missing.length > 0 ? `Missing in the workspace: ${missing.join(', ')}` : `Leads outside the workspace: ${outside.join(', ')}`;
 		checks.push(missing.length === 0 && outside.length === 0 ? { id: 'include', state: 'pass', label: 'Include paths', note: `${includeEntries.length} path${includeEntries.length === 1 ? '' : 's'} resolve`, tier: 'package' } : { id: 'include', state: 'fail', label: 'Include paths', note, tier: 'package' });
 	}

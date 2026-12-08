@@ -874,6 +874,12 @@ def collect_packed_files(
             if root_rel not in out:
                 out[root_rel] = abs_path
 
+    # A path reachable from two roots -- an `include` under the app folder, say -- is skipped by
+    # each walk that reaches it, so without this it is named twice: two progress lines for one
+    # path, and a count of two in verify's note. Order is kept, so the report still reads in the
+    # order the walk met them. Each root keeps its OWN cycle guard, which is a different job.
+    skipped[:] = list(dict.fromkeys(skipped))
+
     return sorted(out.items())
 
 

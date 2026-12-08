@@ -534,6 +534,31 @@ def test_pack_and_verify_say_which_paths_were_left_out(tmp_path):
     )
 
 
+def test_a_path_left_out_is_named_once_even_when_two_roots_reach_it(tmp_path):
+    """An include under the app folder makes two roots whose walks both meet the same link.
+
+    Each walk skips it, so without deduplication the one path is announced twice and verify counts
+    two. A report that invents a second problem misleads as surely as one that hides the first.
+    """
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    outside, _ = _secret_outside(tmp_path)
+    folder = _write_app(str(workspace), {'id': 'clock', 'name': 'Clock', 'include': ['apps/clock/src']})
+    _link(outside, Path(folder) / 'src' / 'shared')
+
+    progress: list = []
+    _app_pack.pack_app_source(str(workspace), 'apps/clock', on_progress=progress.append)
+
+    assert [line for line in progress if line.startswith('left out')] == [
+        'left out "apps/clock/src/shared" - it resolves outside the workspace'
+    ]
+    note = next(
+        (c for c in _app_pack.verify_app_source(str(workspace), 'apps/clock').checks if c.id == 'left-out'), None
+    )
+    assert note is not None
+    assert '1 path(s) left out' in note.note
+
+
 def test_an_app_folder_that_is_itself_a_link_out_of_the_workspace_is_refused(tmp_path):
     """The one escape the walk's own link handling cannot see: the link IS the root it starts at.
 
