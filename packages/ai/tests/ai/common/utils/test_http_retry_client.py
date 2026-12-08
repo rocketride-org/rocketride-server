@@ -26,6 +26,7 @@ import json as jsonlib
 
 import httpx
 import pytest
+import requests
 
 import ai.common.utils.http_retry as hr
 from ai.common.utils import get_with_retry, post_with_retry
@@ -467,6 +468,32 @@ def test_a_307_sends_a_bytes_or_seekable_file_part_again_whole(status, part, map
     assert b'hello' in seen[1].content
 
 
+@pytest.mark.parametrize('status', [307, 308])
+@pytest.mark.filterwarnings('ignore::DeprecationWarning')
+def test_a_307_is_not_followed_when_it_would_send_a_one_shot_data_body_again(status):
+    # A data body that is neither bytes, text nor a form mapping (a generator, an iterator) is a stream the first
+    # POST read: sent again it would be empty, so the 307 is not followed and raises as a redirect anywhere else does
+    upstream, seen = _redirecting('/h/tavily/next', status)
+    one_shot = (chunk for chunk in [b'hel', b'lo'])
+    with _client(upstream) as client:
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            post_with_retry('/search', data=one_shot, base_delay=0, client=client)
+
+    assert raised.value.response.status_code == status
+    assert [request.url.path for request in seen] == ['/h/tavily/search']
+
+
+@pytest.mark.parametrize('status', [307, 308])
+def test_a_307_sends_a_form_body_again_whole(status):
+    # A form mapping is encoded again from its values on every send
+    upstream, seen = _redirecting('/h/tavily/next', status)
+    with _client(upstream) as client:
+        post_with_retry('/search', data={'q': 'hello'}, base_delay=0, client=client)
+
+    assert [request.url.path for request in seen] == ['/h/tavily/search', '/h/tavily/next']
+    assert seen[1].content == b'q=hello'
+
+
 def test_a_malformed_request_is_never_retried():
     upstream = _Upstream(httpx.UnsupportedProtocol('no such scheme'))
     with pytest.raises(httpx.UnsupportedProtocol):
@@ -561,8 +588,10 @@ def test_without_a_client_requests_is_sent_exactly_what_it_always_was(monkeypatc
         sent.append((url, kwargs))
         return _Ok()
 
-    monkeypatch.setattr(hr.requests, 'post', fake)
-    monkeypatch.setattr(hr.requests, 'get', fake)
+    # The helper sends on a session of its own when no client is passed, so the stand-in belongs
+    # on the class's methods; the bound session is dropped so `fake` keeps its signature
+    monkeypatch.setattr(requests.Session, 'post', lambda _self, *a, **k: fake(*a, **k))
+    monkeypatch.setattr(requests.Session, 'get', lambda _self, *a, **k: fake(*a, **k))
     post_with_retry('https://api.example.com/search', headers={'h': '1'}, json={'q': 1}, base_delay=0)
     get_with_retry('https://api.example.com/status', headers={'h': '1'}, params={'p': 2}, timeout=7, base_delay=0)
 

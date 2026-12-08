@@ -147,6 +147,27 @@ def _used() -> int:
     return MEMORY.used
 
 
+def _quiet(seconds: float = _SETTLE, still: float = 0.2) -> int:
+    """
+    The pool's bytes once nothing has changed them for ``still`` seconds (or after ``seconds``): a baseline.
+
+    The pool is the process's, and the audit tests run in turn on one worker (one xdist group): a charge an earlier
+    test left may still be draining when this one starts. Read then, the baseline would count it, and this case's
+    own release would look like giving back more than it took. Waiting for a still pool first keeps the check exact:
+    the pool ends where it started, neither above (a charge kept) nor below (a release given twice).
+    """
+    end = time.monotonic() + seconds
+    level, since = _used(), time.monotonic()
+    while time.monotonic() < end:
+        time.sleep(0.02)
+        now = _used()
+        if now != level:
+            level, since = now, time.monotonic()
+        elif time.monotonic() - since >= still:
+            break
+    return level
+
+
 def _back_to(baseline: int, seconds: float = _SETTLE) -> int:
     """The pool's bytes once back at ``baseline``, or after ``seconds``."""
     end = time.monotonic() + seconds
@@ -197,7 +218,7 @@ def test_a_read_whose_pages_are_refused_gives_its_charge_back_at_once(_no_collec
         client = _Client(rig['port'], 'token-1')
         try:
             handle = _open(client)
-            baseline = _used()
+            baseline = _quiet()
             reply = client.ask('gw.db.read', {'correlationId': 'x0', 'handle': handle, 'sql': _ROWS})
             after = _back_to(baseline)
             still = client.ask('gw.db.read', {'correlationId': 'x0', 'handle': handle, 'sql': 'SELECT 1 AS one'})
@@ -219,7 +240,7 @@ def test_a_reply_that_comes_back_after_its_binding_ended_gives_its_charge_back(m
         client = _Client(rig['port'], 'token-1')
         try:
             handle = _open(client)
-            baseline = _used()
+            baseline = _quiet()
             _send_only(client, 'gw.db.read', {'correlationId': 'x0', 'handle': handle, 'sql': _ROWS})
             assert started.wait(60), 'the read never answered'
             peak = _used()
@@ -255,7 +276,7 @@ def test_an_in_process_answer_whose_caller_left_gives_its_charge_back(monkeypatc
         client = _Client(rig['port'], 'token-1')
         try:
             handle = _open(client)
-            baseline = _used()
+            baseline = _quiet()
 
             async def caller():
                 task = asyncio.ensure_future(
@@ -290,7 +311,7 @@ def test_a_one_frame_reply_whose_node_vanished_gives_its_charge_back(_no_collect
     with _rig(page_bytes=64 << 20) as rig:
         client = _Client(rig['port'], 'token-1')
         handle = _open(client)
-        baseline = _used()
+        baseline = _quiet()
         _send_only(client, 'gw.db.read', {'correlationId': 'x0', 'handle': handle, 'sql': _ROWS})
         client.close()
         time.sleep(1.0)
@@ -305,7 +326,7 @@ def test_a_page_whose_node_vanished_gives_its_charge_back(_no_collection):
     with _rig(page_bytes=3 << 20) as rig:
         client = _Client(rig['port'], 'token-1')
         handle = _open(client)
-        baseline = _used()
+        baseline = _quiet()
         first = client.ask('gw.db.read', {'correlationId': 'x0', 'handle': handle, 'sql': _ROWS})
         assert first.get('success') and first['body'].get('cursor'), str(first)[:200]
         parked = _used()
