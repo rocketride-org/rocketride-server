@@ -2145,6 +2145,9 @@ def _sealing_engine(payload, custom=()):
 
     The plain value leaves its place, as the engine's own encrypt moves it, so
     a caller that stored this echo would hold the url only inside the block.
+    The reply never answers the echo, so these cases hold whether or not an
+    engine still seals: once the sealing is gone, this stand-in is the worst
+    case the reply is proven against, not the engine's behaviour.
     """
     root = copy.deepcopy(payload)
     for component in root['pipeline']['components']:
@@ -2183,6 +2186,41 @@ async def test_on_rrext_validate_never_answers_the_engines_sealed_echo(monkeypat
         assert 'secureParameters' not in json.dumps(body[field]), field
         assert body[field]['components'][0]['config'] == {'url': SEALED_URL, 'region': 'eu'}, field
     assert DROPPED_KEY not in json.dumps(body), 'the dropped key is nowhere in the reply'
+    assert any('apikey' in entry['message'] for entry in body['conversion'])
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_of_an_apps_pipe_by_reference_answers_no_form_of_the_pipe(monkeypatch):
+    """The pipe came from the app's version, not from the caller: its plain secret is in no part of the reply."""
+    from ai.common import node_config
+    from ai.modules.task import task_convert
+    from ai.modules.task.task_control import AppPipeRef
+
+    async def resolve(conn, args):
+        return _saved_with_dropped_key(), AppPipeRef('store.viewer', 3, 'pipelines/doc.pipe', 'docBrain', 'org-pub')
+
+    async def check(components, **_):
+        return task_credentials.CredentialCheck()
+
+    async def record(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: None)
+    monkeypatch.setattr(cmd_misc, 'convert_pipeline', lambda p: task_convert.convert_pipeline(p, _sealing_lookup))
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', _sealing_engine)
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', resolve)
+    monkeypatch.setattr(cmd_misc, 'check_credentials', check)
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [])
+    app = {'appId': 'store.viewer', 'pipe': 'pipelines/doc.pipe', 'version': 3}
+
+    body = (await MiscCommands.on_rrext_validate(_make_conn(), {'arguments': {'app': app, 'source': 'f1'}}))['body']
+
+    assert not {'pipeline', 'component', 'converted'} & set(body), sorted(body)
+    assert SEALED_URL not in json.dumps(body), "the publisher's secret is nowhere in the reply"
+    assert DROPPED_KEY not in json.dumps(body)
+    assert 'secureParameters' not in json.dumps(body)
+    # What validate found is still answered: the conversion's notice about the dropped key
     assert any('apikey' in entry['message'] for entry in body['conversion'])
 
 

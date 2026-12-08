@@ -85,6 +85,9 @@ if TYPE_CHECKING:
 # Root keys where the validator writes its own diagnostics
 _DIAGNOSTICS = ('errors', 'warnings')
 
+# The reply keys that carry the pipe itself: never answered for a pipe named by app reference
+_PIPE_ECHO_KEYS = ('pipeline', 'component', 'converted')
+
 # Added when no source resolves, the case where start refuses the pipeline
 _NO_SOURCE_WARNING = 'Pipeline has no source component: add "source": "<component id>" at the top level, or pass a source when starting; without one it will not start.'
 
@@ -419,7 +422,9 @@ class MiscCommands(DAPConn):
         so that fields containing variable references validate correctly.
         The reply returns the config as submitted (the conversion's when one
         ran), never the engine's echo of it, which carries the secrets sealed
-        in a block a start removes unread. When anything was substituted,
+        in a block a start removes unread. A pipe named by app reference was
+        not sent by the caller, so its reply carries the diagnostics only: no
+        ``pipeline``, ``component`` or ``converted``. When anything was substituted,
         diagnostics use fixed messages listing the submitted references, with
         numeric codes and submitted component ids retained. For a whole
         pipeline, a message a second pass over the caller's own config gives
@@ -485,7 +490,8 @@ class MiscCommands(DAPConn):
             # session above: one replaced meanwhile is refused, the pipe
             # neither returned nor its requirements recorded
             app_key, app_org = '', ''
-            if args.get(APP_ARGUMENT) is not None:
+            by_reference = args.get(APP_ARGUMENT) is not None
+            if by_reference:
                 pipeline, ref = await resolve_app_pipe(self, args)
                 if not self._validating_still(identity, ladder_team, standing):
                     raise SessionChanged("The session changed while the app's pipe was loaded: validate it again")
@@ -507,9 +513,15 @@ class MiscCommands(DAPConn):
             # it (plan 5.6.8): the reply validates and echoes the CONVERTED
             # pipeline and carries it as `converted`, with the conversion's
             # warnings as `conversion`; a component the converter cannot map
-            # is one of this reply's errors. The single-component form is the
-            # drawer's own save and is never converted here.
+            # is one of this reply's errors. The single-component form (the
+            # drawer's own save) is converted the same way, so validate checks
+            # the config a start will run: the engine validates the converted
+            # component, the reply's `component` stays the one the caller sent
+            # (the drawer's form values are never swapped under it), and the
+            # converted one rides as `converted`; a current-shape component the
+            # conversion leaves as it is gets neither key, as before.
             conversion = None
+            sent_component: Any = None
             if 'components' in pipeline:
                 conversion = convert_pipeline(pipeline)
                 if conversion.touched:
@@ -517,6 +529,15 @@ class MiscCommands(DAPConn):
                     # one the converter refused keeps its config and its error
                     pipeline = conversion.pipeline
                 elif not conversion.errors:
+                    conversion = None
+            elif isinstance(pipeline.get('component'), dict) and pipeline['component'].get('provider'):
+                sent_component = pipeline['component']
+                conversion = convert_pipeline({'components': [sent_component]})
+                if conversion.touched:
+                    pipeline = {**pipeline, 'component': conversion.pipeline['components'][0]}
+                else:
+                    # A current-shape component the conversion leaves as it is: the reply is as before,
+                    # the engine's own findings only
                     conversion = None
 
             # Build merged environment for variable resolution (same as
@@ -558,14 +579,16 @@ class MiscCommands(DAPConn):
                 )
                 components = [pipeline['component']]
                 submitted_components = [submitted['component']]
-                # The reply's component is the one the caller sent, never the
-                # engine's echo of it: the engine moves every secret it finds
+                # The reply's component is the one the caller sent: never the
+                # engine's echo of it (the engine moves every secret it finds
                 # into a sealed secureParameters block, which the conversion
                 # removes unread at the next start, so a caller that stored the
-                # echo would lose those values. The caller sent them, so
-                # answering them back repeats nothing it did not already hold.
+                # echo would lose those values), nor the converted one, which
+                # rides as `converted`. The caller sent it, so answering it back
+                # repeats nothing it did not already hold.
+                answered = sent_component if sent_component is not None else submitted['component']
                 if isinstance(data, dict) and 'component' in data:
-                    data = {**data, 'component': submitted['component']}
+                    data = {**data, 'component': answered}
                 # When anything was substituted, the reply is rebuilt from the
                 # caller's own input so it returns the config as submitted:
                 # only the errors and warnings come from the resolved pass,
@@ -575,7 +598,7 @@ class MiscCommands(DAPConn):
                     root = {k: v for k, v in submitted.items() if k not in _DIAGNOSTICS}
                     data = {
                         **root,
-                        'component': submitted['component'],
+                        'component': answered,
                         **_restored_diagnostics(data, substituted, ids),
                     }
             else:
@@ -703,18 +726,25 @@ class MiscCommands(DAPConn):
 
             if conversion is not None:
                 data = dict(data)
-                # The converted text is the conversion's own pipeline, the one
-                # handed to the engine, never the engine's echo of it: the
-                # echo's sealed block is removed unread at the next start, so
-                # a caller that stored it would lose every value it held. The
-                # caller sent these values, so nothing is repeated that it did
-                # not already hold; a value the conversion dropped (a legacy
-                # key) is not in the conversion's pipeline, so it is never
-                # answered back
-                data['converted'] = conversion.pipeline
+                # `converted` is what the conversion produced and the engine
+                # validated: the pipeline a start of this text would run (for
+                # the single-component form, that component), so a caller that
+                # saves it saves what was checked. It is built from what the
+                # caller sent, so it repeats nothing the caller did not hold; a
+                # key the conversion dropped (a legacy key, a sealed block) is
+                # not in it
+                single = sent_component is not None
+                data['converted'] = conversion.pipeline['components'][0] if single else conversion.pipeline
                 data['conversion'] = list(conversion.warnings)
                 if conversion.errors:
                     data['errors'] = list(data.get('errors') or []) + list(conversion.errors)
+
+            # A pipe named by app reference is the publisher's, loaded here
+            # from the app's version: the caller never sent it, so no form of
+            # it is answered back (its plain secrets are the publisher's), only
+            # what validate found about it
+            if by_reference:
+                data = {key: value for key, value in data.items() if key not in _PIPE_ECHO_KEYS}
 
             # What the pipeline's credentialed nodes need, recorded for the
             # Agent Connections screens under the key its dev run reads its
