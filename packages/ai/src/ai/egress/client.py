@@ -90,7 +90,9 @@ class EgressConfigError(ValueError):
 # (a node global being built, a listener's own loop, a scan) names the
 # explicit none, NO_BINDING.
 
-#: The binding part that names no request: engine-level work (the C++ twin is ``egress::NoBinding``).
+#: The binding part that names no request: engine-level work. A door's call
+#: must name a part, so none is spelled explicitly; the engine's credential
+#: fetch has no such constraint and LEAVES THE FIELD OUT instead.
 NO_BINDING = '-'
 
 
