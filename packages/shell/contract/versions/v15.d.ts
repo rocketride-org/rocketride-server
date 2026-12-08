@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-08T21:17:22.913Z
-// Source commit: 5ba7b3bfb04192bf8e42afa1bf0e4c9bb9e51ff0
+// Generated:     2026-12-08T22:31:44.396Z
+// Source commit: 5e203ae9457166c739bead0bc5927ea973e83ddb
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -18719,6 +18719,14 @@ interface INodeConfigFormProps {
      * list until the host hands a new list. Absent: nothing is held. Optional.
      */
     heldSecrets?: readonly string[];
+    /**
+     * Called with the form's new held list whenever the person clears a held
+     * secret (Remove, Disconnect). Clearing one changes the held list but not
+     * the config (the value was never in it), so a host that tracks unsaved
+     * edits learns of the reset here. Not called for a list the host hands in.
+     * Optional.
+     */
+    onHeldSecretsChange?: (held: readonly string[]) => void;
 }
 /**
  * Renders the node configuration form.
