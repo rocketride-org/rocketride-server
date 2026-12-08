@@ -75,7 +75,7 @@ closed; the next operation reopens) before the handle is answered.
 **The worker pools.** Backends are built and called on the doors' OWN pool
 (:data:`DOORS_WORKERS` threads), committed on a pool of their own
 (:data:`DOORS_COMMIT_WORKERS`), and closed (rolled back) on a small pool of
-their own (:data:`DOORS_CLOSE_WORKERS`), never on the proxy's default pool,
+their own (:data:`DOORS_CLOSE_WORKERS`), never on the core's default pool,
 which name resolution uses: a stalled database never stalls DNS, and a close
 never waits behind door work or a commit. An operation starts only when a
 worker is free and its engine runs fewer than :data:`MAX_ENGINE_OPERATIONS`
@@ -313,8 +313,8 @@ def decoded_charge(raw: bytes) -> int:
 #: The refusal of a request frame the byte pool cannot hold; the connection closes, its bytes unread.
 FRAME_TOO_LARGE = "the doors' memory cannot hold this request now; send it again, or a smaller one"
 
-#: Threads the doors build and call their backends on: the doors' OWN pool, never the proxy's default one,
-#: which name resolution uses (connect, the HTTP and gRPC relays), so a stalled database never stalls DNS.
+#: Threads the doors build and call their backends on: the doors' OWN pool, never the core's default one,
+#: which the loop's name resolution uses, so a stalled database never stalls DNS.
 DOORS_WORKERS = 32
 
 #: Threads the doors close their backends on (C13's rollbacks among them): a small pool of its own, so a close
@@ -635,13 +635,13 @@ class _Handle:
         target: The physical database.
         backend: Its connection; None once closed idle.
         lock: One operation at a time.
-        used: When its last operation ended (the proxy's clock).
+        used: When its last operation ended (the core loop's clock).
         pages: The cursor of its result's next page and the pages still to read, each with its bytes.
         parked: The bytes of the pages still to read.
-        parked_at: When those pages were kept (the proxy's clock); they expire PAGE_TTL after it.
+        parked_at: When those pages were kept (the core loop's clock); they expire PAGE_TTL after it.
         waiter: Its operation's place in the operation line while it waits its turn, else None:
             what a close takes out of the line, so the close never waits behind the cap.
-        decided: When the account last decided its scope (the proxy's clock): at the open, at a reopen, and
+        decided: When the account last decided its scope (the core loop's clock): at the open, at a reopen, and
             every :data:`REDECIDE_SECONDS` of use on a scope the caller may lose.
         paged_by: The operation and arguments whose rows :attr:`pages` holds, while it holds any: what
             dropping them unread forfeits.
@@ -709,7 +709,7 @@ class _Line:
     The work line serves every door operation (:data:`MAX_ENGINE_OPERATIONS`
     per engine, the probes together :data:`MAX_PROBE_OPERATIONS`); the commit
     line serves commits (:data:`MAX_ENGINE_COMMITS` per engine). Read and
-    written on the proxy's loop only.
+    written on the core's loop only.
 
     Attributes:
         workers: The pool's threads: nothing starts without a free one, so nothing waits in the pool's own queue.
@@ -913,7 +913,7 @@ def _default_backend(door: str) -> Callable[[Target], Backend]:
 
 
 class DoorsService:
-    """The doors listener's state on the proxy's loop: proven connections and handles."""
+    """The doors listener's state on the egress core's loop: proven connections and handles."""
 
     def __init__(
         self,
@@ -944,11 +944,11 @@ class DoorsService:
         """
         Args:
             identity: What proves an engine's token (``engine_for(token, peer)``):
-                the proxy's ``CachedIdentity``, as every listener asks.
+                the egress service's ``TaskIdentity``.
             engine_of: The ``TaskEngine`` of an engine launch's id, or None
                 once it ended; called on the server's loop only.
             server_loop: The server's main loop, where bindings, controls and
-                the account live; None runs those steps on the proxy's loop (tests).
+                the account live; None runs those steps on the core's loop (tests).
             account: The account layer (``authorize_door_target``,
                 ``resolve_db_dsn``, ``audit``); the server's when None.
             resolver: The owner-to-target map; the process's when None.
@@ -991,7 +991,7 @@ class DoorsService:
         self._shutdown_seconds = shutdown_seconds
         self._watchdog_grace = watchdog_grace
         self._memory = memory if memory is not None else MEMORY
-        # The proxy's loop this service lives on, once a request or a sweep has run on it: where a short pool's
+        # The core's loop this service lives on, once a request or a sweep has run on it: where a short pool's
         # sweep of expired pages runs (_drop_expired_now). One service per pool: the last one built is the pool's
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._memory.on_short = self._drop_expired_now
@@ -1001,7 +1001,7 @@ class DoorsService:
         self._closers = ThreadPoolExecutor(max_workers=close_workers, thread_name_prefix=_CLOSE_THREADS)
         self._committers = ThreadPoolExecutor(max_workers=commit_workers, thread_name_prefix=_COMMIT_THREADS)
 
-        # Everything below lives on the proxy's loop
+        # Everything below lives on the core's loop
         self._handles: Dict[str, _Handle] = {}
         self._keyed: Dict[Tuple[str, str, str, str, str], str] = {}
 
@@ -1334,7 +1334,7 @@ class DoorsService:
         Answer one door request as the listener would, with no socket and no hello: the in-process entry point.
 
         The listener itself answers every request after the hello through the
-        same path, so the two never drift. Call it on the proxy's loop.
+        same path, so the two never drift. Call it on the core's loop.
 
         Args:
             engine: The engine the hello would have proven.
@@ -2481,7 +2481,7 @@ class DoorsService:
 
     def _shut_later(self, handles: List[_Handle], why: str) -> None:
         """
-        Close handles already out of the registry, each as a task on the proxy's loop.
+        Close handles already out of the registry, each as a task on the core's loop.
 
         Each stays in ``_closing`` until its close is done, so the listener's
         stop closes it itself if its turn has not come.
@@ -2521,7 +2521,7 @@ class DoorsService:
 
     def end_binding_now(self, engine_id: str, correlation_id: str) -> None:
         """
-        A binding ended: its handles close, rolling back; on the proxy's loop.
+        A binding ended: its handles close, rolling back; on the core's loop.
 
         ``''`` names the engine's engine-level handles, decided on the holds
         the engine had: they close when those holds change.
@@ -2538,7 +2538,7 @@ class DoorsService:
 
     def end_engine_now(self, engine_id: str) -> None:
         """
-        An engine ended or its token was revoked: its handles close, rolling back, and its connections drop; on the proxy's loop.
+        An engine ended or its token was revoked: its handles close, rolling back, and its connections drop; on the core's loop.
 
         Args:
             engine_id: The engine.
@@ -2630,7 +2630,7 @@ class DoorsService:
         done.wait(SHORT_SWEEP_WAIT)
 
     async def sweep_forever(self) -> None:
-        """Run the idle sweep every :data:`SWEEP_SECONDS`; run it as a task on the proxy's loop."""
+        """Run the idle sweep every :data:`SWEEP_SECONDS`; run it as a task on the core's loop."""
         while True:
             await asyncio.sleep(SWEEP_SECONDS)
             try:
@@ -3463,7 +3463,7 @@ def _watch(loop: asyncio.AbstractEventLoop, future: 'Future[None]') -> 'asyncio.
 
 # ==== The server's calls =========================================================
 
-#: The running service and the proxy loop it lives on; set by the egress service.
+#: The running service and the egress core's loop it lives on; set by the egress service.
 _active: Optional[Tuple[DoorsService, asyncio.AbstractEventLoop]] = None
 _active_lock = threading.Lock()
 
@@ -3474,7 +3474,7 @@ def install(service: Optional[DoorsService], loop: Optional[asyncio.AbstractEven
 
     Args:
         service: The service, or None.
-        loop: The proxy's loop it runs on (required with a service).
+        loop: The egress core's loop it runs on (required with a service).
     """
     global _active
     with _active_lock:
@@ -3497,7 +3497,7 @@ def _post(name: str, *args: str) -> None:
     try:
         loop.call_soon_threadsafe(getattr(service, name), *args)
     except RuntimeError:
-        # The proxy's loop has closed: the proxy stopped, and its handles with it
+        # The core's loop has closed: the egress service stopped, and its handles with it
         pass
 
 
@@ -3566,7 +3566,7 @@ def end_binding(engine_id: Any, correlation_id: str) -> None:
     """
     A binding ended (``TaskEngine.end_binding``): its handles close, rolling back.
 
-    Posted to the proxy's loop and returns at once; safe from any thread,
+    Posted to the core's loop and returns at once; safe from any thread,
     and a no-op with no doors listener running.
 
     Args:
@@ -3582,7 +3582,7 @@ def end_engine(engine_id: Any) -> None:
     """
     An engine ended (its teardown, beside ``node_doors.release_engine``): its handles close and its connections drop.
 
-    Posted to the proxy's loop and returns at once; safe from any thread,
+    Posted to the core's loop and returns at once; safe from any thread,
     and a no-op with no doors listener running.
 
     Args:

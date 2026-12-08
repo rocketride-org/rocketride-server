@@ -1149,7 +1149,7 @@ class TaskServer(DAPBase):
 
     async def shutdown(self, seal_deadline: Optional[float] = None) -> None:
         """
-        Complete the live runs' recordings, cancel all background tasks (pending listener restarts and IGlobal releases included), then stop the egress proxy.
+        Complete the live runs' recordings, cancel all background tasks (pending listener restarts and IGlobal releases included), then stop the egress service.
 
         Args:
             seal_deadline: The loop time by which the recordings must be done,
@@ -3763,16 +3763,16 @@ class TaskServer(DAPBase):
             runtime: The runtime launching it (``Launcher.name``).
 
         Returns:
-            The block, or None with no proxy running or under a runtime the
-            proxy is not wired for yet (docker and k8s, which also need the
-            address map and, under k8s, TLS: egress proxy plan §2, §3).
+            The block, or None with no egress service running or under a
+            runtime the service is not wired for yet (docker and k8s, which
+            also need the address map and, under k8s, TLS).
         """
-        # Step 1: no proxy, or a runtime it does not serve yet: no block
+        # Step 1: no egress service, or a runtime it does not serve yet: no block
         service = self._egress
         if service is None or runtime != 'spawn':
             return None
 
-        # Step 2: known before the token exists, so the proxy's first question
+        # Step 2: known before the token exists, so the doors' first question
         # about this launch has its answer; egress_revoke forgets it
         engine_id = str(engine.engine_id)
         self._egress_engines[engine_id] = engine
@@ -3791,7 +3791,7 @@ class TaskServer(DAPBase):
         Args:
             engine: The engine whose launch ended.
         """
-        # Step 1: a launch the proxy never registered has nothing to revoke
+        # Step 1: a launch the egress service never registered has nothing to revoke
         service = self._egress
         engine_id = str(engine.engine_id)
         if service is None or self._egress_engines.get(engine_id) is not engine:
@@ -4600,8 +4600,8 @@ class TaskServer(DAPBase):
             ValueError: A pre-launch refusal (a node's variable still set on
                 the engine, the hosted policy, or on a hosted engine a pipeline
                 argument its launch would refuse) refuses the spec, or a node's
-                credential cannot be served (no egress proxy, a type the
-                proxy does not know).
+                credential cannot be served (a type the server does not
+                know).
             PermissionError: A spec on ``@public`` declares roots.
         """
         # Step 1: the parameters map the pipeline declares (and the caches
@@ -4664,7 +4664,7 @@ class TaskServer(DAPBase):
 
         # Step 5a: each node whose service declares a credential: the keyring
         # row a level chose for its caller, and the value its config carries under
-        # ``credential`` (egress proxy plan §4). Before the global key, which
+        # ``credential``. Before the global key, which
         # hashes that value: it names this control, so a pipeline with a
         # credential never shares an IGlobal with another control
         await resolve_credentials(control, told)

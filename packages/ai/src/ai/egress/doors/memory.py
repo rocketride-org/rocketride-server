@@ -187,7 +187,7 @@ a share whose cap is below one operation's largest reservation
 
 Thread-safe: the gates take and wait on the gate thread's loop, the door
 settles and releases from its worker thread, and the listener parks pages
-from the proxy's loop. A waiter is woken on its own loop.
+from the egress core's loop. A waiter is woken on its own loop.
 """
 
 from __future__ import annotations

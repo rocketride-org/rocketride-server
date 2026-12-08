@@ -67,7 +67,7 @@ from .task_identity import TaskIdentity
 #: listener (R7) opens only when the server names its engines.
 LISTENERS: Tuple[str, ...] = ('doors',)
 
-#: Seconds a call into the proxy's loop is waited for.
+#: Seconds a call into the core's loop is waited for.
 _CALL_WAIT = 10.0
 
 #: Why the doors do not open when the service is started from no running loop: they decide on the server's loop.
@@ -227,12 +227,12 @@ class EgressService:
 
                 # The doors listener (R7 §7.2), when the server names its engines: the token proven by the
                 # engines' identity, the handles decided on the server's loop, their backends on the worker
-                # pool; its idle sweep on the proxy's loop, and the server's end calls
+                # pool; its idle sweep on the core's loop, and the server's end calls
                 # (doors.service.end_binding / end_engine) reach it
                 doors_port: Dict[str, int] = {}
                 if self._engine_of is not None:
                     # The doors decide on bindings and ask the account on the server's loop: started from no loop,
-                    # they would decide on the proxy's thread instead, so they do not open
+                    # they would decide on the core's thread instead, so they do not open
                     if server_loop is None:
                         raise ProxyCoreError(DOORS_NEED_THE_SERVER_LOOP)
                     # Each door handle holds a backend connection in this process: the soft open-file limit
@@ -332,14 +332,14 @@ class EgressService:
             engine_id: The engine's id.
         """
         # The token first, so no new doors connection is proven by it; then a revoked engine's door handles close,
-        # rolling back, and its doors connections drop, on the proxy's loop (R7)
+        # rolling back, and its doors connections drop, on the core's loop (R7)
         self._tasks.revoke(engine_id)
         core, doors = self._core, self._doors
         if core is not None and doors is not None:
             try:
                 core.call_soon(doors.end_engine_now, engine_id)
             except (ProxyCoreError, RuntimeError):
-                # The proxy's loop has stopped: its handles ended with it
+                # The core's loop has stopped: its handles ended with it
                 pass
 
     def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:

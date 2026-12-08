@@ -190,7 +190,7 @@ _SCRAM_ERRORS = frozenset(
     )
 )
 
-#: The parameters never sent on: the proxy writes its own user and database, and replication is refused
+#: The parameters never sent on: the gate writes its own user and database, and replication is refused
 _NOT_FORWARDED = ('user', 'database', 'replication')
 
 #: Base64 of the gs2 header ``n,,``: no channel binding

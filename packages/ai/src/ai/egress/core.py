@@ -50,7 +50,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, List, Optional, Set
 
-#: Blocking calls the proxy may run at once (R7 §7.2, "Where it runs").
+#: Blocking calls the core may run at once (R7 §7.2, "Where it runs").
 DEFAULT_WORKERS = 16
 
 #: How long start() waits for the loop, and stop() for the thread, in seconds.
@@ -66,10 +66,10 @@ class ProxyCoreError(RuntimeError):
 @dataclass
 class Listener:
     """
-    One listener of the proxy.
+    One listener of the core.
 
     Attributes:
-        name: What it serves (``http``, ``connect``, ``postgres`` …).
+        name: What it serves (``doors``).
         host: The address it is bound to.
         port: The port it is bound to (the real one when 0 was asked for).
     """
@@ -81,7 +81,7 @@ class Listener:
 
 
 class ProxyCore:
-    """The proxy's own thread, event loop, worker pool and listeners."""
+    """The core's own thread, event loop, worker pool and listeners."""
 
     def __init__(self, *, workers: int = DEFAULT_WORKERS, name: str = 'egress') -> None:
         """
@@ -165,12 +165,12 @@ class ProxyCore:
             except Exception:
                 pass
 
-    # ==== Crossing into the proxy's thread ============================================
+    # ==== Crossing into the core's thread =============================================
 
     @property
     def loop(self) -> asyncio.AbstractEventLoop:
         """
-        The proxy's event loop.
+        The core's event loop.
 
         Raises:
             ProxyCoreError: The core is not running.
@@ -181,7 +181,7 @@ class ProxyCore:
 
     def call(self, coro: Awaitable[Any], timeout: Optional[float] = None) -> Any:
         """
-        Run a coroutine on the proxy's loop from another thread, and wait for its result.
+        Run a coroutine on the core's loop from another thread, and wait for its result.
 
         Args:
             coro: The coroutine.
@@ -194,7 +194,7 @@ class ProxyCore:
 
     def call_soon(self, fn: Callable[..., Any], *args: Any) -> None:
         """
-        Schedule a plain function on the proxy's loop from another thread.
+        Schedule a plain function on the core's loop from another thread.
 
         Args:
             fn: The function.
@@ -204,7 +204,7 @@ class ProxyCore:
 
     def run_blocking(self, fn: Callable[..., Any], *args: Any) -> Awaitable[Any]:
         """
-        Run a blocking call on the worker pool, from the proxy's loop.
+        Run a blocking call on the worker pool, from the core's loop.
 
         Args:
             fn: The blocking function.
@@ -224,7 +224,7 @@ class ProxyCore:
 
     def add_tcp_listener(self, name: str, handler: StreamHandler, host: str, port: int = 0) -> Listener:
         """
-        Serve plain TCP on the proxy's loop, for what ASGI cannot carry.
+        Serve plain TCP on the core's loop, for what ASGI cannot carry.
 
         The listener keeps the task serving each accepted connection: closing
         it stops accepting, then cancels those tasks and waits for their
@@ -261,7 +261,7 @@ class ProxyCore:
             finally:
                 serving.discard(task)
 
-        # Step 2: the server, started on the proxy's loop (asyncio's default
+        # Step 2: the server, started on the core's loop (asyncio's default
         # address reuse: on off Windows, off on it, for the reason above)
         async def start() -> asyncio.base_events.Server:
             return await asyncio.start_server(serve, host, port)
