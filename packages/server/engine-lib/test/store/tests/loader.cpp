@@ -259,7 +259,8 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
 
     // A LIVE view is still writable: the mark belongs to the snapshot, not to
     // IJson as such, and the ordinary binding must keep working
-    py::object live = py::cast(IJson(&loader.endpoint()->config.jobConfig));
+    py::object live = py::cast(
+        engine::python::IJson(&loader.endpoint()->config.jobConfig));
     live.attr("__setitem__")("liveProbe", "value");
     REQUIRE(loader.endpoint()->config.jobConfig.isMember("liveProbe"));
 
@@ -361,8 +362,8 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
     // REACHES the endpoint. Without this, marking every child everywhere
     // would pass each assertion above and break every node that writes
     // through its own config
-    py::object liveChild =
-        py::cast(IJson(&jobConfig)).attr("__getitem__")("nested");
+    py::object liveChild = py::cast(engine::python::IJson(&jobConfig))
+                               .attr("__getitem__")("nested");
     liveChild.attr("__setitem__")("inner", "fourth");
     REQUIRE(jobConfig["nested"]["inner"].asString() == "fourth");
 
