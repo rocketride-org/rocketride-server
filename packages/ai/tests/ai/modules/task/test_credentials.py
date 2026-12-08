@@ -3627,3 +3627,38 @@ async def test_a_validation_through_a_dev_team_its_person_cannot_view_names_the_
     assert check.bindings == [
         _entry(status='unbound', level='team', reason='connection_mismatch', message=TEAM_CHOSE_ELSEWHERE)
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_publication_whose_scheduled_run_is_refused_for_credentials_still_serves_a_caller(
+    catalog, engines, stores, keyring, released, deployments
+):
+    """
+    R590: the scheduler pauses a schedule its unattended run cannot start for credentials, and leaves the
+    deployment serving, because a caller's run reads the caller's own connections.
+
+    The team chose no connection, so the run a schedule starts (no caller) is refused; the same publication,
+    called by name by a person whose own connection the node can use, starts.
+    """
+    from ai.modules.task.task_control import DeploymentRef, unattended_attribution
+    from ai.modules.task.task_server_facade import start_server_task_as_team
+
+    deployments.deploy('=team/team-1', pipeline=_stored())
+    pipeline = _stored()
+    pipeline['source'] = 'webhook_1'
+
+    # The scheduled run: no person, the team's ladder holds nothing
+    with pytest.raises(TaskError) as refused:
+        await start_server_task_as_team(
+            _proxied(),
+            pipeline,
+            attribution=unattended_attribution('=team/team-1', org_id='org-1', billing_stamp='team-1'),
+            deployment=DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='acme.docBrain'),
+            trigger='schedule',
+        )
+    assert refused.value.code == TaskError.AUTH_REQUIRED
+    assert 'row-1' not in str(refused.value)
+
+    # A caller of the same publication, with a connection of their own: it runs
+    control = await sharing._resolve(_proxied(), sharing.ADDRESS, _caller('user-a'), 'task.data')
+    assert control is not None and control.live
