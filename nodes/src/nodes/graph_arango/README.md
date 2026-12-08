@@ -50,6 +50,8 @@ Configure the endpoint, database, credentials, and an accurate database descript
 
 The default `userpass` method uses `user` and `password`; a blank user falls back to `root`. The `token` method passes the configured bearer/JWT token to the ArangoDB client. Startup verifies the configured database and performs a `RETURN 1` probe, so connection and permission failures surface before processing questions.
 
+The client sends on an HTTP session of the node's own. It reads no proxy setting (`HTTPS_PROXY`, `HTTP_PROXY`), certificate bundle (`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`) or `.netrc` login from the engine's environment, and keeps no cookie. TLS is verified against the certificate roots the HTTP library ships with.
+
 ## Limitations
 
 The node declares `noremote`, so it is intended for a deployment that can directly reach its ArangoDB endpoint. Normal natural-language and tool queries are read-only; direct execution is a separate trusted-caller option and must be explicitly enabled.

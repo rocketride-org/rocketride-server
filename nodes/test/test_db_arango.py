@@ -134,6 +134,10 @@ def _build_import_stubs() -> dict:
     arango_exc.ArangoError = _ArangoError
     arango_exc.ServerConnectionError = type('ServerConnectionError', (_ArangoError,), {})
     arango.exceptions = arango_exc
+    # The node's HTTP client subclasses python-arango's; the stub client never builds a session from it
+    arango_http = types.ModuleType('arango.http')
+    arango_http.DefaultHTTPClient = type('DefaultHTTPClient', (), {})
+    arango.http = arango_http
 
     ai_pkg = types.ModuleType('ai')
     ai_pkg.__path__ = []
@@ -145,16 +149,22 @@ def _build_import_stubs() -> dict:
     ai_schema.QuestionType = _QTYPE
     ai_table = types.ModuleType('ai.common.table')
     ai_table.Table = _StubTable
+    # The session the node's HTTP client builds; nothing here sends on one
+    # (nodes/test/graph_arango/test_arango_no_environment.py reads it through the real libraries)
+    ai_utils = types.ModuleType('ai.common.utils')
+    ai_utils.no_cookie_session = lambda: SimpleNamespace()
 
     return {
         'rocketlib': rocketlib,
         'rocketlib.types': rocketlib_types,
         'arango': arango,
         'arango.exceptions': arango_exc,
+        'arango.http': arango_http,
         'ai': ai_pkg,
         'ai.common': ai_common,
         'ai.common.schema': ai_schema,
         'ai.common.table': ai_table,
+        'ai.common.utils': ai_utils,
     }
 
 
