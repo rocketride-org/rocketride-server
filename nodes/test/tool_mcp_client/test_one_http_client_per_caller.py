@@ -438,20 +438,20 @@ def test_the_nodes_own_headers_replace_configured_ones_whatever_their_case():
         assert sent.get_all('Content-Type') == (['application/json'] if method == 'POST' else ['text/plain'])
 
 
-def test_a_refused_message_post_quotes_only_the_start_of_its_body():
-    """A startup POST refused with a large error page raises an error naming the status and URL, not the whole page."""
+def test_a_refused_message_post_keeps_only_the_start_of_its_body():
+    """A startup POST refused with a large error page names the status; the error keeps the page's start, not all."""
     import importlib
 
     sse = importlib.import_module('nodes.tool_mcp_client.mcp_sse_client')
+    streamable = importlib.import_module('nodes.tool_mcp_client.mcp_streamable_http_client')
     page = b'<html>' + b'x' * (5 << 20)
     http = SimpleNamespace(post=lambda url, **kwargs: SimpleNamespace(status_code=502, content=page))
     client = sse.McpSseClient(process=None, sse_endpoint='https://mcp.example.com/sse', http_client=http)
     client._endpoint_url = 'https://mcp.example.com/messages?session=1'
     with pytest.raises(RuntimeError) as raised:
         client._post_json({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
-    message = str(raised.value)
-    assert 'POST https://mcp.example.com/messages?session=1 failed status=502' in message
-    assert "body=b'<html>xxx" in message and len(message) < 400
+    assert raised.value.status == 502 and '502' in str(raised.value)
+    assert raised.value.body == page[: streamable.ERROR_BODY_LIMIT]
 
 
 def test_a_long_line_in_small_chunks_is_read_whole_in_linear_time():

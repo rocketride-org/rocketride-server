@@ -1,7 +1,25 @@
-# =============================================================================
 # MIT License
+#
 # Copyright (c) 2026 Aparavi Software AG
-# =============================================================================
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
 
 """What ``tests.loop_sleep`` promises: a fake wait reaches one module, and still yields.
 
@@ -21,14 +39,16 @@ class _Module:
 
     def __init__(self):
         self.asyncio = asyncio
+        #: How many times the body ran. Kept on the instance rather than returned, because the
+        #: loop usually ends by raising and a return value never arrives.
+        self.passes = 0
 
-    async def poll(self, passes: int = 100):
+    async def poll(self, limit: int = 100):
         """A loop that waits between passes, as a background monitor does."""
-        seen = 0
-        while seen < passes:
-            seen += 1
+        while self.passes < limit:
+            self.passes += 1
             await self.asyncio.sleep(60)
-        return seen
+        return self.passes
 
 
 async def _a_sleeper_somewhere_else():
@@ -41,7 +61,7 @@ async def _a_sleeper_somewhere_else():
 async def test_a_waiting_fake_holds_only_the_module_it_is_installed_on():
     """A fake that waits for a gate holds every sleeper when it is installed process-wide.
 
-    This is the hazard in the clearest shape I can put it, and it is the one case of the three
+    This is the hazard in its clearest shape, and the one case of the three
     that can really hang: a test fake that does not return until the test lets it (the restart
     backoff held open on a gate) becomes, under a patch of the asyncio module, the wait of every
     coroutine in the process. A sleeper that has nothing to do with the module under test is then
@@ -59,7 +79,9 @@ async def test_a_waiting_fake_holds_only_the_module_it_is_installed_on():
         # Installed on asyncio itself: the stranger is held too
         with pytest.MonkeyPatch.context() as process_wide:
             process_wide.setattr(asyncio, 'sleep', held)
-            with pytest.raises(TimeoutError):
+            # asyncio.TimeoutError, not the builtin: they are the same class only from 3.11, and
+            # this suite runs under older interpreters too
+            with pytest.raises(asyncio.TimeoutError):
                 await asyncio.wait_for(_a_sleeper_somewhere_else(), timeout=0.5)
 
         # Installed on the module: the same fake, and the stranger is untouched
@@ -93,7 +115,7 @@ async def test_the_fake_still_yields_so_a_polling_loop_can_be_interleaved():
     try:
         with pytest.MonkeyPatch.context() as scoped:
             patch_module_sleep(scoped, module, instantly())
-            await module.poll(passes=20)
+            await module.poll(limit=20)
         # The neighbour got turns while the loop polled, which a non-yielding fake would deny it
         assert ran > 1, 'the fake did not yield: nothing else ran while the loop polled'
     finally:
@@ -104,18 +126,25 @@ async def test_the_fake_still_yields_so_a_polling_loop_can_be_interleaved():
 
 @pytest.mark.asyncio
 async def test_break_after_counts_waits_and_then_ends_the_loop():
-    """``break_after(n)`` lets n waits through, so a body ending in a wait runs n + 1 times."""
+    """``break_after(n)`` lets n waits through, so a body ending in a wait runs n + 1 times.
+
+    The COUNT is the claim, so the count is what is asserted. Checking only that something was
+    raised would pass for ``break_after(0)``, for ``break_after(2)`` and for a fake that raised on
+    every call alike — the numbers in the docstring would go unmeasured.
+    """
     module = _Module()
     with pytest.MonkeyPatch.context() as scoped:
         patch_module_sleep(scoped, module, break_after(0))
         with pytest.raises(LoopBreak):
             await module.poll()
+    assert module.passes == 1, 'break_after(0) lets the body run once'
 
     module = _Module()
     with pytest.MonkeyPatch.context() as scoped:
         patch_module_sleep(scoped, module, break_after(2, RuntimeError))
         with pytest.raises(RuntimeError):
             await module.poll()
+    assert module.passes == 3, 'break_after(2) lets the body run three times'
 
 
 @pytest.mark.asyncio
@@ -129,3 +158,36 @@ async def test_the_shim_is_asyncio_in_every_other_respect():
         assert module.asyncio.sleep is not asyncio.sleep
     # And the real one was never touched
     assert asyncio.sleep.__module__ == 'asyncio.tasks'
+
+
+@pytest.mark.asyncio
+async def test_the_default_break_survives_a_loop_that_catches_exception():
+    """A background loop catches ``Exception`` around its body, so the break must not be one.
+
+    This is why ``LoopBreak`` derives from ``BaseException``. The loops this helper drives are
+    background loops, and such a loop wraps its body so that one bad pass does not end it --
+    ``_monitor_ttl`` does. An ``Exception`` raised to break the loop is caught by the loop itself:
+    the raise ends nothing, the fake never yields, and the loop spins while the test waits for it.
+    The failure is a hang, not an assertion, which is the expensive kind.
+
+    Every converted site passes its own type, so none of them met this. The default was the trap,
+    for whoever reached for it next.
+    """
+    module = _Module()
+
+    async def swallows_exceptions(limit: int = 50):
+        while module.passes < limit:
+            module.passes += 1
+            try:
+                await module.asyncio.sleep(60)
+            except Exception:  # noqa: BLE001 - the whole point: a background loop does this
+                pass
+        return module.passes
+
+    with pytest.MonkeyPatch.context() as scoped:
+        patch_module_sleep(scoped, module, break_after(1))
+        # Bounded, so a regression here fails rather than hanging the suite
+        with pytest.raises(LoopBreak):
+            await asyncio.wait_for(swallows_exceptions(), timeout=5)
+
+    assert module.passes == 2, 'the break should have ended the loop on its second wait'
