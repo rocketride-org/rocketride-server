@@ -91,10 +91,13 @@ SDKs) rather than returning partial silence.
 
 - **Per-run trace:** start the run with a `pipelineTraceLevel` other than
   `none`, then read each object's journey with `log_traces` and `log_trace` (MCP)
-  or a DVR session's `get_traces()` and `get_trace()` (SDKs).
-- **Cost:** every status snapshot carries a `tokens` block of compute credits
+  or a DVR session's `get_traces()` and `get_trace()` (Python) or
+  `getTraces()` and `getTrace()` (TypeScript).
+- **Cost:** a status snapshot carries a `tokens` block of compute credits
   (CPU, memory and GPU, 100 credits = $1) next to resource metrics and object
-  counts. These are billing credits for the engine's compute, not LLM tokens.
+  counts. These are billing credits for compute, not LLM tokens. On a shared
+  engine the block holds your control's own charges, not the engine total, and
+  a run log read by anyone other than that control's user leaves it out.
 - **OpenTelemetry export:** `rocketride otel` ships with the Python client
   (`pip install 'rocketride[otel]'`) and exports live traces and metrics from a
   running engine over OTLP to any collector, including Jaeger, Grafana Tempo,
