@@ -787,10 +787,10 @@ def _boot(monkeypatch, load):
         def use(self, module):
             events.append('module')
             # The task module leaves its server on app.state, as the real one
-            # does; the boot subscribes its egress proxy to the bus after
-            # init_account, which is nothing to these tests
+            # does; the boot subscribes it to the server bus's hold releases
+            # after init_account, which is nothing to these tests
             if module == 'task':
-                self.app.state.task = SimpleNamespace()
+                self.app.state.task = SimpleNamespace(subscribe_server_bus=lambda: None)
 
         def add_catch_all(self, route):
             self.app.router.routes.append(route)
