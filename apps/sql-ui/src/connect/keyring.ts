@@ -24,8 +24,8 @@
 // CONNECT — KEYRING (the connection a direct record logs in with)
 // =============================================================================
 //
-// The database nodes hold no host, user or password: each logs in through
-// the egress proxy's login lane with a keyring connection chosen for it. A
+// The database nodes hold no host, user or password: each fetches them from
+// the keyring connection chosen for it when it starts. A
 // direct saved connection therefore names a keyring connection by
 // `connectionId` and stores no secret; the resolver chooses that connection
 // for the temp pipeline's node before the pipeline starts (resolver.ts).

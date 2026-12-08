@@ -172,7 +172,7 @@ class CredentialsApi:
         self, credential_id: str, scopes: Optional[Sequence[str]] = None, node: Optional[str] = None
     ) -> CredentialTestResult:
         """
-        Run a credential's test: one cheap request to its provider, through the egress proxy, for each target (at most ten).
+        Ask for a credential's test. The server answers that testing is not available (``available`` false) for every type: a node reaches its provider itself, with its connection's fields.
 
         Args:
             credential_id: An active connection of one of the person's levels.

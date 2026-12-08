@@ -122,8 +122,9 @@ export class CredentialsApi {
 	}
 
 	/**
-	 * Runs a credential's test: one cheap request to its provider, through the
-	 * egress proxy, for each target (at most ten).
+	 * Asks for a credential's test. The server answers that testing is not
+	 * available (`available` false) for every type: a node reaches its
+	 * provider itself, with its connection's fields.
 	 *
 	 * @param credentialId - An active connection of one of the person's levels.
 	 * @param scopes - The targets to test (a node's own); omitted, the connection's own. A pattern among them runs the type's listing test.

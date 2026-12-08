@@ -127,13 +127,12 @@ class CredentialTargetResult(TypedDict):
     Attributes:
         scope: The target it was run for; absent for a type with no targets.
         ok: Whether it passed: the provider answered one of the statuses the type expects.
-        status: The HTTP status the provider or the proxy answered; absent when none came back.
+        status: The HTTP status the provider answered; absent when none came back.
         code: The provider's own error code (``ContainerNotFound``,
             ``NoSuchBucket``, a gRPC status's name such as ``NOT_FOUND``,
             ``status_field``), or ``timed_out`` / ``unreachable``.
-        refusal: The proxy's refusal code when the proxy refused it before
-            the provider saw it (``request_not_allowed``; for gRPC, the
-            status's name).
+        refusal: A refusal code an older server sent when it refused a
+            request before the provider saw it; never set now.
         message: What it found, in words a person reads; never a body, a header's value or a secret.
         tier: A database login's user: the connection's (``write``) or
             its read-only user (``read``).

@@ -187,14 +187,12 @@ below.
    themselves — every Graph call the node makes targets
    `/users/{userPrincipalName}` (mail, calendar) or that user's OneDrive, so
    `userPrincipalName` selects whose data the app-only credentials act on.
-   The proxy refuses every call made as an acting user the connection does
-   not list, with two exceptions that reach any user of the tenant. The
-   first is OneDrive's check of an invite recipient: a lookup of one user's
-   directory profile by principal name (`GET /v1.0/users/<principal name>`,
-   whose `$select` the proxy does not check, so a node can read any one
-   user's profile, but never a listing of users). The second is Outlook
-   Calendar's free/busy schedule. Both stay bounded by the app's Graph
-   permissions.
+   A run is refused at its start when the node's acting user is not one of
+   the users the connection lists, so a node acts only as a listed user.
+   Beyond that, the app-only credentials reach whatever the app's Graph
+   permissions allow (OneDrive's check of an invite recipient looks up one
+   user's directory profile, and Outlook Calendar reads free/busy
+   schedules): give the app only the permissions its nodes need.
 
    A pipe saved with `microsoft.tenantId`, `microsoft.clientId` and
    `microsoft.clientSecret` in the node converts with notices naming the
