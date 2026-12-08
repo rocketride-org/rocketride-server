@@ -214,3 +214,81 @@ def test_the_broker_refresh_goes_to_the_broker_not_an_environment_proxy(monkeypa
     connected.clear()
     urllib.request.build_opener().open(f'https://{_BROKER}/refresh', timeout=1)
     assert connected == [('proxy.example:3128', _BROKER)]
+
+
+def test_the_broker_refresh_trusts_the_system_store(monkeypatch):
+    """The broker can be an installation's own, behind a CA only the system trusts: no certifi-only context."""
+    import ssl
+    import urllib.request
+
+    google_client = importlib.import_module('nodes.tool_google_workspace.google_client')
+    made = []
+    real = ssl.create_default_context
+
+    def create_default_context(*args, **kwargs):
+        made.append((args, kwargs))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ssl, 'create_default_context', create_default_context)
+
+    opener = google_client._broker_opener()
+
+    # The system store, as urlopen used: no cafile, capath or cadata of the node's own
+    assert made == [((), {})]
+    https = [handler for handler in opener.handlers if isinstance(handler, urllib.request.HTTPSHandler)]
+    assert len(https) == 1 and isinstance(https[0]._context, ssl.SSLContext)
+    # And no proxy: the empty proxy handler takes the default one's place, and with
+    # no scheme to proxy it handles nothing, so no proxy handler is installed at all
+    assert not [handler for handler in opener.handlers if isinstance(handler, urllib.request.ProxyHandler)]
+
+
+def test_a_real_discovery_service_sends_on_the_threads_own_transport(monkeypatch):
+    """adopt() on a real googleapiclient Resource: every request goes out on its thread's transport, never the shared one."""
+    pytest.importorskip('googleapiclient.discovery')
+    pytest.importorskip('google.oauth2.credentials')
+    pytest.importorskip('google_auth_httplib2')
+    import httplib2
+
+    google_client = importlib.import_module('nodes.tool_google_workspace.google_client')
+
+    # The real libraries throughout; only the socket is replaced: each httplib2.Http records itself and answers 200
+    sent_on = []
+
+    def answer(self, uri, method='GET', body=None, headers=None, *args, **kwargs):
+        sent_on.append(self)
+        return httplib2.Response({'status': '200', 'content-type': 'application/json'}), b'{}'
+
+    monkeypatch.setattr(httplib2.Http, 'request', answer)
+
+    # build() with static discovery: the discovery document ships with the library, so nothing is fetched
+    token = {'access_token': 'valid', 'refresh_token': 'refresh', 'oauth_server_url': f'https://{_BROKER}/refresh'}
+    sheets = google_client.GoogleService(product='Google Sheets', api='sheets', version='v4')
+    service = google_client.build_service(
+        sheets, 'user', {'userAuth': json.dumps(token)}, ['https://www.googleapis.com/auth/spreadsheets']
+    )
+    transports = google_client.ThreadTransports()
+    assert transports.adopt(service) is service
+
+    def send():
+        google_client.execute(sheets, service.spreadsheets().get(spreadsheetId='sheet-1'))
+
+    send()
+    send()
+    worker = threading.Thread(target=send)
+    worker.start()
+    worker.join()
+
+    # Never the service's shared transport; one per thread, reused within the thread
+    shared = service._http.http
+    assert len(sent_on) == 3 and shared not in sent_on
+    assert sent_on[0] is sent_on[1] and sent_on[2] is not sent_on[0]
+
+    transports.close()
+    service.close()
+
+
+def test_a_service_without_a_transport_is_refused_not_skipped():
+    google_client = importlib.import_module('nodes.tool_google_workspace.google_client')
+
+    with pytest.raises(TypeError, match='per-thread transports'):
+        google_client.ThreadTransports().adopt(SimpleNamespace())

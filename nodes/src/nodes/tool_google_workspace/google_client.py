@@ -393,17 +393,20 @@ def _make_broker_credentials(svc: GoogleService, broker_url: 'str | None', **kwa
 
 
 def _broker_opener() -> Any:
-    """The opener a broker refresh POSTs through: no proxy from the environment, certifi's trust roots.
+    """The opener a broker refresh POSTs through: no proxy from the environment, the system's trust store.
 
     ``urllib.request.urlopen`` would build one that follows HTTP_PROXY and
     HTTPS_PROXY, and the refresh token is a credential: it goes to the broker
-    and nowhere else. Built once per credentials; urllib keeps no connection
-    open between requests, so there is nothing to close.
+    and nowhere else. The broker can be an installation's own (the server's
+    RR_OAUTH_BROKER_URL), behind a CA only the system trusts, so the opener
+    keeps the system's trust store, as ``urlopen`` did. Built once per
+    credentials; urllib keeps no connection open between requests, so there
+    is nothing to close.
     """
     import ssl
     import urllib.request as _req
 
-    context = ssl.create_default_context(cafile=_ca_certs())
+    context = ssl.create_default_context()
     return _req.build_opener(_req.ProxyHandler({}), _req.HTTPSHandler(context=context))
 
 
@@ -536,7 +539,14 @@ def _close_transport(http: Any) -> None:
 
 
 def _ca_certs() -> str:
-    """The trust roots a transport is built with: certifi's, else httplib2's own, never HTTPLIB2_CA_CERTS."""
+    """The trust roots a Google API transport is built with: certifi's, else httplib2's own, never HTTPLIB2_CA_CERTS.
+
+    These transports reach Google's own public hosts only (the APIs and
+    Google's token endpoints), so certifi's roots are enough, and they are
+    the ones httplib2 itself picks when the environment names none. The
+    broker refresh, which can reach an installation's own server, keeps the
+    system's trust store instead (``_broker_opener``).
+    """
     try:
         import certifi
 
@@ -586,10 +596,18 @@ class ThreadTransports:
 
         Returns:
             The same service.
+
+        Raises:
+            TypeError: The service carries no transport to mark. Its requests would
+                then all share one httplib2 transport across threads, so it fails
+                here rather than run without the per-thread transports.
         """
         shared = getattr(service, '_http', None)
-        if shared is not None:
-            shared.thread_transports = self
+        if shared is None:
+            raise TypeError(
+                'a Google discovery service without its own transport (_http) cannot use per-thread transports'
+            )
+        shared.thread_transports = self
         return service
 
     def for_request(self, shared: Any) -> Any:
