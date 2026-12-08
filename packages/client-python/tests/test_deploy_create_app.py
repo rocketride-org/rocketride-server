@@ -284,23 +284,18 @@ def test_pack_carries_the_template_and_a_gitignored_env_stays_out(tmp_path):
     assert 'apps/clock/.env.local' not in names
 
 
-# The .npmrc content check (R469): the server's deploy door and the TS packer are tested on the same contents
+# The one table of .npmrc contents every copy of the content check is tested against (the TS packer and the
+# server's deploy door too), so the copies cannot drift: quoted keys, Unicode whitespace, array keys, comments,
+# environment references
+_NPMRC_CASES = json.loads(
+    (Path(__file__).resolve().parents[3] / 'testdata' / 'contracts' / 'npmrc_content_cases.json').read_text(
+        encoding='utf-8'
+    )
+)['cases']
 
-_NPMRC_WITH_TOKEN = (
-    '//registry.npmjs.org/:_authToken=npm_secret\n',
-    '@acme:registry=https://npm.acme.dev/\n//npm.acme.dev/:_authToken=npm_secret\n',
-    '_auth = dXNlcjpwYXNz\n',
-    'registry=https://r.example/\n//r.example/:username=dev\n//r.example/:_password=c2VjcmV0\n',
-    '; an old token, commented out\n; //registry.npmjs.org/:_authToken=npm_old\n',
-    'registry=https://r.example/\r\n//r.example/:_AUTHTOKEN=npm_secret\r\n',
-)
-
-_NPMRC_WITHOUT_TOKEN = (
-    'registry=https://registry.npmjs.org/\n',
-    '@acme:registry=https://npm.acme.dev/\nalways-auth=true\nsave-exact=true\n',
-    'strict-ssl=false\nemail=dev@acme.dev\n',
-    '',
-)
+# The table's contents that hold a credential, and those that do not
+_NPMRC_WITH_TOKEN = [case['content'] for case in _NPMRC_CASES if case['refused']]
+_NPMRC_WITHOUT_TOKEN = [case['content'] for case in _NPMRC_CASES if not case['refused']]
 
 
 def _npmrc_refusal(path):
@@ -317,30 +312,16 @@ def _write_npmrc(folder, content):
         f.write(content.encode('utf-8'))
 
 
-@pytest.mark.parametrize('content', _NPMRC_WITH_TOKEN)
-def test_npmrc_holds_token_finds_a_credential_on_any_line(content):
-    """``_authToken``, ``_auth`` or ``_password``, bare or registry-scoped, any case, commented or not."""
-    assert _app_pack.npmrc_holds_token(content.encode('utf-8')) is True
+def test_the_shared_npmrc_table_is_read():
+    """The table loads, holds both answers, and is not trimmed to nothing."""
+    assert len(_NPMRC_CASES) > 40
+    assert _NPMRC_WITH_TOKEN and _NPMRC_WITHOUT_TOKEN
 
 
-@pytest.mark.parametrize('content', _NPMRC_WITHOUT_TOKEN)
-def test_npmrc_holds_token_passes_plain_registry_config(content):
-    """An .npmrc with registry settings and no credential key is legitimate config."""
-    assert _app_pack.npmrc_holds_token(content.encode('utf-8')) is False
-
-
-@pytest.mark.parametrize(
-    ('content', 'expected'),
-    [
-        ('//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n', False),
-        ('_authToken = \t${NPM_TOKEN} \r\n', False),
-        ('//registry.npmjs.org/:_authToken=${NPM_TOKEN}x\n', True),
-        ('_authToken=$NPM_TOKEN\n', True),
-    ],
-)
-def test_npmrc_holds_token_passes_a_value_that_is_only_an_environment_reference(content, expected):
-    """``${NPM_TOKEN}`` alone, scoped or bare, holds no secret; anything more or other is a credential."""
-    assert _app_pack.npmrc_holds_token(content.encode('utf-8')) is expected
+@pytest.mark.parametrize('case', _NPMRC_CASES, ids=lambda case: repr(case['content']))
+def test_npmrc_holds_token_answers_the_shared_table(case):
+    """npmrc_holds_token gives the table's answer for every content, read as npm's ini parser reads it."""
+    assert _app_pack.npmrc_holds_token(case['content'].encode('utf-8')) is case['refused']
 
 
 @pytest.mark.parametrize(
@@ -359,7 +340,7 @@ def test_is_npmrc_file_reads_the_name_as_the_env_rule_does(path, expected):
     assert _app_pack.is_npmrc_file(path) is expected
 
 
-@pytest.mark.parametrize('content', _NPMRC_WITH_TOKEN)
+@pytest.mark.parametrize('content', _NPMRC_WITH_TOKEN, ids=repr)
 async def test_add_app_refuses_an_npmrc_holding_a_registry_credential(sent, tmp_path, content):
     """The pack refuses naming the .npmrc, add never runs, and verify reports the same refusal."""
     folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock'})
@@ -377,7 +358,7 @@ async def test_add_app_refuses_an_npmrc_holding_a_registry_credential(sent, tmp_
     )
 
 
-@pytest.mark.parametrize('content', _NPMRC_WITHOUT_TOKEN)
+@pytest.mark.parametrize('content', _NPMRC_WITHOUT_TOKEN, ids=repr)
 def test_pack_carries_an_npmrc_without_a_credential(tmp_path, content):
     """A token-free .npmrc packs like any source file, and verify raises no env-files check."""
     folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock'})

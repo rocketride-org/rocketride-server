@@ -873,23 +873,17 @@ async def test_add_accepts_the_env_templates(registry, content_store):
         assert f'{home}/source/{name}' in writes
 
 
-# .npmrc contents that hold a registry credential (R469): the same list in both SDK packers' tests
-_NPMRC_WITH_TOKEN = (
-    '//registry.npmjs.org/:_authToken=npm_secret\n',
-    '@acme:registry=https://npm.acme.dev/\n//npm.acme.dev/:_authToken=npm_secret\n',
-    '_auth = dXNlcjpwYXNz\n',
-    'registry=https://r.example/\n//r.example/:username=dev\n//r.example/:_password=c2VjcmV0\n',
-    '; an old token, commented out\n; //registry.npmjs.org/:_authToken=npm_old\n',
-    'registry=https://r.example/\r\n//r.example/:_AUTHTOKEN=npm_secret\r\n',
-)
+# The one table of .npmrc contents every copy of the content check is tested against (both SDK packers and this
+# door), so the copies cannot drift: quoted keys, Unicode whitespace, array keys, comments, environment references
+_NPMRC_CASES = json.loads(
+    (Path(__file__).resolve().parents[5] / 'testdata' / 'contracts' / 'npmrc_content_cases.json').read_text(
+        encoding='utf-8'
+    )
+)['cases']
 
-# .npmrc contents that hold registry settings and no credential: plain config, never refused
-_NPMRC_WITHOUT_TOKEN = (
-    'registry=https://registry.npmjs.org/\n',
-    '@acme:registry=https://npm.acme.dev/\nalways-auth=true\nsave-exact=true\n',
-    'strict-ssl=false\nemail=dev@acme.dev\n',
-    '',
-)
+# The table's contents that hold a credential, and those that do not
+_NPMRC_WITH_TOKEN = [case['content'] for case in _NPMRC_CASES if case['refused']]
+_NPMRC_WITHOUT_TOKEN = [case['content'] for case in _NPMRC_CASES if not case['refused']]
 
 
 def _npmrc_refusal(entry):
@@ -900,36 +894,18 @@ def _npmrc_refusal(entry):
     )
 
 
-@pytest.mark.parametrize('content', _NPMRC_WITH_TOKEN)
-def test_npmrc_holds_token_finds_a_credential_on_any_line(content):
-    """``_authToken``, ``_auth`` or ``_password``, bare or registry-scoped, any case, commented or not (R469)."""
+def test_the_shared_npmrc_table_is_read():
+    """The table loads, holds both answers, and is not trimmed to nothing."""
+    assert len(_NPMRC_CASES) > 40
+    assert _NPMRC_WITH_TOKEN and _NPMRC_WITHOUT_TOKEN
+
+
+@pytest.mark.parametrize('case', _NPMRC_CASES, ids=lambda case: repr(case['content']))
+def test_npmrc_holds_token_answers_the_shared_table(case):
+    """npmrc_holds_token gives the table's answer for every content, read as npm's ini parser reads it."""
     from ai.account.file_store import npmrc_holds_token
 
-    assert npmrc_holds_token(content.encode('utf-8')) is True
-
-
-@pytest.mark.parametrize('content', _NPMRC_WITHOUT_TOKEN)
-def test_npmrc_holds_token_passes_plain_registry_config(content):
-    """An .npmrc with registry settings and no credential key is legitimate config (R469)."""
-    from ai.account.file_store import npmrc_holds_token
-
-    assert npmrc_holds_token(content.encode('utf-8')) is False
-
-
-@pytest.mark.parametrize(
-    'content, expected',
-    [
-        ('//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n', False),
-        ('_authToken = \t${NPM_TOKEN} \r\n', False),
-        ('//registry.npmjs.org/:_authToken=${NPM_TOKEN}x\n', True),
-        ('_authToken=$NPM_TOKEN\n', True),
-    ],
-)
-def test_npmrc_holds_token_passes_a_value_that_is_only_an_environment_reference(content, expected):
-    """``${NPM_TOKEN}`` alone, scoped or bare, holds no secret; anything more or other is a credential (R469)."""
-    from ai.account.file_store import npmrc_holds_token
-
-    assert npmrc_holds_token(content.encode('utf-8')) is expected
+    assert npmrc_holds_token(case['content'].encode('utf-8')) is case['refused']
 
 
 @pytest.mark.parametrize(
@@ -951,7 +927,7 @@ def test_is_npmrc_file_reads_the_name_as_the_env_rule_does(path, expected):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('content', _NPMRC_WITH_TOKEN)
+@pytest.mark.parametrize('content', _NPMRC_WITH_TOKEN, ids=repr)
 async def test_add_refuses_an_npmrc_holding_a_registry_credential(registry, content_store, content):
     """A zip whose .npmrc holds a credential is refused whole, naming the entry, before anything is stored (R469)."""
     conn = _FakeConn()
@@ -966,7 +942,7 @@ async def test_add_refuses_an_npmrc_holding_a_registry_credential(registry, cont
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('content', _NPMRC_WITHOUT_TOKEN)
+@pytest.mark.parametrize('content', _NPMRC_WITHOUT_TOKEN, ids=repr)
 async def test_add_accepts_an_npmrc_without_a_credential(registry, content_store, content):
     """A token-free .npmrc deploys and unpacks like any source file (R469)."""
     conn = _FakeConn()
@@ -986,7 +962,7 @@ def test_a_pipe_bundle_carrying_a_token_npmrc_is_refused_by_the_same_guard():
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, 'w') as archive:
         archive.writestr('docBrain.pipe', json.dumps({'project_id': 'docBrain', 'name': 'Doc Brain', 'components': []}))
-        archive.writestr('.npmrc', _NPMRC_WITH_TOKEN[0])
+        archive.writestr('.npmrc', '//registry.npmjs.org/:_authToken=npm_secret\n')
     with pytest.raises(ValueError, match=f'^{re.escape(_npmrc_refusal(".npmrc"))}$'):
         read_pipe_bundle(buffer.getvalue())
 

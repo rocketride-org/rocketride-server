@@ -126,16 +126,26 @@ _ENV_JSON_SUFFIX = '.env.json'
 # Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins (R469)
 _CREDENTIALS_FILE_NAMES = frozenset({'.dev.vars', '.netrc'})
 
-# A registry credential in an `.npmrc`: an `_authToken`, `_auth` or `_password` key on any line, bare or
-# under a registry scope (`//registry.npmjs.org/:_authToken=...`), in any case, commented out or not (R469).
-# A value that is exactly an environment reference (`${NPM_TOKEN}`, spaces or tabs around it, an optional `\r`
-# before the line ends) holds no secret and is not one. A line ends at `\n` or the end of the content only, so
-# every copy reads the same lines.
-_NPMRC_AUTH_LINE = re.compile(
-    rb'(?:^|[^A-Za-z0-9_])(?:_authtoken|_auth|_password)[ \t]*='
-    rb'(?![ \t]*\$\{[A-Za-z_][A-Za-z0-9_]*\}[ \t]*\r?(?:\n|\Z))',
-    re.IGNORECASE,
+# The whitespace npm's ini parser trims from a key and a value: JavaScript's String.prototype.trim set (tab, line
+# tabulation, form feed, the space separators, the line terminators and U+FEFF), spelled out so every copy of the
+# .npmrc check trims the same characters
+_INI_SPACE = (
+    '\t\n\x0b\x0c\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a'
+    '\u2028\u2029\u202f\u205f\u3000\ufeff'
 )
+
+# A line ini skips as a comment: whitespace, then `;` or `#`
+_INI_COMMENT = re.compile(f'[{_INI_SPACE}]*[;#]')
+
+# A section header line (`[name]`), which sets no key
+_INI_SECTION = re.compile(r'\[[^\]]*\]')
+
+# The credential keys of an `.npmrc`, matched against the last `:`-separated segment of a key
+# (`//registry.npmjs.org/:_authToken`), in any (ASCII) case
+_NPMRC_CREDENTIAL_KEY = re.compile(r'_authtoken|_auth|_password', re.IGNORECASE | re.ASCII)
+
+# A value that is exactly an environment reference, which npm fills in when it reads the file: it holds no secret
+_NPMRC_ENV_REFERENCE = re.compile(r'\$\{[A-Za-z_][A-Za-z0-9_]*\}')
 
 # The conventionally secret-free templates a project commits beside its .env files
 _ENV_FILE_TEMPLATES = frozenset({'.env.example', '.env.sample', '.env.template'})
@@ -271,18 +281,102 @@ def is_npmrc_file(path: str) -> bool:
     return False
 
 
+def _ini_unsafe(raw: str) -> tuple[Any, Optional[str]]:
+    """
+    A key or a value as npm's ini parser reads it (its ``unsafe``), and the text an inline comment hides.
+
+    The text is trimmed of :data:`_INI_SPACE`. Wrapped in a matching pair of ``"`` or ``'`` it is unquoted:
+    single quotes are dropped, then the text is JSON-parsed when it parses (so ``"\\u005fauth"`` reads
+    ``_auth``; a parse may give a non-string). Otherwise it ends at the first unescaped ``;`` or ``#`` (``\\;``,
+    ``\\#`` and ``\\\\`` are escapes, any other backslash stays) and is trimmed again.
+
+    Args:
+        raw: The key (the text before a line's first ``=``) or the value (the text after it).
+
+    Returns:
+        The text as read, and the text after an inline comment's marker, or None when there is none.
+    """
+    val = raw.strip(_INI_SPACE)
+    if val and val[0] == val[-1] and val[0] in '"\'':
+        if val[0] == "'":
+            val = val[1:-1]
+        try:
+            return json.loads(val), None
+        except (ValueError, RecursionError):
+            return val, None
+    out = []
+    escaped = False
+    for i, c in enumerate(val):
+        if escaped:
+            out.append(c if c in '\\;#' else '\\' + c)
+            escaped = False
+        elif c in ';#':
+            return ''.join(out).strip(_INI_SPACE), val[i + 1 :]
+        elif c == '\\':
+            escaped = True
+        else:
+            out.append(c)
+    if escaped:
+        out.append('\\')
+    return ''.join(out).strip(_INI_SPACE), None
+
+
+def _npmrc_read_line(line: str) -> tuple[bool, list[str]]:
+    """
+    Whether one ``.npmrc`` line, read as npm's ini parser reads it, sets a credential, and what its comments hide.
+
+    A section header or a line without a key before an ``=`` sets nothing. The key and the value are read by
+    :func:`_ini_unsafe`; a key ending ``[]`` (an array key) is read without it. The line sets a credential when
+    the key's last ``:``-separated segment is ``_authToken``, ``_auth`` or ``_password`` (any case) and the value
+    is anything but exactly ``${NAME}``.
+
+    Args:
+        line: One line, without its line break.
+
+    Returns:
+        Whether the line sets a credential, and the texts its inline comments hide, each to be read as a line:
+        a comment in the key hides the rest of the key and so keeps the line's value.
+    """
+    if _INI_SECTION.fullmatch(line):
+        return False, []
+    eq = line.find('=')
+    if eq < 1:
+        return False, []
+    key, key_comment = _ini_unsafe(line[:eq])
+    value, value_comment = _ini_unsafe(line[eq + 1 :])
+    hidden = [] if key_comment is None else [key_comment + line[eq:]]
+    if value_comment is not None:
+        hidden.append(value_comment)
+    if isinstance(key, str) and len(key) > 2 and key.endswith('[]'):
+        key = key[:-2]
+    credential = (
+        isinstance(key, str)
+        and _NPMRC_CREDENTIAL_KEY.fullmatch(key.rsplit(':', 1)[-1]) is not None
+        and not (isinstance(value, str) and _NPMRC_ENV_REFERENCE.fullmatch(value) is not None)
+    )
+    return credential, hidden
+
+
 def npmrc_holds_token(content: bytes) -> bool:
     """
     Whether an ``.npmrc``'s content holds a registry credential, which refuses the pack carrying it (R469).
 
-    A credential is an ``_authToken``, ``_auth`` or ``_password`` key on any
-    line, bare or under a registry scope
-    (``//registry.npmjs.org/:_authToken=...``), in any case, commented out or
-    not. A value that is exactly an environment reference (``${NPM_TOKEN}``,
-    spaces or tabs around it, an optional ``\\r`` before the line ends) holds
-    no secret and is not one; ``${NPM_TOKEN}x``, ``$NPM_TOKEN`` and a literal
-    value are. An ``.npmrc`` without one is plain registry config and packs.
-    The bytes are read as they are (no decoding), as the server's door reads them.
+    The content is read as npm reads it (UTF-8, its ini parser): lines split at
+    ``\\r`` and ``\\n``; a key is the text before a line's first ``=``, the
+    value the text after it; each is trimmed of every whitespace JavaScript's
+    ``trim`` drops (tab, form feed, vertical tab, NBSP, U+FEFF, the other
+    Unicode spaces), unquoted from a matching pair of ``"`` or ``'``, and cut
+    at an inline ``;`` or ``#`` comment; a key ending ``[]`` is an array key.
+    A credential is a key whose last ``:``-separated segment is
+    ``_authToken``, ``_auth`` or ``_password`` (any case), bare or under a
+    registry scope (``//registry.npmjs.org/:_authToken=...``), quoted or not.
+    A value that is exactly an environment reference after that reading
+    (``${NPM_TOKEN}``, ``"${NPM_TOKEN}"``, ``'${NPM_TOKEN}'``) holds no secret
+    and is not one; ``${NPM_TOKEN}x``, ``$NPM_TOKEN`` and a literal value are.
+    A commented-out credential ships in the file all the same, so a comment
+    line is read as a line without its markers, and the text an inline
+    comment hides is read as a line too (once; its own comments are not read
+    again). An ``.npmrc`` without one is plain registry config and packs.
     Mirrors the TypeScript ``npmrcHoldsToken`` and the server's
     ``npmrc_holds_token``.
 
@@ -292,7 +386,14 @@ def npmrc_holds_token(content: bytes) -> bool:
     Returns:
         True when a line sets one of the credential keys.
     """
-    return _NPMRC_AUTH_LINE.search(content) is not None
+    text = content.decode('utf-8', errors='replace')
+    for line in re.split(r'[\r\n]+', text):
+        if _INI_COMMENT.match(line):
+            line = line.lstrip(_INI_SPACE + ';#')
+        credential, hidden = _npmrc_read_line(line)
+        if credential or any(_npmrc_read_line(comment)[0] for comment in hidden):
+            return True
+    return False
 
 
 def _token_npmrc(files: list[tuple[str, str]]) -> Optional[str]:

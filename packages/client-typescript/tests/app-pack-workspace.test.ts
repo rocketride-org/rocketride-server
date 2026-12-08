@@ -372,27 +372,21 @@ describe('packAppSource .env refusal', () => {
 });
 
 describe('packAppSource .npmrc content check (R469)', () => {
-	// The same contents the Python SDK's packer and the server's deploy door are tested on.
-	const withToken = ['//registry.npmjs.org/:_authToken=npm_secret\n', '@acme:registry=https://npm.acme.dev/\n//npm.acme.dev/:_authToken=npm_secret\n', '_auth = dXNlcjpwYXNz\n', 'registry=https://r.example/\n//r.example/:username=dev\n//r.example/:_password=c2VjcmV0\n', '; an old token, commented out\n; //registry.npmjs.org/:_authToken=npm_old\n', 'registry=https://r.example/\r\n//r.example/:_AUTHTOKEN=npm_secret\r\n'];
-	const withoutToken = ['registry=https://registry.npmjs.org/\n', '@acme:registry=https://npm.acme.dev/\nalways-auth=true\nsave-exact=true\n', 'strict-ssl=false\nemail=dev@acme.dev\n', ''];
+	// The one table of .npmrc contents the Python SDK's packer and the server's deploy door are tested against too,
+	// so the copies cannot drift: quoted keys, Unicode whitespace, array keys, comments, environment references.
+	const npmrcTable = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../testdata/contracts/npmrc_content_cases.json'), 'utf8')) as { cases: Array<{ content: string; refused: boolean }> };
+	const withToken = npmrcTable.cases.filter((c) => c.refused).map((c) => c.content);
+	const withoutToken = npmrcTable.cases.filter((c) => !c.refused).map((c) => c.content);
 	const refusal = (name: string): string => `${name} holds a registry credential (_authToken, _auth or _password): uploads never include one. Remove the line, or remove the file or add it to .gitignore. Credentials live in Agent Connections.`;
 
-	it.each(withToken)('npmrcHoldsToken finds the credential in %j', (content) => {
-		expect(npmrcHoldsToken(new TextEncoder().encode(content))).toBe(true);
+	it('reads the shared .npmrc table', () => {
+		expect(npmrcTable.cases.length).toBeGreaterThan(40);
+		expect(withToken.length).toBeGreaterThan(0);
+		expect(withoutToken.length).toBeGreaterThan(0);
 	});
 
-	it.each(withoutToken)('npmrcHoldsToken passes the plain registry config %j', (content) => {
-		expect(npmrcHoldsToken(new TextEncoder().encode(content))).toBe(false);
-	});
-
-	// `${NPM_TOKEN}` alone, scoped or bare, holds no secret; anything more or other is a credential.
-	it.each<[string, boolean]>([
-		['//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n', false],
-		['_authToken = \t${NPM_TOKEN} \r\n', false],
-		['//registry.npmjs.org/:_authToken=${NPM_TOKEN}x\n', true],
-		['_authToken=$NPM_TOKEN\n', true],
-	])('npmrcHoldsToken reads an environment reference: %j is %s', (content, expected) => {
-		expect(npmrcHoldsToken(new TextEncoder().encode(content))).toBe(expected);
+	it.each(npmrcTable.cases)('npmrcHoldsToken answers the shared table for $content', ({ content, refused }) => {
+		expect(npmrcHoldsToken(new TextEncoder().encode(content))).toBe(refused);
 	});
 
 	it.each<[string, boolean]>([

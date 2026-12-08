@@ -89,15 +89,25 @@ const ENV_JSON_SUFFIX = '.env.json';
 const CREDENTIALS_FILE_NAMES = new Set(['.dev.vars', '.netrc']);
 
 /**
- * A registry credential in an `.npmrc`: an `_authToken`, `_auth` or `_password` key on any line, bare or under
- * a registry scope (`//registry.npmjs.org/:_authToken=...`), in any case, commented out or not (R469). A value
- * that is exactly an environment reference (`${NPM_TOKEN}`, spaces or tabs around it, an optional `\r` before
- * the line ends) holds no secret and is not one. A line ends at `\n` or the end of the content only (no `m`
- * flag, whose `$` would also end a line at `\r` or U+2028), so every copy reads the same lines. ASCII only: a
- * byte outside ASCII never decodes to an ASCII character, so the answer over the decoded text is the Python
- * copies' answer over the raw bytes.
+ * A line npm's ini parser skips as a comment: whitespace, then `;` or `#`. JavaScript's `\s` is the set
+ * `String.prototype.trim` drops, which ini trims keys and values of; the Python copies spell that set out.
  */
-const NPMRC_AUTH_LINE = /(?:^|[^A-Za-z0-9_])(?:_authtoken|_auth|_password)[ \t]*=(?![ \t]*\$\{[A-Za-z_][A-Za-z0-9_]*\}[ \t]*\r?(?:\n|$))/i;
+const INI_COMMENT = /^\s*[;#]/;
+
+/** A comment line's leading whitespace and markers. */
+const INI_COMMENT_MARKERS = /^[\s;#]+/;
+
+/** A section header line (`[name]`), which sets no key. */
+const INI_SECTION = /^\[[^\]]*\]$/;
+
+/**
+ * The credential keys of an `.npmrc`, matched against the last `:`-separated segment of a key
+ * (`//registry.npmjs.org/:_authToken`), in any (ASCII) case.
+ */
+const NPMRC_CREDENTIAL_KEY = /^(?:_authtoken|_auth|_password)$/i;
+
+/** A value that is exactly an environment reference, which npm fills in when it reads the file: it holds no secret. */
+const NPMRC_ENV_REFERENCE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/;
 
 /** The conventionally secret-free templates a project commits beside its `.env` files. */
 const ENV_FILE_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template']);
@@ -200,22 +210,104 @@ export function isNpmrcFile(path: string): boolean {
  * Whether an `.npmrc`'s content holds a registry credential, which refuses
  * the pack carrying it (R469).
  *
- * A credential is an `_authToken`, `_auth` or `_password` key on any line,
- * bare or under a registry scope (`//registry.npmjs.org/:_authToken=...`), in
- * any case, commented out or not. A value that is exactly an environment
- * reference (`${NPM_TOKEN}`, spaces or tabs around it, an optional `\r`
- * before the line ends) holds no secret and is not one; `${NPM_TOKEN}x`,
- * `$NPM_TOKEN` and a literal value are. An `.npmrc` without one is plain
- * registry config and packs. The pattern is ASCII only and UTF-8 decoding never turns
- * a non-ASCII byte into an ASCII character, so the answer is the one the
- * Python SDK and the server give over the raw bytes. Mirrors their
- * `npmrc_holds_token`.
+ * The content is read as npm reads it (UTF-8, its ini parser): lines split at
+ * `\r` and `\n`; a key is the text before a line's first `=`, the value the
+ * text after it; each is trimmed of every whitespace JavaScript's `trim`
+ * drops (tab, form feed, vertical tab, NBSP, U+FEFF, the other Unicode
+ * spaces), unquoted from a matching pair of `"` or `'`, and cut at an inline
+ * `;` or `#` comment; a key ending `[]` is an array key. A credential is a key
+ * whose last `:`-separated segment is `_authToken`, `_auth` or `_password`
+ * (any case), bare or under a registry scope
+ * (`//registry.npmjs.org/:_authToken=...`), quoted or not. A value that is
+ * exactly an environment reference after that reading (`${NPM_TOKEN}`,
+ * `"${NPM_TOKEN}"`, `'${NPM_TOKEN}'`) holds no secret and is not one;
+ * `${NPM_TOKEN}x`, `$NPM_TOKEN` and a literal value are. A commented-out
+ * credential ships in the file all the same, so a comment line is read as a
+ * line without its markers, and the text an inline comment hides is read as
+ * a line too (once; its own comments are not read again). An `.npmrc`
+ * without one is plain registry config and packs. Mirrors the Python SDK's
+ * and the server's `npmrc_holds_token`.
  *
  * @param content - The file's bytes.
  * @returns True when a line sets one of the credential keys.
  */
 export function npmrcHoldsToken(content: Uint8Array): boolean {
-	return NPMRC_AUTH_LINE.test(new TextDecoder().decode(content));
+	const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(content);
+	for (const raw of text.split(/[\r\n]+/)) {
+		const line = INI_COMMENT.test(raw) ? raw.replace(INI_COMMENT_MARKERS, '') : raw;
+		const [credential, hidden] = readNpmrcLine(line);
+		if (credential || hidden.some((comment) => readNpmrcLine(comment)[0])) return true;
+	}
+	return false;
+}
+
+/**
+ * Whether one `.npmrc` line, read as npm's ini parser reads it, sets a
+ * credential, and what its inline comments hide.
+ *
+ * A section header or a line without a key before an `=` sets nothing. The
+ * key and the value are read by iniUnsafe; a key ending `[]` (an array key)
+ * is read without it. The line sets a credential when the key's last
+ * `:`-separated segment is `_authToken`, `_auth` or `_password` (any case)
+ * and the value is anything but exactly `${NAME}`.
+ *
+ * @param line - One line, without its line break.
+ * @returns Whether the line sets a credential, and the texts its inline comments hide, each to be read as a
+ *   line: a comment in the key hides the rest of the key and so keeps the line's value.
+ */
+function readNpmrcLine(line: string): [boolean, string[]] {
+	if (INI_SECTION.test(line)) return [false, []];
+	const eq = line.indexOf('=');
+	if (eq < 1) return [false, []];
+	const [keyRead, keyComment] = iniUnsafe(line.slice(0, eq));
+	const [value, valueComment] = iniUnsafe(line.slice(eq + 1));
+	const hidden = keyComment === null ? [] : [keyComment + line.slice(eq)];
+	if (valueComment !== null) hidden.push(valueComment);
+	const key = typeof keyRead === 'string' && keyRead.length > 2 && keyRead.endsWith('[]') ? keyRead.slice(0, -2) : keyRead;
+	const credential = typeof key === 'string' && NPMRC_CREDENTIAL_KEY.test(key.split(':').pop() ?? '') && !(typeof value === 'string' && NPMRC_ENV_REFERENCE.test(value));
+	return [credential, hidden];
+}
+
+/**
+ * A key or a value as npm's ini parser reads it (its `unsafe`), and the text
+ * an inline comment hides.
+ *
+ * The text is trimmed. Wrapped in a matching pair of `"` or `'` it is
+ * unquoted: single quotes are dropped, then the text is JSON-parsed when it
+ * parses (so `"_auth"` reads `_auth`; a parse may give a non-string).
+ * Otherwise it ends at the first unescaped `;` or `#` (`\;`, `\#` and `\\`
+ * are escapes, any other backslash stays) and is trimmed again.
+ *
+ * @param raw - The key (the text before a line's first `=`) or the value (the text after it).
+ * @returns The text as read, and the text after an inline comment's marker, or null when there is none.
+ */
+function iniUnsafe(raw: string): [unknown, string | null] {
+	let val = raw.trim();
+	if (val.length > 0 && val[0] === val[val.length - 1] && (val[0] === '"' || val[0] === "'")) {
+		if (val[0] === "'") val = val.slice(1, -1);
+		try {
+			return [JSON.parse(val), null];
+		} catch {
+			return [val, null];
+		}
+	}
+	let out = '';
+	let escaped = false;
+	for (let i = 0; i < val.length; i++) {
+		const c = val[i];
+		if (escaped) {
+			out += '\\;#'.includes(c) ? c : `\\${c}`;
+			escaped = false;
+		} else if (c === ';' || c === '#') {
+			return [out.trim(), val.slice(i + 1)];
+		} else if (c === '\\') {
+			escaped = true;
+		} else {
+			out += c;
+		}
+	}
+	if (escaped) out += '\\';
+	return [out.trim(), null];
 }
 
 /**
