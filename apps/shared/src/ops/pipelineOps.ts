@@ -68,6 +68,28 @@ export interface IPublishOutcome {
 	conversion?: Array<{ id?: string; message: string }>;
 }
 
+/**
+ * The outcome a host answers for a publish, from the reply's `conversion`: its notices, nothing else.
+ *
+ * The publish has already succeeded when this runs, so it never throws: a
+ * `conversion` that is not an array counts as no notices, and an entry with
+ * no string message is passed over.
+ *
+ * @param conversion - The reply's `conversion`, whatever it holds.
+ * @returns The notices, each its `message` and its `id` when it is a string; `{}` when there are none.
+ */
+export function publishOutcomeOf(conversion: unknown): IPublishOutcome {
+	if (!Array.isArray(conversion)) return {};
+	const notices: Array<{ id?: string; message: string }> = [];
+	for (const entry of conversion) {
+		if (entry === null || typeof entry !== 'object') continue;
+		const { id, message } = entry as { id?: unknown; message?: unknown };
+		if (typeof message !== 'string') continue;
+		notices.push({ ...(typeof id === 'string' ? { id } : {}), message });
+	}
+	return notices.length > 0 ? { conversion: notices } : {};
+}
+
 /** The pipeline editor's host-verb op map. */
 export interface PipelineHostOpMap extends ShellOpMap {
 	/** The document's full boot state (see {@link PipelineLoadPayload}). */

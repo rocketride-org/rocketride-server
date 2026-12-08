@@ -49,7 +49,7 @@ import type { Documents, PipelineConfig } from 'shell';
 // canvas bundles into THIS app, not the shell's eager shared chunk.
 import { PipelineEditor } from 'shared/tools/pipelines/PipelineEditor';
 import type { IPipelineEditorHost } from 'shared/tools/pipelines/PipelineEditor';
-import type { IPublishOutcome } from 'shared/ops/pipelineOps';
+import { publishOutcomeOf, type IPublishOutcome } from 'shared/ops/pipelineOps';
 import { mintEndpointKey } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
 import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
 import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
@@ -667,7 +667,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 				...(deployTo ? { deployTo } : {}),
 			});
 			// Only the conversion notices go on to the panel, nothing else of the reply.
-			return result.conversion ? { conversion: result.conversion.map(({ id, message }) => ({ ...(id !== undefined ? { id } : {}), message })) } : {};
+			return publishOutcomeOf(result.conversion);
 		},
 		[client, pipeline, filename]
 	);

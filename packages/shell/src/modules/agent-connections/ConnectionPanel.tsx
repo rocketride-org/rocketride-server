@@ -299,6 +299,8 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 		// The named buckets kept aside start again from what the server holds, as when the form opened
 		namedScopes.current = keptScopes([], freshConfig.scopes);
 		setBaseline({ name: fresh.name, config: freshConfig, connection: fresh });
+		// The form restarts with the reload, so it cannot show a held secret as removed while the draft reads clean
+		if (draftHeld !== null) setFormEpoch((epoch) => epoch + 1);
 		setDraftHeld(null);
 		setName(fresh.name);
 		setConfig(freshConfig);

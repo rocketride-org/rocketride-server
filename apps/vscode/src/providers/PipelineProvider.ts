@@ -56,7 +56,7 @@ import { renderWebviewHtml } from './toolhost/frameworkProvider';
 // Deep import on purpose — ext-host-safe .ts leaf (see busHost.ts).
 import { registerOpHandlers } from 'shell/src/ops/busOps';
 import type { OpImplTable } from 'shell/src/ops/busOps';
-import type { PipelineHostOpMap, PipelineLoadPayload } from 'shared/ops/pipelineOps';
+import { publishOutcomeOf, type PipelineHostOpMap, type PipelineLoadPayload } from 'shared/ops/pipelineOps';
 
 // =============================================================================
 // CONSTANTS
@@ -408,7 +408,7 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 					...(p.deployTo ? { deployTo: p.deployTo } : {}),
 				});
 				// Only the conversion notices go back to the webview, nothing else of the reply.
-				return result.conversion ? { conversion: result.conversion.map(({ id, message }) => ({ ...(id !== undefined ? { id } : {}), message })) } : {};
+				return publishOutcomeOf(result.conversion);
 			},
 			'host.pipeline.contentSet': async (p) => {
 				const editorState = stateFor(p.doc);

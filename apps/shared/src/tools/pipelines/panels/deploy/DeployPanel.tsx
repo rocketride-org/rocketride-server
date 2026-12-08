@@ -43,14 +43,13 @@ import { Button } from 'shell';
 import { Modal } from 'shell';
 import { ConfirmDialog } from 'shell';
 import { Card } from 'shell';
-import { Banner } from 'shell';
 import { InputField } from 'shell';
 import { formatTime, formatDayTime } from 'shell';
 import { buttonize } from 'shared/utils/buttonize';
 import { SaveDroppedError } from 'shared/modules/vfs/stagedFileSystem';
 import type { IPublishOutcome } from 'shared/ops/pipelineOps';
 import { createLatestGate } from 'shared/utils/latestGate';
-import { DeleteVersionMark, PublishToDialog, ServingStateWord, VersionCardActions, VersionStateBadge, newestSubmittableOf, versionCardActionsOf } from 'shared/components/deploy';
+import { DeleteVersionMark, PublishNotices, PublishToDialog, ServingStateWord, VersionCardActions, VersionStateBadge, newestSubmittableOf, publishNoticesOf, versionCardActionsOf } from 'shared/components/deploy';
 import { pinStatusOf, versionBadgeOf } from '../../../appdev/servingStatus';
 import { audienceOfTarget, publishTargetsOf, rowOfTarget, servingOf, whereLiveRungsOf } from './whereLive';
 import type { IWhereLiveRung } from './whereLive';
@@ -565,22 +564,7 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 				{versions.length === 0 && !loading && <div style={{ ...commonStyles.empty, minWidth: 240 }}>No published versions yet</div>}
 			</div>
 			{error && !publishOpen && pickerVersion === null && !pendingDeploy && <div style={S.errorText}>{error}</div>}
-			{publishNotices.length > 0 && (
-				<div style={{ marginTop: 10 }}>
-					<Banner variant="warning">
-						<ul style={{ margin: 0, paddingLeft: 18 }}>
-							{publishNotices.map((message, index) => (
-								<li key={index}>{message}</li>
-							))}
-						</ul>
-						<div style={{ marginTop: 8 }}>
-							<Button variant="ghost" small onClick={() => setPublishNotices([])}>
-								Dismiss
-							</Button>
-						</div>
-					</Banner>
-				</div>
-			)}
+			<PublishNotices notices={publishNotices} onDismiss={() => setPublishNotices([])} />
 
 			{/* ── Where live (one row per rung: header + per-source rows) ── */}
 			{rungs.length > 0 && (
@@ -714,7 +698,7 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 										if (requiresSave && onSaveDocument) await onSaveDocument();
 										setPublishNotices([]);
 										const outcome = await onPublish(publishComment.trim());
-										setPublishNotices(outcome?.conversion?.map((notice) => notice.message) ?? []);
+										setPublishNotices(publishNoticesOf(outcome));
 									})
 								}
 							>
