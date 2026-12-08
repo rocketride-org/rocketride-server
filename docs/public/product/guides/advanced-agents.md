@@ -67,7 +67,7 @@ An agent's memory node and a conversation's history are different things:
 
 | What you need | How | Lasts |
 | --- | --- | --- |
-| **Working memory** while the agent answers one question | [`memory_internal`](/nodes/memory_internal), the memory node `agent_rocketride` requires | One question; cleared when the answer is sent |
+| **Working memory** while the agent answers one question | [`memory_internal`](/nodes/memory_internal), the memory node `agent_rocketride` requires | One question; the run tries to clear it when the answer is sent (a failed delete is logged and the value stays) |
 | **Conversation history** across messages | Send earlier messages with each question (`Question.history`). The chat page sends the current question and up to five earlier messages with each question | As long as the caller keeps the history |
 | **Facts recalled across many chats** | [`tool_mem0`](/nodes/tool_mem0): the agent calls remember and recall tools | Stored in Mem0; requires a Mem0 account |
 
@@ -79,7 +79,9 @@ application and send it with each question; see
 carry chat history yet.
 
 Send only the history the agent needs: every message in it is sent to the LLM
-on every planning step.
+on every planning step. If a [`context_optimizer`](/nodes/context_optimizer)
+node runs before the agent, the agent gets the history that node leaves, which
+can be shorter.
 
 ## Guardrails in agent pipelines
 

@@ -24,8 +24,9 @@ framework code.
 | `agent_deepagent_subagent` | A specialist the Deep Agent can delegate to; not runnable alone | No | Yes | No |
 
 Only `agent_rocketride` has a memory port. No agent node keeps anything between
-questions. `agent_rocketride`'s memory holds tool results only while it answers
-one; see [How agents run](/concepts/how-agents-run).
+questions. `agent_rocketride`'s memory holds tool results while it answers one.
+When the run ends it tries to delete them; a delete that fails is logged and
+leaves that result in the memory node. See [How agents run](/concepts/how-agents-run).
 
 ## CrewAI
 
@@ -35,9 +36,10 @@ CrewAI comes as three separate nodes: `agent_crewai`, `agent_crewai_manager` and
 - **Agent (`agent_crewai`):** for each question it builds a one-agent crew and
   sends the result to `answers`.
 - **Manager (`agent_crewai_manager`):** collects the Subagent nodes wired to
-  it and builds a hierarchical crew. The Manager's LLM then combines the
-  Subagents' outputs into the answer. It stops with an error if no Subagent is
-  connected.
+  it and builds a hierarchical crew. With two or more Subagent outputs, the
+  Manager's LLM combines them into the answer; if that call fails or returns
+  nothing, the answer is the outputs joined. A single output is returned as is.
+  It stops with an error if no Subagent is connected.
 - **Subagent (`agent_crewai_subagent`):** a specialist with its own role, goal,
   backstory, LLM and tools. It is driven by the Manager, never by a question lane.
 

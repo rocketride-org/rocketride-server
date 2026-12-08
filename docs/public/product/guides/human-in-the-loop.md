@@ -1,6 +1,6 @@
 ---
 title: Human Approval and Review Loops
-description: What works today for approvals and review loops, and what does not. The pause lives in your application; inside a run, an agent can be forced to pass a check before it answers.
+description: What works today for approvals and review loops, and what does not. The pause lives in your application; inside a run, a `verify_tool` check can hold an agent's `done` answer until the check passes after its last change, but the agent still answers at `max_waves`.
 ---
 
 # Human approval and review loops
@@ -85,8 +85,11 @@ Proposed: {"action": "issue_refund", "amount_usd": 45, "order_id": "A-1001", "re
 Approve? [y/N] Rejected. Nothing ran.
 ```
 
-The model key is not part of the pipeline: add an Anthropic connection in
-Settings > Agent Connections and choose it for the `llm_1` node.
+The model key is not part of the pipeline. Before the first run, call
+`await client.validate(pipeline=PIPELINE)`: the first result reports that
+`llm_1` needs a connection, which is expected. Add an Anthropic connection in
+Settings > Agent Connections, choose it for the `llm_1` node, validate again,
+then run the example.
 
 The example stops the pipeline before it asks the person, because the decision
 does not need it. A pipeline started with `use()` stops by itself after its idle

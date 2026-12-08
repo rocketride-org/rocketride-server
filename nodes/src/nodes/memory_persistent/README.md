@@ -1,13 +1,13 @@
 # memory_persistent
 
-Experimental: a `Question` has no metadata field today, so no `session_id`
-reaches the node and it stores nothing. To continue a conversation, send the
-history with each question.
-
 A RocketRide filter node designed to carry session memory across pipeline work
 by `session_id`. Do not pick it for conversation memory until questions can
 carry a `session_id`; use `memory_internal` for temporary, instance-scoped agent
 scratch space.
+
+Experimental: a `Question` has no metadata field today, so no `session_id`
+reaches the node and it stores nothing. To continue a conversation, send the
+history with each question.
 
 ## About Redis
 

@@ -33,7 +33,9 @@ conversation history) on every call. Costs scale with context size:
   `limit`, not a store node config field.
 - **Conversation history**: every message you send as history goes to the LLM
   on every call, so it grows each turn. Cap it in your application (the chat
-  page sends the current question and up to five earlier messages).
+  page sends the current question and up to five earlier messages). A
+  `context_optimizer` node placed before the LLM can shorten the history it
+  forwards.
 - **Model selection**: larger models (GPT-5, Claude Opus) cost more per token.
   Use them for reasoning-heavy tasks; use smaller models for classification and
   extraction where a cheaper model performs just as well.

@@ -133,7 +133,7 @@ What the agent remembers depends on where the memory lives:
 
 | What you want | How it works today |
 | --- | --- |
-| Keep tool results while answering one question | The agent's memory node (`memory_internal`) does this. The run deletes what it stored there when the answer is sent. |
+| Keep tool results while answering one question | The agent's memory node (`memory_internal`) does this. When the run ends, it tries to delete what it stored there. A delete that fails is logged, and that value stays in the node. |
 | Continue a conversation | Send the earlier messages with each question as history (below). The engine does not keep the conversation between messages. |
 | Chat in the chat page (the chat source in VS Code or a browser) | The page sends the current question and up to five earlier messages as history with each question. |
 | Remember across separate chats or after a restart | Keep the history in your application and send it with each question, or let the agent keep notes with a tool (below). The engine has no built-in conversation store yet. |
