@@ -364,7 +364,7 @@ export class ConnectionManager extends EventEmitter {
 	 * Auth resolution strategy (in priority order):
 	 *   1. Cloud mode -> OAuth token from CloudAuthProvider
 	 *   2. On-prem mode -> API key from secure storage
-	 *   3. Docker -> configured API key, else CONTAINER_APIKEY (the key the container is started with)
+	 *   3. Docker -> always CONTAINER_APIKEY, the key the extension starts the container with (docker mode has no key setting)
 	 *   4. Local/service -> default key (self-hosted, loopback only)
 	 *
 	 * @param uri - The WebSocket URI to connect to (from EngineManager 'ready' event).
