@@ -81,8 +81,12 @@ export ROCKETRIDE_APIKEY=rr_local
 rocketride validate ./chat.pipe
 ```
 
+The first `validate` reports the file as `invalid` with
+`"llm_1" (openai: no connection chosen ...)` and exits with status 1. That is
+expected: it still records what the pipeline needs.
+
 Add an OpenAI connection in Settings > Agent Connections and choose it for the
-`llm_openai` node, then start it:
+`llm_openai` node, validate again (it now reports `valid`), then start it:
 
 ```bash
 rocketride start --pipeline ./chat.pipe
@@ -151,7 +155,9 @@ fields left out:
 A webhook call is one HTTP request and one answer: the reply to the `POST`
 carries the pipeline's result. A webhook call is not retried or deduplicated by RocketRide:
 if your caller retries, the pipeline processes the body again. An error inside the
-pipeline is reported in the body of that reply, not delivered later. Each
+pipeline is reported in the body of that reply, not delivered later: the object
+gets an `error` key and still has `"status": "OK"`, so check for `error`, not
+`status`. Each
 result list under `body` has one entry per result the response node collected.
 
 ## Use the Chat UI variant

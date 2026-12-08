@@ -36,7 +36,7 @@ environment:
 | Variable | RocketRide Cloud | Local engine |
 | --- | --- | --- |
 | `ROCKETRIDE_URI` | `wss://api.rocketride.ai` | `ws://localhost:5565` |
-| `ROCKETRIDE_APIKEY` | your `rr_` API key | the key the engine was started with |
+| `ROCKETRIDE_APIKEY` | your `rr_` API key | the key in the engine's `RR_APIKEY`; an engine started without `RR_APIKEY` accepts any non-empty value |
 
 ```bash
 export ROCKETRIDE_URI=wss://api.rocketride.ai
@@ -96,10 +96,9 @@ OpenAI:
 ```
 
 The two files differ only in the model node: `provider` and `profile`, and the
-connection you choose for it. `profile` picks the model; the profile names for
-each provider are on the [`llm_anthropic`](/nodes/llm_anthropic) and
-[`llm_openai`](/nodes/llm_openai) node pages. Keep `"source": "in"`: the webhook has an empty config, so the
-engine cannot work out the source by itself.
+connection you choose for it. `profile` picks the model. Keep `"source": "in"`:
+the webhook has an empty config, so the engine cannot work out the source by
+itself.
 
 Validate the file before the first run. Validating records which connection
 each node needs, so the pipeline then appears in Settings > Agent Connections:
@@ -108,10 +107,15 @@ each node needs, so the pipeline then appears in Settings > Agent Connections:
 rocketride validate agent.pipe
 ```
 
+The first `validate` reports `agent.pipe: invalid` with
+`"llm" (anthropic: no connection chosen ...)` and exits with status 1. That is
+expected: it still records what the pipeline needs.
+
 Refresh Settings > Agent Connections and choose your connection for the
 pipeline's `llm` node. A run whose model node has no connection chosen is
 refused (`TASK_AUTH_REQUIRED`). If you switch `agent.pipe` to the other
-provider, validate it again before you choose the new connection.
+provider, validate it again before you choose the new connection. Once the
+connection is chosen, `validate` reports `valid`; then run the script.
 
 ## The script
 
@@ -149,7 +153,9 @@ carries `result_types` (result key to lane type) and, when the object has them,
 
 The same program with the TypeScript SDK (`npm install rocketride`). The client
 reads `ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY` and the other `ROCKETRIDE_*`
-variables from `process.env`; it does not read `.env` files.
+variables from `process.env`; it does not read `.env` files. The code uses
+top-level `await`, which needs an ES module: save it as `agent.ts` and run it
+with `npx tsx agent.ts`, or save it as `agent.mts`.
 
 ```typescript
 import { RocketRideClient, Question } from 'rocketride';

@@ -154,7 +154,12 @@ export ROCKETRIDE_APIKEY=rr_local
 rocketride validate ./rag.pipe
 ```
 
-Choose the Qdrant and OpenAI connections described above, then start it:
+The first `validate` reports the file as `invalid`, names each node that has no
+connection, such as `"llm_1" (openai: no connection chosen ...)`, and exits with
+status 1. That is expected: it still records what the pipeline needs.
+
+Choose the Qdrant and OpenAI connections described above, validate again (it
+now reports `valid`), then start it:
 
 ```bash
 rocketride start --pipeline ./rag.pipe

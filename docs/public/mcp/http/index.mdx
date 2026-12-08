@@ -14,80 +14,43 @@ run. Connect an AI assistant to it and the assistant can **build, validate, run,
 and observe** RocketRide pipelines, manage deployments, and read your account
 file store.
 
-## Endpoint and key
+## Endpoint
 
 ```text
 https://api.rocketride.ai/mcp
-```
-
-Send a RocketRide API key (`rr_...`) as a bearer token, or sign in with OAuth
-from a client that can open a browser:
-
-```text
-Authorization: Bearer rr_...
 ```
 
 Self-hosted engines serve the same endpoint automatically at
 `http://<host>:5565/mcp` as soon as the engine is up (see
 [Self-hosting](/connect/mcp/http/self-hosting)).
 
-## Connect from a coding agent
-
-Create a key on the **API Keys** page of your account in the RocketRide web
-app and export it as `ROCKETRIDE_APIKEY`. Then add the server.
-
-Claude Code:
-
-```bash
-claude mcp add --transport http rocketride https://api.rocketride.ai/mcp \
-  --header "Authorization: Bearer $ROCKETRIDE_APIKEY"
-```
-
-Cursor, in `~/.cursor/mcp.json`. Cursor reads the variable from the environment it starts with, so set it in your shell profile (for example `~/.zshrc`) and restart Cursor, or start Cursor from the terminal where you exported it:
-
-```json
-{
-  "mcpServers": {
-    "rocketride": {
-      "url": "https://api.rocketride.ai/mcp",
-      "headers": {
-        "Authorization": "Bearer ${env:ROCKETRIDE_APIKEY}"
-      }
-    }
-  }
-}
-```
-
-Codex, in `~/.codex/config.toml`:
-
-```toml
-[mcp_servers.rocketride]
-url = "https://api.rocketride.ai/mcp"
-bearer_token_env_var = "ROCKETRIDE_APIKEY"
-```
-
-Ask the agent "Which RocketRide components can I use?" to check: it should
-call `list_components`. OAuth sign-in and other clients are on
-[Connect a client](/connect/mcp/http/connect). The
-[coding-agents start page](/quickstart/coding-agents) also covers a local
-engine, the CLI and the SDKs.
-
-Then ask it to build an agent, for example: "Build a RocketRide pipeline with an agent
-that answers support tickets with Claude, then validate it and run it." The agent
-writes the `.pipe` file, checks it with `validate_pipeline` and runs it with
-`run_pipeline`. To start from a tested agent instead, see
-[Agent Templates](/examples/agent-templates).
-Running it needs an Anthropic connection in Settings > Agent Connections, chosen for the model node; the agent can call `list_integrations` to check it and get the setup steps.
-
 ## Authentication
 
 Claude, ChatGPT, Cursor and VS Code sign in with OAuth. The first connection
 opens a browser sign-in, and users without a RocketRide account can sign up from
 the same screen. Scripts, CI jobs and clients that cannot open a browser send a
-RocketRide API key instead: `Authorization: Bearer rr_...`.
+RocketRide API key (`rr_...`) as a bearer token instead:
+
+```text
+Authorization: Bearer rr_...
+```
 
 No other credential is accepted on this endpoint. Setup steps
 for each client are on [Connect a client](/connect/mcp/http/connect).
+
+## Connect from a coding agent
+
+The commands for Claude Code, Cursor and Codex, with the API key from your
+shell, are on the [coding-agents start page](/quickstart/coding-agents#connect-to-the-hosted-mcp-server),
+which also covers a local engine, the CLI and the SDKs. Ask the agent "Which
+RocketRide components can I use?" to check: it should call `list_components`.
+
+Then ask it to build an agent, for example: "Build a RocketRide pipeline with an agent
+that answers support tickets with Claude, then validate it and run it." The agent
+writes the `.pipe` file, checks it with `validate_pipeline` and runs it with
+`run_pipeline`. Running it needs an Anthropic connection in Settings > Agent Connections, chosen for the model node; the agent can call `list_integrations` to check it and get the setup steps.
+To start from a tested agent instead, see
+[Agent Templates](/examples/agent-templates).
 
 ## What you can do
 
