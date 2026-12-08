@@ -63,8 +63,28 @@ def test_a_listed_type_carries_its_fields_and_none_of_the_proxys_members():
         'label': 'Qdrant',
         'description': 'A Qdrant server.',
         'fields': RESOLVED['properties'],
+        'scopePatterns': True,
     }
     assert not {'origin', 'auth', 'allow', 'tls', 'test', 'defaultPort'} & set(entry)
+
+
+def test_a_type_with_a_scopes_field_is_listed_as_taking_patterns():
+    """The connection screens offer "every bucket" (``*``) and read a pattern's grants by this member."""
+    entry = catalogue.listing_entry(
+        's3',
+        {'properties': [{'name': 'buckets', 'path': 'scopes', 'type': 'array'}]},
+    )
+
+    assert entry['scopePatterns'] is True
+
+
+def test_a_type_without_a_scopes_field_is_not_listed_as_taking_patterns():
+    entry = catalogue.listing_entry(
+        'openai',
+        {'properties': [{'name': 'apikey', 'path': 'apikey', 'type': 'string', 'secret': True}]},
+    )
+
+    assert 'scopePatterns' not in entry
 
 
 def test_a_listed_types_fields_are_copies():
@@ -75,6 +95,7 @@ def test_a_listed_types_fields_are_copies():
 
 
 def test_a_listed_type_is_its_form_and_nothing_an_older_answer_carries_beside_it():
+    """An older answer's own ``scopePatterns`` is not read: the member follows the scopes field alone."""
     entry = catalogue.listing_entry('s3', {'scopePatterns': True, 'origin': '$endpoint', 'properties': []})
     assert set(entry) == {'type', 'label', 'description', 'fields'}
 

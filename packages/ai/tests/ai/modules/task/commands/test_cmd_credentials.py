@@ -599,7 +599,7 @@ async def test_types_lists_each_type_with_its_label_and_fields_and_never_where_i
 
     by_type = {kind['type']: kind for kind in body['types']}
     qdrant = by_type['qdrant']
-    assert set(qdrant) == {'type', 'label', 'description', 'fields', 'sendingFields'}
+    assert set(qdrant) == {'type', 'label', 'description', 'fields', 'sendingFields', 'scopePatterns'}
     assert qdrant['label'] == 'Qdrant' and qdrant['description']
     # The fields an edit of which needs the key again, the very list update reads: every non-secret field but scopes
     assert qdrant['sendingFields'] == ['caCertificate', 'url']
@@ -617,7 +617,11 @@ async def test_types_lists_each_type_with_its_label_and_fields_and_never_where_i
         'region',
         'verifyCertificate',
     ]
-    assert not [kind['type'] for kind in body['types'] if 'scopePatterns' in kind]
+    # A type with a scopes field takes patterns there (the screens' "every bucket"); no other type carries the member
+    assert by_type['qdrant']['scopePatterns'] is True and 'scopePatterns' not in by_type['openai']
+    assert [kind['type'] for kind in body['types'] if 'scopePatterns' in kind] == [
+        kind['type'] for kind in body['types'] if any(field.get('path') == 'scopes' for field in kind['fields'])
+    ]
     # Where a credential is sent and what it may reach stay on the server
     # (no type's member: a description may well say "authentication")
     assert not [kind['type'] for kind in body['types'] if {'auth', 'allow', 'deny', 'origin'} & set(kind)]
