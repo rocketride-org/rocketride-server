@@ -122,10 +122,15 @@ def _replayable(request: Dict[str, Any]) -> bool:
         request: The headers and body of a request, as ``httpx.Client.request`` takes them.
 
     Returns:
-        True when every file part, and any raw content, is bytes, text or a seekable file.
+        True when every file part, and any raw content, is bytes, text or a seekable file, and any data
+        is a form mapping (encoded again from its values on every send).
     """
     content = request.get('content')
     if content is not None and not isinstance(content, (bytes, str)):
+        return False
+    # A data body that is not a form mapping (a generator, an iterator, a file) is a stream the first send read
+    data = request.get('data')
+    if data is not None and not isinstance(data, (Mapping, bytes, str)):
         return False
     files = request.get('files') or {}
     # Any mapping of name to part (a UserDict too), else (name, part) pairs, as httpx takes them
