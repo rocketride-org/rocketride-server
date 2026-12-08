@@ -54,11 +54,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import ssl
 import uuid
 from typing import Any, Dict, Optional
 
-import certifi
 import httpx
 from rocketlib import IGlobalBase, debug
 
@@ -93,8 +91,10 @@ class IGlobal(IGlobalBase):
         gates, which are the node's settings: every other setting is a
         per-call parameter.
         """
-        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
+        # roots, the server's outbound CA and the connection's own CA
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import ssl_context
 
         cfg = self.config
 
@@ -114,12 +114,9 @@ class IGlobal(IGlobalBase):
         # one of Hotdata's alternate environments its address and private CA
         creds = self.server.credentials('hotdata')
         fields = creds.fields
-        verify: Any = True
-        if fields.get('caCertificate'):
-            # The connection's CA is trusted beside the usual roots (certifi's, which httpx otherwise uses), never
-            # instead of them
-            verify = ssl.create_default_context(cafile=certifi.where())
-            verify.load_verify_locations(cadata=fields['caCertificate'])
+        # The usual roots (certifi's, which httpx otherwise uses), the server's outbound CA and the connection's
+        # own CA beside them, never instead of them
+        verify = ssl_context(extra_pem=str(fields.get('caCertificate') or ''))
 
         # Step 3: the clients. The API client sends the key and workspace to
         # the connection's Hotdata API; the upload client PUTs to the storage
