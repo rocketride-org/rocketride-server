@@ -561,8 +561,10 @@ def test_a_split_in_gathered_chunks_is_reserved_first_and_its_refusal_gives_the_
 ):
     # One tag map around many: its own wrap splits a chunk gathered while the many were written, which keeps two more
     # strs to the row's end, so they are asked for first (2 * _CHUNK_BYTES). Refused there, the writer's row is
-    # dropped, all it was granted is given back in one step (all but a byte), and the old path answers the row
-    text = '{"$date": ' + _tag_maps(200) + '}'
+    # dropped, all it was granted is given back in one step (a settle of one byte more, keeping that byte), and the
+    # old path answers the row. Enough maps that the writer's steps up to the split stay within the old path's bound,
+    # past which it asks for nothing (200 maps' bound is under its 64 KiB growth step)
+    text = '{"$date": ' + _tag_maps(1000) + '}'
     step = 2 * agtype_json._CHUNK_BYTES
     asked: List[int] = []
     row = agtype_json.row_json(
@@ -593,7 +595,7 @@ def test_a_split_in_gathered_chunks_is_reserved_first_and_its_refusal_gives_the_
     rows, _ = graph._collect_rows(fetch, _plan(['c']), 10, raw=True, shaping=shaping)
     refused = calls.index((step, 0))
     granted = sum(bound for bound, _ in calls[:refused])
-    assert all(cost == 0 for _, cost in calls[:refused]) and calls[refused + 1] == (granted, 1), calls
+    assert all(cost == 0 for _, cost in calls[:refused]) and calls[refused + 1] == (granted + 1, 1), calls
     assert decoded == [1] and ('reply', bytes(rows[0])) == old
 
 
@@ -661,6 +663,28 @@ def test_a_row_of_many_one_key_tag_maps_holds_no_more_than_it_reserved(shape):
     reserved, held, row = _reserved_and_held(['c'], [text])
     assert held <= reserved + 64 * 1024, (shape, reserved, held)
     assert bytes(row).startswith(b'{"c":[{"$object":{"$date":')
+
+
+#: Maps of one long key beside a short one: a map keeps its first keys to its end (to find a repeated one) and its last
+#: key's UTF-8 (AGE's order)
+_LONG_KEYS = {
+    'a short key, then a long ASCII key': '{"a": 1, "' + 'k' * (4 * MIB) + '": 2}',
+    'a long ASCII key, then a short key': '{"' + 'k' * (4 * MIB) + '": 1, "b": 2}',
+    'a short key, then a long CJK key': '{"a": 1, "' + '中' * MIB + '": 2}',
+    'one long CJK key': '{"' + '中' * MIB + '": [1]}',
+}
+
+
+@pytest.mark.parametrize('shape', sorted(_LONG_KEYS))
+def test_a_long_key_in_a_map_holds_no_more_than_was_reserved(shape):
+    # A pair run's text, its pieces and their join were reserved (three times its text), while the run's long key was
+    # also kept by its map and its UTF-8 too: {"a": 1, "<8 MiB key>": 2} held 40 MiB on 24 reserved. A key past
+    # _PAIR_KEY is now written as a token of its own, and a key's UTF-8 is reserved beside its text and its kept value
+    # (a CJK key held 7 bytes a character on 6 reserved)
+    text = _LONG_KEYS[shape]
+    reserved, held, row = _reserved_and_held(['c'], [text])
+    assert held <= reserved + 64 * 1024, (shape, reserved, held)
+    assert _old(['c'], [text]) == ('reply', bytes(row))
 
 
 @pytest.mark.parametrize(
@@ -810,6 +834,43 @@ def test_a_wait_that_runs_out_for_the_writers_larger_reservation_leaves_the_row_
     reserved, _, _ = _reserved_and_held(['c'], [text])
     assert reserved > old_bound + 64 * 1024
     answer, decoded = _collect_under(old_bound + 64 * 1024, ['c'], [text], monkeypatch, gate=_Busy)
+    assert answer == _old(['c'], [text]) and answer[0] == 'reply'
+    assert decoded == 1
+
+
+def test_the_writer_never_asks_the_pool_for_more_than_the_old_paths_bound(monkeypatch):
+    # The writer charges an ASCII text with one emoji escaped more than the old path's bound. It asked the pool for its
+    # larger reservation and waited for it to the operation's deadline, spending time the old path's bound did not
+    # need: a row the old path answered at once could then be refused. Past the old path's bound it now asks for
+    # nothing more: the old path asks for its own, as it did before the writer
+    text = '"' + 'a' * MIB + '\\ud83d\\ude00"'
+    old_bound = graph._shaping_bound([text])
+    reserved, _, _ = _reserved_and_held(['c'], [text])
+    assert reserved > old_bound
+    asked: List[Tuple[int, int]] = []
+    decoded: List[int] = []
+    real = graph.decode_row
+    monkeypatch.setattr(graph, 'decode_row', lambda *a, **k: decoded.append(1) or real(*a, **k))
+    fed = [(text, False)]
+
+    def fetch(count: int) -> list:
+        taken, fed[:] = fed[:count], fed[count:]
+        return taken
+
+    rows, _ = graph._collect_rows(fetch, _plan(['c']), 10, raw=True, shaping=lambda b, k, c: asked.append((b, c)))
+    # The writer's steps, the settle that gives them back, then the old path's bound
+    settled = [index for index, (_, cost) in enumerate(asked) if cost == 1]
+    assert settled, asked
+    assert sum(bound for bound, _ in asked[: settled[0]]) <= old_bound, asked
+    assert asked[settled[0] + 1] == (old_bound, 0), asked
+    assert decoded == [1] and ('reply', bytes(rows[0])) == _old(['c'], [text])
+
+
+def test_a_row_the_old_path_bound_fits_exactly_is_answered_once_the_writer_gives_back_all_it_held(monkeypatch):
+    # The writer's fallback gave back all it was granted but a byte, so a pool with exactly the old path's bound free
+    # refused the row the old path answers. It now gives it all back first
+    text = '"' + 'a' * MIB + '\\ud83d\\ude00"'
+    answer, decoded = _collect_under(graph._shaping_bound([text]), ['c'], [text], monkeypatch)
     assert answer == _old(['c'], [text]) and answer[0] == 'reply'
     assert decoded == 1
 

@@ -129,7 +129,12 @@ _SIMPLE_STRING = r'"[^"\\\x00-\x1f]*"'
 #: A pair's value a pair run takes: an integer (never a float's start), a string with nothing to escape, a constant.
 _SIMPLE_VALUE = r'(?:-?(?:0|[1-9][0-9]*)(?![.eE0-9])|' + _SIMPLE_STRING + r'|true|false|null)'
 
-_PAIR = _SIMPLE_STRING + _WS + ':' + _WS + _SIMPLE_VALUE
+#: The longest key a pair run takes. A map keeps its first keys (:data:`KEYS_KEPT`) and its last key's UTF-8 to its
+#: end, beside a run's text, its pieces and their join: a longer key is written as a token of its own, so what a run
+#: keeps past those three copies stays small
+_PAIR_KEY = 256
+
+_PAIR = r'"[^"\\\x00-\x1f]{0,' + str(_PAIR_KEY) + r'}+"' + _WS + ':' + _WS + _SIMPLE_VALUE
 
 #: A plain value's tokens: a run of numbers in a list (``1, 2, 3`` as one token), a run of simple pairs in a map
 #: (``"a": 1, "b": "x"``), then single tokens.
@@ -268,7 +273,7 @@ class _Out:
     """
     The row's JSON as it is written: small pieces gathered into chunks, its length kept, its memory reserved ahead.
 
-    What is reserved (:meth:`plan`) is the most of four peaks, each measured
+    What is reserved (:meth:`plan`) is the most of five peaks, each measured
     with tracemalloc, for the ``M`` characters planned, each value's ``n``
     characters at its own kind ``w`` and UTF-8 width ``u``, and the row's
     widest ``W`` and ``U``:
@@ -282,6 +287,9 @@ class _Out:
     * ``M * (W + U)``: that str and its UTF-8, which ``str.encode``
       allocates at ``U`` bytes a character before it trims.
     * ``2 * sum(n * u)``: the UTF-8 and the ``RawJSON`` copied from it.
+    * ``2 * sum(n * w) + sum(n * u)``: a map's key being checked, beside
+      what is written before it: its text, its value (kept to the map's
+      end) and its UTF-8 (AGE's order); a CJK key holds 7 bytes a character.
 
     Attributes:
         length: The characters written.
@@ -359,6 +367,7 @@ class _Out:
             narrow + planned * self._kind,
             planned * (self._kind + self._encoded),
             2 * self._utf8,
+            2 * narrow + self._utf8,
         )
         if want > self._reserved:
             self._grow(want - self._reserved)

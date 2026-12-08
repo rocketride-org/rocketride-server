@@ -3108,6 +3108,24 @@ def test_pg_a_refused_setup_record_is_read_again_by_the_next_slice(pg):
     _call(pg, 'rollback')
 
 
+@pytest.mark.parametrize(
+    'refused',
+    [{'model': 'm2'}, {'chunks': [_chunk('a', 0, [1, 0, 0], modelName='m2')]}],
+    ids=['the call names another model', 'a chunk names another model'],
+)
+def test_pg_a_slice_refused_after_reading_the_setup_record_has_the_next_slice_read_it_again(pg, refused):
+    # A slice refused after it read the setup record is rolled back to its savepoint, which lets go the lock that
+    # read took: another process may then drop and recreate the collection with another model, so the next slice
+    # reads the setup record again rather than writing on what the refused one learned
+    _call(pg, 'begin')
+    with pytest.raises(DoorRefusal, match='m2'):
+        _call(pg, 'upsert', **{'collection': 'docs', 'chunks': [_chunk('a', 0, [1, 0, 0])], **refused})
+    _call(pg, 'upsert', collection='docs', chunks=[_chunk('a', 1, [1, 0, 0])])
+    (conn,) = pg.conns
+    assert _control_reads(conn) == 2
+    _call(pg, 'rollback')
+
+
 def test_pg_info_inside_a_transaction_keeps_nothing(pg):
     # Facts read inside the handle's transaction may be its own, uncommitted: they are not cached
     _call(pg, 'begin')

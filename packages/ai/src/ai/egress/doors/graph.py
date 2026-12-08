@@ -1149,7 +1149,8 @@ def _collect_rows(
         shaping: Called around each row's shaping as ``shaping(bound, kept, 0)`` before it is decoded, ``bound``
             the most its shaping holds (:func:`_shaping_bound`), which the gate reserves first, and
             ``shaping(bound, kept, cost)`` once it is kept as ``cost`` bytes, the rest given back; ``kept`` is
-            what the rows kept before it cost.
+            what the rows kept before it cost. The text writer's steps never pass the old path's bound for the row:
+            past it the row is shaped the old way.
         raw: Keep each row as its reply bytes (:func:`_raw_row`, a reply's rows); False keeps the objects (a
             reflection's own sample, read here and never answered).
         on_received: Called with each row's wire size (:func:`~.backend.wire_length`) as it arrives, before
@@ -1194,19 +1195,37 @@ def _collect_rows(
                 # What the row's shaping reserved, in steps, before each was written
                 before = cost + _framing(size - 2)
                 reserved = [0]
+                # The old path's bound for the row, counted only when the writer asks for more than its floor
+                # (SHAPING_TEXT a character of the row's text), which an ASCII row written no longer than its text
+                # never does
+                legacy = [SHAPING_TEXT * sum(len(text) for text in values if text.__class__ is str), 0]
 
                 def grow(more: int, before: int = before, reserved: List[int] = reserved) -> None:
                     if shaping is not None and more > 0:
                         shaping(more, before, 0)
                         reserved[0] += more
 
-                def grow_writer(more: int, grow: Callable[[int], None] = grow) -> None:
+                def grow_writer(
+                    more: int,
+                    grow: Callable[[int], None] = grow,
+                    reserved: List[int] = reserved,
+                    legacy: List[int] = legacy,
+                ) -> None:
+                    if shaping is not None and more > 0 and reserved[0] + more > legacy[0]:
+                        if not legacy[1]:
+                            # The row's values as this step reads them (called only while the row is written)
+                            legacy[1] = _shaping_bound(values)
+                        if reserved[0] + more > legacy[1]:
+                            # Never more than the old path asks for: a wait for the writer's larger reservation would
+                            # spend the operation's time (and its one wait budget) that the old path's bound does not
+                            # need, so the old path asks for its own, waiting as it always did
+                            raise OverBound('the writer would ask the pool for more than the old path')
                     try:
                         grow(more)
                     except PoolWaitFailure:
-                        # The wait for the writer's step ran out: the old path's bound can be smaller (the writer
-                        # charges a value at its widest character), so it is asked for in turn, on what is left of
-                        # the operation's one wait budget, and refuses the row in these same words if not granted
+                        # The wait for the writer's step ran out: the old path's bound is asked for in turn, on what
+                        # is left of the operation's one wait budget, and refuses the row in these same words if not
+                        # granted
                         raise OverBound('the pool did not grant the writer its step in time') from None
                     except DoorMemoryFailure as failure:
                         if failure.kind != KIND_OVERFLOW:
@@ -1234,12 +1253,13 @@ def _collect_rows(
                         # Not sure of the answer (each trigger pinned): the old path gives it, its reply or its error
                         _log.debug('graph door: a row is shaped the old way (%s)', why)
                 if row is None:
-                    if shaping is not None and reserved[0] > 1:
-                        # What the text writer reserved goes back first (its output is dropped), all but a byte, so the
-                        # old path's bound is asked for on its own
-                        shaping(reserved[0], before, 1)
-                        reserved[0] = 1
-                    grow(_shaping_bound(values))
+                    if shaping is not None and reserved[0] > 0:
+                        # What the text writer reserved goes back whole first (its output is dropped), so the old
+                        # path's bound is asked for on its own: a pool with exactly that bound free grants it. A cost
+                        # of 0 would ask for a bound, so it is settled as a step of one byte more that keeps one byte
+                        shaping(reserved[0] + 1, before, 1)
+                        reserved[0] = 0
+                    grow(legacy[1] or _shaping_bound(values))
                     row = encode_rows([decode_row(plan, values, check=check)])[0]
                     if raw:
                         row = _raw_row(row)

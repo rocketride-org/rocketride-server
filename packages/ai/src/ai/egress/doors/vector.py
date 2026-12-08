@@ -3070,6 +3070,10 @@ class VectorBackend:
                     charge = self._store.hand_reply(int(CHARGE_VECTOR * size), size >= _TOP_UP_BYTES)
                 except BaseException as exc:
                     failure = exc
+                    # Inside the handle's transaction a failed operation is rolled back to its savepoint, and with it
+                    # go the locks it took (its read of a setup record's among them): another process may now drop
+                    # and recreate the collection, so the next slice reads the setup record again
+                    self._txn_control.clear()
                 if self._store.in_transaction and self._store.received_large():
                     # Inside the handle's transaction the connection cannot go, answered or refused: its grown buffer
                     # stays counted until the transaction ends; a pool that cannot count it ends the
