@@ -61,6 +61,7 @@ export const PublishNotices: React.FC<IPublishNoticesProps> = ({ notices, onDism
 	return (
 		<div style={{ marginTop: 10 }}>
 			<Banner variant="warning">
+				{/* A raw list: the shell has no plain list control */}
 				<ul style={{ margin: 0, paddingLeft: 18 }}>
 					{notices.map((message, index) => (
 						<li key={`${index}:${message}`}>{message}</li>
