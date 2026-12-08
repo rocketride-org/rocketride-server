@@ -24,9 +24,13 @@
 """
 A provider's own words, made safe to show: what a chat's failure is shown as.
 
-:func:`sanitize_provider_message` takes the provider's text apart from every
-key, token, URL, host and long run it may echo, and :func:`_provider_message`
-reads an SDK error's words through it, on one line and bounded.
+:func:`sanitize_provider_message` removes from the provider's text the URLs,
+hosts and credential patterns it recognises (a labelled value, a key by its
+prefix, a masked key, a long run, a JWT), and
+:func:`_provider_message` reads an SDK error's words through it, on one line
+and bounded. It is best effort: a key or token that matches no pattern, such
+as an unlabelled value shorter than 24 characters with no known prefix, is
+left in the text.
 """
 
 from __future__ import annotations
@@ -214,7 +218,11 @@ _URL_TAIL = '.,;:!?)]}'
 
 def sanitize_provider_message(text: str, keep_uuids: bool = False) -> str:
     """
-    Make a provider's error text safe to show a caller: no URL, host or key, one line, bounded.
+    Make a provider's error text safer to show a caller: the URLs, hosts and credentials it recognises removed.
+
+    Best effort: the rules below remove the key and token patterns they
+    recognise, not every key or token (an unlabelled value shorter than 24
+    characters with no known prefix is kept). The result is one line, bounded.
 
     The rules, in order:
 

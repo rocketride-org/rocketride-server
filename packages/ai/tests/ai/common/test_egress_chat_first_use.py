@@ -6,10 +6,13 @@
 """
 A provider's own words, made safe to show (``ai.common.egress_chat``).
 
-``sanitize_provider_message`` takes a provider's error text apart from every
-key, token, URL, host and long run it may echo (one line of at most 300
-characters), so a caller learns why a call failed without a host, a URL or a
-key; ``CONNECTION_FIX`` is the fix a failed call names: the node's connection.
+``sanitize_provider_message`` removes from a provider's error text the URLs,
+hosts and credential patterns it recognises (one line of at most 300
+characters), so a caller learns why a call failed without the hosts, URLs and
+keys it can tell apart. It is best effort, not a guarantee: a key or token
+that matches no pattern is kept, and a test here keeps an unlabelled
+23-character value on purpose. ``CONNECTION_FIX`` is the fix a failed call
+names: the node's connection.
 
 The sanitizer is held to every probe of the 341 review, keeps model ids and
 parameter names readable, cuts its own input to its scan limit before any
