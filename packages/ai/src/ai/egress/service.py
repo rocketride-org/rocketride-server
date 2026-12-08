@@ -148,6 +148,13 @@ class EgressService:
         with self._lifecycle:
             if self._core is not None:
                 raise ProxyCoreError('The egress service is already started')
+            # The operator's CA bundles, read and checked once, before anything starts: a bundle setting
+            # that names a path that does not load refuses the start (OperatorBundleError), and the
+            # database doors' gate trusts this snapshot beside the system's roots
+            from .doors import pg_gate
+            from .trust import operator_roots
+
+            pg_gate._ROOTS = operator_roots()
             core = self._core = ProxyCore(workers=self._workers, name='egress')
             try:
                 core.start()

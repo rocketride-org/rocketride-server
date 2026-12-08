@@ -59,6 +59,28 @@ def test_stop_is_safe_before_start_and_twice():
     service.stop()
 
 
+def test_an_operator_bundle_that_does_not_load_refuses_the_start_and_one_that_does_is_the_gates(monkeypatch, tmp_path):
+    from ai.egress.doors import pg_gate
+    from ai.egress.trust import OPERATOR_BUNDLE, OperatorBundleError
+
+    monkeypatch.setattr(pg_gate, '_ROOTS', None)
+    # A path that does not load: the start is refused, nothing started
+    monkeypatch.setenv(OPERATOR_BUNDLE, str(tmp_path / 'missing.pem'))
+    refused = EgressService(workers=1)
+    with pytest.raises(OperatorBundleError, match='the server does not start'):
+        refused.start()
+    refused.stop()
+
+    # Unset: the service starts, and the gate trusts the system's roots alone
+    monkeypatch.delenv(OPERATOR_BUNDLE)
+    started = EgressService(workers=1)
+    started.start()
+    try:
+        assert pg_gate._ROOTS is not None and pg_gate._ROOTS.files == ()
+    finally:
+        started.stop()
+
+
 def test_a_second_start_is_refused(service):
     with pytest.raises(ProxyCoreError):
         service.start()

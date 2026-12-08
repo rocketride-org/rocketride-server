@@ -224,8 +224,8 @@ def operator_roots(environ: Optional[Mapping[str, str]] = None) -> OperatorRoots
             problem, pem = _load(path)
             if problem is not None:
                 if name == OPERATOR_BUNDLE:
-                    raise OperatorBundleError(f'{name} names {path}, which {problem}: the egress proxy does not start')
-                _log.error('%s names %s, which %s: the egress proxy does not trust it', name, path, problem)
+                    raise OperatorBundleError(f'{name} names {path}, which {problem}: the server does not start')
+                _log.error('%s names %s, which %s: the database doors do not trust it', name, path, problem)
                 continue
             found = directories if os.path.isdir(path) else files
             if path not in found:
