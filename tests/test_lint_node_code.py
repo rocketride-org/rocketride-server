@@ -3783,6 +3783,9 @@ import httpx
 class IGlobal:
     def beginGlobal(self):
         self.client = httpx.Client(trust_env=False, verify=ssl.create_default_context(cafile=certifi.where()))
+
+    def endGlobal(self):
+        self.client.close()
 """
 
 
@@ -3824,6 +3827,10 @@ class IGlobal:
     def beginGlobal(self):
         self.client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
         self.other = httpx.AsyncClient(**httpx_kwargs(system_store=True), cookies=no_cookies())
+
+    def endGlobal(self):
+        self.client.close()
+        self.other = None
 """
     node = write_node(tmp_path, {'IGlobal.py': source})
     warnings = []
@@ -3840,6 +3847,9 @@ from ai.common.utils import no_cookies
 class IGlobal:
     def beginGlobal(self):
         self.client = httpx.Client(**self.settings(), cookies=no_cookies())
+
+    def endGlobal(self):
+        self.client.close()
 """
     node = write_node(tmp_path, {'IGlobal.py': source})
     assert rules(node) == ['http-client']

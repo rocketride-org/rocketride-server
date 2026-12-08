@@ -408,7 +408,7 @@ def test_a_driver_client_takes_the_operators_proxy_and_roots_and_keeps_a_verify_
     client = module.httpx.Client()
     try:
         # The operator's proxy is mounted for every scheme, though the environment names none
-        assert client.trust_env is False and list(client._mounts) == [httpx.URL('all://')]
+        assert client.trust_env is False and [mount.pattern for mount in client._mounts] == ['all://']
     finally:
         client.close()
 
