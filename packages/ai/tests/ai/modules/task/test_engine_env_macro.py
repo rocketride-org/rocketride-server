@@ -21,6 +21,8 @@ chose, could complete ``$ENV[``). A self-hosted engine is unchanged.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from ai.modules.task.pipeline import ENGINE_ENV_MACRO_REFUSED, _holds_engine_env_macro, engine_env_macro_errors
@@ -173,19 +175,45 @@ def test_a_hosted_engine_refuses_the_macro_at_start_and_a_self_hosted_one_does_n
 # =============================================================================
 
 
+#: The variable the task's macro names.
+_VARIABLE = 'RR_TEST_ENV_MACRO'
+
+#: What the engine says when it refuses, from executeTask.
+_REFUSED = 'does not read its environment for a task'
+
+#: The marker in the variable's value. Its appearance in the engine's output
+#: is what proves the macro EXPANDED: the engine cannot print it without
+#: having read the variable.
+_MARKER = 'rr-env-macro-marker-7f3a1c'
+
+
+def _unmakeable_data_path():
+    """A data path the engine cannot make, holding the marker.
+
+    The engine makes a task's directories after the expansion and reports a
+    path it cannot make BY NAME, which is the observable the self-hosted run
+    needs. A drive that does not exist on Windows, and a directory directly
+    under the root elsewhere, both fail for an ordinary user.
+    """
+    return f'Z:\\{_MARKER}\\data' if os.name == 'nt' else f'/{_MARKER}/data'
+
+
 def _macro_task(path):
-    """A task file holding the macro, written to ``path``; its own shape does not matter."""
+    """A task whose DATA PATH comes from the macro, written to ``path``.
+
+    The task's own shape does not matter; what matters is reaching a point
+    where the EXPANDED value is observable. The job config is logged BEFORE
+    the expansion, so it shows the macro's text and proves nothing;
+    ``paths.data`` is read after it.
+    """
     import json
 
-    path.write_text(
-        json.dumps({'config': {'components': {'llm_1': {'config': {'apikey': _MACRO}}}}}),
-        encoding='utf-8',
-    )
+    path.write_text(json.dumps({'paths': {'data': f'$ENV[{_VARIABLE}]'}}), encoding='utf-8')
     return path
 
 
 def _engine_run(args, timeout=120):
-    """The engine run with ``args``; its output, whatever it did with the task."""
+    """The engine run with ``args``, the marker in its environment; its whole output."""
     import subprocess
     import sys
 
@@ -195,13 +223,9 @@ def _engine_run(args, timeout=120):
         text=True,
         timeout=timeout,
         check=False,
+        env={**os.environ, _VARIABLE: _unmakeable_data_path()},
     )
     return (done.stdout or '') + (done.stderr or '')
-
-
-#: What the engine says, from executeTask; matched loosely so a wording change
-#: does not fail the case, while still being the sentence and not a stray word.
-_REFUSED = 'does not read its environment for a task'
 
 
 def test_a_hosted_engine_refuses_a_task_holding_the_macro(tmp_path):
@@ -210,20 +234,23 @@ def test_a_hosted_engine_refuses_a_task_holding_the_macro(tmp_path):
 
     output = _engine_run(['--hosted', str(task)])
 
+    # Refused, naming WHERE it was found and never what it held
     assert _REFUSED in output
-    # The refusal names WHERE and never the value
-    assert 'apikey' in output
-    assert 'ROCKETRIDE_OPENAI_KEY' not in output
+    assert 'paths.data' in output
+    # And it never reached the expansion, so the value cannot appear
+    assert _MARKER not in output
 
 
-def test_a_self_hosted_engine_does_not_refuse_it(tmp_path):
+def test_a_self_hosted_engine_expands_it_as_it_always_has(tmp_path):
     pytest.importorskip('engLib', reason='Run with engine -m pytest: this drives the real engine')
     task = _macro_task(tmp_path / 'self-hosted.json')
 
-    # No --hosted and no --saas: the environment is the operator's own, and the
-    # macro expands as it always has. The task may well fail for its own
-    # reasons (its shape is not a runnable pipeline) - what must not appear is
-    # this refusal
     output = _engine_run([str(task)])
 
+    # Not refused...
     assert _REFUSED not in output
+    # ...and it got PAST the check with the value expanded: the engine names
+    # the data path it could not make, which IS the variable's value.
+    # Asserting only the refusal's absence would pass even if the engine had
+    # stopped before reaching the check at all
+    assert _MARKER in output
