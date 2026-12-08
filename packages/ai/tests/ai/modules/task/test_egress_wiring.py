@@ -430,6 +430,25 @@ async def test_a_setting_of_the_removed_proxy_is_warned_of_by_name_at_start(monk
     await ts.shutdown()
 
 
+@pytest.mark.parametrize(('enabled', 'warned_of'), [(False, 1), (True, 0)])
+async def test_egress_turned_off_is_warned_to_no_longer_keep_credentials_out_of_engines(
+    monkeypatch, file_keyring, enabled, warned_of
+):
+    """An operator who turned egress off to keep secrets out of engines is told, at start, that it no longer does."""
+    monkeypatch.setattr(ai.egress.service, 'EgressService', MagicMock())
+    warned: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.warning', warned.append)
+    ts = _server(config={'egress': {'enabled': enabled}})
+
+    ts.start_egress()
+
+    said = [message for message in warned if '"egress.enabled"' in message]
+    assert len(said) == warned_of
+    for message in said:
+        assert 'no longer keeps credentials out of engines' in message
+    await ts.shutdown()
+
+
 # ---------------------------------------------------------------------------
 # The keyring: the OSS file unless one is registered
 # ---------------------------------------------------------------------------
