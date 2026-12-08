@@ -547,7 +547,8 @@ def test_an_elastic_cloud_index_must_start_with_a_letter_or_digit(warnings, inde
 
     assert warnings == [
         'Index name must start with a lowercase letter or a digit on Elastic Cloud: '
-        "a leading '.' is reserved for Elasticsearch's own indices and deprecated for others"
+        "Elasticsearch refuses a name starting with '_' or '-', and a leading '.' is where it "
+        'keeps its own indices and is deprecated for any other'
     ]
 
 
