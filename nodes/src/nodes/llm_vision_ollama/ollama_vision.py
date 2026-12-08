@@ -21,7 +21,6 @@
 # SOFTWARE.
 # =============================================================================
 
-import ssl
 import time
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Dict
@@ -32,6 +31,7 @@ from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase, UNBOUND_MODEL
 from ai.common.utils import close_async_client, openai_ignores_the_environment
+from ai.common.utils.outbound import httpx_kwargs
 from rocketlib import warning
 
 #: Seconds the chat waits for one attempt before it gives up on it. The wait
@@ -81,15 +81,13 @@ class Chat(ChatBase):
         # behind their own CA), and keeps no cookie from one request for the next. It
         # gives a connection 5 seconds and each read or write HARD_TIMEOUT seconds.
         self._http_client = DefaultHttpxClient(
-            trust_env=False,
-            verify=ssl.create_default_context(),
+            **httpx_kwargs(system_store=True),
             cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
             timeout=REQUEST_TIMEOUT,
         )
         # The async client the SDK takes for async calls, built the same way and closed with it
         self._http_async_client = DefaultAsyncHttpxClient(
-            trust_env=False,
-            verify=ssl.create_default_context(),
+            **httpx_kwargs(system_store=True),
             cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
             timeout=REQUEST_TIMEOUT,
         )

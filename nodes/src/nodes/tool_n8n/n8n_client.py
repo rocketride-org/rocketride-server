@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import json
 import os
-import ssl
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
@@ -57,6 +56,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from ai.common.utils import no_cookie_session
+from ai.common.utils.outbound import ssl_context
 
 API_PREFIX = '/api/v1'
 DEFAULT_TIMEOUT = 30
@@ -88,8 +88,8 @@ class SystemTrustAdapter(HTTPAdapter):
     """
 
     def __init__(self) -> None:
-        """Build the verifying context once: the system's store, then certifi's bundle."""
-        self._context = ssl.create_default_context()
+        """Build the verifying context once: the system's store and the operator's CA, then certifi's bundle."""
+        self._context = ssl_context(system_store=True)
         self._context.load_verify_locations(certifi.where())
         super().__init__()
 
