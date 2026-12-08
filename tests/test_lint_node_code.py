@@ -560,6 +560,71 @@ def test_the_lower_case_session_factory_is_a_session_too(tmp_path):
     assert rules(node) == ['http-client', 'http-client']
 
 
+def test_a_name_of_the_nodes_own_is_not_the_librarys(tmp_path):
+    """A parameter, a ``def`` or an assignment shadows an import, and the shadow is what runs.
+
+    ``from requests import get`` beside ``def fetch(get, url)`` means the caller's callback, not a
+    network call. Reporting it would fail valid code and make the rule something to work around.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'parameter.py': """
+                from requests import get
+
+                def fetch(get, url):
+                    return get(url)
+            """,
+            'definition.py': """
+                from requests import get
+
+                def get(url):
+                    return url
+
+                def fetch(url):
+                    return get(url)
+            """,
+            'assignment.py': """
+                from requests import post
+
+                def fetch(url):
+                    post = str
+                    return post(url)
+            """,
+        },
+    )
+    assert rules(node) == []
+
+
+def test_only_the_module_itself_carries_the_librarys_verbs(tmp_path):
+    """The receiver has to BE ``requests``, not merely a chain that starts with it.
+
+    ``requests.__dict__.get('Session')`` is a dictionary lookup, and
+    ``requests.Session().get(...)`` is a method on a session the node did build -- which is the
+    right thing to do, and already answered by the finding on the constructor. Reading the
+    left-most name instead of the receiver made both of them network calls.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'lookup.py': """
+                import requests
+
+                def peek():
+                    return requests.__dict__.get('Session')
+            """,
+            'method.py': """
+                import requests
+
+                def send():
+                    return requests.Session().get('https://api.example/v1')
+            """,
+        },
+    )
+    # Only the session constructor in method.py; the lookup is not a call to the library at all
+    assert rules(node) == ['http-client']
+
+
 def test_a_subclass_of_a_requests_session_is_still_a_session(tmp_path):
     """A node's own subclass builds a session, so it takes the session rule like any other."""
     node = write_node(

@@ -579,6 +579,7 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
         elif isinstance(stmt, ast.ClassDef):
             # class Ours(requests.Session) builds a session as surely as requests.Session does, and
             # a rule that read only the library's own name would be answered by a subclass
+            bound[stmt.name] = 'other'
             for base in stmt.bases:
                 if isinstance(base, ast.Name) and bound.get(base.id) == 'requests-session':
                     bound[stmt.name] = 'requests-session'
@@ -588,6 +589,23 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
                     and bound.get(root_name(base.value) or '') == 'requests-module'
                 ):
                     bound[stmt.name] = 'requests-session'
+        else:
+            # Anything else that binds a name SHADOWS an import of that name, and the shadow is
+            # what the call site means: `from requests import get` beside a `def get(...)`, or a
+            # local assignment, is the node's own `get` -- reporting it would fail valid code.
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                bound[stmt.name] = 'other'
+            for target in write_targets(stmt):
+                for name in assigned_names(target):
+                    bound[name] = 'other'
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                for name in assigned_names(stmt.target):
+                    bound[name] = 'other'
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    if item.optional_vars is not None:
+                        for name in assigned_names(item.optional_vars):
+                            bound[name] = 'other'
     return bound
 
 
@@ -1970,7 +1988,11 @@ class FileLint:
             if isinstance(target, ast.Attribute):
                 if target.attr in HTTPX_WRAPPERS:
                     return 'httpx'
-                base = root_name(target.value)
+                # The receiver must BE the module, not merely a chain rooted at it. Reading the
+                # left-most name instead made `requests.__dict__.get('Session')` a network call,
+                # and gave `requests.Session().get(...)` a sessionless finding on top of the
+                # constructor's -- a method on a session the node did build is the right thing.
+                base = target.value.id if isinstance(target.value, ast.Name) else None
                 tag = bound.get(base) if base else None
                 if tag == 'httpx-module' and target.attr in HTTPX_CLIENTS:
                     return 'httpx'
@@ -2070,7 +2092,13 @@ class FileLint:
                     if isinstance(stmt, ast.ClassDef):
                         scope(stmt.body, bound, mappings, shares=False)
                     else:
-                        scope(stmt.body, bound if shares else inherited, mappings if shares else visible)
+                        # A parameter shadows an import for the whole body: `def fetch(get, url)`
+                        # beside `from requests import get` means the caller's callback
+                        args = stmt.args
+                        taken = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+                        taken += [a for a in (args.vararg, args.kwarg) if a is not None]
+                        inner = {**(bound if shares else inherited), **{a.arg: 'other' for a in taken}}
+                        scope(stmt.body, inner, mappings if shares else visible)
                     continue
                 # The statement's OWN expressions. own_statements already yields the statements
                 # inside an if / try / with / for, so walking the whole subtree here reached a

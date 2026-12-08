@@ -201,6 +201,7 @@ def test_the_session_the_helper_builds_reads_no_proxy_or_ca_bundle_from_the_envi
     proxies and the CA bundle from the environment inside ``merge_environment_settings``, and that
     is where a ``trust_env`` of False is honoured.
     """
+    _own_the_environment(monkeypatch)
     monkeypatch.setenv('HTTP_PROXY', 'http://proxy.invalid:3128')
     monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.invalid:3128')
     monkeypatch.setenv('REQUESTS_CA_BUNDLE', '/nonexistent/ca-bundle.pem')
@@ -215,10 +216,32 @@ def test_the_session_the_helper_builds_reads_no_proxy_or_ca_bundle_from_the_envi
         session.close()
 
 
+#: Everything ``requests`` reads for proxies and trust roots, in both spellings it accepts. A test
+#: about the environment has to OWN the environment: a developer's own HTTP_PROXY would add an
+#: entry this control does not expect, and a NO_PROXY matching the test's host would remove them
+#: all, so the assertion would turn on whose machine it ran.
+_PROXY_VARIABLES = (
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'ALL_PROXY',
+    'NO_PROXY',
+    'REQUESTS_CA_BUNDLE',
+    'CURL_CA_BUNDLE',
+)
+
+
+def _own_the_environment(monkeypatch):
+    """Clear every proxy and trust-root variable, in both cases, before a test sets its own."""
+    for name in _PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+
+
 def test_a_plain_session_takes_the_proxy_and_the_bundle_from_the_environment(monkeypatch):
     """The control: a session left alone reads both from the host, which is what the helper avoids."""
     import requests
 
+    _own_the_environment(monkeypatch)
     monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.invalid:3128')
     monkeypatch.setenv('REQUESTS_CA_BUNDLE', '/nonexistent/ca-bundle.pem')
 
