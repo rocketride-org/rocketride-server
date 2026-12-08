@@ -62,7 +62,7 @@ reflect the schema, and closes it when the reflection is done.
 
 The rules the server's database door (``ai.egress.doors.database``) applies
 too live here at module level, each with the node's method as its caller, so
-there is one home for each (R7 §7.6): ``format_db_error``, ``read_only_connection`` (with the
+there is one home for each: ``format_db_error``, ``read_only_connection`` (with the
 per-dialect statements), ``table_from_data`` (the insert lane's CREATE TABLE)
 and ``execute_settings``.
 """

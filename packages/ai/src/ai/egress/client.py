@@ -672,7 +672,7 @@ class NodeGateway:
         self, command: str, arguments: Mapping[str, Any], data: Optional[bytes] = None
     ) -> Tuple[Dict[str, Any], Optional[bytes]]:
         """
-        One door operation over the server's doors listener (R7 §7.2): what a node's database, vector and graph doors send.
+        One door operation over the server's doors listener: what a node's database, vector and graph doors send.
 
         The engine process holds one connection to the listener, made on the
         first call (its hello carries the engine's token) and again after a

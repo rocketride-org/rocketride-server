@@ -1110,6 +1110,23 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(refusal(ccode).contains("neither a field name nor an object"));
     }
 
+    SECTION("a selector branch that is not an object fails the load, never throws") {
+        // A label or a number where a branch's object belongs: isMember would throw on it
+        for (const auto *branch : {R"js("Label")js", "5"}) {
+            const auto root = writeFixture(
+                "credential-forms-branch",
+                {{"fx_br/services.json",
+                  formNode("fxbranch", "Fx Br",
+                           _ts(R"js({ "type": "fxbranch", "properties": [{ "base": "fxf.region", "enum": { "a": )js",
+                               branch, " } }] }")
+                               .c_str())}});
+            const auto ccode = IServices::loadServices(root, (Text) "*");
+            REQUIRE(ccode);
+            CHECK(refusal(ccode).contains("The selector branch a is not an object"));
+            CHECK_FALSE(credentialTypes().isMember("fxbranch"));
+        }
+    }
+
     SECTION("a merged form is checked whole: a oneOf member another form requires") {
         const auto root = writeFixture(
             "credential-forms-merged-oneof",

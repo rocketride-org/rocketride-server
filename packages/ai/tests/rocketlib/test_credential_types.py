@@ -24,9 +24,8 @@
 
 """``getCredentialTypes(custom)``: the credential types, resolved by the engine, the one parser of them.
 
-The server reads the types here: the ones a node declares for itself, the
-shared ones of ``nodes/src/nodes/core/services.credentials.json`` for a type no
-node declares yet, and those of a call's custom services. Each is its
+The server reads the types here: the ones a node declares for itself in its
+own services.json, and those of a call's custom services. Each is its
 connection's form: ``{type, label, description?, properties, oneOf?}``. These
 run inside the engine (``engine.exe -m pytest``), against the real registry.
 """
@@ -249,14 +248,16 @@ def test_two_custom_services_declaring_one_type_settle_it_together():
         getCredentialTypes([_declared('types_a', 'types_twice'), other])
 
 
-def test_every_node_an_installed_server_walks_declares_the_form_of_its_type():
+def test_every_node_declares_the_form_of_the_type_it_uses():
     """
-    An installed server walks only the C++ nodes; its Python nodes arrive as custom services of each call.
+    No node only references a type: every node's credentials block declares its connection's form.
 
-    A walked node that only referenced a type would find no walked declarer there and refuse the start,
-    while a development tree (which walks every node) would start: so no C++ node may only reference
-    one. And no Python node declares a type a C++ node declares: in an installed server a call's served
-    node may not change a type the walked nodes declare, so one that did would be held to their form.
+    An installed server walks only the C++ nodes and the folders a run placed; its other Python nodes
+    arrive as custom services of each call. A walked node that only referenced a type would find no
+    walked declarer and refuse the start, while a development tree (which walks every node) would
+    start, and the server refuses to serve a node that only references one. And no Python node
+    declares a type a C++ node declares: in an installed server a call's served node may not change a
+    type the walked nodes declare, so one that did would be held to their form.
     """
     from rocketlib import getServiceDefinition, getServiceDefinitions
 
@@ -268,11 +269,11 @@ def test_every_node_an_installed_server_walks_declares_the_form_of_its_type():
         block = definition.get('credentials')
         if not isinstance(block, dict):
             continue
+        assert FORM & set(block) - {'type'}, f'{name} only references the type {block.get("type")}'
         if definition.get('node') == 'cpp':
-            assert FORM & set(block) - {'type'}, f'{name} only references the type {block.get("type")}'
             walked.setdefault(block['type'], []).append(name)
         else:
-            served.setdefault(block.get('type'), []).append(name)
+            served.setdefault(block['type'], []).append(name)
     if not walked:
         pytest.skip('this engine carries no C++ node with a connection (no node tree beside it)')
     types = _types()
