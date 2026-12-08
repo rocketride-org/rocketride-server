@@ -251,11 +251,15 @@ levels chose with the credential call (`self.server.credentials(type)`) and
 builds its own client. The node declares the type's form itself, in the same
 block: `"properties"` (the fields its connection holds, as any service's
 properties are written), and optionally `"label"`, `"description"` and
-`"oneOf"`. Every node that names the same type declares the same fields: the
-engine merges the forms and refuses a field two of them define differently.
-A node the server does not carry (one the node index serves) declares the same
-form as the server's own nodes of its type: a form that differs in any field is
-refused, and only that node is unavailable. A
+`"oneOf"`. Every node that names the same type declares the same form: the
+same fields, defined the same and listed in the same order, and the same
+label, description and `"oneOf"` groups. Nothing is merged: the engine refuses
+two forms of one type that differ in any of these, naming both nodes and how
+they differ. Write the label and description out in each form: a form without
+a label takes its node's title, which differs between nodes. A node the server
+does not carry (one the node index serves) is held to the form of the server's
+own nodes of its type: one whose form differs is refused, and only that node
+is unavailable. A
 field's short name is what the node reads from the fields it is handed. The
 type is pinned in several tests, and a change that misses one fails the gate.
 Change a type, or convert a node onto a new one, in one pass over:
