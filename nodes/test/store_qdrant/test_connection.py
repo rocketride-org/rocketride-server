@@ -120,7 +120,11 @@ def _begun(monkeypatch, fields=None, refuse=None):
 
 def test_the_service_declares_a_qdrant_credential_scoped_by_its_collection_per_call():
     """The collection is per call: the node is granted every collection its connection lists."""
-    assert _service()['credentials'] == {'type': 'qdrant', 'scopes': [{'field': 'collection', 'perCall': True}]}
+    assert {k: v for k, v in _service()['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'qdrant',
+        'properties': ['qdrant.url', 'qdrant.apikey', 'qdrant.scopes', 'qdrant.caCertificate'],
+        'scopes': [{'field': 'collection', 'perCall': True}],
+    }
 
 
 def test_the_node_holds_no_address_or_key_of_its_own():

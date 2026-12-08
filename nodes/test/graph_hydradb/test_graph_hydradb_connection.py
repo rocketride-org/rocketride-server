@@ -76,7 +76,10 @@ _global_mod = importlib.import_module('nodes.graph_hydradb.IGlobal')
 def test_the_service_declares_a_hydradb_credential_and_no_key_or_endpoint():
     service = _parse_service_json(str(NODE / 'services.json'))
 
-    assert service['credentials'] == {'type': 'hydradb'}
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'hydradb',
+        'properties': ['hydradb.apikey', 'hydradb.customEndpoint', 'hydradb.caCertificate'],
+    }
     declared = json.dumps([service['properties'], service['propertyDefinitions']])
     assert 'api_key' not in declared and 'base_url' not in declared
     assert 'ROCKETRIDE_GRAPH_HYDRADB_APIKEY' not in declared

@@ -189,7 +189,11 @@ def _begun_on_real_astrapy(monkeypatch):
 
 def test_the_service_declares_an_astra_credential_scoped_by_its_collection_per_call():
     """The collection is per call: the node is granted every collection its connection lists."""
-    assert _service()['credentials'] == {'type': 'astra', 'scopes': [{'field': 'collection', 'perCall': True}]}
+    assert {k: v for k, v in _service()['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'astra',
+        'properties': ['astra.url', 'astra.applicationToken', 'astra.scopes'],
+        'scopes': [{'field': 'collection', 'perCall': True}],
+    }
 
 
 def test_the_node_holds_no_endpoint_or_token_of_its_own():

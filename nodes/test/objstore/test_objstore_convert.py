@@ -40,9 +40,20 @@ def _registered():
     for logical_type in _SERVICES:
         definition = rocketlib.getServiceDefinition(logical_type)
         assert definition is not None, f'{logical_type} is not registered with the engine'
-        assert definition.get('credentials') == {'type': 's3', 'scopes': [{'field': 'buckets'}]}, (
-            'the engine reads another tree'
-        )
+        assert {k: v for k, v in definition.get('credentials').items() if k not in ('label', 'description')} == {
+            'type': 's3',
+            'properties': [
+                's3.endpoint',
+                's3.region',
+                's3.accessKeyId',
+                's3.secretAccessKey',
+                's3.sessionToken',
+                's3.caCertificate',
+                's3.verifyCertificate',
+                's3.scopes',
+            ],
+            'scopes': [{'field': 'buckets'}],
+        }, 'the engine reads another tree'
 
 
 def _convert(provider, config):

@@ -47,7 +47,7 @@ FORM = {'type', 'label', 'description', 'properties', 'oneOf'}
 #: The engine's types as the egress tests read them outside the engine (``types_fixture.py``).
 SNAPSHOT = Path(__file__).resolve().parents[1] / 'ai' / 'egress' / 'credential_types.json'
 
-#: The providers of the egress catalog, ported to services.credentials.json.
+#: The providers of the egress catalog: each one's form is declared by the node that uses it.
 PORTED = (
     'openai',
     'anthropic',
@@ -67,10 +67,7 @@ PORTED = (
     'cohere',
     'rime',
     'elevenlabs',
-    'discord',
-    'discord_gateway',
     'qdrant',
-    'pipedrive',
     'milvus',
 )
 
@@ -115,7 +112,7 @@ def _declared(name: str, kind: str) -> dict:
 
 def test_the_egress_tests_snapshot_is_what_the_engine_resolves():
     """
-    The snapshot the egress tests run on cannot drift from ``services.credentials.json``.
+    The snapshot the egress tests run on cannot drift from the forms the nodes declare.
 
     It is exactly what the engine answers with no custom services: every
     registered type's form. Rewritten with
@@ -280,6 +277,74 @@ def test_every_node_declares_the_form_of_the_type_it_uses():
     for kind in walked:
         assert kind in types, f'{kind}, declared by {walked[kind]}, is not registered'
         assert kind not in served, f'{kind} is declared by the C++ nodes {walked[kind]} and by {served[kind]}'
+
+
+def _declarers() -> dict:
+    """``{type: [node, ...]}``: every node the engine walked whose definition declares a credential type's form."""
+    from rocketlib import getServiceDefinition, getServiceDefinitions
+
+    listed = IJson.toDict(getServiceDefinitions([], True))
+    out: dict = {}
+    for name in sorted(listed.get('services', listed)):
+        block = (getServiceDefinition(name) or {}).get('credentials')
+        if isinstance(block, dict) and 'properties' in block:
+            out.setdefault(block['type'], []).append(name)
+    return out
+
+
+def _probe(provider: str, name: str, kind: str) -> dict:
+    """A node's own definition as a custom service named ``name``, its form declaring the type ``kind``."""
+    definition = _served_copy(provider, name)
+    definition['credentials']['type'] = kind
+    return definition
+
+
+def _shared() -> dict:
+    """The types more than one node declares: the ones whose declarers must agree."""
+    shared = {kind: names for kind, names in _declarers().items() if len(names) > 1}
+    if not shared:
+        pytest.skip('this engine carries no type that two nodes declare (no node tree beside it)')
+    return shared
+
+
+def test_every_declarer_of_a_shared_type_resolves_alone_to_the_same_form():
+    """
+    Each node's form, resolved by the engine on its own, is the same for every node of its type.
+
+    The same fields in the same order, label, description and oneOf. An installed server registers one
+    declarer and serves the others in a call, and refuses a call whose form would change the type, so
+    a difference here would make that node unavailable, and which one depends on the install.
+    """
+    for kind, names in _shared().items():
+        forms = {}
+        for name in names:
+            probe = f'probe_alone_{name}'
+            resolved = _types([_probe(name, probe, probe)])[probe]
+            forms[name] = {key: value for key, value in resolved.items() if key != 'type'}
+        first = names[0]
+        for name in names[1:]:
+            differs = sorted(
+                key for key in set(forms[first]) | set(forms[name]) if forms[first].get(key) != forms[name].get(key)
+            )
+            assert not differs, f'{kind}: the form of {name} differs from {first} in {", ".join(differs)}'
+
+
+def test_the_declarers_of_a_shared_type_served_together_settle_to_any_one_of_them_in_either_order():
+    """
+    The call side of an installed server: every declarer of a type in one call, under a type of their own.
+
+    No refusal, whichever declarer sorts first (the engine merges in logical-type order), and the
+    type each call settles is what any one of them declares alone.
+    """
+    for kind, names in _shared().items():
+        probe = f'probe_together_{kind}'
+        alone = _types([_probe(names[0], f'{probe}_alone', probe)])[probe]
+        count = len(names)
+        # The same declarers named so the first sorts first, then so it sorts last
+        forward = [_probe(name, f'{probe}_{index:02d}', probe) for index, name in enumerate(names)]
+        backward = [_probe(name, f'{probe}_{count - 1 - index:02d}', probe) for index, name in enumerate(names)]
+        for call in (forward, backward):
+            assert _types(call)[probe] == alone, f'{kind}: its declarers served together settle another form'
 
 
 def test_a_reference_carries_no_declaration_of_its_own():

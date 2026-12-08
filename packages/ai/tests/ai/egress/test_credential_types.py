@@ -66,7 +66,7 @@ def _form(*properties, **extra):
 def test_every_type_of_the_engines_answer_parses_and_the_login_types_are_among_them():
     types = fixture_types()
     names = {ctype.name for ctype in types}
-    assert {'openai', 'qdrant', 's3', 'azure_blob', 'pipedrive', 'zai'} <= names
+    assert {'openai', 'qdrant', 's3', 'azure_blob', 'gmi', 'zai'} <= names
     assert LOGIN_TYPES <= names
     assert LOGIN_TYPES == {'postgres', 'mysql', 'mariadb'}
 

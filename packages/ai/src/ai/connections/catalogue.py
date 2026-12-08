@@ -23,8 +23,8 @@
 """
 The catalogue of credential types a connection can be of: each type's label, description and fields.
 
-The engine is the one parser of a type (``services.credentials.json`` and the types the registered nodes
-declare, through ``rocketlib.getCredentialTypes``); the catalogue is every type it parsed, as it resolved
+The engine is the one parser of a type (the types the registered nodes declare, through
+``rocketlib.getCredentialTypes``); the catalogue is every type it parsed, as it resolved
 it. The connection screens list it (the Agent Connections landing, Add Connection's service list, every
 connection form), and the connection commands check a connection's fields against it.
 

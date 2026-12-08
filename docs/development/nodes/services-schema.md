@@ -252,14 +252,16 @@ builds its own client. The node declares the type's form itself, in the same
 block: `"properties"` (the fields its connection holds, as any service's
 properties are written), and optionally `"label"`, `"description"` and
 `"oneOf"`. Every node that names the same type declares the same fields: the
-engine merges the forms and refuses a field two of them define differently. A
+engine merges the forms and refuses a field two of them define differently.
+A node the server does not carry (one the node index serves) declares the same
+form as the server's own nodes of its type: a form that differs in any field is
+refused, and only that node is unavailable. A
 field's short name is what the node reads from the fields it is handed. The
 type is pinned in several tests, and a change that misses one fails the gate.
 Change a type, or convert a node onto a new one, in one pass over:
 
 1. The node's own `"credentials"` block, and every other node's block that names
-   the same type. `nodes/src/nodes/core/services.credentials.json` still holds the
-   form of a type no node declares yet; a node's form replaces it.
+   the same type. A type exists only while some node declares its form.
 2. `packages/ai/tests/ai/egress/credential_types.json`: the engine-resolved
    snapshot (sorted keys, fields expanded; a type still in the shared file that
    lists regions gets an engine-added `region` field after its own fields);
