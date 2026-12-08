@@ -67,7 +67,7 @@ def test_the_refusal_of_a_target_names_the_field_never_the_value():
 PATCH = 'PATCH'
 
 
-# ==== Scope patterns (O8, O10): a connection's bucket as a pattern ====================
+# ==== Scope patterns: a connection's bucket as a pattern ==============================
 
 #: Patterns, the names each names and those it does not (decoded, as the object path reads a bucket).
 SCOPE_PATTERNS = [
