@@ -34,12 +34,18 @@ from depends import depends  # type: ignore
 from typing import Any, Dict, Tuple
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.egress_chat import sanitize_provider_message
+from ai.common.utils import close_async_client, no_cookies
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
+import httpx2
 from mistralai.client import Mistral
+
+#: The Mistral API, named by the node as the other nodes name their provider's API
+MISTRAL_API = 'https://api.mistral.ai'
 from mistral_common.tokens.tokenizers.mistral import MistralTokenizer
 
 
@@ -67,15 +73,44 @@ class Chat(ChatBase):
         """
         super().__init__(provider, connConfig, bag)
 
+        # The chat's own HTTP clients, sync and async, which read no proxy, CA or .netrc from the
+        # environment (the SDK's own would, and it builds its async one even when given a sync one);
+        # the SDK leaves a client it was given open, so close() closes both.
+        # mistralai 3 is built on httpx2: its clients are httpx2 ones
+        self._http_client = httpx2.Client(follow_redirects=True, trust_env=False, cookies=no_cookies())
+        self._http_async_client = httpx2.AsyncClient(follow_redirects=True, trust_env=False, cookies=no_cookies())
+
         # The SDK sends its own timeout with each request (300 s unless a call names one)
         try:
-            self._client = Mistral(api_key=apikey)
+            self._client = Mistral(
+                api_key=apikey,
+                server_url=MISTRAL_API,
+                client=self._http_client,
+                async_client=self._http_async_client,
+            )
+            # Telemetry is the node's to decide, not the environment's: left alone, the SDK reads MISTRAL_SDK_TELEMETRY on
+            # the first request and can send the key to the host MISTRAL_OTLP_TRACES_ENDPOINT names. False here is
+            # read by mistralai/extra/observability/telemetry.py (getattr(sdk_config, "telemetry")) before the environment
+            self._client.sdk_configuration.telemetry = False
         except Exception as e:
-            raise ValueError(f'Failed to initialize Mistral AI client: {str(e)}')
+            self._close_http_clients()
+            # The SDK's text, sanitized: it is shown to the caller and logged. Not chained,
+            # so no traceback shows the SDK's raw error
+            raise ValueError(f'Failed to initialize Mistral AI client: {sanitize_provider_message(str(e))}') from None
 
     def close(self) -> None:
-        """Close the Mistral client the chat opened (the SDK closes it on leaving its context)."""
-        self._client.__exit__(None, None, None)
+        """Close the Mistral client the chat opened, and the HTTP clients it sends through."""
+        try:
+            self._client.__exit__(None, None, None)
+        finally:
+            self._close_http_clients()
+
+    def _close_http_clients(self) -> None:
+        """Close the chat's own sync and async HTTP clients."""
+        try:
+            self._http_client.close()
+        finally:
+            close_async_client(self._http_async_client)
 
     def _tokenizer(self) -> MistralTokenizer:
         """Return the tokenizer of the call's model, built once per model."""

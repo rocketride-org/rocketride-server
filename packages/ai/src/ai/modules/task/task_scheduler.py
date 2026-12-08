@@ -65,6 +65,7 @@ from .deploy_events import broadcast_deploy_changed
 from .interfaces import schedule_refusal
 from .task_control import DeploymentRef, unattended_attribution
 from .task_server_facade import start_server_task_as_team
+from .types import TaskError
 
 if TYPE_CHECKING:
     from .task_server import TaskServer
@@ -469,6 +470,17 @@ class TaskScheduler:
                 # mark errored instead of retrying every tick.
                 error(f'[SCHEDULER] {entry.key}: dispatch denied: {e}; marking errored')
                 await self._mark_errored(org_id, team_id, project_id)
+                return
+            except TaskError as e:
+                if e.code != TaskError.AUTH_REQUIRED:
+                    error(f'[SCHEDULER] {entry.key}: dispatch failed: {e}')
+                    return
+                # A run refused for credentials (the unattended run's own
+                # connections) refuses the same way every tick until a person
+                # chooses or fixes a connection: this schedule is paused, with
+                # the refusal's own sentence as the reason. The deployment
+                # keeps serving: a caller's run reads the caller's connections
+                await self._pause_unfit(org_id, entry.key, str(e))
                 return
             except Exception as e:
                 error(f'[SCHEDULER] {entry.key}: dispatch failed: {e}')

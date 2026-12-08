@@ -35,7 +35,9 @@ certificate against.
 The client's ``Settings`` come from the node alone: the fields that could
 send a request elsewhere or add a credential are pinned, and no environment
 variable or ``.env`` is read, not even to name the variables that did so
-before.
+before. chromadb builds the session its client sends on itself, with no
+setting for it, so that session is held to the node too: it follows no proxy
+the environment names and takes no trust root from it.
 """
 
 import os
@@ -48,6 +50,8 @@ from typing import Any, Optional
 
 import httpx
 from ai.common.database.tls import pem_file
+from ai.common.utils import clients_ignore_the_environment
+from chromadb.api import fastapi as chroma_fastapi
 from chromadb.api.client import Client
 from chromadb.config import APIVersion, Settings
 from chromadb.errors import ChromaError
@@ -173,6 +177,9 @@ def connect(creds: Any, tenant: str, database: str) -> Client:
     ca_file = pem_file(ca, prefix='rr-chroma-ca-') if ca else None
 
     try:
+        # chromadb builds the session its client sends on and takes none from the node: no proxy from
+        # the engine's environment, and none of its trust roots either
+        clients_ignore_the_environment(chroma_fastapi)
         return Client(tenant=tenant, database=database, settings=settings_for(str(fields['url']), headers, ca_file))
     except Exception as e:
         floor = f'{_MIN_CHROMA_VERSION[0]}.{_MIN_CHROMA_VERSION[1]}'

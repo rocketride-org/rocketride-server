@@ -48,7 +48,11 @@ def _service() -> dict:
 def test_the_service_declares_a_chroma_credential_scoped_by_its_tenant_and_database():
     service = _service()
 
-    assert service['credentials'] == {'type': 'chroma', 'scopes': [{'field': 'tenant'}, {'field': 'database'}]}
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'chroma',
+        'properties': ['chroma.url', 'chroma.apikey', 'chroma.bearerToken', 'chroma.caCertificate', 'chroma.scopes'],
+        'scopes': [{'field': 'tenant'}, {'field': 'database'}],
+    }
 
 
 def test_the_tenant_and_database_are_configuration_and_the_collection_a_parameter():
@@ -66,10 +70,16 @@ def test_the_tenant_and_database_are_configuration_and_the_collection_a_paramete
 
 def test_the_node_holds_no_server_tls_switch_or_key():
     service = _service()
-    form = json.dumps([service['properties'], service['propertyDefinitions']])
+    # The node's own settings, the connection form's fields aside: those are the connection's
+    connection = set(service['credentials']['properties'])
+    own = {name: spec for name, spec in service['propertyDefinitions'].items() if name not in connection}
+    form = json.dumps([service['properties'], own])
 
     for name in ('host', 'port', 'apikey', 'ssl', 'profile', 'ROCKETRIDE_CHROMA_APIKEY'):
         assert not re.search(rf'\b{name}\b', form), name
+    # The connection's key is a secret of the connection, never a setting of the node
+    assert service['propertyDefinitions']['chroma.apikey']['secret'] is True
+    assert not connection & {name for name in service['properties'] if isinstance(name, str)}
 
 
 def test_an_old_config_loses_the_server_and_key_it_carried_and_names_where_it_went():

@@ -6,8 +6,9 @@
 """
 xTrace Memory node - global (per-pipe) state.
 
-Holds the control's HTTP client on the node's xTrace connection. The two
-instance tools reuse it; the default memory scope and the ingest/recall
+Holds the control's HTTP client on the node's xTrace connection, and the
+memory scope every call uses: the user id and the shared group ids are the
+node's settings, read here; a call does not set them. The ingest/recall
 options are each call's settings (``IInstance._call_options``).
 
 The node fetches its key, org id and endpoint when the pipeline starts.
@@ -15,7 +16,7 @@ The node fetches its key, org id and endpoint when the pipeline starts.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import List, Optional
 
 import httpx
 
@@ -28,22 +29,49 @@ XTRACE_REGIONS = {
 }
 
 
+def split_group_ids(raw: object) -> List[str]:
+    """Accept a comma-separated string or a list and return a clean id list."""
+    if isinstance(raw, list):
+        return [str(g).strip() for g in raw if str(g).strip()]
+    if isinstance(raw, str):
+        return [g.strip() for g in raw.split(',') if g.strip()]
+    return []
+
+
 class IGlobal(IGlobalBase):
-    """Global state for xtrace_memory: the connection's HTTP client."""
+    """Global state for xtrace_memory: the connection's HTTP client and the memory scope every call uses."""
 
     client: Optional[httpx.Client] = None
+    #: Whose memory every call stores and recalls: the node's setting ('' when none is configured)
+    user_id: str = ''
+    #: The shared groups every call stores into and recalls from: the node's setting
+    group_ids: tuple = ()
+    #: The agent scope stamped on what is stored and narrowing every recall: the node's setting
+    agent_id: str = ''
+    #: The app scope stamped on what is stored and narrowing every recall: the node's setting
+    app_id: str = ''
 
     def beginGlobal(self) -> None:
         """
-        Fetch the node's xTrace connection and build the HTTP client from its fields.
+        Read the memory scope, fetch the node's xTrace connection and build the HTTP client from its fields.
 
         Raises:
             ConfigError: The stored config does not fit the schema (an ingest
                 timeout or recall limit out of range, a recall mode not listed).
         """
-        # The resolved config, read first and only for its check: a stored value
-        # off the schema stops the node at start, as it did before the connection
-        self.config
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
+        # The resolved config, read first: a stored value off the schema stops the
+        # node at start, as it did before the connection
+        config = self.config
+
+        # The memory scope is the node's setting, not a param: a call does not set it.
+        # An absent or None value is no scope on that axis
+        self.user_id = str(config.get('user_id') or '').strip()
+        self.group_ids = tuple(split_group_ids(config.get('group_ids')))
+        self.agent_id = str(config.get('agent_id') or '').strip()
+        self.app_id = str(config.get('app_id') or '').strip()
 
         # The key and org id go on every request; each request sends its own
         # timeout (IInstance._REQUEST_TIMEOUT)
@@ -52,6 +80,7 @@ class IGlobal(IGlobalBase):
         base_url = fields.get('customEndpoint') or XTRACE_REGIONS[fields.get('region') or 'production']
         self.client = httpx.Client(
             trust_env=False,
+            cookies=no_cookies(),
             base_url=base_url.rstrip('/'),
             headers={'x-api-key': fields['apikey'], 'X-Org-Id': fields['orgId']},
         )

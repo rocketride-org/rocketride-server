@@ -213,9 +213,13 @@ Error IPythonInstanceBase::beginBinding() noexcept {
             carried = captured.config;
         }
         // And the binding goes with it: a node asking for its credential in
-        // beginGlobal is asking for the request that is BUILDING the slot
-        auto slot = m_global.acquireSlot(
-            key, carried, pipe && pipe->binding() ? *pipe->binding() : Text{});
+        // beginGlobal is asking for the request that is BUILDING the slot.
+        // Read ONCE into a local: putPipe clears the binding before it waits
+        // for the calls already admitted, so a build running on another
+        // thread can see it present on the test and gone on the read, and
+        // the dereference would be of a null shared_ptr
+        const auto held = pipe ? pipe->binding() : nullptr;
+        auto slot = m_global.acquireSlot(key, carried, held ? *held : Text{});
         m_buildingGlobal.store(false);
         if (!slot) return slot.ccode();
         m_slot = _mv(*slot);
@@ -225,6 +229,12 @@ Error IPythonInstanceBase::beginBinding() noexcept {
 
         // Save the python part of the endpoint
         m_pyInstance.attr("IEndpoint") = m_global.m_pyEndpoint;
+
+        // WHICH NODE this is, the engine's own record of it. An instance
+        // that asks for its credential has to name the node asking, and it
+        // cannot read the IGlobal's copy: the attribute lookup does not
+        // reach through. Written here, where the engine knows it
+        m_pyInstance.attr("_rr_node") = std::string(pipeType.id);
 
         // The global of the binding's configuration - never one built from
         // another configuration

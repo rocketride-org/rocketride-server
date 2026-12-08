@@ -8,6 +8,7 @@
 import importlib
 import importlib.util
 import sys
+import traceback
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +25,12 @@ KEY = 'mistral-test-connection-key'  # gitleaks:allow
 #: Every client the node built
 BUILT: list = []
 
+#: The part of a key the SDK echoes back; it must reach nothing the node shows.
+MASKED = 'abc***xyz'
+
+#: The token in the query of a URL the SDK names; it must reach nothing the node shows.
+TOKEN = 'tok3nVALUE9'
+
 
 class _Client:
     """Stand-in for the Mistral SDK client: records its arguments and its close (it leaves its context)."""
@@ -31,6 +38,8 @@ class _Client:
     def __init__(self, **kwargs):
         self.kwargs = kwargs
         self.closed = False
+        # The configuration the node turns the SDK's telemetry off on
+        self.sdk_configuration = SimpleNamespace()
         BUILT.append(self)
 
     def __exit__(self, *_):
@@ -66,9 +75,13 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
     glb.beginGlobal()
     assert server.fetches == [('mistral', ())], 'one fetch, in beginGlobal'
     assert [client.kwargs['api_key'] for client in BUILT] == [KEY]
+    # The SDK's telemetry is off on the client the node built, whatever the environment says
+    assert BUILT[0].sdk_configuration.telemetry is False
 
     glb.endGlobal()
     assert BUILT[0].closed, 'endGlobal closed the client'
+    async_client = BUILT[0].kwargs['async_client']
+    assert async_client.trust_env is False and async_client.is_closed, 'the chat closed its own async client'
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
@@ -81,7 +94,35 @@ def test_a_refused_fetch_fails_begin_global(monkeypatch):
     assert BUILT == []
 
 
+def test_a_client_that_fails_to_build_is_named_sanitized_and_unchained(monkeypatch):
+    """The SDK's words for a client it cannot build reach the start's error with no key, URL or token, in any traceback."""
+    glb = _iglobal(monkeypatch, StandInServer({'mistral': {'apikey': KEY}}))
+    package = type(glb).__module__.rpartition('.')[0]
+
+    def refuse_to_build(**kwargs):
+        """The Mistral SDK refusing to build, its text naming a masked key and a URL with a token."""
+        raise RuntimeError(
+            f'Could not build a client for key sk-{MASKED}: see https://console.mistral.ai/api-keys?token={TOKEN} now.'
+        )
+
+    monkeypatch.setattr(importlib.import_module(f'{package}.mistral'), 'Mistral', refuse_to_build)
+
+    with pytest.raises(ValueError) as raised:
+        glb.beginGlobal()
+
+    error = raised.value
+    said = str(error)
+    rendered = ''.join(traceback.format_exception(type(error), error, error.__traceback__))
+    shown = [part for part in (MASKED, TOKEN, 'console.mistral.ai') if part in said or part in rendered]
+    assert said.startswith('Failed to initialize Mistral AI client: ') and 'Could not build a client' in said, said
+    assert error.__cause__ is None and error.__suppress_context__ is True
+    assert shown == [], rendered
+
+
 def test_the_node_imports_nothing_of_the_egress_proxy():
+    """Nothing of the egress proxy; from ``egress_chat`` only the provider-message sanitizer."""
     for path in NODE_DIR.glob('*.py'):
         source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name
+        assert 'ai.egress' not in source, path.name
+        named = [line.strip() for line in source.splitlines() if 'egress_chat' in line]
+        assert all(line == 'from ai.common.egress_chat import sanitize_provider_message' for line in named), path.name

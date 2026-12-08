@@ -120,7 +120,11 @@ def _begun(monkeypatch, fields=None, refuse=None):
 
 def test_the_service_declares_a_qdrant_credential_scoped_by_its_collection_per_call():
     """The collection is per call: the node is granted every collection its connection lists."""
-    assert _service()['credentials'] == {'type': 'qdrant', 'scopes': [{'field': 'collection', 'perCall': True}]}
+    assert {k: v for k, v in _service()['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'qdrant',
+        'properties': ['qdrant.url', 'qdrant.apikey', 'qdrant.scopes', 'qdrant.caCertificate'],
+        'scopes': [{'field': 'collection', 'perCall': True}],
+    }
 
 
 def test_the_node_holds_no_address_or_key_of_its_own():
@@ -146,6 +150,15 @@ def test_begin_global_fetches_the_connection_once_and_builds_one_client_from_its
     assert sent['api_key'] == FIELDS['apikey']
     assert sent['prefer_grpc'] is False
     assert iglobal.client is driver.QdrantClient.return_value
+
+
+def test_the_client_follows_no_proxy_the_environment_names_and_takes_no_roots_from_it():
+    """qdrant_client passes what it does not take itself to httpx, which otherwise reads both."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.example:3128')
+        _iglobal, driver, _server = _begun(monkeypatch)
+
+        assert driver.QdrantClient.call_args.kwargs['trust_env'] is False
 
 
 def test_a_connection_without_a_key_sends_none():

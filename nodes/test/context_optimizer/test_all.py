@@ -40,7 +40,7 @@ import pytest
 
 _NODES_SRC = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes'
 # Front-of-path insertion with prior entries removed first -- the idiom
-# test_sys_modules_guard.py::test_node_packages_resolve_under_src_nodes asserts.
+# test_sys_modules_watch.py::test_node_packages_resolve_under_src_nodes asserts.
 while str(_NODES_SRC) in sys.path:
     sys.path.remove(str(_NODES_SRC))
 sys.path.insert(0, str(_NODES_SRC))

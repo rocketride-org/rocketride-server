@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -25,7 +26,7 @@ import rocketlib
 from ai.common import node_config
 from ai.egress.credential_types import load_credential_types
 from ai.egress.keyring import AccountRef, keyring_backend, set_keyring_backend
-from ai.egress.rules import target_refusal
+from ai.common.scopes import target_refusal
 from ai.modules.task import task_credentials
 from ai.modules.task.commands import cmd_misc
 from ai.modules.task.commands.cmd_misc import MiscCommands
@@ -2603,19 +2604,19 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
     every = [(entry['id'], entry['message']) for entry in reply['body']['errors']]
     assert 'collection is empty' in errors['empty_1']
     assert 'collection holds a value a qdrant connection cannot allow' in errors['named_1']
-    # A target the proxy could never match, and a node id no label carries: the run's own texts
+    # A target no connection could name: the run's own texts
     for node in ('percent_1', 'slash_1'):
         assert errors[node] == f'Node "{node}": {target_refusal("collection")}'
-    # A dotted id: the conversion's own refusal (B5), beside the label's, the text a start gives an id over 64
+    # A dotted id: the conversion's own refusal, the one a start gives
     dotted = [message for node, message in every if node == 'qdrant.store']
     assert any('must be one dot-free segment' in message for message in dotted)
-    assert any(message.startswith('Node "qdrant.store" cannot use a credential: An account name') for message in dotted)
     # The run's own texts: its reasons, and what the chosen connection does not allow
     assert errors['unchosen_1'] == (
         'The pipeline needs a credential for "unchosen_1" (qdrant: no connection chosen: choose a Qdrant connection)'
     )
     assert errors['more_1'] == (
-        'The pipeline needs a credential for "more_1" (qdrant: needs additional access): stinky'
+        'The pipeline needs a credential for "more_1" (qdrant: your Qdrant connection chosen for it does not list '
+        'collection stinky; add it to that connection, or choose another)'
     )
     assert 'allowed_1' not in errors
     # No message holds the value a field refused holds
@@ -2909,23 +2910,240 @@ def test_the_monitor_label_names_a_pinned_runs_version():
     assert label('p.deploy.team-1.docBrain.*', names, sources) == 'Doc brain.*'
 
 
-def test_a_dev_team_connection_the_callers_list_cannot_show_is_named_by_its_level_alone():
-    # R357: a scoped key not pinned to one team has no home team, so its ladder reads the dev team's
-    # choices; rrext_credentials list reaches only the home team, so no id or name of that team's row
-    bound = {'id': 'llm_1', 'status': 'bound', 'level': 'team', 'connection': {'id': 'row-7', 'name': 'team-llm'}}
-    own = {'id': 'llm_2', 'status': 'bound', 'level': 'user', 'connection': {'id': 'row-1', 'name': 'mine'}}
-    unbound = {'id': 'llm_3', 'status': 'unbound', 'reason': 'none_chosen', 'message': 'no connection chosen'}
+def test_a_scoped_keys_ladder_reads_its_dev_team_which_its_own_list_does_not_show():
+    # R357: a scoped key not pinned to one team has no team in its order, so its ladder reads the dev team's
+    # choices while its rrext_credentials list reaches no team at all; the validation's bindings are judged by
+    # that list's reach (levels_seen), shown end to end in the test below
     scoped = SimpleNamespace(
         endpoints=['api'], devTeam='team-1', organization={'teams': [{'id': 'team-1'}, {'id': 'team-2'}]}
     )
-    ladder = cmd_misc._ladder_team(scoped)
+    assert cmd_misc._ladder_team(scoped) == 'team-1' and cmd_misc.home_team(scoped) == ''
 
-    assert ladder == 'team-1' and cmd_misc.home_team(scoped) == ''
-    assert cmd_misc._listable_bindings([bound, own, unbound], scoped, ladder) == [
-        {'id': 'llm_1', 'status': 'bound', 'level': 'team'},
-        own,
-        unbound,
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_tells_a_person_who_cannot_view_the_chosen_connection_only_its_level(
+    monkeypatch, connections
+):
+    """
+    No home team: the ladder reads the dev team's choice, a connection the person's own list does not show.
+
+    The error names its level alone, and the node's entry carries no connection and, as ``missing``,
+    everything the node needs from the .pipe, never what that connection lacks.
+    """
+    served = rocketlib.getServiceDefinition
+
+    def with_a_tier(provider):
+        # The node needs a name the team's connection allows beside a collection it does not list
+        service = served(provider)
+        if provider == 'qdrant' and service:
+            service = {**service, 'credentials': {'type': 'qdrant', 'scopes': ['read', {'field': 'collection'}]}}
+        return service
+
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', with_a_tier)
+    connections.row = AccountRef('row-2', 'team', 'qdrant', 'team-store', '', {}, ('read', 'docs'))
+    connections.chosen[('team', 'team-1', 'dev:docBrain', 'more_1')] = 'row-2'
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    # A session in no team of its own: no home team, so the ladder's team is its dev team, which its own
+    # credentials list does not reach (unscoped: the dev-team reach, not the endpoints gate, decides)
+    conn._account_info = SimpleNamespace(
+        userId='user-2',
+        devTeam='team-1',
+        organization={'id': 'org-1', 'teams': []},
+    )
+    pipeline = {'project_id': 'docBrain', 'source': 'more_1', 'components': [_qdrant('more_1', 'stinky')]}
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    errors = {entry['id']: entry['message'] for entry in reply['body']['errors']}
+    assert errors['more_1'] == (
+        'The pipeline needs a credential for "more_1" (qdrant: the Qdrant connection your team chose for it does not '
+        "allow everything the node needs; ask that team's admin to change it, or choose a connection of your own)"
+    )
+    [entry] = reply['body']['credentials']
+    assert entry == {
+        'id': 'more_1',
+        'provider': 'qdrant',
+        'type': 'qdrant',
+        'status': 'insufficient',
+        'level': 'team',
+        'missing': ['read', 'stinky'],
+    }
+    assert 'row-2' not in json.dumps(reply['body']) and 'team-store' not in json.dumps(reply['body'])
+
+
+# ---------------------------------------------------------------------------
+# What validate ECHOES must be a config a node can start from
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_converted_config_resolves_for_every_component(monkeypatch):
+    """Every component in validate's reply resolves against its own node's schema, with no unknown key.
+
+    The documented way to adopt validate's work is to save its ``converted``
+    pipeline. That only holds if each component's config is something the
+    node's own config resolver accepts: ``_flatten_conn_config`` reports
+    ``unknown config key "<key>"`` for any ROOT key that is not a schema leaf,
+    a schema prefix, the credential key, or one of the owned keys - and a
+    node's own config view is built through that same resolver at runtime
+    (``filters.py``), so an unknown key there is a node that will not start.
+
+    The fault this guards: the engine's encrypt walk READ ``config["type"]``
+    with an accessor that inserts what it does not find, so the reply carried
+    ``"type": null``. This asserts the stronger property - whatever the reply
+    carries, every component of it resolves - over a source node and two
+    ordinary nodes.
+    """
+    from rocketlib import resolveConfig
+
+    providers = ['webhook', 'chunker', 'response_text']
+    for provider in providers:
+        if not cmd_misc.node_schema(provider):
+            pytest.skip(f'{provider} service definition is not loaded')
+
+    conn = _validate_conn(monkeypatch, schemas=True)
+    components = [
+        {'id': 'src_1', 'provider': 'webhook', 'config': {'type': 'webhook'}},
+        {'id': 'chunk_1', 'provider': 'chunker', 'config': {'type': 'chunker'}},
+        # The third carries NO type of its own, which is the shape that used
+        # to come back with a null one
+        {'id': 'out_1', 'provider': 'response_text', 'config': {}},
     ]
-    # A session whose ladder reads its home team sees the connection by name, as its list does
-    member = SimpleNamespace(devTeam='team-1', organization={'teams': [{'id': 'team-1'}]})
-    assert cmd_misc._listable_bindings([bound], member, cmd_misc._ladder_team(member)) == [bound]
+
+    reply = await _reply(conn, {'version': 1, 'source': 'src_1', 'components': components})
+
+    echoed = reply['pipeline']['components']
+    assert [component['id'] for component in echoed] == ['src_1', 'chunk_1', 'out_1']
+
+    for component in echoed:
+        schema = cmd_misc.node_schema(component['provider'])
+        # resolveConfig RAISES with every problem joined, so the assertion is
+        # about what the message does not say: a config may legitimately be
+        # refused for a missing required value, but never for a key the
+        # engine itself wrote into it
+        try:
+            resolveConfig(schema, component['config'])
+        except Exception as error:
+            assert 'unknown config key' not in str(error), f'{component["id"]} ({component["provider"]}): {error}'
+
+        # And no null slipped in under any key: a null `type` was the fault,
+        # and a null anywhere in a config a person saves is a key no node
+        # asked for
+        assert all(value is not None for value in component['config'].values()), component['config']
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_converted_config_resolves_for_the_whole_catalogue(monkeypatch):
+    """EVERY service the engine lists survives validate's echo and its own node's resolver.
+
+    The case above pins the property over three nodes chosen by hand. This one
+    pins it over the catalogue, because the fault it guards was not specific to
+    a node: the engine's walk read ``config["type"]`` with an accessor that
+    INSERTS what it does not find, so any component whose config lacked a
+    ``type`` came back carrying ``"type": null``. A node-by-node case cannot
+    tell whether the next node added is covered; this one cannot help but
+    cover it.
+
+    Each service is validated downstream of a webhook source rather than as a
+    source of its own, since nearly every service can sit downstream and that
+    keeps the shape the same for all of them - the question here is what
+    validate ECHOES for a component, not whether a graph is legal. The config
+    submitted is empty, which is the minimal one and also the interesting one:
+    an empty config is exactly the shape that used to come back with a null
+    type.
+
+    A component may legitimately be REFUSED by its own resolver - a required
+    value it does not have - so the assertion is never "the config resolves".
+    It is that the resolver does not refuse it over a key the ENGINE wrote,
+    and that nothing null came back. Those are the two things validate owes a
+    caller who saves its ``converted`` pipeline, which is the documented way
+    to adopt its work.
+    """
+    from rocketlib import getServiceDefinitions, resolveConfig
+
+    if not cmd_misc.node_schema('webhook'):
+        pytest.skip('webhook service definition is not loaded')
+
+    listed = (getServiceDefinitions() or {}).get('services') or {}
+    # The listing is what a UI shows, so an internal service is not in it.
+    # Nothing to validate means the engine served no definitions, and a case
+    # that silently covered nothing would pass for the wrong reason
+    assert listed, 'the engine listed no services'
+
+    # HOW MANY is part of the result. The engine finds its nodes relative to
+    # its own location (<exe>/../../nodes/src/nodes), so an engine run from a
+    # folder with no nodes beside it serves only the services compiled into
+    # it - a handful - and every assertion below would pass over a catalogue
+    # of almost nothing. So the count rides in the messages: a catalogue
+    # smaller than the node folders in the tree is itself the fault
+    node_folders = next(
+        (
+            parent / 'nodes' / 'src' / 'nodes'
+            for parent in Path(__file__).resolve().parents
+            if (parent / 'nodes' / 'src' / 'nodes').is_dir()
+        ),
+        None,
+    )
+    expected = len([path for path in node_folders.iterdir() if path.is_dir()]) if node_folders else 0
+    catalogue = f'{len(listed)} services listed, {expected} node folders in the tree'
+    assert not expected or len(listed) >= expected // 2, (
+        f'the engine served almost no catalogue ({catalogue}): it is probably running '
+        f'from a folder with no nodes beside it, so this case would check nothing'
+    )
+
+    covered = []
+    unresolvable = []
+    faults = []
+
+    for provider in sorted(listed):
+        schema = cmd_misc.node_schema(provider)
+        if schema is None:
+            # Listed but with no resolved schema to resolve against: there is
+            # nothing for this case to check, and it is named at the end
+            # rather than passed over in silence
+            unresolvable.append(provider)
+            continue
+
+        conn = _validate_conn(monkeypatch, schemas=True)
+        components = [{'id': 'src_1', 'provider': 'webhook', 'config': {}}]
+        if provider != 'webhook':
+            components.append({'id': 'node_1', 'provider': provider, 'config': {}})
+
+        reply = await _reply(conn, {'version': 1, 'source': 'src_1', 'components': components})
+        echoed = ((reply or {}).get('pipeline') or {}).get('components')
+        if not echoed:
+            # Validate gave back no pipeline for this one, so there is no echo
+            # to check. Named at the end: it is the shape this case cannot
+            # reach, not a pass
+            unresolvable.append(provider)
+            continue
+
+        for component in echoed:
+            config = component.get('config') or {}
+            try:
+                resolveConfig(cmd_misc.node_schema(component['provider']), config)
+            except Exception as error:
+                if 'unknown config key' in str(error):
+                    faults.append(f'{provider} -> {component["provider"]}: {error}')
+            for key, value in config.items():
+                if value is None:
+                    faults.append(f'{provider} -> {component["provider"]}: "{key}" came back null')
+
+        covered.append(provider)
+
+    # One message with everything, rather than failing on the first: which
+    # nodes are affected is the useful part of this case, and a run that stops
+    # at the first makes a catalogue-wide fault look like one node's
+    assert not faults, f'validate echoed a config its own node refuses ({catalogue}):\n' + '\n'.join(faults)
+
+    # And the coverage is part of the result, not a detail of it. Without
+    # this, a change that quietly stopped echoing pipelines would turn the
+    # case green by reaching nothing at all - the failure mode of every
+    # catalogue-wide test. The webhook source is named because it is the one
+    # service this case cannot do without: if its own echo stops being
+    # checked, nothing here is
+    assert 'webhook' in covered, f'the source itself was not covered ({catalogue}); not reached: {unresolvable}'
+    assert not unresolvable, (
+        f'{len(covered)} of {len(listed)} services covered ({catalogue}); validate '
+        f'echoed no pipeline for, or the engine resolved no schema for: {unresolvable}'
+    )

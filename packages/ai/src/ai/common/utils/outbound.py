@@ -1,0 +1,438 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""
+The operator's outbound proxy and CA bundle: one deployment setting every node's own client takes.
+
+An install whose engines reach the internet only through a corporate proxy, or
+whose traffic passes a TLS-inspecting gateway, names both once on the server:
+
+- ``RR_OUTBOUND_PROXY``: ``http(s)://[user:password@]host:port``, the proxy
+  every client a node builds for itself sends through;
+- ``RR_OUTBOUND_CA_FILE``: a PEM file of one or more certificates, trusted
+  beside the roots a client already trusts (never in their place).
+
+The server reads them once at start and refuses to start on a value it cannot
+use, naming the variable and never the value (the proxy URL can carry a
+password). It hands them to each engine it launches on the launch line's
+egress section, as three members: ``outboundProxy`` (the URL without its
+credentials), ``outboundProxyToken`` (``user:password``, a secret by the
+engine's rule for a member's name, so never in the task file and masked in a
+log line) and ``outboundCaPem`` (the certificates' text, so an engine on
+another host needs no shared path).
+
+Nothing here reads the engine's environment: a node's client takes the
+operator's setting through :func:`httpx_kwargs`, :func:`requests_kwargs` or
+:func:`ssl_context`, or not at all. Unset, every helper answers exactly what a
+node passed before this setting existed (``trust_env=False`` and nothing
+more), so an install that names neither variable behaves as it always has.
+
+Not covered yet: the server's own outbound calls (OAuth token exchange, the
+database provisioner, model downloads), the C++ nodes (azure, objstore), and
+SDKs that build a transport with no proxy hook.
+"""
+
+import atexit
+import os
+import re
+import ssl
+from dataclasses import dataclass, field
+from typing import Any, Dict, Mapping, Optional
+from urllib.parse import quote, unquote, urlsplit
+
+__all__ = [
+    'CA_FILE_VARIABLE',
+    'Outbound',
+    'OutboundSettingError',
+    'PROXY_VARIABLE',
+    'current',
+    'from_section',
+    'httpx_kwargs',
+    'launch_members',
+    'read_settings',
+    'requests_kwargs',
+    'set_current',
+    'with_operator_roots',
+    'ssl_context',
+]
+
+#: The server's variable naming the operator's outbound proxy.
+PROXY_VARIABLE = 'RR_OUTBOUND_PROXY'
+
+#: The server's variable naming the operator's CA bundle (a PEM file).
+CA_FILE_VARIABLE = 'RR_OUTBOUND_CA_FILE'
+
+#: The launch line's egress members that carry the setting to an engine. The token's name holds "token",
+#: so the task file leaves it out and the engine masks it in a log line (``isSecretKey``, egress.cpp).
+PROXY_MEMBER = 'outboundProxy'
+PROXY_AUTH_MEMBER = 'outboundProxyToken'
+CA_MEMBER = 'outboundCaPem'
+
+_PROXY_FORM = 'http(s)://[user:password@]host:port'
+_PEM_BEGIN = '-----BEGIN CERTIFICATE-----'
+
+#: One PEM certificate block: the only text of the CA file that is carried to engines.
+_CERTIFICATE = re.compile(r'-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----', re.DOTALL)
+
+#: The most certificate text the setting carries. It rides every launch line, which the engine caps at
+#: 1 MiB (launch.hpp), beside the launch's other secrets; a larger bundle would start the server and then
+#: have every launch refused, so it is refused at start instead.
+MAX_CA_BYTES = 256 * 1024
+
+
+class OutboundSettingError(ValueError):
+    """A setting the server cannot use; its message names the variable and never the value."""
+
+
+@dataclass(frozen=True)
+class Outbound:
+    """
+    The operator's outbound setting as an engine holds it.
+
+    Attributes:
+        proxy: The proxy's ``scheme://host:port``, without credentials; empty for none.
+        proxy_auth: ``user:password`` as written in the URL (percent-encoded); empty for none.
+        ca_pem: The PEM text of the operator's certificates; empty for none.
+    """
+
+    proxy: str = ''
+    proxy_auth: str = field(default='', repr=False)
+    ca_pem: str = field(default='', repr=False)
+
+    def proxy_url(self) -> str:
+        """The proxy URL a client sends through, its credentials included; empty for none. Never logged."""
+        if not self.proxy or not self.proxy_auth:
+            return self.proxy
+        scheme, rest = self.proxy.split('://', 1)
+        return f'{scheme}://{self.proxy_auth}@{rest}'
+
+
+# =============================================================================
+# THE SERVER: read once at start, handed to each engine
+# =============================================================================
+
+
+def _proxy_parts(text: str) -> Outbound:
+    """
+    The proxy URL as a scheme://host:port and its credentials apart.
+
+    Raises:
+        OutboundSettingError: Not a proxy URL; the message names the variable and what is wrong, never the value.
+    """
+
+    def refuse(what: str) -> OutboundSettingError:
+        return OutboundSettingError(f'{PROXY_VARIABLE} is not a usable proxy URL ({_PROXY_FORM}): {what}')
+
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:
+        raise refuse('it does not parse, or its port is not a number from 1 to 65535') from None
+    if parts.scheme not in ('http', 'https'):
+        raise refuse('its scheme is not http or https')
+    if not parts.hostname:
+        raise refuse('it names no host')
+    if port is None:
+        raise refuse('it names no port')
+    if not 1 <= port <= 65535:
+        raise refuse('its port is not a number from 1 to 65535')
+    if parts.path not in ('', '/') or parts.query or parts.fragment:
+        raise refuse('it has a path, a query or a fragment')
+    host = f'[{parts.hostname}]' if ':' in parts.hostname else parts.hostname
+    auth = ''
+    if parts.username is not None:
+        # Kept percent-encoded, as the URL wrote it: a client rebuilds the same URL from it
+        auth = quote(unquote(parts.username), safe='')
+        if parts.password is not None:
+            auth += ':' + quote(unquote(parts.password), safe='')
+    return Outbound(proxy=f'{parts.scheme}://{host}:{port}', proxy_auth=auth)
+
+
+def _ca_pem(path: str) -> str:
+    """
+    The operator's certificates, as PEM text of their CERTIFICATE blocks alone, once they are known to load.
+
+    Only the certificate blocks are kept: the text rides every launch line and
+    a temporary bundle, and anything else in the file (a comment, an
+    explanatory header) is left behind. A file that also holds a private key
+    is refused rather than trimmed: it was named by mistake, and its key must
+    never be carried anywhere.
+
+    Raises:
+        OutboundSettingError: The file cannot be read, holds a private key, holds no certificate, holds more
+            than MAX_CA_BYTES of certificates, or one does not load.
+    """
+    try:
+        with open(path, 'r', encoding='ascii') as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        raise OutboundSettingError(
+            f'{CA_FILE_VARIABLE} names a file that cannot be read as PEM text ({type(e).__name__})'
+        ) from None
+    if 'PRIVATE KEY-----' in text:
+        raise OutboundSettingError(
+            f'{CA_FILE_VARIABLE} names a file that holds a private key: name a file of CA certificates only'
+        )
+    blocks = _CERTIFICATE.findall(text)
+    if not blocks:
+        raise OutboundSettingError(f'{CA_FILE_VARIABLE} names a file that holds no PEM certificate')
+    pem = '\n'.join(block.replace('\r\n', '\n') for block in blocks) + '\n'
+    if len(pem) > MAX_CA_BYTES:
+        raise OutboundSettingError(
+            f'{CA_FILE_VARIABLE} names {len(pem)} bytes of certificates; the most a launch carries is '
+            f'{MAX_CA_BYTES} bytes (keep only the CAs the outbound traffic needs)'
+        )
+    try:
+        ssl.create_default_context().load_verify_locations(cadata=pem)
+    except (ssl.SSLError, ValueError) as e:
+        raise OutboundSettingError(
+            f'{CA_FILE_VARIABLE} names a file whose certificates do not load ({type(e).__name__})'
+        ) from None
+    return pem
+
+
+def read_settings(environ: Mapping[str, str] = os.environ) -> Optional[Outbound]:
+    """
+    The operator's outbound setting, from the server's environment; None when neither variable is set.
+
+    Args:
+        environ: The environment it is read from.
+
+    Returns:
+        The setting, or None.
+
+    Raises:
+        OutboundSettingError: A value the server cannot use: the server does not start.
+    """
+    proxy_text = str(environ.get(PROXY_VARIABLE, '') or '').strip()
+    ca_path = str(environ.get(CA_FILE_VARIABLE, '') or '').strip()
+    if not proxy_text and not ca_path:
+        return None
+    parts = _proxy_parts(proxy_text) if proxy_text else Outbound()
+    return Outbound(proxy=parts.proxy, proxy_auth=parts.proxy_auth, ca_pem=_ca_pem(ca_path) if ca_path else '')
+
+
+def launch_members(outbound: Optional[Outbound]) -> Dict[str, str]:
+    """
+    The launch line's egress members that carry the setting to an engine; none when it is unset.
+
+    Args:
+        outbound: The server's setting.
+
+    Returns:
+        ``outboundProxy``, ``outboundProxyToken`` and ``outboundCaPem``, each only when set.
+    """
+    if outbound is None:
+        return {}
+    members = {PROXY_MEMBER: outbound.proxy, PROXY_AUTH_MEMBER: outbound.proxy_auth, CA_MEMBER: outbound.ca_pem}
+    return {name: value for name, value in members.items() if value}
+
+
+# =============================================================================
+# THE ENGINE: read once from the launch line, taken by every node's own client
+# =============================================================================
+
+
+def from_section(section: Any) -> Optional[Outbound]:
+    """
+    The setting a launch's egress section carries; None when it carries none.
+
+    Args:
+        section: The launch line's egress section (``engLib.launchEgress()``), or None.
+
+    Returns:
+        The setting, or None. A member of the wrong type is taken as absent (the server checked them).
+    """
+    if not isinstance(section, Mapping):
+        return None
+
+    def text(name: str) -> str:
+        value = section.get(name)
+        return value if isinstance(value, str) else ''
+
+    outbound = Outbound(proxy=text(PROXY_MEMBER), proxy_auth=text(PROXY_AUTH_MEMBER), ca_pem=text(CA_MEMBER))
+    return outbound if outbound.proxy or outbound.ca_pem else None
+
+
+_UNREAD = object()
+_current: Any = _UNREAD
+
+
+def current() -> Optional[Outbound]:
+    """
+    This engine's setting, read once from its launch line; None outside an engine or when unset.
+
+    Returns:
+        The setting, or None.
+    """
+    global _current
+    if _current is _UNREAD:
+        try:
+            import engLib  # the engine's own module, present only inside an engine process
+
+            _current = from_section(engLib.launchEgress())
+        except (ImportError, AttributeError):
+            _current = None
+    return _current
+
+
+def set_current(outbound: Optional[Outbound]) -> None:
+    """Set this process's setting, in place of reading the launch line: for tests, and a process with no engine."""
+    global _current
+    _current = outbound
+    _bundle_path.cache = None  # type: ignore[attr-defined]
+
+
+def ssl_context(*, system_store: bool = False, extra_pem: str = '') -> ssl.SSLContext:
+    """
+    A TLS context trusting a client's usual roots, the operator's certificates and the node's own.
+
+    Args:
+        system_store: Trust the machine's store (a self-hosted target behind a private CA) rather than certifi's
+            bundle (a fixed public provider).
+        extra_pem: A connection's own CA certificates, beside the rest.
+
+    Returns:
+        The context.
+    """
+    if system_store:
+        context = ssl.create_default_context()
+    else:
+        import certifi
+
+        context = ssl.create_default_context(cafile=certifi.where())
+    outbound = current()
+    if outbound is not None and outbound.ca_pem:
+        context.load_verify_locations(cadata=outbound.ca_pem)
+    if extra_pem:
+        context.load_verify_locations(cadata=extra_pem)
+    return context
+
+
+def httpx_kwargs(*, system_store: bool = False, extra_pem: str = '', verify: Optional[bool] = None) -> Dict[str, Any]:
+    """
+    The keyword arguments a node's httpx client takes: no environment, and the operator's proxy and roots when set.
+
+    Unset, and with no extra roots, this is ``{'trust_env': False}`` (plus ``'verify': True`` when the caller
+    passes ``verify=True``): what a node's client passed before.
+
+    Args:
+        system_store: As :func:`ssl_context`.
+        extra_pem: As :func:`ssl_context`.
+        verify: False for a connection whose owner turned verification off (the operator's roots then do
+            nothing); True for a client that has always passed ``verify=True`` itself, which it is then
+            given whenever no context is needed; None (the default) to leave httpx's own default.
+
+    Returns:
+        ``trust_env``, and ``proxy`` and ``verify`` when they are set.
+    """
+    kwargs: Dict[str, Any] = {'trust_env': False}
+    outbound = current()
+    if outbound is not None and outbound.proxy:
+        kwargs['proxy'] = _httpx_proxy(outbound)
+    if verify is False:
+        kwargs['verify'] = False
+    elif system_store or extra_pem or (outbound is not None and outbound.ca_pem):
+        kwargs['verify'] = ssl_context(system_store=system_store, extra_pem=extra_pem)
+    elif verify is True:
+        kwargs['verify'] = True
+    return kwargs
+
+
+def _httpx_proxy(outbound: Outbound) -> Any:
+    """
+    The proxy an httpx client is given: its URL, or, for an https proxy with the operator's CA, an httpx.Proxy.
+
+    httpx verifies the hop to an https proxy with the proxy's own TLS context,
+    not the client's ``verify``; given only a URL it uses its default roots,
+    so a proxy whose certificate the operator's CA signs would be refused. An
+    https proxy is therefore given certifi's roots plus the operator's.
+    """
+    url = outbound.proxy_url()
+    if not (outbound.proxy.startswith('https://') and outbound.ca_pem):
+        return url
+    import httpx
+
+    return httpx.Proxy(url, ssl_context=ssl_context())
+
+
+def with_operator_roots(verify: Any) -> Any:
+    """
+    A client's own ``verify``, with the operator's certificates trusted beside whatever it names.
+
+    For a driver or a session that chose its own trust: False stays False (its
+    owner turned verification off); a context has the operator's certificates
+    added to it; a CA file or bundle path becomes a context of that file plus
+    the operator's; True becomes certifi's roots plus the operator's. Unset, or
+    with no operator CA, it is returned unchanged.
+
+    Args:
+        verify: What the client was given (True, False, a path, or an SSLContext).
+
+    Returns:
+        What to give it instead.
+    """
+    outbound = current()
+    if outbound is None or not outbound.ca_pem or verify is False:
+        return verify
+    if isinstance(verify, ssl.SSLContext):
+        verify.load_verify_locations(cadata=outbound.ca_pem)
+        return verify
+    if isinstance(verify, str) and verify:
+        context = ssl.create_default_context(cafile=verify)
+        context.load_verify_locations(cadata=outbound.ca_pem)
+        return context
+    return ssl_context()
+
+
+def _bundle_path() -> str:
+    """
+    A file holding certifi's roots and the operator's certificates, written once per process, for ``requests``.
+
+    ``requests`` takes a path, not a context; the file is the engine's own,
+    holds no secret, and is removed when the process exits.
+    """
+    cached = getattr(_bundle_path, 'cache', None)
+    if cached:
+        return cached
+    import tempfile
+
+    import certifi
+
+    outbound = current()
+    with open(certifi.where(), 'r', encoding='ascii') as f:
+        roots = f.read()
+    with tempfile.NamedTemporaryFile('w', suffix='.pem', delete=False, encoding='ascii') as out:
+        out.write(roots.rstrip('\n') + '\n' + (outbound.ca_pem if outbound is not None else ''))
+    atexit.register(_remove_quietly, out.name)
+    _bundle_path.cache = out.name  # type: ignore[attr-defined]
+    return out.name
+
+
+def _remove_quietly(path: str) -> None:
+    """Remove a file this process wrote, if it is still there."""
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def requests_kwargs() -> Dict[str, Any]:
+    """
+    What a node's ``requests`` session takes: the operator's proxy and roots when set; nothing when unset.
+
+    Returns:
+        ``proxies`` and ``verify`` (a bundle path) when set, for ``session.proxies``/``session.verify``.
+    """
+    outbound = current()
+    if outbound is None:
+        return {}
+    kwargs: Dict[str, Any] = {}
+    if outbound.proxy:
+        url = outbound.proxy_url()
+        kwargs['proxies'] = {'http': url, 'https': url}
+    if outbound.ca_pem:
+        kwargs['verify'] = _bundle_path()
+    return kwargs

@@ -44,6 +44,9 @@ class IGlobal(StoreGlobalBase):
 
     def _build_client(self, creds: Any) -> Any:
         """Build the Qdrant client from the connection's URL, its key if it has one, and its CA if it names one."""
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         from .qdrant import QdrantClient
 
         url = str(creds.fields['url'])
@@ -61,6 +64,10 @@ class IGlobal(StoreGlobalBase):
             prefer_grpc=False,
             timeout=REQUEST_TIMEOUT,
             verify=_ca_context(ca) if ca else True,
+            # qdrant_client passes what it does not take itself to httpx: no proxy and no trust
+            # roots from the engine's environment, as every other converted node builds its client
+            trust_env=False,
+            cookies=no_cookies(),
         )
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):

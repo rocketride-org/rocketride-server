@@ -159,6 +159,23 @@ See [Deployments](/clients/python/deploy) for the model.
 | `deploy.artifact` | `async def artifact(self, project_id, version) -> PipelineConfig` | `PipelineConfig` |
 | `deploy.preview` | `async def preview(self, schedule, count=None) -> SchedulePreview` | `SchedulePreview` |
 
+### Credentials (`client.credentials`)
+
+See [Connections](/clients/python/credentials) for the model. No method returns a secret.
+
+| Method | Signature | Returns |
+| --- | --- | --- |
+| `credentials.context` | `async def context(self) -> ConnectionsContext` | `{user, homeTeam, teamsAdministered, workspace, workspaceAdmin}` |
+| `credentials.types` | `async def types(self) -> list[CredentialTypeInfo]` | The credential types, by label |
+| `credentials.agents` | `async def agents(self) -> list[AgentConnections]` | The agents with a node that needs a connection |
+| `credentials.choose` | `async def choose(self, agent_key, node_id, changes) -> NodeChoices` | The node's choices now |
+| `credentials.allow` | `async def allow(self, credential_id, scopes) -> CredentialRecord` | The connection now |
+| `credentials.test` | `async def test(self, credential_id, scopes=None, node=None) -> CredentialTestResult` | The current server answers `available: False` for every type; `scopes` and `node` are for compatibility only |
+| `credentials.create` | `async def create(self, *, type, scope, name, secret_fields, fields=None, team_id=None) -> CredentialSummary` | The new connection's summary |
+| `credentials.list` | `async def list(self, *, type=None, scope=None, status=None) -> list[CredentialRecord]` | Every connection you can see |
+| `credentials.update` | `async def update(self, credential_id, *, name=None, fields=None, secret_fields=None, destination=None, status=None, scopes_loaded=None) -> CredentialRecord` | The connection now; `sendingTo` when it carried a key |
+| `credentials.delete` | `async def delete(self, credential_id) -> None` | `None` |
+
 ### App publish ladder
 
 See [Deployments](/clients/python/deploy#app-publish-ladder) for the model.
@@ -312,13 +329,14 @@ From `rocketride.schema`. Parses chat response content — see
 - **ConnectResult**: Identity payload returned by `connect()`/`login()` — `userToken`, `userId`, `displayName`, organizations, apps, teams (all optional). `endpoints` (`list[str] | None`) is the API key's task-address scope (`developerId.pipelineId.source` or `developerId.pipelineId.*` patterns the key may reach); `None` means an unscoped key.
 - **SERVICES_RESPONSE**: `{ 'services': dict, 'icons'?, 'version'? }` — the result of `get_services()`; each entry is a **SERVICE_SUMMARY**, or a **SERVICE_DEFINITION** with `definitions=True` (no `icons` table then).
 - **SERVICE_DEFINITION**: A `SERVICE_SUMMARY` plus the configuration: the resolved `properties` (every leaf with its dotted `path`) and `params` (the `param`-flagged properties, in schema order). The TypedDict does not declare these dynamic keys; read them with `definition.get('properties')` / `definition.get('params')`. The TypeScript SDK types them as `ServiceProperty` and `ServiceParamDescriptor`.
-- **PROTOCOL_CAPS**: `Flag` for `SERVICE_SUMMARY['capabilities']` (`GPU`, `INVOKE`, `NETWORK`, ...); `PROTOCOL_CAPS.MULTITENANT` (`1 << 17`) is retired: no node carries it and the server reads it nowhere. Engines on published rungs are shared by the pipeline's shape; `@spec` runs, pipelines whose entry source drives itself (a listener or poller), and pipelines with a RocketRide cloud database node get an engine per owner.
+- **PROTOCOL_CAPS**: `Flag` for `SERVICE_SUMMARY['capabilities']` (`GPU`, `INVOKE`, `NETWORK`, ...); `PROTOCOL_CAPS.MULTITENANT` (`1 << 17`) is retired: no node carries it and the server reads it nowhere. Engines on published rungs are shared by the pipeline's shape; `@spec` runs and pipelines whose entry source drives itself (a listener or poller) get an engine per owner. A pipeline with a RocketRide cloud database node takes the shared engine of its rung like any other.
 - **DAPMessage**: Dict with `type`, `seq`, and optional `command`, `arguments`, `body`, `success`, `message`, `event`, `token`, etc.
 - **PipelineConfig**: Pipeline definition with `name`, `description`, `version`, `components`, `source`, `project_id`.
 - **QuestionHistory**: `{ 'role': str, 'content': str }`.
 - **QuestionExample**: `{ 'given': str, 'result': str }`.
 - **QuestionType** / **QuestionText**: question kind enum and text wrapper from `rocketride.schema`.
 - **Deploy types**: `DeployArtifact`, `Deployment`, `DeploymentSchedule`, `DeployActor`, `DeployHistoryEntry`, `PublishResult`, `DeployListResult`, `DeployVersionsResult`, `DeployHistoryResult`, `SchedulePreview`, `AppVerifyReport`, `AppVerifyCheck` (from `rocketride.types`).
+- **Credential types**: `ConnectionsContext`, `ConnectionsTeam`, `CredentialTypeInfo`, `AgentConnections`, `AgentNode`, `NodeChoices`, `NodeChoiceChange`, `ConnectionLevel`, `CredentialSummary`, `CredentialRecord`, `CredentialScope`, `CredentialStatus`, `CredentialTestResult`, `CredentialTargetResult` (from `rocketride.types`); see [Connections](/clients/python/credentials).
 
 ### Additional client surface
 

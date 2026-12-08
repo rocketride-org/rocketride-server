@@ -56,33 +56,76 @@ _SCHEMA_KEYS = ('properties', 'params', 'capabilities')
 # Two runs naming the same node must not unpack it at once
 _unpacking = threading.Lock()
 
+# Whether start() has run in this process: until it has, what the server serves is not known, so nothing
+# built from the engine's answer for this process's custom services may be kept (credential_types)
+_started = False
+
+
+def started() -> bool:
+    """Whether this process has read the node index (start), so `custom()` is what it serves."""
+    return _started
+
 
 def start() -> None:
     """Keep what the index lists and nodes/ does not hold; an index it cannot use serves nothing."""
+    global _started
+    try:
+        _start()
+    finally:
+        _started = True
+        # Nothing built before now, for this process's served nodes, may stand: the engine's credential
+        # types and the services catalogue are built again at their next use, with them
+        from ai.egress.credential_types import forget_credential_types
+
+        from . import services_catalog
+
+        forget_credential_types()
+        services_catalog.invalidate()
+
+
+def _start() -> None:
+    """The work of :func:`start`."""
     try:
         index = account.node_index()
         if index.get('contract') != CONST_NODES_CONTRACT:
             warning(
-                f'NODE_VERSION_MISMATCH: node index contract {index.get("contract")}, engine reads {CONST_NODES_CONTRACT}'
+                f'NODE_VERSION_MISMATCH: node index contract {index.get("contract")}, engine reads '
+                f'{CONST_NODES_CONTRACT}; only the nodes the server carries are available until the server is restarted'
             )
             return
         nodes, providers, definitions = _served(index)
+        offered = set(nodes)
+        # A node that only references a type is refused before the engine is asked: once a run places
+        # it, the engine walks its folder, and with no declarer of the type on disk no engine starts
+        _drop_reference_only(nodes, providers, definitions)
         # The engine parses them now: a definition it refuses would fail every catalogue call. A
-        # definition in the old node format is refused here, like one on disk. What it lists for
-        # each is the resolved schema a server-side lookup needs before the node is unpacked. The
-        # internal ones are asked for too: a pipeline names them like any other (`response`), and
-        # the listing a UI gets leaves them out
-        schemas = _schemas_of(getServiceDefinitions(list(definitions.values()), True), definitions)
-        _replace_stale(index)
+        # definition in the old node format is refused here, like one on disk, and so is a connection
+        # form that differs from the one the server's own nodes register for its type. A refused node
+        # is left out, named, and the others are served. What the engine lists for each is the
+        # resolved schema a server-side lookup needs before the node is unpacked. The internal ones
+        # are asked for too: a pipeline names them like any other (`response`), and the listing a UI
+        # gets leaves them out. A node that imports a refused one cannot run either: it is left out
+        # too, naming why, and the set left is asked again, until a call takes it as it stands
+        while True:
+            listing = _listed(nodes, providers, definitions)
+            refused = offered - set(nodes)
+            if not _drop_dependents(index, nodes, providers, definitions, refused):
+                break
+        schemas = _schemas_of(listing, definitions)
+        # A refused node's package never replaces a copy on disk: the next start would load what this one refused
+        _replace_stale(index, refused)
     except Exception as e:
         warning(
-            f'NODE_REGISTRY_UNAVAILABLE: the node index could not be used ({e}); only the nodes the server carries are available'
+            f'NODE_REGISTRY_UNAVAILABLE: the node index could not be used ({e}); only the nodes the server carries are '
+            'available until the server is restarted'
         )
         return
     problem = _unwritable(node_release.nodes_dir()) if nodes else None
     if problem:
         # A read-only install: say so once, rather than refuse every run that names one
-        warning(f'NODE_REGISTRY_UNAVAILABLE: {problem}; not available: {", ".join(sorted(nodes))}')
+        warning(
+            f'NODE_REGISTRY_UNAVAILABLE: {problem}; not available until the server is restarted: {", ".join(sorted(nodes))}'
+        )
         return
     _nodes.update(nodes)
     _providers.update(providers)
@@ -95,6 +138,62 @@ def start() -> None:
 
     for problem in declaration_problems(definitions, schemas.get):
         warning(f'NODE_CREDENTIALS_INVALID: {problem}')
+
+
+def _listed(nodes: Dict[str, Any], providers: Dict[str, str], definitions: Dict[str, Any]) -> Any:
+    """
+    The engine's listing with the served definitions, leaving out each node the engine refuses.
+
+    One call lists them all. Only when the engine refuses that call is the served set built again,
+    a node at a time in name order: the set accepted so far plus the next node, in ONE call; a node
+    whose call is refused waits, the set stays, and the nodes that waited are asked again, against
+    the grown set, until a pass accepts none of them (a node that references a type another served
+    node declares is so taken once its declarer is in). Each node still refused then is dropped from
+    nodes, providers and definitions (in place) with a warning naming it and giving the
+    engine's sentence. The set served is by construction one the engine accepted together. The
+    node's publisher has no channel from here: the warning, in the server's log, is what says it.
+
+    On the failure path only: about one call per served node, each listing the set accepted so far
+    (about 60 ms for every node of a release, so a few seconds in all, once, at the start).
+
+    Args:
+        nodes: The served nodes, name -> index entry; a refused one is removed.
+        providers: Provider -> node name; a refused node's providers are removed.
+        definitions: Provider -> definition; a refused node's definitions are removed.
+
+    Returns:
+        What getServiceDefinitions listed for the nodes left; None when none is left.
+    """
+    try:
+        return getServiceDefinitions(list(definitions.values()), True)
+    except Exception:  # noqa: BLE001 - the set is built again a node at a time, and each refusal named
+        pass
+
+    def own(name: str) -> List[Any]:
+        return [definitions[p] for p, owner in providers.items() if owner == name and p in definitions]
+
+    accepted: List[Any] = []
+    listing: Any = None
+    refused: Dict[str, str] = {}
+    waiting = [name for name in sorted(nodes) if own(name)]
+    while waiting:
+        still: List[str] = []
+        for name in waiting:
+            try:
+                listing = getServiceDefinitions(accepted + own(name), True)
+            except Exception as e:  # noqa: BLE001 - the engine's sentence is the refusal; the node waits
+                refused[name] = str(e)
+                still.append(name)
+                continue
+            accepted.extend(own(name))
+            refused.pop(name, None)
+        if len(still) == len(waiting):
+            break
+        waiting = still
+    for name in sorted(refused):
+        warning(f'NODE_REFUSED: {name} is not served: {refused[name]}')
+        _leave_out(name, nodes, providers, definitions)
+    return listing if accepted else None
 
 
 def _schemas_of(listed: Any, providers: Iterable[str]) -> Dict[str, Dict[str, Any]]:
@@ -143,13 +242,93 @@ def _served(index: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str], Dict
     return nodes, providers, definitions
 
 
-def _replace_stale(index: Dict[str, Any]) -> None:
+def _drop_dependents(
+    index: Dict[str, Any],
+    nodes: Dict[str, Any],
+    providers: Dict[str, str],
+    definitions: Dict[str, Any],
+    refused: Set[str],
+) -> bool:
+    """
+    Leave out each served node that imports a refused one, directly or through another, with a warning naming it.
+
+    A node's requires are placed with it (place); one that is refused is never placed, so a node that
+    imports it would start without its code. refused grows with each node left out here.
+
+    Args:
+        index: The node index.
+        nodes: The served nodes, name -> index entry; a node left out is removed.
+        providers: Provider -> node name; its providers are removed.
+        definitions: Provider -> definition; its definitions are removed.
+        refused: The names refused so far.
+
+    Returns:
+        Whether a node was left out: the set left is then one the engine has not yet taken together.
+    """
+    dropped = False
+    changed = True
+    while changed:
+        changed = False
+        for name in sorted(nodes):
+            missing = sorted(set(index['nodes'].get(name, {}).get('requires') or ()) & refused)
+            if not missing:
+                continue
+            warning(f'NODE_REFUSED: {name} is not served: it imports {", ".join(missing)}, which is not served')
+            refused.add(name)
+            _leave_out(name, nodes, providers, definitions)
+            changed = dropped = True
+    return dropped
+
+
+#: The members of a credentials block that declare its connection's form, as the engine reads them
+_FORM_KEYS = ('label', 'description', 'properties', 'oneOf')
+
+
+def _drop_reference_only(nodes: Dict[str, Any], providers: Dict[str, str], definitions: Dict[str, Any]) -> None:
+    """
+    Leave out each served node whose credentials block only references a type, with a warning naming it.
+
+    A run that names the node places its folder, and the engine walks every folder placed: there its
+    block must find a node on disk that declares the type, and a served sibling is not on disk, so no
+    engine would start. A node declares the form of the type it uses, as every node does.
+
+    Args:
+        nodes: The served nodes, name -> index entry; a node left out is removed.
+        providers: Provider -> node name; its providers are removed.
+        definitions: Provider -> definition; its definitions are removed.
+    """
+    for name in sorted(nodes):
+        for provider, owner in sorted(providers.items()):
+            block = definitions.get(provider, {}).get('credentials') if owner == name else None
+            if isinstance(block, dict) and not any(key in block for key in _FORM_KEYS):
+                warning(
+                    f'NODE_REFUSED: {name} is not served: its credentials block declares no form for the type it '
+                    f'uses ({block.get("type")})'
+                )
+                _leave_out(name, nodes, providers, definitions)
+                break
+
+
+def _leave_out(name: str, nodes: Dict[str, Any], providers: Dict[str, str], definitions: Dict[str, Any]) -> None:
+    """Remove a node, its providers and their definitions from the served set (in place)."""
+    del nodes[name]
+    for provider in [provider for provider, owner in providers.items() if owner == name]:
+        providers.pop(provider, None)
+        definitions.pop(provider, None)
+
+
+def _replace_stale(index: Dict[str, Any], refused: Iterable[str] = ()) -> None:
     """Replace the copies an earlier release unpacked into nodes/ with this index's, so the next run loads them.
 
-    The start-up scan loads such a folder like any other node, so it is never served and never placed again;
-    a copy of a node this index no longer lists is named, so it can be deleted.
+    The engine's start-up scan does not load a folder whose digest this index does not name: such a node is
+    served from this release's definition, and its folder is replaced here, so the engines started from now
+    on load this release's code. A copy of a node this index no longer lists is named, so it can be deleted.
     """
+    refused = set(refused)
     for name, entry in index['nodes'].items():
+        # A node the engine refused in this start is never written over a copy on disk
+        if name in refused:
+            continue
         folder = os.path.join(node_release.nodes_dir(), name)
         # None: the server's own folder, or nothing there
         old = node_packages.digest_of(folder)
@@ -159,6 +338,8 @@ def _replace_stale(index: Dict[str, Any]) -> None:
             with _unpacking:
                 # The new copy may import a node not on disk, which no pipeline naming this one would place
                 for other in _with_requires([name], index['nodes']):
+                    if other in refused:
+                        continue
                     sha256 = index['nodes'][other]['sha256']
                     path = os.path.join(node_release.nodes_dir(), other)
                     on_disk = node_packages.digest_of(path)
@@ -171,9 +352,10 @@ def _replace_stale(index: Dict[str, Any]) -> None:
             warning(f"Node {name}: {folder} holds an earlier release's copy and could not be replaced ({e}); delete it")
             continue
         warning(
-            f"Node {name}: replaced the copy an earlier release unpacked; EaaS lists this release's definition after a restart"
+            f"Node {name}: replaced the copy an earlier release unpacked with this release's; the engines started from now on load it"
         )
-    # A folder with a digest is EaaS's own copy: one this release does not list is still loaded by every scan
+    # A folder with a digest is EaaS's own copy: one this release does not list is not loaded (no digest of this
+    # index is its own), and is named so it can be deleted
     nodes_dir = node_release.nodes_dir()
     for name in sorted(os.listdir(nodes_dir)) if os.path.isdir(nodes_dir) else []:
         folder = os.path.join(nodes_dir, name)

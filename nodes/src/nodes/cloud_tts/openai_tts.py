@@ -18,7 +18,12 @@ _HTTP_TIMEOUT_SEC = 120
 
 def client(api_key: str) -> httpx.Client:
     """The node's httpx client on OpenAI's API, sending the connection's key."""
-    return httpx.Client(trust_env=False, base_url=_OPENAI_API_BASE, headers={'Authorization': f'Bearer {api_key}'})
+    # deferred: an engine-path import; a client one caller shares keeps no cookies
+    from ai.common.utils import no_cookies
+
+    return httpx.Client(
+        trust_env=False, cookies=no_cookies(), base_url=_OPENAI_API_BASE, headers={'Authorization': f'Bearer {api_key}'}
+    )
 
 
 def synthesize(client: Any, text: str, model: str, voice: str) -> bytes:

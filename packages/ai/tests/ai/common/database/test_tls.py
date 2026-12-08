@@ -8,13 +8,16 @@ The libpq settings a PostgreSQL connection's TLS fields ask for.
 
 Every node that logs in on a ``postgres`` connection reads those fields
 through this one place, so what it answers is pinned here: the connection's
-own TLS mode, the two libpq fallbacks that would otherwise be the engine's
-identity, and a certificate or key written to a file because libpq reads
-those from files.
+own TLS mode, a certificate or key written to a file because libpq reads
+those from files, and the rule the rest of it follows -- the engine's
+environment supplies nothing to a caller's connection, so every keyword
+libpq would otherwise take from a ``PG*`` variable, or from the engine user's
+own ``~/.postgresql`` files, is passed.
 """
 
 import os
 import stat
+import tempfile
 
 import pytest
 
@@ -74,6 +77,70 @@ def test_libpq_reads_no_password_file_and_no_kerberos_from_the_engines_environme
     assert args['gssencmode'] == 'disable'
 
 
+def test_the_engines_environment_and_home_directory_supply_nothing(monkeypatch, tmp_path):
+    """Every PG* variable set, and the engine user's own ~/.postgresql files in place: the login names none of them."""
+    home = tmp_path / 'engine-home'
+    (home / '.postgresql').mkdir(parents=True)
+    for name in ('postgresql.crt', 'postgresql.key', 'root.crt', 'root.crl'):
+        (home / '.postgresql' / name).write_text(A_PEM, encoding='utf-8')
+    for variable in ('HOME', 'USERPROFILE'):
+        monkeypatch.setenv(variable, str(home))
+    outside = {
+        'PGSSLROOTCERT': str(home / '.postgresql' / 'root.crt'),
+        'PGSSLCERT': str(home / '.postgresql' / 'postgresql.crt'),
+        'PGSSLKEY': str(home / '.postgresql' / 'postgresql.key'),
+        'PGSSLCRL': str(home / '.postgresql' / 'root.crl'),
+        'PGOPTIONS': '-c search_path=from_outside_the_node',
+        'PGPASSFILE': str(home / '.pgpass'),
+        'PGSSLMODE': 'disable',
+    }
+    for variable, value in outside.items():
+        monkeypatch.setenv(variable, value)
+
+    args, files = _written({'sslmode': 'require'})
+    _remove(files)
+
+    # Each keyword is passed, so libpq reads neither the variable nor the file in that home directory
+    assert args['sslrootcert'] == tls.NO_FILE
+    assert args['sslcert'] == tls.NO_FILE
+    assert args['sslkey'] == tls.NO_FILE
+    assert args['sslcrl'] == tls.NO_FILE
+    assert args['options'] == ''
+    assert args['passfile'] == os.devnull
+    assert args['sslmode'] == 'require'
+    assert str(home) not in repr(args)
+
+
+def test_a_connection_with_no_client_certificate_says_so_outright_where_libpq_takes_that(monkeypatch):
+    """From libpq 16 the login says to send none; an older one is left with the file that is never there."""
+    monkeypatch.setattr(tls, '_libpq_takes_sslcertmode', lambda: True)
+    args, files = _written({'sslmode': 'require'})
+    _remove(files)
+    assert args['sslcertmode'] == 'disable'
+
+    monkeypatch.setattr(tls, '_libpq_takes_sslcertmode', lambda: False)
+    args, files = _written({'sslmode': 'require'})
+    _remove(files)
+    assert 'sslcertmode' not in args
+    assert args['sslcert'] == tls.NO_FILE
+
+
+def test_a_connection_that_holds_a_client_certificate_sends_it():
+    """``sslcertmode`` is not set where the connection has a certificate: it is there to be sent."""
+    args, files = _written({'sslmode': 'require', 'sslcert': A_PEM, 'sslkey': A_PEM})
+    _remove(files)
+
+    assert args['sslcert'] == files[0]
+    assert 'sslcertmode' not in args
+
+
+def test_the_file_that_is_never_there_is_not_a_world_writable_place():
+    """Anything on the host could put a certificate in the temporary directory; this name is the engine's own."""
+    assert os.path.basename(tls.NO_FILE) == tls._NO_FILE_NAME
+    assert not os.path.exists(tls.NO_FILE)
+    assert os.path.dirname(tls.NO_FILE) != tempfile.gettempdir()
+
+
 # =============================================================================
 # What a connection's certificates become
 # =============================================================================
@@ -93,14 +160,19 @@ def test_a_certificate_is_written_to_a_file_libpq_can_read():
 def test_a_verifying_mode_with_no_root_certificate_trusts_the_system_roots_where_libpq_can(monkeypatch):
     """From libpq 16, 'system' reads the system's roots; an older libpq is left to its own default."""
     monkeypatch.setattr(tls, '_libpq_reads_system_roots', lambda: True)
-    for mode in ('verify-ca', 'verify-full'):
-        args, files = _written({'sslmode': mode})
-        _remove(files)
-        assert args['sslrootcert'] == 'system', mode
+    args, files = _written({'sslmode': 'verify-full'})
+    _remove(files)
+    assert args['sslrootcert'] == 'system'
+
+    # libpq refuses the pair: 'weak sslmode "verify-ca" may not be used with sslrootcert=system'.
+    # A verify-ca connection with no root certificate is told by libpq to name one.
+    args, files = _written({'sslmode': 'verify-ca'})
+    _remove(files)
+    assert args['sslrootcert'] == tls.NO_FILE
 
     args, files = _written({'sslmode': 'require'})
     _remove(files)
-    assert 'sslrootcert' not in args
+    assert args['sslrootcert'] == tls.NO_FILE
 
     args, files = _written({'sslmode': 'verify-full', 'sslrootcert': A_PEM})
     _remove(files)
@@ -109,7 +181,8 @@ def test_a_verifying_mode_with_no_root_certificate_trusts_the_system_roots_where
     monkeypatch.setattr(tls, '_libpq_reads_system_roots', lambda: False)
     args, files = _written({'sslmode': 'verify-full'})
     _remove(files)
-    assert 'sslrootcert' not in args
+    # An older libpq is left with the file that is never there, and says that file does not exist
+    assert args['sslrootcert'] == tls.NO_FILE
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='Windows has no POSIX group or other bits: a file carries an ACL')
@@ -136,10 +209,11 @@ def test_a_certificate_and_its_key_each_go_to_their_own_file():
 
 
 def test_a_connection_with_no_certificates_writes_no_files():
+    """Nothing is written, and each keyword names the file that is never there rather than being left out."""
     args, files = _written({'sslmode': 'require'})
 
     assert files == []
-    assert 'sslrootcert' not in args and 'sslcert' not in args and 'sslkey' not in args
+    assert args['sslrootcert'] == args['sslcert'] == args['sslkey'] == tls.NO_FILE
 
 
 def test_the_session_fields_are_passed_as_libpq_names_them():
@@ -188,11 +262,14 @@ def test_spaces_and_empty_entries_in_the_list_are_dropped():
     }
 
 
-def test_an_empty_field_is_not_sent_at_all():
-    """A connection that holds a field empty asks for nothing: libpq's default is not overridden with ''."""
+def test_an_empty_field_is_the_same_as_none_of_it():
+    """A connection holding a field empty asks for nothing, and nothing is what libpq is left to read."""
     args, files = _written({'sslrootcert': '', 'sslpassword': '', 'options': '', 'targetSessionAttrs': ''})
     _remove(files)
 
     assert files == []
-    for name in ('sslrootcert', 'sslpassword', 'options', 'target_session_attrs'):
+    # libpq refuses an empty value for these two, so they are left out rather than pinned
+    for name in ('sslpassword', 'target_session_attrs'):
         assert name not in args
+    assert args['sslrootcert'] == tls.NO_FILE
+    assert args['options'] == ''

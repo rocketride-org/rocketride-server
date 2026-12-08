@@ -25,12 +25,23 @@ KEY = 'AIza-test-connection-key'  # gitleaks:allow
 BUILT: list = []
 
 
+class _Aio:
+    """Stand-in for the client's async side (``Client.aio``), which closes on its own: records its close."""
+
+    def __init__(self):
+        self.closed = False
+
+    async def aclose(self):
+        self.closed = True
+
+
 class _Client:
-    """Stand-in for google-genai's Client: records its arguments and its close."""
+    """Stand-in for google-genai's Client: records its arguments and its close, and that of its async side."""
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
         self.closed = False
+        self.aio = _Aio()
         BUILT.append(self)
 
     def close(self):
@@ -71,6 +82,7 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
 
     glb.endGlobal()
     assert BUILT[0].closed, 'endGlobal closed the client'
+    assert BUILT[0].aio.closed, 'and its async side, which the client does not close with itself'
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
@@ -84,6 +96,9 @@ def test_a_refused_fetch_fails_begin_global(monkeypatch):
 
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
+    """Nothing of the egress proxy; from ``egress_chat`` only the provider-message sanitizer."""
     for path in NODE_DIR.glob('*.py'):
         source = path.read_text(encoding='utf-8')
-        assert 'ai.egress' not in source and 'egress_chat' not in source, path.name
+        assert 'ai.egress' not in source, path.name
+        named = [line.strip() for line in source.splitlines() if 'egress_chat' in line]
+        assert all(line == 'from ai.common.egress_chat import sanitize_provider_message' for line in named), path.name

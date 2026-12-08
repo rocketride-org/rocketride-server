@@ -26,21 +26,25 @@ Oura tool node - global (shared) state.
 
 Reads the Oura API bearer token (an OAuth2 access token, or a legacy personal
 access token issued before their Dec 2025 deprecation) from the resolved node
-config.
+config and opens the HTTP client every request goes through.
 """
 
 from __future__ import annotations
 
+import httpx
 from rocketlib import IGlobalBase
+
+from .oura_client import open_client
 
 
 class IGlobal(IGlobalBase):
     """Global state for tool_oura."""
 
     token: str = ''
+    client: httpx.Client | None = None
 
     def beginGlobal(self) -> None:
-        """Read the token and install dependencies for execution mode.
+        """Install dependencies for execution mode, read the token and open the HTTP client.
 
         Raises:
             Exception: If the token is blank after stripping, so the pipeline
@@ -58,6 +62,12 @@ class IGlobal(IGlobalBase):
                 'tool_oura: token is required (set it in the node config, a ${ROCKETRIDE_OURA_TOKEN} reference)'
             )
 
+        # The one client (base URL and bearer) every request of this configuration goes through
+        self.client = open_client(self.token)
+
     def endGlobal(self) -> None:
-        """Release shared state."""
+        """Close the HTTP client and release shared state."""
+        if self.client is not None:
+            self.client.close()
+        self.client = None
         self.token = ''

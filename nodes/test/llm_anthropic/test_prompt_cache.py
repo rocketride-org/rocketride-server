@@ -38,6 +38,8 @@ _MOD_PATH = os.path.join(
 
 class _Recorder(BaseHTTPRequestHandler):
     bodies: list = []
+    #: The local server's URL, which the chat is aimed at in place of the Anthropic API
+    url: str = 'http://127.0.0.1:9'
 
     def log_message(self, *args):
         pass
@@ -69,7 +71,7 @@ def server(monkeypatch):
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Recorder)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
-    monkeypatch.setenv('ANTHROPIC_API_URL', f'http://127.0.0.1:{httpd.server_address[1]}')
+    monkeypatch.setattr(_Recorder, 'url', f'http://127.0.0.1:{httpd.server_address[1]}')
     yield _Recorder.bodies
     httpd.shutdown()
     httpd.server_close()
@@ -86,6 +88,8 @@ def _chat(monkeypatch):
     spec = importlib.util.spec_from_file_location('_llm_anthropic_cache_test', _MOD_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # The chat names the Anthropic API itself (the environment cannot move it): aimed at the local server here
+    monkeypatch.setattr(module, 'ANTHROPIC_API', _Recorder.url)
     return module.Chat('llm_anthropic', resolveConfig(schema, config), {}, 'sk-ant-test')
 
 

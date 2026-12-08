@@ -47,8 +47,7 @@ repository tree with the node lint's own JSONC reader (no engine):
 
 A node's settings are what its ``properties`` reach: a local
 ``propertyDefinitions`` entry, an inline property, or a shared definition
-(``core/services.common*.json``, ``core/services.credentials.json``: a file
-with no ``protocol``) the node names by a bare string or a ``{"base": ...}``
+(``core/services.common*.json``: a file with no ``protocol``) the node names by a bare string or a ``{"base": ...}``
 specifier, through groups, selector branches and array items. A shared
 secret is the referencing node's. A local definition the node never reaches
 still counts (it is declared), unless only the node's own credential type
@@ -706,25 +705,71 @@ def test_no_setting_is_named_like_a_key_unless_excused_and_the_excuses_only_shri
     assert name_problems(services, shared, NAME_EXCUSED) == []
 
 
-def test_no_node_defines_a_setting_under_a_connection_fields_name():
-    """
-    A node's local definition never takes the name of a connection field (core/services.credentials.json).
+def _config_paths(properties) -> set:
+    """Every field path a node's config panel names: its "properties" list, through groups and selector branches."""
+    found = set()
+    for entry in properties or ():
+        if isinstance(entry, str):
+            found.add(entry)
+        elif isinstance(entry, dict):
+            if isinstance(entry.get('base'), str):
+                found.add(entry['base'])
+            found |= _config_paths(entry.get('properties'))
+            branches = entry.get('enum')
+            if isinstance(branches, dict):
+                for branch in branches.values():
+                    if isinstance(branch, dict):
+                        found |= _config_paths(branch.get('properties'))
+    return found
 
-    The engine merges a local definition over a shared one of the same name, so a node setting named like
-    its connection's field silently inherits that field's members (a connection field's "required": true makes
-    the node's own setting required, and a saved pipe without it is refused). The common definition files
-    (services.common*.json) are merged over on purpose and are not read here.
+
+def form_clashes(services: dict) -> list:
     """
-    services, shared = _load_tree(REPO)
-    connection_fields = {
-        name for name, (_definition, file) in shared.items() if file.endswith('services.credentials.json')
-    }
-    clashes = [
-        f'{where}: {name}'
-        for where, (_folder, service) in sorted(services.items())
-        for name in sorted(set(service.get('propertyDefinitions') or {}) & connection_fields)
-    ]
-    assert clashes == [], 'name the connection field <type>.connection.<field> (its field name stays)'
+    Each connection field a node also puts in its own settings, where a pipe would save it.
+
+    A node's connection form is the paths its ``credentials.properties`` lists. A form field is the
+    connection's: it is never also in the node's config panel ("properties", groups and selector branches
+    included), and its field name is never a key of a test or fulltest block's "config", the pipe config a
+    test runs with. The legacy profiles are exempt: they describe old pipes, whose fields the conversion
+    moves into a connection.
+
+    Args:
+        services: As :func:`_load_tree` returns them.
+
+    Returns:
+        One line per clash, naming the file, the field and where it also appears.
+    """
+    problems = []
+    for where, (_folder, service) in sorted(services.items()):
+        block = service.get('credentials')
+        if not isinstance(block, dict):
+            continue
+        form = {entry if isinstance(entry, str) else entry.get('base') for entry in block.get('properties') or ()}
+        form.discard(None)
+        local = service.get('propertyDefinitions') or {}
+        for path in sorted(form & _config_paths(service.get('properties'))):
+            problems.append(f'{where}: {path} is in its connection form and in its own settings')
+        names = {(local.get(path) or {}).get('name') or path.rsplit('.', 1)[-1]: path for path in form}
+        for section in ('test', 'fulltest'):
+            block = service.get(section)
+            config = block.get('config') if isinstance(block, dict) else None
+            if isinstance(config, dict):
+                for key in sorted(set(config) & set(names)):
+                    problems.append(
+                        f'{where}: {names[key]} is in its connection form, and its {section} config sets {key}'
+                    )
+    return problems
+
+
+def test_no_node_puts_a_field_of_its_connection_form_in_its_own_settings():
+    """
+    A connection's field is the connection's: no node also puts it in its own settings, so no key lands in a pipe.
+
+    The form is what a node's credentials block lists; the same field in its config panel, or set by name in
+    a test's config, would put the connection's value (a key among them) into the pipe's config.
+    """
+    services, _shared = _load_tree(REPO)
+    assert form_clashes(services) == []
 
 
 # ============================================================================
@@ -1032,6 +1077,31 @@ def test_a_definition_the_connection_reaches_only_as_a_base_is_the_connections()
     assert named_entries(services, SHARED) == {
         'held/services.json: (unreached) held.unrelatedToken': 'held.unrelatedToken'
     }
+
+
+def test_a_form_field_in_the_nodes_own_settings_or_a_test_profile_is_named():
+    """The form lists demo.apikey: the same path in the config panel, or apikey in a test config, is a clash."""
+    local = {'demo.apikey': {'type': 'string', 'secret': True}, 'demo.host': {'type': 'string'}}
+    form = {'type': 'demo', 'properties': ['demo.host', 'demo.apikey']}
+    caught = {
+        'nodes/src/nodes/demo/services.json': (
+            'demo',
+            _service(
+                propertyDefinitions=local,
+                properties=[{'name': 'auth', 'properties': ['demo.apikey']}],
+                credentials=form,
+                test={'profiles': ['default'], 'config': {'apikey': '${ROCKETRIDE_APIKEY}'}},
+                legacy={'profiles': {'default': {'apikey': ''}}},
+            ),
+        )
+    }
+    assert form_clashes(caught) == [
+        'nodes/src/nodes/demo/services.json: demo.apikey is in its connection form and in its own settings',
+        'nodes/src/nodes/demo/services.json: demo.apikey is in its connection form, and its test config sets apikey',
+    ]
+    # The form alone, with the legacy profile naming the old field, is clean
+    clean = {'nodes/src/nodes/demo/services.json': ('demo', _service(propertyDefinitions=local, credentials=form))}
+    assert form_clashes(clean) == []
 
 
 def test_an_unreached_definition_is_judged_by_its_explicit_name():
