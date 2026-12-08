@@ -1111,6 +1111,41 @@ def test_an_annotated_value_that_falls_back_at_its_token_bound_is_held_within_wh
     assert pool.used == 0
 
 
+def test_a_row_that_falls_back_checks_the_time_after_the_old_bound_and_before_it_is_decoded(monkeypatch):
+    # Failing first: the old path's bound for a row the writer is not sure of (here a map with a repeated key) is
+    # asked for after the writer gives back what it held, and that ask may wait in the pool's line. The time was
+    # checked before the writer only, so a deadline that passed in that wait went unseen: the row was decoded and
+    # the rows returned. Before the writer, the time was checked after that bound; it is again, nothing decoded
+    plan = SimpleNamespace(columns=['name'])
+    batches = iter([[('{"a": 1, "a": 2}', False)]])
+    fell, over, decoded = [], [], []
+    real_writer = graph.row_json
+
+    def writer(*args, **kwargs):
+        try:
+            return real_writer(*args, **kwargs)
+        except agtype_json.Fallback:
+            fell.append(1)
+            raise
+
+    def shaping(bound, kept, cost):
+        # The old path's bound, asked for once the writer fell back: the deadline passes in its wait
+        if not cost and fell:
+            over.append(1)
+
+    def check():
+        if over:
+            raise DoorQueryFailure(KIND_TIMEOUT, 'the time is over')
+
+    monkeypatch.setattr(graph, 'row_json', writer)
+    real_decode = graph.decode_row
+    monkeypatch.setattr(graph, 'decode_row', lambda *a, **k: decoded.append(1) or real_decode(*a, **k))
+    with pytest.raises(DoorQueryFailure) as info:
+        graph._collect_rows(lambda count: next(batches, []), plan, 10, check=check, shaping=shaping, raw=True)
+    assert info.value.kind == KIND_TIMEOUT
+    assert fell == [1] and over and decoded == []
+
+
 class _StoppedReader:
     """A node's connection that stopped reading: every drain waits until the test lets it go."""
 

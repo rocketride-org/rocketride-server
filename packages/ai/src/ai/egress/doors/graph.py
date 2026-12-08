@@ -1270,6 +1270,10 @@ def _collect_rows(
                         shaping(reserved[0] + 1, before, 1)
                         reserved[0] = 0
                     grow(legacy[1] or _shaping_bound(values))
+                    if check is not None and shaping is not None:
+                        # The old path's bound may have waited in the pool's line: the time is checked again
+                        # before the row is decoded, as it was after that bound before the text writer
+                        check()
                     row = encode_rows([decode_row(plan, values, check=check)])[0]
                     if raw:
                         row = _raw_row(row)
