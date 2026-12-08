@@ -115,7 +115,9 @@ remotes only: a `clone` from the agent gets none, even on the same host as one o
 remotes. A repository URL with a `#` in it is refused, and so is one whose host part (between
 `://` and the first `/`) is not a plain host: an optional user, a host name or an IPv6
 address in brackets, and an optional port. A `?`, `%`, `\`, whitespace, a control character
-or a second `@` there is refused. A redirect to another host is refused.
+or a second `@` there is refused. **Behaviour change:** a repository URL with a
+percent-encoded character before the path, such as an encoded password, is refused; put the
+password in **Token / Password** instead. A redirect to another host is refused.
 A remote call is refused when the installed `pygit2` does not let the node refuse such
 redirects.
 
