@@ -773,8 +773,12 @@ class ContextOptimizer:
         # Fallback: nothing fits cleanly -- truncate at token level
         enc = self._get_encoding(encoding)
         tokens = enc.encode(text, disallowed_special=())
-        truncated_tokens = tokens[:max_tokens]
-        return enc.decode(truncated_tokens)
+        # A cut inside a multi-byte character re-encodes longer: drop the partial bytes and recount.
+        for end in range(min(max_tokens, len(tokens)), 0, -1):
+            candidate = enc.decode(tokens[:end], errors='ignore')
+            if self.count_tokens(candidate, encoding) <= max_tokens:
+                return candidate
+        return ''
 
     def truncate_each_to_budget(self, texts: List[str], max_tokens: int, encoding: Optional[str] = None) -> List[str]:
         """Truncate every text in *texts* so the collection shares one budget.

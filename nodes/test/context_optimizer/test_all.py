@@ -65,7 +65,7 @@ def _make_tiktoken_stub() -> types.ModuleType:
                 raise ValueError("Encountered text corresponding to disallowed special token '<|endoftext|>'")
             return text.split() if text else []
 
-        def decode(self, tokens) -> str:
+        def decode(self, tokens, errors='replace') -> str:
             return ' '.join(tokens)
 
     def get_encoding(name: str = 'cl100k_base') -> Encoding:
@@ -481,6 +481,13 @@ class TestTruncation:
         text = 'one two three <|endoftext|> four five six seven eight nine ten'
         result = optimizer.truncate_to_budget(text, 3)
         assert 0 < optimizer.count_tokens(result) <= 3
+
+    @pytest.mark.skipif(not _HAS_REAL_TIKTOKEN, reason='needs real BPE to cut inside a multi-byte character')
+    def test_token_level_cut_inside_character_stays_in_budget(self, optimizer):
+        """A token cut inside 'ष' drops the partial bytes instead of decoding to U+FFFD over budget (#3879)."""
+        result = optimizer.truncate_to_budget('क्ष<|endoftext|>', 2, 'cl100k_base')
+        assert '�' not in result
+        assert optimizer.count_tokens(result, 'cl100k_base') <= 2
 
 
 # ===========================================================================
