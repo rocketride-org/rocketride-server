@@ -463,24 +463,28 @@ def test_a_credential_in_one_element_of_an_unpacking_taints_only_its_own_name(tm
 # =============================================================================
 
 
+#: The memoised function the taint cases call; what reaches it is what each of them is about.
+_MEMOISED = """
+import functools
+
+
+@functools.cache
+def compiled(value):
+    return value
+"""
+
+
 def taint_case(tmp_path, body: str) -> list:
-    """Lint one function against a memoised helper, and return the rules reported."""
-    return rules(
-        write_node(
-            tmp_path,
-            {
-                'client.py': """
-                import functools
+    """Lint one function against a memoised helper, and return the rules reported.
 
-                @functools.cache
-                def compiled(value):
-                    return value
-
-                """
-                + body
-            },
-        )
-    )
+    Each piece is dedented on its own and then joined. Concatenating two differently indented
+    blocks and dedenting the result removes nothing, because they share no common prefix -- the
+    fixtures were written that way at first and every one of them was invalid Python, which the
+    lint reported as a ``syntax`` finding rather than as the shape under test.
+    """
+    source = _MEMOISED + '\n' + textwrap.dedent(body)
+    compile(source, 'client.py', 'exec')  # a fixture that does not parse tests nothing
+    return rules(write_node(tmp_path, {'client.py': source}))
 
 
 def test_a_comprehension_variable_carries_what_it_iterates(tmp_path):
@@ -662,14 +666,14 @@ def test_a_loop_test_is_read_with_what_the_body_leaves(tmp_path):
 
 
 def test_a_walrus_binds_where_it_stands(tmp_path):
-    """``print(key := creds.token)`` taints ``key`` from that point, after a clean assignment."""
+    """``send(key := creds.token)`` taints ``key`` from that point, after a clean assignment."""
     assert taint_case(
         tmp_path,
         """
         def label(creds):
             key = creds.fields['pat']
             key = 'public'
-            print(key := creds.fields['pat'])
+            send(key := creds.fields['pat'])
             return compiled(key)
         """,
     ) == ['module-cache']
