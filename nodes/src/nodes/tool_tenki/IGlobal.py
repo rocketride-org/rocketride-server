@@ -545,8 +545,12 @@ class IGlobal(IGlobalBase):
             )
         except BaseException:
             # The client refused its URLs after the channel was opened: the engine calls no endGlobal after a
-            # failed start, so the channel, which carries the key, is closed here
-            rpc.close()
+            # failed start, so the channel, which carries the key, is closed here. A close that fails is logged by
+            # its type alone, so the Client's own error is the one that goes up
+            try:
+                rpc.close()
+            except Exception as close_error:
+                warning(f'Closing the Tenki control-plane connection failed: {type(close_error).__name__}')
             raise
         # The gateway is left out of the digest: it changes where a session is reached, not which sessions the
         # account holds (they live behind base_url and the key), so changing it must not strand a caller's session

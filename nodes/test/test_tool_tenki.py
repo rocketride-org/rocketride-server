@@ -764,6 +764,30 @@ def test_a_client_that_refuses_its_urls_closes_the_nodes_control_plane_connectio
     assert not any('2027-01-01' in line for line in logs)
 
 
+def test_a_close_that_fails_after_the_client_refused_keeps_the_clients_error(monkeypatch, logs):
+    """Closing the connection raises too: the Client's refusal is still the error raised; the close is logged by type."""
+    glb, _ = _global(monkeypatch, {'apikey': _KEY})
+
+    class _FailingClose(_ControlPlane):
+        """A control-plane connection whose close raises."""
+
+        def close(self):
+            """Note the close, then fail it."""
+            super().close()
+            raise RuntimeError('channel already closed')
+
+    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: _FailingClose(**kwargs))
+
+    def refused(**_kwargs):
+        """A Client that refuses the gateway it was given."""
+        raise ValueError('the gateway URL is not a websocket URL')
+
+    monkeypatch.setattr(mod, 'Client', refused)
+    with pytest.raises(ValueError, match='websocket'):
+        glb.beginGlobal()
+    assert any('control-plane connection failed: RuntimeError' in line for line in logs)
+
+
 @pytest.mark.parametrize(
     ('base_url', 'constructor'),
     [('https://api.luxor.ai', 'secure_channel'), ('http://api.localhost:9000', 'insecure_channel')],

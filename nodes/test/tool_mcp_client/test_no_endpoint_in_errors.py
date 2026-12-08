@@ -244,8 +244,12 @@ def test_a_word_the_stderr_bound_cuts_is_dropped_whole():
         'password: hunter2\n' + 'loading\n' * 36 + 'done',
         # A short message, whole
         'password: hunter2',
+        # The label ends one line and its value starts the next: read together, not line by line
+        'loading\n' * 10 + 'password:\nhunter2\n' + 'done',
+        # A quoted secret that wraps onto the next line: both halves are inside the quote
+        'token: "hunter2 and\nhunter2 again"\n' + 'done',
     ],
-    ids=['label-before-the-cut', 'short'],
+    ids=['label-before-the-cut', 'short', 'value-on-the-next-line', 'quoted-secret-that-wraps'],
 )
 def test_a_password_in_stderr_stays_masked_wherever_the_quote_starts(stderr):
     """A credential label and its value are sanitized together before the quote is cut to its bound."""
@@ -253,6 +257,16 @@ def test_a_password_in_stderr_stays_masked_wherever_the_quote_starts(stderr):
     message = _exited_with(stderr)
     assert 'hunter2' not in message
     assert len(message.split('stderr: ', 1)[1]) <= stdio.STDERR_LIMIT
+
+
+def test_one_line_longer_than_the_window_is_not_quoted():
+    """A window of one line's middle (a quoted secret's tail, say) is not quoted, not even less its first word."""
+    stdio = _module('mcp_stdio_client')
+    stderr = 'password: "' + 'hunter2 ' * 100 + '" done'
+    message = _exited_with(stderr)
+
+    assert 'hunter2' not in message
+    assert message.split('stderr: ', 1)[1] == stdio._STDERR_ONE_LONG_LINE
 
 
 # ---------------------------------------------------------------------------
@@ -350,3 +364,47 @@ def test_a_header_value_with_a_control_character_is_refused_by_name_never_quoted
         'X-Tenant': 'acme',
         'Authorization': 'Bearer tok',
     }
+
+
+def test_h11_refuses_a_header_value_with_surrounding_space_quoting_the_value():
+    """The control: h11 (httpx's HTTP/1.1) refuses a value with a leading space, its message quoting the value."""
+    import h11
+    from h11._headers import normalize_and_validate
+
+    with pytest.raises(h11.LocalProtocolError) as raised:
+        normalize_and_validate([(b'X-Api-Key', f' {_SECRET}'.encode())])
+    assert _SECRET in str(raised.value)
+
+
+def test_a_header_values_surrounding_space_and_tab_are_stripped_before_any_request():
+    """A configured value with a leading space or a trailing tab is sent stripped, so h11 never refuses and quotes it."""
+    iglobal = _module('IGlobal')
+    assert iglobal._headers({'headers': {'X-Api-Key': f' {_SECRET}\t', 'X-Tenant': '\tacme '}}, '') == {
+        'X-Api-Key': _SECRET,
+        'X-Tenant': 'acme',
+    }
+
+
+def test_a_start_that_fails_with_a_librarys_text_goes_up_sanitized_and_unchained(monkeypatch):
+    """A library's error quoting a header value fails the start with the sanitized sentence, never its raw text."""
+    import h11
+
+    iglobal = _module('IGlobal')
+    seen = []
+    monkeypatch.setattr(iglobal, 'warning', lambda msg: seen.append(str(msg)))
+
+    def refused(endpoint, headers):
+        """The HTTP library refuses a header, its message quoting the value, as h11 does."""
+        raise h11.LocalProtocolError(f"Illegal header value b' {_SECRET}'")
+
+    monkeypatch.setattr(iglobal, '_open_http', refused)
+    glb = type('IGlobalUnderTest', (iglobal.IGlobal,), {'config': None, 'process': None})()
+    glb.config = _Config(transport='streamable-http', endpoint='https://mcp.example.org/mcp', sessionKeepMinutes=0)
+    with pytest.raises(RuntimeError) as raised:
+        glb.beginGlobal()
+
+    said = str(raised.value)
+    assert said.startswith('MCP client could not start (LocalProtocolError): ')
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__ is True
+    for text in (*seen, said):
+        assert _SECRET not in text

@@ -102,7 +102,9 @@ def _headers(cfg, bearer: str) -> Optional[Dict[str, str]]:
     raw = cfg.get('headers') or None
     if raw is not None and not (hasattr(raw, 'get') and hasattr(raw, 'items')):
         raise Exception('mcp_client headers must be a dictionary of strings')
-    headers = {str(k): str(v) for k, v in raw.items()} if raw else None
+    # A value's leading or trailing space or tab is stripped, as HTTP itself ignores it: h11 (0.16.0,
+    # _headers.py:166) refuses such a value with the whole value in its message, which may be a key
+    headers = {str(k): str(v).strip(' \t') for k, v in raw.items()} if raw else None
     if bearer:
         headers = dict(headers or {})
         set_header(headers, 'Authorization', f'Bearer {bearer}')
@@ -223,11 +225,16 @@ class IGlobal(IGlobalBase):
             finally:
                 probe.stop()
         except Exception as e:
-            # The node's own errors name no URL; a library's (an httpx error naming the host it could not parse)
-            # may, so the log holds the text as the shared sanitizer leaves it
-            warning(sanitize_provider_message(str(e)))
+            # The node's own errors name no URL; a library's (an httpx error naming the host it could not parse,
+            # an h11 error quoting a header value) may, so the log holds the text as the shared sanitizer leaves it
+            said = sanitize_provider_message(str(e))
+            warning(said)
             self._close_http()
-            raise
+            # An error whose text the sanitizer leaves as it was goes up unchanged; any other goes up as the
+            # sanitized sentence, unchained, so neither the task's error nor a traceback carries the raw text
+            if said == str(e):
+                raise
+            raise RuntimeError(f'MCP client could not start ({type(e).__name__}): {said}') from None
 
     def endGlobal(self) -> None:
         """Drop the catalog and close the pooled HTTP client; no session is held here."""

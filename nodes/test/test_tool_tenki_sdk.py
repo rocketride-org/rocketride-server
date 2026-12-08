@@ -224,7 +224,8 @@ def test_a_key_the_sdk_refuses_opens_no_control_plane_channel(monkeypatch):
     for name in ('secure_channel', 'insecure_channel'):
         monkeypatch.setattr(grpc, name, lambda *args, _name=name, **kwargs: built.append(_name) or _Channel([]))
 
-    with pytest.raises(Exception):
+    # The SDK's own refusal (tenki_sandbox/_transport.py _validate_auth_token), not an import or attribute error
+    with pytest.raises(sdk_errors.InvalidAuthTokenError):
         shims.control_plane_rpc(auth_token='not-a-tenki-key', base_url='https://api.luxor.example', timeout=60)
     assert built == [], 'a channel was opened for a key the SDK refuses'
 

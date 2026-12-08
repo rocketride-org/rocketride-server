@@ -66,27 +66,26 @@ STDERR_LIMIT = 300
 #: (``password:``) the final cut would separate from its value is still beside it when the sanitizer reads it
 _STDERR_WINDOW = 2 * STDERR_LIMIT
 
+#: What the error says of stderr whose last :data:`_STDERR_WINDOW` characters hold no line break: the line's start,
+#: and any label in it, is lost, so none of it is quoted
+_STDERR_ONE_LONG_LINE = f'(the end of a line over {_STDERR_WINDOW} characters, not quoted)'
+
 
 class McpProtocolError(RuntimeError):
     pass
 
 
-def _drop_first_word(text: str) -> str:
-    """``text`` without its first word, which a cut may have split."""
-    parts = text.split(None, 1)
-    return parts[1] if len(parts) > 1 else ''
-
-
 def _stderr_tail(stream: Any) -> str:  # noqa: ANN401
-    """The last :data:`STDERR_LIMIT` characters of a stdio server's stderr, made safe to quote in an error.
+    """The end of a stdio server's stderr, at most :data:`STDERR_LIMIT` characters, made safe to quote in an error.
 
     The stream is read to its end in pieces, keeping only the last
     :data:`_STDERR_WINDOW` characters, so a server that wrote megabytes costs
-    no more memory than that. Each whole line of that window goes through the
-    shared provider-message sanitizer on its own, with its labels beside its
-    values (a server's stderr can echo its configuration, keys and endpoints
-    included), and only then is the sanitized text cut to the limit: a cut
-    can no longer separate ``password:`` from what follows it.
+    no more memory than that. The window goes through the shared
+    provider-message sanitizer whole, once, so a label and its value stay
+    together even across a line break (``password:`` at one line's end, the
+    value on the next) or inside a quoted secret that wraps; the sanitizer
+    then keeps its end (a server's stderr can echo its configuration, keys
+    and endpoints included).
     """
     # Step 1: the window, whatever was read when the stream fails; whether anything came before it
     window, cut = '', False
@@ -100,16 +99,15 @@ def _stderr_tail(stream: Any) -> str:  # noqa: ANN401
     except Exception:
         pass
 
-    # Step 2: the window's first line may have lost its start, a label with it: dropped whole
-    # (with no line break, the word the cut split)
+    # Step 2: the window's first line may have lost its start, a label with it: dropped whole. With no
+    # line break the window is the middle of one line (a quoted secret's tail, say): none of it is quoted
     if cut:
-        window = window.split('\n', 1)[1] if '\n' in window else _drop_first_word(window)
+        if '\n' not in window:
+            return _STDERR_ONE_LONG_LINE
+        window = window.split('\n', 1)[1]
 
-    # Step 3: each line made safe to log and show, its label beside its value; then the end of it kept
-    safe = '\n'.join(sanitize_provider_message(line) for line in window.splitlines())
-    if len(safe) > STDERR_LIMIT:
-        safe = _drop_first_word(safe[-STDERR_LIMIT:])
-    return safe
+    # Step 3: the whole window made safe at once, every label beside its value across line breaks; its end kept
+    return sanitize_provider_message(window, keep_end=True)
 
 
 @dataclass(frozen=True)

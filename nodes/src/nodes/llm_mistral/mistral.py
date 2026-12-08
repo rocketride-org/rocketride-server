@@ -123,9 +123,15 @@ class Chat(ChatBase):
             ) from None
 
     def close(self) -> None:
-        """Close the Mistral client the chat opened, and the HTTP clients it sends through."""
+        """Close the Mistral client the chat opened, and the HTTP clients it sends through; never raises."""
+        # A client close that fails is logged by its type alone and the HTTP clients are still closed, as in
+        # the other chats: the error that ended a failed start is the one that goes up
         try:
-            self._client.__exit__(None, None, None)
+            client = getattr(self, '_client', None)
+            if client is not None:
+                client.__exit__(None, None, None)
+        except Exception as e:
+            warning(f'Closing the Mistral client failed: {type(e).__name__}')
         finally:
             self._close_http_clients()
 
