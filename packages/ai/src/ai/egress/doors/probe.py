@@ -500,7 +500,7 @@ async def _probe_admitted(
 
     Args:
         service: The running listener.
-        loop: The proxy loop it lives on.
+        loop: The egress core's loop it lives on.
         info: The person.
         door: The door.
         word: The scope word as named.
@@ -558,7 +558,7 @@ def _not_there(label: str, door: str, missing: TargetNotCreated) -> Dict[str, An
 
 
 def _installed() -> Optional[Tuple['DoorsService', asyncio.AbstractEventLoop]]:
-    """The doors listener :func:`~.service.install` made current and the proxy loop it lives on, or None when this server runs none."""
+    """The doors listener :func:`~.service.install` made current and the core loop it lives on, or None when this server runs none."""
     from . import service as doors_service
 
     with doors_service._active_lock:
@@ -657,7 +657,7 @@ async def _checks_off_loop(
 
     Args:
         service: The running listener: its line, its pool and its backend classes.
-        loop: The proxy loop the listener lives on, where its line is kept.
+        loop: The egress core's loop the listener lives on, where its line is kept.
         door: The door.
         target: The target.
         word: The resolved scope word, for the rows.

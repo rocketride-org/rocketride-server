@@ -22,13 +22,13 @@
 # =============================================================================
 
 """
-The OSS keyring: credentials in a file the server owns (egress proxy plan §4).
+The OSS keyring: credentials in a file the server owns.
 
 On OSS the server keeps its keyring in ``credentials.json``; the SaaS extension
 registers its database backend in this one's place. Only the server reads and
-writes the file. Engines and nodes never see it, its key or anything decrypted
-from it: the egress proxy asks :meth:`FileKeyringBackend.secret` for a key at
-the moment it swaps a label for it.
+writes the file. Engines and nodes never see it or its key: the server's
+credential fetch asks :meth:`FileKeyringBackend.secret` for a connection's
+secret fields and hands a node only its own connection's fields.
 
 The file:
 
@@ -191,8 +191,8 @@ SCOPE_KINDS = ('user', 'team', 'org')
 #: :meth:`~FileKeyringBackend.secret`.
 ACTIVE = 'active'
 
-#: Every status an account may have. ``auth_required`` is the one the proxy
-#: flips an OAuth account to when its refresh token is refused (plan §6.1).
+#: Every status an account may have. ``auth_required`` marks a sign-in to
+#: renew (an OAuth refresh refused), never one a person sets.
 STATUSES = ('active', 'disabled', 'auth_required')
 
 # An account name travels inside labels, so it follows the label's rule (label.py)
@@ -284,7 +284,7 @@ class AccountNotFound(CredentialsError, KeyError):
 
 
 class AccountInactive(AccountNotFound):
-    """The account exists but is not active: to the proxy, as good as gone, so its secret is not handed out."""
+    """The account exists but is not active: as good as gone, so the credential fetch never hands out its secret."""
 
 
 @dataclass(frozen=True)
@@ -611,7 +611,9 @@ def _check_secret(value: Any) -> str:
             connection's, is one). The message says which, never what the
             value was. Several members are one secret: a database login's
             password and its read-only user's, an S3 key's session token;
-            the proxy reads every member a row holds.
+            a node is handed every member a row holds, except that a login
+            with a read-only user is handed a tier's user and password only
+            when the row's scopes grant that tier (``write``, ``read``).
     """
     if not isinstance(value, str) or not 0 < len(value) <= _MAX_SECRET:
         raise CredentialsInvalid('secret', f'A secret is text of 1 to {_MAX_SECRET} characters')
@@ -623,7 +625,7 @@ def _check_secret(value: Any) -> str:
     except UnicodeEncodeError:
         raise CredentialsInvalid('secret', 'A secret is text that can be written as UTF-8') from None
 
-    # The proxy reads what it opens with the same definition, so a secret
+    # The credential fetch reads what it opens with the same definition, so a secret
     # accepted here is one a node can use, not one that fails on first use.
     # It checks the members as decoded too: a JSON escape can spell in ASCII
     # an unpaired surrogate the check above never sees
@@ -1580,7 +1582,8 @@ class FileKeyringBackend:
             secret: The credential's secret fields (its key, password, private
                 key or refresh token) as one JSON object's text, each member
                 non-empty text (``{"apikey": "..."}``), as many members as the
-                type has secret fields (the proxy reads every one).
+                type has secret fields (a node is handed every one, but a
+                login with a read-only user only the tiers its scopes grant).
             origin: The destination the secret may be sent to.
             fields: Non-secret settings (host, port, region, ...).
             scopes: The scopes the credential holds.

@@ -55,7 +55,7 @@ from typing import Mapping, Optional, Tuple
 
 _log = logging.getLogger(__name__)
 
-#: The operator's CA bundle for the egress proxy: a PEM file, or a directory of hashed certificates.
+#: The operator's CA bundle for the doors' database logins: a PEM file, or a directory of hashed certificates.
 OPERATOR_BUNDLE = 'RR_EGRESS_CA_BUNDLE'
 
 #: The names the nodes' libraries read before their conversion, read too: OpenSSL's and httpx's

@@ -24,11 +24,11 @@
 """
 ServerBus: one server process's word to every other process of the same server (R320).
 
-Most of what a server process knows is its own: its connections, its engines,
-its egress proxy's cache. A few changes must reach every process, because
-each keeps its own copy of something the change makes wrong. The first is a
-keyring row's forget: a row deleted or changed on one process must leave
-every process's egress proxy, not only the one that handled the command.
+Most of what a server process knows is its own: its connections, its engines.
+A few changes must reach every process, because each keeps its own copy of
+something the change makes wrong. The one topic so far, a keyring row's
+forget, was made for the removed egress proxy's per-process cache; nothing in
+this package publishes or subscribes to it now.
 
 The bus carries a NAMED, CLOSED set of topics (``TOPICS``), each with one
 payload shape of a few short string fields. A payload names what changed
