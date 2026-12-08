@@ -1020,6 +1020,30 @@ def test_numeric_cik_is_zero_padded():
     assert _queried_cik(' 320193 ') == '0000320193'
 
 
+def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
+    """The hop is the half a session's own policy never covered, and this reads the real hop.
+
+    ``requests`` prepares every request with a cookie store of its own under the DEFAULT policy,
+    so a 302's ``Set-Cookie`` was extracted into THAT store and sent on to the host the redirect
+    named, while the session's own store stayed empty. This node's session now holds every store
+    it makes to the refusing policy, so neither the hop nor a later call carries one.
+    """
+    _TEST_DIR = str(Path(__file__).resolve().parents[1])
+    if _TEST_DIR not in sys.path:
+        sys.path.insert(0, _TEST_DIR)
+    from _redirect import redirect_server  # the folder is not a package, so by path as above
+
+    iglobal = _iglobal_module.IGlobal()
+    iglobal.beginGlobal()
+    try:
+        with redirect_server() as (base, seen):
+            assert iglobal.session.get(base + '/login', timeout=5).status_code == 200
+        assert seen == [('/login', None), ('/home', None)]
+        assert len(iglobal.session.cookies) == 0
+    finally:
+        iglobal.endGlobal()
+
+
 def test_the_control_keeps_a_bounded_cache_per_company():
     iglobal = _iglobal_module.IGlobal()
     iglobal.beginGlobal()

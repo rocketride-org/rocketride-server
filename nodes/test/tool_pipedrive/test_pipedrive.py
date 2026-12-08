@@ -23,6 +23,8 @@ import requests
 
 from test.zone_audit import audit_time_fields
 
+from .._redirect import real_no_cookie_session, redirect_server
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src' / 'nodes'))
 
 
@@ -91,6 +93,10 @@ def _install_stubs() -> None:
     mod_utils.normalize_tool_input = normalize_tool_input
     mod_utils.require_str = require_str
     mod_utils.require_int = require_int
+    # The REAL session helper, loaded from its own file: a stand-in returning a plain session would
+    # keep no cookie between calls and carry one through a redirect, which is the defect the node
+    # moved off, so the redirect test would pass on a session that still has it
+    mod_utils.no_cookie_session = real_no_cookie_session()
     sys.modules['ai.common.utils'] = mod_utils
 
 
@@ -1129,6 +1135,28 @@ def test_one_control_publishes_each_calls_own_surface():
     assert published_narrow < published_wide
     with pytest.raises(ValueError, match='read-only mode'):
         narrow._require_write()
+
+
+def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
+    """The hop is the half a session's own policy never covered, and this reads the real hop.
+
+    ``requests`` prepares every request with a cookie store of its own under the DEFAULT policy,
+    so a 302's ``Set-Cookie`` was extracted into THAT store and sent on to the host the redirect
+    named, while the session's own store stayed empty -- which is why the store being empty
+    afterwards, asserted in the test below, never said anything about the hop. This session holds
+    every store it makes to the refusing policy now.
+    """
+    glb = IGlobal()
+    glb.config = types.SimpleNamespace(apiToken=TEST_TOKEN, companyDomain='')
+    glb.beginGlobal()
+    session = glb.session
+    try:
+        with redirect_server() as (base, seen):
+            assert session.get(base + '/login', timeout=5).status_code == 200
+        assert seen == [('/login', None), ('/home', None)]
+        assert len(session.cookies) == 0
+    finally:
+        glb.endGlobal()
 
 
 def test_session_is_built_once_at_start_and_closed_at_end():

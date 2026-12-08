@@ -69,13 +69,14 @@ from __future__ import annotations
 import re
 import ssl
 import time
-from http.cookiejar import DefaultCookiePolicy
 from typing import Any, Dict, List, Optional
 
 import certifi
 import requests
 from requests.adapters import HTTPAdapter
 from requests.status_codes import codes as status_codes
+
+from ai.common.utils import no_cookie_session
 
 # Allowlist for identifiers that become URL path segments (agent, session_id,
 # owner, workspace). Permits only plain-identifier characters — letters,
@@ -230,9 +231,8 @@ def open_http_session(key_id: str, key_secret: str) -> requests.Session:
     from one call for the next, as the per-call requests it replaces did not.
     The owner closes it when the pipeline ends.
     """
-    http = requests.Session()
+    http = no_cookie_session()
     http.trust_env = False
-    http.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
     http.mount('https://', SystemTrustAdapter())
     http.auth = (key_id, key_secret)
     return http

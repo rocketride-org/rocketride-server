@@ -2665,15 +2665,10 @@ STATE_KEY_UNPREFIXED: dict = {}
 #: prepares every request with a store of its own under the default policy. A node leaves this
 #: table in the change that moves it to the helper, and the test below fails as soon as a finding
 #: is gone and its entry is not.
-SESSIONS_WITH_THEIR_OWN_POLICY = {
-    'aparavi_aql': ['aparavi_aql/aql_client.py: http-client'],
-    'authoritative_overlay': ['authoritative_overlay/IGlobal.py: http-client'],
-    'tool_guild': ['tool_guild/guild_client.py: http-client'],
-    'tool_masky': ['tool_masky/masky_client.py: http-client'],
-    'tool_mem0': ['tool_mem0/IGlobal.py: http-client'],
-    'tool_n8n': ['tool_n8n/n8n_client.py: http-client'],
-    'tool_pipedrive': ['tool_pipedrive/IGlobal.py: http-client'],
-}
+#:
+#: All seven left it together, which is what empty means here: every ``requests`` session in the
+#: catalog is the helper's now, so a new entry would be a new node taking the old shape.
+SESSIONS_WITH_THEIR_OWN_POLICY: dict = {}
 
 
 @pytest.mark.parametrize('node', LINT.node_dirs(NODES_ROOT), ids=lambda p: p.name)
