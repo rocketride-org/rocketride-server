@@ -23,7 +23,7 @@ export ROCKETRIDE_APIKEY=rr_local
 
 With the extension's engine you need no exports: the extension writes `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env` in the workspace folder, and the CLI and SDK read `.env` from the current directory. Run the commands below from that folder.
 
-The model key is not in the pipeline file or your shell: it is a connection. Add an Anthropic connection in Settings > Agent Connections and choose it for `llm_1`.
+The model key is not in the pipeline file or your shell: it is a connection. Add an Anthropic connection in Settings > Agent Connections. After `rocketride validate` in step 2 records the pipeline, choose that connection for `llm_1`, then start it.
 
 ## 2. Check and run it from the CLI
 

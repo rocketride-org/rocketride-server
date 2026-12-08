@@ -78,7 +78,7 @@ Summary: 1 file(s), 1 valid, 0 invalid
 
 When an upgrade, or a teammate, edits a `.pipe` file, a plain `git diff` is mostly canvas coordinates. `rocketride diff` compares nodes, wiring and config and leaves layout out. It runs locally and needs no engine or key.
 
-This example changes the model and the loop cap of an agent, then diffs the working file against the last commit. Create a new, empty directory and save this in it as `agent.pipe`. It is a complete agent: a chat source, an agent, an Anthropic model, in-run memory and an answers response. The model key is not in it: choose an Anthropic connection for `llm_1` in Settings > Agent Connections.
+This example changes the model and the loop cap of an agent, then diffs the working file against the last commit. Create a new, empty directory and save this in it as `agent.pipe`. It is a complete agent: a chat source, an agent, an Anthropic model, in-run memory and an answers response. The model key is not in it: to run it, validate it first, then choose an Anthropic connection for `llm_1` in Settings > Agent Connections.
 
 ```json
 {

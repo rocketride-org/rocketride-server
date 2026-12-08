@@ -79,7 +79,7 @@ Start `llama-server` with a GGUF model, an explicit port and a context size, as 
 llama-server -m model.gguf --port 8080 -c 8192
 ```
 
-Then point `llm_openai_api` at it. The server's address is not in the pipeline: add an OpenAI-compatible server connection in Settings > Agent Connections with the server's API root including `/v1` as its URL (`http://localhost:8080/v1`) and no key, and choose it for the node. In the node, set `model` to the name the server expects and `modelTotalTokens` to the context size you started it with:
+Then point `llm_openai_api` at it. The server's address is not in the pipeline: add an OpenAI-compatible server connection in Settings > Agent Connections with the server's API root including `/v1` as its URL (`http://localhost:8080/v1`) and no key. After you validate the pipeline below, choose that connection for the node. In the node, set `model` to the name the server expects and `modelTotalTokens` to the context size you started it with:
 
 ```json
 {
