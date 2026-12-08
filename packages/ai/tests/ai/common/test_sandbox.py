@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib
 import keyword
+import os
 import sys
 import types
 
@@ -142,8 +143,7 @@ def test_custom_allowed_modules_extend_the_allowlist():
 
 
 def test_submodule_top_level_check():
-    """The allowlist is enforced on the top-level package, not the dotted submodule."""
-    # ``json.decoder`` should be importable because ``json`` is allowed at the top.
+    """A listed submodule of a default module imports (``json.decoder``); unlisted ones are refused (see below)."""
     out = execute_sandboxed('import json.decoder\nresult = 1')
     assert out['exit_code'] == 0
 
@@ -352,6 +352,24 @@ _WITHHELD_NAMES = {
     'textwrap.TextWrapper.unicode_whitespace_trans': 'str.translate',
     'calendar.HTMLCalendar.cssclasses': _SHARED,
     'calendar.HTMLCalendar.cssclasses_weekday_head': _SHARED,
+    # in-place operations as functions: the operator goes through the sandbox's guard
+    'operator.iadd': 'use the operator instead: x += y',
+    'operator.iconcat': 'use the operator instead: x += y',
+    'operator.isub': 'use the operator instead: x -= y',
+    'operator.imul': 'use the operator instead: x *= y',
+    'operator.imatmul': 'use the operator instead: x @= y',
+    'operator.itruediv': 'use the operator instead: x /= y',
+    'operator.ifloordiv': 'use the operator instead: x //= y',
+    'operator.imod': 'use the operator instead: x %= y',
+    'operator.ipow': 'use the operator instead: x **= y',
+    'operator.ilshift': 'use the operator instead: x <<= y',
+    'operator.irshift': 'use the operator instead: x >>= y',
+    'operator.iand': 'use the operator instead: x &= y',
+    'operator.ior': 'use the operator instead: x |= y',
+    'operator.ixor': 'use the operator instead: x ^= y',
+    # process-wide registries and caches
+    'typing.overload': 'define the one function',
+    're.purge': 're.compile',
 }
 
 
@@ -595,6 +613,42 @@ def test_in_place_operator_on_a_set_gives_a_new_value():
     assert out['result'] == [True, True]
 
 
+@pytest.mark.parametrize(
+    'code',
+    [
+        'import collections\na = collections.Counter("a")\nb = a\nb += collections.Counter("a")\n'
+        'result = [a["a"], b["a"]]',
+        'a = bytearray(b"x")\nb = a\nb += b"y"\nresult = [len(a), len(b)]',
+    ],
+)
+def test_in_place_operator_on_counter_or_bytearray_leaves_the_other_name(code):
+    """The documented quirk: on a Counter or bytearray the other name keeps the old value."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        # an Enum member's value, made by the script
+        ('import enum\nE = enum.Enum("E", [("A", [1])])\nx = E.A.value\nx += [2]\nresult = x', [1, 2]),
+        # a partial's keywords, made by the script
+        (
+            'import functools\np = functools.partial(max, key=None)\nk = p.keywords\nk["d"] = 1\nresult = k',
+            {'key': None, 'd': 1},
+        ),
+        # an exception's args, made by the script
+        ('e = ValueError([1])\nx = e.args[0]\nx += [2]\nresult = x', [1, 2]),
+    ],
+)
+def test_value_the_script_made_is_its_own(code, expected):
+    """A value the script made, read back through a library class's descriptor, can be changed."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
 _STAND_IN = 'h1_shared_stand_in'
 
 
@@ -608,6 +662,8 @@ def stand_in(monkeypatch):
     module.TAGS = {0}
     module.NESTED = ([0],)
     module.NESTED_SET = ({0},)
+    module.MODS = [os]  # a module the call does not allow, held in a container
+    module.PAIR = ('os', os)
 
     class Holder:
         shared = [0]
@@ -618,6 +674,7 @@ def stand_in(monkeypatch):
     # The stand-in's state is exactly as it was: nothing the script ran changed it
     assert module.ITEMS == [0] and module.TABLE == {'a': 1} and module.TAGS == {0}
     assert module.NESTED == ([0],) and module.NESTED_SET == ({0},) and Holder.shared == [0]
+    assert module.MODS == [os] and module.PAIR == ('os', os)
 
 
 @pytest.mark.parametrize(
@@ -680,6 +737,117 @@ def test_copy_of_an_object_the_script_did_not_create_can_be_changed(stand_in):
     assert out['result'] == [[0, 1], {'a': 1, 'k': 2}]
 
 
+def test_slice_of_an_object_the_script_did_not_create_is_its_own(stand_in):
+    """``x = MOD.LIST[:]`` is a copy, so the script may change it."""
+    out = execute_sandboxed(
+        f'import {_STAND_IN} as h\nx = h.ITEMS[:]\nx += [1]\nresult = x', allowed_modules={_STAND_IN}
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [0, 1]
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'for m in h.MODS:\n    found = m',
+        'name, m = h.PAIR',
+        'ms = [x for x in h.MODS]',
+    ],
+)
+def test_module_reached_by_iteration_or_unpacking_is_refused(stand_in, body):
+    """A module the script may not import is refused when a loop or unpacking hands it over."""
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert "Module 'os' is not available in the sandbox" in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'code',
+    [
+        'import sys\nresult = sys.modules.get("os").getcwd()',
+        'import sys\nfor m in list(sys.modules.values()):\n    if repr(m).startswith("<module \'os\'"):\n'
+        '        result = m.getcwd()',
+    ],
+)
+def test_module_reached_through_a_call_cannot_be_used(monkeypatch, code):
+    """A module a call hands over is refused as soon as the script reads an attribute of it."""
+    _off_shared_host(monkeypatch)
+    out = execute_sandboxed(code, allowed_modules={'sys'})
+    assert _refused(out)
+    assert "Module 'os' is not available in the sandbox" in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('import os.path as p\nresult = p.join("a", "b") == p.join("a", "b")', True),
+        ('import os\nresult = os.path.basename("a/b")', 'b'),
+        ('import json.decoder as d\nresult = d.JSONDecodeError is not None', True),
+    ],
+)
+def test_imported_modules_and_their_submodules_still_work(monkeypatch, code, expected):
+    """Modules the script imported, their listed submodules and an allowed module's own submodule still read."""
+    _off_shared_host(monkeypatch)
+    out = execute_sandboxed(code, allowed_modules={'os'})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+def test_from_import_of_a_module_held_by_an_extra_module_is_refused(monkeypatch):
+    """``from <extra module> import <a module it holds>`` is refused by the check on imported values."""
+    _off_shared_host(monkeypatch)
+    out = execute_sandboxed('from os import sys\nresult = repr(sys)', allowed_modules={'os'})
+    assert _refused(out)
+    assert "Module 'sys' is not available in the sandbox" in out['stderr']
+
+
+def test_class_that_creates_classes_read_from_an_extra_module_is_refused(monkeypatch):
+    """A metaclass read as an attribute is refused, whatever module holds it."""
+    _off_shared_host(monkeypatch)
+    out = execute_sandboxed('import abc\nresult = repr(abc.ABCMeta)', allowed_modules={'abc'})
+    assert _refused(out)
+    assert 'A class that creates classes is not available in the sandbox' in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'body',
+    ['setattr(h.TABLE, "x", 1)', 'delattr(h.Holder, "shared")', 'setattr(h.Holder, "shared", 1)'],
+)
+def test_setattr_and_delattr_use_the_write_guard(stand_in, body):
+    """The setattr and delattr builtins refuse an object the script did not create, as assignment does."""
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert 'make a copy' in out['stderr']
+
+
+@pytest.mark.parametrize('caught', ['KeyError', 'LookupError', 'IndexError'])
+def test_item_refusal_is_not_swallowed_by_a_lookup_handler(monkeypatch, caught):
+    """A refused item is not a missing key: ``except KeyError`` (or LookupError) does not hide it."""
+    _off_shared_host(monkeypatch)
+    code = f'import sys\ntry:\n    m = sys.modules["os"]\nexcept {caught}:\n    m = None\nresult = 1'
+    out = execute_sandboxed(code, allowed_modules={'sys'})
+    assert _refused(out)
+    assert "Module 'os' is not available in the sandbox" in out['stderr']
+
+
+def test_listed_name_this_python_lacks_raises():
+    """A name on a default module's list that the running Python does not have raises; it does not read as None."""
+    import ai.common.sandbox as sandbox
+
+    missing = [
+        (module, name)
+        for module, names in sorted(sandbox._MODULE_NAMES.items())
+        for name in sorted(names)
+        if not hasattr(importlib.import_module(module), name)
+    ]
+    if not missing:
+        pytest.skip('this Python has every listed name')
+    module, name = missing[0]
+    out = execute_sandboxed(f'import {module.split(".")[0]}\nresult = repr({module}.{name})')
+    assert _refused(out)
+    assert 'AttributeError' in out['stderr']
+
+
 def test_module_held_by_an_extra_module_is_refused(monkeypatch):
     """A call's extra module keeps its own submodules; another module it holds is refused."""
     _off_shared_host(monkeypatch)
@@ -708,6 +876,7 @@ def test_module_held_by_an_extra_module_is_refused(monkeypatch):
         ('import functools\nresult = functools.reduce(lambda a, b: a + b, [1, 2, 3])', 6),
         ('import hashlib\nresult = hashlib.sha256(b"x").hexdigest()[:8]', '2d711642'),
         ('import string\nresult = string.Template("$a!").substitute(a="hi")', 'hi!'),
+        ('import json\nresult = json.loads(json.dumps({"a": [1, 2], "b": None}))', {'a': [1, 2], 'b': None}),
     ],
 )
 def test_everyday_scripts_still_run(code, expected):

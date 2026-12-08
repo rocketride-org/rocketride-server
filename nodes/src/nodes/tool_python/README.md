@@ -46,6 +46,9 @@ Each default module offers only the names a script needs, and no module object t
 |---|---|
 | `operator.attrgetter`, `operator.methodcaller` | a lambda, such as `lambda x: x.name` |
 | `operator.setitem`, `operator.delitem` | `obj[key] = value`, `del obj[key]` |
+| `operator.iadd`, `iconcat`, `isub`, `imul`, `imatmul`, `itruediv`, `ifloordiv`, `imod`, `ipow`, `ilshift`, `irshift`, `iand`, `ior`, `ixor` | the operator itself: `x += y`, `x -= y`, ... |
+| `typing.overload` | leave out the overload stubs and define the one function (it records functions in a registry shared by the whole process) |
+| `re.purge` | compile a pattern once with `re.compile` and reuse it (it clears the pattern cache shared by the whole process) |
 | `functools.wraps`, `functools.update_wrapper` | define the wrapper function plainly |
 | `dataclasses.dataclass`, `dataclasses.make_dataclass` | `collections.namedtuple`, `typing.NamedTuple` or a dict |
 | `string.Formatter` | an f-string or the `format()` builtin (`str.format` is refused by RestrictedPython itself) |
@@ -61,9 +64,13 @@ Each default module offers only the names a script needs, and no module object t
 | `textwrap.TextWrapper.unicode_whitespace_trans` | `str.translate` with a table of your own |
 | `copy.dispatch_table`, `csv.field_size_limit`, `enum.global_enum`, `enum.global_enum_repr`, `enum.global_flag_repr`, `enum.global_str`, `typing.clear_overloads`, `calendar.HTMLCalendar.cssclasses`, `calendar.HTMLCalendar.cssclasses_weekday_head` | not available: each changes or holds state shared by the whole process |
 
-The shared objects in this table are refused wherever they are reached, including through an instance of their class.
+The shared objects in this table are refused when read by attribute (also through an instance of their class), item, iteration over a value from a module, or import; assignment, `del` and in-place operators on them are refused however the script got them.
 
-A value the script did not create (one read from a module or a library class, or from such a value, by attribute, item, iteration or import) cannot be changed: item and attribute assignment and the in-place operators (`+=`, `|=`, ...) on it are refused with a message to make a copy first, such as `list(x)`, `dict(x)` or `set(x)`. The script's own values change as before, with one difference: an in-place operator on anything but a list or dict (a set, a `Counter`, a `bytearray`) gives a new value, so another name bound to the same object keeps the old one.
+Any class that creates classes (a metaclass, such as `abc.ABCMeta` from an extra module) is refused when read by attribute, item, iteration or import, not only the enum ones in the table. A module the script got some other way (from a call, such as `sys.modules.get(...)` when `sys` is an extra module) cannot be used: reading any attribute of it is refused unless the script may import that module itself. A name a module does not have raises `AttributeError`, also a listed name the running Python lacks. A refused item or iteration value raises the sandbox's own refusal, not `KeyError` or `IndexError`, so `except KeyError` does not hide it.
+
+On a value the script did not create (one read from a module or a library class, or from such a value, by attribute, item, iteration or import), item and attribute assignment, `del`, the `setattr`/`delattr` builtins and the in-place operators (`+=`, `|=`, ...) are refused with a message to make a copy first, such as `list(x)`, `dict(x)`, `set(x)` or a slice `x[:]`. Not covered: methods that change a value (`append`, `update`, `add`, ...) and values the script gets back from a call, which are not tracked. A value a library class's descriptor builds from the script's own data (an Enum member's `value`, a partial's `args`, an exception's `args`) is the script's own.
+
+The script's own values change as before, with these differences: an in-place operator on anything but a list or dict (a set, a `Counter`, a `bytearray`, a `deque`, an `OrderedDict`) gives a new value, so another name bound to the same object keeps the old one; and where the plain operator needs the same type, the in-place form now raises `TypeError` (`deque += [1]`, `OrderedDict |= [(k, v)]`; use `deque.extend(...)` and `od.update(...)` instead).
 
 ## Upstream docs
 

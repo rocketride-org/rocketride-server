@@ -40,13 +40,17 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
    A default module hands out only the names on its list in ``_MODULE_NAMES``
    (attribute and ``from ... import``), and only its listed submodules import;
    a name withheld in ``_WITHHELD`` is refused with what to use instead.
-   No attribute, item or import hands the script a module it may not import
-   itself, or the builtins module or dict.
+   No attribute, item, iteration or import hands the script a module it may
+   not import itself, the builtins module or dict, or a class that creates
+   classes; and a module that reaches it another way (a call result) cannot be
+   used as an attribute receiver.
 
-   Item and attribute assignment and the in-place operators go through one
-   write guard: an object the script did not create (reached from a module or
-   a library class) is never changed, and an in-place operator on anything but
-   a list or dict gives a new value.
+   Item and attribute assignment, ``del``, the setattr/delattr builtins and
+   the in-place operators go through one write guard, which refuses them on an
+   object the script did not create (reached from a module or a library class).
+   An in-place operator on anything but a list or dict gives a new value. Not
+   covered: methods that change a value (append, update, add, ...) and values
+   the script gets back from a call, which are not tracked.
 
 4. **stdout capture** via a ``StringIO``-backed ``print()`` override.
 
@@ -73,6 +77,7 @@ from RestrictedPython.Guards import (
     full_write_guard,
     guarded_unpack_sequence,
     safer_getattr,
+    safer_getattr_raise,
 )
 
 from hosting import is_shared_host
@@ -167,7 +172,7 @@ _MODULE_NAMES: Dict[str, FrozenSet[str]] = {
     'textwrap': _names('TextWrapper dedent fill indent shorten wrap'),
     're': _names(
         'A ASCII DOTALL I IGNORECASE L LOCALE M MULTILINE Match NOFLAG Pattern PatternError RegexFlag S U UNICODE '
-        'VERBOSE X compile error escape findall finditer fullmatch match purge search split sub subn'
+        'VERBOSE X compile error escape findall finditer fullmatch match search split sub subn'
     ),
     'json': _names('JSONDecodeError JSONDecoder JSONEncoder decoder dump dumps load loads'),
     'json.decoder': _names('JSONDecodeError JSONDecoder scanstring'),
@@ -190,9 +195,8 @@ _MODULE_NAMES: Dict[str, FrozenSet[str]] = {
         'singledispatchmethod total_ordering'
     ),
     'operator': _names(
-        'abs add and_ call concat contains countOf eq floordiv ge getitem gt iadd iand iconcat ifloordiv ilshift '
-        'imatmul imod imul index indexOf inv invert ior ipow irshift is_ is_not isub itemgetter itruediv ixor le '
-        'length_hint lshift lt matmul mod mul ne neg not_ or_ pos pow rshift sub truediv truth xor'
+        'abs add and_ call concat contains countOf eq floordiv ge getitem gt index indexOf inv invert is_ is_not '
+        'itemgetter le length_hint lshift lt matmul mod mul ne neg not_ or_ pos pow rshift sub truediv truth xor'
     ),
     'copy': _names('Error copy deepcopy error replace'),
     'dataclasses': _names(
@@ -212,7 +216,7 @@ _MODULE_NAMES: Dict[str, FrozenSet[str]] = {
         'SupportsBytes SupportsComplex SupportsFloat SupportsIndex SupportsInt SupportsRound TYPE_CHECKING Text '
         'TextIO Tuple Type TypeAlias TypeAliasType TypeGuard TypeIs TypeVar TypeVarTuple TypedDict Union Unpack '
         'ValuesView assert_never assert_type cast dataclass_transform final get_args get_origin get_overloads '
-        'get_protocol_members is_protocol is_typeddict overload override reveal_type runtime_checkable'
+        'get_protocol_members is_protocol is_typeddict override reveal_type runtime_checkable'
     ),
     'datetime': _names('MAXYEAR MINYEAR UTC date datetime time timedelta timezone tzinfo'),
     'time': _names(
@@ -353,6 +357,34 @@ _WITHHELD: Dict[str, tuple] = {
     ),
     'calendar.HTMLCalendar.cssclasses': ('a list shared by the whole process', None),
     'calendar.HTMLCalendar.cssclasses_weekday_head': ('a list shared by the whole process', None),
+    # In-place operations as functions: the operator itself goes through the sandbox's write guard
+    **{
+        f'operator.{name}': ('an in-place operation as a function', f'use the operator instead: x {symbol} y')
+        for name, symbol in (
+            ('iadd', '+='),
+            ('iconcat', '+='),
+            ('isub', '-='),
+            ('imul', '*='),
+            ('imatmul', '@='),
+            ('itruediv', '/='),
+            ('ifloordiv', '//='),
+            ('imod', '%='),
+            ('ipow', '**='),
+            ('ilshift', '<<='),
+            ('irshift', '>>='),
+            ('iand', '&='),
+            ('ior', '|='),
+            ('ixor', '^='),
+        )
+    },
+    'typing.overload': (
+        'it records functions in a registry shared by the whole process',
+        'leave out the overload stubs and define the one function instead',
+    ),
+    're.purge': (
+        'it clears the pattern cache shared by the whole process',
+        'compile a pattern once with re.compile and reuse it instead',
+    ),
 }
 
 # The withheld mutable objects themselves: refused by identity wherever they are
@@ -540,6 +572,10 @@ _NOT_THE_SCRIPTS = (
 )
 
 
+class SandboxRefusal(Exception):
+    """An item or iteration value the sandbox refuses; not a missing key or index, so lookup handlers do not hide it."""
+
+
 def _import_allowed(name: str, granted: FrozenSet[str]) -> bool:
     """Whether the script may import *name*: a default module, a listed submodule, or a call's extra module."""
     return name in _MODULE_NAMES or name.split('.')[0] in granted
@@ -559,12 +595,25 @@ def _module_allowed(module: ModuleType, granted: FrozenSet[str], parent: Any = N
     return False
 
 
-def _checked(value: Any, granted: FrozenSet[str], error: type, parent: Any = None, attr: str = '') -> Any:
-    """Return *value*, or raise *error* for the builtins, a module the script may not import, a withheld shared object, or a metaclass."""
+def _checked(
+    value: Any,
+    granted: FrozenSet[str],
+    error: type,
+    parent: Any = None,
+    attr: str = '',
+    admitted: Dict[int, ModuleType] | None = None,
+) -> Any:
+    """Return *value*, or raise *error* for the builtins, a module the script may not import, a withheld shared object, or a metaclass.
+
+    A module that passes is admitted for the run, so the attribute guard accepts it as a receiver.
+    """
     if value is builtins or value is _BUILTINS_DICT:
         raise error('The builtins are not available in the sandbox')
-    if isinstance(value, ModuleType) and not _module_allowed(value, granted, parent, attr):
-        raise error(f"Module '{getattr(value, '__name__', '?')}' is not available in the sandbox")
+    if isinstance(value, ModuleType):
+        if not _module_allowed(value, granted, parent, attr):
+            raise error(f"Module '{getattr(value, '__name__', '?')}' is not available in the sandbox")
+        if admitted is not None:
+            admitted[id(value)] = value
     shared = _SHARED_OBJECTS.get(id(value))
     if shared is not None and shared[0] is value:
         names = shared[1]
@@ -588,8 +637,15 @@ def _remember(value: Any, foreign: Dict[int, Any] | None) -> None:
         foreign[id(value)] = value
 
 
-def _held_outside_script(obj: Any, name: str, foreign: Dict[int, Any]) -> bool:
-    """Whether *obj*.*name* is held outside the script: by a module, a class it did not define, or such a value."""
+def _held_outside_script(obj: Any, name: str, value: Any, foreign: Dict[int, Any]) -> bool:
+    """Whether *obj*.*name* (= *value*) is held outside the script.
+
+    It is when *obj* is a module or a value already from outside, or when the
+    attribute is that very object in the namespace of a class the script did not
+    define (a shared class attribute, also seen through an instance). A value a
+    descriptor builds from the instance's own data (an Enum member's value, a
+    partial's args, an exception's args) is not.
+    """
     if isinstance(obj, ModuleType) or _not_the_scripts(obj, foreign):
         return True
     if not isinstance(obj, type):
@@ -599,9 +655,10 @@ def _held_outside_script(obj: Any, name: str, foreign: Dict[int, Any]) -> bool:
         except TypeError:
             pass
     for klass in getattr(obj if isinstance(obj, type) else type(obj), '__mro__', ()):
-        if name in vars(klass):
-            return getattr(klass, '__module__', None) != _SCRIPT_MODULE
-    return True
+        held = vars(klass)
+        if name in held:
+            return held[name] is value and getattr(klass, '__module__', None) != _SCRIPT_MODULE
+    return False
 
 
 def _guarded_getattr(
@@ -611,46 +668,102 @@ def _guarded_getattr(
     *,
     granted: FrozenSet[str] = frozenset(),
     foreign: Dict[int, Any] | None = None,
+    admitted: Dict[int, ModuleType] | None = None,
 ) -> Any:
-    """RestrictedPython's attribute guard, plus each default module's name list and the module/builtins check."""
+    """RestrictedPython's attribute guard, plus each default module's name list and the module/builtins check.
+
+    The receiver is checked too, so a module or the builtins dict that reached
+    the script some other way (a call, a loop) cannot be used: a module receiver
+    must be one this run admitted or one the script may import.
+    """
+    if obj is _BUILTINS_DICT:
+        raise AttributeError('The builtins are not available in the sandbox')
     if isinstance(obj, ModuleType):
+        if admitted is not None and admitted.get(id(obj)) is not obj:
+            if not _module_allowed(obj, granted):
+                raise AttributeError(f"Module '{getattr(obj, '__name__', '?')}' is not available in the sandbox")
+            admitted[id(obj)] = obj
         allowed = _MODULE_NAMES.get(getattr(obj, '__name__', None))
         if allowed is not None and name not in allowed:
             raise AttributeError(_not_available(f'{obj.__name__}.{name}'))
-    value = _checked(safer_getattr(obj, name, default), granted, AttributeError, obj, name)
-    if foreign is not None and not isinstance(value, _UNREMEMBERED) and _held_outside_script(obj, name, foreign):
+        # A name a module lacks raises (a listed name this Python does not have, too); it never reads as None
+        found = safer_getattr_raise(obj, name)
+    else:
+        found = safer_getattr(obj, name, default)
+    value = _checked(found, granted, AttributeError, obj, name, admitted)
+    if foreign is not None and not isinstance(value, _UNREMEMBERED) and _held_outside_script(obj, name, value, foreign):
         _remember(value, foreign)
     return value
 
 
 def _guarded_getitem(
-    obj: Any, key: Any, *, granted: FrozenSet[str] = frozenset(), foreign: Dict[int, Any] | None = None
+    obj: Any,
+    key: Any,
+    *,
+    granted: FrozenSet[str] = frozenset(),
+    foreign: Dict[int, Any] | None = None,
+    admitted: Dict[int, ModuleType] | None = None,
 ) -> Any:
-    """Subscript access (RestrictedPython requires this guard), with the module/builtins check on the item."""
-    value = _checked(obj[key], granted, KeyError)
+    """Subscript access (RestrictedPython requires this guard), with the module/builtins check on the item.
+
+    A refusal is a SandboxRefusal, so ``except KeyError`` does not take it for a missing key. A slice is a
+    new value, the script's own.
+    """
+    if obj is _BUILTINS_DICT:
+        raise SandboxRefusal('The builtins are not available in the sandbox')
+    value = _checked(obj[key], granted, SandboxRefusal, admitted=admitted)
+    if isinstance(key, slice):
+        return value
     if _not_the_scripts(obj, foreign) or (isinstance(obj, type) and getattr(obj, '__module__', None) != _SCRIPT_MODULE):
         _remember(value, foreign)
     return value
 
 
-def _remembering(items: Any, foreign: Dict[int, Any]) -> Any:
-    """Iterate *items*, remembering each as reached from outside the script."""
+def _remembering(
+    items: Any, granted: FrozenSet[str], foreign: Dict[int, Any], admitted: Dict[int, ModuleType] | None
+) -> Any:
+    """Iterate *items* from outside the script: each goes through the item check and is remembered."""
     for item in items:
-        _remember(item, foreign)
+        _remember(_checked(item, granted, SandboxRefusal, admitted=admitted), foreign)
         yield item
 
 
-def _guarded_getiter(ob: Any, *, foreign: Dict[int, Any] | None = None) -> Any:
-    """Iteration (and unpacking): the items of a value from outside the script are from outside it too."""
+def _guarded_getiter(
+    ob: Any,
+    *,
+    granted: FrozenSet[str] = frozenset(),
+    foreign: Dict[int, Any] | None = None,
+    admitted: Dict[int, ModuleType] | None = None,
+) -> Any:
+    """Iteration (and unpacking): the items of a value from outside the script get the same check as an item read."""
+    if ob is _BUILTINS_DICT:
+        raise SandboxRefusal('The builtins are not available in the sandbox')
     ob = default_guarded_getiter(ob)
-    return _remembering(ob, foreign) if _not_the_scripts(ob, foreign) else ob
+    return _remembering(ob, granted, foreign, admitted) if _not_the_scripts(ob, foreign) else ob
 
 
 def _guarded_write(ob: Any, *, foreign: Dict[int, Any] | None = None) -> Any:
-    """The write guard for item and attribute assignment: never an object the script did not create."""
-    if _not_the_scripts(ob, foreign):
+    """The write guard for item and attribute assignment and del: never an object the script did not create.
+
+    That is a remembered or withheld shared object, a module, or a class the script did not define.
+    """
+    if (
+        _not_the_scripts(ob, foreign)
+        or isinstance(ob, ModuleType)
+        or (isinstance(ob, type) and getattr(ob, '__module__', None) != _SCRIPT_MODULE)
+    ):
         raise TypeError('Changing ' + _NOT_THE_SCRIPTS)
     return full_write_guard(ob)
+
+
+def _guarded_setattr(ob: Any, name: str, value: Any, *, foreign: Dict[int, Any] | None = None) -> None:
+    """The setattr builtin, through the sandbox's write guard."""
+    setattr(_guarded_write(ob, foreign=foreign), name, value)
+
+
+def _guarded_delattr(ob: Any, name: str, *, foreign: Dict[int, Any] | None = None) -> None:
+    """The delattr builtin, through the sandbox's write guard."""
+    delattr(_guarded_write(ob, foreign=foreign), name)
 
 
 def _guarded_inplace(op: str, x: Any, y: Any, *, foreign: Dict[int, Any] | None = None) -> Any:
@@ -737,6 +850,8 @@ def execute_sandboxed(
     granted = frozenset(allowlist - _DEFAULT_ALLOWED_MODULES)
     # This run's values from outside the script, by id (see _held_outside_script)
     foreign: Dict[int, Any] = {}
+    # This run's modules the script may use as attribute receivers (imported, or read and checked)
+    admitted: Dict[int, ModuleType] = {}
 
     # ── 1. Build safe builtins ─────────────────────────────────────────
     # RestrictedPython's safe_builtins is very minimal — it omits common
@@ -748,6 +863,8 @@ def execute_sandboxed(
     for _name in _EXTRA_SAFE_BUILTINS:
         sandbox_builtins[_name] = getattr(_builtins, _name)
     sandbox_builtins['type'] = _OneArgumentType
+    sandbox_builtins['setattr'] = functools.partial(_guarded_setattr, foreign=foreign)
+    sandbox_builtins['delattr'] = functools.partial(_guarded_delattr, foreign=foreign)
 
     # ── 2. Inject allowlist-only __import__ ────────────────────────────
     original_import = __builtins__.__import__ if hasattr(__builtins__, '__import__') else __import__
@@ -775,10 +892,17 @@ def execute_sandboxed(
                 module = original_import(name, globals_, locals_, fromlist, level)
             else:
                 raise
+        # The module and each dotted prefix the import bound (import a.b as c binds a.b) are admitted receivers
+        parts = name.split('.')
+        for end in range(1, len(parts) + 1):
+            imported = sys.modules.get('.'.join(parts[:end]))
+            if isinstance(imported, ModuleType):
+                admitted[id(imported)] = imported
+        admitted[id(module)] = module
         # Each imported name goes through the same module/builtins check as an attribute
         for item in fromlist or ():
             if hasattr(module, item):
-                _remember(_checked(getattr(module, item), granted, ImportError, module, item), foreign)
+                _remember(_checked(getattr(module, item), granted, ImportError, module, item, admitted), foreign)
         return module
 
     sandbox_builtins['__import__'] = restricted_import
@@ -788,9 +912,9 @@ def execute_sandboxed(
     # After execution, the collected output is in the ``printed`` variable.
     sandbox_globals: Dict[str, Any] = {
         '__builtins__': sandbox_builtins,
-        '_getattr_': functools.partial(_guarded_getattr, granted=granted, foreign=foreign),
-        '_getitem_': functools.partial(_guarded_getitem, granted=granted, foreign=foreign),
-        '_getiter_': functools.partial(_guarded_getiter, foreign=foreign),
+        '_getattr_': functools.partial(_guarded_getattr, granted=granted, foreign=foreign, admitted=admitted),
+        '_getitem_': functools.partial(_guarded_getitem, granted=granted, foreign=foreign, admitted=admitted),
+        '_getiter_': functools.partial(_guarded_getiter, granted=granted, foreign=foreign, admitted=admitted),
         '_iter_unpack_sequence_': guarded_unpack_sequence,
         '_write_': functools.partial(_guarded_write, foreign=foreign),
         '_inplacevar_': functools.partial(_guarded_inplace, foreign=foreign),
