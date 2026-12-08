@@ -351,6 +351,20 @@ an engine of your own or one shared by a published pipeline, is covered in
 
 ---
 
+## Outbound proxy and TLS trust
+
+Each node now reaches its provider itself, so the two egress proxy pages are
+gone:
+
+- Your own outbound proxy (`HTTPS_PROXY`, `NO_PROXY`): a server that reaches
+  providers only through a corporate proxy or a TLS-inspecting gateway is not
+  supported until an operator setting for it exists.
+- What the proxy trusted over TLS: `RR_EGRESS_CA_BUNDLE` now applies only to
+  the database doors' TLS, and the corporate proxy or TLS-inspecting gateway
+  case is not supported until an operator setting for it exists.
+
+---
+
 ## License
 
 MIT License -- see [LICENSE](../../../LICENSE).
