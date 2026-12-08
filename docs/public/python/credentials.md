@@ -257,9 +257,7 @@ if destination != {'url': 'https://qdrant.example.com'}:
     raise RuntimeError(f'connection points at {destination}')
 
 try:
-    updated = await client.credentials.update(
-        connection_id, secret_fields={'apikey': new_key}, destination=destination
-    )
+    updated = await client.credentials.update(connection_id, secret_fields={'apikey': new_key}, destination=destination)
     print('key goes to', updated['sendingTo'])
 except CommandException as e:
     if e.requires == 'destination':
