@@ -9,7 +9,10 @@ tool_gcs fetches its service account key when the pipeline starts and builds goo
 On the stand-in server: one fetch in beginGlobal, the key in the credentials
 the client is built with, a refused fetch fails beginGlobal, endGlobal closes
 the client, a bucket the connection does not list is refused before anything
-is sent, and the node imports nothing of ``ai.egress``.
+is sent, and the node imports nothing of ``ai.egress``. The client sends on a
+session of the node's own, which takes no ``.netrc`` login, proxy or CA bundle
+from the environment, nor does the token refresh under it; both are closed at
+the end and on a failed start.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
+import requests
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_gcs'
@@ -37,10 +41,17 @@ class _Client:
 
     built: list = []
 
-    def __init__(self, project=None, credentials=None, client_options=None):
+    #: What the constructor raises, or None
+    failure = None
+
+    def __init__(self, project=None, credentials=None, client_options=None, _http=None):
+        if _Client.failure is not None:
+            raise _Client.failure
         self.project = project
         self.credentials = credentials
         self.client_options = client_options
+        # google-cloud-core keeps the session it is given and sends every request on it
+        self._http = _http
         self.closed = False
         _Client.built.append(self)
 
@@ -67,6 +78,7 @@ def gcs(monkeypatch):
         keys=[],
     )
     _Client.built = []
+    monkeypatch.setattr(_Client, 'failure', None)
     monkeypatch.setattr(node.IGlobal.storage, 'Client', _Client)
 
     def parse(info, scopes=None):
@@ -107,6 +119,174 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(gcs, monkeypat
 
     iglobal.endGlobal()
     assert client.closed and iglobal.client is None
+
+
+class _Recorder(requests.adapters.BaseAdapter):
+    """A transport that records what would be sent, and how, and answers 200: nothing leaves the test."""
+
+    def __init__(self):
+        super().__init__()
+        self.sent = []
+        self.closed = False
+
+    def send(self, request, **kwargs):
+        self.sent.append((request, kwargs))
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{}'
+        response.request = request
+        response.url = request.url
+        return response
+
+    def close(self):
+        self.closed = True
+
+
+class _Credentials:
+    """The service account's credentials as the session uses them: a bearer token, and the refresh request given."""
+
+    def __init__(self):
+        self.refreshers = []
+
+    def before_request(self, request, method, url, headers):
+        self.refreshers.append(request)
+        headers['authorization'] = 'Bearer node-token'
+
+
+def _with_credentials(monkeypatch, credentials):
+    """The key parses to ``credentials``."""
+    from google.oauth2 import service_account
+
+    monkeypatch.setattr(
+        service_account.Credentials, 'from_service_account_info', staticmethod(lambda info, scopes=None: credentials)
+    )
+
+
+def _environment(monkeypatch, tmp_path):
+    """What the engine's environment offers a session that trusts it: a .netrc login, proxies and CA bundles."""
+    monkeypatch.setattr(requests.sessions, 'get_netrc_auth', lambda url, raise_errors=False: ('netrc-user', 'netrc-pw'))
+    for name in ('HTTPS_PROXY', 'HTTP_PROXY'):
+        # An address nothing answers on: a request through it fails
+        monkeypatch.setenv(name, 'http://127.0.0.1:9')
+    for name in ('REQUESTS_CA_BUNDLE', 'SSL_CERT_FILE'):
+        monkeypatch.setenv(name, str(tmp_path / 'no-such-bundle.pem'))
+
+
+def test_the_client_sends_on_a_session_of_the_nodes_own_that_trusts_nothing_from_the_environment(gcs, monkeypatch):
+    """
+    Given no session, google-cloud-core builds one that reads the environment, and a refresh session under it.
+
+    Before: the client was built with no ``_http``, so it held none of the node's.
+    """
+    from google.auth.transport.requests import AuthorizedSession
+
+    iglobal = _iglobal(gcs, monkeypatch, _server())
+    iglobal.beginGlobal()
+    try:
+        [client] = _Client.built
+        session = client._http
+        assert isinstance(session, AuthorizedSession), 'the client was given a session of the node'
+        assert session is iglobal.session
+        refresh = session._auth_request.session
+        for each in (session, refresh):
+            assert each.trust_env is False
+            assert each.cookies._policy.allowed_domains() == (), 'no cookie is kept'
+    finally:
+        iglobal.endGlobal()
+
+
+def test_a_netrc_login_a_proxy_and_a_ca_bundle_from_the_environment_never_reach_a_request(gcs, monkeypatch, tmp_path):
+    """
+    The bearer token goes as it is, to Google directly, verified against the usual roots; the refresh too.
+
+    requests reads ``.netrc`` (``get_netrc_auth``), ``HTTPS_PROXY``/``HTTP_PROXY`` and
+    ``REQUESTS_CA_BUNDLE`` only for a session that trusts the environment, and a ``.netrc`` login is sent
+    as a Basic header in place of the bearer. ``SSL_CERT_FILE`` is set too. Only the node's two sessions
+    send anything. Before: the client held no session of the node's (``_http`` None), so there was none
+    to send on.
+    """
+    credentials = _Credentials()
+    _with_credentials(monkeypatch, credentials)
+    _environment(monkeypatch, tmp_path)
+    # Every requests session that sends, whichever it is
+    senders = []
+    real_send = requests.Session.send
+
+    def send(self, request, **kwargs):
+        senders.append(self)
+        return real_send(self, request, **kwargs)
+
+    monkeypatch.setattr(requests.Session, 'send', send)
+    iglobal = _iglobal(gcs, monkeypatch, _server())
+    iglobal.beginGlobal()
+    try:
+        [client] = _Client.built
+        api, token = _Recorder(), _Recorder()
+        client._http.mount('https://', api)
+
+        client._http.request('GET', 'https://storage.googleapis.com/storage/v1/b/docs/o')
+
+        [(request, sent)] = api.sent
+        assert request.headers['authorization'] == 'Bearer node-token'
+        assert not sent['proxies'], 'no proxy from the environment'
+        assert sent['verify'] is True, 'no CA bundle from the environment'
+
+        # The refresh request the credentials were handed sends on the node's refresh session
+        [refresher] = credentials.refreshers
+        refresher.session.mount('https://', token)
+        refresher(url='https://oauth2.googleapis.com/token', method='POST', body=b'assertion=signed')
+
+        [(request, sent)] = token.sent
+        assert 'authorization' not in {name.lower() for name in request.headers}, 'no .netrc login'
+        assert not sent['proxies'] and sent['verify'] is True
+
+        assert senders == [client._http, refresher.session], 'only the node sessions sent'
+    finally:
+        iglobal.endGlobal()
+
+
+def _watched_sessions(gcs, monkeypatch):
+    """The node's sessions as it builds them, each with a transport that records its close."""
+    built = []
+    real = gcs.IGlobal.own_session
+
+    def own_session(credentials):
+        session = real(credentials)
+        watched = (_Recorder(), _Recorder())
+        session.mount('https://', watched[0])
+        session._auth_request.session.mount('https://', watched[1])
+        built.append(watched)
+        return session
+
+    monkeypatch.setattr(gcs.IGlobal, 'own_session', own_session)
+    return built
+
+
+def test_end_global_closes_the_session_and_its_refresh_session(gcs, monkeypatch):
+    """Before: there was no session of the node's to close."""
+    built = _watched_sessions(gcs, monkeypatch)
+    iglobal = _iglobal(gcs, monkeypatch, _server())
+    iglobal.beginGlobal()
+
+    iglobal.endGlobal()
+
+    [(session, refresh)] = built
+    assert session.closed and refresh.closed
+    assert iglobal.session is None
+
+
+def test_a_start_that_fails_building_the_client_closes_the_session(gcs, monkeypatch):
+    """The engine calls no endGlobal after a failed beginGlobal. Before: there was no session of the node's."""
+    built = _watched_sessions(gcs, monkeypatch)
+    monkeypatch.setattr(_Client, 'failure', ValueError('the universe domain does not match'))
+    iglobal = _iglobal(gcs, monkeypatch, _server())
+
+    with pytest.raises(ValueError):
+        iglobal.beginGlobal()
+
+    [(session, refresh)] = built
+    assert session.closed and refresh.closed
+    assert iglobal.client is None and iglobal.session is None
 
 
 def test_a_key_saved_without_token_uri_signs_in_at_googles_token_endpoint(gcs, monkeypatch):

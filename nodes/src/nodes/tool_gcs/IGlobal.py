@@ -38,6 +38,10 @@ node makes sends it.
 The client is always built with an endpoint (Cloud Storage's, or the
 connection's Custom endpoint for an emulator or a private deployment), which
 wins over ``STORAGE_EMULATOR_HOST`` and ``API_ENDPOINT_OVERRIDE``.
+
+The client sends on a session of the node's own (:func:`own_session`), which
+takes no proxy, certificate bundle or ``.netrc`` login from the engine's
+environment and keeps no cookie, and so does the token refresh under it.
 """
 
 from __future__ import annotations
@@ -107,6 +111,72 @@ def is_bucket_name(name: str) -> bool:
 #: Google's token endpoint, for a key that names none (Google's own key files name it; a hand-edited one may not)
 GOOGLE_TOKEN_URI = 'https://oauth2.googleapis.com/token'
 
+#: How long a token refresh may take, in seconds: what google-cloud-core gives the session it builds itself
+#: (google/cloud/client/__init__.py:70)
+REFRESH_TIMEOUT = 300
+
+
+def own_session(credentials: Any) -> Any:
+    """
+    The session the storage client sends every request on: the node's own, reading nothing from the environment.
+
+    Given no session, google-cloud-core builds google-auth's ``AuthorizedSession``
+    (google/cloud/client/__init__.py:250), a ``requests`` session that trusts the
+    environment: a proxy (``HTTPS_PROXY``), a certificate bundle (``REQUESTS_CA_BUNDLE``)
+    and the engine user's ``.netrc``, whose login for the host would be sent as a Basic
+    header in place of the bearer token. Its token refresh goes on a second session it
+    builds itself (google/auth/transport/requests.py:533-544), which trusts the
+    environment too and carries the key's signed assertion to the key's token endpoint.
+
+    This is the same ``AuthorizedSession`` with ``trust_env`` off and a cookie store that
+    keeps nothing, given a refresh session from the repo's no-cookie helper, so neither
+    session reads the environment or keeps a cookie. google-auth closes only a refresh
+    session it built, so this one's ``close`` closes the refresh session as well.
+
+    Args:
+        credentials: The service account's credentials.
+
+    Returns:
+        The session, for the client's ``_http``.
+    """
+    # deferred: engine-path imports
+    import requests
+    from google.auth.transport.requests import AuthorizedSession, Request
+
+    from ai.common.utils import cookies_refused, no_cookie_session
+
+    class _OwnSession(AuthorizedSession):
+        """google-auth's session, keeping no cookie and taking nothing from the environment."""
+
+        def prepare_request(self, request):
+            """Prepare as ``requests`` does, then hold the request's own cookie store to the same policy."""
+            prepared = super().prepare_request(request)
+            jar = getattr(prepared, '_cookies', None)
+            if jar is not None:
+                # requests prepares each request with a store of its own, which a redirect's Set-Cookie lands in
+                # and the redirect's target is sent from (see no_cookie_session)
+                jar.set_policy(cookies_refused())
+            return prepared
+
+        def close(self):
+            """Close the session, then the refresh session it was given."""
+            try:
+                super().close()
+            finally:
+                refresh.close()
+
+    refresh = no_cookie_session()
+    # The retries google-auth mounts on the refresh session it builds itself
+    refresh.mount('https://', requests.adapters.HTTPAdapter(max_retries=3))
+    try:
+        session = _OwnSession(credentials, refresh_timeout=REFRESH_TIMEOUT, auth_request=Request(refresh))
+    except BaseException:
+        refresh.close()
+        raise
+    session.trust_env = False
+    session.cookies.set_policy(cookies_refused())
+    return session
+
 
 def project_of(config: Any) -> Optional[str]:
     """
@@ -129,6 +199,9 @@ class IGlobal(IGlobalBase):
 
     client: storage.Client | None = None
 
+    #: The session the client sends on (:func:`own_session`), closed with it
+    session: Any = None
+
     #: The buckets the connection may read (a name may be a pattern: *, ?, [abc], [!x])
     buckets: tuple = ()
 
@@ -148,11 +221,21 @@ class IGlobal(IGlobalBase):
         if isinstance(info, dict) and not info.get('token_uri'):
             info['token_uri'] = GOOGLE_TOKEN_URI
         credentials = service_account.Credentials.from_service_account_info(info, scopes=_GCS_SCOPES)
-        self.client = storage.Client(
-            project=project_of(self.config),
-            credentials=credentials,
-            client_options=ClientOptions(api_endpoint=creds.fields.get('customEndpoint') or GCS_API),
-        )
+        # Every request the client makes goes on _http: its JSON calls (google/cloud/_http/__init__.py:167, :394)
+        # and its downloads (google/cloud/storage/blob.py:890), and its close closes it (storage/client.py:324)
+        session = own_session(credentials)
+        try:
+            self.client = storage.Client(
+                project=project_of(self.config),
+                credentials=credentials,
+                client_options=ClientOptions(api_endpoint=creds.fields.get('customEndpoint') or GCS_API),
+                _http=session,
+            )
+        except BaseException:
+            # The engine calls no endGlobal for a start that fails, so the session is closed here
+            session.close()
+            raise
+        self.session = session
 
         debug(f'tool_gcs: connected to project {self.client.project}')
 
@@ -188,7 +271,17 @@ class IGlobal(IGlobalBase):
         return self.client
 
     def endGlobal(self) -> None:
+        """
+        Close the storage client and the node's session under it.
 
-        if self.client is not None:
-            self.client.close()
-            self.client = None
+        Both are let go first, so a close that raises leaves neither behind; the session is
+        closed even when the client's own close raises (closing it twice is harmless).
+        """
+        client, self.client = self.client, None
+        session, self.session = self.session, None
+        try:
+            if client is not None:
+                client.close()
+        finally:
+            if session is not None:
+                session.close()

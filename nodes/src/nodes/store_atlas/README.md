@@ -84,6 +84,8 @@ The name defaults to `atlas` and labels this store in tool-response messages. Pi
 
 Supply the MongoDB SRV URI, including its credentials, as the host value; it is the only credential the node takes, and the runtime client is constructed from it. The node has no separate local or unauthenticated profile.
 
+The node signs in only with what the URI itself holds: a user name and password (SCRAM, the default, or PLAIN), or for `authMechanism=MONGODB-AWS` an AWS key and secret as the user name and password. A URI whose `authMechanism` would sign in with what the engine holds (`MONGODB-OIDC`, `GSSAPI`, `MONGODB-X509`, or `MONGODB-AWS` without a key and secret in the URI), or whose `authMechanismProperties` names `ENVIRONMENT` or a token file, is refused when it is saved and again when the node starts. The refusal names the option and never the URI.
+
 ## Notes
 
 ### Filters, lifecycle, and rendering

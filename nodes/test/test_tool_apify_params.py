@@ -206,6 +206,16 @@ def test_one_control_serves_two_calls_with_their_own_bounds():
     assert second['count'] == 2
 
 
+def test_a_run_hands_the_sdk_no_logger():
+    """The SDK's default logger copies the run's log to stderr: every run passes None."""
+    glb = _control()
+
+    _call(glb).run_actor({'actor_id': 'apify/a', 'run_input': {'url': 'https://example.com'}})
+
+    (run,) = glb.client.runs
+    assert 'logger' in run and run['logger'] is None
+
+
 def test_a_dataset_read_is_clamped_by_the_call_cap():
     glb = _control({'max_items': 50})
 

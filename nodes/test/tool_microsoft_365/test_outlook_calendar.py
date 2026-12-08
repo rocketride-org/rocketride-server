@@ -292,6 +292,113 @@ class TestDeltaSync:
             inst.outlook_calendar_delta_sync({})
 
 
+#: The app mode's acting user, and another user of the same tenant.
+_ALICE = 'alice@contoso.com'
+_BOB = 'bob@contoso.com'
+_GRAPH = 'https://graph.microsoft.com/v1.0'
+
+
+def _app_instance(*users: str) -> IInstance:
+    """A read call in the app mode, acting as Alice, under a users connection that lists ``users``."""
+    inst = _instance(tier='readonly')
+    inst.IGlobal = types.SimpleNamespace(
+        auth=inst.IGlobal.auth, cfg={'authType': 'service', 'userPrincipalName': _ALICE}, users=tuple(users)
+    )
+    return inst
+
+
+def _refused(inst: IInstance, link: str) -> None:
+    """The link is refused in words naming the accepted shape, without repeating it, and nothing is sent."""
+    with mock.patch.object(gc, '_urlopen') as u:
+        with pytest.raises(ValueError, match='delta_link must be the delta_link or next_link this tool returned') as e:
+            inst.outlook_calendar_delta_sync({'delta_link': link})
+        u.assert_not_called()
+    assert link not in str(e.value)
+    assert 'calendarView/delta' in str(e.value)
+
+
+class TestDeltaLinkGuard:
+    """A caller's delta_link is sent only when it has the shape the node's own first delta call has."""
+
+    @pytest.mark.parametrize(
+        'link',
+        [
+            # Another user of the tenant, whom the connection does not list
+            f'{_GRAPH}/users/{_BOB}/calendarView/delta?$deltatoken=abc',
+            # The same user, written so a decoder would walk the path to another one
+            f'{_GRAPH}/users/alice%40contoso.com%2F..%2F{_BOB}/calendarView/delta',
+            # An escape that decodes to the acting user only on a second decoding
+            f'{_GRAPH}/users/alice%2540contoso.com/calendarView/delta',
+        ],
+    )
+    def test_another_users_link_is_refused(self, link):
+        _refused(_app_instance(_ALICE), link)
+
+    @pytest.mark.parametrize(
+        'link',
+        [
+            f'{_GRAPH}/users/{_ALICE}/messages/delta?$deltatoken=abc',
+            f'{_GRAPH}/users/{_ALICE}/messages',
+            f'{_GRAPH}/users/{_ALICE}/calendarView?startDateTime=2026-08-01&endDateTime=2026-08-08',
+            f'{_GRAPH}/users/{_ALICE}/calendarView/delta/extra',
+            f'{_GRAPH}/users?$select=mail',
+            f'https://graph.microsoft.com/beta/users/{_ALICE}/calendarView/delta',
+        ],
+    )
+    def test_a_link_to_another_resource_is_refused(self, link):
+        _refused(_app_instance(_ALICE), link)
+
+    @pytest.mark.parametrize(
+        'link',
+        [
+            f'https://evil.example/v1.0/users/{_ALICE}/calendarView/delta?$deltatoken=abc',
+            f'https://graph.microsoft.com.evil.example/v1.0/users/{_ALICE}/calendarView/delta',
+            f'http://graph.microsoft.com/v1.0/users/{_ALICE}/calendarView/delta',
+            f'https://user@graph.microsoft.com/v1.0/users/{_ALICE}/calendarView/delta',
+            f'https://graph.microsoft.com:8443/v1.0/users/{_ALICE}/calendarView/delta',
+        ],
+    )
+    def test_a_link_off_a_graph_host_is_refused(self, link):
+        _refused(_app_instance(_ALICE), link)
+
+    @pytest.mark.parametrize(
+        'link',
+        [
+            f'{_GRAPH}/me/messages/delta?$deltatoken=abc',
+            # The node signed in as a user builds /me links only, never /users/<name>
+            f'{_GRAPH}/users/{_BOB}/calendarView/delta?$deltatoken=abc',
+            'https://evil.example/v1.0/me/calendarView/delta?$deltatoken=abc',
+        ],
+    )
+    def test_the_signed_in_user_mode_accepts_only_its_own_me_link(self, link):
+        _refused(_instance(tier='readonly'), link)
+
+    @pytest.mark.parametrize(
+        ('listed', 'link'),
+        [
+            # The acting user's own link, the shape the first call hands back
+            ((_ALICE,), f'{_GRAPH}/users/{_ALICE}/calendarView/delta?$deltatoken=abc'),
+            # Another user the connection lists by name, and its paging link
+            ((_ALICE, _BOB), f'{_GRAPH}/users/{_BOB}/calendarView/delta?$skiptoken=next'),
+            # A user a pattern of the list admits, as the start's check admits
+            (('*@contoso.com',), f'{_GRAPH}/users/{_BOB}/calendarView/delta?$deltatoken=abc'),
+            # A guest, its "#EXT#" encoded as the node encodes it
+            (
+                ('*@contoso.onmicrosoft.com',),
+                f'{_GRAPH}/users/guest_fabrikam.com%23EXT%23@contoso.onmicrosoft.com/calendarView/delta?$deltatoken=a',
+            ),
+        ],
+    )
+    def test_an_admitted_users_link_is_sent_unchanged(self, listed, link):
+        inst = _app_instance(*listed)
+        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': [], '@odata.deltaLink': link})) as u:
+            out = inst.outlook_calendar_delta_sync({'delta_link': link})
+        assert out == {'events': [], 'delta_link': link, 'next_link': None}
+        req = u.call_args[0][0]
+        assert req.full_url == link
+        assert req.get_method() == 'GET'
+
+
 class TestEventDatetimeHelper:
     def test_event_datetime_wraps_plain_string(self):
         assert occ.event_datetime('2026-08-11T14:00:00') == {
