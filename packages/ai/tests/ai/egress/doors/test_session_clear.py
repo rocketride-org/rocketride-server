@@ -81,6 +81,10 @@ TRACKED = {
 #: The session reset the stand-ins' opening messages start with: RESETs, then the tracked settings set back.
 RESET = session_reset(TRACKED.get)
 
+#: After the committed reset and clear (R498: UNLISTEN * takes effect only at a commit), a unit's or a begin's own
+#: transaction: read-write first, then its isolation.
+RW_OPENED = f'{database._PG_RECOMMIT}; {database._PG_READ_WRITE}; {transaction_head()}'
+
 #: The statements of the clear, in order.
 CLEAR_STATEMENTS = [
     'CLOSE ALL',
@@ -230,19 +234,19 @@ def test_a_node_cannot_change_its_role_in_its_own_words(sql):
 # ==== The database door ========================================================
 
 
-def test_a_unit_of_execute_resets_then_bounds_then_clears_in_one_message():
+def test_a_unit_of_execute_resets_and_clears_committed_then_bounds_in_one_message():
     conn = _Conn()
     _backend(conn)._set_pg_bounds(conn, 5)
-    assert conn.sent == [f'{database._PG_READ_WRITE}; {RESET}; {database._pg_bounds(5)}; {SESSION_CLEAR}']
+    assert conn.sent == [f'{RESET}; {SESSION_CLEAR}; {RW_OPENED}; {database._pg_bounds(5)}']
 
 
-def test_a_begin_resets_then_pins_then_clears_in_one_message(monkeypatch):
+def test_a_begin_resets_and_clears_committed_then_pins_in_one_message(monkeypatch):
     monkeypatch.setattr(database, '_take_slot', lambda key: True)
     conn = _Conn()
     backend = _backend(conn)
     backend._begin({})
     backend._holds_slot = False
-    assert conn.sent == [f'{database._PG_READ_WRITE}; {RESET}; {database._PG_PINNED}; {SESSION_CLEAR}']
+    assert conn.sent == [f'{RESET}; {SESSION_CLEAR}; {RW_OPENED}; {database._PG_PINNED}']
 
 
 def test_a_read_explain_or_cursor_opens_read_only_then_resets_bounds_and_clears():
@@ -325,7 +329,7 @@ def _unit(sql, monkeypatch):
 
 
 def test_a_unit_that_holds_a_cursor_clears_before_its_commit_one_round_trip_more(monkeypatch):
-    opened = f'{database._PG_READ_WRITE}; {RESET}; {database._pg_bounds(5)}; {SESSION_CLEAR}'
+    opened = f'{RESET}; {SESSION_CLEAR}; {RW_OPENED}; {database._pg_bounds(5)}'
     assert _unit('DECLARE c CURSOR WITH HOLD FOR SELECT 1', monkeypatch) == [opened, SESSION_CLEAR]
     assert _unit('CREATE TEMP TABLE t (a int)', monkeypatch) == [opened, SESSION_CLEAR]
     # Every other unit: the opening message only, no round trip more
@@ -560,8 +564,8 @@ def test_live_the_doors_opening_message_clears_what_an_earlier_client_left(openi
     try:
         reset = session_reset(conn.get_parameter_status)
         message = {
-            'unit': f'{database._PG_READ_WRITE}; {reset}; {database._pg_bounds(5)}; {SESSION_CLEAR}',
-            'begin': f'{database._PG_READ_WRITE}; {reset}; {database._PG_PINNED}; {SESSION_CLEAR}',
+            'unit': f'{reset}; {SESSION_CLEAR}; {RW_OPENED}; {database._pg_bounds(5)}',
+            'begin': f'{reset}; {SESSION_CLEAR}; {RW_OPENED}; {database._PG_PINNED}',
             'read': database._pg_read_only_statements(5, reset=reset)[0],
         }[opening]
         with conn.cursor() as cur:
@@ -571,19 +575,15 @@ def test_live_the_doors_opening_message_clears_what_an_earlier_client_left(openi
             conn.commit()
             cur.execute(message)
             left = _objects_left(cur, name, key, other)
-            # UNLISTEN takes effect at its transaction's COMMIT (PostgreSQL has no other form): a unit's or a begun
-            # transaction's commit ends the LISTEN; a read's message commits its reset and clear before the read's own
-            # transaction begins, so the read's rollback leaves the LISTEN ended too
-            if opening == 'read':
-                conn.rollback()
-            else:
-                conn.commit()
+            # UNLISTEN takes effect at its transaction's COMMIT (PostgreSQL has no other form): every opening commits
+            # its reset and clear before the node's own transaction begins, so the node's first statement sees no
+            # channel an earlier client listened to, and a rollback (a read's, a failed unit's) leaves it ended
+            # (R498; failing first: a unit's and a begin's first statement saw the channel, and their rollback kept it)
+            conn.rollback()
             after = _objects_left(cur, name, key, other)
             conn.rollback()
         assert set(before.values()) == {1}, before
-        assert {kind: count for kind, count in left.items() if kind != 'listening'} == dict.fromkeys(
-            ['held', 'prepared', 'locks', 'temp', 'work_mem', 'search_path', 'role'], 0
-        ), left
+        assert set(left.values()) == {0}, left
         assert set(after.values()) == {0}, after
     finally:
         conn.close()
@@ -592,7 +592,7 @@ def test_live_the_doors_opening_message_clears_what_an_earlier_client_left(openi
 
 @pytest.mark.live_pg
 def test_live_a_unit_opens_read_write_before_the_clear_whatever_the_roles_default():
-    """transaction_read_only = off must come before any statement that takes a snapshot: the clear comes after it."""
+    """transaction_read_only = off must come first in the unit's own transaction, which begins after the clear's."""
     conn = _connect(_dsn())
     try:
         with conn.cursor() as cur:
@@ -600,7 +600,7 @@ def test_live_a_unit_opens_read_write_before_the_clear_whatever_the_roles_defaul
             conn.commit()
             # The reset's RESET ALL puts default_transaction_read_only back, but never transaction_read_only itself
             reset = session_reset(conn.get_parameter_status)
-            cur.execute(f'{database._PG_READ_WRITE}; {reset}; {database._pg_bounds(5)}; {SESSION_CLEAR}')
+            cur.execute(f'{reset}; {SESSION_CLEAR}; {RW_OPENED}; {database._pg_bounds(5)}')
             cur.execute('CREATE TEMP TABLE rr_clear_rw (a int)')
             cur.execute('SELECT pg_catalog.current_setting(%s)', ('transaction_read_only',))
             assert cur.fetchone()[0] == 'off'
@@ -717,7 +717,7 @@ def test_live_the_reset_puts_the_settings_a_pooler_tracks_back_to_the_connection
         for _ in range(3):
             with conn.cursor() as cur:
                 reset = session_reset(opened.get)
-                cur.execute(f'{database._PG_READ_WRITE}; {reset}; {database._pg_bounds(5)}; {SESSION_CLEAR}')
+                cur.execute(f'{reset}; {SESSION_CLEAR}; {RW_OPENED}; {database._pg_bounds(5)}')
             conn.commit()
             # Another client of the same pool between two units
             other = _connect(_pooled() if pooled else _dsn())

@@ -70,10 +70,13 @@ HEAD = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED, NOT DEFERRABLE'
 
 def test_every_door_opening_states_its_isolation_before_anything_takes_a_snapshot(monkeypatch):
     assert transaction_head() == HEAD
-    # A unit: read-write first, then the isolation, before the reset, the pins and the clear
+    # A unit: the reset (headed by the isolation) and the clear committed (R498), then the unit's own transaction:
+    # read-write first, then the isolation, before the pins
     conn = _Conn()
     _backend(conn)._set_pg_bounds(conn, 5)
-    assert conn.sent[0].startswith(f'{database._PG_READ_WRITE}; {HEAD}; RESET SESSION AUTHORIZATION; ')
+    reset, own = conn.sent[0].split('; COMMIT; BEGIN; ')
+    assert reset.startswith(f'{HEAD}; RESET SESSION AUTHORIZATION; ') and reset.endswith(SESSION_CLEAR)
+    assert own.startswith(f'{database._PG_READ_WRITE}; {HEAD}; ')
     # A read: the reset (headed by the isolation) committed, then the read's own transaction stated in full
     read = database._pg_read_only_statements(5)[0]
     reset, own = read.split('; COMMIT; BEGIN; ')
@@ -85,7 +88,9 @@ def test_every_door_opening_states_its_isolation_before_anything_takes_a_snapsho
     backend = _backend(conn)
     backend._begin({})
     backend._holds_slot = False
-    assert conn.sent[0].startswith(f'{database._PG_READ_WRITE}; {HEAD}; ')
+    reset, own = conn.sent[0].split('; COMMIT; BEGIN; ')
+    assert reset.startswith(HEAD) and reset.endswith(SESSION_CLEAR)
+    assert own.startswith(f'{database._PG_READ_WRITE}; {HEAD}; ')
 
 
 def test_the_defaults_a_begin_reads_are_bound_and_pinned():
@@ -212,7 +217,10 @@ def test_live_a_left_default_never_reaches_the_next_unit_or_read_and_a_read_clea
             # psycopg2's BEGIN now opens SERIALIZABLE, DEFERRABLE, READ ONLY; the opening states its own
             reset = session_reset(conn.get_parameter_status)
             message = {
-                'unit': f'{database._PG_READ_WRITE}; {reset}; {database._pg_bounds(5)}; {SESSION_CLEAR}',
+                'unit': (
+                    f'{reset}; {SESSION_CLEAR}; {database._PG_RECOMMIT}; {database._PG_READ_WRITE}; {HEAD}; '
+                    f'{database._pg_bounds(5)}'
+                ),
                 'read': database._pg_read_only_statements(5, reset=reset)[0],
             }[opening]
             cur.execute(message)

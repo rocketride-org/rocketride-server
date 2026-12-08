@@ -99,9 +99,13 @@ its bounds, then clears the session's objects
 (:data:`~ai.common.database.statements.SESSION_CLEAR`), all in the message
 it sends first, before the node's first statement: no round trip more. A
 read, an explain, a door cursor and a schema reflection end in a rollback,
-which would undo the reset and the clear; so their message commits those
-first and opens the read's own transaction after them (``COMMIT; BEGIN`` in
-the same message, :data:`_PG_RECOMMIT`), still one round trip.
+which would undo the reset and the clear, and ``UNLISTEN *`` takes effect
+only when its transaction commits; so every one of these messages, an
+execute's unit and the node's begin too, commits the reset and the clear
+first and opens the unit's or the node's own transaction after them
+(``COMMIT; BEGIN`` in the same message, :data:`_PG_RECOMMIT`), still one
+round trip: the node's first statement never sees, in
+``pg_listening_channels()``, a channel an earlier client listened to (R498).
 Before a COMMIT the door sends anyway (the node's commit) it is sent again in
 that message; an execute unit whose statement can itself leave such an object
 (:func:`_leaves_session_objects`) sends it once more before its COMMIT, one
@@ -1560,10 +1564,12 @@ def _pg_session_reset(
     return session_reset(status, modes)
 
 
-#: Between a read's session reset and the read itself: the reset and the clear commit, so the read's
-#: rollback never undoes them (a leaked default isolation, a temporary table or a LISTEN would be back after every
-#: read until a unit committed on that server connection), and the read runs in a transaction of its own that begins
-#: here. In the one message: no round trip more. psycopg2 still holds a transaction open, and one is.
+#: Between the session reset and clear and the node's own statement (a read's, a unit's, a begun transaction's): the
+#: reset and the clear commit, so a rollback never undoes them (a leaked default isolation, a temporary table or a
+#: LISTEN would be back after every read until a unit committed on that server connection), and ``UNLISTEN *``, which
+#: takes effect only at its transaction's commit, has taken effect before the node's first statement (R498). The
+#: node's statement runs in a transaction of its own that begins here. In the one message: no round trip more.
+#: psycopg2 still holds a transaction open, and one is.
 _PG_RECOMMIT = 'COMMIT; BEGIN'
 
 #: A read's own transaction, stated whatever the session's defaults: its first statement.
@@ -5198,9 +5204,10 @@ class DatabaseBackend:
         Past the cap it answers ``busy`` (:func:`take_transaction_slot`):
         nothing was begun, retryable. On PostgreSQL the transaction's first
         statement pins how the node's text is read (:data:`_PG_PINNED`), as
-        every transaction the door runs does, and the same message resets the
-        session's settings before the pins (:func:`_pg_session_reset`) and
-        clears its objects after them (:data:`SESSION_CLEAR`).
+        every transaction the door runs does, and the same message first resets
+        the session's settings (:func:`_pg_session_reset`) and clears its
+        objects (:data:`SESSION_CLEAR`), committed before the node's
+        transaction begins (:meth:`_pg_opening`).
 
         The transaction's modes: ``isolation`` (``read
         committed``, ``repeatable read``, ``serializable``; ``read uncommitted``
@@ -5240,16 +5247,18 @@ class DatabaseBackend:
         """
         The message that opens the node's transaction on PostgreSQL, in its one round trip.
 
-        In order: ``SET TRANSACTION READ ONLY`` when READ ONLY is named, else
-        read-write (:data:`_PG_READ_WRITE`, whatever the role's default); the
-        session reset, headed by the transaction's isolation and DEFERRABLE
-        (the node's, else READ COMMITTED and NOT DEFERRABLE, whatever the
-        session's defaults); the pins; the client check where
-        the server takes it; :data:`SESSION_CLEAR`. Every statement
-        before the clear is a SET, which takes no snapshot, so the modes are
-        set before any query, as PostgreSQL requires; the clear takes the
-        transaction's snapshot (its first, for REPEATABLE READ and
-        SERIALIZABLE: the snapshot is the begin's).
+        In order: the session reset (:func:`_pg_session_reset`) and
+        :data:`SESSION_CLEAR`, committed in the transaction psycopg2's BEGIN
+        opened (:data:`_PG_RECOMMIT`), so a rollback never undoes them and
+        ``UNLISTEN *`` has taken effect (R498); then the node's transaction:
+        ``SET TRANSACTION READ ONLY`` when READ ONLY is named, else read-write
+        (:data:`_PG_READ_WRITE`, whatever the role's default); its isolation
+        and DEFERRABLE (:func:`transaction_head`: the node's, else READ
+        COMMITTED and NOT DEFERRABLE, whatever the session's defaults); the
+        pins; the client check where the server takes it. Every statement of
+        the node's transaction here is a SET, which takes no snapshot, so the
+        modes are set before any query, as PostgreSQL requires; the node's
+        first statement takes the snapshot, as after PostgreSQL's own BEGIN.
 
         Args:
             conn: The handle's connection.
@@ -5258,12 +5267,13 @@ class DatabaseBackend:
         Returns:
             The message.
         """
-        # READ ONLY or read-write first; the isolation and DEFERRABLE head the reset, named or not
-        parts = ['SET TRANSACTION READ ONLY' if modes.read_only else _PG_READ_WRITE]
-        parts += [self._session_reset(conn, modes), _pg_pins(self._pg_version(conn))]
+        # The reset and the clear, committed; then READ ONLY or read-write first, the isolation and DEFERRABLE
+        # named or not
+        parts = [self._session_reset(conn), SESSION_CLEAR, _PG_RECOMMIT]
+        parts += ['SET TRANSACTION READ ONLY' if modes.read_only else _PG_READ_WRITE, transaction_head(modes)]
+        parts.append(_pg_pins(self._pg_version(conn)))
         if self._checks_client(conn):
             parts.append(_pg_client_check_statement())
-        parts.append(SESSION_CLEAR)
         return '; '.join(parts)
 
     def _refuse_modes(self, modes: TransactionModes) -> None:
@@ -5983,16 +5993,23 @@ class DatabaseBackend:
         """
         On PostgreSQL, open a unit of execute: read-write (:data:`_PG_READ_WRITE`), then the door's bounds (:func:`_pg_bounds`).
 
-        The unit's first statement, so read-write may still be set whatever
-        the role's default_transaction_read_only; then, in
-        the same message, the session reset (:func:`_pg_session_reset`), the
-        bounds and :data:`SESSION_CLEAR`, so nothing an earlier
-        client of the pooled server connection left, a setting or an object,
-        is seen by the node's statement.
+        First, in the transaction psycopg2's BEGIN opened, the session reset
+        (:func:`_pg_session_reset`) and :data:`SESSION_CLEAR`, committed
+        (:data:`_PG_RECOMMIT`), so nothing an earlier client of the pooled
+        server connection left, a setting or an object, is seen by the node's
+        statement, a LISTEN's channel included (``UNLISTEN *`` takes effect
+        only at a commit, R498), and the unit's rollback never undoes them.
+        Then, in the same message, the unit's own transaction: read-write its
+        first statement, so it is set whatever the role's
+        default_transaction_read_only, its isolation
+        (:func:`transaction_head`), the bounds.
         """
         if self.dialect == 'postgresql':
             bounds = _pg_bounds(timeout, self._checks_client(conn), self._pg_version(conn))
-            conn.exec_driver_sql(f'{_PG_READ_WRITE}; {self._session_reset(conn)}; {bounds}; {SESSION_CLEAR}')
+            conn.exec_driver_sql(
+                f'{self._session_reset(conn)}; {SESSION_CLEAR}; {_PG_RECOMMIT}; '
+                f'{_PG_READ_WRITE}; {transaction_head()}; {bounds}'
+            )
 
     def _refuse_if_aborted(self) -> None:
         """
