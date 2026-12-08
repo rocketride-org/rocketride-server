@@ -118,7 +118,11 @@ class _AuthStrippingRedirectHandler(urllib.request.HTTPRedirectHandler):
         return new_req
 
 
-_opener = urllib.request.build_opener(_AuthStrippingRedirectHandler)
+# An empty ProxyHandler, which is NOT urllib's default: left to itself urllib builds one from
+# HTTP_PROXY, HTTPS_PROXY and NO_PROXY in the engine's environment, so a variable on the host would
+# decide where a request carrying the bearer token goes. Where it goes is the node's and its
+# connection's, as it is for every client a converted node builds (trust_env=False).
+_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _AuthStrippingRedirectHandler)
 
 
 def _urlopen(req, timeout=30):

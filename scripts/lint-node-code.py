@@ -1543,6 +1543,7 @@ class FileLint:
         self.bag_write()
         self.class_mutable()
         self.print_logging()
+        self.urllib_proxy()
         self.global_unclosed()
         self.param_in_global()
         self.caller_write()
@@ -1711,6 +1712,51 @@ class FileLint:
                 self.add('print-logging', sub, 'logging in node code: use rocketlib debug / warning / error')
             elif isinstance(sub, ast.ImportFrom) and (sub.module or '').split('.')[0] == 'logging' and not sub.level:
                 self.add('print-logging', sub, 'logging in node code: use rocketlib debug / warning / error')
+
+    # -------------------------------------------------------------------------
+    # urllib-proxy
+    # -------------------------------------------------------------------------
+
+    def urllib_proxy(self) -> None:
+        """An opener built without an empty ProxyHandler, or a bare urlopen.
+
+        urllib's default handlers include a ProxyHandler built from HTTP_PROXY, HTTPS_PROXY and
+        NO_PROXY in the engine's environment, so a variable on the host would decide where a node's
+        request goes -- and a node's requests carry a credential. Every client a converted node
+        builds reads nothing from the environment (``trust_env=False`` for httpx and requests);
+        urllib says the same with ``ProxyHandler({})`` among its handlers.
+        """
+
+        def empty_proxy_handler(call: ast.Call) -> bool:
+            """Whether one of the call's arguments is a ProxyHandler holding no proxies."""
+            for argument in call.args:
+                if not (
+                    isinstance(argument, ast.Call) and call_name(argument) in ('ProxyHandler', 'request.ProxyHandler')
+                ):
+                    continue
+                if argument.args and isinstance(argument.args[0], ast.Dict) and not argument.args[0].keys:
+                    return True
+            return False
+
+        for sub in ast.walk(self.tree):
+            if not isinstance(sub, ast.Call):
+                continue
+            name = call_name(sub)
+            if name in ('build_opener', 'request.build_opener', 'install_opener', 'request.install_opener'):
+                if not empty_proxy_handler(sub):
+                    self.add(
+                        'urllib-proxy',
+                        sub,
+                        'a urllib opener built without ProxyHandler({}): it would follow HTTP(S)_PROXY from the '
+                        "engine's environment; the address a node sends to is its connection's",
+                    )
+            elif name in ('urlopen', 'request.urlopen'):
+                self.add(
+                    'urllib-proxy',
+                    sub,
+                    "urlopen sends on urllib's default opener, which follows HTTP(S)_PROXY from the engine's "
+                    'environment: build an opener with ProxyHandler({}) and send on that',
+                )
 
     # -------------------------------------------------------------------------
     # global-unclosed
