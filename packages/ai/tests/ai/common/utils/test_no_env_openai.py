@@ -132,12 +132,25 @@ def test_a_langchain_that_cannot_be_imported_under_a_stand_in_openai_leaves_the_
     pytest.importorskip('langchain_openai')
     import sys
 
-    for name in [name for name in sys.modules if name == 'langchain_openai' or name.startswith('langchain_openai.')]:
+    def langchain_names() -> set:
+        """Every langchain_openai module name loaded now."""
+        return {name for name in sys.modules if name == 'langchain_openai' or name.startswith('langchain_openai.')}
+
+    # The names loaded before: evicted here, put back by monkeypatch at teardown
+    before = langchain_names()
+    for name in before:
         monkeypatch.delitem(sys.modules, name)
     monkeypatch.setitem(sys.modules, 'openai', types.ModuleType('openai'))
     stand_in = types.SimpleNamespace(chat=None)
 
-    assert openai_ignores_the_environment(stand_in) is stand_in
+    try:
+        assert openai_ignores_the_environment(stand_in) is stand_in
+    finally:
+        # The failed import can leave submodules that loaded before the one that failed, built while
+        # ``openai`` was the stand-in: none of them may outlive the test
+        for name in langchain_names() - before:
+            del sys.modules[name]
+    assert not langchain_names() - before, 'a langchain_openai module built under the stand-in was left loaded'
 
 
 def test_a_langchain_class_missing_from_a_loaded_module_is_raised(monkeypatch):
