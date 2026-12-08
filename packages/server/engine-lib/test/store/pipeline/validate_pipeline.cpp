@@ -394,3 +394,68 @@ TEST_CASE("store::validatePipeline::echoesTheConfigUnchanged") {
     // No "type" was there, so none is there now: not even a null one
     REQUIRE_FALSE(config.isMember("type"));
 }
+
+//-----------------------------------------------------------------------------
+// A TYPE THAT IS NOT A STRING, ON AN OTHERWISE VALID PIPELINE.
+//
+// These need no prior validation error: a component can hold a string id, a
+// string provider and an object config, pass every rule, and still carry a
+// `type` that is an array or an object. The encrypt walk read it with
+// config["type"].asString(), which throws on either - so a pipeline that
+// validate ACCEPTED aborted the process. Read with lookup now, which answers
+// "no string here" instead of throwing.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
+    const auto pipelineWith = [](TextView typeJson) {
+        return _ts(R"({"pipeline": {"source": "a", "components": [
+            {"id": "a", "provider": "webhook",
+             "config": {"type": )",
+                   typeJson, R"(}}
+        ]}})");
+    };
+
+    SECTION("config.type is an array, whole-pipeline form") {
+        auto answer = validatePipelineOrComponent(
+            *json::parseData(pipelineWith(R"(["webhook"])"_tv)));
+        // Refused or reported - never an abort, which is what this case is
+        // really asserting
+        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+    }
+
+    SECTION("config.type is an object, whole-pipeline form") {
+        auto answer = validatePipelineOrComponent(
+            *json::parseData(pipelineWith(R"({"name": "webhook"})"_tv)));
+        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+    }
+
+    SECTION("config.type is an array, single-component form") {
+        json::Value root(json::objectValue);
+        root["component"] =
+            R"({"id": "a", "provider": "webhook",
+                "config": {"type": ["webhook"]}})"_json;
+
+        auto answer = validatePipelineOrComponent(root);
+        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+    }
+
+    SECTION("config.type is an object, single-component form") {
+        json::Value root(json::objectValue);
+        root["component"] =
+            R"({"id": "a", "provider": "webhook",
+                "config": {"type": {"name": "webhook"}}})"_json;
+
+        auto answer = validatePipelineOrComponent(root);
+        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+    }
+
+    SECTION("provider is an object") {
+        // The other half of the same read: when there is no string type, the
+        // walk fell back to component["provider"].asString()
+        auto answer = validatePipelineOrComponent(R"({
+            "pipeline": {"source": "a", "components": [
+                {"id": "a", "provider": {"name": "webhook"}, "config": {}}
+            ]}
+        })"_json);
+        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+    }
+}

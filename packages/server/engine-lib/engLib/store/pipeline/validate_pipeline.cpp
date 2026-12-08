@@ -359,8 +359,15 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
         return root;
     }
 
-    // Nothing is walked on a rejected component, so an error collected by
-    // anything after this point is a report, not a reason to keep reading
+    // Only a VALIDATED component is walked. The unsealing itself is
+    // unchanged - a node's validator sees the plain values it has always
+    // seen - but it now runs after the gate rather than before it, which is
+    // the whole of the fix: these reads assume the shape validate checks
+    if (auto ccode = PipelineConfig::decryptComponent(component))
+        PipelineConfig::addError(root, ccode);
+
+    // An error from the unsealing is reported, and nothing further is read
+    // from a component it could not open
     if (root.isMember("errors")) return root;
 
     // Get the component info
