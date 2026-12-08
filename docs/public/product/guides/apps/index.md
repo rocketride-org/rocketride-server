@@ -1,5 +1,6 @@
 ---
 title: Shell API
+description: "The Shell API guide for developers building micro-frontend apps on the RocketRide Cloud platform, from architecture to getting started."
 ---
 
 # Shell API
