@@ -31,7 +31,9 @@ a subprocess. A run is five commands — ``create -i``, ``cp -`` (twice when the
 run has packaged nodes), ``start -a -i``, ``wait``, ``rm -f`` — and the exit code
 comes from ``docker wait``, not from the
 CLI, which can die before the container does; the CLI's code stands only when
-the daemon cannot say (see ``_wait_for_exit``).
+the daemon cannot say (see ``_wait_for_exit``). The launch line, when the
+launch has one, goes to the attached stdin once the container has started, as
+a child's goes to its own (R293, R294).
 """
 
 from __future__ import annotations
@@ -55,7 +57,8 @@ from rocketlib import debug
 
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
-from .base import Launch, Launcher, LaunchSpec, task_argv
+from .base import Launch, Launcher, LaunchSpec, check_launch_line, task_argv
+from .subprocess import write_launch_line
 
 if TYPE_CHECKING:
     from ..task_server import TaskServer
@@ -763,6 +766,17 @@ class DockerLaunch(Launch):
         self._removed = False
         self._signals: set = set()
         self._wait_task = asyncio.ensure_future(self._wait_for_exit())
+        # The write of the launch line, while it runs (a reference keeps the task alive)
+        self._delivery: Optional[asyncio.Task] = None
+
+    def deliver(self, line: bytes) -> None:
+        """
+        Start writing the launch line to the attached CLI's stdin, without waiting for it.
+
+        Args:
+            line: The launch line, its newline included.
+        """
+        self._delivery = asyncio.create_task(write_launch_line(self.process, line))
 
     async def _wait_for_exit(self) -> int:
         """
@@ -836,7 +850,7 @@ class DockerLaunch(Launch):
 
     async def cleanup(self) -> None:
         """
-        Remove the container and give a published port back; safe to call twice.
+        Stop a launch line write still waiting, remove the container and give a published port back; safe to call twice.
 
         A container the daemon refused to remove may still run, so it keeps its
         port until the engine restarts; that start's sweep removes it.
@@ -844,6 +858,9 @@ class DockerLaunch(Launch):
         Raises:
             DockerError: If the container could not be removed.
         """
+        if self._delivery is not None and not self._delivery.done():
+            self._delivery.cancel()
+        self._delivery = None
         if not self._removed:
             await self._remove()
         if self._port:
@@ -856,6 +873,9 @@ class DockerLauncher(Launcher):
 
     name = 'docker'
     isolated = True
+
+    # The attached `docker start -a -i` carries the container's stdin: the launch line goes there
+    delivers_launch_line = True
 
     def __init__(
         self,
@@ -1311,6 +1331,10 @@ class DockerLauncher(Launcher):
         """
         ``create -i``, ``cp -`` (task file, then nodes), ``start -a -i``; on any failure remove what was made and raise.
 
+        The launch line is checked before anything is taken (``check_launch_line``)
+        and written once the container has started, by a task of its own
+        (``write_launch_line``), as the subprocess runtime does.
+
         Args:
             spec: What to launch.
 
@@ -1320,7 +1344,9 @@ class DockerLauncher(Launcher):
         Raises:
             DockerError: If the daemon or the image cannot be used.
             ValueError: If the run's nodes take more than ``CONST_NODES_SIZE_LIMIT``.
+            RuntimeError: If the launch line is over its cap.
         """
+        check_launch_line(self, spec.launch_line)
         await self.prepare()
         mounts, overrides = self.mounted_directories(spec)
 
@@ -1383,7 +1409,10 @@ class DockerLauncher(Launcher):
             if port and (removed or process is None):
                 self._server.release_port(port)
             raise
-        return DockerLaunch(process, address, self._cli, container_id, port, self._server)
+        launch = DockerLaunch(process, address, self._cli, container_id, port, self._server)
+        if spec.launch_line is not None:
+            launch.deliver(spec.launch_line)
+        return launch
 
     async def _remove_quietly(self, container_id: str) -> bool:
         """

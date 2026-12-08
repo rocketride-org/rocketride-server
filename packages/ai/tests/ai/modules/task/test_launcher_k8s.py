@@ -49,14 +49,17 @@ import tarfile
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from ai.modules.task import launcher as launcher_pkg
 from ai.modules.task import task_engine
 from ai.modules.task.launcher import LaunchSpec, create_launcher
 from ai.modules.task.launcher import k8s as k8
+from ai.modules.task.launcher import subprocess as spawn
+from ai.modules.task.launcher.base import CONST_LAUNCH_LINE_FLAG, LaunchLine
 from ai.modules.task.launcher.docker import CliResult
 from ai.modules.task.launcher.k8s import (
     BOOTSTRAP,
@@ -76,6 +79,8 @@ from ai.modules.task.launcher.k8s import (
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState
 
+from . import test_task_engine as engine_tests
+from .test_launch_line import EGRESS, ENV, _secrets_in
 from .test_launcher_docker import _running_engine
 
 TOKEN_SHA = 'a' * 64
@@ -1931,6 +1936,145 @@ async def test_a_start_that_is_cancelled_deletes_the_job():
     with pytest.raises(asyncio.CancelledError):
         await starting
     assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+
+
+# ---------------------------------------------------------------------------
+# The launch line (R293, R294)
+# ---------------------------------------------------------------------------
+
+
+def _line_drain(cli, drain):
+    """The attach takes the start stream as before; the drain after it, the launch line's, is ``drain``."""
+    original = cli.attach
+
+    async def attach(args):
+        process = await original(args)
+        drains = [process.stdin.drain, drain]
+        process.stdin.drain = lambda: drains.pop(0)()
+        return process
+
+    cli.attach = attach
+
+
+async def test_the_launch_line_follows_the_start_stream_on_the_attach_stdin_once():
+    """Right after the bytes the bootstrap reads, in order, once start has returned; stdin stays open.
+
+    Before: k8s said nothing of the line, so every launch with one (any env value) was refused.
+    """
+    cli = FakeKubectl()
+    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    launch = await _launcher(cli).start(_spec(launch_line=line))
+    try:
+        assert cli.log == ['delete', 'watch', 'create', 'attach', 'write', 'drain', 'port-forward']
+        start_stream = cli.attach_process.stdin.written
+        await asyncio.wait_for(launch._delivery, timeout=5)
+        assert cli.log[-2:] == ['write', 'drain'] and cli.log.count('write') == 2
+        assert cli.attach_process.stdin.written == start_stream + line
+        # The bootstrap takes exactly the start stream: what follows it is the engine's
+        assert cli.container()['args'][4] == str(len(start_stream))
+        assert cli.attach_process.stdin.closed is False
+        assert CONST_LAUNCH_LINE_FLAG in cli.container()['args']
+    finally:
+        await launch.cleanup()
+
+
+async def test_a_launch_line_over_its_cap_is_refused_before_any_kubectl_command():
+    """The runtime's own check, as spawn's: no Job, no watch and no port, so nothing to give back."""
+    cli = FakeKubectl()
+    server = _server()
+    over = LaunchLine(env={'ROCKETRIDE_PROMPT': 'q' * (CONST_LAUNCH_LINE_MAX_BYTES + 1)}).encode()
+
+    with pytest.raises(RuntimeError, match=f'over its cap of {CONST_LAUNCH_LINE_MAX_BYTES}$'):
+        await _launcher(cli, server=server).start(_spec(launch_line=over))
+
+    assert cli.log == []
+    server.assign_port.assert_not_called()
+
+
+async def test_the_launch_line_reaches_the_attach_stdin_and_nothing_else(monkeypatch):
+    """No byte of it in the Job, on a kubectl command line, in the start stream, in a log line or on the launch."""
+    said = []
+    monkeypatch.setattr(k8, 'debug', said.append)
+    monkeypatch.setattr(spawn, 'debug', said.append)
+    cli = FakeKubectl()
+    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    launch = await _launcher(cli).start(_spec(launch_line=line))
+    try:
+        await asyncio.wait_for(launch._delivery, timeout=5)
+        kept = repr(vars(launch))
+    finally:
+        await launch.cleanup()
+
+    written = cli.attach_process.stdin.written
+    assert written.endswith(line)
+    # The Job is the one object the cluster is given; its pod template, labels and annotations are in it
+    assert cli.commands().count('create') == 1 and cli.manifest()['kind'] == 'Job'
+    commands = json.dumps([[call.args for call in cli.calls], cli.attached, cli.spawned])
+    given = b''.join(call.stdin for call in cli.calls if call.stdin)
+    # The capture works: prepare logs the namespace it uses
+    assert said
+    found = _secrets_in(
+        commands.encode('utf-8') + given + written[: -len(line)] + '\n'.join(said + [kept]).encode('utf-8')
+    )
+    assert found == []
+
+
+async def test_cleanup_stops_a_launch_line_write_the_engine_never_took():
+    """The pod goes before its engine read the line: the waiting write is cancelled, nothing is raised."""
+    cli = FakeKubectl()
+    gate = asyncio.Event()
+    _line_drain(cli, gate.wait)
+    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(env=dict(ENV)).encode()))
+    delivery = launch._delivery
+    try:
+        await asyncio.sleep(0)
+        assert cli.log[-1] == 'write' and not delivery.done()
+        await launch.cleanup()
+        await asyncio.wait({delivery}, timeout=5)
+        assert delivery.cancelled()
+    finally:
+        gate.set()
+
+
+async def test_an_engine_that_ends_before_reading_the_launch_line_is_logged_by_the_error_type_only(monkeypatch):
+    """The failed write is logged with its type, never the line; nothing is raised into the event loop."""
+    said = []
+    monkeypatch.setattr(spawn, 'debug', said.append)
+    cli = FakeKubectl()
+
+    async def broken():
+        raise BrokenPipeError(32, 'Broken pipe')
+
+    _line_drain(cli, broken)
+    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()))
+    try:
+        await asyncio.wait_for(launch._delivery, timeout=5)
+        assert said == ['The launch line was not delivered to the engine: BrokenPipeError']
+    finally:
+        await launch.cleanup()
+
+
+async def test_start_task_under_k8s_takes_a_private_engines_line_and_its_values_stay_out_of_the_cluster(monkeypatch):
+    """The engine's own check lets the launch through; the Job and the start stream hold no value.
+
+    Before: start_task refused every k8s launch of a private engine whose pipeline references an env value.
+    """
+    t, _ = engine_tests._startable_task(monkeypatch)
+    del t._task_file_bytes  # the real writer
+    t._default_env = AsyncMock(return_value=dict(ENV))
+    # Stopped at the forward's port, the first thing taken after the start stream was sent
+    t._server.assign_port = MagicMock(side_effect=engine_tests._LaunchStop())
+    cli = FakeKubectl()
+    t._launcher = _launcher(cli, server=t._server)
+
+    with pytest.raises(engine_tests._LaunchStop):
+        await TaskEngine.start_task(t)
+
+    task_file = cli.payload().extractfile('task.json').read()
+    assert json.loads(task_file)['launchLine'] == 1
+    assert CONST_LAUNCH_LINE_FLAG in cli.container()['args']
+    assert _secrets_in(cli.attach_process.stdin.written) == []
+    assert _secrets_in(cli.call('create').stdin) == []
 
 
 # ---------------------------------------------------------------------------

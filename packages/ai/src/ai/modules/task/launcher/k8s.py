@@ -38,7 +38,8 @@ Nothing of a task is kept in the cluster: the Job's manifest holds neither the
 task file nor a value of the environment. Both travel in one tar stream on the
 attach's stdin, with the run's packaged nodes, which the container's command
 (``BOOTSTRAP``) unpacks before it becomes the engine. What follows the archive on that stdin is the engine's
-own, and its staying open is what ``--autoterm`` watches.
+own: the launch line, when the launch has one, written after the archive (R293, R294); its staying open is
+what ``--autoterm`` watches.
 """
 
 from __future__ import annotations
@@ -64,7 +65,7 @@ from rocketlib import debug
 
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT
 
-from .base import Launch, Launcher, LaunchSpec
+from .base import Launch, Launcher, LaunchSpec, check_launch_line
 from .docker import (
     CONST_CLI_TIMEOUT,
     CONST_CONTAINER_DATA_PATH,
@@ -84,6 +85,7 @@ from .docker import (
     rewrite_loopback_dsns,
     tar_member,
 )
+from .subprocess import write_launch_line
 
 if TYPE_CHECKING:
     from ..task_server import TaskServer
@@ -1144,6 +1146,17 @@ class K8sLaunch(Launch):
         # The engine itself asked the cluster to delete the pod
         self._deleting = False
         self._lost: Optional[str] = None
+        # The write of the launch line, while it runs (a reference keeps the task alive)
+        self._delivery: Optional[asyncio.Task] = None
+
+    def deliver(self, line: bytes) -> None:
+        """
+        Start writing the launch line to the attach's stdin, after the start stream, without waiting for it.
+
+        Args:
+            line: The launch line, its newline included.
+        """
+        self._delivery = asyncio.create_task(write_launch_line(self.process, line))
 
     @property
     def returncode(self) -> Optional[int]:
@@ -1243,7 +1256,14 @@ class K8sLaunch(Launch):
         return {'sampler': K8sMetricsSampler(self._launcher.pod_metrics, self._pod.name)}
 
     async def cleanup(self) -> None:
-        """Stop the port-forward, give its port back and delete the Job; safe to call twice."""
+        """
+        Stop a launch line write still waiting and the port-forward, give its port back and delete the Job.
+
+        Safe to call twice.
+        """
+        if self._delivery is not None and not self._delivery.done():
+            self._delivery.cancel()
+        self._delivery = None
         if not self._removed:
             self._removed = self._deleting = True
             try:
@@ -1261,6 +1281,9 @@ class K8sLauncher(Launcher):
 
     name = 'k8s'
     isolated = True
+
+    # The attach's stdin is the engine's once the start stream is taken: the launch line goes there
+    delivers_launch_line = True
 
     def __init__(
         self,
@@ -1653,7 +1676,10 @@ class K8sLauncher(Launcher):
 
         What cannot work is refused before anything is created; on any later
         failure the Job is deleted, the port given back and the helper
-        processes ended, and the failure raised.
+        processes ended, and the failure raised. The launch line is checked
+        first (``check_launch_line``) and written after the start stream, on
+        the same stdin, by a task of its own (``write_launch_line``), as the
+        subprocess runtime does.
 
         Args:
             spec: What to launch.
@@ -1664,7 +1690,9 @@ class K8sLauncher(Launcher):
         Raises:
             K8sError: If the cluster or the image cannot be used, or an address of this host has no alias.
             ValueError: If the run's nodes take more than ``CONST_NODES_SIZE_LIMIT``.
+            RuntimeError: If the launch line is over its cap.
         """
+        check_launch_line(self, spec.launch_line)
         await self.prepare()
         # The docker runtime's command line, with this host by the name pods reach it by
         task_args = DockerLauncher.task_args(
@@ -1704,4 +1732,7 @@ class K8sLauncher(Launcher):
             finally:
                 await self.remove(job)
             raise
-        return K8sLaunch(process, address, self._cli, job, pod, port, forward, self._server, self, spec.task_id)
+        launch = K8sLaunch(process, address, self._cli, job, pod, port, forward, self._server, self, spec.task_id)
+        if spec.launch_line is not None:
+            launch.deliver(spec.launch_line)
+        return launch

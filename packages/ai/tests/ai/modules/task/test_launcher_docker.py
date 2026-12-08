@@ -41,14 +41,17 @@ import os
 import sys
 import tarfile
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from rocketride import TASK_STATE
 
+from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from ai.modules.task import task_engine
 from ai.modules.task.launcher import LaunchSpec, create_launcher
 from ai.modules.task.launcher import docker as dk
+from ai.modules.task.launcher import subprocess as spawn
+from ai.modules.task.launcher.base import CONST_LAUNCH_LINE_FLAG, LaunchLine
 from ai.modules.task.launcher.docker import (
     CliResult,
     DockerError,
@@ -64,6 +67,9 @@ from ai.modules.task.launcher.docker import (
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState
 
+from . import test_task_engine as engine_tests
+from .test_launch_line import EGRESS, ENV, _secrets_in, _Stdin
+
 LINUX_ENGINE = {'OSType': 'linux', 'OperatingSystem': 'Ubuntu 22.04.4 LTS'}
 DOCKER_DESKTOP = {'OSType': 'linux', 'OperatingSystem': 'Docker Desktop (containerized)'}
 ROOTLESS_ENGINE = dict(LINUX_ENGINE, SecurityOptions=['name=seccomp,profile=builtin', 'name=rootless', 'name=cgroupns'])
@@ -77,13 +83,14 @@ def _engine_on_linux(monkeypatch):
 
 
 class FakeProcess:
-    """The attached ``docker start -a -i``: just a pid and a code."""
+    """The attached ``docker start -a -i``: a pid, a code and the container's stdin."""
 
-    def __init__(self, returncode=None):
+    def __init__(self, returncode=None, stdin=None):
         """A running container's CLI, or one that already exited with ``returncode``."""
         self.pid = 777
         self.returncode = returncode
         self.killed = False
+        self.stdin = stdin
 
     def kill(self):
         """SIGKILL: the next wait() reaps it."""
@@ -122,6 +129,8 @@ class FakeCli:
         }
         self.responses.update(responses)
         self.attach_error = None
+        # The attached CLI's stdin: takes everything, unless a test gives one that waits or fails
+        self.stdin = _Stdin()
         # What `inspect --format {{.State.Status}}` answers, in turn; the last one sticks
         self.states = ['running']
         self.networks = json.dumps({'bridge': {'IPAddress': '172.17.0.5'}})
@@ -149,7 +158,7 @@ class FakeCli:
         self.order.append(args[0])
         if self.attach_error:
             raise self.attach_error
-        return FakeProcess()
+        return FakeProcess(stdin=self.stdin)
 
     def commands(self):
         """The subcommands run so far, in order."""
@@ -1353,6 +1362,125 @@ async def test_a_mount_whose_variable_is_unset_is_skipped():
     cli = FakeCli()
     await _launcher(cli, mounts='RR_MOCK').start(_spec())
     assert '-v' not in cli.call('create').args
+
+
+# ---------------------------------------------------------------------------
+# The launch line (R293, R294)
+# ---------------------------------------------------------------------------
+
+
+async def test_the_launch_line_goes_to_the_attached_stdin_once_after_the_container_started(monkeypatch):
+    """Written once start has returned, by a task of its own, and drained; stdin stays open for --autoterm.
+
+    Before: docker said nothing of the line, so every launch with one (any env value) was refused.
+    """
+    monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
+    cli = FakeCli()
+    # The first look finds the container only created: the start gives the loop a turn before it runs
+    cli.states = ['created', 'running']
+    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    launch = await _launcher(cli).start(_spec(launch_line=line))
+    try:
+        assert cli.attached == [['start', '-a', '-i', 'c0ffee']]
+        assert cli.stdin.written == []
+        await asyncio.wait_for(launch._delivery, timeout=5)
+        assert cli.stdin.written == [line] and cli.stdin.drained == 1
+        assert not cli.stdin.closed
+        assert CONST_LAUNCH_LINE_FLAG in cli.call('create').args
+    finally:
+        await launch.cleanup()
+
+
+async def test_a_launch_line_over_its_cap_is_refused_before_any_docker_command():
+    """The runtime's own check, as spawn's: no container and no port, so nothing to give back."""
+    cli = FakeCli()
+    server = _server()
+    over = LaunchLine(env={'ROCKETRIDE_PROMPT': 'q' * (CONST_LAUNCH_LINE_MAX_BYTES + 1)}).encode()
+
+    with pytest.raises(RuntimeError, match=f'over its cap of {CONST_LAUNCH_LINE_MAX_BYTES}$'):
+        await _launcher(cli, server=server, publish='true').start(_spec(launch_line=over))
+
+    assert cli.calls == [] and cli.attached == []
+    server.assign_port.assert_not_called()
+
+
+async def test_the_launch_line_reaches_the_attached_stdin_and_nothing_else(monkeypatch):
+    """No byte of it on a docker command line, in what goes in by cp, in the CLI's environment, in a log line or on the launch."""
+    said = []
+    monkeypatch.setattr(dk, 'debug', said.append)
+    monkeypatch.setattr(spawn, 'debug', said.append)
+    cli = FakeCli()
+    line = LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()
+    launch = await _launcher(cli, publish='true').start(_spec(launch_line=line))
+    try:
+        await asyncio.wait_for(launch._delivery, timeout=5)
+        kept = repr(vars(launch))
+    finally:
+        await launch.cleanup()
+
+    assert cli.stdin.written == [line]
+    commands = json.dumps([[call.args for call in cli.calls], cli.attached, [call.env for call in cli.calls]])
+    copied = b''.join(call.stdin for call in cli.calls if call.stdin)
+    # The capture works: prepare logs the daemon it found
+    assert said
+    assert _secrets_in(commands.encode('utf-8') + copied + '\n'.join(said + [kept]).encode('utf-8')) == []
+
+
+async def test_cleanup_stops_a_launch_line_write_the_engine_never_took():
+    """The container goes before its engine read the line: the waiting write is cancelled, nothing is raised."""
+    cli = FakeCli()
+    gate = asyncio.Event()
+    cli.stdin = _Stdin(gate=gate)
+    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(env=dict(ENV)).encode()))
+    delivery = launch._delivery
+    try:
+        await asyncio.sleep(0)
+        assert cli.stdin.written and not delivery.done()
+        await launch.cleanup()
+        await asyncio.wait({delivery}, timeout=5)
+        assert delivery.cancelled()
+    finally:
+        gate.set()
+
+
+async def test_an_engine_that_ends_before_reading_the_launch_line_is_logged_by_the_error_type_only(monkeypatch):
+    """The failed write is logged with its type, never the line; nothing is raised into the event loop."""
+    said = []
+    monkeypatch.setattr(spawn, 'debug', said.append)
+    cli = FakeCli()
+    cli.stdin = _Stdin(fail=BrokenPipeError(32, 'Broken pipe'))
+    launch = await _launcher(cli).start(_spec(launch_line=LaunchLine(egress=dict(EGRESS), env=dict(ENV)).encode()))
+    try:
+        await asyncio.wait_for(launch._delivery, timeout=5)
+        assert said == ['The launch line was not delivered to the engine: BrokenPipeError']
+    finally:
+        await launch.cleanup()
+
+
+async def test_start_task_under_docker_takes_a_private_engines_line_and_its_values_stay_out_of_the_container(
+    monkeypatch,
+):
+    """The engine's own check lets the launch through; the task file, the argv and the environment hold no value.
+
+    Before: start_task refused every docker launch of a private engine whose pipeline references an env value.
+    """
+    t, _ = engine_tests._startable_task(monkeypatch)
+    del t._task_file_bytes  # the real writer
+    t._default_env = AsyncMock(return_value=dict(ENV))
+    cli = FakeCli()
+    # Stopped at docker start: the task file is in the container by then
+    cli.attach_error = engine_tests._LaunchStop()
+    t._launcher = _launcher(cli, server=t._server)
+
+    with pytest.raises(engine_tests._LaunchStop):
+        await TaskEngine.start_task(t)
+
+    task_file = tarfile.open(fileobj=io.BytesIO(cli.call('cp').stdin)).extractfile('task.json').read()
+    create = cli.call('create')
+    assert json.loads(task_file)['launchLine'] == 1
+    assert CONST_LAUNCH_LINE_FLAG in create.args
+    assert _secrets_in(task_file) == []
+    assert _secrets_in(json.dumps([create.args, create.env]).encode('utf-8')) == []
 
 
 # ---------------------------------------------------------------------------

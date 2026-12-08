@@ -108,8 +108,12 @@ the model and data caches (`HF_HOME`, `HF_HUB_CACHE`, `TRANSFORMERS_CACHE`,
 `TORCH_HOME` and their kin) and similar. Values reach the container by name,
 never on a command line.
 
-Everything a task gets is visible to anyone who can run `docker inspect` on
+Every variable a task gets is visible to anyone who can run `docker inspect` on
 its container. Treat access to the Docker daemon as access to those values.
+The values the engine loads at a task's start for the pipeline's
+`${ROCKETRIDE_...}` references are not among them: as for a child process, the
+engine writes them to the task's standard input once the container has
+started, so neither the container's settings nor its task file hold them.
 
 ## Files and storage
 
@@ -202,8 +206,9 @@ enforces the `restricted` Pod Security Standard.
 - A namespace for the tasks, `rocketride-tasks` unless you name another. The
   engine does not create it. Give it to one engine: the engine knows its pods
   by their labels, so whoever can create pods there can pose as a task's pod,
-  and get what a task gets: its task file, its environment, and its requests,
-  with the files and state they reach through the engine.
+  and get what a task gets: its task file, its environment, the
+  `${ROCKETRIDE_...}` values written to its input as it starts, and its
+  requests, with the files and state they reach through the engine.
 - The node image of the engine's own version where the cluster's nodes get
   their images from. `rocketride/node:<version>` is never pulled:
   no registry of the project publishes that name, so it has to be on the node
@@ -285,7 +290,10 @@ pods an IPv4 address.
   Desktop's cluster the alias is `host.docker.internal`.
 - **Environment.** The values are not in the pod's spec. They travel with the
   task file on the stream the engine attaches to the pod, so reading the Job
-  or the pod (`kubectl get`, `kubectl describe`) shows none of them.
+  or the pod (`kubectl get`, `kubectl describe`) shows none of them. The
+  values loaded for the pipeline's `${ROCKETRIDE_...}` references follow the
+  task file on that stream and go to the engine alone, which keeps them in
+  memory: they are not unpacked into the pod with the task file.
 - **User.** Tasks run as uid and gid 1000, the node image's user, whatever the
   image's `USER` says, and never as the engine's. The task's command runs
   through the image's entrypoint, as under docker, so an image of your own in

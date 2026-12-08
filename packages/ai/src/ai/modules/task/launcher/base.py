@@ -339,8 +339,9 @@ class Launcher(abc.ABC):
 
     # Whether the runtime writes the launch line to the task's stdin. A
     # runtime that cannot is refused every launch that has one
-    # (check_launch_line): no runtime says so by default. A docker runtime
-    # would deliver it through -i, a k8s one through an attached stdin
+    # (check_launch_line): no runtime says so by default. docker delivers it
+    # through the attached `start -a -i`, k8s through `kubectl attach -i`
+    # after the start stream
     delivers_launch_line: bool = False
 
     # The task cannot see the engine's files, so TaskEngine says what it needs from them.
