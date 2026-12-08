@@ -385,6 +385,31 @@ public:
 
         // Array "contains" look for the value
         if (m_pjson->isArray()) {
+            // What the item is as a whole number, read once and without
+            // running Python code: PyLong_As* read an int, or a subclass of
+            // int, directly. Comparing with == would call a subclass's own
+            // __eq__, which can clear the parent and free this array while
+            // it is being scanned
+            const bool itemIsInt = py::isinstance<py::int_>(item);
+            bool itemSigned = false, itemUnsigned = false;
+            long long itemInt64 = 0;
+            unsigned long long itemUInt64 = 0;
+            if (itemIsInt) {
+                int overflow = 0;
+                itemInt64 =
+                    PyLong_AsLongLongAndOverflow(item.ptr(), &overflow);
+                if (!overflow) {
+                    itemSigned = true;
+                } else if (overflow > 0) {
+                    // Above the signed range: it may still fit in 64 bits
+                    itemUInt64 = PyLong_AsUnsignedLongLong(item.ptr());
+                    if (PyErr_Occurred())
+                        PyErr_Clear();
+                    else
+                        itemUnsigned = true;
+                }
+            }
+
             // Examine each it
             for (unsigned index = 0; index < m_pjson->size(); index++) {
                 // Get the array item
@@ -394,15 +419,25 @@ public:
                 if (arrayItem.isInt() || arrayItem.type() == json::intValue ||
                     arrayItem.type() == json::uintValue) {
                     // If the parameters is not an integral, skip it
-                    if (!py::isinstance<py::int_>(item)) continue;
+                    if (!itemIsInt) continue;
 
-                    // If this is not it, skip it. Compare as python ints, a
-                    // cast to int would truncate a wide item
-                    if (getPythonValue(arrayItem).equal(item)) return true;
+                    // If this is not it, skip it. Compare at the stored
+                    // width, a cast to int would truncate a wide item
+                    if (arrayItem.type() == json::uintValue) {
+                        const auto value = arrayItem.asUInt64();
+                        if (itemUnsigned && itemUInt64 == value) return true;
+                        if (itemSigned && itemInt64 >= 0 &&
+                            static_cast<unsigned long long>(itemInt64) ==
+                                value)
+                            return true;
+                        continue;
+                    }
 
-                    // The comparison can run Python code (an int subclass
-                    // with its own __eq__) that changes the array, so
-                    // arrayItem is not used again after it
+                    // A signed value, or a whole real that reads as an int
+                    const long long value = arrayItem.type() == json::intValue
+                                                ? arrayItem.asInt64()
+                                                : arrayItem.asInt();
+                    if (itemSigned && itemInt64 == value) return true;
                     continue;
                 }
 

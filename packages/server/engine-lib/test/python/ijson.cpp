@@ -48,6 +48,31 @@ assert 2 not in arr
 assert 2**32 + 1 not in arr, 'a wide int is not truncated to match 1'
 assert 2**64 not in arr
 assert 1.0 not in arr, 'a float is still not matched against a whole number'
+assert True in arr, 'a bool still matches 1'
+assert -1 not in arr and -2**70 not in arr and 2**70 not in arr
+
+# `in` compares by value and never calls the item's own __eq__: that code
+# could clear the parent and free the array while it is being scanned
+class Loud(int):
+    calls = 0
+    def __eq__(self, other):
+        Loud.calls += 1
+        return False
+    __hash__ = int.__hash__
+
+assert Loud(1) in arr, 'an int subclass is matched by its value'
+assert Loud(2**64 - 1) in arr and Loud(2) not in arr
+assert Loud.calls == 0, Loud.calls
+
+class Clearing(int):
+    def __eq__(self, other):
+        holder.clear()
+        return False
+    __hash__ = int.__hash__
+
+assert Clearing(2**40) in arr
+assert Clearing(7) not in arr
+assert holder.toDict() == {'arr': [2**40, 1, 2**64 - 1]}, holder.toDict()
 )");
         return {};
     }));
