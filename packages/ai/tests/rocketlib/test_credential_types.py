@@ -249,6 +249,38 @@ def test_two_custom_services_declaring_one_type_settle_it_together():
         getCredentialTypes([_declared('types_a', 'types_twice'), other])
 
 
+def test_every_node_an_installed_server_walks_declares_the_form_of_its_type():
+    """
+    An installed server walks only the C++ nodes; its Python nodes arrive as custom services of each call.
+
+    A walked node that only referenced a type would find no walked declarer there and refuse the start,
+    while a development tree (which walks every node) would start: so no C++ node may only reference
+    one. And no Python node declares a type a C++ node declares: in an installed server a call's served
+    node may not change a type the walked nodes declare, so one that did would be held to their form.
+    """
+    from rocketlib import getServiceDefinition, getServiceDefinitions
+
+    listed = IJson.toDict(getServiceDefinitions([], True))
+    services = listed.get('services', listed)
+    walked, served = {}, {}
+    for name in services:
+        definition = getServiceDefinition(name) or {}
+        block = definition.get('credentials')
+        if not isinstance(block, dict):
+            continue
+        if definition.get('node') == 'cpp':
+            assert FORM & set(block) - {'type'}, f'{name} only references the type {block.get("type")}'
+            walked.setdefault(block['type'], []).append(name)
+        else:
+            served.setdefault(block.get('type'), []).append(name)
+    if not walked:
+        pytest.skip('this engine carries no C++ node with a connection (no node tree beside it)')
+    types = _types()
+    for kind in walked:
+        assert kind in types, f'{kind}, declared by {walked[kind]}, is not registered'
+        assert kind not in served, f'{kind} is declared by the C++ nodes {walked[kind]} and by {served[kind]}'
+
+
 def test_a_reference_carries_no_declaration_of_its_own():
     """A custom service that references a shared type adds nothing to the types."""
     referencing = _custom('types_ref', {'type': 'qdrant', 'scopes': [{'field': 'collection'}]})
