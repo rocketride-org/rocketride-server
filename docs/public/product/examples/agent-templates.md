@@ -24,15 +24,18 @@ profile, and `memory_internal`. To use another model, change the `profile` value
 ## Run a template
 
 Start an engine (see the [quickstart](/quickstart)), then install the Python SDK
-in a virtual environment and set the connection and model key:
+in a virtual environment and set the engine connection:
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install rocketride
 export ROCKETRIDE_URI=ws://localhost:5565
 export ROCKETRIDE_APIKEY=rr_local          # any non-empty value for a local engine started without a key
-export ROCKETRIDE_ANTHROPIC_KEY=sk-ant-...
 ```
+
+The Anthropic key is a connection, not part of the template: add an Anthropic
+connection in Settings > Agent Connections and choose it for the `llm_anthropic`
+node. A run whose node has no connection chosen is refused (`TASK_AUTH_REQUIRED`).
 
 Get the templates (`git clone --depth 1 https://github.com/rocketride-org/rocketride-server && cd rocketride-server/examples/agent-templates`), then check a template and run it with the shared runner script
 ([`run.py`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/agent-templates/run.py)):

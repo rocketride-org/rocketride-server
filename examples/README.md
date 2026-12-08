@@ -221,7 +221,7 @@ The LLM nodes are `llm_openai_api` on a local Ollama server, and hold no key or 
 - Run a template with `python run.py <template>.pipe "<message>"` from the `agent-templates/` folder
 - See the [agent templates guide](https://docs.rocketride.ai/examples/agent-templates/) for what each template does
 
-**Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY`
+The `llm_anthropic` nodes hold no key: add an **Anthropic** connection in Settings > Agent Connections and choose it for them.
 
 ## Getting Started
 

@@ -35,9 +35,7 @@
 			"provider": "llm_anthropic",
 			"config": {
 				"profile": "claude-haiku-4-5",
-				"claude-haiku-4-5": {
-					"apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
-				},
+				"claude-haiku-4-5": {},
 				"parameters": {}
 			},
 			"control": [
