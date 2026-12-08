@@ -509,7 +509,13 @@ public:
             // An array is a sparse map: a slot that was never written has
             // no key, and removeIndex does nothing for it. Create the slot
             // so the items after it move down like any other
+            const auto size = m_pjson->size();
             (*m_pjson)[index];
+
+            // The length is the highest written slot plus one. Create the
+            // slot that becomes the last, or removing the last item would
+            // also drop every unwritten slot before it
+            if (size > 1) (*m_pjson)[size - 2];
 
             // Remove it
             m_pjson->removeIndex(index);

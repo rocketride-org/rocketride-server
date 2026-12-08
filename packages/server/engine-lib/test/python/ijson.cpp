@@ -139,6 +139,23 @@ arr[3] = 7
 del arr[2]
 assert len(arr) == 3, len(arr)
 assert holder.toDict() == {'arr': [99, 3, 7]}, holder.toDict()
+
+# del of the last item keeps the unwritten slots before it
+holder = IJson({'arr': []})
+arr = holder['arr']
+arr[3] = 7
+del arr[3]
+assert len(arr) == 3, len(arr)
+assert holder.toDict() == {'arr': [None, None, None]}, holder.toDict()
+
+holder = IJson({'arr': [5]})
+arr = holder['arr']
+arr[4] = 1
+del arr[4]
+assert len(arr) == 4, len(arr)
+assert holder.toDict() == {'arr': [5, None, None, None]}, holder.toDict()
+del arr[0]
+assert holder.toDict() == {'arr': [None, None, None]}, holder.toDict()
 )");
             return {};
         }));
