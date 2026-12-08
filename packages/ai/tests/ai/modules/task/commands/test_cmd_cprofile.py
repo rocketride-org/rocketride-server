@@ -103,7 +103,7 @@ def _server_for(control):
     """A server stub that finds ``control`` by its id and hands back its running engine."""
     server = MagicMock()
     server.control_by_id = MagicMock(return_value=control)
-    server.ensure_engine = AsyncMock(side_effect=lambda c: c.task)
+    server.ensure_engine = AsyncMock(side_effect=lambda c, **_: c.task)
     return server
 
 
@@ -220,8 +220,11 @@ async def test_an_owner_may_profile_their_own_private_engine(rung):
     response = await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
 
     assert response['body'] == {'status': 'started'}
-    # The engine is ensured for the control alone: no credential goes along (R7 §7.5)
-    server.ensure_engine.assert_awaited_once_with(control)
+    # The engine is ensured for the control alone: no credential goes along (R7 §7.5); only the check of the
+    # engine that will actually start rides with it
+    server.ensure_engine.assert_awaited_once()
+    args, kwargs = server.ensure_engine.await_args
+    assert args == (control,) and set(kwargs) == {'authorize'} and callable(kwargs['authorize'])
 
 
 @pytest.mark.asyncio
