@@ -163,12 +163,12 @@ def test_a_key_prefix_the_node_refuses_fails_the_start(monkeypatch):
 
 
 def test_an_empty_key_prefix_fails_the_start_rather_than_take_the_whole_keyspace(monkeypatch):
-    """An empty namespace is refused at start (the schema's minLength), not read as the default or as every key; no pool is built."""
+    """An empty namespace is refused at start by the node's own rule, not read as the default or as every key; no pool is built."""
     built = []
     monkeypatch.setattr(global_module, 'create_client', lambda settings: built.append(settings))
     control = IGlobal()
     control.glb = SimpleNamespace(connConfig={'key_prefix': ''}, logicalType='tool_redis', id='redis_1')
-    with pytest.raises(ConfigError, match='key_prefix'):
+    with pytest.raises(RedisNodeError, match='key_prefix must be'):
         control.beginGlobal()
     assert built == [], 'a pool was built for a namespace the node refuses'
 
