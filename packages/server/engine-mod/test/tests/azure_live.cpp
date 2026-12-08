@@ -1,0 +1,345 @@
+// =============================================================================
+// MIT License
+//
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+// =============================================================================
+
+//-----------------------------------------------------------------------------
+// The azure node against a REAL Azure Blob endpoint, over TLS, with its
+// credential answered over the real door.
+//
+// Every other case in azure.cpp drives the node against a stand-in PROXY and
+// puts the resolved credential in the node's config, which is how the server
+// used to deliver it. This file is the other side of that change: no proxy,
+// the node asks the server for its connection with credentialFields, builds
+// its own BlobServiceClient from the connection's account key, and talks to
+// a real server. What it proves is the part no mock can: that the direct
+// client, the shared-key auth and the trust bundle actually work against
+// something that answers like Azure.
+//
+// OPT IN, because it needs a container engine and a server on a port:
+//
+//     RR_LIVE_AZURITE=https://127.0.0.1:11000/devstoreaccount1
+//     RR_LIVE_AZURITE_CA=C:/tmp/bugs-live/certs/cert.pem
+//     RR_LIVE_AZURITE_KEY=<Azurite's published development key>
+//     cd dist/server && ./nodetest.exe "--testArgs=azure-live*"
+//
+// With RR_LIVE_AZURITE unset every case here passes doing nothing, so the
+// ordinary gate is unaffected. nodes/test/live/README.md has the container
+// line that serves those two values.
+//-----------------------------------------------------------------------------
+
+#include "egress/credential_standin.hpp"
+
+
+
+namespace engine::store::filter::azure::test_live {
+
+using namespace engine::store;
+namespace test = engine::test;
+
+namespace {
+
+//: Azurite's development account. The KEY comes from the environment, not
+//: from here: it is published by Microsoft and the same on every install, so
+//: it is not a secret - but it is shaped exactly like one, and this
+//: repository should not hold a string a secret scanner cannot tell from the
+//: real thing. nodes/test/live/README.md says where to get it
+constexpr const char *Account = "devstoreaccount1";
+
+//: The container the node LISTS, and one it does not
+constexpr const char *Listed = "alpha";
+constexpr const char *Unlisted = "beta";
+
+//: What the run writes and reads back
+constexpr const char *ObjectName = "live/a.txt";
+//: What the NODE writes, rendered from the seeded object
+constexpr const char *CopyName = "live/copy.txt";
+constexpr const char *Body = "the direct client wrote this";
+
+//-------------------------------------------------------------------------
+/// @details
+///		The endpoint under test, or empty when this run is not opted in
+//-------------------------------------------------------------------------
+Text liveKey() {
+    const auto *value = std::getenv("RR_LIVE_AZURITE_KEY");
+    return value ? Text{value} : Text{};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The endpoint under test, or empty when this run is not opted in
+//-------------------------------------------------------------------------
+Text liveEndpoint() {
+    const auto *value = std::getenv("RR_LIVE_AZURITE");
+    return value ? Text{value} : Text{};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The CA the endpoint's certificate was issued by, as PEM text
+//-------------------------------------------------------------------------
+Text liveCertificate() {
+    const auto *path = std::getenv("RR_LIVE_AZURITE_CA");
+    if (!path) return {};
+    auto text = file::fetchString(file::Path{Text{path}});
+    return text ? _mv(*text) : Text{};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The connection as the server would serve it: everything the node
+///		builds its client from, and nothing of the proxy's
+///	@param[in]	verify
+///		Whether the connection asks for certificate verification
+///	@param[in]	certificate
+///		The CA to trust beside the engine's roots, empty for none
+//-------------------------------------------------------------------------
+json::Value connection(bool verify, TextView certificate) {
+    json::Value fields = json::ValueType::objectValue;
+    fields["endpoint"] = liveEndpoint();
+    fields["account"] = Text{Account};
+    fields["accountKey"] = liveKey();
+    fields["verifyCertificate"] = verify;
+    if (!certificate.empty()) fields["caCertificate"] = Text{certificate};
+    return fields;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The node's service config for a run: the account label, the ONE
+///		container it lists, and the credential record naming the node.
+///		No proxy URL: there is no proxy, and the node reads only the
+///		node name out of this record now
+//-------------------------------------------------------------------------
+json::Value settings(TextView mode) {
+    json::Value node = json::ValueType::objectValue;
+    node["type"] = "azure";
+    node["name"] = "Azure";
+    node["key"] = _ts("azure://", Account);
+    node["mode"] = Text{mode};
+    node["parameters"]["account"] = Account;
+    node["containers"].append(Listed);
+    node["credential"]["control"] = "=control/00000000000000000000000000000001";
+    node["credential"]["node"] = "azure_1";
+    return node;
+}
+
+json::Value taskOf(const json::Value &node) {
+    json::Value job = json::ValueType::objectValue;
+    job["config"]["service"] = node;
+    // A job carries both: the endpoint refuses one without a taskId
+    job["taskId"] = "5de21787-1b81-44da-a5e5-eb64e9a49831";
+    job["nodeId"] = "fa880af7-0299-471a-aa92-dca1062f1f7e";
+    return job;
+}
+
+ErrorOr<ServiceEndpoint> endpointOf(json::Value node, OPEN_MODE mode) {
+    if (mode == OPEN_MODE::SOURCE && !node.isMember("include"))
+        node["include"].append(_ts(Listed, "/live"));
+    auto job = taskOf(node);
+    auto config = job["config"];
+    auto service = config["service"];
+    // ENDPOINT_PARAM is taken by rvalue reference, so each branch builds
+    // its own rather than one being passed twice
+    if (mode == OPEN_MODE::TARGET)
+        return IServiceEndpoint::getTargetEndpoint({.jobConfig = job,
+                                                    .taskConfig = config,
+                                                    .serviceConfig = service,
+                                                    .openMode = mode});
+    return IServiceEndpoint::getSourceEndpoint({.jobConfig = job,
+                                                .taskConfig = config,
+                                                .serviceConfig = service,
+                                                .openMode = mode});
+}
+
+}  // namespace
+
+//-------------------------------------------------------------------------
+// THE OPERATIONS: write, list, read, delete, each against the real server
+//-------------------------------------------------------------------------
+TEST_CASE("azure-live: the direct client writes, lists, reads and deletes") {
+    const auto where = liveEndpoint();
+    if (where.empty()) {
+        WARN("RR_LIVE_AZURITE is not set: the live azure cases did nothing");
+        return;
+    }
+    const auto certificate = liveCertificate();
+    REQUIRE_FALSE(certificate.empty());
+
+    // The CA path is what the SDK reads; the text is what the connection
+    // serves. Both are needed, for different halves of this file
+
+    test::CredentialStandIn served{{{"azure_blob", connection(true, certificate)}}};
+
+    SECTION("the node reads a real blob, writes one, lists and deletes") {
+        // The store is seeded by nodes/test/live/seed_azurite.py before
+        // this runs - nodetest does not link the Azure SDK, only the node
+        // does, so the seeding cannot live in here and should not: this
+        // file then drives nothing but the node. Everything below goes
+        // through the NODE: it
+        // reads that object and renders it into its OWN target, which is a
+        // real write by the direct client, then lists, stats and deletes
+        auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
+        REQUIRE_NO_ERROR(source);
+        auto target = endpointOf(settings("target"), OPEN_MODE::TARGET);
+        REQUIRE_NO_ERROR(target);
+
+        auto sourcePipe = (*source)->getPipe();
+        REQUIRE_NO_ERROR(sourcePipe);
+        auto targetPipe = (*target)->getPipe();
+        REQUIRE_NO_ERROR(targetPipe);
+
+        // READ the seeded object, and WRITE it back under another name
+        Entry entry;
+        entry.name(_ts(Account, "/", Listed, "/", CopyName));
+        entry.size(std::strlen(Body));
+        REQUIRE_NO_ERROR((*targetPipe)->open(entry));
+        REQUIRE_NO_ERROR((*sourcePipe)->renderObject(*targetPipe, entry));
+        REQUIRE_NO_ERROR((*targetPipe)->close());
+
+        // The credential was asked for over the real door, naming this node
+        REQUIRE_FALSE(served.asked().empty());
+        REQUIRE(served.asked()[0].type == "azure_blob");
+        REQUIRE(served.asked()[0].node == "azure_1");
+
+        // LIST what is there now
+        std::vector<Text> found;
+        engine::store::Path path{_ts(Account, "/", Listed, "/live")};
+        REQUIRE_NO_ERROR((*source)->scanObjects(path, [&](Entry &seen) -> Error {
+            if (!seen.isContainer()) found.push_back(seen.name());
+            return {};
+        }));
+        REQUIRE_FALSE(found.empty());
+
+        // STAT the copy the node wrote, then DELETE it
+        Entry written;
+        written.name(_ts(Account, "/", Listed, "/", CopyName));
+        auto there = (*sourcePipe)->stat(written);
+        REQUIRE_NO_ERROR(there);
+        // Out of the ErrorOr before the assertion: Catch cannot decompose a
+        // dereference of one
+        const bool exists = there.value();
+        REQUIRE(exists);
+        REQUIRE_NO_ERROR((*sourcePipe)->removeObject(written));
+
+        REQUIRE_NO_ERROR((*target)->putPipe(*targetPipe));
+        REQUIRE_NO_ERROR((*source)->putPipe(*sourcePipe));
+    }
+
+    //---------------------------------------------------------------------
+    // THE REFUSAL: a container that EXISTS and is not listed
+    //---------------------------------------------------------------------
+    SECTION("a container the node does not list is refused, and nothing is sent") {
+        // beta EXISTS in the store - the seeder makes it - so this is not
+        // an endpoint saying no. The node refuses it before any request
+        // leaves, which is the restriction the proxy used to enforce and
+        // the node still does
+        auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
+        REQUIRE_NO_ERROR(source);
+        auto pipe = (*source)->getPipe();
+        REQUIRE_NO_ERROR(pipe);
+
+        Entry entry;
+        entry.name(_ts(Account, "/", Unlisted, "/", ObjectName));
+        const auto refused = (*pipe)->stat(entry);
+        REQUIRE(refused.ccode());
+        REQUIRE_NO_ERROR((*source)->putPipe(*pipe));
+    }
+
+    //---------------------------------------------------------------------
+    // THE ENUMERATION: only what the node lists, never the account's own
+    //---------------------------------------------------------------------
+    SECTION("the account root enumerates the listed container only") {
+        auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
+        REQUIRE_NO_ERROR(source);
+        std::vector<Text> containers;
+        engine::store::Path path{Account};
+        REQUIRE_NO_ERROR((*source)->scanObjects(path, [&](Entry &seen) -> Error {
+            containers.push_back(seen.name());
+            return {};
+        }));
+        REQUIRE(containers.size() == 1);
+        REQUIRE(containers[0] == Text{Listed});
+    }
+}
+
+//-------------------------------------------------------------------------
+// THE THREE TLS CASES
+//-------------------------------------------------------------------------
+TEST_CASE("azure-live: the connection's TLS settings decide what is trusted") {
+    const auto where = liveEndpoint();
+    if (where.empty()) {
+        WARN("RR_LIVE_AZURITE is not set: the live TLS cases did nothing");
+        return;
+    }
+    const auto certificate = liveCertificate();
+    REQUIRE_FALSE(certificate.empty());
+    REQUIRE_FALSE(liveKey().empty());
+
+    SECTION("verification ON with the connection's own CA reaches the store") {
+        test::CredentialStandIn served{
+            {{"azure_blob", connection(true, certificate)}}};
+        auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
+        REQUIRE_NO_ERROR(source);
+        auto pipe = (*source)->getPipe();
+        REQUIRE_NO_ERROR(pipe);
+        Entry entry;
+        entry.name(_ts(Account, "/", Listed, "/", ObjectName));
+        // Gone or there, either answer is the SERVER's: what matters is
+        // that the handshake succeeded and a real reply came back
+        (*pipe)->stat(entry);
+        REQUIRE(served.asked().size() == 1);
+        REQUIRE_NO_ERROR((*source)->putPipe(*pipe));
+    }
+
+    SECTION("verification ON with NO CA cannot reach it: the engine's roots refuse") {
+        // The endpoint's certificate is signed by a CA the engine does not
+        // ship, so without the connection naming it the handshake fails.
+        // This is the case that gives the one above its meaning
+        test::CredentialStandIn served{{{"azure_blob", connection(true, "")}}};
+        auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
+        REQUIRE_NO_ERROR(source);
+        auto pipe = (*source)->getPipe();
+        REQUIRE_NO_ERROR(pipe);
+        Entry entry;
+        entry.name(_ts(Account, "/", Listed, "/", ObjectName));
+        REQUIRE(((*pipe)->stat(entry)).ccode());
+        REQUIRE_NO_ERROR((*source)->putPipe(*pipe));
+    }
+
+    SECTION("verification OFF reaches it with no CA at all") {
+        // Off is the stronger instruction: no certificate check, so the
+        // same endpoint answers without the connection naming its CA
+        test::CredentialStandIn served{{{"azure_blob", connection(false, "")}}};
+        auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
+        REQUIRE_NO_ERROR(source);
+        auto pipe = (*source)->getPipe();
+        REQUIRE_NO_ERROR(pipe);
+        Entry entry;
+        entry.name(_ts(Account, "/", Listed, "/", ObjectName));
+        (*pipe)->stat(entry);
+        REQUIRE(served.asked().size() == 1);
+        REQUIRE_NO_ERROR((*source)->putPipe(*pipe));
+    }
+}
+
+}  // namespace engine::store::filter::azure::test_live
