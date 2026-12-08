@@ -40,8 +40,12 @@ Nothing in the request is trusted for identity:
 3. The row is the one chosen for the binding's caller: for the control's own caller (and work with no caller)
    the row the control's start chose; for any other caller the control admits, the choice ladder walked again
    for them (their own choice, their home team's, the org's), so a person is never handed another person's row.
+   That caller's row is held to the checks the start made of the control's own: it allows every name and target
+   the node needs, and lists a target for a per-call node.
 
-Every refusal is fixed text that quotes no value. The reply travels on the data channel only.
+On the hosted server a database login type is served ``sslmode`` ``verify-full`` whatever the row says. Each
+served fetch is logged by its ids and type, never a value. Every refusal is fixed text that quotes no value. The
+reply travels on the data channel only.
 """
 
 import asyncio
@@ -134,24 +138,44 @@ def _speaks_for_control(control: 'TaskControl', caller: Optional['AccountInfo'])
 
 
 async def _callers_account(
-    control: 'TaskControl', caller: 'AccountInfo', node_id: str, decl: Any, stored: Mapping[str, Any]
+    control: 'TaskControl', caller: 'AccountInfo', node_id: str, decl: Any, stored: Mapping[str, Any], scopes: Any
 ) -> Any:
     """
     The row a start for this caller would choose for the node: their own choice, their home team's, the org's.
 
     Each level chooses only among its own rows, so the control caller's personal row, and a team's the caller is
-    not a home member of, are never reached; a caller of another org is refused before anything is read.
+    not a home member of, are never reached; a caller of another org is refused before anything is read. The row
+    chosen is held to the checks the run's start made of the control's own row
+    (:func:`~.task_credentials.resolve_credentials`): it lists a target for a per-call node, and it allows every
+    name and target the node needs.
+
+    Args:
+        control: The control the fetch is answered for.
+        caller: The binding's caller, who is not the control's own.
+        node_id: The node's id.
+        decl: The node's credential declaration.
+        stored: The node's config as the pipeline stores it.
+        scopes: The node's scopes, as the run's start resolved them (``NodeCredential.scopes``): read from the
+            ``.pipe`` alone, so the same for every caller.
 
     Returns:
         The row (``keyring.AccountRef``).
 
     Raises:
-        ChannelRefused: ``unavailable`` when no level of theirs chose a usable row, or it is not the one the node's
-            config names.
+        ChannelRefused: ``unavailable`` when no level of theirs chose a usable row, it is not the one the node's
+            config names, or it does not allow what the node needs.
     """
     from ai.account.models import home_team
+    from ai.egress.credential_types import credential_types
 
-    from .task_credentials import CredentialMissing, ladder_account, match_problem, pipeline_key
+    from .task_credentials import (
+        CredentialMissing,
+        ladder_account,
+        lists_no_target,
+        match_problem,
+        needs_beyond,
+        pipeline_key,
+    )
 
     organization = getattr(caller, 'organization', None) or {}
     org_id = str(organization.get('id') or '') if isinstance(organization, dict) else ''
@@ -170,17 +194,29 @@ async def _callers_account(
         raise _refused(*_NO_CONNECTION) from None
     if match_problem(node_id, decl, account, stored) is not None:
         raise _refused(*_NO_CONNECTION)
+    # The start's checks of the control's own row, made of this caller's: a per-call node's row lists a target,
+    # and the row allows every name and target the node needs. A row that fails either is refused with the same
+    # text as no row at all, so the refusal says nothing about what the caller's row holds
+    ctype = credential_types().get(decl.type)
+    if ctype is None or lists_no_target(ctype, account.scopes, scopes) or needs_beyond(ctype, account.scopes, scopes):
+        raise _refused(*_NO_CONNECTION)
     return account
 
 
-def _read_row(row_id: str, type_name: str) -> Optional[Dict[str, Any]]:
+def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[Dict[str, Any]]:
     """
     A keyring row's fields and its secret fields, as stored: blocking, run off the loop.
 
     A type with a ``scopes`` field is served the list the row allows there. A form with a read-only login
     (``readUser``) serves only the logins of the tiers the connection is granted (read only: the read-only user,
     never the write one). A row saved before its type had a ``url`` field holds its URL in the row's origin
-    instead: it is served as ``url``.
+    instead: it is served as ``url``. On the hosted server a login type's ``sslmode`` is served as
+    ``verify-full`` whatever the row says, as the hosted server's own database logins were made.
+
+    Args:
+        row_id: The keyring row.
+        type_name: The credential type the node declares.
+        hosted: True on the hosted server (``task_engine._is_saas_engine``).
 
     Returns:
         The fields by short name; None when the row is gone, inactive, of another type, or its secret is not in
@@ -215,6 +251,11 @@ def _read_row(row_id: str, type_name: str) -> Optional[Dict[str, Any]]:
             if tier not in row.scopes:
                 for name in names:
                     fields.pop(name, None)
+    # A database login on the hosted server is made over TLS that checks the server's certificate and name, whatever
+    # mode the connection names (PostgreSQL and the MySQL family read the same field): the node logs in with the
+    # mode it is served
+    if hosted and ctype is not None and ctype.protocol and 'sslmode' in ctype.fields:
+        fields['sslmode'] = 'verify-full'
     if ctype is not None and 'url' in ctype.fields and not fields.get('url') and row.origin:
         fields['url'] = row.origin
     # What the connection allows (its buckets, collections, users, databases), as the row stores it
@@ -256,16 +297,23 @@ async def _answer(task: 'TaskEngine', arguments: Mapping[str, Any]) -> ChannelRe
     entry = (control.credentials or {}).get(node_id)
     if entry is None or entry.account.provider != type_name:
         raise _refused(*_NO_CONNECTION)
-    account = (
-        entry.account
-        if _speaks_for_control(control, caller)
-        else await _callers_account(control, caller, node_id, decl, stored)
-    )
+    own = _speaks_for_control(control, caller)
+    account = entry.account if own else await _callers_account(control, caller, node_id, decl, stored, entry.scopes)
 
-    # Step 4: the row's fields as stored, read now
-    fields = await asyncio.to_thread(_read_row, account.row_id, type_name)
+    # Step 4: the row's fields as stored, read now; the hosted server's TLS rule for a login applied
+    from .task_engine import _is_saas_engine
+
+    fields = await asyncio.to_thread(_read_row, account.row_id, type_name, hosted=_is_saas_engine())
     if fields is None:
         raise _refused('unavailable', 'the connection is gone, inactive or of another type now')
+
+    # Step 5: a record of what was served to whom, at the level the failure line uses: ids and the type only,
+    # never a field's value nor the row's scopes
+    who = 'control' if own else str(getattr(caller, 'userId', '') or '?')
+    debug(
+        f'Task {getattr(task, "id", "?")}: {COMMAND} served: control {getattr(control, "control_id", "?")}, '
+        f'node {node_id}, caller {who}, row {account.row_id}, type {type_name}'
+    )
     return ChannelReply(body={'type': type_name, 'fields': fields})
 
 
