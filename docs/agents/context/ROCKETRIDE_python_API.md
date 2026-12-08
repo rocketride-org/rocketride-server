@@ -463,7 +463,8 @@ What the publication that answers `address` offers a front end: its callable nod
 
 ```python
 answer = await client.interfaces('acme.docBrain')
-databases = answer['interfaces'].get('acme.docBrain', {}).get('database', [])   # [{'nodeId': 'db_main', 'name': 'Ops DB'}]
+# databases: [{'nodeId': 'db_main', 'name': 'Ops DB'}]
+databases = answer['interfaces'].get('acme.docBrain', {}).get('database', [])
 dialect = await client.tool(address='acme.docBrain', node_id=databases[0]['nodeId'], tool='dialect')
 ```
 
@@ -757,7 +758,9 @@ read = await client.fs_read_json_versioned('configs/settings.json')
 if not isinstance(read.version, str):
     raise RuntimeError('no version to write against: read again, or stop')
 try:
-    await client.fs_write_json_versioned('configs/settings.json', {**read.value, 'threshold': 0.9}, if_version=read.version)
+    await client.fs_write_json_versioned(
+        'configs/settings.json', {**read.value, 'threshold': 0.9}, if_version=read.version
+    )
 except CommandException as e:
     if e.code != 'STORE_VERSION_MISMATCH':
         raise
@@ -839,11 +842,12 @@ session.close_event_stream()
 ```python
 def on_item(item):
     if 'snapshot' in item:
-        render(item['snapshot']['status'])   # once, first
+        render(item['snapshot']['status'])  # once, first
     else:
-        append(item['event'])                # every later event, in order
+        append(item['event'])  # every later event, in order
 
-await session.show('live', 0, on_item)       # or an epoch-seconds float
+
+await session.show('live', 0, on_item)  # or an epoch-seconds float
 ```
 
 ## 8. Events & Monitoring
@@ -1141,7 +1145,8 @@ Account management: profile, API keys, organization, members, teams, and server-
 
 ```python
 new_key = await client.account.create_key(name='ci-runner')
-await client.account.set_env('team', {'ROCKETRIDE_MASKY_KEY': 'mky_...'}, scope_id=team_id)  # a node that still takes its own key
+# a node that still takes its own key
+await client.account.set_env('team', {'ROCKETRIDE_MASKY_KEY': 'mky_...'}, scope_id=team_id)
 ```
 
 #### What members can do vs admins
