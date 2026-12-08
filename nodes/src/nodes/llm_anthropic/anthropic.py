@@ -94,26 +94,36 @@ class Chat(ChatBase):
         # thinking are the call's.
         super().__init__(provider, connConfig, bag)
 
-        # The chat's own HTTP client, closed by close(): without one LangChain hands every
-        # chat on the same URL one shared client. The async client the SDK takes for async
-        # calls is the chat's own too, so it reads nothing from the environment either.
-        self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
-        self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
+        # Every client is built inside the try: a chat that fails to build closes the
+        # clients it built, as the engine calls no endGlobal after a failed start
+        self._http_client = None
+        self._http_async_client = None
+        try:
+            # The chat's own HTTP client, closed by close(): without one LangChain hands every
+            # chat on the same URL one shared client. The async client the SDK takes for async
+            # calls is the chat's own too, so it reads nothing from the environment either.
+            self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+            self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
 
-        # One client for every call: each request binds its model and max_tokens
-        self._llm = _ChatAnthropic(
-            model=UNBOUND_MODEL,
-            api_key=apikey,
-            base_url=ANTHROPIC_API,
-            custom_get_token_ids=_estimate_token_ids,
-            http_client=self._http_client,
-            http_async_client=self._http_async_client,
-            anthropic_proxy=None,
-        )
+            # One client for every call: each request binds its model and max_tokens
+            self._llm = _ChatAnthropic(
+                model=UNBOUND_MODEL,
+                api_key=apikey,
+                base_url=ANTHROPIC_API,
+                custom_get_token_ids=_estimate_token_ids,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+                anthropic_proxy=None,
+            )
+        except Exception:
+            self.close()
+            raise
 
     def close(self) -> None:
         """Close the chat's own HTTP clients, and nothing another chat shares."""
-        self._http_client.close()
+        # A start that failed may have built neither client
+        if self._http_client is not None:
+            self._http_client.close()
         close_async_client(self._http_async_client)
 
     def thinking_kwargs(self) -> Dict[str, Any]:
