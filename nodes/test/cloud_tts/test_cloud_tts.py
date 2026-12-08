@@ -44,9 +44,13 @@ def _load_iglobal():
     Stubs the engine-only modules only while the node imports, then restores
     sys.modules so the rocketlib/ai stubs never leak to sibling tests.
     """
-    # Save prior state so the stubs are scoped to the import below.
+    # Save prior state so the stubs are scoped to the import below: rocketlib, and the node
+    # package alias with the modules built under it (built against the stubs, never left behind)
     _core = ('rocketlib',)
     _saved = {name: sys.modules.get(name) for name in _core}
+    _saved.update(
+        {name: mod for name, mod in sys.modules.items() if name == 'cloud_tts' or name.startswith('cloud_tts.')}
+    )
 
     rocketlib = types.ModuleType('rocketlib')
     rocketlib.IGlobalBase = type('IGlobalBase', (), {})
@@ -64,6 +68,9 @@ def _load_iglobal():
             spec.loader.exec_module(module)
         return sys.modules['cloud_tts.IGlobal']
     finally:
+        for name in [name for name in sys.modules if name == 'cloud_tts' or name.startswith('cloud_tts.')]:
+            if name not in _saved:
+                _saved[name] = None
         for name, mod in _saved.items():
             if mod is None:
                 sys.modules.pop(name, None)
