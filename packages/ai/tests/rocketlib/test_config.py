@@ -77,12 +77,27 @@ class TestDefaults:
         view = resolveConfig(QDRANT, {'name': 'My store'})
         assert 'name' not in view
 
-    def test_engine_owned_secure_parameters_section_is_tolerated(self):
-        # A saved pipeline carries the engine's encrypted-secret section at the
-        # config root; re-validating it must not report it as an unknown key
+    def test_a_block_an_older_engine_wrote_is_ignored_not_refused(self):
+        # The engine no longer seals a pipeline's secrets, but a STORED
+        # pipeline may still carry the section an older one wrote at its
+        # config root, beside the plain values. Such a pipeline must still
+        # load: the resolver skips the key instead of refusing the node with
+        # 'unknown config key', which would be a node that worked yesterday
+        # refusing today over something nothing reads
         stored = {'mode': 'cloud', 'secureParameters': {'secure': ['cloud.apikey.key'], 'token': 'blob'}}
         view = resolveConfig(QDRANT, stored)
         assert 'secureParameters' not in view
+
+        # The ordinary case after the sealing: the block beside a plain value,
+        # and the value is what the node is given
+        beside = {
+            'mode': 'cloud',
+            'cloud': {'apikey': {'key': 'k-in-the-open'}},
+            'secureParameters': {'secure': ['cloud.apikey.key'], 'token': 'blob'},
+        }
+        served = resolveConfig(QDRANT, beside)
+        assert served['cloud.apikey.key'] == 'k-in-the-open'
+        assert 'secureParameters' not in served
         with pytest.raises(ConfigError, match='unknown config key "cloud.secureParameters"'):
             resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {'secureParameters': {}}})
 
