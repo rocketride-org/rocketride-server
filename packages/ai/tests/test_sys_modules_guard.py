@@ -719,6 +719,53 @@ def test_a_wider_fixtures_own_first_import_and_what_its_package_built_are_no_lea
     assert code == 0, out
 
 
+def test_a_parametrised_instance_that_stands_in_a_child_the_ended_instance_first_imported_and_restores_it_passes(
+    tmp_path,
+):
+    # The first instance first-imports a package with the submodule it builds; the next instance, set up as the first
+    # ends, stands in that submodule and puts the real one back. The real submodule stays cached
+    _package_dir(
+        tmp_path,
+        """
+        import sys, types
+        _ext = types.ModuleType('gliner._ext')
+        sys.modules['gliner._ext'] = _ext
+        """,
+    )
+    code, out = _run(
+        tmp_path,
+        {
+            'test_a_handover.py': """
+                import sys, types
+                import pytest
+
+                assert 'gliner' not in sys.modules
+
+                @pytest.fixture(scope='module', params=['imports', 'stands_in'])
+                def instance(request):
+                    if request.param == 'imports':
+                        import gliner  # noqa: F401  (its first import, with the submodule it builds)
+                        yield
+                    else:
+                        real = sys.modules['gliner._ext']
+                        sys.modules['gliner._ext'] = types.ModuleType('gliner._ext')
+                        yield
+                        sys.modules['gliner._ext'] = real
+
+                def test_uses_it(instance):
+                    pass
+            """,
+            'test_b_after.py': """
+                import sys
+
+                def test_the_real_child_is_still_cached():
+                    assert sys.modules['gliner._ext'] is sys.modules['gliner']._ext
+            """,
+        },
+    )
+    assert code == 0, out
+
+
 def test_a_wider_fixtures_hand_built_stand_in_under_its_own_first_import_is_a_leak(tmp_path):
     _package_dir(tmp_path)
     code, out = _run(

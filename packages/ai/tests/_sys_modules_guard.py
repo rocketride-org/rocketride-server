@@ -598,12 +598,19 @@ class SysModulesGuard:
                 # A new live owner of a name finalized earlier in this setup takes over that record. When the ended
                 # fixture had not put the name right (as this one found it), what that fixture found is what must
                 # be there once this one ends too, so the stand-in it left is still caught; when it had (put back,
-                # or its own first real import left in place), this one's own find stands
+                # or its own first real import left in place), this one's own find stands. Every record is judged
+                # before any is taken over: whether a submodule was its package's own first import reads the
+                # package's record and which fixture each came from
+                unsatisfied = {
+                    name: self._finalized[name][0]
+                    for name in changed
+                    if name in self._finalized and not self._record_satisfied(name, self._finalized[name], before)
+                }
                 for name in changed:
-                    record = self._finalized.pop(name, None)
+                    self._finalized.pop(name, None)
                     self._finalized_by.pop(name, None)
-                    if record is not None and not self._record_satisfied(name, record, before):
-                        changed[name] = (record[0], changed[name][1])
+                for name, found in unsatisfied.items():
+                    changed[name] = (found, changed[name][1])
                 self._owned[id(fixturedef)] = changed
 
     def pytest_fixture_post_finalizer(self, fixturedef, request):  # noqa: ARG002
