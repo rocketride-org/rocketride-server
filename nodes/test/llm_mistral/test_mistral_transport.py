@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from ai.common.utils import no_cookies
 from rocketlib.testing.credentials import StandInServer
 
 httpx2 = pytest.importorskip('httpx2')
@@ -95,6 +96,8 @@ def test_the_sdk_sends_through_the_nodes_own_httpx2_client_to_the_mistral_api(mo
         kwargs, built = sent.clients[0]
         assert sdk.sdk_configuration.client is built
         assert kwargs.get('trust_env') is False
+        # The store this client keeps no cookie with: its policy admits no domain
+        assert kwargs['cookies']._policy.allowed_domains() == ()
         assert sdk.sdk_configuration.server_url == 'https://api.mistral.ai'
 
         reply = sdk.chat.complete(model='mistral-small-latest', messages=[{'role': 'user', 'content': 'Say hello.'}])
@@ -106,6 +109,45 @@ def test_the_sdk_sends_through_the_nodes_own_httpx2_client_to_the_mistral_api(mo
     assert request.url.host == 'api.mistral.ai'
     assert request.headers['authorization'] == f'Bearer {KEY}'
     assert built.is_closed, 'endGlobal closed the node client'
+
+
+def test_a_redirect_to_another_origin_does_not_carry_the_key(monkeypatch):
+    """The node's client follows redirects, so what a 30x can take with it is pinned here.
+
+    The SDK sends the key as ``Authorization: Bearer``, and httpx2 drops that header when a
+    redirect leaves the origin (``httpx2/_client.py``, ``_redirect_headers``), keeping only a
+    direct http-to-https upgrade of the same host. So redirect following cannot hand the key to
+    a host the provider's redirect names. A header that is NOT ``Authorization`` is kept, which
+    is why a client that carries its credential in a header of its own needs a hook of its own
+    (as tool_mcp_client has).
+    """
+    seen = []
+
+    def answer(request):
+        seen.append(request)
+        if request.url.host == 'api.mistral.ai':
+            return httpx2.Response(302, headers={'location': 'https://elsewhere.example/v1/chat/completions'})
+        return httpx2.Response(200, headers={'content-type': 'application/json'}, content=b'{}')
+
+    client = httpx2.Client(
+        follow_redirects=True, trust_env=False, cookies=no_cookies(), transport=httpx2.MockTransport(answer)
+    )
+    try:
+        client.post(
+            'https://api.mistral.ai/v1/chat/completions',
+            headers={'Authorization': f'Bearer {KEY}', 'x-session': 'kept'},
+            json={},
+        )
+    finally:
+        client.close()
+
+    first, second = seen
+    assert first.url.host == 'api.mistral.ai' and first.headers['authorization'] == f'Bearer {KEY}'
+    assert second.url.host == 'elsewhere.example'
+    assert 'authorization' not in second.headers, 'the key followed the redirect off the provider'
+    assert KEY not in str(second.headers)
+    # Every other header does follow, which is the gap a per-client hook is for
+    assert second.headers['x-session'] == 'kept'
 
 
 def test_the_http_client_is_closed_even_when_the_sdk_fails_to_close(monkeypatch, sent):

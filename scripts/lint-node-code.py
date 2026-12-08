@@ -175,6 +175,25 @@ CREDENTIAL_NAMES = {'credentials', 'creds', 'secrets', 'apikey', 'api_key', 'tok
 #: so ``SCHEMA.fields`` is nothing of the kind, while ``creds.fields['pat']`` is.
 CREDENTIAL_OF_A_CREDENTIAL = {'fields'}
 
+#: The HTTP clients a node builds for itself, by the name the call is written with: httpx's and
+#: httpx2's own, and the wrappers the OpenAI and Anthropic SDKs offer around them. Every one of
+#: these takes ``trust_env`` and ``cookies``, so every one of them is given both.
+HTTPX_CLIENTS = {'Client', 'AsyncClient', 'DefaultHttpxClient', 'DefaultAsyncHttpxClient'}
+
+#: The modules whose ``Client`` and ``AsyncClient`` are HTTP clients. A ``Client`` from anywhere
+#: else (google-cloud-storage's, firestore's) is a different thing and takes neither argument.
+HTTPX_MODULES = {'httpx', 'httpx2'}
+
+#: What a cookie argument must mention for the store to be one that keeps nothing: the shared
+#: helpers, or the standard-library policy a node spells out itself. A plain ``{}`` builds a store
+#: that keeps everything.
+NO_COOKIE_SOURCES = {'no_cookies', 'cookies_refused', 'no_cookie_session', 'CookieJar', 'DefaultCookiePolicy'}
+
+#: A header that carries a credential and is NOT ``Authorization``, which httpx and httpx2 drop by
+#: themselves when a redirect leaves the origin. One of these on a client that follows redirects
+#: travels to whatever host the redirect names unless the node takes it off itself.
+CREDENTIAL_HEADERS = ('api-key', 'apikey', 'api_key', 'x-api', 'token', 'secret', 'x-auth', 'cookie', 'session')
+
 #: The caller's identity fields (plan 4.1 rule 7): who a call is for. Whatever a
 #: node persists by identity is keyed by the SERVER (self.state / self.files).
 IDENTITY_FIELDS = {'userId', 'teamId', 'orgId', 'address', 'controlId'}
@@ -1572,6 +1591,20 @@ class FileLint:
         self.params = params
         self.providers = providers
         self.findings: List[Finding] = []
+        # The names this file imported from httpx or httpx2, so a bare Client() is told apart from
+        # every other class of that name (google-cloud-storage's, firestore's, a driver's own)
+        self.imported_from_httpx: Set[str] = {
+            (alias.asname or alias.name)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and (node.module or '') in HTTPX_MODULES
+            for alias in node.names
+        }
+        # Whether the file works with requests at all, for the session rule
+        self.uses_requests = any(
+            (isinstance(node, ast.Import) and any(a.name.split('.')[0] == 'requests' for a in node.names))
+            or (isinstance(node, ast.ImportFrom) and (node.module or '').split('.')[0] == 'requests')
+            for node in ast.walk(tree)
+        )
 
     def add(self, rule: str, node: ast.AST, message: str) -> None:
         """Record one finding at ``node``'s line."""
@@ -1584,6 +1617,7 @@ class FileLint:
         self.class_mutable()
         self.print_logging()
         self.urllib_proxy()
+        self.http_client()
         self.global_unclosed()
         self.param_in_global()
         self.caller_write()
@@ -1761,6 +1795,99 @@ class FileLint:
                 self.add('print-logging', sub, 'logging in node code: use rocketlib debug / warning / error')
             elif isinstance(sub, ast.ImportFrom) and (sub.module or '').split('.')[0] == 'logging' and not sub.level:
                 self.add('print-logging', sub, 'logging in node code: use rocketlib debug / warning / error')
+
+    # -------------------------------------------------------------------------
+    # http-client
+    # -------------------------------------------------------------------------
+
+    def http_client(self) -> None:
+        """Every HTTP client a node builds reads nothing from the environment and keeps no cookies.
+
+        A node's client carries its connection's credential, lives as long as the caller that
+        built it, and sends every one of that caller's requests. So it is given
+        ``trust_env=False`` -- no proxy, no .netrc and no trust roots from the engine's
+        environment -- and a cookie store that keeps none, through ``ai.common.utils``. Both were
+        swept by hand once and both came back the next time a client was added, which is why they
+        are read here instead.
+
+        A ``requests`` session is built by ``no_cookie_session()``, which holds its own store and
+        every store it makes for a redirect to the same policy.
+        """
+
+        def argument(call: ast.Call, name: str):
+            """The value of ``name`` in the call, or None."""
+            return next((k.value for k in call.keywords if k.arg == name), None)
+
+        def mentions(expr, names) -> bool:
+            """Whether the expression names one of ``names`` anywhere inside it."""
+            if expr is None:
+                return False
+            for sub in ast.walk(expr):
+                if isinstance(sub, ast.Name) and sub.id in names:
+                    return True
+                if isinstance(sub, ast.Attribute) and sub.attr in names:
+                    return True
+            return False
+
+        def is_httpx(call: ast.Call) -> bool:
+            """Whether the call builds an httpx-family client, and not some other class called Client."""
+            target = call.func
+            if isinstance(target, ast.Attribute):
+                base = target.value
+                if target.attr in ('DefaultHttpxClient', 'DefaultAsyncHttpxClient'):
+                    return True
+                return target.attr in HTTPX_CLIENTS and isinstance(base, ast.Name) and base.id in HTTPX_MODULES
+            if isinstance(target, ast.Name):
+                if target.id in ('DefaultHttpxClient', 'DefaultAsyncHttpxClient'):
+                    return True
+                # A bare Client / AsyncClient only counts where the file imported it from httpx
+                return target.id in HTTPX_CLIENTS and target.id in self.imported_from_httpx
+            return False
+
+        for sub in ast.walk(self.tree):
+            if not isinstance(sub, ast.Call):
+                continue
+            if is_httpx(sub):
+                trust = argument(sub, 'trust_env')
+                if not (isinstance(trust, ast.Constant) and trust.value is False):
+                    self.add(
+                        'http-client',
+                        sub,
+                        "an HTTP client built without trust_env=False: it would follow the engine's HTTP_PROXY "
+                        'and take its trust roots from SSL_CERT_FILE; what a credential is sent with and where '
+                        "it goes is the node's and its connection's",
+                    )
+                cookies = argument(sub, 'cookies')
+                if not mentions(cookies, NO_COOKIE_SOURCES):
+                    self.add(
+                        'http-client',
+                        sub,
+                        'an HTTP client built with no cookie store that refuses: a client one caller shares '
+                        'would send a cookie the provider set on one request with every later one; pass '
+                        'cookies=no_cookies() (ai.common.utils)',
+                    )
+                headers = argument(sub, 'headers')
+                follows = argument(sub, 'follow_redirects')
+                if (
+                    isinstance(follows, ast.Constant)
+                    and follows.value is True
+                    and argument(sub, 'event_hooks') is None
+                    and any(name in ast.dump(headers or ast.Constant(None)).lower() for name in CREDENTIAL_HEADERS)
+                ):
+                    self.add(
+                        'http-client',
+                        sub,
+                        'a client that follows redirects carries these headers to whatever host a redirect '
+                        'names: httpx drops Authorization by itself and nothing else, so take the rest off '
+                        'off-origin with an event hook (as tool_mcp_client does) or do not follow redirects',
+                    )
+            elif call_name(sub) in ('requests.Session', 'Session') and self.uses_requests:
+                self.add(
+                    'http-client',
+                    sub,
+                    'a requests session built directly: use ai.common.utils.no_cookie_session(), which keeps no '
+                    'cookie through a redirect either, and set trust_env = False on it',
+                )
 
     # -------------------------------------------------------------------------
     # urllib-proxy

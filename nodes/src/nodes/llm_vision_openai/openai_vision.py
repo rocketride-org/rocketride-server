@@ -27,6 +27,7 @@ from depends import depends  # type: ignore
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.utils import no_cookies
 from rocketlib import warning
 
 # Load requirements
@@ -162,7 +163,7 @@ class Chat(ChatBase):
                         api_key=self._api_key,
                         base_url='https://api.openai.com/v1',
                         max_retries=0,
-                        http_client=openai_sdk.DefaultHttpxClient(trust_env=False),
+                        http_client=openai_sdk.DefaultHttpxClient(trust_env=False, cookies=no_cookies()),
                     )
                     try:
                         content = [

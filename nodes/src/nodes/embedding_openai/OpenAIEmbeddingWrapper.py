@@ -42,7 +42,7 @@ from typing import List, Dict, Any
 from langchain_openai import OpenAIEmbeddings
 from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 from ai.common.schema import Doc, Question
-from ai.common.utils import close_async_client
+from ai.common.utils import close_async_client, no_cookies
 
 #: The OpenAI API, named here so the engine's environment (OPENAI_BASE_URL, OPENAI_API_BASE) cannot send the key elsewhere
 OPENAI_API = 'https://api.openai.com/v1'
@@ -123,8 +123,8 @@ class OpenAIEmbeddingWrapper:
                     openai_api_key=self._apikey,
                     base_url=OPENAI_API,
                     model=model,
-                    http_client=DefaultHttpxClient(trust_env=False),
-                    http_async_client=DefaultAsyncHttpxClient(trust_env=False),
+                    http_client=DefaultHttpxClient(trust_env=False, cookies=no_cookies()),
+                    http_async_client=DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies()),
                     openai_proxy=None,
                 )
                 try:

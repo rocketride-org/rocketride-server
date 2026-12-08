@@ -319,6 +319,177 @@ def test_a_per_caller_store_for_the_same_patterns_is_not_refused(tmp_path):
     assert rules(node) == []
 
 
+def test_an_httpx_client_without_trust_env_is_refused(tmp_path):
+    """Left to itself an httpx client follows HTTP_PROXY and takes its roots from SSL_CERT_FILE."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key):
+                    return httpx.Client(headers={'authorization': key}, cookies=no_cookies())
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_an_httpx_client_without_a_refusing_cookie_store_is_refused(tmp_path):
+    """A client one caller shares would send a cookie the provider set with every later request."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                def build(key):
+                    return httpx.Client(trust_env=False, headers={'authorization': key})
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_an_empty_cookie_dictionary_is_not_a_store_that_refuses(tmp_path):
+    """``cookies={}`` builds httpx's own store, which keeps everything a provider sets."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                def build():
+                    return httpx.Client(trust_env=False, cookies={})
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_every_kind_of_client_a_node_builds_is_read(tmp_path):
+    """httpx, httpx2 and the SDKs' wrappers: each takes both arguments, so each is checked."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+                import httpx2
+                from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
+
+                def build():
+                    return (
+                        httpx.AsyncClient(),
+                        httpx2.Client(),
+                        DefaultHttpxClient(),
+                        DefaultAsyncHttpxClient(),
+                    )
+            """
+        },
+    )
+    # Two findings each: no trust_env and no cookie store
+    assert rules(node) == ['http-client'] * 8
+
+
+def test_a_client_that_is_not_an_http_client_is_left_alone(tmp_path):
+    """A ``Client`` from a provider's SDK is a different thing and takes neither argument."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                from google.cloud import storage
+
+                def build(credentials):
+                    return storage.Client(project='p', credentials=credentials)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_client_built_with_both_is_not_reported(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build():
+                    return httpx.Client(trust_env=False, cookies=no_cookies(), timeout=30)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_requests_session_built_directly_is_refused(tmp_path):
+    """``requests`` keeps a cookie through a redirect in a store of its own; the helper does not."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import requests
+
+                def build():
+                    session = requests.Session()
+                    session.trust_env = False
+                    return session
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_a_redirect_following_client_with_a_credential_header_of_its_own_is_refused(tmp_path):
+    """Authorization is dropped off-origin by httpx itself and nothing else is: the rest is the node's."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key):
+                    return httpx.Client(
+                        trust_env=False,
+                        cookies=no_cookies(),
+                        follow_redirects=True,
+                        headers={'x-api-key': key},
+                    )
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_a_redirect_following_client_that_takes_its_headers_off_is_not_reported(tmp_path):
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key, strip):
+                    return httpx.Client(
+                        trust_env=False,
+                        cookies=no_cookies(),
+                        follow_redirects=True,
+                        headers={'x-api-key': key},
+                        event_hooks={'request': [strip]},
+                    )
+            """
+        },
+    )
+    assert rules(node) == []
+
+
 def test_a_urllib_opener_that_follows_the_environments_proxy_is_refused(tmp_path):
     """The default handlers read HTTP_PROXY and HTTPS_PROXY; a node's requests carry a credential."""
     node = write_node(
@@ -2226,6 +2397,23 @@ BOUNDARY_PROBES = {
 STATE_KEY_UNPREFIXED: dict = {}
 
 
+#: Nodes whose ``requests`` session carries its own copy of the refusing cookie policy instead of
+#: being built by ``ai.common.utils.no_cookie_session``. Each keeps no cookie between calls, and
+#: each still keeps one through a redirect, which the helper's session does not: ``requests``
+#: prepares every request with a store of its own under the default policy. A node leaves this
+#: table in the change that moves it to the helper, and the test below fails as soon as a finding
+#: is gone and its entry is not.
+SESSIONS_WITH_THEIR_OWN_POLICY = {
+    'aparavi_aql': ['aparavi_aql/aql_client.py: http-client'],
+    'authoritative_overlay': ['authoritative_overlay/IGlobal.py: http-client'],
+    'tool_guild': ['tool_guild/guild_client.py: http-client'],
+    'tool_masky': ['tool_masky/masky_client.py: http-client'],
+    'tool_mem0': ['tool_mem0/IGlobal.py: http-client'],
+    'tool_n8n': ['tool_n8n/n8n_client.py: http-client'],
+    'tool_pipedrive': ['tool_pipedrive/IGlobal.py: http-client'],
+}
+
+
 @pytest.mark.parametrize('node', LINT.node_dirs(NODES_ROOT), ids=lambda p: p.name)
 def test_every_catalog_node_is_clean(node):
     findings = LINT.lint_node(node)
@@ -2233,5 +2421,6 @@ def test_every_catalog_node_is_clean(node):
         IDENTITY_PERSISTERS.get(node.name, [])
         + BOUNDARY_PROBES.get(node.name, [])
         + STATE_KEY_UNPREFIXED.get(node.name, [])
+        + SESSIONS_WITH_THEIR_OWN_POLICY.get(node.name, [])
     )
     assert [f'{f.path}: {f.rule}' for f in findings] == expected, '\n'.join(str(f) for f in findings)
