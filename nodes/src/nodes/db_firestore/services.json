@@ -49,11 +49,9 @@
 	// Optional:
 	//		The connection this node reaches Firestore with: a keyring connection
 	//		of the shared "firestore" type (core/services.credentials.json), a
-	//		service account's key. The egress proxy's gRPC listener trades it for
-	//		a short-lived token and writes the token into each call. The type has
-	//		no scopes: the proxy cannot read a project or a document's path inside
-	//		a gRPC message (R285), so the project and the database stay the node's
-	//		fields and the service account's IAM bounds what it reaches.
+	//		service account's key, which the node fetches when the pipeline
+	//		starts. The type has no scopes, so the project and the database stay
+	//		the node's fields and the service account's IAM bounds what it reaches.
 	//
 	"credentials": { "type": "firestore" },
 	"legacy": {

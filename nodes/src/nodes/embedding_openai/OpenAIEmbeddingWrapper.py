@@ -41,8 +41,19 @@ from typing import List, Dict, Any
 
 from langchain_openai import OpenAIEmbeddings
 from ai.common.schema import Doc, Question
-from ai.egress.client import PLACEHOLDER_KEY, Credential
-from ai.egress.sdk import sdk_http_clients
+
+#: The OpenAI API, named here so the engine's environment (OPENAI_BASE_URL, OPENAI_API_BASE) cannot send the key elsewhere
+OPENAI_API = 'https://api.openai.com/v1'
+
+
+def _close(embedding: OpenAIEmbeddings) -> None:
+    """
+    Close the OpenAI client one embedder sends through.
+
+    Args:
+        embedding: The embedder.
+    """
+    embedding.client._client.close()
 
 
 class OpenAIEmbeddingWrapper:
@@ -54,12 +65,10 @@ class OpenAIEmbeddingWrapper:
     connection and windows long inputs by the model's token limit), so the
     wrapper keeps one per model a call has asked for, built on first use. The
     model selector lists nine models, which bounds the cache. Every one of them
-    is aimed at the egress proxy for the node's connection with a placeholder
-    key and sends through the same two httpx clients; the proxy writes the
-    connection's own key into each request.
+    is built from the key of the node's connection.
     """
 
-    def __init__(self, provider: str, config: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+    def __init__(self, provider: str, config: Dict[str, Any], bag: Dict[str, Any], apikey: str):
         """
         Construct OpenAI embedding wrapper.
 
@@ -67,13 +76,9 @@ class OpenAIEmbeddingWrapper:
             provider: The node's logical type.
             config: The control's resolved config (``IGlobal.config``).
             bag: The endpoint bag.
-            credential: The node's connection at the egress proxy
-                (``self.server.credential()`` in the IGlobal); its ``url``
-                already ends in the type's ``/v1``.
+            apikey: The key of the node's OpenAI connection, fetched by the IGlobal.
         """
-        # The connection, and the two clients every embedder sends through
-        self._credential = credential
-        self._http_client, self._http_async_client = sdk_http_clients(credential)
+        self._apikey = apikey
         self._lock = threading.Lock()  #: Guards the two maps below; held for a lookup, never for a request.
         self._building: Dict[str, threading.Lock] = {}  #: One build lock per model, so each is built once.
         self._models: Dict[str, Dict[str, Any]] = {}
@@ -106,21 +111,21 @@ class OpenAIEmbeddingWrapper:
             with self._lock:
                 entry = self._models.get(model)
             if entry is None:
-                # openai_proxy None, explicitly: OPENAI_PROXY in the engine's environment
-                # would otherwise make LangChain refuse a model that has the clients
-                embedding = OpenAIEmbeddings(
-                    model=model,
-                    openai_api_base=self._credential.url,
-                    openai_api_key=PLACEHOLDER_KEY,
-                    http_client=self._http_client,
-                    http_async_client=self._http_async_client,
-                    openai_proxy=None,
-                )
-                entry = {
-                    'embedding': embedding,
-                    'vectorSize': len(embedding.embed_query('dummy')),
-                    'tokenSize': embedding.embedding_ctx_length,
-                }
+                embedding = OpenAIEmbeddings(openai_api_key=self._apikey, base_url=OPENAI_API, model=model)
+                try:
+                    entry = {
+                        'embedding': embedding,
+                        'vectorSize': len(embedding.embed_query('dummy')),
+                        'tokenSize': embedding.embedding_ctx_length,
+                    }
+                except BaseException:
+                    # Never cached, so close() cannot reach it: closed here before the failure propagates; a failed
+                    # close never hides why the probe failed
+                    try:
+                        _close(embedding)
+                    except Exception:
+                        pass
+                    raise
                 with self._lock:
                     self._models[model] = entry
 
@@ -131,13 +136,11 @@ class OpenAIEmbeddingWrapper:
             return entry
 
     def close(self) -> None:
-        """
-        Close the sync httpx client, which every embedder sends through.
-
-        The async client closes only on an event loop, which ``endGlobal``
-        does not run; it is let go with the wrapper.
-        """
-        self._http_client.close()
+        """Close the OpenAI client of every embedder the wrapper built."""
+        with self._lock:
+            entries = list(self._models.values())
+        for entry in entries:
+            _close(entry['embedding'])
 
     def getVectorSize(self, model: str) -> int:
         """

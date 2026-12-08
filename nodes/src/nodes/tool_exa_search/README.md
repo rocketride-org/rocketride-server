@@ -62,21 +62,17 @@ URL discovery because returned text can substantially enlarge the result payload
 The node has no `apikey` field and holds no key. Its service declares an `exa`
 credential, so the key is the one held by an **Agent Connections** connection of the
 Exa type: add one in Settings → Agent Connections with your Exa API key, then choose it
-for the node (for yourself, your team or the workspace). The node reaches Exa through
-the egress proxy, which writes the connection's key into the `x-api-key` header of each
-search; the node's requests carry no key, and neither `EXA_API_KEY` nor
-`ROCKETRIDE_EXA_SEARCH_APIKEY` is read. A pipeline started with no connection chosen for
+for the node (for yourself, your team or the workspace). The node fetches its key when
+the pipeline starts; neither `EXA_API_KEY` nor `ROCKETRIDE_EXA_SEARCH_APIKEY` is read. A pipeline started with no connection chosen for
 the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 A pipe saved before connections existed still opens: the `apikey` it stored is dropped
 when it is converted.
-
-A request the egress proxy refuses itself (a path or method the connection does not allow, a private address the server does not reach) fails as `Exa search request refused by the egress proxy: <reason>`, the proxy's own sentence, which names the connection's type and what was refused, never the key or the proxy's address. Any other failure is the provider's.
 
 ## Notes
 
 ### Retries
 
-Requests go through the egress proxy, each with a 30-second timeout. Rate limits, server errors, and timeouts retry up to
+Requests use a 30-second timeout. Rate limits, server errors, and timeouts retry up to
 three times with 2-, 4-, and 8-second waits before the failure is returned to the agent. A redirect is not followed: a
 3xx from Exa comes back as a failed search, as does a control whose client was never built.
 
@@ -94,7 +90,7 @@ When an agent calls the `exa_search` tool, the node runs a real-time search agai
 Exa `/search` REST API and hands back structured results: title, URL, text content,
 relevance score, published date, and author.
 
-Implemented with an **httpx** client through the egress proxy, no Exa SDK is used.
+Implemented with an **httpx** client, no Exa SDK is used.
 Requests time out after 30 seconds and are retried up to 3 times with exponential backoff (2 s base delay) on
 rate limits (HTTP 429), server errors (5xx), and timeouts. Failures are returned to the
 agent as a structured `{"success": false, "error": ...}` result rather than raised.

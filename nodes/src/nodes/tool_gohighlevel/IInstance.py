@@ -95,9 +95,8 @@ _ENCODED_SEPARATOR = re.compile(r'%(2f|5c)', re.IGNORECASE)
 def _path_is_on_the_api(path: str) -> bool:
     """Whether a ``request`` path can only address GoHighLevel's API, under the connection's URL.
 
-    The path is appended to the connection's URL at the egress proxy, and the session sends to the
-    proxy's origin only; this refuses, before anything is sent, every spelling that could still
-    steer a URL parser (the node's, the proxy's or GoHighLevel's) toward another host or path
+    The path is appended to GoHighLevel's API URL; this refuses, before anything is sent, every
+    spelling that could steer a URL parser (the node's or GoHighLevel's) toward another host or path
     root: a scheme or an absolute URL, a ``//host`` prefix, a backslash (read as a slash by some
     parsers), a ``#`` (a fragment, which the session drops before sending, so the path checked would
     not be the path sent), an ``@`` before the query (userinfo), a ``..`` segment and an encoded
@@ -293,6 +292,5 @@ class IInstance(
             raise ValueError('request: "version" must be a string such as "2021-07-28"')
 
         # The only tool that returns a response this node has not projected through a key
-        # allowlist. The node holds no token to mask in it any more: the egress proxy
-        # writes the connection's into the request and never hands it to the node
+        # allowlist.
         return self._call_envelope(method, path, params=params, body=body, version=version or None)

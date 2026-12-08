@@ -3328,39 +3328,48 @@ class TaskEngine(DAPBase):
             body['traceId'] = f'{launch_prefix}{body["traceId"]}'
         return response
 
-    async def release_globals(self, global_key: str) -> bool:
+    async def release_globals(self, control_id: str) -> bool:
         """
-        Tell this engine to end the IGlobals of one global key, on every node.
+        Tell this engine to end a control's IGlobals, every caller's, on every node.
+
+        An IGlobal belongs to ONE CALLER, so this ends every caller's slot of
+        the control named, and the configuration the control last sent on
+        that engine goes with them. Sent when the control ends, and on every
+        path that changes its resolved configuration or env - otherwise a
+        caller keeps a client, or a credential, built from a configuration
+        that is gone.
 
         Sent by the server itself on the engine's data channel, never through
-        the client data path: the frame names the key and nothing else, so
+        the client data path: the frame names the control and nothing else, so
         no store gate, credit check or engine start applies, and a client
-        cannot send it (``cmd_data`` refuses the subcommand). The engine
-        ends an IGlobal no binding holds at once and a held one at its last
-        binding's release. Best effort: an engine that is not running gets
-        nothing (a stopping or stopped engine ends every IGlobal itself),
-        and a frame that fails is logged and costs only the engine's idle
-        sweep.
+        cannot send it (``cmd_data`` refuses the subcommand). The engine ends
+        a slot no binding holds at once and a held one at its last binding's
+        release. Best effort: an engine that is not running gets nothing (a
+        stopping or stopped engine ends every IGlobal itself), and a frame
+        that fails is logged and costs only the engine's idle sweep.
 
         Args:
-            global_key: The key whose IGlobals end (``TaskControl.global_key``).
+            control_id: The control whose IGlobals end (``TaskControl.key``,
+                which is its ``control_id`` - not its display address).
 
         Returns:
             True when the engine answered the release; False when it was not
             sent or failed.
         """
         # Step 1: only a running engine holds IGlobals worth releasing; the
-        # default slot (no key) is never released
-        if not global_key or self.state is not EngineState.RUNNING:
+        # default slot (no control) is never released
+        if not control_id or self.state is not EngineState.RUNNING:
             return False
 
         # Step 2: the server's own frame on the data channel; any failure is
         # logged, never raised, so no stop waits on or fails with it
-        frame = {'command': 'rrext_process', 'arguments': {'subcommand': 'release', 'globalKey': global_key}}
+        frame = {'command': 'rrext_process', 'arguments': {'subcommand': 'release', 'controlId': control_id}}
         try:
             await self._send_data(frame)
         except Exception as e:  # noqa: BLE001 - best effort: the engine's idle sweep is the backstop
-            self.debug_message(f'Could not release the IGlobals {global_key} on engine "{self.engine_key}": {e}')
+            self.debug_message(
+                f'Could not release the IGlobals of the control {control_id} on engine "{self.engine_key}": {e}'
+            )
             return False
         return True
 

@@ -156,8 +156,8 @@
 	//     (a person, a team, the workspace) chooses one for the node. The
 	//     collection is chosen per call, as before the connection existed
 	//     (a parameter, never a tool argument): the node is granted every
-	//     collection its connection lists, and the proxy refuses a request
-	//     for any other.
+	//     collection its connection lists, and Qdrant checks the key for
+	//     the collection a call names.
 	//
 	"credentials": {
 		"type": "qdrant",

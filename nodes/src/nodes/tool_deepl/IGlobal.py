@@ -26,14 +26,10 @@
 """
 DeepL tool node - global (shared) state.
 
-Holds the control's HTTP client on its DeepL connection. Tool logic lives on
+Holds the control's HTTP client, built from the key of the node's DeepL
+connection, on the API of the connection's region (DeepL API Pro at
+api.deepl.com, or DeepL API Free at api-free.deepl.com). Tool logic lives on
 IInstance via @tool_function.
-
-The node holds no key and picks no host: its service declares a ``deepl``
-credential, so the server resolves the connection the caller's levels chose,
-and the client reaches DeepL through the egress proxy, which writes the
-connection's key into each request and sends it to the connection's region
-(DeepL API Pro at api.deepl.com, or DeepL API Free at api-free.deepl.com).
 """
 
 from __future__ import annotations
@@ -44,12 +40,13 @@ import httpx
 
 from rocketlib import IGlobalBase
 
-from ai.egress.client import http_client
+#: DeepL's API for each region of the deepl type; Pro is the default.
+DEEPL_API_URLS = {'pro': 'https://api.deepl.com', 'free': 'https://api-free.deepl.com'}
 
 
 class IGlobal(IGlobalBase):
     """
-    Global state for tool_deepl: the connection's HTTP client.
+    Global state for tool_deepl: the HTTP client on the key of the node's ``deepl`` connection.
 
     targetLang, formality and modelType are per-call parameters the instance
     reads from its settings: an argument wins, the setting is the fallback (a
@@ -60,19 +57,12 @@ class IGlobal(IGlobalBase):
     client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        """
-        Build the control's HTTP client on the node's connection at the egress proxy.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
-
-        # The client's base URL is the region's DeepL origin at the proxy (the
-        # type has no clientBase: the calls name /v2/...), and its hook adds
-        # the label and the engine's token to each request
-        self.client = http_client(credential)
+        """Fetch the node's DeepL connection and build the control's HTTP client from its key and region."""
+        creds = self.server.credentials('deepl')
+        base_url = DEEPL_API_URLS.get(creds.fields.get('region'), DEEPL_API_URLS['pro'])
+        self.client = httpx.Client(
+            trust_env=False, base_url=base_url, headers={'Authorization': f'DeepL-Auth-Key {creds.fields["apikey"]}'}
+        )
 
     def endGlobal(self) -> None:
         """Close the control's HTTP client and let it go."""

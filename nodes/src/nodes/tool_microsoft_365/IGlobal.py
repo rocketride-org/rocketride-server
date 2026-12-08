@@ -35,10 +35,8 @@ credential object rather than a service handle. Service-specific post-build
 state hooks in via :meth:`_after_begin`.
 
 The credential (``authType`` and its branch) is the control's. The app
-(``service``) mode holds none: it runs on the node's Microsoft 365 users
-connection (``self.server.credential()``, the services' ``credentials``
-block with ``when`` on ``authType``), where the egress proxy holds the app's
-tenant, client and secret and the users it may act as. The ``user`` mode
+(``service``) mode fetches the app's tenant, client and secret from the node's
+Microsoft 365 users connection when the pipeline starts. The ``user`` mode
 signs in as before and asks for no connection. The access
 tier and the gate flags are per-call parameters: Graph never binds the tier
 into a token, so one auth serves every tier and each call resolves and
@@ -52,7 +50,7 @@ from typing import Any, Mapping
 
 from rocketlib import IGlobalBase
 
-from .graph_client import GraphService, build_auth, connection_auth
+from .graph_client import GraphService, build_auth
 
 
 class MicrosoftToolGlobalBase(IGlobalBase):
@@ -89,8 +87,12 @@ class MicrosoftToolGlobalBase(IGlobalBase):
         if cfg['authType'] == 'user':
             self.auth = build_auth(self.SERVICE, cfg['authType'], cfg)
         else:
-            # The app mode's connection: the proxy holds the app and writes its token
-            self.auth = connection_auth(self.SERVICE, self.server.credential())
+            # The app mode: the tenant, client and secret are its Microsoft 365 users connection's
+            creds = self.server.credentials('microsoft_users')
+            # The connection lists the users the app may act as: the node's acting user must be one
+            if cfg.get('userPrincipalName') not in (creds.fields.get('scopes') or ()):
+                raise ValueError("The Microsoft 365 users connection does not list this node's acting user")
+            self.auth = build_auth(self.SERVICE, cfg['authType'], {**cfg, **creds.fields})
         self._after_begin(cfg)
 
     def endGlobal(self) -> None:

@@ -320,8 +320,7 @@ def _is_database_gone(error: Exception) -> bool:
     found"; "Database or schema not found" on a table's declaration). The code
     is a generic ``NOT_FOUND`` and the request's path names "databases" on most
     calls, so the API's own message is read, never the path. A 404 for a run,
-    a result or a workspace names none, and a refusal by the egress proxy is
-    never Hotdata's answer (``HotdataError.error_message`` is empty for one).
+    a result or a workspace names none.
     """
     if not isinstance(error, HotdataError) or error.status_code != 404:
         return False

@@ -132,6 +132,15 @@ bool InChain::isInside(const IServiceFilterInstancePipe *pipe) noexcept {
     return false;
 }
 
+//-------------------------------------------------------------------------
+/// @details
+///		The innermost pipe whose chain this thread is inside, or none: a
+///		thread with a mark is running node code of that pipe's binding
+//-------------------------------------------------------------------------
+const IServiceFilterInstancePipe *InChain::innermost() noexcept {
+    return t_innermostChain ? t_innermostChain->m_pipe : nullptr;
+}
+
 /**
  * @brief Invokes all bound service filter instances for the given method.
  *

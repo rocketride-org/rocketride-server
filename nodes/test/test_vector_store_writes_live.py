@@ -40,11 +40,11 @@ def _resolved(logical_type: str, config: dict) -> dict:
 _REQUIRED = bool(os.environ.get('RR_REQUIRE_DB_TESTS'))
 
 
-class _DirectServer:
-    """Stands in for store_postgres's ``self.server``: its login lane opens the test database directly.
+class _DirectLogin:
+    """Stands in for the caller's login: it opens the test database as the node's own login does.
 
-    The egress proxy's login lane is not what these tests exercise; the node's
-    side of it is ``store_postgres/test_login_lane.py``'s.
+    What the login takes from a connection is not what these tests exercise;
+    the node's side of that is ``store_postgres/test_connection.py``'s.
     """
 
     def __init__(self, dsn: str) -> None:
@@ -54,9 +54,15 @@ class _DirectServer:
         """
         self._dsn = dsn
 
-    def db_connect(self, connect, database: str, **kwargs):
-        """Open ``database`` on the test server with the driver's ``connect``, as the lane would hand it over."""
-        return connect(self._dsn, dbname=database, **kwargs)
+    def connect(self):
+        """Open a session on the test server, with the vector type registered, as the node's login does."""
+        import psycopg2
+        from pgvector.psycopg2 import register_vector
+
+        connection = psycopg2.connect(self._dsn)
+        connection.autocommit = True
+        register_vector(connection)
+        return connection
 
 
 # One xdist worker runs every module that creates tables in the RR_TEST_PG_DSN
@@ -107,9 +113,9 @@ def store_env(monkeypatch, request):
         config = {'collection': table, 'similarity': 'cosine'}
         connection = ()
         if node == 'store_postgres':
-            # The login is the connection's: a stand-in for self.server connects straight to the test database
+            # The session is the store's, opened with the caller's login: a stand-in opens the test database
             config.update(database=psycopg2.extensions.parse_dsn(dsn)['dbname'])
-            connection = (_DirectServer(dsn),)
+            connection = (_DirectLogin(dsn),)
         store = module.Store(driver, _resolved(driver, config), {}, *connection)
         yield store, raw, table
     finally:

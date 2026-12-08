@@ -325,9 +325,9 @@ class IInstance(IInstanceBase):
         a client (an advanced block that is not a JSON object, an argument the
         SDK refuses, an option the node does not pass) fails the object through
         ``completionCode``, as ``close()`` reports a parse error, and nothing is
-        emitted for it. So does a parse the egress proxy or LlamaParse refused
-        (``parser.LlamaParseRefused``: the connection's key, or the proxy's
-        own reason). Any other error past that point fails the object with
+        emitted for it. So does a parse LlamaParse refused
+        (``parser.LlamaParseRefused``: the connection's key).
+        Any other error past that point fails the object with
         ``parse_failure``'s fixed sentence, the provider's words sanitized
         after it; its text is never written to a lane.
 
@@ -433,7 +433,7 @@ class IInstance(IInstanceBase):
                 debug('LlamaParse Instance: Sent document to documents lane')
 
         except Exception as e:
-            # A refused parse (the connection's key, or the egress proxy) fails the object with
+            # A refused parse (the connection's key) fails the object with
             # the sentence that names it, as close() does; nothing is emitted for it. The parser
             # module is loaded by now: it built this call's parser
             from .parser import LlamaParseRefused

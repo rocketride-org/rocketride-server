@@ -42,6 +42,7 @@ const {
 	formatSyncStats,
 	execCommand,
 	runPytest,
+	capXdistArgs,
 	pytestPatternArgs,
 	PROJECT_ROOT,
 	BUILD_ROOT,
@@ -1630,7 +1631,8 @@ function makeRocketlibPythonTestAction(options = {}) {
 					typeof options.pytest === 'string'
 						? options.pytest.split(/\s+/).filter(Boolean)
 						: options.pytest.flatMap((o) => String(o).split(/\s+/).filter(Boolean));
-				extraArgs.push(...tokens);
+				// A worker count given there is held to MAX_TEST_WORKERS (scripts/lib/test-workers.js)
+				extraArgs.push(...capXdistArgs(tokens));
 			}
 			// --pytest-pattern goes last, so it wins over a -k given through --pytest
 			extraArgs.push(...pytestPatternArgs(options));

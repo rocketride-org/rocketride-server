@@ -102,7 +102,7 @@ class _LaneGlobal(DatabaseGlobalBase):
 
 
 class _DsnGlobal(_LaneGlobal):
-    """A node with a DSN of its own (db_clickhouse, rocketride_sql): SQLite here."""
+    """A node with a DSN of its own (db_clickhouse): SQLite here."""
 
     def _build_connection_url(self, params):
         """The SQLite DSN."""

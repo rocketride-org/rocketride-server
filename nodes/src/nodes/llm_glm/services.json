@@ -201,8 +201,8 @@
 	//		or China mainland, open.bigmodel.cn, each with its general API or its
 	//		GLM Coding Plan API; the region's origin carries the API path). The
 	//		node's config names none and holds no key: each level (a person, a team, the workspace)
-	//		chooses a connection for the node, and the egress proxy writes its
-	//		key into each request it sends to that region. The node reaches only
+	//		chooses a connection for the node, and the node fetches its key when
+	//		the pipeline starts. The node reaches only
 	//		the Z.ai API: a GLM model on a server of your own belongs to
 	//		llm_openai_api with an OpenAI-compatible connection.
 	//

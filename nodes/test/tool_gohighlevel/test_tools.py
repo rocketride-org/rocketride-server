@@ -175,10 +175,8 @@ UID = uuid.uuid4().hex[:8]
 # ---------------------------------------------------------------------------
 # The session, and rate-limit pacing
 #
-# The node holds no token: in production its session reaches GoHighLevel through the
-# egress proxy, which writes the connection's token into each request. This suite has no
-# proxy, so the session it hands the node stands in for both: it calls GoHighLevel's own
-# host with the token in its headers.
+# The session this suite hands the node is the one IGlobal builds: GoHighLevel's own host
+# with the token in its headers, plus the pacing below.
 #
 # Measured on this credential: x-ratelimit-max 25 with
 # x-ratelimit-interval-milliseconds 10000, and a deliberately fired burst put the 429
@@ -188,7 +186,7 @@ UID = uuid.uuid4().hex[:8]
 # all paced too and nothing in the node changes behaviour.
 # ---------------------------------------------------------------------------
 
-#: GoHighLevel's one API host: what the connection type's origin is, and what the proxy reaches.
+#: GoHighLevel's one API host.
 GHL_API = 'https://services.leadconnectorhq.com'
 
 MIN_INTERVAL = 0.5
@@ -223,7 +221,7 @@ PACER = _Pacer(MIN_INTERVAL)
 
 
 class _LiveSession(requests.Session):
-    """The node's session for this suite: the token in its headers (the proxy's job), every request paced."""
+    """The node's session for this suite: the token in its headers, every request paced."""
 
     def __init__(self, token: str):
         super().__init__()
@@ -298,7 +296,7 @@ def _node(token: str = '', location: str = '', read_only: bool = False) -> IInst
     """A node instance wired to the live sub-account, with every tool group published."""
     instance = IInstance()
     state = IGlobal()
-    # The token goes in the session's headers, as the egress proxy would write it
+    # The token goes in the session's headers, as IGlobal puts it
     state.session = _LiveSession(token or TOKEN)
     state.base_url = GHL_API
     state.location_id = location or LOCATION

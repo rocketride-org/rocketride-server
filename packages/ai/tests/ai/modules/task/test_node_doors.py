@@ -250,10 +250,15 @@ async def test_a_named_team_is_shared_by_its_members(state):
 
 async def test_each_scope_word_reaches_its_pool(state):
     engine = _Engine({'c1': (PLAY, ALICE)})
-    for word, owner in (('@me', '=user/alice'), ('@team', '=team/team-ops'), ('@org', '=org/org-1')):
+    for word, owner in (
+        ('@me', '=user/alice'),
+        ('@team', '=team/team-ops'),
+        ('@org', '=org/org-1'),
+        ('=team/team-dev', '=team/team-dev'),
+    ):
         await _ask(engine, 'state.put', correlationId='c1', scope=word, key='w.k', value=word)
         assert await state.get(_key(owner, 'w.k')) == f'"{word}"'
-    for word in ('=team/team-dev', '@spec', '@public', 'team', '@Sales'):
+    for word in ('=team/team-sales', '=user/alice', '@spec', '@public', 'team', '@Sales'):
         with pytest.raises(RuntimeError, match='state.put: '):
             await _ask(engine, 'state.put', correlationId='c1', scope=word, key='w.k', value=1)
 
@@ -571,7 +576,7 @@ ESCAPES = [
     '@team/@org/x.txt',
     '@team/=org/org-1/x.txt',
     '@team/@team/x.txt',
-    '=team/team-dev/x.txt',
+    '=team/team-sales/x.txt',  # not a team of Alice's (=team/<tid> of her own is a scope word)
     '=user/bob/x.txt',
     '=org/org-1/x.txt',
     '@spec/x.txt',

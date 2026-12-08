@@ -216,16 +216,14 @@ credential (`db_mariadb` a `mariadb` one), so the password lives in an
 **Agent Connections** connection of that type, kept encrypted in the server's
 keyring: add one in Settings → Agent Connections with the server's host, port,
 user and password and the databases it may open, then choose it for the node
-(for yourself, your team or the workspace). The node logs in through the egress
-proxy: it opens its connections to the proxy's MySQL (or MariaDB) listener with
-a login naming the run and the node and no password of its own, and the proxy
-logs in to the server with the connection's user and password, so the node
-never holds the database password.
+(for yourself, your team or the workspace). The node fetches the connection when
+the pipeline starts and logs in to the server with its user and password, and
+its TLS settings and certificates.
 
-The connection must allow the node's database, and the proxy checks it at
-login only. After the login, `USE other_db` (or a statement naming
-`other_db.table`) is SQL the proxy does not parse, so it is not stopped there:
-the database user's own grants are the real boundary. Give the connection's
+The connection must allow the node's database, and the server checks it when
+the pipeline starts. After the login, `USE other_db` (or a statement naming
+`other_db.table`) is not stopped: the database user's own grants are the real
+boundary. Give the connection's
 user privileges on the databases the node may reach and no others. The node
 asks for the connection's write tier (it inserts rows); a connection with a
 separate read-only user gives that user only to a node that asks for reads.
@@ -240,20 +238,8 @@ instead.
 ## Limitations
 
 This node declares the `noremote` capability, so it cannot run in a remote
-execution environment. The server that runs the egress proxy needs network
-reachability to the MySQL server the connection names; the node itself reaches
-only the proxy.
-
-The login lane serves spawn engines only for now: the node logs in with its
-engine's per-launch token, which only a spawn engine sends. A Docker or
-Kubernetes engine cannot log in, whatever connection is chosen, until its
-egress-proxy wiring lands.
-
-The login lane speaks UTF-8 only, on both hops: a handshake whose character set
-and collation are not a utf8mb3 or utf8mb4 one is refused with error 1115
-(`The login lane speaks UTF-8 only: connect with charset utf8mb4`). The node's
-driver connects with utf8mb4, PyMySQL's default; a driver connecting through the
-lane any other way must use charset utf8mb4.
+execution environment. The engine needs network reachability to the MySQL
+server the connection names.
 
 ## Notes
 
@@ -336,13 +322,11 @@ closed after it.
 
 `services.mariadb.json` registers the same node as MariaDB (`db_mariadb://`);
 its tools carry the same bare names and its fields are MySQL's. It takes a
-`mariadb` connection instead of a `mysql` one. The proxy's MariaDB listener
-greets the node as MariaDB, so SQLAlchemy uses its `mariadb` dialect
-(`mariadb+pymysql`) and the MariaDB names of the session variables
-(`max_statement_time` for the generated-query time limit). The `dialect` tool
-answers `mysql` on both entries, since the SQL is MySQL's. Everything above
-holds for it, the login-only database check included. `COM_CHANGE_USER` is
-not supported through the proxy on either entry.
+`mariadb` connection instead of a `mysql` one, and SQLAlchemy uses its
+`mariadb` dialect (`mariadb+pymysql`) and the MariaDB names of the session
+variables (`max_statement_time` for the generated-query time limit). The
+`dialect` tool answers `mysql` on both entries, since the SQL is MySQL's.
+Everything above holds for it.
 
 ## Upstream docs
 

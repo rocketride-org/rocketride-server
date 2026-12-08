@@ -24,9 +24,9 @@
 """
 Crustdata tool node - global (shared) state.
 
-Holds the control's HTTP client on the node's Crustdata connection. The
-default page size is each call's setting. Tool logic lives on IInstance via
-@tool_function.
+Holds the control's HTTP client, built from the key of the node's Crustdata
+connection. The default page size is each call's setting. Tool logic lives on
+IInstance via @tool_function.
 """
 
 from __future__ import annotations
@@ -37,34 +37,21 @@ import httpx
 
 from rocketlib import IGlobalBase
 
-from ai.egress.client import http_client
+#: Crustdata's API.
+CRUSTDATA_API_URL = 'https://api.crustdata.com'
 
 
 class IGlobal(IGlobalBase):
-    """
-    Global state for tool_crustdata.
-
-    The node holds no key: its service declares a ``crustdata`` credential,
-    so the server resolves the connection its caller's levels chose, and the
-    client reaches Crustdata through the egress proxy, which writes the
-    connection's key into each request.
-    """
+    """Global state for tool_crustdata: the HTTP client on the key of the node's ``crustdata`` connection."""
 
     client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        """
-        Build the control's HTTP client on the node's connection at the egress proxy.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
-
-        # The client's base URL is Crustdata's API at the proxy, and its hook
-        # adds the label and the engine's token to each request
-        self.client = http_client(credential)
+        """Fetch the node's Crustdata connection and build the control's HTTP client from its key."""
+        creds = self.server.credentials('crustdata')
+        self.client = httpx.Client(
+            trust_env=False, base_url=CRUSTDATA_API_URL, headers={'authorization': f'Bearer {creds.fields["apikey"]}'}
+        )
 
     def endGlobal(self) -> None:
         """Close the control's HTTP client and let it go."""

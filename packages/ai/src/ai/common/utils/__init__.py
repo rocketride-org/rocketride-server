@@ -31,6 +31,9 @@ Public surface:
 - ``resolve_public_addresses``, ``pinned_session`` — DNS-pinned HTTP to
   public hosts only (no rebinding gap); ``HostResolutionError`` marks a host
   that did not resolve.
+- ``clients_ignore_the_environment`` — hold the httpx clients a driver builds
+  for itself to the node's connection: no proxy and no trust root from the
+  engine's environment.
 - ``url_matches_pattern``, ``check_allow_pattern`` — fail-closed URL
   allow-list regexes that must pin the scheme and host;
   ``canonicalize_url``, ``url_has_dot_segments`` — the URL form to match
@@ -40,7 +43,7 @@ Implementations live in submodules (``string_utils``, ``content_blocks``,
 ``tool_args``,
 ``config_utils``, ``agent_tools``, ``file_utils``, ``cuda_utils``, ``hardware``,
 ``http_retry``, ``image_utils``, ``url_utils``, ``process_hooks``,
-``pinned_http``, ``url_policy``); this package re-exports them so
+``pinned_http``, ``no_env_http``, ``url_policy``); this package re-exports them so
 the canonical import path is ``from ai.common.utils import <name>``.
 """
 
@@ -59,6 +62,7 @@ from .image_utils import (
     matched_quality,
     source_quality,
 )
+from .no_env_http import clients_ignore_the_environment
 from .pinned_http import HostResolutionError, pinned_session, resolve_public_addresses
 from .process_hooks import register_debugger_thread, stub_matplotlib_pyplot
 from .string_utils import safe_str
@@ -85,6 +89,7 @@ __all__ = [
     'check_allow_pattern',
     'colorize_depth',
     'check_hardware',
+    'clients_ignore_the_environment',
     'config_int',
     'decode_data_url',
     'flatten_content_blocks',

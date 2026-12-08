@@ -43,33 +43,21 @@ The node has no `apikey` field and holds no key. Its service declares a `notion`
 credential, so the secret is the one held by an **Agent Connections** connection of the
 Notion type: create an internal integration at <https://www.notion.so/my-integrations>,
 add a Notion connection in Settings → Agent Connections with its secret, then choose it
-for the node (for yourself, your team or the workspace). The node reaches Notion through
-the egress proxy, which writes the connection's secret into the `Authorization` header
-(`Bearer <secret>`) of each request; the node's requests carry no key (it still sends
-`Notion-Version` itself), and `ROCKETRIDE_NOTION_APIKEY` and `NOTION_API_KEY` are not
-read. A pipeline started with no connection chosen for the node is refused with
+for the node (for yourself, your team or the workspace). The node fetches its key when
+the pipeline starts; `ROCKETRIDE_NOTION_APIKEY` and `NOTION_API_KEY` are not read. A pipeline started with no connection chosen for the node is refused with
 `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
 connections existed still opens: the `apikey` it stored is dropped, with a warning, when
 it is converted.
 
 The connection allows exactly the calls the eight tools make: `POST /v1/search`, `GET`
 of a database, a data source or a page, `POST` of a data source query, `POST /v1/pages`,
-`PATCH` of a page, and `GET` and `PATCH` of a block's children. A request the egress proxy
-refuses itself (a call the connection does not allow, Notion unreachable from the
-server) fails as `Notion request refused by the egress proxy: <reason>`, the proxy's own
-sentence, which names the connection's type and what was refused, never the key or the
-proxy's address. A key Notion refuses (HTTP 401) fails as `Notion: Notion refused the
+`PATCH` of a page, and `GET` and `PATCH` of a block's children. A key Notion refuses (HTTP 401) fails as `Notion: Notion refused the
 key: check the connection chosen for this node in Agent Connections`, and a call that
 gets no answer as `Notion: could not reach Notion (timed out | TLS refused |
 unreachable): check the connection chosen for this node in Agent Connections`. Any
 other failure is Notion's own code and message (or its whole body, when it is not
 Notion's JSON), passed through the shared provider-message sanitizer: no URL, host or
 key, one line of at most 300 characters.
-
-The node no longer honours `HTTPS_PROXY` or `NO_PROXY` in the engine's environment (its
-old `requests` calls did): its requests go to the egress proxy only. An operator's
-outbound proxy is the egress proxy's setting now, read from the RocketRide server's own
-environment.
 
 Access is granted per page, not per scope: an integration sees only the pages and databases explicitly shared with it from a page's connection menu, and sharing a page also shares everything nested beneath it. A search that returns nothing usually means nothing has been shared yet.
 

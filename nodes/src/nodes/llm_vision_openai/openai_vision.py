@@ -27,33 +27,28 @@ from depends import depends  # type: ignore
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
-from ai.common.egress_chat import EgressChat
-from ai.egress.client import PLACEHOLDER_KEY, Credential
-from ai.egress.sdk import sdk_http_client
 from rocketlib import warning
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
-import httpx
 import openai as openai_sdk
 
 
-class Chat(EgressChat, ChatBase):
+class Chat(ChatBase):
     """
     OpenAI Vision chat for general-purpose image analysis.
 
     The model and its context window are the call's (``self.call``, which
     ``ChatBase.calling`` publishes for the request): one chat serves every
-    call of its control. The chat holds no key: every request goes to the
-    egress proxy for the node's connection with a placeholder key, and the
-    proxy writes the connection's own key in.
+    call of its control. Each attempt builds its own OpenAI client from the
+    connection's key and closes it when its request ends.
     """
 
-    def __init__(
-        self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential, process: Any
-    ):
+    _api_key: str = ''
+
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str, process: Any):
         """
         Initialize the OpenAI Vision chat instance.
 
@@ -61,9 +56,7 @@ class Chat(EgressChat, ChatBase):
             provider: The node's logical type.
             connConfig: The control's resolved configuration.
             bag: The endpoint bag.
-            credential: The node's connection at the egress proxy
-                (``self.server.credential()`` in the IGlobal); its ``url``
-                already ends in the type's ``/v1``.
+            apikey: The key of the node's OpenAI connection, fetched by the IGlobal.
             process: The IGlobal's ``self.process``.
         """
         super().__init__(provider, connConfig, bag)
@@ -71,21 +64,7 @@ class Chat(EgressChat, ChatBase):
         # The IGlobal's self.process: each request's inference thread is started through it
         self._process = process
 
-        # The connection at the proxy. Each attempt builds its own egress
-        # clients on it (see chat), so the chat keeps no client of its own
-        self._credential = credential
-
-    def _attempt_client(self) -> httpx.Client:
-        """
-        The egress client one attempt sends through: the sync client alone.
-
-        The node calls the SDK synchronously on its worker thread, so an async
-        client would only be built to be thrown away unclosed.
-
-        Returns:
-            A client with the proxy's hooks, which the attempt's thread closes.
-        """
-        return sdk_http_client(self._credential)
+        self._api_key = apikey
 
     def getTokens(self, value: str) -> int:
         """Approximate token count (4 chars per token heuristic)."""
@@ -175,18 +154,13 @@ class Chat(EgressChat, ChatBase):
                 exc = [None]
 
                 def _invoke():
-                    # Fresh client per attempt, on an egress client of its own — avoids exhausting
-                    # a shared HTTP connection pool when daemon threads from prior timed-out
-                    # attempts are still running; the thread closes it when its request ends
-                    http_client = self._attempt_client()
+                    # Fresh client per attempt — avoids exhausting a shared HTTP connection pool
+                    # when daemon threads from prior timed-out attempts are still running; the
+                    # thread closes it when its request ends
+                    client = openai_sdk.OpenAI(
+                        api_key=self._api_key, base_url='https://api.openai.com/v1', max_retries=0
+                    )
                     try:
-                        client = openai_sdk.OpenAI(
-                            base_url=self._credential.url,
-                            api_key=PLACEHOLDER_KEY,
-                            http_client=http_client,
-                            max_retries=0,
-                        )
-
                         content = [
                             {
                                 'type': 'image_url',
@@ -211,7 +185,7 @@ class Chat(EgressChat, ChatBase):
                     except Exception as e:
                         exc[0] = e
                     finally:
-                        http_client.close()
+                        client.close()
 
                 t = self._process.thread(_invoke, daemon=True)
                 t.join(timeout=hard_timeout)

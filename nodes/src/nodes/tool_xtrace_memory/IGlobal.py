@@ -10,12 +10,7 @@ Holds the control's HTTP client on the node's xTrace connection. The two
 instance tools reuse it; the default memory scope and the ingest/recall
 options are each call's settings (``IInstance._call_options``).
 
-The node holds no key, no org id and no endpoint: its service declares an
-``xtrace`` credential, so the server resolves the connection the caller's
-levels chose, and the client reaches xTrace through the egress proxy, which
-sends each request to the connection's endpoint (its region, production or
-staging, or its custom endpoint: another deployment) and writes the connection's key into
-``x-api-key`` and its org id into ``X-Org-Id``.
+The node fetches its key, org id and endpoint when the pipeline starts.
 """
 
 from __future__ import annotations
@@ -26,7 +21,11 @@ import httpx
 
 from rocketlib import IGlobalBase
 
-from ai.egress.client import http_client
+#: xTrace's regions; a connection's custom endpoint is used in their place
+XTRACE_REGIONS = {
+    'production': 'https://api.production.xtrace.ai',
+    'staging': 'https://api.staging.xtrace.ai',
+}
 
 
 class IGlobal(IGlobalBase):
@@ -36,25 +35,26 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self) -> None:
         """
-        Build the control's HTTP client on the node's connection at the egress proxy.
+        Fetch the node's xTrace connection and build the HTTP client from its fields.
 
         Raises:
             ConfigError: The stored config does not fit the schema (an ingest
                 timeout or recall limit out of range, a recall mode not listed).
-            GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         # The resolved config, read first and only for its check: a stored value
         # off the schema stops the node at start, as it did before the connection
         self.config
 
-        # The connection's URL and label at the proxy; no key or org id is in either
-        credential = self.server.credential()
-
-        # The client's base URL is the connection's xTrace endpoint at the proxy
-        # (the type has no clientBase: the calls name /v1/...), and its hook
-        # adds the label and the engine's token to each request. Each request
-        # sends its own timeout (IInstance._REQUEST_TIMEOUT)
-        self.client = http_client(credential)
+        # The key and org id go on every request; each request sends its own
+        # timeout (IInstance._REQUEST_TIMEOUT)
+        creds = self.server.credentials('xtrace')
+        fields = creds.fields
+        base_url = fields.get('customEndpoint') or XTRACE_REGIONS[fields.get('region') or 'production']
+        self.client = httpx.Client(
+            trust_env=False,
+            base_url=base_url.rstrip('/'),
+            headers={'x-api-key': fields['apikey'], 'X-Org-Id': fields['orgId']},
+        )
 
     def endGlobal(self) -> None:
         """Close the control's HTTP client and let it go."""

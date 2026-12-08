@@ -9,7 +9,7 @@
 	"prefix": "v0",
 	"icon": "vercel.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_v0",
-	"description": ["A component that connects to Vercel's v0 API to generate React + Tailwind CSS UI ", "components from natural-language prompts. Supports generate_ui (create a new component ", "from a description) and refine_ui (iterate on a previous generation with follow-up ", "instructions). Experimental: API availability and behavior may change. ", "The API key is the node's v0 connection's (Agent Connections), which the egress proxy writes into each request."],
+	"description": ["A component that connects to Vercel's v0 API to generate React + Tailwind CSS UI ", "components from natural-language prompts. Supports generate_ui (create a new component ", "from a description) and refine_ui (iterate on a previous generation with follow-up ", "instructions). Experimental: API availability and behavior may change. ", "The API key is the node's v0 connection's (Agent Connections), fetched when the pipeline starts."],
 	"tile": ["Tool: v0 UI Generation"],
 	"lanes": {},
 	//
@@ -25,8 +25,8 @@
 	//		connection of the shared "v0" type (core/services.credentials.json),
 	//		which holds the API key. The node's config names none and holds no
 	//		key: each level (a person, a team, the workspace) chooses a
-	//		connection for the node, and the egress proxy writes its key into
-	//		each request.
+	//		connection for the node, and the node fetches its key when the
+	//		pipeline starts.
 	//
 	"credentials": { "type": "v0" },
 	"legacy": {
