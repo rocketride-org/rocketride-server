@@ -256,7 +256,13 @@ same fields, defined the same and listed in the same order, and the same
 label, description and `"oneOf"` groups. Nothing is merged: the engine refuses
 two forms of one type that differ in any of these, naming both nodes and how
 they differ. Write the label and description out in each form: a form without
-a label takes its node's title, which differs between nodes. A node the server
+a label takes its node's title, which differs between nodes. Two such forms
+among the folders the engine walks stop the engine's start, and with it the
+server's: the message names both folders. This is wider than before: a folder
+on disk declaring a shipped type with no label, with one more field, or with
+its fields in another order used to be merged into the type, and now stops the
+start. An operator removes or corrects the folder the message names (an
+unmarked folder an earlier install left in `nodes/` included). A node the server
 does not carry (one the node index serves) is held to the form of the server's
 own nodes of its type: one whose form differs is refused, and only that node
 is unavailable. A

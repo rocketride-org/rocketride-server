@@ -413,8 +413,13 @@ static Text formLabel(const IServices::ServiceDefinition &def) {
 ///		The form the first node of the type gave
 ///	@param[in] form
 ///		This node's resolved form
+///	@param[in] firstName
+///		Who gave the first form, named when it holds a field the other lacks
+///	@param[in] formName
+///		Who gave this one, named the same way
 //-------------------------------------------------------------------------
-static Text formDifference(const json::Value &first, const json::Value &form) {
+static Text formDifference(const json::Value &first, const json::Value &form,
+                           const Text &firstName, const Text &formName) {
     const auto keyOf = [](const json::Value &field) {
         const auto path = field.lookup<Text>("path");
         return path.empty() ? field.lookup<Text>("name") : path;
@@ -429,13 +434,13 @@ static Text formDifference(const json::Value &first, const json::Value &form) {
     for (const auto &field : theirs) {
         const auto key = keyOf(field);
         const auto *same = find(ours, key);
-        if (!same) return _ts("the field \"", key, "\" is in one of them only");
+        if (!same) return _ts("the field \"", key, "\" is only in ", firstName);
         if (!(*same == field))
             return _ts("it defines the field \"", key, "\" differently");
     }
     for (const auto &field : ours)
         if (!find(theirs, keyOf(field)))
-            return _ts("the field \"", keyOf(field), "\" is in one of them only");
+            return _ts("the field \"", keyOf(field), "\" is only in ", formName);
     for (json::ArrayIndex index = 0; index < theirs.size(); ++index)
         if (keyOf(theirs[index]) != keyOf(ours[index]))
             return "its fields are listed in another order";
@@ -2625,7 +2630,7 @@ ErrorOr<IServices::CredentialTypes> IServices::settleCallTypes(
                 continue;
             }
         }
-        if (const auto difference = formDifference(found->second.schema, *form);
+        if (const auto difference = formDifference(found->second.schema, *form, firsts[name], who);
             !difference.empty())
             return formsDiffer(name, difference, firsts[name], who);
     }
@@ -2726,7 +2731,9 @@ Error IServices::settleCredentialTypes(Scan &scan) {
         const auto found = settled.find(name);
         if (found == settled.end())
             settled.emplace(name, CredentialType{_mv(*resolved), def.definitionPath});
-        else if (const auto difference = formDifference(found->second.schema, *resolved);
+        else if (const auto difference =
+                     formDifference(found->second.schema, *resolved, _ts(found->second.definitionPath),
+                                    describeService(def));
                  !difference.empty())
             return formsDiffer(name, difference, _ts(found->second.definitionPath),
                                describeService(def));

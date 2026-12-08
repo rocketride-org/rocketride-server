@@ -427,7 +427,7 @@ def resolve_field(spec, local: dict, shared: dict, prefix: str = '') -> dict:
 
 
 def _key(field: dict) -> str:
-    """What the engine keys a form's field by when it merges two forms: its path, else its name."""
+    """What the engine keys a form's field by when it compares two forms: its path, else its name."""
     return str(field.get('path') or field.get('name') or '')
 
 
@@ -743,11 +743,10 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
                     )
                 )
 
-    # Two files of one type must offer the same form. The engine merges every node's form of a type
-    # and refuses a field two of them define differently, comparing the whole resolved field, its
-    # description included; this rule compares that, and more: the label and the description, of
-    # which the engine keeps the first, and the set of fields, of which it takes the union, since a
-    # person adding one connection should see one form whichever node asked for it. Each field is
+    # Two files of one type must offer the same form. The engine refuses two forms of one type that
+    # differ in any way (the fields, each compared whole once resolved, its description included,
+    # their order, the label, the description, the oneOf groups), and a pair on disk stops its
+    # start; this rule says so before a build does, file by file. Each field is
     # compared as it resolves today (the central file's definitions laid under the file's own) and
     # as it will once that file is gone. What a node asks of its own connection is not the form:
     # "scopes" is what that node reaches, "needs" what its database must hold, "when" and "matches"
@@ -764,7 +763,7 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
         if set(earlier['fields'][0]) != set(after):
             differs.append('the fields it offers')
         elif list(earlier['fields'][0]) != list(after):
-            # The engine keeps the first declarer's order, and which file is first differs between installs
+            # The engine refuses another order, as it refuses any other difference
             differs.append('the order of its fields')
         for theirs, mine in zip(earlier['fields'], form['fields']):
             for key in theirs:

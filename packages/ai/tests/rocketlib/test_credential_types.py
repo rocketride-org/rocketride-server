@@ -229,21 +229,35 @@ def test_the_served_nodes_of_a_type_the_engine_carries_settle_with_it_for_the_ca
     assert _types(served)['openai'] == _types()['openai']
 
 
-@pytest.mark.parametrize(
-    'change, how',
-    [
-        # A form that only left a field out was taken before, so a served node and a walked one held two forms
-        (lambda fields: fields[:-1], 'the field "caCertificate" is in one of them only'),
-        (lambda fields: list(reversed(fields)), 'its fields are listed in another order'),
-    ],
-)
-def test_a_served_node_whose_form_is_not_its_types_form_is_refused_naming_how(change, how):
-    """One form per type: a served copy of the qdrant node whose form leaves out a field, or reorders them, is refused."""
+def test_a_served_node_whose_form_leaves_out_a_field_of_its_type_is_refused_naming_the_node_that_has_it():
+    """
+    One form per type: a served copy of the qdrant node whose form leaves out its last field is refused.
+
+    A form that only left a field out was taken before, so a served node and a walked one held two forms.
+    The refusal names the walked node, the one that has the field.
+    """
     copy = _served_copy('qdrant', 'types_qdrant_other')
-    copy['credentials']['properties'] = change(copy['credentials']['properties'])
+    listed = copy['credentials']['properties']
+    last = listed[-1]
+    # The field's name as the engine keys it: the specifier's last dotted part (a name, or a {base} or inline field)
+    spec = last if isinstance(last, str) else (last.get('name') or last['base'])
+    name = spec.split('.')[-1]
+    copy['credentials']['properties'] = listed[:-1]
     with pytest.raises(Exception, match='every node of a type declares the same form') as refused:
         getCredentialTypes([copy])
-    assert how in str(refused.value)
+    text = str(refused.value)
+    marker = f'the field "{name}" is only in '
+    assert marker in text
+    holder = text.split(marker, 1)[1].split(')', 1)[0]
+    assert 'store_qdrant' in holder and 'types_qdrant_other' not in holder
+
+
+def test_a_served_node_whose_form_lists_its_types_fields_in_another_order_is_refused():
+    copy = _served_copy('qdrant', 'types_qdrant_other')
+    copy['credentials']['properties'] = list(reversed(copy['credentials']['properties']))
+    with pytest.raises(Exception, match='every node of a type declares the same form') as refused:
+        getCredentialTypes([copy])
+    assert 'its fields are listed in another order' in str(refused.value)
 
 
 def test_a_custom_service_whose_form_defines_a_field_otherwise_refuses_the_call_naming_it():

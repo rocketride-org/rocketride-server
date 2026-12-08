@@ -980,24 +980,31 @@ TEST_CASE("store::Services::credentialTypes") {
             const char *a;
             const char *b;
             const char *how;
+            // For a field one form lacks: the folder of the node that has it, named after "is only in"
+            const char *holder;
         };
         const std::vector<Case> cases{
             {"field-one-only", R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url", "fxf.key"] })js",
              R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url", "fxf.region"] })js",
-             "the field \"key\" is in one of them only"},
+             "the field \"key\" is only in ", "fx_da"},
             {"field-added", R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url"] })js",
              R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url", "fxf.key"] })js",
-             "the field \"key\" is in one of them only"},
+             "the field \"key\" is only in ", "fx_db"},
             {"order", R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url", "fxf.key"] })js",
              R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.key", "fxf.url"] })js",
-             "its fields are listed in another order"},
+             "its fields are listed in another order", nullptr},
             {"label", R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url"] })js",
-             R"js({ "type": "fxdiff", "label": "M", "properties": ["fxf.url"] })js", "its label differs"},
+             R"js({ "type": "fxdiff", "label": "M", "properties": ["fxf.url"] })js", "its label differs", nullptr},
             // No label written: each takes its node's title, and the titles differ
             {"label-from-title", R"js({ "type": "fxdiff", "properties": ["fxf.url"] })js",
-             R"js({ "type": "fxdiff", "properties": ["fxf.url"] })js", "its label differs"},
+             R"js({ "type": "fxdiff", "properties": ["fxf.url"] })js", "its label differs", nullptr},
             {"description", R"js({ "type": "fxdiff", "label": "L", "description": "D", "properties": ["fxf.url"] })js",
-             R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url"] })js", "its description differs"}};
+             R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url"] })js", "its description differs", nullptr},
+            // oneOf groups in one form and none in the other
+            {"oneof-one-only",
+             R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.key", "fxf.region"], "oneOf": [["key"], ["region"]] })js",
+             R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.key", "fxf.region"] })js",
+             "its \"oneOf\" groups differ", nullptr}};
         for (const auto &one : cases) {
             INFO(one.name);
             const auto root = writeFixture(
@@ -1007,6 +1014,16 @@ TEST_CASE("store::Services::credentialTypes") {
             const auto ccode = IServices::loadServices(root, (Text) "*");
             REQUIRE_ERROR(ccode, Ec::InvalidParam, "The credential type fxdiff is declared one way in");
             CHECK(refusal(ccode).contains(one.how));
+            if (one.holder) {
+                // The node named after "is only in" is the one that has the field, not the other
+                const auto text = refusal(ccode);
+                const auto at = text.find(one.how);
+                REQUIRE(at != Text::npos);
+                // Up to the closing parenthesis: the holder's path alone
+                const Text named{text.substr(at + std::strlen(one.how), text.find(')', at) - at - std::strlen(one.how))};
+                CHECK(named.contains(one.holder));
+                CHECK_FALSE(named.contains(Text{one.holder} == "fx_da" ? "fx_db" : "fx_da"));
+            }
             CHECK(refusal(ccode).contains("fx_da"));
             CHECK(refusal(ccode).contains("fx_db"));
             CHECK(refusal(ccode).contains("every node of a type declares the same form"));
@@ -1319,7 +1336,7 @@ TEST_CASE("store::Services::credentialTypes") {
             customList({customForm("fxcalla", "Fx Cmp", block(a, "fxcalledapart").c_str()),
                         customForm("fxcallb", "Fx Cmp B", block(b, "fxcalledapart").c_str())}));
         REQUIRE_FALSE(call);
-        for (const auto *how : {"the field \"key\" is in one of them only", "every node of a type declares the same form"}) {
+        for (const auto *how : {"the field \"key\" is only in ", "every node of a type declares the same form"}) {
             INFO(how);
             CHECK(refusal(walk).contains(how));
             CHECK(refusal(call.ccode()).contains(how));
@@ -1362,13 +1379,13 @@ TEST_CASE("store::Services::credentialTypes") {
         auto added = IServices::withCustomServices(
             customList({customForm("fxmixa", "Fx Mix A", typedForm(region, "fxmixed").c_str())}));
         REQUIRE_FALSE(added);
-        CHECK(refusal(added.ccode()).contains("the field \"key\" is in one of them only"));
+        CHECK(refusal(added.ccode()).contains("the field \"key\" is only in "));
         CHECK(refusal(added.ccode()).contains("fxmixa"));
         CHECK(refusal(added.ccode()).contains("fx_mixb"));
         auto lacking = IServices::withCustomServices(customList({customForm(
             "fxmixa", "Fx Mix A", R"js({ "type": "fxmixed", "label": "Fx Mix", "properties": ["fxf.url"] })js")}));
         REQUIRE_FALSE(lacking);
-        CHECK(refusal(lacking.ccode()).contains("the field \"key\" is in one of them only"));
+        CHECK(refusal(lacking.ccode()).contains("the field \"key\" is only in "));
 
         // So is one with another label, or the same fields in another order
         auto relabelled = IServices::withCustomServices(customList({customForm(
@@ -1384,6 +1401,38 @@ TEST_CASE("store::Services::credentialTypes") {
 
         // The registered type is as it was
         CHECK(credentialTypes()["fxmixed"] == registered);
+    }
+
+    SECTION("a call's form that differs from the registered one only in its description or its oneOf groups is refused; an equal call right after is taken") {
+        const auto form = R"js({ "type": "fxdsc", "label": "Fx Dsc", "properties": ["fxf.key", "fxf.region"],
+            "oneOf": [["key"], ["region"]] })js";
+        const auto carried =
+            writeFixture("credential-forms-dsc", {{"fx_dsc/services.json", formNode("fxdscreg", "Fx Dsc", form)}});
+        loadFixture(carried);
+        const auto registered = credentialTypes()["fxdsc"];
+
+        // Only the description differs
+        auto described = IServices::withCustomServices(customList({customForm(
+            "fxdsccall", "Fx Dsc Call",
+            R"js({ "type": "fxdsc", "label": "Fx Dsc", "description": "Another.", "properties": ["fxf.key", "fxf.region"],
+                "oneOf": [["key"], ["region"]] })js")}));
+        REQUIRE_FALSE(described);
+        CHECK(refusal(described.ccode()).contains("its description differs"));
+
+        // Only the oneOf groups differ (none)
+        auto ungrouped = IServices::withCustomServices(customList({customForm(
+            "fxdsccall", "Fx Dsc Call",
+            R"js({ "type": "fxdsc", "label": "Fx Dsc", "properties": ["fxf.key", "fxf.region"] })js")}));
+        REQUIRE_FALSE(ungrouped);
+        CHECK(refusal(ungrouped.ccode()).contains("its \"oneOf\" groups differ"));
+
+        // A refused call leaves nothing behind: the equal form right after is taken, and the type is the registered one
+        {
+            auto equal = IServices::withCustomServices(customList({customForm("fxdsccall", "Fx Dsc Call", form)}));
+            REQUIRE_NO_ERROR(equal);
+            CHECK(credentialTypes()["fxdsc"] == registered);
+        }
+        CHECK(credentialTypes()["fxdsc"] == registered);
     }
 
     SECTION("a field two declarers define differently refuses the call, naming it") {
