@@ -201,6 +201,41 @@ class TestValidateCli:
         out = capsys.readouterr().out
         assert 'Invalid JSON' in out
 
+    async def test_a_file_carrying_infinity_is_refused_and_never_reaches_the_server(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """``NaN``, ``Infinity`` and ``-Infinity`` are not JSON, and this validator said they were.
+
+        Python's json accepts all three by default, so a pipeline carrying one validated here and
+        then behaved differently -- or failed outright -- wherever it was read by anything stricter,
+        the server included. A validator that accepts what the rest of the system rejects is worse
+        than no validator: it tells you the file is fine on the way to the failure.
+
+        Each of the three is checked, because ``parse_constant`` is one hook for all three and a
+        refusal written for one name would look exactly like this for the others.
+        """
+        for spelling in ('Infinity', '-Infinity', 'NaN'):
+            bad = tmp_path / f'{spelling.strip("-").lower()}.pipe'
+            bad.write_text('{"components": [], "timeout": ' + spelling + '}', encoding='utf-8')
+            fake = FakeClient()
+
+            exit_code = await run_cli(monkeypatch, fake, [str(bad)])
+
+            assert exit_code == 2, f'{spelling} was accepted'
+            assert fake.validate_calls == [], f'{spelling} was sent to the server'
+            assert not fake.connected, f'{spelling} opened a connection'
+            out = capsys.readouterr().out
+            assert 'Invalid JSON' in out and spelling in out, out
+
+        # The control: a file whose numbers are ordinary JSON still reaches the server, or the
+        # refusal above would be indistinguishable from a validator that refuses everything.
+        good = tmp_path / 'good.pipe'
+        good.write_text(json.dumps({**VALID_PIPELINE, 'timeout': 30}), encoding='utf-8')
+        fake = FakeClient(results=[CLEAN_RESULT])
+
+        assert await run_cli(monkeypatch, fake, [str(good)]) == 0
+        assert len(fake.validate_calls) == 1
+
     async def test_unparseable_file_with_valid_file_exits_1(self, monkeypatch, capsys, tmp_path):
         broken = tmp_path / 'broken.pipe'
         broken.write_text('{ not valid json', encoding='utf-8')
