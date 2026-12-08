@@ -619,7 +619,7 @@ async def test_a_stop_never_waits_on_a_release_that_hangs(catalog, engines, monk
     await _start(ts, _other())
     gate = asyncio.Event()
 
-    async def hang(self, global_key):
+    async def hang(self, control_id, global_key=None):
         await gate.wait()
         return True
 
