@@ -100,8 +100,13 @@ def _start() -> None:
         # resolved schema a server-side lookup needs before the node is unpacked. The internal ones
         # are asked for too: a pipeline names them like any other (`response`), and the listing a UI
         # gets leaves them out
+        offered = set(nodes)
         schemas = _schemas_of(_listed(nodes, providers, definitions), definitions)
-        _replace_stale(index)
+        refused = offered - set(nodes)
+        # A node that imports a refused one cannot run either: it is left out too, naming why
+        _drop_dependents(index, nodes, providers, definitions, refused)
+        # A refused node's package never replaces a copy on disk: the next start would load what this one refused
+        _replace_stale(index, refused)
     except Exception as e:
         warning(
             f'NODE_REGISTRY_UNAVAILABLE: the node index could not be used ({e}); only the nodes the server carries are '
@@ -233,14 +238,54 @@ def _served(index: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str], Dict
     return nodes, providers, definitions
 
 
-def _replace_stale(index: Dict[str, Any]) -> None:
+def _drop_dependents(
+    index: Dict[str, Any],
+    nodes: Dict[str, Any],
+    providers: Dict[str, str],
+    definitions: Dict[str, Any],
+    refused: Set[str],
+) -> None:
+    """
+    Leave out each served node that imports a refused one, directly or through another, with a warning naming it.
+
+    A node's requires are placed with it (place); one that is refused is never placed, so a node that
+    imports it would start without its code. refused grows with each node left out here.
+
+    Args:
+        index: The node index.
+        nodes: The served nodes, name -> index entry; a node left out is removed.
+        providers: Provider -> node name; its providers are removed.
+        definitions: Provider -> definition; its definitions are removed.
+        refused: The names refused so far.
+    """
+    changed = True
+    while changed:
+        changed = False
+        for name in sorted(nodes):
+            missing = sorted(set(index['nodes'].get(name, {}).get('requires') or ()) & refused)
+            if not missing:
+                continue
+            warning(f'NODE_REFUSED: {name} is not served: it imports {", ".join(missing)}, which is not served')
+            refused.add(name)
+            del nodes[name]
+            for provider in [provider for provider, owner in providers.items() if owner == name]:
+                providers.pop(provider, None)
+                definitions.pop(provider, None)
+            changed = True
+
+
+def _replace_stale(index: Dict[str, Any], refused: Iterable[str] = ()) -> None:
     """Replace the copies an earlier release unpacked into nodes/ with this index's, so the next run loads them.
 
     The engine's start-up scan does not load a folder whose digest this index does not name: such a node is
     served from this release's definition, and its folder is replaced here, so the engines started from now
     on load this release's code. A copy of a node this index no longer lists is named, so it can be deleted.
     """
+    refused = set(refused)
     for name, entry in index['nodes'].items():
+        # A node the engine refused in this start is never written over a copy on disk
+        if name in refused:
+            continue
         folder = os.path.join(node_release.nodes_dir(), name)
         # None: the server's own folder, or nothing there
         old = node_packages.digest_of(folder)
@@ -250,6 +295,8 @@ def _replace_stale(index: Dict[str, Any]) -> None:
             with _unpacking:
                 # The new copy may import a node not on disk, which no pipeline naming this one would place
                 for other in _with_requires([name], index['nodes']):
+                    if other in refused:
+                        continue
                     sha256 = index['nodes'][other]['sha256']
                     path = os.path.join(node_release.nodes_dir(), other)
                     on_disk = node_packages.digest_of(path)

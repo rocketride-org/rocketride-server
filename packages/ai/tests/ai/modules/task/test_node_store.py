@@ -391,6 +391,54 @@ def test_a_pipeline_naming_a_node_whose_folder_is_another_releases_gets_this_rel
     assert server['unpacked'] == [('llm_x', b'llm_x:x', 'x', server['nodes'])]
 
 
+def _refusing(server, monkeypatch, bad: str) -> None:
+    """The engine refuses every call naming ``bad``'s protocol, and takes every other."""
+
+    def engine(custom, internal):
+        server['parsed'].append([definition['protocol'] for definition in custom])
+        if any(definition['protocol'] == bad for definition in custom):
+            raise RuntimeError(f'{bad} is refused')
+
+    monkeypatch.setattr(node_store, 'getServiceDefinitions', engine)
+
+
+def test_a_refused_nodes_package_never_replaces_its_copy_on_disk(server, monkeypatch):
+    # An earlier release's copy of llm_x is on disk; this release's llm_x is refused: written over the old
+    # copy, it would be the folder the next start loads as this release's
+    _unpacked_before(server, 'llm_x', 'older')
+    _refusing(server, monkeypatch, 'provider_x://')
+
+    node_store.start()
+
+    assert node_store.served('provider_x') is None and server['unpacked'] == []
+    assert any(said.startswith('NODE_REFUSED: llm_x ') for said in server['warnings'])
+
+
+def test_a_node_importing_a_refused_node_is_left_out_naming_it(server, monkeypatch):
+    index = _index()
+    index['nodes']['llm_x']['requires'] = ['tool_z']
+    index['nodes']['tool_z'] = {
+        'sha256': 'z',
+        'services': {'services.json': json.dumps({'protocol': 'provider_z://'})},
+        'icons': {},
+    }
+    index['nodes']['llm_w'] = {
+        'sha256': 'w2',
+        'services': {'services.json': json.dumps({'protocol': 'provider_w://'})},
+        'icons': {},
+        'requires': ['llm_x'],
+    }
+    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
+    _refusing(server, monkeypatch, 'provider_z://')
+
+    node_store.start()
+
+    # tool_z is refused; llm_x imports it, and llm_w imports llm_x: both left out, each naming why
+    assert [node_store.served(p) is None for p in ('provider_z', 'provider_x', 'provider_w')] == [True, True, True]
+    assert 'NODE_REFUSED: llm_x is not served: it imports tool_z, which is not served' in server['warnings']
+    assert 'NODE_REFUSED: llm_w is not served: it imports llm_x, which is not served' in server['warnings']
+
+
 def test_a_copy_an_earlier_release_unpacked_is_replaced_at_start(server):
     # The scan found webhook on disk: an earlier release's copy, not this index's
     _unpacked_before(server, 'webhook', 'older')
