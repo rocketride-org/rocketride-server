@@ -426,6 +426,146 @@ def test_a_client_built_with_both_is_not_reported(tmp_path):
     assert rules(node) == []
 
 
+def test_a_requests_call_with_no_session_is_refused(tmp_path):
+    """``requests.request`` builds a session for the one call and throws it away.
+
+    That session reads the environment and takes the default cookie policy, and there is nowhere
+    to set either rule on it, so the call itself is the finding. Every spelling counts, including
+    the verb helpers and a verb imported by name.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'direct.py': """
+                import requests
+
+                def send(token):
+                    return requests.request('GET', 'https://api.example/v1', headers={'authorization': token})
+            """,
+            'verb.py': """
+                import requests
+
+                def fetch():
+                    return requests.get('https://api.example/v1')
+            """,
+            'imported.py': """
+                from requests import post
+
+                def send(body):
+                    return post('https://api.example/v1', json=body)
+            """,
+        },
+    )
+    assert rules(node) == ['http-client', 'http-client', 'http-client']
+
+
+def test_a_call_on_the_nodes_own_object_is_not_a_sessionless_request(tmp_path):
+    """``self.get(...)`` and a local ``get`` of the node's own are not the library's."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import requests
+
+                from ai.common.utils import no_cookie_session
+
+                def get(url):
+                    return url
+
+                class Client:
+                    def __init__(self):
+                        self.session = no_cookie_session()
+
+                    def request(self, path):
+                        return self.session.request('GET', path)
+
+                    def fetch(self, path):
+                        return get(path), self.request(path)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_subclass_of_a_requests_session_is_still_a_session(tmp_path):
+    """A node's own subclass builds a session, so it takes the session rule like any other."""
+    node = write_node(
+        tmp_path,
+        {
+            'named.py': """
+                from requests import Session
+
+                class Ours(Session):
+                    pass
+
+                def build():
+                    return Ours()
+            """,
+            'dotted.py': """
+                import requests
+
+                class Theirs(requests.Session):
+                    pass
+
+                def build():
+                    return Theirs()
+            """,
+        },
+    )
+    assert rules(node) == ['http-client', 'http-client']
+
+
+def test_a_client_inside_a_try_is_reported_once(tmp_path):
+    """One client is one finding, wherever it stands.
+
+    The walker reads each statement and then read that statement's whole subtree, while the helper
+    that hands it statements already yields the ones inside an ``if``, ``try``, ``with`` or ``for``.
+    So a client built inside any of those was reported twice. It did not show when the rule landed
+    in #3951 because every client in the catalog then stood at a function's top level -- it showed
+    on the first node whose client does not, which is the node this change is about.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                def build():
+                    try:
+                        return httpx.Client()
+                    except Exception:
+                        return None
+            """
+        },
+    )
+    # trust_env and the cookie store, once each
+    assert rules(node) == ['http-client', 'http-client']
+
+
+def test_a_client_built_in_an_except_clause_is_read(tmp_path):
+    """A handler's type belongs to the handler, so nothing else reaches it.
+
+    Narrowing each statement to its own expressions, which is what stops the double report, leaves
+    ``except errors.get(httpx.Client()):`` unvisited unless the handler is read as well: the type
+    is not an expression of the ``Try``, and it is not in the handler's body either.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                def build(errors):
+                    try:
+                        pass
+                    except errors.get(httpx.Client()):
+                        pass
+            """
+        },
+    )
+    assert rules(node) == ['http-client', 'http-client']
+
+
 def test_a_requests_session_built_directly_is_refused(tmp_path):
     """``requests`` keeps a cookie through a redirect in a store of its own; the helper does not."""
     node = write_node(

@@ -202,6 +202,11 @@ COOKIE_JARS = {'CookieJar', 'FileCookieJar', 'MozillaCookieJar', 'LWPCookieJar'}
 #: travels to whatever host the redirect names unless the node takes it off itself.
 CREDENTIAL_HEADERS = ('api-key', 'apikey', 'api_key', 'x-api', 'token', 'secret', 'x-auth', 'cookie', 'session')
 
+#: The ways ``requests`` sends without a session. Each builds a session for the one call, with the
+#: environment read and the default cookie policy, and throws it away -- so a node that reaches for
+#: one gets neither of the two rules a node's client follows, and gets no session to set them on.
+REQUESTS_VERBS = {'get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'request'}
+
 #: The caller's identity fields (plan 4.1 rule 7): who a call is for. Whatever a
 #: node persists by identity is keyed by the SERVER (self.state / self.files).
 IDENTITY_FIELDS = {'userId', 'teamId', 'orgId', 'address', 'controlId'}
@@ -562,8 +567,22 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
                     bound[name] = 'httpx-client'
                 elif module == 'requests' and alias.name == 'Session':
                     bound[name] = 'requests-session'
+                elif module == 'requests' and alias.name in REQUESTS_VERBS:
+                    bound[name] = 'requests-verb'
                 else:
                     bound[name] = 'other'
+        elif isinstance(stmt, ast.ClassDef):
+            # class Ours(requests.Session) builds a session as surely as requests.Session does, and
+            # a rule that read only the library's own name would be answered by a subclass
+            for base in stmt.bases:
+                if isinstance(base, ast.Name) and bound.get(base.id) == 'requests-session':
+                    bound[stmt.name] = 'requests-session'
+                elif (
+                    isinstance(base, ast.Attribute)
+                    and base.attr == 'Session'
+                    and bound.get(root_name(base.value) or '') == 'requests-module'
+                ):
+                    bound[stmt.name] = 'requests-session'
     return bound
 
 
@@ -696,6 +715,19 @@ def assigned_value(stmt: ast.AST) -> Optional[ast.AST]:
     if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
         return stmt.value
     return None
+
+
+def own_expressions(stmt: ast.stmt) -> Iterator[ast.AST]:
+    """Yield the expression nodes that belong to ``stmt`` itself, not to statements inside it.
+
+    Iterative, and stopping at each nested statement, so walking a chain of several hundred
+    ``elif``s costs what its own tests cost rather than the square of the chain.
+    """
+    todo = [sub for sub in ast.iter_child_nodes(stmt) if not isinstance(sub, (ast.stmt, ast.excepthandler))]
+    while todo:
+        current = todo.pop()
+        yield current
+        todo.extend(sub for sub in ast.iter_child_nodes(current) if not isinstance(sub, (ast.stmt, ast.excepthandler)))
 
 
 def own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
@@ -1924,6 +1956,8 @@ class FileLint:
                     return 'httpx'
                 if tag == 'requests-session':
                     return 'requests'
+                if tag == 'requests-verb':
+                    return 'sessionless'
                 # A wrapper nobody imported, built from a name of its own, is still that wrapper
                 if tag is None and target.id in HTTPX_WRAPPERS:
                     return 'httpx'
@@ -1937,6 +1971,8 @@ class FileLint:
                     return 'httpx'
                 if tag == 'requests-module' and target.attr == 'Session':
                     return 'requests'
+                if tag == 'requests-module' and target.attr in REQUESTS_VERBS:
+                    return 'sessionless'
             return None
 
         def refusing_policy(call: ast.Call) -> bool:
@@ -2023,7 +2059,19 @@ class FileLint:
                 if isinstance(stmt, ast.ClassDef):
                     scope(stmt.body, bound, mappings, shares=False)
                     continue
-                for sub in ast.walk(stmt):
+                # The statement's OWN expressions. own_statements already yields the statements
+                # inside an if / try / with / for, so walking the whole subtree here reached a
+                # call in one of those twice and reported it twice
+                own = list(own_expressions(stmt))
+                # A handler's type belongs to the handler, not to the Try and not to its body, so
+                # nothing else reaches it: `except errors.get(httpx.Client()):` built a client
+                # that no pass over this file would have looked at
+                for handler in getattr(stmt, 'handlers', None) or []:
+                    # own_expressions yields the handler's type and what is under it, and stops at
+                    # its body, so this adds each node once -- appending the type as well would
+                    # bring back the double report this helper is here to prevent
+                    own.extend(own_expressions(handler))
+                for sub in own:
                     if isinstance(sub, ast.Call):
                         check(sub, builds(sub, bound), mappings)
 
@@ -2067,7 +2115,16 @@ class FileLint:
                     'http-client',
                     sub,
                     'a requests session built directly: use ai.common.utils.no_cookie_session(), which keeps no '
-                    'cookie through a redirect either, and set trust_env = False on it',
+                    'cookie through a redirect either and reads nothing from the environment',
+                )
+            elif kind == 'sessionless':
+                self.add(
+                    'http-client',
+                    sub,
+                    'a requests call with no session: requests builds one for this call alone, reading the '
+                    "engine's proxy and netrc and keeping a cookie through a redirect, and throws it away, so "
+                    'neither rule can be set on it; send through the session the control already holds '
+                    '(ai.common.utils.no_cookie_session)',
                 )
 
         scope(self.tree.body, {}, {})

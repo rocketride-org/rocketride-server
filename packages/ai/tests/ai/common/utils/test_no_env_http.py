@@ -179,8 +179,7 @@ def test_the_session_the_helper_builds_carries_no_cookie_through_a_redirect(cook
     but the hop would carry it. The session this helper builds holds every store it makes to the
     same policy, so no hop does.
     """
-    session = no_cookie_session()
-    session.trust_env = False
+    session = no_cookie_session()  # which sets trust_env itself, so no caller has to
     try:
         session.get(f'{cookie_server.url}/redirect')
     finally:
@@ -189,6 +188,47 @@ def test_the_session_the_helper_builds_carries_no_cookie_through_a_redirect(cook
     # Two requests: the redirect and the hop after it, neither carrying a cookie
     assert cookie_server.sent == [None, None]
     assert len(session.cookies) == 0
+
+
+def test_the_session_the_helper_builds_reads_no_proxy_or_ca_bundle_from_the_environment(monkeypatch):
+    """Where a credential goes, and what checks the certificate, come from the node and not the host.
+
+    Both halves are this module's subject, so the helper sets ``trust_env`` as well as the cookie
+    policy: a helper that enforced one of the two rules and left the other to each caller is how
+    seven sessions came to cover the environment by hand and none of them the redirect.
+
+    Read through the library's own mechanism rather than through the flag: ``requests`` resolves
+    proxies and the CA bundle from the environment inside ``merge_environment_settings``, and that
+    is where a ``trust_env`` of False is honoured.
+    """
+    monkeypatch.setenv('HTTP_PROXY', 'http://proxy.invalid:3128')
+    monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.invalid:3128')
+    monkeypatch.setenv('REQUESTS_CA_BUNDLE', '/nonexistent/ca-bundle.pem')
+
+    session = no_cookie_session()
+    try:
+        assert session.trust_env is False
+        settings = session.merge_environment_settings('https://api.example/v1', {}, None, True, None)
+        assert settings['proxies'] == {}, 'the host names no proxy for this session'
+        assert settings['verify'] is True, 'the CA bundle the host names is not loaded'
+    finally:
+        session.close()
+
+
+def test_a_plain_session_takes_the_proxy_and_the_bundle_from_the_environment(monkeypatch):
+    """The control: a session left alone reads both from the host, which is what the helper avoids."""
+    import requests
+
+    monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.invalid:3128')
+    monkeypatch.setenv('REQUESTS_CA_BUNDLE', '/nonexistent/ca-bundle.pem')
+
+    session = requests.Session()
+    try:
+        settings = session.merge_environment_settings('https://api.example/v1', {}, None, True, None)
+        assert settings['proxies'] == {'https': 'http://proxy.invalid:3128'}
+        assert settings['verify'] == '/nonexistent/ca-bundle.pem'
+    finally:
+        session.close()
 
 
 def test_a_policy_on_the_session_alone_does_not_reach_a_redirect(cookie_server):
