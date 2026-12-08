@@ -632,6 +632,14 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
     if (auto ccode = admitPipeOp(true)) return ccode;
     util::Guard pipeOp{[] {}, [&] { m_pipeOps.fetch_sub(1); }};
 
+    // This thread ends the binding from here until the put returns: its
+    // close of an object still open, its endInstance pass and what that pass
+    // writes on into the next node are the end's own calls (a Python put has
+    // already claimed the binding, which refuses every other driver). Only
+    // while the put runs: once it returns, a handle of this binding is
+    // refused on this thread as on any other (EndingScope)
+    EndingScope ending{pipe.get(), pipe->generation.load()};
+
     // If the caller forgot to close the entry, do so now
     if (pipe->currentEntry) {
         // Hold the object itself, not the member: close clears the member,

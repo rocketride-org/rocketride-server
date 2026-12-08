@@ -117,6 +117,9 @@ InChain::InChain(const ServicePipe &pipe, Kind kind) noexcept
     if (pipe && kind == Kind::Driver && !isInside(pipe.get())) {
         pipe->driving.fetch_add(1);
         m_driving = pipe;
+        // The binding it enters, read after the count-in: refused() judges
+        // this one, whatever the slot serves by the time it looks
+        m_generation = pipe->generation.load();
     }
     t_innermostChain = this;
 }
@@ -151,8 +154,15 @@ const IServiceFilterInstancePipe *InChain::innermost() noexcept {
 //-------------------------------------------------------------------------
 Error InChain::refused() const noexcept {
     if (!m_driving) return {};
-    const uint64_t generation = m_driving->generation.load();
-    if (!generation || m_driving->putGeneration.load() != generation) return {};
+    const uint64_t generation = m_generation;
+    if (!generation) return {};
+    // The binding it entered has already ended and the slot serves another:
+    // it runs nothing in that one
+    if (m_driving->generation.load() != generation)
+        return APERR(Ec::InvalidCommand,
+                     "The pipe's binding has ended; nothing more runs through "
+                     "it");
+    if (m_driving->putGeneration.load() != generation) return {};
     if (EndingScope::endingHere(m_driving.get(), generation)) return {};
     return APERR(Ec::InvalidCommand,
                  "The pipe's binding is being put back; nothing more runs "
@@ -177,11 +187,11 @@ EndingScope::~EndingScope() noexcept { t_innermostEnding = m_outer; }
 bool EndingScope::endingHere(const IServiceFilterInstancePipe *pipe,
                              uint64_t generation) noexcept {
     if (!pipe || !generation) return false;
-    // putPipe()'s own pass marks the pipe with the thread running it
-    if (pipe->endingGeneration.load() == generation &&
-        pipe->endingThread.load() == std::this_thread::get_id())
-        return true;
-    // The endpoint's teardown and a deferred end mark the thread instead
+    // Only an end in progress on this thread: putPipe() and the endpoint's
+    // teardown and a deferred end each hold a scope while they run. The
+    // pipe's own ending marks are not read: they outlive the put that set
+    // them, until the slot's next get, so a handle used on this thread after
+    // its put returned would pass
     for (auto *scope = t_innermostEnding; scope; scope = scope->m_outer)
         if (scope->m_pipe == pipe && scope->m_generation == generation)
             return true;

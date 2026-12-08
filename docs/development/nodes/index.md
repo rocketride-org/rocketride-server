@@ -711,9 +711,12 @@ standalone catalog nodes.
    result), the two wait for each other for ever: the engine cannot tell your
    worker from another caller that must wait. Start such work in
    `beginInstance` and wait for it later, in the call that needs it, or do it
-   directly in `beginInstance`, with no worker. When a thread has waited
-   longer than the bind wait for a node to be built, the engine logs one line
-   naming the node, then goes on waiting.
+   directly in `beginInstance`, with no worker. When a thread that is
+   building nothing itself has waited longer than the bind wait for a node to
+   be built, the engine logs one line naming the node, then goes on waiting.
+   A thread that is itself building another node waits only for the bind wait,
+   then gets a timeout error instead. Time spent building the node's
+   `IGlobal` counts toward neither wait.
 
    Long-lived processes serving many requests (a pool of workers) live in a
    pool: `self.process.iglobal.define_pool(name, create, max_items)` in

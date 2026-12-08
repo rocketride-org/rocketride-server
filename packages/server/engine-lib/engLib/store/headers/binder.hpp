@@ -193,6 +193,13 @@ public:
     ///		ending the binding is never refused (EndingScope::endingHere):
     ///		a node's endInstance writes on into the next node.
     ///
+    ///		It judges the binding the driver entered, the generation read
+    ///		at its count-in: a put that claimed that binding refuses it,
+    ///		and so does a slot that already serves another binding by the
+    ///		time it looks (the put it missed has freed the slot, and a get
+    ///		has stamped it again), so it never runs node code in a binding
+    ///		it did not enter.
+    ///
     ///		The pair (the driver's count-in, then its read of
     ///		putGeneration; the put's claim, then its read of driving) MUST
     ///		stay sequentially consistent, the atomics' default order. Any
@@ -209,12 +216,15 @@ private:
     // The pipe whose `driving` this mark counted in, none if it counted
     // nothing; held, so the count-out never reaches a pipe freed meanwhile
     ServicePipe m_driving;
+    // The binding generation that pipe held when this mark counted in (0 for
+    // none): refused() judges the binding the driver entered
+    uint64_t m_generation = 0;
 };
 
 //-------------------------------------------------------------------------
 /// @details
-///		The binding the calling thread is ending, outside putPipe()'s own
-///		pass: the endpoint's teardown running the end of a node still
+///		The binding the calling thread is ending: putPipe() for as long as
+///		it runs, the endpoint's teardown running the end of a node still
 ///		bound, or a deferred end (endUnended). While a scope lives, a call
 ///		this thread makes through a handle of that binding is the end's
 ///		own (a node's endInstance using its own handle) and is admitted,
@@ -232,8 +242,8 @@ public:
     //-----------------------------------------------------------------
     /// @details
     ///		Whether the calling thread is ending the pipe's binding of
-    ///		that generation: inside a scope of it, or the thread
-    ///		putPipe() marked as ending it (endingThread)
+    ///		that generation: inside a scope of it. Never read from the
+    ///		pipe's own ending marks, which outlive the put that set them
     //-----------------------------------------------------------------
     static bool endingHere(const IServiceFilterInstancePipe *pipe,
                            uint64_t generation) noexcept;

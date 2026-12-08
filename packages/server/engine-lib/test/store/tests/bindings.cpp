@@ -1107,11 +1107,12 @@ state = {
     'begin_sleep': 0.0, 'write_sleep': 0.0, 'end_sleep': 0.0, 'put_in_open': None, 'touch_in_end': None,
     'endpoint': None, 'first_raw': None, 'last_raw': None, 'touch_target': None, 'cycle': False,
     'touch_last_in_begin': None, 'last_global_sleep': 0.0, 'end_hold': False, 'controls_stop': False,
-    'binding_probe': None, 'own_touch_in_end': None,
+    'binding_probe': None, 'own_touch_in_end': None, 'begin_hold': False,
 }
 writing = threading.Event()  # cc_last's writeText has begun
 ending = threading.Event()   # cc_last's endInstance has begun
 end_gate = threading.Event() # cc_last's endInstance, held (end_hold), is let go
+begin_gate = threading.Event() # cc_first's beginInstance, held (begin_hold), is let go
 threads = []
 held = {}     # pipes Python took (getPipe from Python), by name
 counts = {'control': 0}      # cc_last's controls run
@@ -1148,6 +1149,11 @@ def join():
 def release_end():
     # cc_last's endInstance, held (end_hold), goes on
     end_gate.set()
+
+
+def release_begin():
+    # cc_first's beginInstance, held (begin_hold), goes on
+    begin_gate.set()
 
 
 def write_kept(name, text):
@@ -1248,6 +1254,8 @@ class First(IInstanceBase):
             cycle_touch('cycle:first', 'last_raw')
         if state['touch_last_in_begin']:
             record(state['touch_last_in_begin'], lambda: state['last_raw'].pyInstance)
+        if state['begin_hold']:
+            begin_gate.wait(10)
         time.sleep(state['begin_sleep'])
         log.append('begin:cc_first:done')
 
@@ -1280,7 +1288,9 @@ class Last(IInstanceBase):
         if state['own_touch_in_end']:
             # The node uses its own handle on the thread ending its binding,
             # as an endInstance that flushes through itself does
-            record(state['own_touch_in_end'], lambda: kept['last'].pyInstance)
+            # pipeId reads through the handle without binding: binding is refused
+            # inside endInstance, as it should be
+            record(state['own_touch_in_end'], lambda: kept['last'].pipeId)
         if state['touch_in_end']:
             # A worker the node waits for touches the node while its binding
             # ends (review of 262 item 3); through the raw instance when the
@@ -1317,7 +1327,7 @@ _module(
     'cctest', log=log, results=results, kept=kept, state=state, writing=writing, ending=ending,
     write_kept=write_kept, put_kept=put_kept, join=join, hammer_put=hammer_put, take=take, bind_last=bind_last,
     put_held_in_thread=put_held_in_thread, get_in_thread=get_in_thread, control_loop=control_loop, counts=counts,
-    release_end=release_end,
+    release_end=release_end, release_begin=release_begin,
 ).__path__ = []
 for name, glb, cls in (('cc_first', IGlobal, First), ('cc_last', LastGlobal, Last)):
     _module(name).__path__ = []
@@ -1483,6 +1493,15 @@ std::function<Error()> gateUntilEnding(const ServicePipe &pipe,
 void releaseEnd() noexcept {
     try {
         call("release_end");
+    } catch (...) {
+    }
+}
+
+// Lets cc_first's held beginInstance (begin_hold) go on; from a guard's exit
+// too, so nothing it raises leaves it
+void releaseBegin() noexcept {
+    try {
+        call("release_begin");
     } catch (...) {
     }
 }
@@ -1834,12 +1853,14 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE(count("end:cc_first") == 1);
     }
 
-    SECTION("a thread building nothing that waits past the bind wait for a node's build says so once, and still completes") {
-        // The build takes longer than the (shortened) bind wait, several
-        // times over: the waiter says so once, never times out, and returns
-        // with the node whole
+    SECTION(
+        "a thread building nothing that waits past the bind wait for a node's "
+        "build says so once, and still completes") {
+        // The build is held until the waiter has said so, well past the
+        // (shortened) bind wait: the waiter says so once, never times out,
+        // and returns with the node whole once the build is let go
         IServiceFilterInstance::bindWait = std::chrono::milliseconds(100);
-        setState("begin_sleep", 0.6);
+        setState("begin_hold", true);
         std::atomic<int> said{0};
         Text saidFor;
         IServiceFilterInstance::longBuildWaitSaid = [&](const Text &node) {
@@ -1855,18 +1876,41 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         auto firstNode = nodeOf(endpoint, held, "cc_first");
         REQUIRE(firstNode);
 
-        // One thread builds cc_first; this thread, building nothing, touches
-        // it meanwhile and waits for the build
+        // One thread builds cc_first; another, building nothing, touches it
+        // meanwhile and waits for the build
         Error builderResult;
-        std::thread builder([&] { builderResult = firstNode->bindToGeneration(); });
-        util::Guard joinBuilder{[] {}, [&] {
+        std::thread builder(
+            [&] { builderResult = firstNode->bindToGeneration(); });
+        util::Guard joinBuilder{[] {},
+                                [&] {
+                                    releaseBegin();
                                     if (builder.joinable()) builder.join();
                                 }};
         REQUIRE(waitLogged("begin:cc_first:start"));
-        REQUIRE_NO_ERROR(firstNode->bindToGeneration());
-        REQUIRE(count("begin:cc_first:done") == 1);
+        Error waiterResult;
+        std::thread waiter(
+            [&] { waiterResult = firstNode->bindToGeneration(); });
+        util::Guard joinWaiter{[] {},
+                               [&] {
+                                   releaseBegin();
+                                   if (waiter.joinable()) waiter.join();
+                               }};
+
+        // The build is still held when the waiter says so: it waited past
+        // the bind wait, not for a build that happened to end
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (said.load() == 0 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        REQUIRE(said.load() == 1);
+        REQUIRE(count("begin:cc_first:done") == 0);
+
+        releaseBegin();
+        waiter.join();
         builder.join();
+        REQUIRE_NO_ERROR(waiterResult);
         REQUIRE_NO_ERROR(builderResult);
+        REQUIRE(count("begin:cc_first:done") == 1);
 
         REQUIRE(said.load() == 1);
         REQUIRE(saidFor == Text{"cc_first"});
