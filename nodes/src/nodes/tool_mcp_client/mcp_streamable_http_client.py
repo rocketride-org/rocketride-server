@@ -70,13 +70,45 @@ class McpProtocolError(RuntimeError):
     pass
 
 
+#: Bytes of a refused request's response body an error message quotes: enough to read, never a whole error page
+ERROR_BODY_LIMIT = 200
+
+
 class McpHttpStatusError(RuntimeError):
     def __init__(self, *, status: int, body: bytes | None = None, url: str | None = None) -> None:
         """Create an HTTP status error with response context."""
-        super().__init__(f'HTTP status={status} url={url!r} body={(body or b"")[:200]!r}')
+        super().__init__(f'HTTP status={status} url={url!r} body={(body or b"")[:ERROR_BODY_LIMIT]!r}')
         self.status = int(status)
         self.body = body
         self.url = url
+
+
+def set_header(headers: Dict[str, Any], name: str, value: Any) -> None:  # noqa: ANN401
+    """Set ``name`` in ``headers``, in place of any entry of the same name in another case, as urllib kept one."""
+    for key in [key for key in headers if key.lower() == name.lower()]:
+        del headers[key]
+    headers[name] = value
+
+
+def wire_headers(configured: Optional[Dict[str, str]], defaults: Dict[str, str]) -> Dict[str, bytes]:
+    """The configured headers as a client sends them, as urllib sent them.
+
+    One entry per name whatever its case (the last given wins), a default only
+    where no header of its name is configured, and every value encoded as
+    Latin-1 (httpx would encode a str value as ASCII and refuse ``Jörg``).
+    """
+    # Step 1: the configured headers, one per name
+    merged: Dict[str, str] = {}
+    for name, value in (configured or {}).items():
+        set_header(merged, str(name), str(value))
+
+    # Step 2: the defaults where nothing of their name is configured
+    for name, value in defaults.items():
+        if not any(key.lower() == name.lower() for key in merged):
+            merged[name] = value
+
+    # Step 3: the values as bytes, as urllib's http.client encoded them
+    return {name: value.encode('latin-1') for name, value in merged.items()}
 
 
 @dataclass(frozen=True)
@@ -96,26 +128,38 @@ class ResponseLines:
     splitter treats as a line break (U+2028, a form feed) stays whole, and
     each chunk is handed on as soon as it arrives, so an SSE event is read the
     moment its blank line does.
+
+    The buffer grows in place and each byte is searched once, so a line of
+    many megabytes arriving in small chunks costs time in proportion to its
+    length, not to its length squared.
     """
 
     def __init__(self, response: 'httpx.Response') -> None:
         """Read ``response``'s body as it streams in."""
         self._chunks: Iterator[bytes] = response.iter_bytes()
-        self._buffer = b''
+        self._buffer = bytearray()
+        # Bytes at the front of the buffer already searched and known to hold no newline
+        self._searched = 0
 
     def readline(self) -> bytes:
         """The next line with its newline, the trailing bytes at the end, or ``b''`` once the stream is done."""
         while True:
-            # Step 1: a whole line already buffered is returned without waiting for more
-            cut = self._buffer.find(b'\n')
+            # Step 1: a whole line already buffered is returned without waiting for more; only bytes
+            # not searched before are searched
+            cut = self._buffer.find(b'\n', self._searched)
             if cut >= 0:
-                line, self._buffer = self._buffer[: cut + 1], self._buffer[cut + 1 :]
+                line = bytes(self._buffer[: cut + 1])
+                del self._buffer[: cut + 1]
+                self._searched = 0
                 return line
+            self._searched = len(self._buffer)
 
             # Step 2: otherwise the next chunk; at the end of the stream, whatever is left
             chunk = next(self._chunks, None)
             if chunk is None:
-                line, self._buffer = self._buffer, b''
+                line = bytes(self._buffer)
+                self._buffer.clear()
+                self._searched = 0
                 return line
             self._buffer += chunk
 
@@ -142,10 +186,11 @@ class McpStreamableHttpClient:
         self._protocol_version = protocol_version
         self._client_info = {'name': client_name, 'version': client_version}
 
-        self._headers = {str(k): str(v) for k, v in (headers or {}).items()}
         # Required by the Streamable HTTP spec: list both content types.
-        self._headers.setdefault('Accept', 'application/json, text/event-stream')
-        self._headers.setdefault('User-Agent', f'{client_name}/{client_version}')
+        self._headers = wire_headers(
+            headers,
+            {'Accept': 'application/json, text/event-stream', 'User-Agent': f'{client_name}/{client_version}'},
+        )
 
         self._session_id: str | None = None
         self._started = False
@@ -205,7 +250,7 @@ class McpStreamableHttpClient:
             return
 
         headers = self._build_headers()
-        headers['Mcp-Session-Id'] = sid
+        set_header(headers, 'Mcp-Session-Id', sid)
         try:
             # Any answer will do: 405 is allowed by spec (the server may not let
             # clients terminate), and any other refusal changes nothing here
@@ -282,9 +327,9 @@ class McpStreamableHttpClient:
     def _post_notification(self, payload: Dict[str, Any]) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
         headers = self._build_headers()
-        headers['Content-Type'] = 'application/json'
+        set_header(headers, 'Content-Type', 'application/json')
         if self._session_id:
-            headers['Mcp-Session-Id'] = self._session_id
+            set_header(headers, 'Mcp-Session-Id', self._session_id)
 
         # Any 2xx accepts it: the spec's 202 with no body, or a server's 200 with or without one
         resp = self._http.post(self._endpoint, content=data, headers=headers, timeout=self._timeout_s)
@@ -294,9 +339,9 @@ class McpStreamableHttpClient:
     def _post_request_and_wait(self, *, req_id: str, payload: Dict[str, Any]) -> tuple[Any, Dict[str, str]]:  # noqa: ANN401
         data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
         headers = self._build_headers()
-        headers['Content-Type'] = 'application/json'
+        set_header(headers, 'Content-Type', 'application/json')
         if self._session_id:
-            headers['Mcp-Session-Id'] = self._session_id
+            set_header(headers, 'Mcp-Session-Id', self._session_id)
 
         # Streamed: the answer may be an SSE stream, read only until the response to this request arrives
         with self._http.stream('POST', self._endpoint, content=data, headers=headers, timeout=self._timeout_s) as resp:
@@ -354,7 +399,7 @@ class McpStreamableHttpClient:
                 continue
             # ignore event:, id:, retry:
 
-    def _build_headers(self) -> Dict[str, str]:
+    def _build_headers(self) -> Dict[str, Any]:
         # Make a fresh headers dict per request.
         return dict(self._headers)
 
