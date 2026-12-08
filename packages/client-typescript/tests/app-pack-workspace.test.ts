@@ -428,7 +428,6 @@ describe('packAppSource .npmrc content check', () => {
 	});
 });
 
-
 /**
  * Whether this process can create a FILE symlink, settled once, here, at collection time.
  *
@@ -547,10 +546,7 @@ describe('packAppSource containment', () => {
 		const outside = secretOutside();
 		const realApp = path.join(outside, 'clock');
 		fs.mkdirSync(realApp, { recursive: true });
-		fs.writeFileSync(
-			path.join(realApp, 'package.json'),
-			`${JSON.stringify({ name: 'x', appManifest: { id: 'clock', name: 'Clock' } }, null, '\t')}\n`
-		);
+		fs.writeFileSync(path.join(realApp, 'package.json'), `${JSON.stringify({ name: 'x', appManifest: { id: 'clock', name: 'Clock' } }, null, '\t')}\n`);
 		fs.writeFileSync(path.join(realApp, 'clock.rrapp'), '{}\n');
 		fs.writeFileSync(path.join(realApp, 'id_rsa'), SECRET);
 
