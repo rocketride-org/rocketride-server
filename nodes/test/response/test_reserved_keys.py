@@ -26,13 +26,10 @@ while str(NODES_SRC) in sys.path:
     sys.path.remove(str(NODES_SRC))
 sys.path.insert(0, str(NODES_SRC))
 
-from rocketlib import IGlobalBase  # noqa: E402
+from rocketlib import ConfigError, IGlobalBase  # noqa: E402
 from response.IInstance import IInstance  # noqa: E402
 from response.IValidator import IValidator  # noqa: E402
 from ai.common.schema import Answer  # noqa: E402
-
-# The reserved-key check and its warning live beside the validator
-response_validator = sys.modules[IValidator.__module__]
 
 
 class _Obj:
@@ -104,25 +101,23 @@ def test_a_reserved_key_in_the_lanes_mapping_is_refused_too():
         _instance(_global(config, 'response'))
 
 
-def test_the_config_dialog_warns_instead_of_failing(monkeypatch):
-    """Opened for configuration the validator reports the key instead of failing."""
-    warnings = []
-    monkeypatch.setattr(response_validator, 'warning', warnings.append)
-
-    _global({'laneName': 'result_types'}, cls=IValidator).validateConfig()
-
-    assert len(warnings) == 1
-    assert "'result_types' is reserved" in warnings[0]
+@pytest.mark.parametrize('key', ['metadata', 'status'])
+def test_saving_a_reserved_key_is_refused(key):
+    """The validator refuses a reserved key: a node saved with one would fail every call."""
+    with pytest.raises(ConfigError, match=f"'{key}' is reserved"):
+        _global({'laneName': key}, cls=IValidator).validateConfig()
 
 
-def test_valid_keys_raise_no_warning(monkeypatch):
-    """An ordinary custom key validates silently."""
-    warnings = []
-    monkeypatch.setattr(response_validator, 'warning', warnings.append)
+def test_saving_a_reserved_key_in_the_lanes_mapping_is_refused():
+    config = {'lanes': [{'laneId': 'text', 'laneName': 'metadata'}]}
+    with pytest.raises(ConfigError, match="'metadata' is reserved"):
+        _global(config, 'response', cls=IValidator).validateConfig()
 
+
+def test_valid_keys_validate_silently():
+    """An ordinary custom key validates, and the shape-only check never looks at the key."""
     _global({'laneName': 'my_answers'}, cls=IValidator).validateConfig()
-
-    assert warnings == []
+    _global({'laneName': 'status'}, cls=IValidator).validateConfig(syntaxOnly=True)
 
 
 def test_a_custom_key_still_collects_every_lane():

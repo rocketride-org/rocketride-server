@@ -223,6 +223,34 @@ async def test_pipe_validate_rejects_multiple_implied_sources(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_pipe_validate_reads_a_null_config_as_empty(monkeypatch):
+    """``"config": null`` reaches the engine's validate (which names the component) instead of a raw AttributeError."""
+    captured = {}
+    monkeypatch.setattr(
+        pipe_validate_mod,
+        'validatePipeline',
+        lambda payload, custom: captured.setdefault('payload', payload) or {'ok': True},
+    )
+
+    pipeline = {'components': [{'id': 'blank', 'config': None}, {'id': 'src', 'config': {'mode': 'Source'}}]}
+    result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
+    body = result.body.decode() if hasattr(result, 'body') else str(result)
+    assert 'OK' in body and 'AttributeError' not in body
+    assert captured['payload']['pipeline']['source'] == 'src'
+
+
+@pytest.mark.asyncio
+async def test_pipe_validate_refuses_a_component_that_is_not_an_object_naming_it(monkeypatch):
+    """A component that is a string is refused with the resolver's sentence, never a raw AttributeError."""
+    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: {'ok': True})
+
+    result = await pipe_validate_mod.pipe_Validate(MagicMock(), {'components': ['reader']})
+    body = result.body.decode() if hasattr(result, 'body') else str(result)
+    assert 'Pipeline component 1 must be an object, not a string' in body
+    assert 'AttributeError' not in body
+
+
+@pytest.mark.asyncio
 async def test_pipe_validate_preserves_explicit_version(monkeypatch):
     """An explicit ``version`` on the pipeline is preserved unchanged."""
     captured = {}

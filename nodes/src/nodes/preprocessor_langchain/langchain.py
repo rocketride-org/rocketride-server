@@ -87,10 +87,18 @@ class PreProcessor:
         """
         Filter kwargs so that only parameters accepted by cls.__init__ are passed.
 
-        This prevents 'unexpected keyword argument' errors across splitters.
+        This prevents 'unexpected keyword argument' errors across splitters. A
+        constructor that takes ``**kwargs`` gets every one: LangChain's splitters
+        name only their own options and pass ``chunk_size``, ``chunk_overlap``
+        and ``length_function`` on to ``TextSplitter`` through ``**kwargs``, so
+        filtering by name would drop the sizes and leave its defaults (4000
+        characters, an overlap of 200, ``len``).
         """
         try:
-            params = set(inspect.signature(cls.__init__).parameters.keys())
+            signature = inspect.signature(cls.__init__)
+            if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in signature.parameters.values()):
+                return dict(kwargs)
+            params = set(signature.parameters.keys())
             params.discard('self')
             return {k: v for k, v in kwargs.items() if k in params}
         except (ValueError, TypeError):
