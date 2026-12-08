@@ -94,8 +94,9 @@ SDKs) rather than returning partial silence.
   or a DVR session's `get_traces()` and `get_trace()` (Python) or
   `getTraces()` and `getTrace()` (TypeScript).
 - **Cost:** a status snapshot carries a `tokens` block of compute credits
-  (CPU, memory and GPU, 100 credits = $1) next to resource metrics and object
-  counts. These are billing credits for compute, not LLM tokens. On a shared
+  (CPU, GPU and GPU memory, 100 credits = $1; CPU memory is not charged) next to
+  resource metrics and object counts. These are billing credits for compute, not
+  LLM tokens, and the block is a status total, not the amount debited from the owner. On a shared
   engine the block holds your control's own charges, not the engine total, and
   a run log read by anyone other than that control's user leaves it out.
 - **OpenTelemetry export:** `rocketride otel` ships with the Python client

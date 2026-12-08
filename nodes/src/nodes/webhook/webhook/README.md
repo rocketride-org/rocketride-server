@@ -20,7 +20,7 @@ The Endpoint Info panel shows the webhook URL. Callers authenticate by sending a
 | ------- | ----------------------------------------- | ----------------------------------- |
 | -       | `tags`, `text`, `json`, `audio`, `video`, `image`, `questions` | Data received from the HTTP request, on the lane that matches its content type (the canvas labels `tags` as Data) |
 
-The content type picks the lane only when a node reads that lane. Otherwise the body falls back to `text` (JSON, XML or YAML, when a node reads `text` and none reads `tags`) or to `tags`. A `Content-Type` of `lane/<name>` (for example `lane/questions`) selects that lane directly, with no reader check and no fallback. If no node reads the lane chosen, the request still answers `200 OK` but nothing processes it, so connect a node to the lane you send.
+The content type picks the lane only when a node reads that lane. Otherwise the body falls back to `text` (JSON, NDJSON, XML or YAML, plus any `+json` or `+xml` type, when a node reads `text` and none reads `tags`) or to `tags`. A `Content-Type` of `lane/<name>` (for example `lane/questions`) selects that lane directly, with no reader check and no fallback. If no node reads the lane chosen, the request still answers `200 OK` but nothing processes it, so connect a node to the lane you send.
 
 ## Example
 
