@@ -33,6 +33,7 @@
 
 import type { CredentialBinding, RocketRideClient, ServiceSummary, ValidationResult } from 'rocketride';
 
+import { PER_CALL_SCOPE } from '../../../tools/pipelines/authRequired';
 import { getSourceComponents, type PipelineComponent } from '../../../tools/pipelines/utils/parse';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { ERRORS_MAX_CHARS, SAVE_CLIP_HINT } from './appCheck';
@@ -70,7 +71,8 @@ function credentialText(binding: CredentialBinding): string | null {
 	const node = `${binding.id} (${binding.provider})`;
 	if (binding.status === 'unbound') return `${node}: no connection it may use${binding.message ? ` (${binding.message})` : ''}; choose a connection in Agent Connections`;
 	if (binding.status === 'insufficient') {
-		const scopes = binding.missing?.length ? binding.missing.join(', ') : '';
+		// The per-call mark is no name to show (any target its connection lists), as nodeLine leaves it out
+		const scopes = (binding.missing ?? []).filter((scope) => scope !== PER_CALL_SCOPE).join(', ');
 		if (binding.connection) return `${node}: its connection ${binding.connection.name} lacks ${scopes || 'what it needs'}; choose a connection in Agent Connections`;
 		return `${node}: its connection does not allow everything it needs${scopes ? ` (it needs ${scopes})` : ''}; choose a connection in Agent Connections`;
 	}

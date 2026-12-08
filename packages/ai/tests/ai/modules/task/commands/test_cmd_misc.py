@@ -2942,12 +2942,12 @@ async def test_on_rrext_validate_tells_a_person_who_cannot_view_the_chosen_conne
     connections.row = AccountRef('row-2', 'team', 'qdrant', 'team-store', '', {}, ('read', 'docs'))
     connections.chosen[('team', 'team-1', 'dev:docBrain', 'more_1')] = 'row-2'
     conn = _validate_conn(monkeypatch, env={}, schemas=True)
-    # A key scoped to no one team: no home team, so the ladder's team is the dev team, which they do not administer
+    # A session in no team of its own: no home team, so the ladder's team is its dev team, which its own
+    # credentials list does not reach (unscoped: the dev-team reach, not the endpoints gate, decides)
     conn._account_info = SimpleNamespace(
         userId='user-2',
         devTeam='team-1',
-        endpoints=['acme.*'],
-        organization={'id': 'org-1', 'teams': [{'id': 'team-1'}, {'id': 'team-2'}]},
+        organization={'id': 'org-1', 'teams': []},
     )
     pipeline = {'project_id': 'docBrain', 'source': 'more_1', 'components': [_qdrant('more_1', 'stinky')]}
 

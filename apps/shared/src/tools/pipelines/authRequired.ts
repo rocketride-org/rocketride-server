@@ -68,7 +68,7 @@ export interface IMissingNode {
 }
 
 /** The mark the server lists for a per-call node's "any target its connection lists": never a name to show. */
-const PER_CALL_SCOPE = '/per-call';
+export const PER_CALL_SCOPE = '/per-call';
 
 /** The offer a host shows in place of the refusal. */
 export interface IAuthOffer {

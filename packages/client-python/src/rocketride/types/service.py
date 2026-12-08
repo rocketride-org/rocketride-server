@@ -181,7 +181,9 @@ class CREDENTIAL_BINDING(TypedDict, total=False):
 
     The lookup a start makes, stopped before any secret is opened. ``status``
     is ``bound`` (a connection is chosen and allows what the node asks for),
-    ``insufficient`` (one is chosen but lacks ``missing``), ``unbound`` (none
+    ``insufficient`` (one is chosen but does not allow all the node needs,
+    ``missing``; a connection the caller cannot view that lists no target for
+    a per-call node is reported so too), ``unbound`` (none
     is usable, ``reason``) or ``unchecked`` (not looked up, ``reason``).
     """
 
