@@ -169,7 +169,11 @@ CONFIG_NAMES = {'config', 'settings', 'connConfig'}
 #: node's own list of them, and the names a node keeps them under. A memoised function called with a
 #: value from any of these holds a credential for the life of the process, keyed across controls --
 #: the same rule as the config one, and worse, because the key is the secret itself.
-CREDENTIAL_NAMES = {'credentials', 'creds', 'fields', 'secrets', 'apikey', 'api_key', 'token', 'secret'}
+CREDENTIAL_NAMES = {'credentials', 'creds', 'secrets', 'apikey', 'api_key', 'token', 'secret'}
+
+#: A name that is a credential only when it is read off one: a schema's own ``fields`` is a schema's,
+#: so ``SCHEMA.fields`` is nothing of the kind, while ``creds.fields['pat']`` is.
+CREDENTIAL_OF_A_CREDENTIAL = {'fields'}
 
 #: The caller's identity fields (plan 4.1 rule 7): who a call is for. Whatever a
 #: node persists by identity is keyed by the SERVER (self.state / self.files).
@@ -526,8 +530,18 @@ def mentions_config(expr: ast.AST, tainted: Set[str]) -> bool:
 
 
 def mentions_credential(expr: ast.AST, tainted: Set[str]) -> bool:
-    """True when ``expr`` reads a credential the node fetched, or a name derived from one."""
-    return mentions_names(expr, CREDENTIAL_NAMES, tainted)
+    """True when ``expr`` reads a credential the node fetched, or a name derived from one.
+
+    ``fields`` counts only when it is read off a credential: a schema with its own ``fields``
+    tuple is not one, and a lint that said so would refuse code that holds no credential at all.
+    """
+    if mentions_names(expr, CREDENTIAL_NAMES, tainted):
+        return True
+    for sub in ast.walk(expr):
+        if isinstance(sub, ast.Attribute) and sub.attr in CREDENTIAL_OF_A_CREDENTIAL:
+            if mentions_names(sub.value, CREDENTIAL_NAMES, tainted):
+                return True
+    return False
 
 
 def assigned_names(target: ast.AST) -> Iterator[str]:
@@ -689,7 +703,7 @@ def function_taint(func: ast.AST) -> Set[str]:
 
 def credential_taint(func: ast.AST) -> Set[str]:
     """Return the names of ``func`` assigned from a credential the node fetched."""
-    return taint_from(func, CREDENTIAL_NAMES)
+    return taint_from(func, CREDENTIAL_NAMES | CREDENTIAL_OF_A_CREDENTIAL)
 
 
 def is_caller_record(expr: ast.AST) -> bool:

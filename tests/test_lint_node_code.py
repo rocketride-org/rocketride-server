@@ -232,6 +232,28 @@ def test_print_and_logging_are_refused(tmp_path):
     assert rules(node) == ['print-logging', 'print-logging']
 
 
+def test_a_schemas_own_fields_are_not_a_credential(tmp_path):
+    """A tuple of column names read off a schema is nobody's secret, and the lint says nothing."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import functools
+
+                SCHEMA = type('S', (), {'fields': ('id', 'name')})
+
+                @functools.lru_cache(maxsize=8)
+                def compiled(fields):
+                    return fields
+
+                def columns():
+                    return compiled(SCHEMA.fields)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
 def test_a_memoised_function_keyed_by_a_credential_is_refused(tmp_path):
     """A cache in module scope keyed by the caller's own secret: shared by every control, and kept."""
     node = write_node(
@@ -265,8 +287,8 @@ def test_a_memoised_function_keyed_by_a_token_a_name_holds_is_refused(tmp_path):
                     return token
 
                 def sign(creds):
-                    secret = creds.fields['pat']
-                    return signer(secret)
+                    material = creds.fields['pat']
+                    return signer(material)
             """
         },
     )

@@ -1123,3 +1123,13 @@ def test_a_redaction_without_a_store_holds_nothing_anywhere():
 
         assert github_client.redact_result({'m': 'ghs_secret'}, ('ghs_secret',)) == {'m': '[REDACTED]'}
         assert not hasattr(github_client._secret_pattern, 'cache_info'), 'no cache in module scope'
+
+        # Nor in the regular expression library's own: re.compile keeps what it compiled, keyed by
+        # the pattern's text, which for an alternation of secrets IS the secrets. A call with no
+        # store compiles nothing, so there is nothing of the caller's for that cache to hold.
+        import re
+
+        re.purge()
+        github_client.redact_result({'m': 'ghs_another_secret'}, ('ghs_another_secret',))
+        held = ' '.join(str(key) for key in getattr(re, '_cache', {}))
+        assert 'ghs_another_secret' not in held

@@ -42,6 +42,7 @@ import functools
 import json
 import math
 import re
+import threading
 import time
 
 import jwt
@@ -563,6 +564,10 @@ class Redactor:
 
     def __init__(self) -> None:
         self._patterns: dict[frozenset[str], re.Pattern[str]] = {}
+        # One control can have several requests in flight on one IGlobal, and the engine serializes
+        # none of a node's methods: the look-up, the eviction and the insertion are one step, or two
+        # threads evict the same entry and the second raises
+        self._lock = threading.Lock()
 
     def pattern(self, secrets: frozenset[str]) -> re.Pattern[str]:
         """The compiled pattern for ``secrets``, compiled on this caller's first use of that set.
@@ -573,20 +578,55 @@ class Redactor:
         Returns:
             The pattern, the same object for the same set until it is dropped.
         """
-        found = self._patterns.get(secrets)
-        if found is None:
-            if len(self._patterns) >= self.BOUND:
-                self._patterns.pop(next(iter(self._patterns)))
-            found = self._patterns[secrets] = _secret_pattern(secrets)
-        return found
+        with self._lock:
+            found = self._patterns.get(secrets)
+            if found is None:
+                if len(self._patterns) >= self.BOUND:
+                    self._patterns.pop(next(iter(self._patterns)))
+                found = self._patterns[secrets] = _secret_pattern(secrets)
+            return found
 
     def clear(self) -> None:
         """Forget every pattern, and with them the secret sets they were built from."""
-        self._patterns.clear()
+        with self._lock:
+            self._patterns.clear()
 
     def __len__(self) -> int:
         """How many secret sets this caller is holding a pattern for."""
         return len(self._patterns)
+
+
+def _redact_one_by_one(value: Any, secrets: frozenset[str]) -> Any:
+    """
+    Replace every secret by hand, longest first, compiling nothing.
+
+    ``re.compile`` keeps what it compiled in a cache belonging to the process, keyed by the
+    pattern's own text -- which, for an alternation of secrets, IS the secrets. A caller that
+    passes no store would otherwise leave them there for the process's life, which no
+    ``clear()`` reaches. Longest first, so a secret that contains another goes whole.
+
+    Args:
+        value: The result, error text or body to scrub.
+        secrets: The secrets, none of them empty.
+
+    Returns:
+        The same shape with every secret replaced.
+    """
+    ordered = sorted(secrets, key=lambda secret: (-len(secret), secret))
+
+    def scrub(item: Any) -> Any:
+        if isinstance(item, str):
+            for secret in ordered:
+                if secret in item:
+                    item = item.replace(secret, '[REDACTED]')
+            return item
+        if isinstance(item, dict):
+            return {scrub(key): scrub(entry) for key, entry in item.items()}
+        if isinstance(item, list):
+            return [scrub(entry) for entry in item]
+        return item
+
+    return scrub(value)
 
 
 def redact_result(value: Any, secrets: tuple[str, ...], redactor: Redactor | None = None) -> Any:
@@ -600,14 +640,18 @@ def redact_result(value: Any, secrets: tuple[str, ...], redactor: Redactor | Non
         value: The result, error text or body to scrub.
         secrets: The caller's credentials; empty ones are ignored.
         redactor: The caller's own pattern store, which keeps the compiled pattern for a
-            secret set it has seen before. Without one the pattern is compiled for this
-            call alone, so nothing of the caller's is held anywhere.
+            secret set it has seen before. WITHOUT one nothing is compiled at all: the
+            secrets are replaced one by one, longest first, because re.compile keeps the
+            pattern it is given -- which here holds the secrets -- in a cache of the
+            process's own that no caller can clear. The one caller that passes no store
+            scrubs a single message (the App JWT's own error path).
     """
     present = frozenset(secret for secret in secrets if secret)
     if not present:
         return value
-    compiled = redactor.pattern(present) if redactor is not None else _secret_pattern(present)
-    substitute = functools.partial(compiled.sub, '[REDACTED]')
+    if redactor is None:
+        return _redact_one_by_one(value, present)
+    substitute = functools.partial(redactor.pattern(present).sub, '[REDACTED]')
 
     def scrub(item: Any) -> Any:
         if isinstance(item, str):
