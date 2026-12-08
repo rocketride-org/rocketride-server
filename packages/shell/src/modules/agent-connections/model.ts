@@ -752,6 +752,18 @@ export function connectionPanelTitle(typeLabel: string, connection?: IConnection
 }
 
 /**
+ * What the panel says once a save stood with warnings: that it was saved (or
+ * added), then each warning in the server's words.
+ *
+ * @param added - Whether the save added the connection.
+ * @param warnings - The save answer's warnings.
+ * @returns The sentence.
+ */
+export function savedWithWarnings(added: boolean, warnings: readonly string[]): string {
+	return [added ? 'Added.' : 'Saved.', ...warnings].join(' ');
+}
+
+/**
  * The connection panel's footer: Delete left when editing, the primary verb
  * only once something changed, beside a stationary Cancel.
  *
