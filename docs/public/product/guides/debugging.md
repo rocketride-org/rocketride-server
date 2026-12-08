@@ -45,7 +45,7 @@ that the result's `reused` is false. As measured on an agent run:
 | `none` (default) | None | |
 | `metadata` | Yes | Components and lanes, with sizes (text length, document count), no payloads |
 | `summary` | Yes | The same, plus JSON sizes, classification counts and the final response on the last event |
-| `full` | Yes | Payloads, including model requests, tool input and output, and answers; text and table lanes are cut at 2,000 characters (answers, questions and invoke data are not), audio, image and video show only type and size, classifications only a count. Live, a trace payload over 1,000,000 bytes is replaced by a `truncated` marker with a preview; in the run log, any event over 64 KB has its trace replaced by a `__truncated` marker |
+| `full` | Yes | Payloads, including model requests, tool input and output, and answers; text and table lanes are cut at 2,000 characters (answers, questions and invoke data are not), audio, image and video show only type and size, classifications only a count. Live, a trace payload over 1,000,000 bytes is replaced by a `truncated` marker with a preview; in the run log, any event over 64 KB has its trace data replaced by a `__truncated` marker, except a trace already cut to the live `truncated` marker, whose preview (up to about 1 MB) stays in the run log |
 
 Use `summary` to find the earliest node whose output is empty, from text
 lengths and document counts; errors after it are usually consequences. Answer

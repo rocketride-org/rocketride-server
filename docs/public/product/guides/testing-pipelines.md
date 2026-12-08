@@ -189,11 +189,13 @@ AssertionError: response_1 reads from unknown node llm_typo
 `rocketride diff` compares two versions of a `.pipe` file and ignores canvas
 positions, so a review sees only what changed in behavior. It needs no engine
 and exits with `1` when it finds a semantic change, so it works as a CI gate. It
-does not compare the top-level `source` key, so check that separately, as test 1
-does:
+does not compare the top-level `source` key. Test 1 only checks that `source`
+names an existing component, so a change from `chat_1` to `llm_1` passes it.
+Also compare the old and new `source` values in CI:
 
 ```bash
 rocketride diff --git main rag.pipe
+diff <(git show main:rag.pipe | jq .source) <(jq .source rag.pipe)
 ```
 
 ```text
@@ -243,8 +245,8 @@ Start with the earliest node whose output is wrong or empty, because errors
 downstream are usually consequences. Re-run with `pipelineTraceLevel='full'`
 (terminate the earlier run first, or `use()` returns its live control at the old
 level; the result's `reused` must be false) to read each node's output (text is cut at 2,000 characters; audio, image and video
-show only type and size, classifications only a count); `summary` only shows
-sizes. See [Debug a pipeline](/guides/debugging) and
+show only type and size, classifications only a count); `summary` shows sizes
+plus the final response, so it can contain the answer. See [Debug a pipeline](/guides/debugging) and
 [Observability](/guides/observability).
 
 ## Keep pipelines in code
