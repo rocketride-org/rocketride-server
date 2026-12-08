@@ -55,7 +55,7 @@ gets recorded (and emitted live as flow events):
 | --- | --- | --- |
 | `none` | Lifecycle, status, console only — **no traces** | None |
 | `metadata` | Component enter/leave, object identities | Minimal |
-| `summary` | Above, plus the final answers | Modest — the debugging sweet spot |
+| `summary` | Above, plus the final answers | Modest; the usual choice for debugging |
 | `full` | Payloads: text and table lanes cut at 2,000 characters, audio, image and video as type and size only | Can slow runs and swell the log |
 
 **The default depends on where you start the run** — each surface picks what
