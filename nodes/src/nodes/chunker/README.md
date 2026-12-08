@@ -29,7 +29,7 @@ The `token` strategy encodes the text with `tiktoken` and slices it by token cou
 
 ## Configuration
 
-Pick the profile first: it sets the strategy along with chunk size, overlap, and (for `token`) the encoding, and the defaults are sensible for each. The configuration panel then shows only the fields that apply to the chosen strategy, so there is nothing else most pipelines need to touch. A non-positive chunk size, a negative overlap, or an overlap that is not smaller than the chunk size is refused when the node is saved and when it starts, rather than degrading quietly. The sizes are per-call parameters, so a call that sets its own is checked the same way and fails alone. Validating a whole pipeline checks each value's own bounds but not the overlap against the size; the start does.
+Pick the profile first: it sets the strategy along with chunk size, overlap, and (for `token`) the encoding, and the defaults are sensible for each. The configuration panel then shows only the fields that apply to the chosen strategy, so there is nothing else most pipelines need to touch. A non-positive chunk size, a negative overlap, or an overlap that is not smaller than the chunk size is refused when the node is saved and when it starts, rather than degrading quietly. The sizes are per-call parameters, so a call that sets its own is checked the same way and fails alone. Validating a whole pipeline does not run node validators, so it does not compare the overlap with the size; the start does.
 
 ### Chunk size
 
