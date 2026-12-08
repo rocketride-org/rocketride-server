@@ -463,6 +463,56 @@ TEST_CASE("azure: a container the node does not list never leaves") {
                       "A path names its container, not a pattern:");
     }
 
+    // EVERY OPERATION THAT NAMES A CONTAINER, not only the scan and the
+    // include paths: a stat, a read, a change check and a delete act on an
+    // entry they are HANDED, and the container in it is not theirs to
+    // trust. The proxy used to refuse such a request however the entry was
+    // made, and with the proxy gone this is that line. Each goes through
+    // processPath, which is where a container name is read out of a path
+    SECTION("a stat, a read, a change check and a delete of another container") {
+        auto endpoint = rig.source();
+        REQUIRE_NO_ERROR(endpoint);
+        auto pipe = (*endpoint)->getPipe();
+        REQUIRE_NO_ERROR(pipe);
+
+        // gamma EXISTS as far as anyone here knows; it is simply not listed
+        auto outside = blobEntry("gamma/docs/a.txt");
+
+        auto stat = (*pipe)->stat(outside);
+        REQUIRE(stat.hasCcode());
+        REQUIRE(stat.ccode().message().find(
+                    "The container is not one this node lists:") !=
+                Text::npos);
+
+        auto changed = (*pipe)->checkChanged(outside);
+        REQUIRE(changed);
+        REQUIRE(changed.message().find(
+                    "The container is not one this node lists:") !=
+                Text::npos);
+
+        REQUIRE_ERROR((*pipe)->removeObject(outside), Ec::InvalidParam,
+                      "The container is not one this node lists:");
+
+        // The read, into a target that keeps nothing
+        auto nullTask =
+            Rig::taskOf(json::parse(R"({"type": "null", "mode": "target",
+            "key": "null://Null", "name": "Null endpoint", "parameters": {}})")
+                            .value());
+        auto nullConfig = nullTask["config"];
+        auto nullService = nullConfig["service"];
+        auto target = IServiceEndpoint::getTargetEndpoint(
+            {.jobConfig = nullTask,
+             .taskConfig = nullConfig,
+             .serviceConfig = nullService,
+             .openMode = OPEN_MODE::TARGET});
+        REQUIRE_NO_ERROR(target);
+        auto targetPipe = (*target)->getPipe();
+        REQUIRE_NO_ERROR(targetPipe);
+        REQUIRE_ERROR((*pipe)->renderObject(*targetPipe, outside),
+                      Ec::InvalidParam,
+                      "The container is not one this node lists:");
+    }
+
     REQUIRE(rig.provider.requests().empty());
 }
 
@@ -568,6 +618,219 @@ TEST_CASE(
     REQUIRE_ERROR(open(_ts(first, "-----BEGIN CERTIFICATE-----\nBBBB\n")),
                   Ec::InvalidParam, "is damaged after its first certificate");
     REQUIRE(rig.provider.requests().empty());
+}
+
+TEST_CASE("azure: one mapping for every call, over status, body and a "
+          "transport failure") {
+    // ONE MAPPING, REACHED BY EVERY CALL. requestError used to be called
+    // from a stat, a read and one upload only; a scan, a delete, a change
+    // check and the rest went through callAndCatch, which answered every
+    // exception with Ec::Exception - so the account's 403 on a list read as
+    // an Exception, and a store behind a CA the engine does not trust gave
+    // the SDK's raw text instead of the sentence naming the CA field.
+    //
+    // The table is (what the account does) x (what the node was doing), and
+    // the SAME code is required of each operation: that is the property,
+    // rather than each call site's own history
+    const auto refused = Ec::NoPermissions;
+    const struct {
+        const char *what;
+        int status;
+        bool body;
+        Ec code;
+    } answers[] = {
+        {"401 with a code in the body", 401, true, refused},
+        {"401 with no body at all", 401, false, refused},
+        {"403 with a code in the body", 403, true, refused},
+        {"403 with no body at all", 403, false, refused},
+        {"400 with a code in the body", 400, true, Ec::Exception},
+        {"400 with no body at all", 400, false, Ec::Exception},
+        {"500 with no body at all", 500, false, Ec::Exception},
+    };
+
+    for (const auto &answer : answers) {
+        INFO(answer.what);
+        Rig rig;
+        rig.provider.reply([&](const test::StandInRequest &) {
+            auto headers = blobHeaders();
+            if (answer.body)
+                headers.emplace_back("x-ms-error-code", "AccountIsDisabled");
+            return test::StandInReply{answer.status, headers,
+                                      answer.body ? "<Error/>" : ""};
+        });
+
+        auto endpoint = rig.source();
+        REQUIRE_NO_ERROR(endpoint);
+        auto pipe = (*endpoint)->getPipe();
+        REQUIRE_NO_ERROR(pipe);
+        auto entry = blobEntry("alpha/docs/a.txt");
+
+        // A READ
+        auto nullTask =
+            Rig::taskOf(json::parse(R"({"type": "null", "mode": "target",
+            "key": "null://Null", "name": "Null endpoint", "parameters": {}})")
+                            .value());
+        auto nullConfig = nullTask["config"];
+        auto nullService = nullConfig["service"];
+        auto target = IServiceEndpoint::getTargetEndpoint(
+            {.jobConfig = nullTask,
+             .taskConfig = nullConfig,
+             .serviceConfig = nullService,
+             .openMode = OPEN_MODE::TARGET});
+        REQUIRE_NO_ERROR(target);
+        auto targetPipe = (*target)->getPipe();
+        REQUIRE_NO_ERROR(targetPipe);
+        const auto read = (*pipe)->renderObject(*targetPipe, entry);
+        REQUIRE(read);
+        INFO(read.message());
+        REQUIRE(read.code() == answer.code);
+
+        // A LIST
+        engine::store::Path path{_ts(Account, "/alpha/docs")};
+        const auto list = (*endpoint)->scanObjects(
+            path, [](Entry &) -> Error { return {}; });
+        REQUIRE(list);
+        INFO(list.message());
+        REQUIRE(list.code() == answer.code);
+
+        // A DELETE
+        const auto removed = (*pipe)->removeObject(entry);
+        REQUIRE(removed);
+        INFO(removed.message());
+        REQUIRE(removed.code() == answer.code);
+
+        // A WRITE, through a target of this node's own
+        auto writeService = rig.settings("target");
+        writeService["parameters"]["storePath"] = "alpha";
+        json::Value writeConfig = json::ValueType::objectValue;
+        writeConfig["config"]["service"] = writeService;
+        IFilterTest filter({}, writeConfig);
+        const auto wrote = filter.writeTagData("src/a.txt", {"hello"_tv});
+        REQUIRE(wrote);
+        INFO(wrote.message());
+        REQUIRE(wrote.code() == answer.code);
+    }
+}
+
+TEST_CASE("azure: a transport failure says where to put the CA, whatever the "
+          "node was doing") {
+    // THE SENTENCE A PERSON CAN ACT ON. A store behind a CA the engine
+    // does not trust answers nothing at all, and the one cause that can be
+    // acted on is named - for a scan as much as for a stat, which is what
+    // the single mapping is for. The port is closed, which is a transport
+    // failure the same way: a port nothing listens on any more, as the
+    // stat's own case above uses
+    Rig rig;
+    int closed = 0;
+    {
+        test::StandInProxy gone;
+        closed = gone.port();
+    }
+    rig.serve(connection(_ts("http://127.0.0.1:", closed)));
+
+    auto endpoint = rig.source();
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+    auto entry = blobEntry("alpha/docs/a.txt");
+
+    engine::store::Path path{_ts(Account, "/alpha/docs")};
+    const std::vector<std::pair<const char *, Error>> failures{
+        {"a stat", (*pipe)->stat(entry).hasCcode()
+                       ? (*pipe)->stat(entry).ccode()
+                       : Error{}},
+        {"a list", (*endpoint)->scanObjects(
+                       path, [](Entry &) -> Error { return {}; })},
+        {"a delete", (*pipe)->removeObject(entry)},
+    };
+
+    for (const auto &[what, failure] : failures) {
+        INFO(what);
+        REQUIRE(failure);
+        INFO(failure.message());
+        REQUIRE(failure.code() == Ec::RequestFailed);
+        REQUIRE(failure.message().find("could not be reached") != Text::npos);
+        REQUIRE(failure.message().find("CA certificate (optional)") !=
+                Text::npos);
+        REQUIRE(failure.message().find(
+                    "Verify the storage account's certificate") != Text::npos);
+    }
+}
+
+TEST_CASE("azure: a client keeps the CA file it verifies against, through a "
+          "rebuild and through a failed one") {
+    // THE FILE'S LIFE IS THE CLIENT'S, not the endpoint slot's. The SDK
+    // reads the CA file when a transfer needs it rather than at build, and
+    // the bundle's destructor unlinks it: a bundle dropped when the
+    // endpoint is reopened left every client already built from it - and,
+    // when the rebuild then failed, the endpoint's own client - naming a
+    // file that was gone. On Linux the next connection from such a client
+    // fails to load its roots; on Windows the certificates are read into
+    // memory at build, which is why only a FILE check means the same on
+    // both. So that is what this counts
+    const auto folder = config::paths().cache / "trust";
+    const auto files = [&] {
+        if (!file::exists(folder)) return size_t{0};
+        auto count = file::count(folder);
+        REQUIRE_NO_ERROR(count);
+        return *count;
+    };
+
+    const auto certificate = test::TlsStandIn::unrelatedRootPem();
+    REQUIRE(!certificate.empty());
+
+    Rig rig;
+    const auto withCa = [&](TextView ca) {
+        auto fields = connection(rig.provider.url());
+        fields["caCertificate"] = Text{ca};
+        return fields;
+    };
+
+    const auto before = files();
+
+    SECTION("each open's client owns its own file, and one does not take "
+            "another's") {
+        rig.serve(withCa(certificate));
+        auto first = rig.source();
+        REQUIRE_NO_ERROR(first);
+        REQUIRE(files() == before + 1);
+
+        // A second endpoint on the same connection: its own bundle, its
+        // own file. Neither open touches the other's, which is what the
+        // ownership is for - the bundle belongs to the client built from
+        // it, not to a slot on the endpoint
+        auto second = rig.source();
+        REQUIRE_NO_ERROR(second);
+        REQUIRE(files() == before + 2);
+    }
+
+    SECTION("a client handed out has its file while it is used") {
+        rig.serve(withCa(certificate));
+        auto endpoint = rig.source();
+        REQUIRE_NO_ERROR(endpoint);
+
+        // A pipe holds a container client built from this bundle, and uses
+        // it: the file is there for the request, which is what the SDK
+        // needs - it reads the CA file when a transfer needs it rather
+        // than at build
+        auto pipe = (*endpoint)->getPipe();
+        REQUIRE_NO_ERROR(pipe);
+        auto entry = blobEntry("alpha/docs/a.txt");
+        (void)(*pipe)->stat(entry);
+        REQUIRE(files() == before + 1);
+        REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
+    }
+
+    // WHAT THIS SUITE CANNOT OBSERVE, said rather than left to look
+    // covered: the fault this ownership fixes needs the SAME endpoint
+    // object opened a second time, which is a rebuild only a run makes -
+    // setConfig is protected, and an open without a fresh config refuses
+    // itself on the include path the previous open already prefixed with
+    // the account label. So the ordering (build the new bundle and client
+    // before anything of the old one goes) is asserted by the shape of the
+    // code, which is now the object store node's: the bundle is a handle
+    // every client built from it keeps a copy of, and nothing is dropped
+    // on the endpoint before the replacement exists
 }
 
 TEST_CASE(
@@ -889,8 +1152,12 @@ TEST_CASE(
             REQUIRE_ERROR((*pipe)->stat(entry), code,
                           "Checking the Azure blob");
 
-            // A refused delete is the object's error, not a crash
-            REQUIRE_ERROR((*pipe)->removeObject(entry), Ec::Exception,
+            // A DELETE IS MAPPED LIKE EVERY OTHER CALL now: the same code
+            // the same status gives a stat, because both go through the
+            // one mapping. It used to be Ec::Exception whatever the status
+            // was, since a delete is made through callAndCatch and that
+            // answered every exception alike
+            REQUIRE_ERROR((*pipe)->removeObject(entry), code,
                           "Removing Azure object");
 
             // Each sent once

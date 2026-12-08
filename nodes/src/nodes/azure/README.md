@@ -9,9 +9,10 @@ them into the pipeline on the `tags` lane, and can export, download or delete
 blobs as a target. It is marked internal, so it is not offered on the canvas and
 is reached through task or pipeline configuration only.
 
-The node holds no account key and no endpoint. It reaches the storage account
-through a **connection** (see Authentication below), and every request goes
-out through the server's egress proxy, which signs it with the connection's key.
+The node holds no account key and no endpoint of its own. It asks the server
+for a **connection** (see Authentication below) when it opens, builds its Blob
+client from that connection's own key and endpoint, and talks to the storage
+account directly.
 
 ## Lanes
 
@@ -53,34 +54,48 @@ this node, or whose connection does not allow the node's containers, does not
 start: the refusal names the node and what is missing.
 
 The key is the connection's, kept encrypted in the server's keyring. The node
-never sees it: its Blob client sends each request to the egress proxy with a
-label naming the run and the node, and the proxy writes the date and the Shared
-Key signature on the way out. The proxy forwards only blob requests in the
-containers the connection allows, and reads of those containers themselves
-(their blob listing, properties and access policy). Anything else is refused
-before it leaves the server: the account's container list, creating or deleting
-a container, a copy from another blob, and immutability or legal-hold changes.
+asks the server for it over the engine's own channel when it opens an endpoint,
+and the server answers with the connection's fields; the request names the node,
+from the record the server put in the node's configuration, so the server
+decides which connection answers it. The key lives only in the client the node
+builds from it, and never in a log, an error message or the pipeline's data.
 
-The node ignores `HTTPS_PROXY` and `HTTP_PROXY` in the engine's environment
-(they point at the proxy's open-egress listener) and keeps TLS verification on.
-The Blob client retries a timeout, a throttle (429) or a server error (500,
-502, 503, 504) up to three times; a proxy refusal (400 or 403) fails at once.
-A storage account the proxy could not reach (its 502) or that did not answer in
-time (its 504) is said so, with the proxy's cause: a TLS check, DNS, a refused
-connection, a timeout. A failed TLS check names the connection's two fields that
-settle it: **CA certificate (optional)**, for an account behind a private CA,
-and **Verify the storage account's certificate**, to turn off only for a
-self-signed one whose CA cannot be given.
+**The containers the node may reach are its own `containers`**, and that is
+checked on every operation that names one - a scan, a read, a write, a stat, a
+change check, a delete and a permissions read - before any request is built. A
+container the node does not list never leaves it, whatever named it. The
+account's own container list is not read either: the account's root scans the
+listed containers instead.
+
+The node ignores `HTTPS_PROXY` and `HTTP_PROXY` in the engine's environment and
+keeps TLS verification on. The Blob client retries a timeout, a throttle (429)
+or a server error (500, 502, 503, 504) up to three times; the account's own
+refusal (401 or 403) fails at once. An account that could not be reached, or
+that did not answer, is said so, and because the commonest cause a person can
+act on is a certificate the engine does not trust, that error names the
+connection's two fields that settle it: **CA certificate (optional)**, for an
+account behind a private CA, and **Verify the storage account's certificate**,
+to turn off only for a self-signed one whose CA cannot be given.
+
+A connection's CA is trusted **beside** the usual roots, never instead of them:
+the node writes the engine's roots plus that certificate to one file of its own
+and points the SDK at it. Where the engine ships no roots file and the platform
+has none to read - a Windows engine, whose system trust is a certificate store
+that cannot be read into a PEM - the connection's certificate is what is
+trusted, which is what the SDK would do with it in any case. With verification
+turned off, a CA named beside it is ignored; on Windows the issuer and the host
+name go unchecked but the certificate's validity dates still apply, so an
+expired certificate still fails, and on Linux the host name is still checked.
+Each client owns its trust file for as long as the client lives.
 
 Only the storage account's own 404 for the blob reads as a blob that is gone:
 error code `BlobNotFound`, or no code while the blob's container is there (asked
 once per container). A missing container (`ContainerNotFound`: deleted, renamed
-or mistyped), a refusal (the proxy's, which it marks with `x-rr-proxy: refused`,
-or a 401 or 403), any other status and a transport failure are errors, never a
-deletion, so nothing that syncs deletions acts on files that are still there.
-
-Under Kubernetes the hop to the proxy is TLS, and the node trusts every
-certificate of the proxy's CA bundle, a chain or several roots.
+or mistyped), a refusal (401 or 403), any other status and a transport failure
+are errors, never a deletion, so nothing that syncs deletions acts on files that
+are still there. A refusal whose answer carries no body to explain it - a HEAD's
+does not - says what its status means and what to check, rather than handing on
+a bare number.
 
 ### Converting a saved pipe
 

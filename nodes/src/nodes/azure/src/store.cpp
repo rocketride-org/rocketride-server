@@ -63,9 +63,14 @@ Error IFilterInstance::open(Entry &entry) noexcept {
 
     LOGT("Exporting object: {}", pathName);
 
-    // get new blob client
-    m_client.m_blobBlockClient.reset(new Azure::Storage::Blobs::BlockBlobClient(
-        m_client.m_blobContainerClient->GetBlockBlobClient(pathName)));
+    // get new blob client, keeping the trust file alive for as long as it
+    // is used: it is built here and outlives this call
+    m_client.m_trust = endpoint.getTrust();
+    m_client.m_blobBlockClient =
+        ownTrust(new Azure::Storage::Blobs::BlockBlobClient(
+                     m_client.m_blobContainerClient->GetBlockBlobClient(
+                         pathName)),
+                 m_client.m_trust);
 
     // clean the block ids
     m_blockIds.clear();

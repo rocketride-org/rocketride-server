@@ -61,7 +61,8 @@ ErrorOr<bool> IBaseInstance::stat(Entry &entry) noexcept {
     LOGT("Checking existence of file:", entry.url().fileName());
 
     Text bucket, key;
-    endpoint.extractBucketAndKeyFromPath(path, bucket, key);
+    if (auto refused = endpoint.extractBucketAndKeyFromPath(path, bucket, key))
+        return refused;
 
     // Define a HeadObjectRequest
     const auto objectsReq =

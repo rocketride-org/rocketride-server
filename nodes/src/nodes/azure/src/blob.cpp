@@ -98,36 +98,52 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
                          "This node's connection is missing its endpoint, "
                          "account or key");
 
-        // Its own CA beside the engine's roots, held for as long as the
-        // client built from it.
+        // ITS OWN CA BESIDE THE ENGINE'S ROOTS, built per CLIENT and held
+        // for exactly as long as the client built from it - and nothing is
+        // kept on THIS object, so there is no slot for a stale bundle to
+        // sit in. The fields are read again on every open, so a connection
+        // that stops naming a CA builds a client that does not trust one.
         //
-        // DROPPED FIRST, every time. This object is reopened, and the
-        // fields are read again on each open: a bundle kept from an
-        // earlier open would otherwise still be trusted after the
-        // connection stopped naming a CA, so the endpoint would go on
-        // trusting an issuer the connection no longer lists. The file goes
-        // with it
-        m_trust = {};
+        // NOTHING IS DROPPED BEFORE THE REPLACEMENT EXISTS. The SDK reads
+        // the CA file when a transfer needs it rather than at build, and
+        // the bundle's destructor unlinks the file: dropping the old
+        // bundle first left every client already derived from the old
+        // service client - and the old service client itself, when the
+        // rebuild then failed - naming a file that was gone
+        Opt<egress::TrustBundle> held;
         if (const Text ca = fields->lookup<Text>("caCertificate", "");
             !ca.empty() && egress::verifyCertificate(*fields)) {
             auto bundle = egress::TrustBundle::make(ca);
             if (!bundle) return bundle.ccode();
-            m_trust = _mv(*bundle);
+            held = _mv(*bundle);
         }
 
-        auto options = clientOptions(*fields, m_trust);
+        auto options = clientOptions(*fields, held);
         if (!options) return options.ccode();
 
-        // The provider's own address, signed with the connection's key
+        // The bundle becomes a HANDLE that each client built from it keeps
+        // a copy of (ownTrust). The endpoint's own copy is replaced here,
+        // and an earlier one lives on in whatever was built from it
+        auto trust = held ? std::make_shared<egress::TrustBundle>(_mv(*held))
+                          : std::shared_ptr<egress::TrustBundle>{};
+
+        // The provider's own address, signed with the connection's key.
+        // Built into a LOCAL first: the endpoint's client is replaced only
+        // once there is one to replace it with
+        std::shared_ptr<Azure::Storage::Blobs::BlobServiceClient> built;
         if (ccode = callAndCatch(_location, "Creating the Blob client", [&]() {
                 auto shared = std::make_shared<
                     Azure::Storage::StorageSharedKeyCredential>(
                     std::string{account}, std::string{accountKey});
-                m_client.m_blobServiceClient =
-                    std::make_shared<Azure::Storage::Blobs::BlobServiceClient>(
-                        std::string{serviceUrl}, _mv(shared), *options);
+                built = ownTrust(new Azure::Storage::Blobs::BlobServiceClient(
+                                     std::string{serviceUrl}, _mv(shared),
+                                     *options),
+                                 trust);
             }))
             return ccode;
+
+        m_client.m_trust = _mv(trust);
+        m_client.m_blobServiceClient = _mv(built);
     }
 
     // Prefix the include and exclude paths with the account label, as
@@ -180,7 +196,7 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<Azure::Storage::Blobs::BlobClientOptions>
 IFilterEndpoint::clientOptions(const json::Value &fields,
-                              const egress::TrustBundle &trust) noexcept {
+                              const Opt<egress::TrustBundle> &trust) noexcept {
     using Azure::Core::Http::HttpStatusCode;
 
     Azure::Storage::Blobs::BlobClientOptions options;
@@ -233,7 +249,7 @@ IFilterEndpoint::clientOptions(const json::Value &fields,
             // read into a PEM, so this trusts the engine's roots plus the
             // connection's certificate and not the store. Accepted (D93);
             // hosted engines are Linux
-            auto bundle = file::fetchString(trust.path());
+            auto bundle = file::fetchString(trust->path());
             if (!bundle) return bundle.ccode();
             transport.ExpectedTlsRootCertificates =
                 pemBodies(_cast<TextView>(*bundle));
@@ -263,7 +279,7 @@ IFilterEndpoint::clientOptions(const json::Value &fields,
         //
         // The bundle is the engine's roots WITH this certificate added, so
         // CAInfo is the whole trust set rather than a pinned one
-        if (verify) transport.CAInfo = trust.path().gen();
+        if (verify) transport.CAInfo = trust->path().gen();
         options.Transport.Transport =
             std::make_shared<Azure::Core::Http::CurlTransport>(transport);
 #endif
@@ -481,10 +497,15 @@ ErrorOr<Path> IFilterEndpoint::processPath(
     Error ccode = callAndCatch(_location, "Processing path", [&]() -> Error {
         LOGT("Checking existence of Azure object '{}'", containerName);
 
-        blobContainerClient.reset(
-            new Azure::Storage::Blobs::BlobContainerClient(
-                m_client.m_blobServiceClient->GetBlobContainerClient(
-                    Text(containerName))));
+        // The container client KEEPS THE TRUST FILE ALIVE: it is handed to
+        // an instance that goes on using it after this endpoint has been
+        // reopened, and the file it verifies against must not go with the
+        // endpoint's own copy of the bundle
+        blobContainerClient =
+            ownTrust(new Azure::Storage::Blobs::BlobContainerClient(
+                         m_client.m_blobServiceClient->GetBlobContainerClient(
+                             Text(containerName))),
+                     m_client.m_trust);
 
         return {};
     });

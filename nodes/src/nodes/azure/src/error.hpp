@@ -120,15 +120,46 @@ inline Error requestError(
                    desc, failure.what());
 }
 
-//// Bridge the azure namespace
+//-------------------------------------------------------------------------
+/// @details
+///		EVERY SDK CALL'S FAILURE COMES THROUGH HERE, and a failed REQUEST
+///		is mapped by requestError above - the account's status decides the
+///		code and its own text is what the person reads.
+///
+///		It used to answer every exception alike with Ec::Exception, and
+///		requestError was reached from three call sites only (a stat, a
+///		read, one upload). So a scan, a delete, a change check, an access
+///		policy read and every other upload turned the account's 403 into
+///		an Exception, and - worse for the person - a store behind a CA the
+///		engine does not trust gave the SDK's raw text with no sentence
+///		naming the CA field or the verification switch, because that
+///		sentence is requestError's.
+///
+///		The catch-all is last and matters: these functions are noexcept,
+///		so an exception that is not a std::exception would otherwise
+///		terminate the engine rather than fail the call
+///	@param[in]	location
+///		Where it failed
+///	@param[in]	desc
+///		What was being done
+///	@param[in]	call
+///		The SDK call
+///	@param[in]	args
+///		Its arguments
+//-------------------------------------------------------------------------
 template <typename Call, typename... Args>
 inline Error callAndCatch(Location location, TextView desc, const Call &call,
                           Args &...args) noexcept {
     try {
         std::invoke(call, args...);
         return {};
+    } catch (const Azure::Core::RequestFailedException &failure) {
+        return requestError(location, desc, failure);
     } catch (const std::exception &e) {
         return APERRLL(Error, Ec::Exception, location, desc, e);
+    } catch (...) {
+        return APERRLL(Error, Ec::Exception, location, desc,
+                       ": the Azure SDK failed in a way it does not describe");
     }
 }
 

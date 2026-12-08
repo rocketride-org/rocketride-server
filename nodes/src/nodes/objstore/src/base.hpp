@@ -308,8 +308,25 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     // On error clear the client so we create a new one next time
     client.reset();
 
-    Ec errorCode = Ec::RequestFailed;
     Text msg;
+
+    //-----------------------------------------------------------------
+    // THE CODE, FROM THE STATUS, for every failure that carries one.
+    //
+    // A refusal is 401 and 403, whether or not the store sent a body to
+    // explain it: with one it is AccessDenied, InvalidAccessKeyId or
+    // SignatureDoesNotMatch, which is the normal form of a refusal, and
+    // without one (a HEAD's answer) there is nothing but the status.
+    // Both are NoPermissions. Anything else the store answered is an
+    // Exception - the code used to start at RequestFailed and only ever
+    // become OutOfRange, so a 403 with a body read as "the request
+    // failed", the same code an unreachable store gives
+    //-----------------------------------------------------------------
+    const auto statusOf = [](int status) {
+        if (status == 401 || status == 403) return Ec::NoPermissions;
+        return Ec::Exception;
+    };
+    Ec errorCode = statusOf(_cast<int>(e.GetResponseCode()));
 
     // NOTHING CAME BACK from the store: not a refusal, a connectivity
     // failure (the SDK makes no request, so there is no status). A private
@@ -358,8 +375,7 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     // means itself, rather than handing the person "request failed" and
     // nothing to act on. No second request is made to find out more
     if (e.GetExceptionName().empty()) {
-        if (e.GetResponseCode() == Aws::Http::HttpResponseCode::UNAUTHORIZED ||
-            e.GetResponseCode() == Aws::Http::HttpResponseCode::FORBIDDEN)
+        if (errorCode == Ec::NoPermissions)
             return APERRLL(ServiceObjectStore, Ec::NoPermissions, _location,
                            _ts("The store refused this request (HTTP ",
                                _cast<int>(e.GetResponseCode()),
@@ -367,7 +383,7 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
                                "permissions on this bucket"));
         // Every status that reaches here is a real one: a code below the
         // first HTTP status returned above
-        return APERRLL(ServiceObjectStore, Ec::RequestFailed, _location,
+        return APERRLL(ServiceObjectStore, errorCode, _location,
                        _ts("The store answered HTTP ",
                            _cast<int>(e.GetResponseCode()),
                            " with no response body"));
@@ -385,9 +401,9 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
             errorCode = Ec::RequestFailed;
         }
 
-        // The store refused the signature the proxy made with the
+        // The store refused the signature the node made with the
         // connection's values: a wrong secret, or a region other than the
-        // one the store checks, so both are named (R344 O3)
+        // one the store checks, so both are named
         if (exceptionName == "SignatureDoesNotMatch")
             msg =
                 "SignatureDoesNotMatch (the store refused the signature: "
@@ -496,12 +512,32 @@ public:
                                const ScanAddObject &addObject) noexcept;
     virtual Error processBuckets(const ScanAddObject &callback) noexcept;
 
-    void extractBucketAndKeyFromPath(TextView path, Text &bucket,
-                                     Text &prefixOrKey) noexcept;
+    //-----------------------------------------------------------------
+    ///  @details
+    ///		The bucket and the key a path names, AND THE CHECK that the
+    ///		bucket is one this node lists. Every operation resolves a
+    ///		bucket here - stat, read, write, remove, list, the multipart
+    ///		parts, the tagging pair - so the check is made once, where a
+    ///		bucket name comes into being, rather than at each caller.
+    ///
+    ///		It refuses rather than reports, because a bucket the node does
+    ///		not list is one its connection was never asked to grant. The
+    ///		proxy used to refuse such a request whatever made the entry;
+    ///		with the proxy gone this is that line, and "no caller can do
+    ///		it today" is a property of today's callers, not of the node
+    ///	@param[in]	path
+    ///		The path, the bucket first
+    ///	@param[out]	bucket
+    ///		The bucket it names
+    ///	@param[out]	prefixOrKey
+    ///		What follows the bucket
+    //-----------------------------------------------------------------
+    Error extractBucketAndKeyFromPath(TextView path, Text &bucket,
+                                      Text &prefixOrKey) noexcept;
     template <class S3Request>
-    S3Request makeRequest(TextView path) noexcept;
+    ErrorOr<S3Request> makeRequest(TextView path) noexcept;
     template <class S3Request>
-    S3Request makeRequest(const Url &url) noexcept;
+    ErrorOr<S3Request> makeRequest(const Url &url) noexcept;
 
     //-----------------------------------------------------------------
     ///  @details

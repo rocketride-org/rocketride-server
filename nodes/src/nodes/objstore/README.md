@@ -34,10 +34,10 @@ The store, its region and its access key are not the node's. They belong to an
   **Verify the store's certificate** turned off.
 
 Choose a connection for the node at any level (you, a team, the workspace). The
-node never sees the key. Every request goes through the egress proxy, which
-checks that the connection grants it and signs it with the key. A store on a
-private address (`localhost`, a LAN host) is reached only where the RocketRide
-server allows private addresses.
+node asks the server for the connection when it opens an endpoint, builds its
+own S3 client from that connection's keys and endpoint, and talks to the store
+directly, signing each request itself. The key lives only in that client, and
+never in a log, an error message or the pipeline's data.
 
 ### Buckets
 
@@ -48,6 +48,11 @@ one of `buckets`: a path in any other bucket is refused, and so is a pattern in
 the bucket's place (`*/folder/*`). Scanning the root lists the node's own
 buckets. The node never asks for the account's bucket listing.
 
+The list is checked on **every operation that names a bucket** - a scan, a read,
+a write (single or multipart), a stat, a change check, a delete, the tagging
+pair and a permissions read - where the bucket name is read out of the path, so
+no request is built for a bucket the node does not list, whatever named it.
+
 ## Notes
 
 ### One library, two services
@@ -57,24 +62,30 @@ on the first lookup of either. That load registers both services' factories
 and initializes the AWS SDK, which is shut down again when the engine unloads
 its nodes.
 
-### Through the egress proxy
+### Straight to the store
 
-The node sends each request to its connection's proxy URL, `<proxy>/h/s3`, in
-path style (`/h/s3/<bucket>/<key>`). It carries the node's label in
-`x-rr-credential` and the engine's token in `x-rr-engine`, and no signature:
-the node signs nothing, and sends each body unhashed (`UNSIGNED-PAYLOAD`).
-The SDK computes a checksum only where an operation requires one (it is sent
-as a header, never as an aws-chunked trailer), and no redirect is followed.
-The proxy's TLS is verified, under k8s against the CA the task names. The AWS
-SDK reads no region, profile or instance metadata from its environment, and
-ignores the engine's system proxy. Its own log stops at Warn, because its
-request headers carry the engine's token. The node drops a key's leading `/`
-(so `/x` is the key `x`); any other key S3 takes reaches the store: the proxy
-sends it on byte for byte, whatever it holds (`/`, `%`, `\`, empty or `.`
-segments, spaces, UTF-8). It refuses only a key that climbs above its
-bucket with `..` (such as `../x`), one that reads back to its bucket and names
-no object (such as `a/..`), one holding NUL, or a `%` that starts no escape,
-and the node reports the proxy's reason as it gave it.
+The node sends each request to its connection's own endpoint, in path style
+(`/<bucket>/<key>`), signed by the SDK with the connection's access key, secret
+and region - the region matters, because the store checks a signature against
+it. No redirect is followed, and the AWS SDK reads no region, profile or
+instance metadata from its environment and ignores the engine's system proxy.
+Its own log stops at Warn. The node drops a key's leading `/` (so `/x` is the
+key `x`); any other key S3 takes reaches the store as it is.
+
+A connection may name its own CA, trusted **beside** the usual roots rather
+than instead of them. On Windows this SDK build ships only the WinHTTP client,
+which verifies against the Windows certificate store and ignores a CA file, so
+a Windows engine cannot apply the connection's **CA certificate (optional)**
+field: the node says so once when it starts, and a store behind a private CA
+needs that CA installed in the Windows certificate store for the engine. The
+connection is not refused for naming one, because a connection shared with
+Linux engines may name a CA the Windows store already trusts.
+
+A store that could not be reached, or that answered nothing, says so and names
+the two fields that settle the commonest cause: **CA certificate (optional)**
+and **Verify the store's certificate**. A refusal whose answer carries no body
+to explain it - a HEAD's does not - says what its status means and what to
+check, rather than handing on a bare number.
 
 ### Saved pipes
 
@@ -87,10 +98,10 @@ started or published:
   a connection can be chosen for it;
 - the store's URL is named once more with a warning that the old node never
   checked its TLS certificate, so a private-CA or self-signed store worked
-  unchecked. The proxy checks it now; the warning names the connection's
+  unchecked. The node checks it now; the warning names the connection's
   **CA certificate (optional)** field and **Verify the store's certificate**.
-  A store that fails the check says so when the node runs ("could not be
-  reached through the egress proxy", with the cause and the same two fields);
+  A store that fails the check says so when the node runs ("The S3 store could
+  not be reached", with the cause and the same two fields);
 - `buckets` is filled from the include paths' first segments, with a warning
   naming them.
 
@@ -102,8 +113,10 @@ pattern with an include path per bucket (`logs-2024/archive/*`,
 S3 connection. A pattern after the bucket, in the key, stays as it is.
 
 A target writes into the bucket its store path names, and `buckets` must list
-it: the proxy grants the buckets the node's saved `buckets` names, so a store
-path outside them is refused when the node starts, before anything is sent.
+it: the node's connection is asked for the buckets its saved `buckets` names, so
+a store path outside them is refused when the node starts, before anything is
+sent - and refused again at each operation, where the bucket is read out of the
+path.
 
 A new node's key store and endpoint URL are keyed by its buckets. A converted
 node keeps the key the old node made, its old URL and access key, so it neither

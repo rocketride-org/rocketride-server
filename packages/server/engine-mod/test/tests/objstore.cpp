@@ -564,6 +564,198 @@ TEST_CASE("objstore: an include path outside its buckets is refused before "
     REQUIRE(provider.requests().empty());
 }
 
+TEST_CASE("objstore: one mapping for every call, over status, body and a "
+          "transport failure") {
+    using namespace objstoreTest;
+    // THE CODE COMES FROM THE STATUS, for every operation. It used to
+    // start at RequestFailed and only ever become OutOfRange, so a 403
+    // carrying the store's own AccessDenied - the normal form of a refusal
+    // - read as "the request failed", the same code an unreachable store
+    // gives, and a 400 or a 404 was never an Exception. Only the body-less
+    // 403 was ever asserted.
+    //
+    // The table is (what the store answers) x (what the node was doing),
+    // and the SAME code is required of each operation
+    const struct {
+        const char *what;
+        int status;
+        const char *body;
+        Ec code;
+    } answers[] = {
+        {"403 with the store's own AccessDenied", 403,
+         "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code>"
+         "<Message>Access Denied</Message></Error>",
+         Ec::NoPermissions},
+        {"403 with no body at all", 403, "", Ec::NoPermissions},
+        {"401 with the store's own code", 401,
+         "<?xml version=\"1.0\"?><Error><Code>InvalidAccessKeyId</Code>"
+         "<Message>No such key</Message></Error>",
+         Ec::NoPermissions},
+        {"400 with the store's own code", 400,
+         "<?xml version=\"1.0\"?><Error><Code>InvalidRequest</Code>"
+         "<Message>Bad request</Message></Error>",
+         Ec::Exception},
+        {"400 with no body at all", 400, "", Ec::Exception},
+        {"500 with no body at all", 500, "", Ec::Exception},
+    };
+
+    for (const auto &answer : answers) {
+        INFO(answer.what);
+        const Text body{answer.body};
+        test::StandInProxy provider{[&](const test::StandInRequest &) {
+            return test::StandInReply{
+                answer.status,
+                {{"Content-Type", "application/xml"}},
+                body};
+        }};
+        REQUIRE(provider);
+        test::CredentialStandIn served{
+            {{ConnectionType, s3Connection(provider.url())}}};
+
+        auto job = jobFor(objstoreService("source"));
+        auto endpoint = sourceEndpoint(job);
+        REQUIRE_NO_ERROR(endpoint);
+        auto pipe = (*endpoint)->getPipe();
+        REQUIRE_NO_ERROR(pipe);
+        auto entry = objectEntry("photos/2024/a.txt");
+
+        // A LIST
+        engine::store::Path path{"photos/2024"};
+        const auto list = (*endpoint)->scanObjects(
+            path, [](Entry &) -> Error { return {}; });
+        REQUIRE(list);
+        INFO(list.message());
+        REQUIRE(list.code() == answer.code);
+
+        // A DELETE
+        const auto removed = (*pipe)->removeObject(entry);
+        REQUIRE(removed);
+        INFO(removed.message());
+        REQUIRE(removed.code() == answer.code);
+
+        // A CHANGE CHECK, which is a HEAD: the body-less shape of a
+        // refusal arrives here whatever the table says
+        const auto changed = (*pipe)->checkChanged(entry);
+        REQUIRE(changed);
+        INFO(changed.message());
+        REQUIRE(changed.code() == answer.code);
+
+        // A WRITE. The object store node fails the ONE OBJECT rather
+        // than the task on a refused request (store.cpp: the entry's
+        // completion code, and the call returns success), which is its own
+        // design and not this PR's; what this asserts is the CODE that
+        // design carries, from the same mapping as every other call
+        auto target = objstoreService(
+            "target",
+            R"({"parameters": {"storePath": "archive"},
+                "buckets": ["archive"], "include": []})");
+        auto targetJob = jobFor(target);
+        auto targetEndpoint = IServiceEndpoint::getTargetEndpoint(
+            {.jobConfig = targetJob,
+             .taskConfig = targetJob["config"],
+             .serviceConfig = targetJob["config"]["service"],
+             .openMode = OPEN_MODE::TARGET});
+        REQUIRE_NO_ERROR(targetEndpoint);
+        auto targetPipe = (*targetEndpoint)->getPipe();
+        REQUIRE_NO_ERROR(targetPipe);
+
+        auto written = objectEntry("archive/docs/report.txt");
+        REQUIRE_NO_ERROR((*targetPipe)->open(written));
+        (void)(*targetPipe)->close();
+        REQUIRE(written.objectFailed());
+        INFO(written.completionCode().message());
+        REQUIRE(written.completionCode().code() == answer.code);
+    }
+}
+
+TEST_CASE("objstore: every operation that names a bucket refuses one the node "
+          "does not list, and sends nothing") {
+    using namespace objstoreTest;
+    // THE CHECK IS PER OPERATION, not only on the paths that produce
+    // entries. The scan and the include paths were already refused; a stat,
+    // a read, a remove, a write and the permissions read act on an entry
+    // they are HANDED, and the bucket in it is not theirs to trust. The
+    // proxy used to refuse such a request however the entry was made, and
+    // with the proxy gone this is that line: "no caller can do it today" is
+    // a property of today's callers, not of the node.
+    //
+    // Every case here ends at the same assertion: the stand-in provider
+    // recorded NO request
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url())}}};
+
+    auto job = jobFor(objstoreService("source"));
+    auto endpoint = sourceEndpoint(job);
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+
+    // A bucket that is not in buckets (which lists photos and docs)
+    auto outside = objectEntry("private/secrets.txt");
+
+    SECTION("stat") {
+        auto refused = (*pipe)->stat(outside);
+        REQUIRE(refused.hasCcode());
+        INFO(refused.ccode().message());
+        REQUIRE(refused.ccode().message().find("'private' is not in buckets") !=
+                Text::npos);
+    }
+
+    SECTION("a read") {
+        // Rendered into a target that keeps nothing: the read is refused
+        // before the first byte is asked for
+        auto nullJob = jobFor(json::parse(R"({"type": "null",
+            "mode": "target", "key": "null://Null", "name": "Null",
+            "parameters": {}})")
+                                  .value());
+        auto target = IServiceEndpoint::getTargetEndpoint(
+            {.jobConfig = nullJob,
+             .taskConfig = nullJob["config"],
+             .serviceConfig = nullJob["config"]["service"],
+             .openMode = OPEN_MODE::TARGET});
+        REQUIRE_NO_ERROR(target);
+        auto targetPipe = (*target)->getPipe();
+        REQUIRE_NO_ERROR(targetPipe);
+
+        const auto refused = (*pipe)->renderObject(*targetPipe, outside);
+        REQUIRE(refused);
+        INFO(refused.message());
+        REQUIRE(refused.message().find("'private' is not in buckets") !=
+                Text::npos);
+    }
+
+    SECTION("a remove") {
+        const auto refused = (*pipe)->removeObject(outside);
+        REQUIRE(refused);
+        INFO(refused.message());
+        REQUIRE(refused.message().find("'private' is not in buckets") !=
+                Text::npos);
+    }
+
+    SECTION("a change check") {
+        auto refused = (*pipe)->checkChanged(outside);
+        REQUIRE(refused);
+        INFO(refused.message());
+        REQUIRE(refused.message().find("'private' is not in buckets") !=
+                Text::npos);
+    }
+
+    SECTION("a scan") {
+        engine::store::Path path{"private"};
+        const auto refused =
+            (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
+        REQUIRE(refused);
+        INFO(refused.message());
+        REQUIRE(refused.message().find("'private' is not in buckets") !=
+                Text::npos);
+    }
+
+    // NOTHING LEFT, in every section
+    REQUIRE(provider.requests().empty());
+}
+
 TEST_CASE(
     "objstore: a refused signature names the key and region, and a store "
     "nothing answers from names the CA field") {
@@ -626,6 +818,10 @@ TEST_CASE(
         auto unreachable = (*deadEndpoint)->scanObjects(path, noObject);
         REQUIRE(unreachable);
         INFO(unreachable.message());
+
+        // THE CODE as well as the sentence: a store nothing answers from
+        // is RequestFailed, which is not what a refusal gives
+        REQUIRE(unreachable.code() == Ec::RequestFailed);
         REQUIRE(unreachable.message().find("The S3 store could not be "
                                            "reached") != Text::npos);
         REQUIRE(unreachable.message().find("For a store behind a private CA") !=

@@ -346,14 +346,14 @@ Error IBaseEndpoint::setConfig(const json::Value &jobConfig,
 /// @param[out]	prefixOrKey
 ///		extracted prefix (full folder name) or key (full file name)
 ///	@returns
-///		void
+///		An error when the bucket is not one this node lists
 /// @notes
 ///		The key never starts with "/", for either service: the request
 ///		path is /<bucket>/<key>, and a leading "/" would make an empty
-///		segment (/bucket//key), which the egress proxy refuses
+///		segment (/bucket//key), which no store accepts
 //-----------------------------------------------------------------
-void IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
-                                                Text &prefixOrKey) noexcept {
+Error IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
+                                                 Text &prefixOrKey) noexcept {
     _const auto delimiter = '/';
 
     prefixOrKey = path;
@@ -363,7 +363,7 @@ void IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
     if (!fullPath.count()) {
         bucket.clear();
         prefixOrKey.clear();
-        return;
+        return {};
     }
 
     // fullPath[0] is a bucket's name, the rest is the key
@@ -371,6 +371,18 @@ void IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
     bucket = bucketPath.gen();
     prefixOrKey.erase(0, std::min(prefixOrKey.size(), bucket.size()));
     while (prefixOrKey.starts_with(delimiter)) prefixOrKey.erase(0, 1);
+
+    // A BUCKET THE NODE DOES NOT LIST is one its connection was never
+    // asked to grant, so no request is built for it - whatever named it.
+    // This is the only place a bucket name comes out of a path, which is
+    // why the check is here and not at each of the operations
+    if (!m_storeConfig.lists(bucket))
+        return APERR(Ec::InvalidParam,
+                     _ts("The bucket '", bucket,
+                         "' is not in buckets: list it there, and in the "
+                         "node's S3 connection, before the node reaches it"));
+
+    return {};
 }
 
 //-----------------------------------------------------------------
@@ -380,10 +392,15 @@ void IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
 /// 	object path
 ///	@param[in]	path
 ///		original path
+///	@returns
+///		The request, or the refusal of a bucket the node does not list:
+///		there is no request for one, so a caller cannot send it by
+///		forgetting to look
 template <class S3Request>
-S3Request IBaseEndpoint::makeRequest(TextView path) noexcept {
+ErrorOr<S3Request> IBaseEndpoint::makeRequest(TextView path) noexcept {
     Text bucket, key;
-    extractBucketAndKeyFromPath(path, bucket, key);
+    if (auto ccode = extractBucketAndKeyFromPath(path, bucket, key))
+        return ccode;
 
     return S3Request().WithKey(key).WithBucket(bucket);
 }
@@ -395,13 +412,14 @@ S3Request IBaseEndpoint::makeRequest(TextView path) noexcept {
 /// 	object url
 ///	@param[in]	url
 ///		original url
+///	@returns
+///		The request, or the refusal. A url that is not a path USED TO be
+///		logged and answered with an EMPTY request, which named no bucket
+///		and no key and was sent as it came
 template <class S3Request>
-S3Request IBaseEndpoint::makeRequest(const Url &url) noexcept {
+ErrorOr<S3Request> IBaseEndpoint::makeRequest(const Url &url) noexcept {
     Text path;
-    if (auto ccode = Url::toPath(url, path)) {
-        LOG(Error, ccode);
-        return {};
-    }
+    if (auto ccode = Url::toPath(url, path)) return ccode;
     return makeRequest<S3Request>(path.toView());
 }
 }  // namespace engine::store::filter::baseObjectStore

@@ -47,7 +47,8 @@ Error IBaseInstance::removeObject(Entry &entry) noexcept {
     LOGT("Add object to delete: {}", path);
 
     Text bucket, key;
-    endpoint.extractBucketAndKeyFromPath(path, bucket, key);
+    if (auto refused = endpoint.extractBucketAndKeyFromPath(path, bucket, key))
+        return refused;
 
     // Define the request to delete the segment
     auto delRequest =
