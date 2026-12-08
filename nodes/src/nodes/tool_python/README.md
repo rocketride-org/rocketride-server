@@ -12,17 +12,17 @@ The node exposes one sandboxed execution tool and has no data lanes. It is suite
 
 ## As a tool
 
-The server-name prefix defaults to `python`, so the registered function is `python.execute`.
+The node registers one function, `execute`. Pipeline agents call it as `<node id>.execute`, where the node id is this node's id in the pipeline (for example `tool_python_1.execute` for a node with id `tool_python_1`).
 
 | Function | Description |
 |---|---|
-| `python.execute` | Run Python source in the restricted sandbox. |
+| `execute` | Run Python source in the restricted sandbox. |
 
 `code` is required and must be a non-empty string. Use `print()` for visible output and assign a JSON-compatible value to `result` to return it structurally. The response has `stdout`, `stderr`, `exit_code` (0 success, 1 exception, -1 timeout), `timed_out`, and `result`; blocked imports or invalid code are reported through that result.
 
 ## Configuration
 
-Start with the default timeout and no additional modules. The server name is normally only changed to avoid a tool-name collision.
+Start with the default timeout and no additional modules. The server name does not change the function's name: two Python nodes attached to one agent are told apart by node id.
 
 ### Execution timeout (seconds)
 

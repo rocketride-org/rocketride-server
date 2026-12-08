@@ -24,11 +24,11 @@
 """
 ServerBus: one server process's word to every other process of the same server (R320).
 
-Most of what a server process knows is its own: its connections, its engines,
-its egress proxy's cache. A few changes must reach every process, because
-each keeps its own copy of something the change makes wrong. The first is a
-keyring row's forget: a row deleted or changed on one process must leave
-every process's egress proxy, not only the one that handled the command.
+Most of what a server process knows is its own: its connections, its engines.
+A few changes must reach every process, because each keeps its own copy of
+something the change makes wrong. The one topic so far, a keyring row's
+forget, was made for the removed egress proxy's per-process cache; nothing in
+this package publishes or subscribes to it now.
 
 The bus carries a NAMED, CLOSED set of topics (``TOPICS``), each with one
 payload shape of a few short string fields. A payload names what changed
@@ -70,8 +70,12 @@ listening again, so each subscriber can say what it may have missed; the
 in-process backend has no gap and never calls it.
 
 Adding a topic is one row in ``TOPICS`` (its name and its fields' bounds)
-and one subscriber where the change is applied. The Stripe webhook broadcast
-and the permission-change publication (R24) are the expected next topics.
+and one subscriber where the change is applied. The three ``holds.*``
+topics carry an unpublish, a team's deletion and an org's deletion
+to every process, so each releases the runs it holds of them
+(``TaskServer.subscribe_server_bus``); ``deploy_events`` publishes them. The
+Stripe webhook broadcast and the permission-change publication are
+the expected next topics.
 """
 
 import itertools
@@ -97,6 +101,19 @@ from ai.constants import (
 #: bus's one topic, which its backends and their tests carry.
 TOPIC_EGRESS_FORGET_ROW = 'egress.forget_row'
 
+#: A deployment was disabled or removed: every process releases the holds of the runs
+#: resolved through it. Payload: ``{'org_id': <its org>, 'team_id': <its audience, the wire's
+#: teamId: '=user/<uid>', '=team/<tid>', '=org/<oid>' or '@public'>, 'project_id': <its pipeline>}``.
+TOPIC_HOLDS_RELEASE_DEPLOYMENT = 'holds.release_deployment'
+
+#: A team was deleted: every process releases the holds of the team's runs, of every
+#: rung. Payload: ``{'org_id': <the team's org>, 'team_id': <the team's id>}``.
+TOPIC_HOLDS_RELEASE_TEAM = 'holds.release_team'
+
+#: An organization was deleted: every process releases the holds of the org's runs, of
+#: every rung. Payload: ``{'org_id': <the org's id>}``.
+TOPIC_HOLDS_RELEASE_ORG = 'holds.release_org'
+
 #: The closed set of topics. Each maps its payload's fields, exactly, to the
 #: most characters each may hold; every field is a non-empty string. A
 #: message on a topic not named here, or whose payload has another field, a
@@ -104,6 +121,17 @@ TOPIC_EGRESS_FORGET_ROW = 'egress.forget_row'
 TOPICS: Mapping[str, Mapping[str, int]] = MappingProxyType(
     {
         TOPIC_EGRESS_FORGET_ROW: MappingProxyType({'row_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}),
+        TOPIC_HOLDS_RELEASE_DEPLOYMENT: MappingProxyType(
+            {
+                'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
+                'team_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
+                'project_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH,
+            }
+        ),
+        TOPIC_HOLDS_RELEASE_TEAM: MappingProxyType(
+            {'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH, 'team_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}
+        ),
+        TOPIC_HOLDS_RELEASE_ORG: MappingProxyType({'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}),
     }
 )
 

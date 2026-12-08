@@ -92,6 +92,38 @@ whatever `RR_SUBPROCESS_ENV` says:
   task simply does not get it. The task gets
   `HF_HUB_DISABLE_IMPLICIT_TOKEN=1`, so the Hugging Face library attaches no
   token it finds by itself to its downloads
+- the engine's home does not pass: none of its `HOME`, `USERPROFILE`,
+  `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA` or `XDG_*` values, by
+  default or by any `RR_SUBPROCESS_ENV` entry. Each engine launch gets a fresh,
+  empty home folder of its own in the system temp folder instead, with `HOME`,
+  `USERPROFILE`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and
+  `XDG_STATE_HOME` (and on Windows `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and
+  `HOMEPATH`) pointing into it. When the launch ends the engine tries to
+  remove the folder; a removal that fails is logged, naming the folder, and
+  the folder stays until a later server start removes it (once it is a day
+  unchanged and its server is gone). Until then, what the task wrote there
+  stays on disk. The model and package caches keep the engine's locations, so a task
+  finds the models and wheels earlier launches downloaded: `HF_HOME`,
+  `TORCH_HOME`, `NLTK_DATA`, `EASYOCR_MODULE_PATH`, `DOCTR_CACHE_DIR`,
+  `UV_CACHE_DIR` and `PIP_CACHE_DIR` pass as you set them, and each one you
+  leave unset is set to its tool's default under the engine account's home
+  (`~/.cache/huggingface` or `$XDG_CACHE_HOME/huggingface`, `~/.cache/torch`
+  or `$XDG_CACHE_HOME/torch`, `~/nltk_data` or, on Windows when that does
+  not exist, `%APPDATA%\nltk_data`, which the engine creates, `~/.EasyOCR`,
+  `~/.cache/doctr`, `~/.cache/uv` or `$XDG_CACHE_HOME/uv` or
+  `%LOCALAPPDATA%\uv\cache` on Windows, `~/.cache/pip` or
+  `$XDG_CACHE_HOME/pip` or `~/Library/Caches/pip` on macOS or
+  `%LOCALAPPDATA%\pip\Cache` on Windows). A value starting with `~` for
+  `HF_HOME`, `TORCH_HOME` or `PIP_CACHE_DIR`, whose tools expand it, is
+  expanded against the engine account's home. When you opt `MODULE_PATH`
+  (EasyOCR's fallback name) in through `RR_SUBPROCESS_ENV` and leave
+  `EASYOCR_MODULE_PATH` unset, `EASYOCR_MODULE_PATH` takes `MODULE_PATH`'s
+  value, so EasyOCR uses the folder you chose. These folders hold downloaded
+  models and wheels, not credentials; keep no credential in them (a Hugging
+  Face token file under `HF_HOME` included). This keeps a task from being
+  told where the engine account's home is, but for these caches' paths;
+  keeping it from reading that home by its path is the host's file
+  permissions' job
 - an `RR_SUBPROCESS_ENV` prefix that would have to be narrowed (a bare `*`,
   or a prefix such as `AWS_*`, `A*`, `RR_*`, `HF_*` or `AWS_S3_*` that covers
   or falls inside a variable or family it never passes) is refused: the

@@ -961,16 +961,16 @@ class TaskControl:
             IGlobal, since the control is part of its key too. It rides
             every frame's ``_caller.globalKey``; ``refresh_global_key``
             recomputes it.
-        credentials: Each node with a credential, by node id (egress proxy
-            plan §4), resolved with the spec as one ``NodeCredential``: the
+        credentials: Each node with a credential, by node id, resolved
+            with the spec as one ``NodeCredential``: the
             keyring row it runs on, the choice the ladder gives its caller
             (``task_credentials.select_account``); its scopes, the catalog
             names its label carries and the targets read from its config (a
             collection) kept for the approval; and the value its config
             carries under the reserved key ``credential`` (``{node,
             control, url, host, port, user, verify, scopes}``, ``scopes``
-            the catalog names). Not secret; the egress proxy reads the row
-            and scopes for every label of this control. The value names
+            the catalog names). Not secret; the credential fetch reads the row
+            and scopes for each node of this control. The value names
             this control, so the global key hashes a control of its own for
             a pipeline with one.
         parameters: The pipeline's ``parameters`` admission map (plan 5.2).
@@ -1038,6 +1038,12 @@ class TaskControl:
             attached to one, tells the control's ``begin``, so a later move's
             ``end`` never overtakes it. Only whoever set it clears it: a later
             restart of the control waits for it before setting its own.
+        stopping: How many stops are ending the control
+            (``TaskServer.stop_task``), set before a stop's first await. While
+            it is nonzero a restart, or a submit's values, is refused
+            (TASK_STOPPED): either could move the control onto a new engine
+            the stop never stopped. A stop whose engine did not finish
+            stopping in time leaves it set, for the cleanup pass.
         lifecycle: Held while one task-lifecycle event of the control
             (``apaevt_task`` begin, end or restart) goes out to every
             connection (``TaskServer.broadcast_task_event``). The server and
@@ -1133,10 +1139,10 @@ class TaskControl:
     env: Dict[str, str] = field(default_factory=dict)
 
     # Each credentialed node's keyring row, scopes and resolved value, by node
-    # id (egress proxy plan §4), resolved with the spec as one record. The map
-    # is replaced whole in one assignment, never changed in place: the egress
-    # proxy reads a node's row and scopes from its own thread, and one record
-    # never pairs a row with another spec's scopes
+    # id, resolved with the spec as one record. The map is replaced whole in
+    # one assignment, never changed in place: the credential fetch reads a
+    # node's row and scopes from it, and one record never pairs a row with
+    # another spec's scopes
     credentials: Dict[str, 'NodeCredential'] = field(default_factory=dict, repr=False, compare=False)
 
     # The pipes this control has open, by slot (plan 3.1 P1/P2), and what its
@@ -1212,6 +1218,10 @@ class TaskControl:
     # the moved run's end is told first, and a later restart waits for either
     # before setting its own
     restarting: Optional[asyncio.Event] = field(default=None, repr=False, compare=False)
+
+    # How many stops (a terminate, an idle expiry) are ending this control:
+    # while any is, a restart or a submit's values are refused
+    stopping: int = field(default=0, repr=False, compare=False)
 
     # Held while one task-lifecycle event of this control (begin, end,
     # restart) goes out to every connection, so the next one starts only
@@ -1593,7 +1603,7 @@ class TaskControl:
         # its credential values name that control: they are this one's from
         # here, and the key that hashes them is computed again. Each node's
         # row, scopes and value move as one record, in one assignment: the
-        # egress proxy reads them from its own thread
+        # credential fetch reads them
         self.roots = spec.roots
         self.credentials = {
             node: replace(credential, value={**copy.deepcopy(credential.value), 'control': self.control_id})

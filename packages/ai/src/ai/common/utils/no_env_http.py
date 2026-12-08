@@ -23,7 +23,9 @@ httpx stays httpx's own.
 
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from types import ModuleType
-from typing import Any
+from typing import Any, Dict
+
+from .outbound import httpx_kwargs, requests_kwargs, with_operator_roots
 
 __all__ = ['clients_ignore_the_environment', 'cookies_refused', 'no_cookie_session', 'no_cookies']
 
@@ -79,6 +81,12 @@ def no_cookie_session() -> Any:
     session = _NoCookies()
     session.cookies.set_policy(cookies_refused())
     session.trust_env = False
+    # The operator's outbound proxy and CA bundle, when the install names them (ai.common.utils.outbound)
+    outbound = requests_kwargs()
+    if 'proxies' in outbound:
+        session.proxies.update(outbound['proxies'])
+    if 'verify' in outbound:
+        session.verify = outbound['verify']
     return session
 
 
@@ -110,12 +118,31 @@ class _NoEnvHttpx:
         return getattr(self._httpx, name)
 
     def Client(self, *args: Any, **kwargs: Any) -> Any:  # noqa: N802 - httpx's own name, which the driver calls
-        """An httpx client that follows no proxy the environment names and keeps no cookies."""
-        return self._httpx.Client(*args, **{**kwargs, 'trust_env': False, 'cookies': no_cookies()})
+        """An httpx client that follows no proxy the environment names, keeps no cookies, and takes the operator's."""
+        return self._httpx.Client(*args, **_held(kwargs))
 
     def AsyncClient(self, *args: Any, **kwargs: Any) -> Any:  # noqa: N802 - httpx's own name
         """The same for the async client, whether or not the node sends on one."""
-        return self._httpx.AsyncClient(*args, **{**kwargs, 'trust_env': False, 'cookies': no_cookies()})
+        return self._httpx.AsyncClient(*args, **_held(kwargs))
+
+
+def _held(kwargs: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    A driver's client arguments, held to the node: no environment, no cookies, the operator's proxy and roots.
+
+    The operator's proxy always applies. A driver that passes its own verify keeps its choice, with the
+    operator's certificates trusted beside it (off stays off); one that passes none gets the operator's roots.
+    Unset, this adds exactly trust_env and cookies, as before.
+    """
+    outbound = httpx_kwargs()
+    held = {**kwargs, 'trust_env': False, 'cookies': no_cookies()}
+    if 'proxy' in outbound:
+        held['proxy'] = outbound['proxy']
+    if 'verify' in kwargs:
+        held['verify'] = with_operator_roots(kwargs['verify'])
+    elif 'verify' in outbound:
+        held['verify'] = outbound['verify']
+    return held
 
 
 def clients_ignore_the_environment(module: ModuleType) -> None:

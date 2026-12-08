@@ -23,8 +23,8 @@
 """
 A node's credential: what its service declares, which keyring row it runs on, and the value it reads.
 
-The format is the credentials add-on spec (``credentials-addon-spec.md``) on
-the egress proxy plan §4, as Appendix M.3.3 settles it. A node that reaches an
+The format is the credentials add-on spec (``credentials-addon-spec.md``),
+as Appendix M.3.3 settles it. A node that reaches an
 outside service with a key says so in its ``services.json``, in a top-level
 block beside ``properties``, which names a credential type and declares its form::
 
@@ -41,8 +41,10 @@ reads only the block's ``type``, which must be one the server knows
 (``ai.egress.credential_types``), and ``scopes``: fixed names, field values
 (a collection) and field maps (the names listed for an enum field's current
 value). Fixed names and map values are short names and travel in the label;
-a field value (a target) never does, it is kept on the control, where the
-proxy reads it for the type's rules. :func:`credential_decl` is the one place
+a field value (a target) never does, it is kept on the control, where a
+start checks it against the connection's list (a credential fetch checks it
+again only for a caller other than the control's own).
+:func:`credential_decl` is the one place
 that reads the block and enforces the spec's loader rules for scopes (§2),
 every fixed name and map value one the type's scopes field takes included.
 
@@ -248,9 +250,9 @@ class ScopeField:
         per_call: Declared ``"perCall": true``: the field is a parameter
             the caller sets on each call (a bucket an agent chooses), so its
             value takes no part in the grant: the node is granted every
-            target its connection lists, and the egress proxy judges each
-            request's target against that list (D3 amended). Never a value
-            from the request widens the grant.
+            target its connection lists, and the credential fetch hands the
+            node that list (``scopes``). Never a value from the request widens
+            the grant.
     """
 
     field: str
@@ -738,7 +740,7 @@ def _read_matches(raw: Any, kind: str, ctype: Any, resolved: Any) -> Tuple[Tuple
     Args:
         raw: The block's ``matches`` as authored, or None.
         kind: The credential type.
-        ctype: The type as the proxy serves it, for its fields.
+        ctype: The type as the server's table holds it (``credential_types``), for its fields.
         resolved: The type as the engine resolved it, for which fields are secret.
 
     Returns:
@@ -1156,8 +1158,9 @@ class NodeScopes:
         names: Short names (fixed names and map values): they travel in the
             label, and the node's credential value carries them.
         targets: Names read from the node's config (a collection): never in
-            the label; kept on the control, where the egress proxy reads them
-            for the type's rules (``$scopes``).
+            the label; kept on the control, where a start checks them against
+            the connection's list (a credential fetch checks them again only
+            for a caller other than the control's own).
         per_call: The node's target is chosen per call: it is granted every
             target its connection lists (``targets`` is empty).
     """
@@ -1331,12 +1334,12 @@ def node_scopes(
         TaskError: TASK_INVALID_ARGUMENT naming the node and the field, never
             its value: a scope field set from the environment
             (:data:`LITERAL_RULE`), one the node's config does not hold or
-            holds empty (V2), a target that is not text, that the egress
-            proxy could never match (``rules.target_refusal``: a "/", "\\",
+            holds empty (V2), a target that is not text, that is not one
+            plain name (``rules.target_refusal``: a "/", "\\",
             "%", a dot segment or a control character) or that the type's
             scopes field does not take (V3), or a mapped field's value the
             map lists nothing for. Fixed names and map values are short
-            names (``[a-z0-9_]``), which the proxy always matches.
+            names (``[a-z0-9_]``), which that rule always takes.
     """
     names: List[str] = []
     targets: List[str] = []
@@ -1381,10 +1384,10 @@ def node_scopes(
                     found = [name.strip() if isinstance(name, str) else name for name in found]
                 if not all(isinstance(name, str) and name for name in found):
                     raise refuse(f'{scope.field} holds a value that is not a name')
-                # A target the proxy would never match ("/", "\", "%", a dot
+                # A target that is not one plain name ("/", "\", "%", a dot
                 # segment, a control character: the service could read the
-                # path another way) refused here, with the proxy's and the
-                # keyring's one message, never later as access no connection gets
+                # path another way) refused here, with the keyring's one
+                # message, never later as access no connection gets
                 if not all(usable_target(name) for name in found):
                     raise refuse(target_refusal(scope.field))
                 # A login type's tiers and databases share one scopes list (E6
@@ -2495,8 +2498,8 @@ class NodeCredential:
     """
     One credentialed node's resolution, kept on its control as one unit (``TaskControl.credentials``).
 
-    The egress proxy reads it from its own thread. The row, its scopes and
-    the value are one record, replaced whole with the map that holds it, so a
+    The credential fetch (``node_credentials``) reads it. The row, its scopes
+    and the value are one record, replaced whole with the map that holds it, so a
     reader never pairs one spec's row with another spec's scopes.
 
     Attributes:
@@ -2682,7 +2685,7 @@ async def connection_id_of(row_id: str) -> Optional[str]:
     return await asyncio.get_running_loop().run_in_executor(None, method, row_id)
 
 
-async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
+async def resolve_credentials(control: 'TaskControl', told: Any = None, *, record: bool = True) -> None:
     """
     Resolve every node with a credential: its keyring row, its scopes and the value its config carries (spec §5).
 
@@ -2717,6 +2720,11 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
         told: The person the refusal goes to (``AccountInfo``): the caller
             on a start, the restarting person on a restart; None for a run
             no person is told of as it starts (a run-now, a schedule).
+        record: Whether the pipeline's needs are recorded as its requirements
+            (:func:`record_requirements`). False for another person's restart
+            of the run's own pipeline: its requirements cannot change, and a
+            restart refused later (the run's person restarted it meanwhile)
+            must leave the person's requirements as they are.
 
     Raises:
         TaskError: TASK_INVALID_ARGUMENT for a pipeline that writes the
@@ -2810,7 +2818,8 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
         publisher = control.by_reference.org_id
     else:
         publisher = ''
-    await record_requirements(control.orgId, key, needs, control.userId, served_org=publisher)
+    if record:
+        await record_requirements(control.orgId, key, needs, control.userId, served_org=publisher)
 
     async def shown_to_told(account: AccountRef) -> bool:
         """Whether the person told can view the row: their own list's reach, read once, and never on another's ladder."""

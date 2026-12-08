@@ -75,14 +75,14 @@ _PERCENT_ENCODED = re.compile(r'%[0-9A-Fa-f]{2}')
 
 #: The top-level domains a bare host is recognised by: the five converted providers' own (z.ai, bigmodel.cn,
 #: moonshot.ai/.cn, minimax.io/.chat, minimaxi.com, baidubce.com, baiduqianfan.ai, gmi-serving.com), the
-#: common ones, and the cluster-internal suffixes the egress proxy and its services are reached on.
+#: common ones, and the cluster-internal suffixes services are reached on.
 _TLDS = (
     'com|net|org|io|ai|cn|chat|cloud|dev|co|us|uk|de|jp|kr|hk|sg|tw|eu|info|biz|tech|xyz|gg|site|online|top|app'
     '|local|internal|svc|example'
 )
 
 #: A single-label host only counts with a port, and only when it is ``localhost`` or carries a hyphen
-#: (rr-egress-proxy:8443, the proxy's own address): "status:429" or "tokens:4096" is not a host.
+#: (rr-egress-proxy:8443, a cluster service's address): "status:429" or "tokens:4096" is not a host.
 _LABEL_HOST_PORT = r'(?:localhost|[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+):\d{2,5}'
 
 #: A user and password before a host with no scheme (user:pass@host, user:pass@10.0.0.1:8080), whole. It starts
@@ -90,8 +90,8 @@ _LABEL_HOST_PORT = r'(?:localhost|[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+):\d{2,5
 _USERINFO = re.compile(r'(?<![^\s\'"(<\[{,;])[^\s:@/\'"<>(\[{,;]+:[^\s@/\'"<>(\[{,;]+@[^\s\'"<>,;)]+')
 
 #: A URL: one with a scheme; a bare host (a dotted name, an IPv4 address, localhost, a bracketed IPv6 address, a
-#: port allowed, or a single hyphenated label with its port) followed by a path; or the egress proxy's own
-#: ``/h/<type>/`` path, which names the connection type it serves.
+#: port allowed, or a single hyphenated label with its port) followed by a path; or a
+#: ``/h/<type>/`` path (the removed egress proxy's form), which names a connection type.
 _URL = re.compile(
     r'(?:\b(?:https?|wss?)://[^\s\'"<>]*'
     r'|(?<![\w.\-@])(?:(?:[A-Za-z0-9\-]+\.)+[A-Za-z][A-Za-z0-9\-]*|(?:\d{1,3}\.){3}\d{1,3}|localhost'
@@ -254,7 +254,7 @@ def sanitize_provider_message(text: str, keep_uuids: bool = False) -> str:
     - a URL becomes ``<url>``: one with an http, https, ws or wss scheme; a
       bare host (a dotted name, an IPv4 address, localhost, a bracketed IPv6
       address, a port allowed, or a hyphenated single label with its port)
-      followed by a path; or the egress proxy's ``/h/<type>/`` path.
+      followed by a path; or a ``/h/<type>/`` path (the removed egress proxy's form).
       Sentence punctuation after it is kept;
     - a bare host with no path becomes ``<host>``: an IPv4 address, a dotted
       name ending in a top-level domain the providers or the cluster use

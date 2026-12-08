@@ -12,18 +12,18 @@ Use this node when an agent needs Actor-produced structured items or an existing
 
 ## As a tool
 
-The registered prefix is `apify`, so the agent sees `apify.run_actor` and `apify.get_dataset_items`.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_apify_1.run_actor` for a node with id `tool_apify_1`).
 
 | Function | Description |
 |---|---|
-| `apify.run_actor` | Runs an Actor to completion, then reads items from its default dataset. |
-| `apify.get_dataset_items` | Reads items from an existing dataset. |
+| `run_actor` | Runs an Actor to completion, then reads items from its default dataset. |
+| `get_dataset_items` | Reads items from an existing dataset. |
 
-### `apify.run_actor`
+### `run_actor`
 
 `actor_id` is required and may be an Actor ID or name. `run_input` is an optional object passed directly to that Actor, so its shape depends on the chosen Actor. `limit` is optional and is clamped to the configured item cap. The result contains `success`, `dataset_id`, `count`, and `items`; a run without a default dataset succeeds with an empty dataset ID and item list. Invalid input raises an error, and client errors from the Actor or dataset request are surfaced as tool failures.
 
-### `apify.get_dataset_items`
+### `get_dataset_items`
 
 `dataset_id` is required; `limit` is optional and uses the same configured cap. The result contains `success`, `count`, and `items`. A missing dataset ID raises an error, and client request failures are surfaced rather than represented as an empty result.
 

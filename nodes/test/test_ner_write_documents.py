@@ -87,8 +87,8 @@ def _load_ner_iinstance():
     IGlobal is stubbed so no model or vendor SDK is imported, but ai.common.schema is left
     real: these tests assert against the actual Doc and DocMetadata.
 
-    sys.modules is restored exactly, because _sys_modules_guard.py fails the whole session
-    if a stub is left behind.
+    sys.modules is restored exactly, because the sys.modules guard (_sys_modules_watch.py) fails
+    the test module if a stub is left behind.
     """
     saved_core = {name: sys.modules.get(name) for name in _CORE_STUBS}
     saved_pkg = {k: v for k, v in sys.modules.items() if k == 'ner' or k.startswith('ner.')}

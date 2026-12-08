@@ -2968,3 +2968,64 @@ async def test_on_rrext_validate_tells_a_person_who_cannot_view_the_chosen_conne
         'missing': ['read', 'stinky'],
     }
     assert 'row-2' not in json.dumps(reply['body']) and 'team-store' not in json.dumps(reply['body'])
+
+
+# ---------------------------------------------------------------------------
+# What validate ECHOES must be a config a node can start from
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_converted_config_resolves_for_every_component(monkeypatch):
+    """Every component in validate's reply resolves against its own node's schema, with no unknown key.
+
+    The documented way to adopt validate's work is to save its ``converted``
+    pipeline. That only holds if each component's config is something the
+    node's own config resolver accepts: ``_flatten_conn_config`` reports
+    ``unknown config key "<key>"`` for any ROOT key that is not a schema leaf,
+    a schema prefix, the credential key, or one of the owned keys - and a
+    node's own config view is built through that same resolver at runtime
+    (``filters.py``), so an unknown key there is a node that will not start.
+
+    The fault this guards: the engine's encrypt walk READ ``config["type"]``
+    with an accessor that inserts what it does not find, so the reply carried
+    ``"type": null``. This asserts the stronger property - whatever the reply
+    carries, every component of it resolves - over a source node and two
+    ordinary nodes.
+    """
+    from rocketlib import resolveConfig
+
+    providers = ['webhook', 'chunker', 'response_text']
+    for provider in providers:
+        if not cmd_misc.node_schema(provider):
+            pytest.skip(f'{provider} service definition is not loaded')
+
+    conn = _validate_conn(monkeypatch, schemas=True)
+    components = [
+        {'id': 'src_1', 'provider': 'webhook', 'config': {'type': 'webhook'}},
+        {'id': 'chunk_1', 'provider': 'chunker', 'config': {'type': 'chunker'}},
+        # The third carries NO type of its own, which is the shape that used
+        # to come back with a null one
+        {'id': 'out_1', 'provider': 'response_text', 'config': {}},
+    ]
+
+    reply = await _reply(conn, {'version': 1, 'source': 'src_1', 'components': components})
+
+    echoed = reply['pipeline']['components']
+    assert [component['id'] for component in echoed] == ['src_1', 'chunk_1', 'out_1']
+
+    for component in echoed:
+        schema = cmd_misc.node_schema(component['provider'])
+        # resolveConfig RAISES with every problem joined, so the assertion is
+        # about what the message does not say: a config may legitimately be
+        # refused for a missing required value, but never for a key the
+        # engine itself wrote into it
+        try:
+            resolveConfig(schema, component['config'])
+        except Exception as error:
+            assert 'unknown config key' not in str(error), f'{component["id"]} ({component["provider"]}): {error}'
+
+        # And no null slipped in under any key: a null `type` was the fault,
+        # and a null anywhere in a config a person saves is a key no node
+        # asked for
+        assert all(value is not None for value in component['config'].values()), component['config']

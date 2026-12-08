@@ -338,8 +338,16 @@ Error PipelineConfig::upgradeComponent(json::Value &component,
     Text id = component["id"].asString();
     Text provider = component["provider"].asString();
     auto &config = component["config"];
-    const auto *params =
-        config.isMember("parameters") ? &config["parameters"] : nullptr;
+    // Only an OBJECT is worth a pointer here: every use below asks it for a
+    // member, and isMember on a value that is not an object throws - inside
+    // a noexcept function, which ends the process. A component's shape is
+    // checked before this runs, but its `parameters` is not part of that
+    // check, and validate runs at every START as well as at validate, so a
+    // stored pipeline whose parameters is a string reached this on a run
+    const auto *params = config.isMember("parameters")
+                                 && config["parameters"].isObject()
+                             ? &config["parameters"]
+                             : nullptr;
 
     // The two test-only Outlook services were removed (and "outlook", the
     // provider a version 0 pipeline upgraded to one of them): a pipeline that
@@ -419,7 +427,18 @@ Error PipelineConfig::decrypt(bool overwrite /*= false*/) noexcept {
  */
 Error PipelineConfig::decryptComponent(json::Value &component,
                                        bool overwrite) noexcept {
-    Text id = component["id"].asString();
+    // Read rather than reach in, for the same two reasons as the encrypt: a
+    // wrong-typed read throws inside a noexcept function, and the non-const
+    // operator[] would ADD a null `id` or `config` to a component that has
+    // none - validate must not alter what it echoes back
+    if (!component.isObject())
+        return APERR(Ec::InvalidParam, "Component must be an object");
+
+    Text id = component.lookup<Text>("id");
+    if (!component.isMember("config") || !component["config"].isObject())
+        return APERR(Ec::InvalidParam, "Component", id,
+                     "missing 'config' object");
+
     auto &config = component["config"];
 
     // The config object is the root of the stored tree (path-addressed:
@@ -572,13 +591,32 @@ Error PipelineConfig::encrypt() noexcept {
  * @return An Error object.
  */
 Error PipelineConfig::encryptComponent(json::Value &component) noexcept {
-    Text id = component["id"].asString();
+    // READ, NEVER REACH IN. Two reasons, and both were faults:
+    //
+    // operator[] on a value of the wrong type throws, and a throw inside a
+    // noexcept function is std::terminate - `config["type"]` on a config
+    // that is text, or asString() on a type that is an array, took the
+    // process down.
+    //
+    // And the NON-CONST operator[] INSERTS what it does not find: reading
+    // `config["type"]` on a config without one added `"type": null` to the
+    // caller's own config, which validate then echoed back as its
+    // `converted` pipeline. Saving that pipeline gave a config holding a key
+    // no node accepts, and 108 of 178 node types refused to start from it.
+    // lookup reads without reaching in
+    if (!component.isObject())
+        return APERR(Ec::InvalidParam, "Component must be an object");
+
+    Text id = component.lookup<Text>("id");
+    if (!component.isMember("config") || !component["config"].isObject())
+        return APERR(Ec::InvalidParam, "Component", id,
+                     "missing 'config' object");
+
     auto &config = component["config"];
 
-    // Get the type of the service
-    auto type = config["type"].asString();
-    // If the type is not specified, try to get it from the provider
-    if (!type) type = component["provider"].asString();
+    // Get the type of the service, then the provider when there is none
+    auto type = config.lookup<Text>("type");
+    if (!type) type = component.lookup<Text>("provider");
     // If neither type nor provider is specified, return an error
     if (!type)
         return APERR(Ec::InvalidParam, "Component", id,
@@ -740,8 +778,16 @@ json::Value &PipelineConfig::targetConfig() noexcept {
  */
 void PipelineConfig::addError(json::Value &root, const Error &ccode,
                               TextView id) noexcept {
+    // The root is where the caller's own JSON is: it may hold anything under
+    // these names, and append() on a value that is not an array throws -
+    // inside a noexcept function, so it ended the process. A caller's
+    // `errors` or `warnings` of the wrong type is REPLACED by the list this
+    // function needs: the diagnostics are the validator's to write, and a
+    // caller that sent something else sent nothing worth keeping
+    if (!root.isObject()) return;
+
     TextView memberName = ccode == Ec::Warning ? "warnings" : "errors";
-    if (!root.isMember(memberName))
+    if (!root.isMember(memberName) || !root[memberName].isArray())
         root[memberName] = json::Value(json::ValueType::arrayValue);
 
     json::Value err;
