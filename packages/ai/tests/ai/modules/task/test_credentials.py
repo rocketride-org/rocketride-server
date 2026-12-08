@@ -2595,9 +2595,12 @@ def test_a_database_node_whose_connection_does_not_list_its_database_needs_addit
     scopes = _database_node_scopes('sales')
     # The run start refuses it: the database is not among those the connection lists
     assert needs_beyond(postgres, ['write', 'reports'], scopes) == ['sales']
-    # Listed by name, it starts; a login type lists databases by name, so a pattern covers none
+    # Listed by name, it starts. A pattern in the connection's database list admits the names it
+    # matches, as on every type: sa* admits sales and not reports, and * admits any database
     assert needs_beyond(postgres, ['write', 'sales'], scopes) == []
-    assert needs_beyond(postgres, ['write', 'sa*'], scopes) == ['sales']
+    assert needs_beyond(postgres, ['write', 'sa*'], scopes) == []
+    assert needs_beyond(postgres, ['write', 'sa*'], _database_node_scopes('reports')) == ['reports']
+    assert needs_beyond(postgres, ['write', '*'], scopes) == []
 
 
 def test_a_read_only_connection_cannot_start_a_node_that_declares_write():
