@@ -72,16 +72,14 @@
 		"text_output.username": {
 			"type": "string",
 			"title": "User Name",
-			"description": "User name used to authenticate against the SMB share, with its domain prefix. A user name and password are both required; the node never connects with the engine's own account.",
-			"optional": true
+			"description": "User name used to authenticate against the SMB share, with its domain prefix. A user name and password are both required; the node never connects with the engine's own account."
 		},
 		"text_output.password": {
 			"type": "string",
 			"title": "Password",
-			"description": "Password for the SMB user name above.",
+			"description": "Password for the SMB user name above. Required.",
 			"secret": true,
 			"env": "ROCKETRIDE_TEXT_OUTPUT_PASSWORD",
-			"optional": true,
 			"maxLength": 127
 		}
 	},
