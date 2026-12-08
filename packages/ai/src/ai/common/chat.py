@@ -442,6 +442,8 @@ class ChatBase:
             try:
                 from openai import DefaultHttpxClient, OpenAI
 
+                from ai.common.utils import openai_ignores_the_environment
+
                 # Runs under the keyed cache lock, so the chat builds its own client once. A base
                 # URL can name the user's own server, so it is checked against the system's trust store
                 http_client = getattr(self, '_http_client', None)
@@ -453,7 +455,10 @@ class ChatBase:
                             trust_env=False, cookies=no_cookies(), verify=ssl.create_default_context()
                         )
                     http_client = self._raw_http_client
-                return OpenAI(api_key=api_key, base_url=str(base_url), http_client=http_client)
+                # No organization, project or extra header from the engine's environment rides on the key
+                return openai_ignores_the_environment(
+                    OpenAI(api_key=api_key, base_url=str(base_url), http_client=http_client)
+                )
             except Exception as e:  # openai SDK missing / bad client → fall back to generic stream
                 debug(f'    Native reasoning stream unavailable: {type(e).__name__}: {e}')
                 return False

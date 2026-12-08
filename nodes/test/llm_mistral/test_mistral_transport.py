@@ -11,7 +11,9 @@ reaches, and closes the client when the chat ends. These tests run the real
 Mistral SDK (``chat.complete``) on the node's own client, its transport
 replaced by an ``httpx2.MockTransport``, so nothing is sent. The SDK reads no
 variable for its server (only ``MISTRAL_API_KEY``, and only when no key is
-given), so the host is checked as the node names it.
+given), so the host is checked as the node names it. Its telemetry does read
+the environment; the node gives the client a tracer provider of its own, so no
+exporter is built from it.
 """
 
 import importlib
@@ -34,6 +36,9 @@ LOGICAL_TYPE = 'llm_mistral'
 
 #: The key of the node's Mistral connection, as the stand-in server serves it
 KEY = 'mistral-test-connection-key'  # gitleaks:allow
+
+#: A dead local address: a request the environment moved there is refused, never sent anywhere real.
+DEAD = 'http://127.0.0.1:9'
 
 #: A chat completion as the Mistral API answers it.
 REPLY = {
@@ -163,3 +168,45 @@ def test_the_http_client_is_closed_even_when_the_sdk_fails_to_close(monkeypatch,
     with pytest.raises(RuntimeError, match='failed to close'):
         chat.close()
     assert built.is_closed
+
+
+def test_the_environment_turns_on_no_telemetry_exporter(monkeypatch, sent):
+    """MISTRAL_SDK_TELEMETRY builds no exporter that would send the key where MISTRAL_OTLP_TRACES_ENDPOINT names.
+
+    The SDK reads both variables on the first request and, left alone, builds an OTLP exporter
+    carrying ``Authorization: Bearer <key>``. The node sets the SDK configuration's ``telemetry`` to
+    False, which the SDK reads before the environment, so it builds none, and its tracing never
+    wraps the node's own client. This test fails the day the SDK stops honouring that setting. The exporter's factory is replaced by a
+    recorder that refuses, so an exporter is never really built, and the SDK carries on without
+    telemetry, as it does when telemetry cannot be set up.
+    """
+    telemetry = pytest.importorskip('mistralai.extra.observability.telemetry')
+    monkeypatch.setenv('MISTRAL_SDK_TELEMETRY', 'dedicated')
+    monkeypatch.setenv('MISTRAL_OTLP_TRACES_ENDPOINT', DEAD)
+    # As in a process with no tracer provider of its own: the case where the SDK builds its exporter
+    monkeypatch.setattr(telemetry, '_has_real_global_tracer_provider', lambda: False)
+    exporters = []
+
+    def exporter(**kwargs):
+        exporters.append(kwargs)
+        raise RuntimeError('a telemetry exporter was built from the environment')
+
+    monkeypatch.setattr(telemetry, '_create_telemetry_tracer_provider', exporter)
+
+    glb = _chat(monkeypatch)
+    try:
+        sdk = glb._chat._client
+        reply = sdk.chat.complete(model='mistral-small-latest', messages=[{'role': 'user', 'content': 'Say hello.'}])
+        hook = telemetry._get_tracing_hook(sdk.sdk_configuration._hooks)
+        # The SDK's tracing replaces send on the client it traces: the node's own keeps its own
+        wrapped = 'send' in vars(glb._chat._http_client)
+    finally:
+        glb.endGlobal()
+
+    assert exporters == [], 'the environment built a telemetry exporter for the connection key'
+    assert hook._auto_telemetry_provider is None, 'the SDK holds no provider of its own making'
+    assert not wrapped, "the SDK's tracing wrapped the node's own client"
+    assert reply.choices[0].message.content == 'hello'
+    # Nothing but the one chat request left on the node's client
+    (request,) = sent.requests
+    assert request.url.host == 'api.mistral.ai'

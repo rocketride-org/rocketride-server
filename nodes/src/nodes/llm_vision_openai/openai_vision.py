@@ -27,7 +27,7 @@ from depends import depends  # type: ignore
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
-from ai.common.utils import no_cookies
+from ai.common.utils import no_cookies, openai_ignores_the_environment
 from rocketlib import warning
 
 # Load requirements
@@ -166,6 +166,8 @@ class Chat(ChatBase):
                         http_client=openai_sdk.DefaultHttpxClient(trust_env=False, cookies=no_cookies()),
                     )
                     try:
+                        # No organization, project or extra header from the engine's environment rides on the key
+                        openai_ignores_the_environment(client)
                         content = [
                             {
                                 'type': 'image_url',
