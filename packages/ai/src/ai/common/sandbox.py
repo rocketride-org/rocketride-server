@@ -569,7 +569,7 @@ _SCALARS = (type(None), bool, int, float, complex, str, bytes)
 _UNREMEMBERED = _SCALARS + (FunctionType, BuiltinFunctionType, MethodType, MethodWrapperType, type, ModuleType)
 _NOT_THE_SCRIPTS = (
     'an object the script did not create is not available in the sandbox; '
-    'make a copy (such as list(x), dict(x) or set(x)) and change that instead.'
+    'make a copy with copy.deepcopy(x) (import copy) and change that instead.'
 )
 
 

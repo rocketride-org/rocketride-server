@@ -699,7 +699,7 @@ def test_in_place_operator_on_an_object_the_script_did_not_create_is_refused(sta
     out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nresult = 1', allowed_modules={_STAND_IN})
     assert _refused(out)
     assert 'is not available in the sandbox' in out['stderr']
-    assert 'make a copy' in out['stderr']
+    assert 'copy.deepcopy(x)' in out['stderr']
 
 
 def test_in_place_operator_after_from_import_is_refused(stand_in):
@@ -708,7 +708,7 @@ def test_in_place_operator_after_from_import_is_refused(stand_in):
         f'from {_STAND_IN} import ITEMS\nx = ITEMS\nx += [1]\nresult = 1', allowed_modules={_STAND_IN}
     )
     assert _refused(out)
-    assert 'make a copy' in out['stderr']
+    assert 'copy.deepcopy(x)' in out['stderr']
 
 
 @pytest.mark.parametrize(
@@ -727,7 +727,7 @@ def test_item_write_into_an_object_the_script_did_not_create_is_refused(stand_in
     """Item assignment and deletion use the same guard: state a module holds is refused, and unchanged."""
     out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nresult = 1', allowed_modules={_STAND_IN})
     assert _refused(out)
-    assert 'make a copy' in out['stderr']
+    assert 'copy.deepcopy(x)' in out['stderr']
 
 
 def test_shared_set_reached_through_a_call_is_not_changed(stand_in):
@@ -739,11 +739,23 @@ def test_shared_set_reached_through_a_call_is_not_changed(stand_in):
 
 
 def test_copy_of_an_object_the_script_did_not_create_can_be_changed(stand_in):
-    """What the refusal points to works: a copy of the state is the script's own."""
+    """A copy of a flat list or dict a module holds is the script's own."""
     code = f'import {_STAND_IN} as h\nx = list(h.ITEMS)\nx += [1]\nd = dict(h.TABLE)\nd["k"] = 2\nresult = [x, d]'
     out = execute_sandboxed(code, allowed_modules={_STAND_IN})
     assert out['exit_code'] == 0, out['stderr']
     assert out['result'] == [[0, 1], {'a': 1, 'k': 2}]
+
+
+def test_deepcopy_of_nested_state_can_be_changed_and_leaves_the_module_value(stand_in):
+    """What the refusal points to works: copy.deepcopy(x) of nested state changes at depth two; the module's is unchanged."""
+    code = (
+        f'import copy\nimport {_STAND_IN} as h\n'
+        'y = copy.deepcopy(h.NESTED)\ny[0][0] = 9\nresult = [y[0][0], h.NESTED[0][0]]'
+    )
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [9, 0]
+    assert stand_in.NESTED == ([0],)
 
 
 def test_slice_of_an_object_the_script_did_not_create_is_its_own(stand_in):
@@ -830,7 +842,7 @@ def test_setattr_and_delattr_use_the_write_guard(stand_in, body):
     """The setattr and delattr builtins refuse an object the script did not create, as assignment does."""
     out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nresult = 1', allowed_modules={_STAND_IN})
     assert _refused(out)
-    assert 'make a copy' in out['stderr']
+    assert 'copy.deepcopy(x)' in out['stderr']
 
 
 @pytest.mark.parametrize('caught', ['KeyError', 'LookupError', 'IndexError'])

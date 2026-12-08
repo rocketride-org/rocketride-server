@@ -36,6 +36,12 @@ def test_description_says_an_unoffered_name_raises(monkeypatch):
     assert 'raises an error that says what to use instead' in text
 
 
+def test_description_advises_deepcopy_for_a_module_value(monkeypatch):
+    text = _description(monkeypatch)
+    assert 'copy it first with copy.deepcopy(x)' in text
+    assert 'list(x)' not in text and 'x[:]' not in text
+
+
 def test_description_says_type_takes_one_argument(monkeypatch):
     text = _description(monkeypatch)
     assert 'type() takes one argument' in text

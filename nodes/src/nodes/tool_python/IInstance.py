@@ -76,7 +76,7 @@ class IInstance(IInstanceBase):
             f'type() takes one argument in the sandbox; to define a class use a class statement, '
             f'collections.namedtuple or typing.NamedTuple. '
             f'A value read from a module cannot be changed by assignment, del or an in-place operator; copy it '
-            f'first, such as list(x), dict(x) or x[:]. '
+            f'first with copy.deepcopy(x) (import copy) and change the copy, which leaves the module value as it was. '
             f'An in-place operator on anything but a list or dict (a set, Counter, bytearray) gives a new value, '
             f'so another name for the same object keeps the old one; deque += list and OrderedDict |= pairs raise '
             f'TypeError (use extend/update). '
