@@ -430,28 +430,35 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
         ]}})");
     };
 
-    SECTION("config.type is an array, whole-pipeline form") {
-        // THE FIRST ASSERTION IS THAT THIS RETURNS AT ALL: it used to abort
-        // the process here, and no error message is worth anything if the
-        // process is gone. The second is that the pipeline is REFUSED, with
-        // the error reported rather than thrown, and that the message names
-        // the field - "type" alone would leave a person hunting through a
-        // config for which of its keys is meant
-        auto answer = validatePipelineOrComponent(
-            *json::parseData(pipelineWith(R"(["webhook"])"_tv)));
-        REQUIRE_NO_ERROR(answer);
+    // reported() VALIDATES what it is handed. So a section that COUNTS the
+    // errors must hand it the pipeline, never an answer: validating an answer
+    // runs the pass twice, and the second appends its errors to the array the
+    // first already wrote - two entries for one fault. That is exactly how the
+    // first version of these sections failed (2 == 1).
+    //
+    // Sections elsewhere in this file do pass an answer, and they are not
+    // wrong: they assert only that the list is NOT EMPTY, which double
+    // reporting cannot break. It does hide it, which is why the count belongs
+    // here, where the rule being pinned is that the fault is reported ONCE.
+    //
+    // Handing it the pipeline still asserts the call RETURNS, this case's
+    // first duty: reported()'s own REQUIRE_NO_ERROR covers it, and a call
+    // that aborted the process would never reach the count
 
-        const auto said = reported(*answer);
+    SECTION("config.type is an array, whole-pipeline form") {
+        // The pipeline is REFUSED, with the error reported rather than
+        // thrown, ONCE, and the message names the field - "must be a string"
+        // alone would leave a person hunting through a config for which of
+        // its keys is meant
+        const auto said =
+            reported(*json::parseData(pipelineWith(R"(["webhook"])"_tv)));
         REQUIRE(said.size() == 1);
         REQUIRE(said[0].contains("'type'"));
     }
 
     SECTION("config.type is an object, whole-pipeline form") {
-        auto answer = validatePipelineOrComponent(
-            *json::parseData(pipelineWith(R"({"name": "webhook"})"_tv)));
-        REQUIRE_NO_ERROR(answer);
-
-        const auto said = reported(*answer);
+        const auto said =
+            reported(*json::parseData(pipelineWith(R"({"name": "webhook"})"_tv)));
         REQUIRE(said.size() == 1);
         REQUIRE(said[0].contains("'type'"));
     }
@@ -462,10 +469,7 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
         // refusing it would stop a pipeline that loads today over a field
         // nothing has complained about. Without this section the rule could
         // be tightened to "non-empty" by anyone reading only the ones above
-        auto answer =
-            validatePipelineOrComponent(*json::parseData(pipelineWith(R"("")"_tv)));
-        REQUIRE_NO_ERROR(answer);
-        REQUIRE(reported(*answer).empty());
+        REQUIRE(reported(*json::parseData(pipelineWith(R"("")"_tv))).empty());
     }
 
     SECTION("config.type is an array, single-component form") {
@@ -474,8 +478,13 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
             R"({"id": "a", "provider": "webhook",
                 "config": {"type": ["webhook"]}})"_json;
 
+        // reported() takes the ROOT, not the answer, per the note above.
+        // validatePipelineOrComponent takes its argument by value, so root is
+        // untouched and is validated once by each. The tolerant shape stays:
+        // this form may refuse with a ccode instead of a reported error, and
+        // which of the two it does is not what this section is about
         auto answer = validatePipelineOrComponent(root);
-        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+        REQUIRE((answer.hasCcode() || !reported(root).empty()));
     }
 
     SECTION("config.type is an object, single-component form") {
@@ -485,7 +494,7 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
                 "config": {"type": {"name": "webhook"}}})"_json;
 
         auto answer = validatePipelineOrComponent(root);
-        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+        REQUIRE((answer.hasCcode() || !reported(root).empty()));
     }
 
     SECTION("provider is an object") {
