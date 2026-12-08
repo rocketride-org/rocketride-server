@@ -19,7 +19,7 @@ The prefix defaults to `xtrace`.
 | `xtrace.remember` | Ingest conversation turns into shared persistent memory. |
 | `xtrace.recall` | Search memory for context relevant to a required query. |
 
-`remember` accepts either `messages` (preferred: objects with `role` and `content`) or one `content` value, plus optional `user_id` and `conv_id`. It returns `success`, `status`, `job_id`, `memories_created`, and `error`; missing content or user scope returns a failed result. `recall` accepts `query`, optional `user_id`, `group_ids`, `mode`, and `limit`, and returns `context`, ranked `results`, `count`, and `error`. A recall with no user, group, agent, or app scope returns an error instead of searching the entire organization.
+`remember` accepts either `messages` (preferred: objects with `role` and `content`) or one `content` value, plus an optional `conv_id`. It returns `success`, `status`, `job_id`, `memories_created`, and `error`; missing content or user scope returns a failed result. `recall` accepts `query`, optional `mode`, and `limit`, and returns `context`, ranked `results`, `count`, and `error`. A recall with no user, group, agent, or app scope returns an error instead of searching the entire organization. The user id and the group ids are the node's settings; a tool call that names either is refused.
 
 ## Configuration
 
@@ -27,7 +27,7 @@ Set the API key and organization ID first. The remaining defaults work for a bas
 
 ### User id and Group ids (shared memory)
 
-A configured user ID supplies the default owner for both tools. Group IDs are a comma-separated shared scope; use them only when memories should be visible across users or agents. A call can override these values, so keep the configured scope narrow when the same node serves different requests.
+The configured user ID is the owner of every memory both tools store and recall. Group IDs are a comma-separated shared scope; use them only when memories should be visible across users or agents. Both are the node's settings: the agent's tool arguments cannot change them, and a tool call that names either is refused.
 
 ### Ingest behavior
 
@@ -67,7 +67,7 @@ Set `api_key` and `org_id`. Requests carry them in the `x-api-key` and `X-Org-Id
 | `xtrace_memory.search_limit` | `integer` | **Recall limit**<br/>Maximum number of memory rows to retrieve per recall. | `10` |
 | `xtrace_memory.search_mode` | `string` | **Recall mode**<br/>'compose' returns a ready-to-inject markdown context block (LLM-selected); 'retrieve' returns ranked rows only. | `"compose"` |
 | `xtrace_memory.show_advanced` | `boolean` | **Advanced settings**<br/>Show advanced options. The defaults work for most cases, leave off for a simple setup. | `false` |
-| `xtrace_memory.user_id` | `string` | **User id**<br/>Who this memory belongs to (used to store and recall). Can be passed by the agent per call. | `""` |
+| `xtrace_memory.user_id` | `string` | **User id**<br/>Who this memory belongs to (used to store and recall). The node's setting: the agent cannot name another user. | `""` |
 | `xtrace_memory.wait` | `boolean` | **Synchronous ingest**<br/>When on, ingest waits (up to ~30s) for extraction to finish so the agent gets a terminal result. When off, ingest returns immediately and runs in the background. | `true` |
 
 ## Dependencies

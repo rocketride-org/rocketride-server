@@ -262,7 +262,7 @@ def test_remember_requires_user_id(captured):
     inst = _instance(_make_global(user_id=''))
     out = inst.remember({'content': 'hello'})
     assert out['success'] is False
-    assert 'user_id' in out['error']
+    assert "the node's User id" in out['error']
     assert captured['calls'] == []  # never hit the network
 
 
@@ -320,13 +320,59 @@ def test_recall_requires_scope(captured):
     assert captured['calls'] == []
 
 
-def test_recall_group_scope_from_args(captured):
+def test_recall_group_scope_from_the_node(captured):
     captured['response'] = {'mode': 'retrieve', 'context': None, 'data': []}
-    inst = _instance(_make_global(user_id=''))
-    out = inst.recall({'query': 'trip', 'group_ids': ['grp_tokyo'], 'mode': 'retrieve'})
+    inst = _instance(_make_global(user_id='', group_ids=['grp_tokyo']))
+    out = inst.recall({'query': 'trip', 'mode': 'retrieve'})
     assert out['success'] is True
     assert out['context'] == ''
     p = captured['calls'][-1]['payload']
     assert p['group_ids'] == ['grp_tokyo']
     assert p['mode'] == 'retrieve'
     assert 'user_id' not in p
+
+
+# ---------------------------------------------------------------------------
+# The memory scope is the node's: the model cannot name it
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('tool', 'args'),
+    [
+        ('remember', {'content': 'note', 'user_id': 'bob'}),
+        ('remember', {'content': 'note', 'group_ids': ['grp_other']}),
+        ('recall', {'query': 'q', 'user_id': 'bob'}),
+        ('recall', {'query': 'q', 'group_ids': ['grp_other']}),
+        ('recall', {'query': 'q', 'user_id': 'alice'}),
+    ],
+)
+def test_a_tool_call_that_names_the_scope_is_refused_and_sends_nothing(captured, tool, args):
+    """A user id or group ids in a tool call are refused, even the node's own value: no request goes out."""
+    inst = _instance(_make_global(group_ids=['grp_mine']))
+
+    out = getattr(inst, tool)(args)
+
+    assert out['success'] is False
+    assert 'set on the node, not by a call' in out['error']
+    assert captured['calls'] == []
+
+
+def test_neither_tool_offers_the_scope_and_neither_takes_other_arguments():
+    """The tool schemas list no user id or group ids, and allow no argument they do not list."""
+    for name in ('remember', 'recall'):
+        schema = getattr(IInstance, name).__tool_meta__['input_schema']
+        assert not {'user_id', 'group_ids'} & set(schema['properties']), name
+        assert schema['additionalProperties'] is False, name
+
+
+def test_both_tools_send_only_the_nodes_scope(captured):
+    """Both tools (remember, recall) send the configured user id and group ids, whatever else the call carries."""
+    captured['response'] = {'id': 'job_1', 'status': 'succeeded', 'result': {}}
+    inst = _instance(_make_global(group_ids=['grp_a']))
+    inst.remember({'content': 'note'})
+    captured['response'] = {'mode': 'compose', 'context': '', 'data': []}
+    inst.recall({'query': 'q'})
+
+    bodies = [call['payload'] for call in captured['calls']]
+    assert [(p['user_id'], p['group_ids']) for p in bodies] == [('alice', ['grp_a'])] * 2

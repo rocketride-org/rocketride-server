@@ -38,6 +38,20 @@ from .IGlobal import IGlobal
 # Per-request socket timeout, in seconds.
 _REQUEST_TIMEOUT = 35
 
+#: The memory scope is the node's setting: a tool call that names either is refused
+_SCOPE_ARGS = ('user_id', 'group_ids')
+
+#: The answer to a tool call that names the scope
+_SCOPE_REFUSED = (
+    'user_id and group_ids are set on the node, not by a call: leave them out; '
+    'the node stores and recalls in its configured scope'
+)
+
+
+def _names_the_scope(args: Dict[str, Any]) -> bool:
+    """Whether a tool call's arguments name the memory scope, which only the node's settings set."""
+    return any(key in args for key in _SCOPE_ARGS)
+
 
 class IInstance(IInstanceBase):
     """Node instance exposing xTrace Memory as agent tools."""
@@ -80,15 +94,13 @@ class IInstance(IInstanceBase):
                         },
                     },
                 },
-                'user_id': {
-                    'type': 'string',
-                    'description': 'User whose memory this belongs to. Defaults to the node config value.',
-                },
                 'conv_id': {
                     'type': 'string',
                     'description': 'Conversation anchor. Defaults to a per-session id.',
                 },
             },
+            # The memory scope (user, groups) is the node's setting, never an argument
+            'additionalProperties': False,
         },
         output_schema={
             'type': 'object',
@@ -107,6 +119,10 @@ class IInstance(IInstanceBase):
         args = normalize_tool_input(args, tool_name='remember')
         cfg = self.IGlobal
 
+        # The scope is the node's: a call that names it is refused, not followed
+        if _names_the_scope(args):
+            return {'success': False, 'status': 'failed', 'error': _SCOPE_REFUSED}
+
         messages = _coerce_messages(args.get('messages'), args.get('content'), args.get('role'))
         if not messages:
             return {
@@ -115,12 +131,12 @@ class IInstance(IInstanceBase):
                 'error': 'provide "messages" (array of {role, content}) or "content"',
             }
 
-        user_id = str(args.get('user_id') or cfg.user_id or '').strip()
+        user_id = cfg.user_id
         if not user_id:
             return {
                 'success': False,
                 'status': 'failed',
-                'error': 'user_id is required — set it on the call or in node config',
+                'error': "a user id is required to store memory: set the node's User id",
             }
 
         conv_id = str(args.get('conv_id') or self._conv_id or '').strip()
@@ -171,15 +187,6 @@ class IInstance(IInstanceBase):
                     'type': 'string',
                     'description': 'Natural-language query describing what context you need.',
                 },
-                'user_id': {
-                    'type': 'string',
-                    'description': 'Scope to one user. Defaults to the node config value.',
-                },
-                'group_ids': {
-                    'type': 'array',
-                    'items': {'type': 'string'},
-                    'description': 'Scope to shared groups (any-of). Defaults to the node config value.',
-                },
                 'mode': {
                     'type': 'string',
                     'enum': ['compose', 'retrieve'],
@@ -190,6 +197,8 @@ class IInstance(IInstanceBase):
                     'description': 'Max rows to retrieve. Defaults to the node config value.',
                 },
             },
+            # The memory scope (user, groups) is the node's setting, never an argument
+            'additionalProperties': False,
         },
         output_schema={
             'type': 'object',
@@ -208,6 +217,10 @@ class IInstance(IInstanceBase):
         args = normalize_tool_input(args, tool_name='recall')
         cfg = self.IGlobal
 
+        # The scope is the node's: a call that names it is refused, not followed
+        if _names_the_scope(args):
+            return {'success': False, 'context': '', 'results': [], 'count': 0, 'error': _SCOPE_REFUSED}
+
         query = (args.get('query') or '').strip()
         if not query:
             return {
@@ -218,10 +231,8 @@ class IInstance(IInstanceBase):
                 'error': 'query is required and must be a non-empty string',
             }
 
-        user_id = str(args.get('user_id') or cfg.user_id or '').strip()
-        group_ids = args.get('group_ids')
-        if not isinstance(group_ids, list) or not group_ids:
-            group_ids = cfg.group_ids
+        user_id = cfg.user_id
+        group_ids = cfg.group_ids
 
         # At least one scope axis is required by the API.
         if not user_id and not group_ids and not cfg.agent_id and not cfg.app_id:
@@ -230,7 +241,7 @@ class IInstance(IInstanceBase):
                 'context': '',
                 'results': [],
                 'count': 0,
-                'error': 'a scope is required — set user_id or group_ids on the call or in node config',
+                'error': "a scope is required to recall memory: set the node's User id or Group ids",
             }
 
         mode = str(args.get('mode') or cfg.search_mode).strip().lower()
