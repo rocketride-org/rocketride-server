@@ -697,7 +697,11 @@ def _read_dsn(dsn: str) -> Dict[str, str]:
 #   (b) the authoritative check stays where it was: Step 1 over libpq's own parse (parse_dsn). A name the
 #       pre-scan passes but libpq's parse holds is still refused there;
 #   (c) text the pre-scan cannot read refuses nothing by itself: it goes to parse_dsn as before (DSN_UNREADABLE
-#       stays the answer for text libpq cannot read either).
+#       stays the answer for text libpq cannot read either);
+#   (d) it names only a parameter of the gate's own closed lists (REFUSED, NEWER_LIBPQ). Any other word in a
+#       name's place may be a piece of a value (a password holding an unencoded '/' or '?', or a blank), unbounded
+#       and, decoded from a URI, holding a newline: it is never echoed, and goes to libpq as before (unreadable
+#       where libpq does not know it, Step 1's refusal by name where libpq knows it and the gate does not).
 
 #: libpq's blanks (``isspace`` in the C locale): they end a key=value name and an unquoted value.
 _BLANKS = frozenset(' \t\n\v\f\r')
@@ -858,8 +862,11 @@ def _scan_dsn(dsn: str) -> Optional[Dict[str, str]]:
     any other text is read as key=value text. Only ever used to refuse (see the rules above).
 
     Returns:
-        The parameters (the last of a repeat wins, as libpq), or None for text it cannot read.
+        The parameters (the last of a repeat wins, as libpq), or None for text it cannot read (or no text at all:
+        libpq's parse then answers DSN_UNREADABLE, as it always has).
     """
+    if not isinstance(dsn, str):
+        return None
     text = _libpq_dsn(dsn)
     if '\x00' in text:
         return None
@@ -1100,15 +1107,21 @@ def read_config(dsn: str, connect_timeout: Optional[float], *, hosted: bool = Fa
     """
     # Step 0: the pre-scan, before libpq reads the text. libpq refuses a whole DSN naming a parameter it does not
     # know, so without it a parameter only a newer libpq knows would be refused by name on that libpq and as
-    # unreadable text on an older one. It only adds refusals (the rules at _scan_dsn); libpq's own reading below is
-    # what Step 1 checks and what the gate uses
+    # unreadable text on an older one. It only adds refusals, and names only a parameter of REFUSED or NEWER_LIBPQ
+    # (the rules at _scan_dsn); libpq's own reading below is what Step 1 checks and what the gate uses
     scanned = _scan_dsn(dsn)
     if scanned is not None:
-        _check_names(scanned)
+        for name in scanned:
+            if name in REFUSED:
+                raise GateRefusal(_refused(name, REFUSED[name]))
         newer = [name for name in NEWER_LIBPQ if name in scanned]
         version = _libpq_version() if newer else 0
         for name in newer:
             # Its value first: a bad value is refused for being bad, whatever libpq runs here
+            value = scanned[name].strip().lower()
+            for (refused, bad), why in REFUSED_VALUES.items():
+                if refused == name and value == bad:
+                    raise GateRefusal(_refused(name, why))
             _check_value(scanned, name)
             if version < NEWER_LIBPQ[name]:
                 raise GateRefusal(_libpq_lacks(name, version))
@@ -1315,10 +1328,20 @@ def _runner() -> _Runner:
 
 
 def _libpq_version() -> int:
-    """The libpq psycopg2 is built on (``psycopg2.__libpq_version__``), 0 when unknown."""
-    import psycopg2  # noqa: PLC0415 - only a PostgreSQL target needs the driver
+    """
+    The libpq this process loaded (``psycopg2.extensions.libpq_version()``), 0 when it cannot be told.
 
-    return int(getattr(psycopg2, '__libpq_version__', 0) or 0)
+    The library loaded, not the one psycopg2 was built against (``psycopg2.__libpq_version__``): a wheel built on
+    one libpq can load another, and what the loaded one parses is what counts. Unknown (no such call, or it
+    fails) is the conservative answer, 0: no parameter of :data:`NEWER_LIBPQ` is handed to it (each is refused by
+    name) and only the version-independent :data:`LOOPBACK_PINS` are passed, so nothing it may not know reaches it.
+    """
+    try:
+        import psycopg2.extensions  # noqa: PLC0415 - only a PostgreSQL target needs the driver
+
+        return int(psycopg2.extensions.libpq_version() or 0)
+    except Exception:  # noqa: BLE001 - any failure to tell is the same unknown version
+        return 0
 
 
 class _DaemonExecutor(concurrent.futures.Executor):

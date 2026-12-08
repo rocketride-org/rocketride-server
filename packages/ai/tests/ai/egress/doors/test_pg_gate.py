@@ -1890,7 +1890,8 @@ NOT_TAKEN = pytest.mark.parametrize(
         ('sslmode=require&oauth_issuer=https://issuer.example', 'oauth_issuer'),
         ('sslmode=require&scram_client_key=AAAA', 'scram_client_key'),
         ('sslmode=require&servicefile=/tmp/pg_service.conf', 'servicefile'),
-        ('sslmode=require&no_such_parameter=1', 'no_such_parameter'),
+        # A parameter libpq knows (16 and later) and the gate does not list: Step 1 names it after libpq's parse
+        ('sslmode=require&gssdelegation=1', 'gssdelegation'),
     ],
 )
 
@@ -2006,7 +2007,7 @@ def test_on_libpq_17_a_parameter_the_gate_does_not_take_is_still_refused_by_name
     [
         ("host=db.internal user=u sslmode=require sslkeylogfile='/tmp/k s'", 'sslkeylogfile'),
         ('host=db.internal user=u sslmode=require oauth_client_id = door', 'oauth_client_id'),
-        ('host=db.internal user=u sslmode=require no_such_parameter=1', 'no_such_parameter'),
+        ('host=db.internal user=u sslmode=require gssdelegation=1', 'gssdelegation'),
     ],
 )
 def test_a_parameter_in_key_value_text_is_refused_by_name_on_every_libpq(request, dsn, name, simulated):
@@ -2050,7 +2051,7 @@ PROTOCOL_TAKEN = pytest.mark.parametrize(
 @PROTOCOL_TAKEN
 def test_the_protocol_version_parameters_open_where_libpq_knows_them_and_are_refused_by_name_where_not(dsn, name):
     # One answer per libpq, never a skip: libpq 18 opens it as before; libpq 17 (the Linux build) refuses it by name
-    version = psycopg2.__libpq_version__
+    version = psycopg2.extensions.libpq_version()
     if version >= pg_gate.NEWER_LIBPQ[name]:
         gate = open_gate(dsn, connect_timeout=3, party='org-a')
         try:
@@ -2105,6 +2106,47 @@ def test_newer_libpq_lists_exactly_the_honoured_parameters_libpq_17_lacks():
     assert pg_gate.NEWER_LIBPQ == {'min_protocol_version': 180000, 'max_protocol_version': 180000}
     for name in pg_gate.NEWER_LIBPQ:
         assert pg_gate.PARAMETERS[name] == 'honoured'
+
+
+def test_the_libpq_version_is_the_library_loaded_not_the_one_built_against():
+    assert pg_gate._libpq_version() == psycopg2.extensions.libpq_version() > 0
+
+
+@pytest.mark.parametrize('how', ['raises', 'missing'])
+def test_a_libpq_version_that_cannot_be_told_takes_the_conservative_answer(monkeypatch, how):
+    if how == 'raises':
+
+        def libpq_version() -> int:
+            raise psycopg2.NotSupportedError('libpq_version')
+
+        monkeypatch.setattr(psycopg2.extensions, 'libpq_version', libpq_version)
+    else:
+        monkeypatch.delattr(psycopg2.extensions, 'libpq_version')
+    assert pg_gate._libpq_version() == 0
+    # A protocol-version parameter is never handed to a libpq of unknown version: refused by name
+    with pytest.raises(GateRefusal) as info:
+        pg_gate.read_config('postgresql://u@db.internal/tenant?sslmode=require&max_protocol_version=3.2', 3)
+    assert str(info.value) == (
+        "this server's PostgreSQL client library (libpq of an unknown version) does not support "
+        'max_protocol_version; remove it from the connection'
+    )
+    # The loopback leg carries only the pins every libpq knows
+    gate = open_gate('postgresql://u@db.internal/tenant?sslmode=require', connect_timeout=3, party='o')
+    try:
+        params = gate.libpq_params()
+    finally:
+        gate.close()
+    for name, _, since in pg_gate.LOOPBACK_PINS:
+        assert (name in params) == (since == 0)
+
+
+@pytest.mark.parametrize('dsn', [None, b'host=db.internal user=u', 5432])
+def test_a_dsn_that_is_not_text_is_refused_as_unreadable(dsn):
+    # Failing first: the pre-scan raised AttributeError or TypeError where libpq's parse said unreadable
+    assert pg_gate._scan_dsn(dsn) is None
+    with pytest.raises(GateRefusal) as info:
+        pg_gate.read_config(dsn, 3)
+    assert str(info.value) == pg_gate.DSN_UNREADABLE
 
 
 # ---- The pre-scan's grammar ------------------------------------------------------
@@ -2235,12 +2277,57 @@ def test_a_percent_encoded_parameter_name_is_read_as_libpq_decodes_it():
 
 
 def test_libpqs_ssl_alias_is_read_as_libpq_reads_it():
-    # ssl=true is libpq's own alias of sslmode=require; any other ssl value is a name libpq refuses, named here
+    # ssl=true is libpq's own alias of sslmode=require; any other ssl value is a name libpq refuses, as unreadable
+    # text (the gate names no word outside its own lists)
     assert psycopg2.extensions.parse_dsn('postgresql://u@db.internal/tenant?ssl=true')['sslmode'] == 'require'
     pg_gate.read_config('postgresql://u@db.internal/tenant?ssl=true', 3)
     with pytest.raises(GateRefusal) as info:
         pg_gate.read_config('postgresql://u@db.internal/tenant?ssl=false', 3)
-    assert str(info.value) == pg_gate._refused('ssl', 'it is not one the doors know')
+    assert str(info.value) == pg_gate.DSN_UNREADABLE
+
+
+@pytest.mark.parametrize('simulated', [True, False])
+@pytest.mark.parametrize(
+    'dsn',
+    [
+        # An unencoded '/' in the password: libpq reads 'word' where a name goes (and refuses it, unknown)
+        'postgresql://user:pa/ss?word=1@db.internal/tenant',
+        # A blank in an unquoted password: libpq reads 'def' as the next name
+        'host=db.internal user=u password=abc def=ghi',
+        # A word no libpq knows
+        'postgresql://u@db.internal/tenant?sslmode=require&no_such_parameter=1',
+        'host=db.internal user=u sslmode=require no_such_parameter=1',
+    ],
+)
+def test_a_word_outside_the_gates_lists_is_never_echoed_and_libpq_answers_as_before(request, dsn, simulated):
+    # Failing first: the pre-scan named any word in a name's place, so a piece of a password reached the refusal
+    if simulated:
+        request.getfixturevalue('libpq_17')
+    with pytest.raises(GateRefusal) as info:
+        pg_gate.read_config(dsn, 3)
+    text = str(info.value)
+    assert text == pg_gate.DSN_UNREADABLE
+    for piece in ('pa/ss', 'word', 'abc', 'def', 'ghi', 'no_such_parameter'):
+        assert piece not in text
+
+
+@pytest.mark.parametrize('simulated', [True, False])
+@pytest.mark.parametrize(
+    'query',
+    [
+        'x%0Ainjected%20line=1',
+        # A listed name with a newline after it is not the listed name
+        'sslkeylogfile%0A=1',
+    ],
+)
+def test_a_name_decoding_to_a_newline_never_reaches_a_refusal(request, query, simulated):
+    if simulated:
+        request.getfixturevalue('libpq_17')
+    with pytest.raises(GateRefusal) as info:
+        pg_gate.read_config(f'postgresql://u@db.internal/tenant?sslmode=require&{query}', 3)
+    text = str(info.value)
+    assert text == pg_gate.DSN_UNREADABLE
+    assert '\n' not in text and 'injected' not in text
 
 
 @pytest.mark.parametrize('scanned', [None, {}])
@@ -2283,7 +2370,7 @@ def test_the_libpq_params_point_at_the_gate_and_never_carry_the_dsns_password():
         assert params['host'] == '127.0.0.1' and params['sslmode'] == 'disable' and params['gssencmode'] == 'disable'
         assert (params['user'], params['dbname']) == ('u', 'tenant')
         assert params['password'] != 's3cret-pw' and len(params['password']) >= 40
-        version = psycopg2.__libpq_version__
+        version = psycopg2.extensions.libpq_version()
         assert ('sslnegotiation' in params) == (version >= 170000)
         assert ('max_protocol_version' in params) == (version >= 180000)
         # Every parameter a PG* variable could set is pinned where libpq knows it
