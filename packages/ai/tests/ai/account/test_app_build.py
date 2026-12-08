@@ -54,7 +54,8 @@ from ai.account.app_build import (
     _patched_workspace_yaml,
     _safe_asset_rel,
 )
-from ai.account.store import Store
+from ai.account.store import StorageNotFoundError, Store
+from ai.account.store_providers.memory import MemoryStore
 
 # =============================================================================
 # WORKSPACE YAML SURGERY — the ONE deliberate edit + the alias guard
@@ -693,6 +694,97 @@ async def test_job_refuses_a_retained_zip_carrying_a_token_npmrc(monkeypatch, bu
     assert 'apps/brandy-ui/.npmrc holds a registry credential' in log
     assert 'npm_secret' not in log
     assert not list(toolchain['scratch'].rglob('.npmrc'))
+
+
+class _TextBlobStore(MemoryStore):
+    """A blob backend with Azure's text semantics, in memory.
+
+    Blobs hold bytes. ``write_file`` stores its text as UTF-8 and
+    ``read_file`` decodes the blob as UTF-8; the handle API and
+    ``write_object`` move the bytes as given; ``read_bytes`` and
+    ``write_bytes`` are the base pair (Latin-1 through ``read_file`` /
+    ``write_file``). A blob written raw that is not valid UTF-8 therefore
+    cannot come back through ``read_bytes`` whole.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.blobs: Dict[str, bytes] = {}
+
+    def _put(self, filename: str, data: bytes) -> None:
+        self.blobs[filename] = bytes(data)
+        self._files[filename] = ''  # listed and versioned as the memory store does
+        self._versions[filename] = self._versions.get(filename, 0) + 1
+
+    async def write_file(self, filename: str, data: str) -> None:
+        self._put(filename, data.encode('utf-8'))
+
+    async def read_file(self, filename: str) -> str:
+        if filename not in self.blobs:
+            raise StorageNotFoundError(f'File not found: {filename}')
+        return self.blobs[filename].decode('utf-8')
+
+    async def write_object(self, filename: str, data: bytes) -> None:
+        self._put(filename, data)
+
+    async def close_write(self, filename: str, context: Any) -> None:
+        self._put(filename, bytes(context['buffer']))
+
+    async def open_read(self, filename: str) -> dict:
+        if filename not in self.blobs:
+            raise StorageNotFoundError(f'File not found: {filename}')
+        data = self.blobs[filename]
+        return {'context': {'buf': io.BytesIO(data)}, 'size': len(data)}
+
+
+@pytest.mark.asyncio
+async def test_job_reads_the_transport_zip_as_the_deploy_wrote_it_on_a_text_backend(monkeypatch, toolchain):
+    """The deploy writes the transport zip through the file store's handle
+    API (bytes as given); on a backend whose read_file decodes UTF-8 and
+    whose read_bytes is the base Latin-1 default (Azure's), the build must
+    read it through the same layer, or a zip holding bytes >= 0x80 fails to
+    decode. Here it materializes byte-identical and the build ends 'ok'.
+    """
+    from ai.account.models import RequestContext
+    from ai.account.roots import KIND_ORG, format_root
+
+    payload = bytes(range(256))
+    buf = io.BytesIO()
+    source = zipfile.ZipFile(io.BytesIO(_app_source_zip()))
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_STORED) as archive:
+        for name in source.namelist():
+            archive.writestr(name, source.read(name))
+        archive.writestr('apps/brandy-ui/src/blob.bin', payload)
+    zip_bytes = buf.getvalue()
+    with pytest.raises(UnicodeDecodeError):
+        zip_bytes.decode('utf-8')
+
+    backend = _TextBlobStore()
+    monkeypatch.setattr(Store, '_instance', Store(backend))
+    # The last attempt: a failure is terminal and build.log names its reason.
+    rail = _FakeRail(zip_bytes, {'status': 'queued', 'attempt': app_build._MAX_ATTEMPTS - 1})
+    rail.install(monkeypatch)
+    # The deploy's own write: the internal file store, at its =org path form.
+    home = format_root(KIND_ORG, 'org1', by_id=True, rest='.deployments/acme.brandy/v000001-abcdef12')
+    deploy_fs = Store.file_store(RequestContext.internal('app-deploy'), client_id='u1')
+    await deploy_fs.write(f'{home}/bundle/acme.brandy-v000001.zip', zip_bytes)
+    stored_home = 'orgs/org1/files/.deployments/acme.brandy/v000001-abcdef12'
+    assert backend.blobs[f'{stored_home}/bundle/acme.brandy-v000001.zip'] == zip_bytes
+
+    fake = _FakeExec()
+    seen: Dict[str, bytes] = {}
+    fake.install_hook = lambda cwd: seen.update(
+        blob=open(os.path.join(cwd, 'apps', 'brandy-ui', 'src', 'blob.bin'), 'rb').read()
+    )
+    monkeypatch.setattr(app_build, '_exec', fake)
+
+    worker = AppBuildWorker(server=None)
+    requeue = await worker._run_job('org1', 'acme.brandy', 1)
+    final = rail.stamps[-1]
+    log = backend.blobs.get(f'{stored_home}/build.log', b'')
+    assert final['status'] == 'ok', log.decode('utf-8')
+    assert requeue is False
+    assert seen['blob'] == payload
 
 
 def test_rmtree_clears_trees_past_windows_max_path(tmp_path):

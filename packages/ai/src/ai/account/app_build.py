@@ -1268,11 +1268,30 @@ class AppBuildWorker:
         # ONE store fetch: the retained transport zip, unpacked locally with
         # the receipt guards re-applied. NOT per-file reads of source/ —
         # that would be up to 2000 S3 round-trips.
+        # Read through the SAME layer the deploy wrote it with: the file
+        # store's handle API, at the deploy's own path form, which returns
+        # the bytes exactly as written on every backend. The raw store's
+        # read_bytes does not (a text backend decodes the blob as UTF-8).
         import io
         import zipfile
 
+        from ai.account.app_deploy import _ZIP_MAX_ZIPPED
+        from ai.account.file_store import MAX_READ_SIZE
+        from ai.account.models import RequestContext
+        from ai.account.roots import KIND_ORG, format_root
+
         try:
-            zip_bytes = await raw.read_bytes(f'{content_root}/bundle/{app_id}-v{version:06d}.zip')
+            org_prefix = f'orgs/{org_id}/files/'
+            if not content_root.startswith(org_prefix):
+                raise ValueError(f'registry entry carries no usable artifactPath ({content_root!r})')
+            home = format_root(KIND_ORG, org_id, by_id=True, rest=content_root[len(org_prefix) :])
+            deployer = str(((entry.get('publishedBy') or {}).get('userId')) or '')
+            # An internal identity on an org root by id never reads client_id; None, not '', when the row has none
+            fs = Store.file_store(RequestContext.internal('app-build'), client_id=deployer or None)
+            # Never below the deploy's upload cap: every zip it accepted reads back.
+            zip_bytes = await fs.read(
+                f'{home}/bundle/{app_id}-v{version:06d}.zip', max_size=max(MAX_READ_SIZE, _ZIP_MAX_ZIPPED)
+            )
         except Exception as exc:
             raise BuildInfraFailure('materialize', f'retained transport zip unreadable: {exc}')
         archive = zipfile.ZipFile(io.BytesIO(zip_bytes))
