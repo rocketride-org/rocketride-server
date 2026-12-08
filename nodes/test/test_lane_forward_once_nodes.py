@@ -282,8 +282,8 @@ def stubbed_modules():
     Install the stubs for the duration of the block, then restore sys.modules exactly.
 
     Needed around execution as well as import: llm_vision_mistral.writeDocuments imports
-    ai.common.schema inside the method body. _sys_modules_guard.py fails the whole session
-    if a stub is left behind, hence the unconditional restore.
+    ai.common.schema inside the method body. The sys.modules guard (_sys_modules_watch.py) fails
+    the test if a stub is left behind, hence the unconditional restore.
     """
     stubs = _make_stubs()
     saved = {name: sys.modules.get(name) for name in stubs}

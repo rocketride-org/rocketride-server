@@ -414,6 +414,8 @@ class TestNamingHelpers:
         assert inst._sink_target_path('report.pdf') == 'output/report_2.pdf'
 
     def test_target_path_raises_past_the_cap(self):
+        # The node package the harness stands in, built here: no earlier test leaves it behind
+        _install_iinstance_stubs()
         from tool_filesystem.IInstance import MAX_COLLISION_SUFFIX
 
         # Every candidate is taken, so the probe must give up rather than spin.
@@ -438,35 +440,47 @@ class TestNamingHelpers:
 
 class TestMimeExtension:
     def test_common_types(self):
+        # The node package the harness stands in, built here: no earlier test leaves it behind
+        _install_iinstance_stubs()
         from tool_filesystem.IInstance import _ext_from_mime
 
         assert _ext_from_mime('image/png') == '.png'
         assert _ext_from_mime('image/jpeg') == '.jpg'
 
     def test_compound_subtype_is_stripped(self):
+        # The node package the harness stands in, built here: no earlier test leaves it behind
+        _install_iinstance_stubs()
         from tool_filesystem.IInstance import _ext_from_mime
 
         # The old naive split produced '.svg+xml'; overrides/strip fix it.
         assert _ext_from_mime('image/svg+xml') == '.svg'
 
     def test_override_types(self):
+        # The node package the harness stands in, built here: no earlier test leaves it behind
+        _install_iinstance_stubs()
         from tool_filesystem.IInstance import _ext_from_mime
 
         assert _ext_from_mime('audio/wav') == '.wav'
         assert _ext_from_mime('application/vnd.openxmlformats-officedocument.wordprocessingml.document') == '.docx'
 
     def test_params_and_case_ignored(self):
+        # The node package the harness stands in, built here: no earlier test leaves it behind
+        _install_iinstance_stubs()
         from tool_filesystem.IInstance import _ext_from_mime
 
         assert _ext_from_mime('IMAGE/PNG; charset=binary') == '.png'
 
     def test_empty_and_unknown(self):
+        # The node package the harness stands in, built here: no earlier test leaves it behind
+        _install_iinstance_stubs()
         from tool_filesystem.IInstance import _ext_from_mime
 
         assert _ext_from_mime(None) == ''
         assert _ext_from_mime('') == ''
 
     def test_unmapped_vendor_subtype_is_rejected(self):
+        # The node package the harness stands in, built here: no earlier test leaves it behind
+        _install_iinstance_stubs()
         from tool_filesystem.IInstance import _ext_from_mime
 
         # No override and unknown to mimetypes: report unknown ('') so callers
