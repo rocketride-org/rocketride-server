@@ -31,8 +31,10 @@ hands its key and region to this chat, which talks to that region's Z.ai API.
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
 from ai.common.provider_errors import first_use_error
+from ai.common.utils import close_async_client
 from langchain_openai import ChatOpenAI
 from openai import DefaultHttpxClient
+from openai import DefaultAsyncHttpxClient
 
 #: The Z.ai API of each region of the ``zai`` type; a connection with no region is International.
 GLM_URLS = {
@@ -78,6 +80,9 @@ class Chat(ChatBase):
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client.
         self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+        # Its own async client as well, for the SDK's async calls, which reads nothing from the
+        # environment either; close() closes both clients
+        self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
 
         # Get the llm via the OpenAI-compatible client: one for every call,
         # each request binds its model and max_tokens; a stream asks for its
@@ -89,12 +94,14 @@ class Chat(ChatBase):
             temperature=0,
             stream_usage=True,
             http_client=self._http_client,
+            http_async_client=self._http_async_client,
             openai_proxy=None,
         )
 
     def close(self) -> None:
-        """Close the chat's own HTTP client, and nothing another chat shares."""
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
         self._http_client.close()
+        close_async_client(self._http_async_client)
 
     def map_exception(self, error: Exception) -> Exception:
         """

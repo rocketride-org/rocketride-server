@@ -38,6 +38,8 @@ Public surface:
   shares across its requests; ``cookies_refused`` is its policy, for a client
   that holds a store already, and ``no_cookie_session`` a ``requests`` session
   that keeps none inside a redirect chain as well as across calls.
+- ``close_async_client`` — close an async HTTP client (``aclose()``) from
+  synchronous code, such as a chat's ``close()``.
 - ``url_matches_pattern``, ``check_allow_pattern`` — fail-closed URL
   allow-list regexes that must pin the scheme and host;
   ``canonicalize_url``, ``url_has_dot_segments`` — the URL form to match
@@ -47,11 +49,12 @@ Implementations live in submodules (``string_utils``, ``content_blocks``,
 ``tool_args``,
 ``config_utils``, ``agent_tools``, ``file_utils``, ``cuda_utils``, ``hardware``,
 ``http_retry``, ``image_utils``, ``url_utils``, ``process_hooks``,
-``pinned_http``, ``no_env_http``, ``url_policy``); this package re-exports them so
+``pinned_http``, ``no_env_http``, ``async_close``, ``url_policy``); this package re-exports them so
 the canonical import path is ``from ai.common.utils import <name>``.
 """
 
 from .agent_tools import langchain_messages_to_transcript, normalize_bound_tools
+from .async_close import close_async_client
 from .config_utils import config_int, parse_bool
 from .content_blocks import flatten_content_blocks
 from .file_utils import decode_data_url, guess_filename
@@ -94,6 +97,7 @@ __all__ = [
     'colorize_depth',
     'check_hardware',
     'clients_ignore_the_environment',
+    'close_async_client',
     'config_int',
     'cookies_refused',
     'decode_data_url',

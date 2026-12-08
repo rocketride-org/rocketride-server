@@ -28,9 +28,10 @@ from typing import Any, Dict
 
 import httpx
 from langchain_openai import ChatOpenAI
-from openai import DefaultHttpxClient
+from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.utils import close_async_client
 from rocketlib import warning
 
 #: Seconds the chat waits for one attempt before it gives up on it. The wait
@@ -85,11 +86,18 @@ class Chat(ChatBase):
             cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
             timeout=REQUEST_TIMEOUT,
         )
+        # The async client the SDK takes for async calls, built the same way and closed with it
+        self._http_async_client = DefaultAsyncHttpxClient(
+            trust_env=False,
+            verify=ssl.create_default_context(),
+            cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
+            timeout=REQUEST_TIMEOUT,
+        )
 
         # One llm for every call: each request binds its model and max_tokens. The
         # timeout is given here as well, since LangChain would otherwise pass none
         # to the SDK and the SDK would then ignore the client's. A failed build
-        # closes the client: the engine calls no endGlobal after a failed start.
+        # closes the clients: the engine calls no endGlobal after a failed start.
         try:
             self._llm = ChatOpenAI(
                 model=UNBOUND_MODEL,
@@ -98,15 +106,17 @@ class Chat(ChatBase):
                 temperature=0,
                 timeout=REQUEST_TIMEOUT,
                 http_client=self._http_client,
+                http_async_client=self._http_async_client,
                 openai_proxy=None,
             )
         except BaseException:
-            self._http_client.close()
+            self.close()
             raise
 
     def close(self) -> None:
-        """Close the chat's own HTTP client, and nothing another chat shares."""
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
         self._http_client.close()
+        close_async_client(self._http_async_client)
 
     def _format_user_error(self, error_msg: str) -> str:
         """Convert API error messages to user-friendly format."""

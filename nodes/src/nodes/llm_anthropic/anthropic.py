@@ -33,7 +33,7 @@ starts and hands the key to this chat.
 
 from typing import Any, Dict
 
-from anthropic import DefaultHttpxClient
+from anthropic import DefaultAsyncHttpxClient, DefaultHttpxClient
 from ai.common.chat import ChatBase, UNBOUND_MODEL
 from ai.common.llm_native_stream import (
     PROMPT_CACHE_PREFIX_VAR,
@@ -41,7 +41,7 @@ from ai.common.llm_native_stream import (
     build_anthropic_thinking_kwargs,
     gate_model_name,
 )
-from ai.common.utils import parse_bool
+from ai.common.utils import close_async_client, parse_bool
 from langchain_anthropic import ChatAnthropic
 
 #: The Anthropic API, named here so the engine's environment (ANTHROPIC_API_URL, ANTHROPIC_BASE_URL) cannot send the key elsewhere
@@ -95,8 +95,10 @@ class Chat(ChatBase):
         super().__init__(provider, connConfig, bag)
 
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
-        # chat on the same URL one shared client.
+        # chat on the same URL one shared client. The async client the SDK takes for async
+        # calls is the chat's own too, so it reads nothing from the environment either.
         self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+        self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
 
         # One client for every call: each request binds its model and max_tokens
         self._llm = _ChatAnthropic(
@@ -105,12 +107,14 @@ class Chat(ChatBase):
             base_url=ANTHROPIC_API,
             custom_get_token_ids=_estimate_token_ids,
             http_client=self._http_client,
+            http_async_client=self._http_async_client,
             anthropic_proxy=None,
         )
 
     def close(self) -> None:
-        """Close the chat's own HTTP client, and nothing another chat shares."""
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
         self._http_client.close()
+        close_async_client(self._http_async_client)
 
     def thinking_kwargs(self) -> Dict[str, Any]:
         """

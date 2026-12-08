@@ -31,8 +31,10 @@ region's OpenAI-compatible API.
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.utils import close_async_client
 from langchain_openai import ChatOpenAI
 from openai import APIError, AuthenticationError, RateLimitError, APIConnectionError, DefaultHttpxClient
+from openai import DefaultAsyncHttpxClient
 
 #: The path of DashScope's OpenAI-compatible API under a region's host.
 DASHSCOPE_PATH = '/compatible-mode/v1'
@@ -68,6 +70,9 @@ class Chat(ChatBase):
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client.
         self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+        # Its own async client as well, for the SDK's async calls, which reads nothing from the
+        # environment either; close() closes both clients
+        self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
 
         # Get the llm using OpenAI-compatible endpoint: one for every call,
         # each request binds its model and max_tokens; a stream asks for its
@@ -79,12 +84,14 @@ class Chat(ChatBase):
             temperature=0,
             stream_usage=True,
             http_client=self._http_client,
+            http_async_client=self._http_async_client,
             openai_proxy=None,
         )
 
     def close(self) -> None:
-        """Close the chat's own HTTP client, and nothing another chat shares."""
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
         self._http_client.close()
+        close_async_client(self._http_async_client)
 
     def is_retryable_error(self, error):
         """

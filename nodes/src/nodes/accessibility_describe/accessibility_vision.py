@@ -35,6 +35,7 @@ from depends import depends  # type: ignore
 from typing import Any
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.utils import close_async_client
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -127,8 +128,9 @@ class Chat(ChatBase):
         self._modelTotalTokens = config.modelTotalTokens
 
     def close(self) -> None:
-        """Close the google-genai client the chat opened."""
+        """Close the google-genai client the chat opened: its sync HTTP client, then its async one."""
         self._client.close()
+        close_async_client(self._client.aio)
 
     def getTotalTokens(self) -> int:
         """Get the total token limit for the current model."""

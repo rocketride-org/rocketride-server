@@ -35,6 +35,7 @@ from depends import depends  # type: ignore
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.utils import close_async_client
 from rocketlib import warning
 
 # Load requirements
@@ -120,8 +121,9 @@ class Chat(ChatBase):
         )
 
     def close(self) -> None:
-        """Close the google-genai client the chat opened."""
+        """Close the google-genai client the chat opened: its sync HTTP client, then its async one."""
         self._client.close()
+        close_async_client(self._client.aio)
 
     def getTokens(self, value: str) -> int:
         """Approximate token count (4 chars per token heuristic)."""
@@ -235,13 +237,17 @@ class Chat(ChatBase):
                 def _invoke():
                     try:
                         # Fresh SDK client per call, so concurrent calls from multiple
-                        # threads share no SDK state; closed here when the request ends
+                        # threads share no SDK state; both its HTTP clients, the sync one
+                        # (by the with) and the async one, are closed here when the request ends
                         with self._genai_client() as client:
-                            result[0] = client.models.generate_content(
-                                model=model,
-                                contents=contents,
-                                config=generate_config if generate_config else None,
-                            )
+                            try:
+                                result[0] = client.models.generate_content(
+                                    model=model,
+                                    contents=contents,
+                                    config=generate_config if generate_config else None,
+                                )
+                            finally:
+                                close_async_client(client.aio)
                     except Exception as e:
                         exc[0] = e
 

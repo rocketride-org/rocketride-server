@@ -30,6 +30,7 @@ and hands the key to this chat, which talks to the Gemini API with google-genai.
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase
+from ai.common.utils import close_async_client
 from ai.common.llm_adapter import debug_usage_failure, report_llm_tokens
 import ssl
 
@@ -116,8 +117,9 @@ class Chat(ChatBase):
         self._client = genai.Client(api_key=apikey, vertexai=False, http_options=HTTP_OPTIONS)
 
     def close(self) -> None:
-        """Close the google-genai client the chat opened."""
+        """Close the google-genai client the chat opened: its sync HTTP client, then its async one."""
         self._client.close()
+        close_async_client(self._client.aio)
 
     def getTokens(self, value: str | None) -> int:
         """

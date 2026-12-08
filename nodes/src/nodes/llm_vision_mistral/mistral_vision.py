@@ -34,6 +34,7 @@ from depends import depends  # type: ignore
 from typing import Any, Dict, Tuple
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.utils import close_async_client
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -71,24 +72,38 @@ class Chat(ChatBase):
         """
         super().__init__(provider, connConfig, bag)
 
-        # The chat's own HTTP client, which reads no proxy, CA or .netrc from the environment
-        # (the SDK's own would); the SDK leaves a client it was given open, so close() closes it.
-        # mistralai 3 is built on httpx2: its client is an httpx2 one
+        # The chat's own HTTP clients, sync and async, which read no proxy, CA or .netrc from the
+        # environment (the SDK's own would, and it builds its async one even when given a sync one);
+        # the SDK leaves a client it was given open, so close() closes both.
+        # mistralai 3 is built on httpx2: its clients are httpx2 ones
         self._http_client = httpx2.Client(follow_redirects=True, trust_env=False)
+        self._http_async_client = httpx2.AsyncClient(follow_redirects=True, trust_env=False)
 
         # The SDK sends its own timeout with each request (300 s unless a call names one)
         try:
-            self._client = Mistral(api_key=apikey, server_url=MISTRAL_API, client=self._http_client)
+            self._client = Mistral(
+                api_key=apikey,
+                server_url=MISTRAL_API,
+                client=self._http_client,
+                async_client=self._http_async_client,
+            )
         except Exception as e:
-            self._http_client.close()
+            self._close_http_clients()
             raise ValueError(f'Failed to initialize Mistral AI client: {str(e)}')
 
     def close(self) -> None:
-        """Close the Mistral client the chat opened, and the HTTP client it sends through."""
+        """Close the Mistral client the chat opened, and the HTTP clients it sends through."""
         try:
             self._client.__exit__(None, None, None)
         finally:
+            self._close_http_clients()
+
+    def _close_http_clients(self) -> None:
+        """Close the chat's own sync and async HTTP clients."""
+        try:
             self._http_client.close()
+        finally:
+            close_async_client(self._http_async_client)
 
     def _tokenizer(self) -> MistralTokenizer:
         """Return the tokenizer of the call's model, built once per model."""

@@ -25,12 +25,23 @@ KEY = 'AIza-test-connection-key'  # gitleaks:allow
 BUILT: list = []
 
 
+class _Aio:
+    """Stand-in for the client's async side (``Client.aio``), which closes on its own: records its close."""
+
+    def __init__(self):
+        self.closed = False
+
+    async def aclose(self):
+        self.closed = True
+
+
 class _Client:
-    """Stand-in for google-genai's Client: records its arguments and its close."""
+    """Stand-in for google-genai's Client: records its arguments and its close, and that of its async side."""
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
         self.closed = False
+        self.aio = _Aio()
         BUILT.append(self)
 
     def close(self):
@@ -71,6 +82,7 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
 
     glb.endGlobal()
     assert BUILT[0].closed, 'endGlobal closed the client'
+    assert BUILT[0].aio.closed, 'and its async side, which the client does not close with itself'
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
