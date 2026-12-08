@@ -33,17 +33,25 @@ driver-specific knowledge:
   ``password``, ``database``, ``table``.
 
 - ``_build_connection_url``: turns those flat params into a SQLAlchemy DSN
-  string, e.g. ``mysql+pymysql://user:pass@host/db``.
+  string, e.g. ``mysql+pymysql://user:pass@host/db``. Only the default
+  ``_open_engine`` calls it.
+
+``_open_engine`` is where the engine is made. The default builds it on
+``_build_connection_url``'s DSN. A node whose service declares a database
+credential overrides it instead: PostgreSQL (``postgres``) and MySQL/MariaDB
+(``mysql``, ``mariadb``) fetch their connection's fields with
+``self.server.credentials(type)`` and create the engine on them, and their
+``_build_connection_url`` raises :data:`NO_CONNECTION` because the run path
+never calls it.
 
 Everything else — schema reflection, type inference, table auto-creation —
 is handled here and is dialect-agnostic.
 
-A node whose service declares a database credential (``postgres``, ``mysql``,
-``mariadb``) holds no host, user or password of its own: a run with no
+Such a node holds no host, user or password of its own. A run with no
 connection chosen is refused by the server before it starts
-(``TASK_AUTH_REQUIRED``, "no connection chosen"), and the node's
-``_build_connection_url`` raises :data:`NO_CONNECTION` for one that reached
-it anyway.
+(``TASK_AUTH_REQUIRED``, "no connection chosen"); a run that reaches the node
+anyway fails in its ``_open_engine``, where ``self.server.credentials(type)``
+raises ``CredentialRefused`` with the server's sentence.
 
 The IGlobal may be shared by every caller whose resolved configuration is the
 same, so it holds only what that configuration determines: the engine (the DSN
@@ -52,9 +60,9 @@ the reflected schema. A connection belongs to one pipe's instance
 (``db_connection.PipeConnection``); the global opens one of its own only to
 reflect the schema, and closes it when the reflection is done.
 
-The rules the egress proxy's database door applies too live here at module
-level, each with the node's method as its caller, so there is one home for
-each (R7 §7.6): ``format_db_error``, ``read_only_connection`` (with the
+The rules the server's database door (``ai.egress.doors.database``) applies
+too live here at module level, each with the node's method as its caller, so
+there is one home for each (R7 §7.6): ``format_db_error``, ``read_only_connection`` (with the
 per-dialect statements), ``table_from_data`` (the insert lane's CREATE TABLE)
 and ``execute_settings``.
 """
@@ -93,8 +101,9 @@ from .db_connection import exec_as_written
 
 DEFAULT_MAX_EXECUTE_ROWS = 25000
 
-#: Why a node that reaches its database only through its connection cannot connect: it runs with none. The server
-#: refuses such a run before it starts, so this is what a run the server did not resolve meets instead.
+#: What a node that reaches its database only through its connection raises from ``_build_connection_url``, which
+#: its run path never calls (it opens its engine in its own ``_open_engine``). A run with no connection chosen is
+#: refused by the server before it starts, or meets the server's refusal from ``self.server.credentials(type)``.
 NO_CONNECTION = (
     'This node has no connection chosen: it reaches its database only through a connection, '
     'so choose one for it in Agent Connections'
@@ -255,7 +264,7 @@ def format_db_error(exc: Exception) -> str:
     thing the caller needs. The full exception, statement and binds
     included, stays in the server log.
 
-    Module-level so the egress proxy's database door words a failure exactly
+    Module-level so the server's database door words a failure exactly
     as a node does; ``DatabaseGlobalBase._format_db_error`` calls it.
 
     Args:
@@ -718,7 +727,7 @@ def read_only_connection(
     ``pg_terminate_backend``, ``LOAD_FILE``) are reads to the database: only a role without those
     privileges stops them.
 
-    Module-level so the egress proxy's database door runs a generated query under exactly the node's rule;
+    Module-level so the server's database door runs a generated query under exactly the node's rule;
     ``DatabaseGlobalBase.read_only_connection`` calls it with the node's own helpers (ClickHouse's among them,
     which need the node's settings lookup and keep its last warning).
 
@@ -836,9 +845,11 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             password = urllib.parse.quote_plus(params['password'])
             return f"mysql+pymysql://{params['user']}:{password}@{params['host']}/{params['database']}"
 
-        A node that reaches its database through its connection builds the
-        DSN from the connection it fetched (``self.server.credentials(type)``)
-        and raises ``RuntimeError(NO_CONNECTION)`` only when it has none.
+        This is the hook the default :meth:`_open_engine` uses; a node that
+        overrides :meth:`_open_engine` is never asked for it. PostgreSQL and
+        MySQL/MariaDB, which open their engine on the connection they fetch
+        (``self.server.credentials(type)``), implement it to raise
+        ``RuntimeError(NO_CONNECTION)``, because their run path never calls it.
         """
 
     # ------------------------------------------------------------------
@@ -846,7 +857,14 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
     # ------------------------------------------------------------------
 
     def _open_engine(self, params: Dict[str, str], **kwargs: Any) -> Engine:
-        """Return the node's engine on the DSN it builds from its own config. Like :meth:`_create_engine`, it pools nothing.
+        """Return the node's engine. Like :meth:`_create_engine`, it pools nothing.
+
+        This is the extension point for a node whose database login is a
+        credential. The default opens the engine on the DSN
+        :meth:`_build_connection_url` builds from the node's own config.
+        PostgreSQL and MySQL/MariaDB override it: they fetch their
+        connection's fields with ``self.server.credentials(type)`` and create
+        the engine on them, never calling :meth:`_build_connection_url`.
 
         Args:
             params: The node's connection params (``_connection_params``).
@@ -856,8 +874,9 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             The engine.
 
         Raises:
-            RuntimeError: A node that reaches its database only through its connection runs with none
-                (``NO_CONNECTION``, from its ``_build_connection_url``).
+            CredentialRefused: An override's credential fetch was refused with the server's sentence, such as
+                "the node has no connection of this type in this run"; ``CredentialUnavailable``, its subclass,
+                when the request could not be made.
         """
         return self._create_engine(self._build_connection_url(params), **kwargs)
 
