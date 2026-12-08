@@ -609,6 +609,76 @@ def test_upsert_checks_each_chunk(lite, chunk):
         _call(lite, 'upsert', collection='docs', chunks=[chunk])
 
 
+def _sizes_and_models(lite):
+    """Each stored chunk's objectId, vectorSize and modelName, read back through the door."""
+    return [(r['objectId'], r['vectorSize'], r['modelName']) for r in _call(lite, 'get', collection='docs')['rows']]
+
+
+def test_upsert_stores_a_chunks_matching_vector_size_and_model_or_the_defaults(lite):
+    # A chunk that gives them stores them; one that does not stores the embedding's width and ''
+    _call(lite, 'ensure', collection='docs', dims=2, model='m1')
+    given = _chunk('a', 0, [1, 0], vectorSize=2, modelName='m1')
+    assert _call(lite, 'upsert', collection='docs', chunks=[given, _chunk('b', 0, [0, 1])]) == {'written': 2}
+    assert _sizes_and_models(lite) == [('a', 2, 'm1'), ('b', 2, '')]
+
+
+def test_a_collection_without_a_model_stores_a_chunks_model_name_as_given(lite):
+    _call(lite, 'ensure', collection='docs', dims=2)
+    _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0], modelName='m2')])
+    assert _sizes_and_models(lite) == [('a', 2, 'm2')]
+
+
+def test_upsert_refuses_a_vector_size_other_than_the_collections_and_writes_nothing(lite):
+    _call(lite, 'ensure', collection='docs', dims=2)
+    _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0], content='original')])
+    batch = [_chunk('a', 0, [1, 0], content='replacement'), _chunk('b', 0, [0, 1], vectorSize=5)]
+    with pytest.raises(
+        DoorRefusal, match=r"chunks\[1\]\.vectorSize is 5, but the collection's vectors have 2 dimensions"
+    ):
+        _call(lite, 'upsert', collection='docs', chunks=batch)
+    assert [(r['objectId'], r['content']) for r in _call(lite, 'get', collection='docs')['rows']] == [('a', 'original')]
+
+
+def test_upsert_refuses_a_model_name_other_than_the_collections_and_writes_nothing(lite):
+    _call(lite, 'ensure', collection='docs', dims=2, model='m1')
+    with pytest.raises(DoorRefusal, match=r"chunks\[0\]\.modelName is 'm2', but the collection was embedded with 'm1'"):
+        _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0], modelName='m2')])
+    assert _call(lite, 'get', collection='docs')['rows'] == []
+
+
+def _setup_record(lite):
+    """The collection's setup record as the door reads it, past the cache: info's facts and the stored row."""
+    vector.SETUPS.clear()
+    rows = _call(lite, 'get', collection='docs', filter=_filter(objectIds=['schema'], isDeleted=True))['rows']
+    return _call(lite, 'info', collection='docs'), [
+        (r['objectId'], r['chunkId'], r['isDeleted'], r['vectorSize'], r['modelName']) for r in rows
+    ]
+
+
+@pytest.mark.parametrize(
+    'write',
+    [
+        lambda lite: _call(
+            lite, 'upsert', collection='docs', chunks=[_chunk('schema', 0, [1, 0], vectorSize=5, modelName='x')]
+        ),
+        lambda lite: _call(lite, 'delete', collection='docs', objectIds=['a', 'schema']),
+        lambda lite: _call(lite, 'set_deleted', collection='docs', objectIds=['schema'], deleted=False),
+        lambda lite: _call(lite, 'set_deleted', collection='docs', objectIds=['a', 'schema'], deleted=True),
+    ],
+)
+def test_a_document_cannot_write_remove_or_hide_the_setup_record(lite, write):
+    _call(lite, 'ensure', collection='docs', dims=2, model='m1')
+    _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0])])
+    before = _setup_record(lite)
+    assert before[1] == [('schema', 0, True, 2, 'm1')]
+    with pytest.raises(ValueError, match="'schema' is reserved for the collection's setup record"):
+        write(lite)
+    assert _setup_record(lite) == before
+    # Nothing else the call named changed, and the collection still takes writes
+    assert [(r['objectId'], r['isDeleted']) for r in _call(lite, 'get', collection='docs')['rows']] == [('a', False)]
+    assert _call(lite, 'upsert', collection='docs', chunks=[_chunk('b', 0, [0, 1])]) == {'written': 1}
+
+
 # ==== search (SQLite) ========================================================
 
 
@@ -2956,11 +3026,9 @@ def test_pg_the_setup_cache_expires_after_the_ttl(pg, monkeypatch):
     [
         lambda pg: _call(pg, 'ensure', collection='docs', dims=3, model='m1'),
         lambda pg: _call(pg, 'drop', collection='docs'),
-        lambda pg: _call(pg, 'delete', collection='docs', objectIds=['schema']),
-        lambda pg: _call(pg, 'set_deleted', collection='docs', objectIds=['b', 'schema'], deleted=True),
     ],
 )
-def test_pg_ensure_drop_and_a_write_of_the_setup_record_forget_the_cached_facts(pg, change):
+def test_pg_ensure_and_drop_forget_the_cached_facts(pg, change):
     pg.answers['UPDATE'] = 0
     pg.answers['DELETE'] = 0
     _call(pg, 'info', collection='docs')
