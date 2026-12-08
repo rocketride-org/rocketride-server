@@ -1,0 +1,52 @@
+{
+	"title": "Desearch Search",
+	"protocol": "search_desearch://",
+	"classType": ["search"],
+	"capabilities": ["invoke"],
+	"register": "filter",
+	"node": "python",
+	"path": "nodes.search_desearch",
+	"prefix": "search",
+	"icon": "desearch.svg",
+	"documentation": "https://docs.rocketride.ai/nodes/search_desearch",
+	"description": ["Search the web with Desearch and return titles, URLs, and snippets."],
+	"lanes": {
+		"questions": ["answers", "text"]
+	},
+	"preconfig": {
+		"default": "default",
+		"profiles": {
+			"default": {
+				"apikey": "",
+				"start": 0
+			}
+		}
+	},
+	"fields": {
+		"search_desearch.apikey": {
+			"type": "string",
+			"title": "API Key",
+			"description": "Desearch API key. If empty, reads ROCKETRIDE_DESEARCH_KEY from the engine environment.",
+			"default": "",
+			"secure": true,
+			"ui": {
+				"ui:widget": "ApiKeyWidget"
+			}
+		},
+		"search_desearch.start": {
+			"type": "integer",
+			"title": "Result Offset",
+			"description": "Number of search results to skip.",
+			"default": 0,
+			"minimum": 0,
+			"maximum": 100
+		}
+	},
+	"shape": [
+		{
+			"section": "Pipe",
+			"title": "Desearch Search",
+			"properties": ["search_desearch.apikey", "search_desearch.start"]
+		}
+	]
+}

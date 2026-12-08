@@ -144,6 +144,12 @@ contract a driver implements and the optional capabilities it can opt into.
 
 ---
 
+## Web search nodes
+
+[Desearch Search](https://docs.rocketride.ai/nodes/search_desearch) takes one question on the
+`questions` lane and emits web results on the `answers` and `text` lanes.
+Connect a question-producing node upstream and a consumer of either output downstream.
+
 ## Core module
 
 The `core` module (`nodes/src/nodes/core/`) is not a single node, it registers a

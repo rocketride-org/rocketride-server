@@ -533,6 +533,16 @@ Integration tests execute the test cases defined in `services*.json` through a l
 ./builder nodes:test-full --pytest-pattern="llm"
 ```
 
+### Mocked web search tests
+
+Desearch Search tests exercise the HTTP request, result mapping, failure handling,
+and RocketRide question and answer lanes with a mocked provider. Run them with
+the RocketRide runtime to cover the lane handlers. No Desearch API key is needed.
+
+```bash
+./builder nodes:test-full --pytest-pattern="search_desearch"
+```
+
 ### Test dependencies
 
 A node installs its `requirements.txt` only when a pipeline first loads it. A test

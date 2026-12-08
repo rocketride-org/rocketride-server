@@ -117,6 +117,10 @@ Two dynamic features are used heavily:
 - **Property groups**: an entry whose `properties` array lists which fields to
   show together for a given profile/object.
 
+For credentials, use a string field with `"secure": true` and
+`"ui": { "ui:widget": "ApiKeyWidget" }`. The Desearch Search definition uses
+these fields for `search_desearch.apikey` and defaults the value to an empty string.
+
 ---
 
 ## `shape`: UI layout
