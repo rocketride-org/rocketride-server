@@ -38,10 +38,16 @@ depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 class IEndpoint:
     """General connection to integration target 'Text Output'."""
 
+    CREDENTIALS_REQUIRED = (
+        'SMB share needs a user name and password; '
+        "the node does not connect with the engine's own account when they are empty"
+    )
+
     def beginEndpoint(self):
         """Call from engLib, Endpoint initialization."""
         # Connect and open key-value storage only when action is running
         if self.task_type == 'action':
+            self.smb_credentials()
             self.connect()
 
     def endEndpoint(self):
@@ -61,10 +67,10 @@ class IEndpoint:
             SERVER_REGEX = f'{IP_REGEX}|{HOSTNAME_REGEX}'
             IEndpoint.validate_param('Server Name', self.smb_server, pattern=SERVER_REGEX)
 
-            IEndpoint.validate_param(
-                'User Name', self.username, is_required=bool(self.password), validator=IEndpoint.validate_smb_username
-            )
-            IEndpoint.validate_param('Password', self.password, is_required=bool(self.username), max_length=127)
+            # An empty pair would log in as the engine's own account, so both are required.
+            self.smb_credentials()
+            IEndpoint.validate_param('User Name', self.username, validator=IEndpoint.validate_smb_username)
+            IEndpoint.validate_param('Password', self.password, max_length=127)
             IEndpoint.validate_param(
                 'Store Path', self.store_path, min_lenght=3, max_length=256, validator=IEndpoint.validate_smb_path
             )
@@ -170,12 +176,13 @@ class IEndpoint:
         import smbclient
         from smbprotocol.exceptions import SMBOSError
 
+        credentials = self.smb_credentials()
+
         # Register the credential against this server only. ClientConfig is a
         # process-wide singleton, so using it here would let one endpoint's
         # validation overwrite the credential another endpoint is already
         # connected with, in any process that runs both.
-        if self.username and self.password:
-            smbclient.register_session(self.smb_server, username=self.username, password=self.password)
+        smbclient.register_session(self.smb_server, **credentials)
 
         # Build paths to check
         share = next(iter(re.split(r'[\\/]', self.store_path)), None)
@@ -183,17 +190,35 @@ class IEndpoint:
         server_store_path = f'//{self.smb_server}/{self.store_path}'
 
         # Server path should be available
-        smbclient.stat(server_path)
+        smbclient.stat(server_path, **credentials)
 
         try:
             # Check full store path for existence
-            smbclient.stat(server_store_path)
+            smbclient.stat(server_store_path, **credentials)
         except SMBOSError as e:
             # Re-raise if it is not 'File not found'
             if e.errno != errno.ENOENT:
                 raise
 
         engLib.debug('Connected', server_path)
+
+    def smb_credentials(self) -> dict:
+        """The configured user and password, passed to every smbclient call.
+
+        smbclient pools sessions for the whole process, and a call that names no
+        user may run on any session already open to the same server. Naming the
+        configured user on every call keeps each call on this endpoint's own user.
+
+        Returns:
+            The ``username`` and ``password`` keyword arguments for smbclient.
+
+        Raises:
+            ValueError: when the user name or password is empty, since an empty
+                pair would log in as the engine's own account.
+        """
+        if not self.username or not self.password:
+            raise ValueError(IEndpoint.CREDENTIALS_REQUIRED)
+        return {'username': self.username, 'password': self.password}
 
     @staticmethod
     def validate_param(
