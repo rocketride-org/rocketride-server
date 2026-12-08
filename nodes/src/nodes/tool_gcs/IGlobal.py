@@ -71,8 +71,38 @@ _GCS_SCOPES = ['https://www.googleapis.com/auth/devstorage.read_only']
 #: What a Cloud Storage bucket name holds: lowercase letters, digits, dashes, underscores and dots,
 #: starting and ending with a letter or a digit. Nothing else is a bucket name, and the SDK writes
 #: the name into the request path as it is given, so a name holding anything else is refused before
-#: the connection's list is consulted (see IGlobal.may_read).
-BUCKET_NAME = re.compile(r'[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]')
+#: the connection's list is consulted (see IGlobal.may_read and is_bucket_name).
+BUCKET_CHARACTERS = re.compile(r'[a-z0-9][a-z0-9._-]*[a-z0-9]')
+
+#: How long a bucket name may be: 63 characters, or 222 for a domain-named bucket (one holding
+#: dots), whose every dot-separated component is itself 1 to 63 characters.
+BUCKET_LENGTH = 63
+DOMAIN_BUCKET_LENGTH = 222
+
+
+def is_bucket_name(name: str) -> bool:
+    """
+    Whether ``name`` is a Cloud Storage bucket name, by its characters and its lengths.
+
+    The character rule is what matters for what is sent: the SDK writes the name into the
+    request path as it is given, so a name holding a character a URL reads as something else
+    must never reach it. The lengths are Cloud Storage's own, including the longer bound a
+    domain-named bucket (one holding dots) is allowed.
+
+    Args:
+        name: The name a call asks for, already stripped.
+
+    Returns:
+        True when it is a bucket name.
+    """
+    if not name or not BUCKET_CHARACTERS.fullmatch(name):
+        return False
+    if '.' in name:
+        return len(name) <= DOMAIN_BUCKET_LENGTH and all(
+            1 <= len(component) <= BUCKET_LENGTH for component in name.split('.')
+        )
+    return 3 <= len(name) <= BUCKET_LENGTH
+
 
 #: Google's token endpoint, for a key that names none (Google's own key files name it; a hand-edited one may not)
 GOOGLE_TOKEN_URI = 'https://oauth2.googleapis.com/token'
@@ -134,11 +164,11 @@ class IGlobal(IGlobalBase):
         admitted here exactly where the server would admit it: a name the list holds, or a
         pattern of the shared grammar that names it.
 
-        A name that is not a bucket name is refused before that. Cloud Storage names hold
-        lowercase letters, digits, dashes, underscores and dots and nothing else, and the SDK
-        builds its path by writing the name into it ("/b/" + name), so a name holding a "#"
-        would end the URL there: a list of "*-public" would admit "secret#-public" and the
-        request would read the bucket "secret", which the list does not cover.
+        A name that is not a bucket name is refused before that (:func:`is_bucket_name`). Cloud
+        Storage names hold lowercase letters, digits, dashes, underscores and dots and nothing
+        else, and the SDK builds its path by writing the name into it ("/b/" + name), so a name
+        holding a "#" would end the URL there: a list of "*-public" would admit "secret#-public"
+        and the request would read the bucket "secret", which the list does not cover.
 
         Args:
             bucket: The bucket a call asks for.
@@ -149,7 +179,7 @@ class IGlobal(IGlobalBase):
         # deferred: an engine-path import, as the node's other shared imports are
         from ai.common.scopes import scopes_admit
 
-        if not bucket or not BUCKET_NAME.fullmatch(bucket):
+        if not is_bucket_name(bucket):
             return False
         return scopes_admit(self.buckets, bucket)
 

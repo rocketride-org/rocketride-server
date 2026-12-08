@@ -184,6 +184,15 @@ def test_a_name_that_is_not_a_bucket_name_is_refused_before_the_list_is_read(gcs
         assert iglobal.may_read('docs-public') is True
         for name in ('secret#-public', 'other/../docs-public', 'docs public', 'Docs-Public', 'a', ''):
             assert iglobal.may_read(name) is False, name
+
+        # The lengths are Cloud Storage's own: 63 for a plain name, 222 for a domain-named bucket
+        # (one holding dots), whose every dot-separated component is itself at most 63
+        dotted = '.'.join(['a' * 24] * 4)  # 99 characters, four components
+        assert len(dotted) == 99 and iglobal.may_read(dotted) is True
+        assert iglobal.may_read('b' * 63) is True
+        assert iglobal.may_read('b' * 64) is False
+        assert iglobal.may_read('.'.join(['c' * 64] * 2)) is False, 'a component longer than 63'
+        assert iglobal.may_read('.'.join(['d' * 36] * 7)) is False, '258 characters, past 222'
     finally:
         iglobal.endGlobal()
 
