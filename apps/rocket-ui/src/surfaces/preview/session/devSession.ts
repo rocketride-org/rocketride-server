@@ -40,7 +40,7 @@
  *    adopts those tabs' saves off the notification bus and re-renders.
  *  - The TS setup: compiler options + bundled React types + the fetched
  *    platform types (shell.d.ts, vendored SDK) + automatic type acquisition
- *    (ata.ts) for everything the source imports. Acquisition follows D8: a
+ *    (ata.ts) for everything the source imports. Acquisition waits for approval: a
  *    held session downloads nothing for what its files import until an
  *    approval (acquireTypes).
  *  - The BUILD: per-changed-file TS-worker emit (content-cached) ->
@@ -965,7 +965,7 @@ export class WebDevSession {
 	 * Queues type acquisition (ata.ts) for one source model, on a session that runs what its files hold
 	 * (adoptsOnItsOwn). A held session (an agent-opened builder, a user's builder holding the agent's
 	 * change, an agent's hidden preview) downloads nothing for what the files import until an approval
-	 * (D8): the user's Reload preview (approveByUser) or an approved build from the files (a boot approval
+	 * comes: the user's Reload preview (approveByUser) or an approved build from the files (a boot approval
 	 * or a catch-up), each of which queues every open model (acquireOpenModelTypes). The text is taken now,
 	 * not when the debounced pass fires, so a change that arrives held in between is never read by a pass
 	 * queued before it.

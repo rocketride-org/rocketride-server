@@ -675,7 +675,7 @@ async function writeAndAdopt(ws: Workspace, inner: AtaInner, path: string, text:
 const APP_TSX = "import confetti from 'canvas-confetti';\nexport default confetti;\n";
 const UTIL_TS = "import pad from 'left-pad';\nexport const padded = pad('1', 2);\n";
 
-test("R575 (D8): a held builder fetches no types for what the agent wrote: an agent-opened builder that opens .ts models and reads in the agent's edit and new module queues no type acquisition, nor does a user's builder once it holds the agent's change", async (t) => {
+test("a held builder fetches no types for what the agent wrote: an agent-opened builder that opens .ts models and reads in the agent's edit and new module queues no type acquisition, nor does a user's builder once it holds the agent's change", async (t) => {
 	const client = storeClient();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'r575-held' } });
@@ -707,7 +707,7 @@ test("R575 (D8): a held builder fetches no types for what the agent wrote: an ag
 	users.session.dispose();
 });
 
-test("R575 (D8): on approval a held builder fetches the types of the models open then: the user's Reload preview (approveByUser), after which it acquires live, and an approved build from the files (a check's catch-up), after which the agent's next change waits again", async (t) => {
+test("on approval a held builder fetches the types of the models open then: the user's Reload preview (approveByUser), after which it acquires live, and an approved build from the files (a check's catch-up), after which the agent's next change waits again", async (t) => {
 	const client = storeClient();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'r575-approved' } });
