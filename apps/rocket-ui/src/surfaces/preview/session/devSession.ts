@@ -40,7 +40,9 @@
  *    adopts those tabs' saves off the notification bus and re-renders.
  *  - The TS setup: compiler options + bundled React types + the fetched
  *    platform types (shell.d.ts, vendored SDK) + automatic type acquisition
- *    (ata.ts) for everything the source imports.
+ *    (ata.ts) for everything the source imports. Acquisition follows D8: a
+ *    held session downloads nothing for what its files import until an
+ *    approval (acquireTypes).
  *  - The BUILD: per-changed-file TS-worker emit (content-cached) ->
  *    Fast-Refresh instrumentation -> blob-link -> registerLocalApp into
  *    the preview realm. Remount is the baseline; a component-only save
@@ -394,9 +396,7 @@ export class WebDevSession {
 		// step: contributes.configuration preferred, bare configuration
 		// tolerated — the same extraction shape the server deploy uses
 		const contributes = m.contributes;
-		const configuration = (contributes && typeof contributes === 'object' && !Array.isArray(contributes)
-			? (contributes as Record<string, unknown>).configuration
-			: m.configuration) as Record<string, unknown> | undefined;
+		const configuration = (contributes && typeof contributes === 'object' && !Array.isArray(contributes) ? (contributes as Record<string, unknown>).configuration : m.configuration) as Record<string, unknown> | undefined;
 		const meta: DevRegistrationMeta = {
 			name: typeof m.name === 'string' && m.name ? m.name : this.appName,
 			moduleId: this.moduleId,
@@ -623,7 +623,8 @@ export class WebDevSession {
 			// then bulk-load just the TEXT files into models
 			console.log('[appdev] session open: listing working tree...');
 			await this.vfs.refresh();
-			const paths = this.vfs.listEntries()
+			const paths = this.vfs
+				.listEntries()
 				.filter((e) => e.type === 'file' && isTextFile(e.path))
 				.map((e) => e.path);
 			console.log(`[appdev] session open: loading ${paths.length} files...`);
@@ -763,6 +764,8 @@ export class WebDevSession {
 		this.awaiting = false;
 		this.unbuilt = false;
 		this.setWatch({ state: 'idle' });
+		// step: the files are the user's to run now, so their imports' types are fetched too, from here on live
+		this.acquireOpenModelTypes();
 	}
 
 	/** Whether the session adopts file changes on its own (false: held, it builds only through an approved catch-up). */
@@ -947,15 +950,45 @@ export class WebDevSession {
 		modelRefs.set(key, (modelRefs.get(key) ?? 0) + 1);
 		this.models.set(path, model);
 		const isSource = /\.(ts|tsx)$/.test(path);
-		if (isSource) this.ata?.enqueue(path, () => model.getValue());
+		if (isSource) this.acquireTypes(path, model);
 		this.modelListeners.set(
 			path,
 			model.onDidChangeContent(() => {
-				// step: acquisition follows the keystrokes (debounced in the engine)
-				if (isSource) this.ata?.enqueue(path, () => model.getValue());
+				// step: acquisition follows the keystrokes (debounced in the engine), on a session that is not held
+				if (isSource) this.acquireTypes(path, model);
 			})
 		);
 		return model;
+	}
+
+	/**
+	 * Queues type acquisition (ata.ts) for one source model, on a session that runs what its files hold
+	 * (adoptsOnItsOwn). A held session (an agent-opened builder, a user's builder holding the agent's
+	 * change, an agent's hidden preview) downloads nothing for what the files import until an approval
+	 * (D8): the user's Reload preview (approveByUser) or an approved build from the files (a boot approval
+	 * or a catch-up), each of which queues every open model (acquireOpenModelTypes). The text is taken now,
+	 * not when the debounced pass fires, so a change that arrives held in between is never read by a pass
+	 * queued before it.
+	 *
+	 * @param path - The project-relative file path.
+	 * @param model - The file's model.
+	 */
+	private acquireTypes(path: string, model: MonacoEditorNs.ITextModel): void {
+		if (!this.adoptsOnItsOwn) return;
+		const text = model.getValue();
+		this.ata?.enqueue(path, () => text);
+	}
+
+	/**
+	 * Queues type acquisition for every source model open now, with its text as it stands: what an approval
+	 * (approveByUser, an approved build from the files) let run, which a held session acquired nothing for.
+	 */
+	private acquireOpenModelTypes(): void {
+		for (const [path, model] of this.models) {
+			if (!/\.(ts|tsx)$/.test(path)) continue;
+			const text = model.getValue();
+			this.ata?.enqueue(path, () => text);
+		}
 	}
 
 	/**
@@ -1406,7 +1439,11 @@ export class WebDevSession {
 		// binds the PREVIEW's React through the 'react' shim.
 		const scope: Record<string, unknown> = { ...rawScope };
 		const filled: string[] = [];
-		for (const [name, local] of [['react/jsx-runtime', LocalJsxRuntime], ['react/jsx-dev-runtime', LocalJsxDevRuntime], ['rocketride', LocalRocketride]] as Array<[string, unknown]>) {
+		for (const [name, local] of [
+			['react/jsx-runtime', LocalJsxRuntime],
+			['react/jsx-dev-runtime', LocalJsxDevRuntime],
+			['rocketride', LocalRocketride],
+		] as Array<[string, unknown]>) {
 			if (!scope[name]) {
 				scope[name] = local;
 				filled.push(name);
@@ -1485,8 +1522,12 @@ export class WebDevSession {
 					return;
 				}
 				this.nextConfirm = null;
-				// step: on a session that does not re-render on its own this build is an approved one; a reload links it again
-				if (!this.adoptsOnItsOwn) this.setApproved({ sources, deps, pkg: this.depsPkg, scopeKey: this.scopeKey });
+				// step: on a session that does not re-render on its own this build is an approved one; a reload links it
+				// again. The models are what was approved, so their imports' types are fetched now (acquireTypes)
+				if (!this.adoptsOnItsOwn) {
+					this.setApproved({ sources, deps, pkg: this.depsPkg, scopeKey: this.scopeKey });
+					this.acquireOpenModelTypes();
+				}
 			}
 
 			// step: instrument every .tsx module for Fast Refresh in this realm; the rest link as read
@@ -1530,11 +1571,7 @@ export class WebDevSession {
 				this.loadedLink = Math.max(this.loadedLink, link);
 				this.poke();
 			};
-			api.registerLocalApp(
-				this.appId,
-				() => import(/* webpackIgnore: true */ entryUrl).then((m: { default?: unknown }) => m.default ?? m).finally(loaded),
-				this.registrationMeta ?? { name: this.appName, moduleId: this.moduleId },
-			);
+			api.registerLocalApp(this.appId, () => import(/* webpackIgnore: true */ entryUrl).then((m: { default?: unknown }) => m.default ?? m).finally(loaded), this.registrationMeta ?? { name: this.appName, moduleId: this.moduleId });
 			api.invalidateApp(this.appId);
 			this.revisions++;
 			this.mounted = true;
@@ -1695,7 +1732,6 @@ export class WebDevSession {
 		this.watchListeners.add(listener);
 		return () => this.watchListeners.delete(listener);
 	}
-
 }
 
 // =============================================================================
