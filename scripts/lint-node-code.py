@@ -964,6 +964,57 @@ def taint_at(func: ast.AST, names: Set[str]) -> Dict[int, FrozenSet[str]]:
         """Whether ``expr`` reads a source or a name tainted here."""
         return expr is not None and mentions_names(expr, names, set(tainted))
 
+    def header_pairs(stmt: ast.AST) -> List[tuple]:
+        """Every ``(target, value)`` a statement's header binds before its body runs.
+
+        A header is everything of a statement that is not a statement: the test, the iterable and
+        its target, the ``with`` items and their as-names, the assignment targets and value, and
+        any walrus anywhere inside those.
+        """
+        pairs: List[tuple] = [
+            (sub.target, sub.value) for sub in own_expressions(stmt) if isinstance(sub, ast.NamedExpr)
+        ]
+        if isinstance(stmt, ast.Assign):
+            pairs += [(target, stmt.value) for target in stmt.targets]
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            pairs.append((stmt.target, stmt.value))
+        elif isinstance(stmt, ast.AugAssign):
+            pairs.append((stmt.target, stmt.value))
+        elif isinstance(stmt, (ast.For, ast.AsyncFor)):
+            pairs.append((stmt.target, stmt.iter))
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            pairs += [(item.optional_vars, item.context_expr) for item in stmt.items if item.optional_vars is not None]
+        return pairs
+
+    def header_growth(stmt: ast.AST, tainted: FrozenSet[str], pairs: Optional[List[tuple]] = None) -> FrozenSet[str]:
+        """Within one statement's header, taint only GROWS, to a fixed point over the header.
+
+        This is one rule for a whole class of misses, and it is here as one rule because fixing
+        them one at a time kept opening the next: a walrus chain in a return, a walrus in a
+        ``while`` test fed by the body, a walrus in an ``except`` type, a second ``with`` item
+        reading the first item's as-name, a later assignment target reading an earlier one. Each
+        is the same thing -- a name bound inside a header, read by a later part of THAT header.
+
+        Textual order is no help. ``return compiled((b := (a := creds.token)))`` binds the inner
+        walrus first and the outer second, and ``use(compiled(key), key := creds.token)`` reads
+        before it binds. So nothing here depends on order: every binding the header makes is
+        applied until the set stops growing, and only then is the header marked. Nothing in a
+        header untaints, which means a call anywhere in it is read against everything the header
+        can bind, including the parts that run after it.
+        """
+        pairs = header_pairs(stmt) if pairs is None else pairs
+        if not pairs:
+            return tainted
+        current = set(tainted)
+        while True:
+            grown = set(current)
+            for target, value in pairs:
+                if reads(value, frozenset(grown)):
+                    grown.update(assigned_names(target))
+            if grown == current:
+                return frozenset(current)
+            current = grown
+
     def pairs(targets: List[ast.AST], value: Optional[ast.AST], pair: bool) -> Optional[List[tuple]]:
         """Element-wise pairs for ``a, b = x, y``, or None where the pairing is not one to one.
 
@@ -1029,9 +1080,13 @@ def taint_at(func: ast.AST, names: Set[str]) -> Dict[int, FrozenSet[str]]:
         adds taint covers every exit at once.
         """
         current = tainted
+        pairs = header_pairs(stmt)  # the same every pass, so read the header's shape once
         while True:
             # pair=False: the iterable is what is iterated OVER, not a counterpart of the target
             entry = bind([stmt.target], stmt.iter, current, False, pair=False) if hasattr(stmt, 'iter') else current
+            # The header again on every pass: a walrus in a `while` test is fed by the body, so
+            # what the test binds on the second pass is not what it bound on the first
+            entry = header_growth(stmt, entry, pairs)
             if hasattr(stmt, 'test'):
                 mark(stmt.test, entry, False)
             grown = frozenset(set(current) | set(block(stmt.body, entry, False)))
@@ -1044,14 +1099,7 @@ def taint_at(func: ast.AST, names: Set[str]) -> Dict[int, FrozenSet[str]]:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             mark(stmt, tainted, True)
             return tainted
-        # A walrus binds where it stands, and what it binds is read by the rest of the statement
-        # it sits in: `(key := creds.token), compiled(key)` passes the credential. So the set it
-        # changes is the set this statement's own expressions are marked with, which means the
-        # scan comes BEFORE the marking, not after it. A call standing to the LEFT of the walrus
-        # takes the taint too, which is the conservative direction and the rule of this pass.
-        for sub in own_expressions(stmt):
-            if isinstance(sub, ast.NamedExpr) and reads(sub.value, tainted):
-                tainted = frozenset(set(tainted) | set(assigned_names(sub.target)))
+        tainted = header_growth(stmt, tainted)
         mark_own(stmt, tainted)
         if isinstance(stmt, ast.Assign):
             return bind(list(stmt.targets), stmt.value, tainted, exact)
@@ -1080,6 +1128,8 @@ def taint_at(func: ast.AST, names: Set[str]) -> Dict[int, FrozenSet[str]]:
             for handler in stmt.handlers:
                 entry = set(tainted) | set(body)
                 if handler.type is not None:
+                    # The type is a header too, and a walrus in it binds for the handler
+                    entry = set(header_growth(handler, frozenset(entry)))
                     mark(handler.type, frozenset(entry), False)
                 at[id(handler)] = frozenset(entry)
                 # except Exception as err: err carries whatever the raising call was given
@@ -2961,6 +3011,12 @@ def lint_node(node_dir: Path) -> List[Finding]:
             tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
         except SyntaxError as e:
             findings.append(Finding('syntax', rel, e.lineno or 0, f'cannot parse: {e.msg}'))
+            continue
+        except Exception as e:  # noqa: BLE001 - the same rule as below: one file, not the run
+            # Not only SyntaxError: an undecodable byte, a file that went away between the listing
+            # and the read, a RecursionError out of the parser on deeply nested source. Each is
+            # this file's finding, and the other files keep theirs.
+            findings.append(Finding('unreadable', rel, 0, f'lint could not read this file: {type(e).__name__}'))
             continue
         try:
             findings.extend(FileLint(path, rel, tree, params, providers).run())

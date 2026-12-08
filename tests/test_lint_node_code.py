@@ -739,6 +739,127 @@ def test_a_function_two_deep_is_read_as_well(tmp_path):
     ) == ['module-cache']
 
 
+# -----------------------------------------------------------------------------
+# One statement's header, where taint only grows.
+#
+# Each of these is a name bound inside a header and read by a later part of THAT
+# header. They are one class with one rule behind them, which is why they sit
+# together: fixing them one at a time is what kept opening the next.
+# -----------------------------------------------------------------------------
+
+
+def test_a_walrus_chain_in_one_statement_is_followed_to_its_end(tmp_path):
+    """``(a := creds.token), (b := a), compiled(b)`` taints both, so the call is not clean."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            a = creds.fields['pat']
+            b = a
+            a = 'p'
+            b = 'p'
+            return (a := creds.fields['pat']), (b := a), compiled(b)
+        """,
+    ) == ['module-cache']
+
+
+def test_a_walrus_chain_is_followed_whatever_the_textual_order(tmp_path):
+    """``compiled((b := (a := creds.token)))`` binds the inner one first, so order cannot be relied on."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            a = creds.fields['pat']
+            b = a
+            a = 'p'
+            b = 'p'
+            return compiled((b := (a := creds.fields['pat'])))
+        """,
+    ) == ['module-cache']
+
+
+def test_a_walrus_in_a_loop_test_is_fed_by_the_loop_body(tmp_path):
+    """``while (k := src):`` binds from ``src``, which the body taints on the pass before."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            src = 'p'
+            k = creds.fields['pat']
+            k = 'p'
+            while (k := src):
+                compiled(k)
+                src = creds.fields['pat']
+        """,
+    ) == ['module-cache']
+
+
+def test_a_walrus_in_an_except_type_binds_for_the_handler(tmp_path):
+    """``except pick(key := creds.token):`` binds ``key`` for the body below it."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = creds.fields['pat']
+            key = 'p'
+            try:
+                risky()
+            except pick(key := creds.fields['pat']):
+                return compiled(key)
+        """,
+    ) == ['module-cache']
+
+
+def test_a_later_with_item_reads_what_an_earlier_one_bound(tmp_path):
+    """``with opened(tok) as key, closing(compiled(key)) as c:`` reads ``key`` in the same header."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = creds.fields['pat']
+            key = 'p'
+            tok = creds.fields['pat']
+            with opened(tok) as key, closing(compiled(key)) as c:
+                pass
+        """,
+    ) == ['module-cache']
+
+
+def test_a_later_assignment_target_reads_an_earlier_one(tmp_path):
+    """``key = d[compiled(key)] = creds.token`` binds ``key`` and reads it in the same statement."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds, d):
+            key = d[compiled(key)] = creds.fields['pat']
+        """,
+    ) == ['module-cache']
+
+
+def test_a_later_loop_target_reads_an_earlier_one(tmp_path):
+    """``for key, d[compiled(key)] in creds.fields.items():`` does the same in a loop header."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds, d):
+            for key, d[compiled(key)] in creds.fields.items():
+                pass
+        """,
+    ) == ['module-cache']
+
+
+def test_a_file_that_cannot_be_read_at_all_is_one_finding(tmp_path):
+    """Not only a parse error: a file the reader itself refuses is this file's finding.
+
+    A byte no decoder accepts, a file that went away between the listing and the read, a parser
+    that gives up on deeply nested source -- each is one finding on that file, and the other
+    files keep theirs. Anything else loses 145 folders to one accident.
+    """
+    node = write_node(tmp_path, {'fine.py': "def ok(creds):\n    return creds.fields['pat']\n"})
+    (node / 'broken.py').write_bytes(b"x = '\xff\xfe not valid utf-8'\n")
+    assert [f'{Path(f.path).name}: {f.rule}' for f in LINT.lint_node(node)] == ['broken.py: unreadable']
+
+
 def test_a_loop_target_is_not_paired_with_the_sequence_it_walks(tmp_path):
     """``for a, b in [(x, y), (p, q)]`` binds a and b from each element, not from the two elements.
 
