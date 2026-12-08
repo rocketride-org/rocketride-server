@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import collections
 import io
+import json as jsonlib
 
 import httpx
 import pytest
@@ -34,6 +35,9 @@ _BASE = 'http://127.0.0.1:7480/h/tavily'
 
 #: httpx's form of a 30-second timeout, as each attempt is sent with it.
 _THIRTY = {'connect': 30, 'read': 30, 'write': 30, 'pool': 30}
+
+#: The provider's key, as the node's client holds it: a default header on every request it builds (a dummy).
+_AUTH = 'Bearer dummy-provider-key'
 
 
 class _Upstream:
@@ -62,8 +66,8 @@ class _Upstream:
 
 
 def _client(upstream) -> httpx.Client:
-    """A node's client for its connection, on the stand-in upstream."""
-    return httpx.Client(base_url=_BASE, transport=httpx.MockTransport(upstream))
+    """A node's client for its connection, holding the provider's key, on the stand-in upstream."""
+    return httpx.Client(base_url=_BASE, headers={'authorization': _AUTH}, transport=httpx.MockTransport(upstream))
 
 
 def _post(upstream: _Upstream, **kwargs):
@@ -196,6 +200,8 @@ def test_a_redirect_on_the_connections_own_path_is_followed(location, send):
     assert [str(request.url) for request in seen][1] == f'{_BASE}/search/'
     # The hop carries the caller's timeout
     assert seen[1].extensions['timeout'] == _THIRTY
+    # And the client's key: the hop is built through the client, so the provider still authenticates it
+    assert [request.headers.get('authorization') for request in seen] == [_AUTH, _AUTH]
 
 
 @pytest.mark.parametrize(
@@ -479,6 +485,18 @@ def test_each_attempt_carries_the_callers_own_timeout():
     _post(upstream, timeout=120)
 
     assert upstream.timeouts == [{'connect': 120, 'read': 120, 'write': 120, 'pool': 120}] * 2
+
+
+def test_the_post_goes_under_the_connections_url_with_the_clients_key_and_the_callers_headers():
+    upstream = _Upstream(200)
+    _post(upstream, headers={'x-api-version': '2025-11-01'})
+
+    (request,) = upstream.requests
+    assert request.method == 'POST'
+    assert str(request.url) == f'{_BASE}/search'
+    assert request.headers['authorization'] == _AUTH
+    assert request.headers['x-api-version'] == '2025-11-01'
+    assert jsonlib.loads(request.content) == {'query': 'q'}
 
 
 def test_a_form_mapping_is_sent_as_a_form_and_raw_bytes_as_they_are():
