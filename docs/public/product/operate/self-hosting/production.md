@@ -59,6 +59,31 @@ An engine that serves a public site builds its page map from the
 | `RR_PUBLIC_ROOT_APPS` | The app ids allowed to declare pages, separated by commas. Default `rocketride.home`. An id outside the `rocketride` developer namespace never may, even when it is listed.                                                                                              |
 | `RR_INDEXNOW_KEY`     | The IndexNow key: 8 to 128 letters, digits and `-`. With an `https://` `RR_APP_URL`, the engine serves it at `/<key>.txt` and, whenever the page map changes, submits the listed pages that changed to IndexNow. Unset or malformed, it serves and submits nothing.      |
 
+## Outbound proxy and CA bundle
+
+Some installs reach the internet only through a corporate proxy, or sit behind a gateway that inspects TLS with its own certificate. Name both once on the server. The nodes' own clients then send through that proxy and trust that certificate. Nothing is read from the pipelines' environment: an `HTTPS_PROXY` or `SSL_CERT_FILE` set there has no effect on a node.
+
+| Variable              | Meaning |
+| --------------------- | ------- |
+| `RR_OUTBOUND_PROXY`   | The proxy every node's own client sends through: `http://host:port` or `https://host:port`, with `user:password@` before the host when the proxy asks for a login. Write a password's reserved characters percent-encoded (`!` as `%21`). |
+| `RR_OUTBOUND_CA_FILE` | A PEM file holding one or more certificates that clients trust **beside** their usual roots, never in their place: a TLS-inspecting gateway's certificate, or a private CA. |
+
+Both are optional. Unset, the nodes connect exactly as before.
+
+**What stops the start.** The server checks both when it starts, and refuses to start, naming the variable, when:
+
+- the proxy is not an `http` or `https` URL with a host and a port, or has a path;
+- the CA file cannot be read, holds no PEM certificate, or holds one that does not load;
+- either variable is set while the egress service is turned off (`"egress": {"enabled": false}`): the setting reaches the pipelines on the egress service's launch data alone.
+
+The message never repeats the value. The proxy's password is never written to a log line, an error, a status reply or a task file. It travels to each pipeline process on its launch line only.
+
+**Not covered yet:**
+
+- the server's own outbound calls: OAuth token exchange, the cloud database provisioner and model downloads;
+- the C++ connectors (Azure Blob and the S3-compatible object store);
+- libraries that build their own transport with no proxy setting. These are some gRPC clients (Milvus, Weaviate, Firestore) and the AWS SDK where a node does not pass its settings in. Their traffic goes direct, not through the proxy.
+
 ## Related
 
 - [Self-hosting overview](/operate/self-hosting): install and run the engine.
