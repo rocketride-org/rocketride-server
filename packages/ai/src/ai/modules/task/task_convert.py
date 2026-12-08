@@ -52,7 +52,9 @@ Per component, in order:
     3. BRANCH. Every selector of the new schema (root and nested) gets a
        branch. The primary selector (the first at the root) takes, in order:
        the user's own value for it (an old flat ``authType``, a rename that
-       targets it), ``legacy.profileMap``, the profile name, the profile's own
+       targets it), the branch ``legacy.selectedBy`` names for a key the user
+       set to a value other than the profile's (the one branch where that key
+       still takes effect), ``legacy.profileMap``, the profile name, the profile's own
        value for it (an LLM profile's ``model``), the branch whose leaves fit,
        the schema default for the generic profile, a branch named in the
        profile's ``migration`` text, and for an LLM node ``custom`` with
@@ -73,7 +75,10 @@ Per component, in order:
        profile metadata go silently; so do the old editor's stamps and the
        deleted combo sub-blocks (with a warning); a constant keeps its marker
        value and loses a stale override with a warning; a value equal to the
-       new default and every empty string are omitted; a whole float becomes an
+       new default is omitted, and so is an empty string, except on a free-text
+       setting of a branch that takes effect whose default is not empty: there
+       the old node ran on the empty string (the old merge kept it over the
+       default), so it is written out (``_empty_is_a_value``); a whole float becomes an
        integer and an out-of-range number is clamped, with a warning.
     6. REFUSE, NEVER GUESS. A user key that is none of the above is an error
        naming the component, the key and the candidates. The converted config
@@ -491,6 +496,34 @@ _UNCHECKABLE_SCOPE = (
 
 def _is_default(value: Any, descriptor: Mapping[str, Any]) -> bool:
     return 'default' in descriptor and value == descriptor['default']
+
+
+def _empty_is_a_value(descriptor: Mapping[str, Any]) -> bool:
+    """
+    Whether a stored empty string must be written out on this leaf, rather than omitted.
+
+    The old merge kept an empty string over the default, so the old node ran
+    on it: the langchain splitter's empty ``separator`` meant LangChain's own
+    default, where the new default is ``"\\n"``. Omitting it is the same only
+    where the new default is empty or absent. Elsewhere it is written (the
+    resolver keeps a stored empty string over the default), on a free-text
+    string leaf only: never on one with choices, a pattern, a minimum length
+    or a required value, whose declared values hold no empty string (the
+    resolver refuses it on a required one), so there it stays omitted, as before.
+
+    Args:
+        descriptor: The leaf's schema entry.
+
+    Returns:
+        True when the empty string differs from the default and the leaf takes it.
+    """
+    default = descriptor.get('default')
+    if descriptor.get('type') != 'string' or not isinstance(default, str) or default == '':
+        return False
+    if descriptor.get('enum') or descriptor.get('pattern') or descriptor.get('required'):
+        return False
+    min_length = descriptor.get('minLength')
+    return not (isinstance(min_length, (int, float)) and min_length > 0)
 
 
 def _coerce(value: Any, descriptor: Mapping[str, Any]) -> Tuple[Any, Optional[str]]:
@@ -1162,6 +1195,39 @@ def clamped_rule_problems(rule: Any, plan: _Plan) -> List[str]:
         for name in rule
         if _clamped_leaf(name, plan) is None
     ]
+
+
+def selected_by_rule_problems(rule: Any, plan: _Plan) -> List[str]:
+    """
+    What is wrong with a ``legacy.selectedBy`` rule, read against the node's schema.
+
+    A well-formed rule is a non-empty map of old key names, each to a branch of
+    the primary selector that reads the key while no other branch and no root
+    setting does: that branch is the one place its value takes effect. The
+    converter skips an entry that is not (``_Component._selected_by``); CI runs
+    this check over every shipped services file.
+
+    Args:
+        rule: The rule as the services file holds it.
+        plan: The node's schema, indexed (``_index_schema``).
+
+    Returns:
+        The problems, one line each; empty when the rule is well formed.
+    """
+    if not isinstance(rule, dict) or not rule:
+        return ['not a non-empty map of key names to branches']
+    primary = plan.primary
+    if primary is None:
+        return ['the schema has no selector whose branch it could choose']
+    problems: List[str] = []
+    for name, branch in rule.items():
+        if not isinstance(branch, str) or branch not in primary.branches:
+            problems.append(f'{name!r}: {branch!r} is no branch of {primary.name!r}')
+            continue
+        readers = sorted(other for other, leaves in primary.branches.items() if name in leaves)
+        if name in plan.root_leaves or readers != [branch]:
+            problems.append(f'{name!r} is no setting that branch {branch!r} alone reads (read by {readers})')
+    return problems
 
 
 # ============================================================================
@@ -2223,6 +2289,48 @@ class _Component:
                 return mapped
         return None
 
+    def _selected_by(
+        self,
+        branches: Mapping[str, Any],
+        values: Mapping[str, Any],
+        user: Mapping[str, Any],
+        from_profile: Set[str],
+    ) -> Optional[str]:
+        """
+        The primary branch ``legacy.selectedBy`` names for a key the user set, or None.
+
+        The rule maps an old key to the one branch of the primary selector
+        that still reads it (``{"max_context_tokens": "manual"}``). The old
+        node read the key under every profile; filed under a branch the pipe
+        does not select, the value would be kept but never run. The user's own
+        value (not the profile's, and not an empty one) that differs from the
+        profile's value for the key selects the branch. A malformed entry, or
+        one naming no branch, is skipped (``selected_by_rule_problems``, which
+        CI runs).
+
+        Args:
+            branches: The primary selector's branches.
+            values: The old profile's values.
+            user: The flattened config.
+            from_profile: The keys whose value came only from the profile.
+
+        Returns:
+            The branch, or None when no entry applies.
+        """
+        rule = self.legacy.get('selectedBy')
+        if not isinstance(rule, dict):
+            return None
+        for name, branch in rule.items():
+            if not isinstance(name, str) or not isinstance(branch, str) or branch not in branches:
+                continue
+            for key, value in user.items():
+                if key in from_profile or key.split('.')[-1] != name:
+                    continue
+                if value is None or value == '' or value == values.get(name):
+                    continue
+                return branch
+        return None
+
     def choose_primary(
         self, selector: _Selector, profile: Optional[str], user: Dict[str, Any], from_profile: Set[str]
     ) -> Optional[str]:
@@ -2233,6 +2341,13 @@ class _Component:
         own = self._user_value_for(selector, user, profile, from_profile)
         if own is not None:
             return own
+        # 1b. A key the old node read under every profile that one branch alone reads now
+        #     (legacy.selectedBy): the user's own value, other than the profile's, takes
+        #     effect only there, so it selects that branch rather than being filed under it
+        #     unread (a context optimizer's max_context_tokens under its auto profile)
+        lifted = self._selected_by(branches, values, user, from_profile)
+        if lifted is not None:
+            return lifted
         # 2. The hand-verified map, the profile name, the profile's own value
         if profile is not None:
             mapped = (self.legacy.get('profileMap') or {}).get(profile)
@@ -2443,6 +2558,7 @@ class _Component:
             if leaf is None or (target != key and leaf.path != target):
                 exact = next((entry for entry in leaves.values() if entry.path == target), None)
                 leaf = exact or leaf
+            takes_effect = leaf is not None
             if leaf is None:
                 # A key of a branch other than the chosen one: the resolver keeps
                 # it under its own branch, unvalidated, so switching back finds it
@@ -2481,7 +2597,12 @@ class _Component:
                         f'{leaf.name}={value!r} is fixed by the node now ({leaf.descriptor.get("default")!r}); the stored value was dropped'
                     )
                 continue
-            if value == '' or value is None:
+            if value is None:
+                continue
+            # An empty string the old node ran on is kept where omitting it would run the new
+            # default instead (the splitter's empty separator); one in a branch the pipe does
+            # not select, or on a leaf whose default is empty, goes as before
+            if value == '' and not (takes_effect and _empty_is_a_value(leaf.descriptor)):
                 continue
             if leaf.open_group:
                 if value:  # an empty group is the editor's stub, not a value

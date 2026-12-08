@@ -379,9 +379,18 @@ def test_a_constant_marker_is_kept_and_a_stale_override_is_dropped_with_a_warnin
     assert 'type' not in config_of(stale) and any('fixed by the node' in w['message'] for w in stale.warnings)
 
 
-def test_empty_strings_are_omitted():
+def test_an_empty_string_is_kept_where_the_default_is_not_empty():
+    """The old node ran on the empty string (the old merge kept it): omitted, the node would run the default."""
     result = convert({'profile': 'token', 'token': {'encoding_name': ''}})
-    assert config_of(result) == {'strategy': 'token'}
+    assert not result.errors
+    assert config_of(result) == {'strategy': 'token', 'token': {'encoding_name': ''}}
+
+
+def test_an_empty_string_of_a_branch_the_pipe_does_not_select_is_omitted():
+    """Nothing ran on it, so it goes as before."""
+    result = convert({'profile': 'sentence', 'encoding_name': ''})
+    assert not result.errors
+    assert config_of(result) == {}
 
 
 def test_values_are_clamped_with_a_warning_and_whole_floats_become_integers():
@@ -1616,6 +1625,31 @@ def _clamped_rule_problems(where: str, legacy: dict, service: dict, schema_of) -
     ]
 
 
+def _selected_by_rule_problems(where: str, legacy: dict, service: dict, schema_of) -> list:
+    """
+    A malformed ``legacy.selectedBy`` rule, read against the node's schema as the converter reads it.
+
+    Args:
+        where: The file, as the problems name it.
+        legacy: Its ``legacy`` block.
+        service: The whole services file (its ``protocol`` names the node).
+        schema_of: ``provider -> resolved schema or None``.
+
+    Returns:
+        The problems, one line each.
+    """
+    if 'selectedBy' not in legacy:
+        return []
+    schema = _schema_for_service(service, schema_of)
+    if schema is None:
+        return [f'{where}: no schema for {service.get("protocol")!r} to check legacy.selectedBy against']
+    plan = task_convert._index_schema(schema)
+    return [
+        f'{where} legacy.selectedBy: {problem}'
+        for problem in task_convert.selected_by_rule_problems(legacy['selectedBy'], plan)
+    ]
+
+
 def _dropped_entry_problems(where: str, legacy: dict, service: dict, schema_of) -> list:
     """
     A malformed conditional ``legacy.dropped`` entry, read against the node's schema as the converter reads it (D15).
@@ -1715,6 +1749,7 @@ def _refuse_rule_problems(root: Path, schema_of=_engine_schema) -> list:
         problems.extend(_dotted_key_problems(where, legacy, service, schema_of))
         problems.extend(_door_scope_rule_problems(where, legacy, service, schema_of))
         problems.extend(_clamped_rule_problems(where, legacy, service, schema_of))
+        problems.extend(_selected_by_rule_problems(where, legacy, service, schema_of))
         problems.extend(_dropped_entry_problems(where, legacy, service, schema_of))
         if 'refuse' not in legacy:
             continue
@@ -4123,6 +4158,73 @@ def test_l1_a_when_on_the_legacy_selector_reads_the_profile_an_old_pipe_selects(
     # On the self-managed profile the when is false: the key is that mode's setting, kept
     _, kept = _es({'profile': 'self-managed', 'apikey': 'K', 'store_mode': True}, **legacy)
     assert kept == {'self-managed': {'apikey': 'K'}, 'storeMode': True}
+
+
+# ==== A setting the old node ran on keeps taking effect: legacy.selectedBy and an empty string ==========
+
+
+def _runs_on(provider: str, config: dict) -> dict:
+    """The settings the node runs on: ``config`` resolved by the shipped definition, its chosen branches flat."""
+    return dict(resolveConfig(_shipped(provider)[0], config))
+
+
+def test_an_old_context_window_set_under_the_auto_profile_converts_to_manual_where_it_takes_effect():
+    """The old node read max_context_tokens under every profile: filed under the unselected manual mode, it was lost."""
+    stored = {'profile': 'auto', 'model_name': 'claude-sonnet', 'max_context_tokens': 64000}
+
+    result, config = _converted('context_optimizer', stored)
+
+    assert result.errors == []
+    assert config == {'mode': 'manual', 'manual': {'model_name': 'claude-sonnet', 'max_context_tokens': 64000}}
+    view = _runs_on('context_optimizer', config)
+    assert (view['mode'], view['model_name'], view['max_context_tokens']) == ('manual', 'claude-sonnet', 64000)
+
+
+def test_an_old_auto_profile_keeps_the_model_name_it_ran_with_when_its_window_moves_to_manual():
+    """With no model name of its own, the auto profile's gpt-5 is written: manual's default (custom) is another."""
+    result, config = _converted('context_optimizer', {'profile': 'auto', 'max_context_tokens': 32000})
+
+    assert result.errors == []
+    view = _runs_on('context_optimizer', config)
+    assert (view['mode'], view['model_name'], view['max_context_tokens']) == ('manual', 'gpt-5', 32000)
+
+
+def test_an_old_context_window_equal_to_the_auto_profiles_stays_auto():
+    """0 is the auto profile's own value (the model's window): nothing to keep, so the mode is not changed."""
+    result, config = _converted('context_optimizer', {'profile': 'auto', 'max_context_tokens': 0})
+
+    assert result.errors == []
+    assert 'mode' not in config and _runs_on('context_optimizer', config)['mode'] == 'auto'
+
+
+def test_a_selected_by_rule_must_name_the_one_branch_that_reads_its_key():
+    plan = task_convert._index_schema(SCHEMA)
+
+    assert task_convert.selected_by_rule_problems({'encoding_name': 'token'}, plan) == []
+    assert task_convert.selected_by_rule_problems([], plan) == ['not a non-empty map of key names to branches']
+    assert len(task_convert.selected_by_rule_problems({'encoding_name': 'nope'}, plan)) == 1
+    # Another branch reads it too, the named branch does not, or the root holds it
+    assert len(task_convert.selected_by_rule_problems({'chunk_size': 'token'}, plan)) == 1
+    assert len(task_convert.selected_by_rule_problems({'encoding_name': 'sentence'}, plan)) == 1
+    assert len(task_convert.selected_by_rule_problems({'limit': 'token'}, plan)) == 1
+
+
+@pytest.mark.parametrize(
+    'stored, separator',
+    [
+        # The old character profile's own empty separator: LangChain's default, never the new "\n"
+        ({'profile': 'character'}, ''),
+        ({'profile': 'character', 'separator': ''}, ''),
+        # A separator of the pipe's own is carried unchanged
+        ({'profile': 'character', 'separator': '"|"'}, '"|"'),
+    ],
+)
+def test_an_old_splitter_separator_is_the_one_the_node_runs_on(stored, separator):
+    result, config = _converted('preprocessor_langchain', stored)
+
+    assert result.errors == []
+    view = _runs_on('preprocessor_langchain', config)
+    assert (view['splitter'], view['separator']) == ('CharacterTextSplitter', separator)
 
 
 # ==== H1: a conditional key the pipe holds encrypted (secureParameters) =================================
