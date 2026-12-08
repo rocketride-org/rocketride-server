@@ -212,11 +212,11 @@ async def resolve_app_pipe(conn: Any, args: Mapping[str, Any]) -> Tuple[Dict[str
     # Step 5: its bytes from the version's source tree, run only when they are the ones recorded
     where = f'{artifact_content_dir(artifact_path)}/source/{shipped}'
     try:
-        raw = await read_store_bytes(where)
+        raw = await read_recorded_bytes(where, record.get('sha256'))
     except Exception:
         raise RuntimeError(f'{path!r} of version {version} of {app_id} could not be read') from None
     mismatch = RuntimeError(f'{path!r} of version {version} of {app_id} is not the file it shipped, so it is not run')
-    if hashlib.sha256(raw).hexdigest() != record.get('sha256'):
+    if raw is None:
         raise mismatch
     try:
         parsed = json.loads(raw)
@@ -305,7 +305,7 @@ async def served_dirs(conn: Any, app_id: str, version: int) -> Dict[int, str]:
 
 async def read_store_bytes(path: str) -> bytes:
     """
-    One file of the store, by its store path, as the serving route reads it.
+    One object of the store, by its store path, exactly as it was stored (the serving route's raw read).
 
     Args:
         path: The store path.
@@ -313,6 +313,38 @@ async def read_store_bytes(path: str) -> bytes:
     Returns:
         The bytes.
     """
-    from ai.account.store import Store
+    from ai.modules.shell.shell import read_store_object
 
-    return await Store.instance()._store.read_bytes(path)
+    return await read_store_object(path)
+
+
+async def read_recorded_bytes(path: str, sha256: Any) -> Optional[bytes]:
+    """
+    A version's ``source/`` file as it was recorded at deploy, or None when the stored object is not that file.
+
+    A ``source/`` tree has two writers: the deploy stores each file raw,
+    the seeder through ``write_bytes``. On a backend that keeps text as
+    UTF-8 (Azure) ``write_bytes`` stores each byte from 0x80 up as its
+    UTF-8 pair, so the stored object is either the file or that encoding
+    of it, and for text in the Latin-1 range the bytes alone cannot tell
+    which. The recorded sha256 can: the object is read raw, and the raw
+    bytes or their Latin-1 pair decoding are returned, whichever hashes to
+    ``sha256``. On a backend whose ``write_bytes`` is raw the second
+    reading never applies.
+
+    Args:
+        path: The store path.
+        sha256: The file's sha256 the version recorded.
+
+    Returns:
+        The file's bytes, or None when neither reading is the recorded file.
+    """
+    raw = await read_store_bytes(path)
+    if hashlib.sha256(raw).hexdigest() == sha256:
+        return raw
+    try:
+        paired = raw.decode('utf-8').encode('latin-1')
+    except UnicodeError:
+        # Not valid UTF-8, or a character above U+00FF: write_bytes never stored it
+        return None
+    return paired if hashlib.sha256(paired).hexdigest() == sha256 else None

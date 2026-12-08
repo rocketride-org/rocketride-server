@@ -35,6 +35,7 @@ from ai.modules.task import task_server as task_server_module
 from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
 from ai.modules.task.types import TaskError
+from tests.loop_sleep import break_after, patch_module_sleep
 from ai.modules.task.trace_owner import TraceOwners
 
 # A registry key: the control id start_task mints (=control/ and 32 hex characters).
@@ -775,17 +776,14 @@ async def test_cleanup_tasks_removes_completed_expired_task(monkeypatch):
     """
     A completed task whose endTime is older than the grace window is removed.
 
-    The loop normally runs forever; we patch ``asyncio.sleep`` to raise
-    ``StopAsyncIteration`` after one cycle so the test terminates.
+    The loop normally runs forever, so the wait between its passes raises instead: the body runs
+    once and the raise ends it. The fake reaches this module alone (see ``tests.loop_sleep``),
+    not every coroutine in the process.
     """
     from ai.modules.task import task_server as ts_mod
 
-    # End the loop after one iteration.
-    async def _stop_after_one(_delay):
-        """Sleep stub that raises to break the otherwise-infinite loop."""
-        raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _stop_after_one)
+    # End the loop at its first wait: one pass of the body, then out
+    patch_module_sleep(monkeypatch, ts_mod, break_after(0, _LoopBreak))
     monkeypatch.setattr(ts_mod.time, 'time', lambda: 10_000.0)
     monkeypatch.setattr(ts_mod, 'CONST_CLEANUP_DELAY_TIME', 60.0)
 
@@ -811,11 +809,8 @@ async def test_cleanup_tasks_skips_running_task(monkeypatch):
     """A still-running (incomplete) task is NOT removed by the cleanup loop."""
     from ai.modules.task import task_server as ts_mod
 
-    async def _stop_after_one(_delay):
-        """Stop the loop after the first iteration."""
-        raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _stop_after_one)
+    # One pass of the body, then the wait raises; this module's sleep only
+    patch_module_sleep(monkeypatch, ts_mod, break_after(0, _LoopBreak))
 
     ts = _make_server()
     ts.remove_task = AsyncMock()
@@ -867,15 +862,9 @@ async def test_monitor_ttl_terminates_idle_task(monkeypatch):
     """A control whose OWN idle time reached its ttl is released by the TTL monitor."""
     from ai.modules.task import task_server as ts_mod
 
-    counter = {'n': 0}
-
-    async def _sleep_one_then_stop(_delay):
-        """Sleep once, then raise to break the loop on the next iteration."""
-        counter['n'] += 1
-        if counter['n'] > 1:
-            raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _sleep_one_then_stop)
+    # One completed wait, so the body runs twice and the second wait ends it. The count belongs to
+    # this fake, and the fake to this module: nothing else in the loop can spend the pass.
+    patch_module_sleep(monkeypatch, ts_mod, break_after(1, _LoopBreak))
     monkeypatch.setattr(ts_mod, 'CONST_TTL_CHECK', 60)
 
     ts = _make_server()
@@ -895,15 +884,8 @@ async def test_monitor_ttl_skips_task_with_zero_ttl(monkeypatch):
     """A control with ttl 0 has no timeout: it is never scheduled, never terminated."""
     from ai.modules.task import task_server as ts_mod
 
-    counter = {'n': 0}
-
-    async def _sleep_one_then_stop(_delay):
-        """Sleep once, then raise to break the loop."""
-        counter['n'] += 1
-        if counter['n'] > 1:
-            raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _sleep_one_then_stop)
+    # One completed wait, as above
+    patch_module_sleep(monkeypatch, ts_mod, break_after(1, _LoopBreak))
 
     ts = _make_server()
     ts.stop_task = AsyncMock()
@@ -1161,17 +1143,18 @@ async def test_push_org_update_notifies_every_connection_on_the_org(monkeypatch)
 
 
 async def _one_ttl_cycle(monkeypatch, ts, *, check=60):
-    """Drive exactly one iteration of ``_monitor_ttl`` and stop."""
+    """Drive exactly one iteration of ``_monitor_ttl`` and stop.
+
+    The fake wait is installed on ``task_server`` alone, through ``tests.loop_sleep``. It used to
+    be installed on the asyncio module itself, which made it the wait of every coroutine in the
+    process -- wider than the loop being driven, and a hazard shown in ``test_loop_sleep.py``.
+
+    This says nothing about why this file's ttl test has hung under load: that is unexplained, and
+    an earlier version of this comment claimed an explanation that does not hold.
+    """
     from ai.modules.task import task_server as ts_mod
 
-    counter = {'n': 0}
-
-    async def _sleep_one_then_stop(_delay):
-        counter['n'] += 1
-        if counter['n'] > 1:
-            raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _sleep_one_then_stop)
+    patch_module_sleep(monkeypatch, ts_mod, break_after(1, _LoopBreak))
     monkeypatch.setattr(ts_mod, 'CONST_TTL_CHECK', check)
 
     with pytest.raises(_LoopBreak):
