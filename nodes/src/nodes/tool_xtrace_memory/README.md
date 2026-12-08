@@ -12,12 +12,12 @@ The node has no data lanes and exposes explicit store and recall operations. `re
 
 ## As a tool
 
-The prefix defaults to `xtrace`.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_xtrace_memory_1.remember` for a node with id `tool_xtrace_memory_1`).
 
 | Function | Description |
 |---|---|
-| `xtrace.remember` | Ingest conversation turns into shared persistent memory. |
-| `xtrace.recall` | Search memory for context relevant to a required query. |
+| `remember` | Ingest conversation turns into shared persistent memory. |
+| `recall` | Search memory for context relevant to a required query. |
 
 `remember` accepts either `messages` (preferred: objects with `role` and `content`) or one `content` value, plus an optional `conv_id`. It returns `success`, `status`, `job_id`, `memories_created`, and `error`; missing content or user scope returns a failed result. `recall` accepts `query`, optional `mode`, and `limit`, and returns `context`, ranked `results`, `count`, and `error`. A recall always runs in the node's user or group scope, narrowed by its agent and app ids when set; it never searches the entire organization. The user id and the group ids are the node's settings: neither a call nor the agent can set them, and a tool call that names either is refused.
 

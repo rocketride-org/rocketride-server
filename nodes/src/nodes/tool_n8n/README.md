@@ -54,17 +54,17 @@ The accumulated input is sent to the configured **Workflow (webhook path)** as J
 
 ## As a tool
 
-Exposes these functions to an agent (namespaced under `n8n`):
+Exposes these functions to an agent. Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_n8n_1.trigger_workflow` for a node with id `tool_n8n_1`).
 
 | Function                | Description                                                              |
 | ----------------------- | ------------------------------------------------------------------------ |
-| `n8n.trigger_workflow`  | Trigger a workflow by its webhook path; returns the response             |
-| `n8n.list_workflows`    | List workflows (id, name, active, webhook paths) — needs API key         |
-| `n8n.get_workflow`      | Get one workflow by id — needs API key                                   |
-| `n8n.list_executions`   | List recent executions (status, timestamps) — needs API key              |
-| `n8n.get_execution`     | Get one execution by id, with data — needs API key                       |
-| `n8n.activate_workflow` | Activate a workflow (blocked in read-only mode) — needs API key          |
-| `n8n.deactivate_workflow` | Deactivate a workflow (blocked in read-only mode) — needs API key      |
+| `trigger_workflow`  | Trigger a workflow by its webhook path; returns the response             |
+| `list_workflows`    | List workflows (id, name, active, webhook paths) — needs API key         |
+| `get_workflow`      | Get one workflow by id — needs API key                                   |
+| `list_executions`   | List recent executions (status, timestamps) — needs API key              |
+| `get_execution`     | Get one execution by id, with data — needs API key                       |
+| `activate_workflow` | Activate a workflow (blocked in read-only mode) — needs API key          |
+| `deactivate_workflow` | Deactivate a workflow (blocked in read-only mode) — needs API key      |
 
 The agent never chooses the host — every request targets the configured Base URL — and `workflow` arguments are sanitized to a plain webhook path.
 

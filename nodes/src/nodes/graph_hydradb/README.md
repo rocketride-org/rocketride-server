@@ -22,15 +22,14 @@ LLM connection.
 
 ## As a tool
 
-The functions are registered under the `hydradb` service prefix: for example,
-`hydradb.store_memory`. There is no configurable tool-server-name field.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `graph_hydradb_1.store_memory` for a node with id `graph_hydradb_1`).
 
 | Function | Description |
 | --- | --- |
-| `hydradb.store_memory` | Store text as a memory and return the ingest response. |
-| `hydradb.recall_memory` | Search knowledge and memories by natural-language query and return ranked, graph-enriched results. |
-| `hydradb.query_graph` | Inspect extracted entities and relationship triplets; it is not a free-form graph-query interface. |
-| `hydradb.get_schema` | Return collection IDs and infrastructure-readiness information for the configured database. |
+| `store_memory` | Store text as a memory and return the ingest response. |
+| `recall_memory` | Search knowledge and memories by natural-language query and return ranked, graph-enriched results. |
+| `query_graph` | Inspect extracted entities and relationship triplets; it is not a free-form graph-query interface. |
+| `get_schema` | Return collection IDs and infrastructure-readiness information for the configured database. |
 
 `store_memory` requires a non-empty `text` string and accepts an optional
 object `metadata`; it returns `{status: "ok", result}` when the ingest request
