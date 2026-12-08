@@ -148,6 +148,15 @@ def test_a_targets_own_pattern_is_admitted_by_the_same_pattern_or_star_only():
     assert not scopes_admit(['logs-*'], 'logs-b*')
 
 
+@pytest.mark.parametrize('target', ['.', '..', 'a/b', 'a\\b', 'a%62', 'a\nb', ''])
+def test_a_target_no_grant_may_name_is_admitted_by_nothing_a_pattern_included(target):
+    # A per-call value (a collection a call names) is asked for through the same rule: a "*" grant
+    # admits every ordinary name and none of these
+    assert not scopes_admit(['*'], target)
+    assert not scopes_admit([target, '*'], target)
+    assert scopes_admit(['*'], 'docs') and scopes_admit(['docs'], 'docs')
+
+
 def test_a_pattern_stored_broken_admits_nothing_but_itself():
     assert not scopes_admit(['[ab'], 'a')
     assert scopes_admit(['[ab'], '[ab')

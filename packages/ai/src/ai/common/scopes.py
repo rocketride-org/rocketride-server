@@ -325,6 +325,10 @@ def scopes_admit(allowed: Iterable[str], target: str) -> bool:
     Returns:
         True when admitted.
     """
+    # A target no grant may name (:func:`usable_target`: a dot segment, a path separator, an escape, a
+    # control character) is admitted by nothing, a pattern included, wherever it is asked for
+    if not usable_target(target):
+        return False
     held = allowed if isinstance(allowed, (set, frozenset)) else frozenset(allowed)
     if target in held:
         return True
