@@ -3131,6 +3131,33 @@ def _team_short(keyring) -> None:
     keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id, key='acme.docBrain')
 
 
+@pytest.mark.asyncio
+async def test_the_runs_own_person_signed_into_another_org_is_told_as_another_person(
+    catalog, engines, stores, keyring, released
+):
+    """user-a restarts their own org-1 dev run while signed into org-2: that org's list shows nothing of org-1's."""
+    ts = _proxied()
+    control = await _start_told(ts, _stored())
+    assert control.owner_kind == 'user' and control.orgId == 'org-1'
+    # user-a's own org-1 connection, which their org-1 list shows, no longer lists the collection
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
+    conn = MagicMock()
+    conn._account_info = _caller('user-a', org='org-2', teams=('team-9',), dev_team='team-9')
+    request = {'arguments': {'token': control.control_id, 'pipeline': copy.deepcopy(_stored())}}
+
+    with pytest.raises(TaskError) as refused:
+        await ts.restart_task(request, conn=conn)
+
+    assert _wire(refused.value) == {'missing': [UNAVAILABLE], 'pipelineKey': DEV_KEY}
+    assert str(refused.value) == ANOTHER_PERSON
+    # Signed into org-1, the same person is told what their own connection lacks
+    own = MagicMock()
+    own._account_info = _caller('user-a')
+    with pytest.raises(TaskError) as told:
+        await ts.restart_task(request, conn=own)
+    assert _wire(told.value)['missing'][0]['credentialId'] == 'row-1'
+
+
 async def _run_refusal(path: str, ts, keyring) -> TaskError:
     """The refusal a run path gives for a connection its person told may not see, as raised."""
     if path == 'restart':

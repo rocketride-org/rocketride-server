@@ -1670,6 +1670,14 @@ def missing_text(entry: Mapping[str, Any], detail: Optional[MissingDetail] = Non
     return f'"{entry["node"]}" ({entry["type"]}: {reason})'
 
 
+def _org_of(session: Any) -> str:
+    """The org a session acts in ('' for none): its ``organization`` id, a mapping's or an object's."""
+    organization = getattr(session, 'organization', None) or {}
+    if isinstance(organization, Mapping):
+        return str(organization.get('id') or '')
+    return str(getattr(organization, 'id', '') or '')
+
+
 async def levels_seen(told: Any) -> FrozenSet[Tuple[str, str]]:
     """
     The levels whose connections a person's credentials ``list`` shows them: ``(kind, owner id)`` each.
@@ -2727,8 +2735,12 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
     # The sentence's detail of each entry that has one, by its place in missing
     details: Dict[int, MissingDetail] = {}
     # The ladder walked is someone else's when the person told is not the run's person; it is the
-    # told person's own only when someone is told and is that person
-    others = told is not None and str(getattr(told, 'userId', '') or '') != str(control.userId or '')
+    # told person's own only when someone is told and is that person IN the run's org. The same person
+    # signed into another org (a user-owned run's access survives an org switch) lists that org's
+    # connections, never the run's org's, so to them it is another's ladder too
+    others = told is not None and (
+        str(getattr(told, 'userId', '') or '') != str(control.userId or '') or _org_of(told) != str(control.orgId or '')
+    )
     own = told is not None and not others
     owners = {'user': control.userId, 'team': control.env_team, 'org': control.orgId}
     seen: Optional[FrozenSet[Tuple[str, str]]] = None

@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-08T09:46:16.687Z
-// Source commit: 5fa8dfccc332b1a28e6dbd8ffa9cedb504c1de87
+// Generated:     2026-12-08T10:14:12.587Z
+// Source commit: 743db6f26a189d8650913d324523b420a538eff1
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -8191,7 +8191,7 @@ export declare class RocketRideClient extends DAPClient {
      *   unconditionally.
      * @throws CommandException if the file does not exist or the delete fails;
      *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
-     *   or gone (this request deleted nothing)
+     *   or gone (the refused attempt deleted nothing)
      */
     fsDelete(path: string, options?: {
         ifVersion?: string;
@@ -8542,8 +8542,9 @@ export declare class RocketRideClient extends DAPClient {
      * @param options - `ifVersion`: see {@link fsWriteJsonVersioned}
      * @throws CommandException when the write fails; `code` is
      *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
-     *   (this request wrote nothing; an earlier request whose answer was lost
-     *   may already have written the file)
+     *   (the refused attempt wrote nothing; an earlier request whose answer
+     *   was lost, or on S3 an earlier attempt of the same call, may already
+     *   have stored the bytes, and another writer may since have replaced them)
      */
     fsWriteJson(path: string, obj: any, options?: {
         ifVersion?: string | null;
@@ -8571,8 +8572,9 @@ export declare class RocketRideClient extends DAPClient {
      *     conditional; a caller that must not overwrite reads before writing.
      * @throws CommandException when the write fails; `code` is
      *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
-     *   (this request wrote nothing; an earlier request whose answer was lost
-     *   may already have written the file)
+     *   (the refused attempt wrote nothing; an earlier request whose answer
+     *   was lost, or on S3 an earlier attempt of the same call, may already
+     *   have stored the bytes, and another writer may since have replaced them)
      */
     fsWriteJsonVersioned(path: string, obj: any, options?: {
         ifVersion?: string | null;

@@ -3921,7 +3921,7 @@ export class RocketRideClient extends DAPClient {
 	 *   unconditionally.
 	 * @throws CommandException if the file does not exist or the delete fails;
 	 *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
-	 *   or gone (this request deleted nothing)
+	 *   or gone (the refused attempt deleted nothing)
 	 */
 	async fsDelete(path: string, options?: { ifVersion?: string }): Promise<void> {
 		this.validateStorePath(path);
@@ -4398,8 +4398,9 @@ export class RocketRideClient extends DAPClient {
 	 * @param options - `ifVersion`: see {@link fsWriteJsonVersioned}
 	 * @throws CommandException when the write fails; `code` is
 	 *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
-	 *   (this request wrote nothing; an earlier request whose answer was lost
-	 *   may already have written the file)
+	 *   (the refused attempt wrote nothing; an earlier request whose answer
+	 *   was lost, or on S3 an earlier attempt of the same call, may already
+	 *   have stored the bytes, and another writer may since have replaced them)
 	 */
 	async fsWriteJson(path: string, obj: any, options?: { ifVersion?: string | null }): Promise<void> {
 		await this.fsWriteJsonVersioned(path, obj, options);
@@ -4428,8 +4429,9 @@ export class RocketRideClient extends DAPClient {
 	 *     conditional; a caller that must not overwrite reads before writing.
 	 * @throws CommandException when the write fails; `code` is
 	 *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
-	 *   (this request wrote nothing; an earlier request whose answer was lost
-	 *   may already have written the file)
+	 *   (the refused attempt wrote nothing; an earlier request whose answer
+	 *   was lost, or on S3 an earlier attempt of the same call, may already
+	 *   have stored the bytes, and another writer may since have replaced them)
 	 */
 	async fsWriteJsonVersioned(path: string, obj: any, options?: { ifVersion?: string | null }): Promise<string | null | undefined> {
 		this.validateStorePath(path);
