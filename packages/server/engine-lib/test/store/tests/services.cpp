@@ -1385,13 +1385,20 @@ TEST_CASE("store::Services::credentialTypes") {
              // One the index does not name at all
              {"fx_relgone/services.json",
               formNode("fxrelgone", "Fx Rel Gone", R"js({ "type": "fxrel", "properties": ["fxf.url"] })js")},
-             {"fx_relgone/.rrnode.sha256", "dddd"}});
+             {"fx_relgone/.rrnode.sha256", "dddd"},
+             // A folder a release before the forms unpacked: its block only references a
+             // type, which no node declares now, so walking it would refuse the start
+             {"fx_relref/services.json",
+              R"js({ "protocol": "fxrelref://", "properties": [], "credentials": { "type": "fxprecut" } })js"},
+             {"fx_relref/.rrnode.sha256", "eeee"}});
         loadFixture(root);
 
         CHECK(IServices::getServiceDefinition((Text) "fxrelown"));
         CHECK(IServices::getServiceDefinition((Text) "fxrelsame"));
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrelold"));
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrelgone"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrelref"));
+        CHECK_FALSE(credentialTypes().isMember("fxprecut"));
         const auto rel = credentialTypes()["fxrel"];
         REQUIRE(rel["properties"].size() == 3u);
         CHECK(rel["properties"][1]["secret"] == true);
