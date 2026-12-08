@@ -257,6 +257,50 @@ class TestStartRun:
         account_stub.deployments_set_state.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_a_run_refused_for_credentials_pauses_its_schedule_and_the_deployment_keeps_serving(
+        self, scheduler, account_stub, dispatch, monkeypatch
+    ):
+        # The unattended run's own connections refuse it the same way every tick, until a person
+        # chooses one: the schedule is paused with the refusal's sentence, never retried each tick,
+        # and the deployment is not marked errored (a caller's run reads the caller's connections)
+        from ai.modules.task.types import TaskError
+
+        sentence = (
+            'The pipeline needs a credential for "store_1" (qdrant: no Qdrant connection chosen: choose a '
+            'Qdrant connection)'
+        )
+        account_stub.deployments_schedule_set_paused = AsyncMock(
+            return_value=_dep(schedules={'src-1': {'cron': '* * * * *', 'paused': True}})
+        )
+        warned = []
+        monkeypatch.setattr(sched_mod, 'warning', warned.append)
+        entry = _entry(scheduler)
+        dispatch.side_effect = TaskError(TaskError.AUTH_REQUIRED, sentence, missing=[])
+
+        await scheduler._start_run(entry)
+
+        paused = account_stub.deployments_schedule_set_paused.await_args.args
+        assert paused[:5] == ('org-1', '=team/team-1', 'proj-1', 'src-1', True)
+        account_stub.deployments_set_state.assert_not_awaited()
+        # The reason the server logs is the refusal's own sentence (a run no person is told of: no connection id)
+        assert len(warned) == 1 and sentence in warned[0] and 'pausing the schedule' in warned[0]
+        # The resync took the paused schedule off the heap: no later tick dispatches it again
+        assert ('=team/team-1', 'proj-1', 'src-1') not in scheduler._entries
+
+    @pytest.mark.asyncio
+    async def test_another_task_error_is_retried_not_paused(self, scheduler, account_stub, dispatch):
+        from ai.modules.task.types import TaskError
+
+        account_stub.deployments_schedule_set_paused = AsyncMock()
+        entry = _entry(scheduler)
+        dispatch.side_effect = TaskError(TaskError.ENGINE_START_FAILED, 'the engine did not start')
+
+        await scheduler._start_run(entry)
+
+        account_stub.deployments_schedule_set_paused.assert_not_awaited()
+        account_stub.deployments_set_state.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_transient_failure_does_not_mark_errored(self, scheduler, account_stub, dispatch):
         entry = _entry(scheduler)
         dispatch.side_effect = RuntimeError('subprocess died')

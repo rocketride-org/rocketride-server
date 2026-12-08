@@ -790,7 +790,7 @@ def _boot(monkeypatch, load):
             # does; the boot subscribes its egress proxy to the bus after
             # init_account, which is nothing to these tests
             if module == 'task':
-                self.app.state.task = SimpleNamespace(subscribe_egress_bus=lambda: None)
+                self.app.state.task = SimpleNamespace()
 
         def add_catch_all(self, route):
             self.app.router.routes.append(route)
