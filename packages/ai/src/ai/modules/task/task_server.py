@@ -157,6 +157,7 @@ from .task_control import (
     mint_control_id,
 )
 from .engine_key import (
+    CONST_REQUEST_SOURCE_KIND,
     EngineContent,
     engine_content,
     key_for_control,
@@ -170,6 +171,7 @@ from .task_engine import (
     TaskEngine,
     _is_saas_engine,
     component_facts,
+    provider_source_kind,
     hosted_pipeline_args_refusal,
     hosted_refusal,
 )
@@ -2532,6 +2534,38 @@ class TaskServer(DAPBase):
         components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
         return source, source in {c.get('id') for c in components}
 
+    @staticmethod
+    def _drives_itself(components: List[Dict[str, Any]], source: str) -> bool:
+        """
+        Whether an artifact's entry source drives itself (a listener or a scan), read as its engine will read it.
+
+        The kind is the one the engine's shape is keyed by
+        (``provider_source_kind``, through ``interfaces.source_kind``: a
+        service that declares no ``sourceKind`` is a scan). It is read from
+        the provider's service alone, never by resolving the stored config: a
+        config the schema no longer accepts (a legacy key an older artifact
+        still holds) does not turn a request source into a self-driven one.
+        A source whose kind cannot be read here (an unknown provider, a
+        provider named through a variable that only the start resolves)
+        counts as one that drives itself: the start's permission is then the
+        stricter one, never the looser.
+
+        Args:
+            components: The artifact's components.
+            source: The entry source's component id.
+
+        Returns:
+            True for a listener or a scan, or a source whose kind cannot be read.
+        """
+        component = next((c for c in components if c.get('id') == source), None)
+        if component is None:
+            return True
+        try:
+            kind = provider_source_kind(str(component.get('provider') or ''))
+        except Exception:
+            return True
+        return kind != CONST_REQUEST_SOURCE_KIND
+
     async def _read_pin(self, pin: Pin, parsed: Address) -> Optional[Dict[str, Any]]:
         """
         The pinned artifact when ``pin`` answers a ``read`` of ``parsed``; None when it yields.
@@ -2651,6 +2685,7 @@ class TaskServer(DAPBase):
         address = build_address(parsed.developer_id, parsed.pipe_id, source)
         endpoints = getattr(account_info, 'endpoints', None)
         check_endpoint_scope(endpoints, address)
+        self_driven = self._drives_itself(components, source)
 
         # Step 2: the run's row of the rung table, and a team member's permission
         attribution = caller_attribution(
@@ -2708,6 +2743,14 @@ class TaskServer(DAPBase):
                     reason='superseded',
                     version=superseded.version,
                 )
+            # Starting a listener or a scan is controlling a task: on the team
+            # rung it needs task.control on the pipe's team, whatever the
+            # request asks for. A request source answers the request's own
+            # permission (task.data), as before. Checked here, at the start:
+            # a caller's control already running is attached to above
+            if self_driven and pin.rung == 'team':
+                if 'task.control' not in resolve_task_permissions(account_info, attribution.owner_id):
+                    raise PermissionError("Permission 'task.control' denied for this task")
             pipeline['source'] = source
             started = await start_server_task_as_team(
                 self,
@@ -6124,7 +6167,9 @@ class TaskServer(DAPBase):
                     raise
             return engine
 
-    async def ensure_engine(self, control: TaskControl) -> Optional[TaskEngine]:
+    async def ensure_engine(
+        self, control: TaskControl, *, authorize: Optional[Callable[[Any], None]] = None
+    ) -> Optional[TaskEngine]:
         """
         The engine a request through ``control`` runs on, started again if dormant.
 
@@ -6150,6 +6195,12 @@ class TaskServer(DAPBase):
 
         Args:
             control: The resolved control.
+            authorize: Called with the shape of the engine a dormant control is
+                about to start (the one a restart moved it to, else its stopped
+                engine's), once the waits for drains and restarts are over and
+                with no await before the start gate; it raises to refuse the
+                start. A restart that moved the control while this waited is
+                judged on the shape it moved it to.
 
         Returns:
             The engine to send the request to.
@@ -6192,6 +6243,11 @@ class TaskServer(DAPBase):
         moved = control.moved_to
         shape = moved if moved is not None else self._shape_of(current)
         spec = control.pipeline
+        # The caller's say on the engine that will actually start (a restart
+        # during the waits above may have moved the control onto another);
+        # the gate below refuses a pair replaced after this
+        if authorize is not None:
+            authorize(shape)
 
         # What the start gate did for this request: whether it built the
         # engine, and whether its hold is what moved the control onto it

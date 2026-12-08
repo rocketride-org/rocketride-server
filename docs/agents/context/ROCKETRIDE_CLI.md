@@ -352,6 +352,8 @@ rocketride deploy enable|disable|remove <projectId> --team <team>
 rocketride deploy delete <projectId> <version> [--yes]                # delete one deployed version from the server (apps and pipes); refused while a rung pins it, it is in review, or its build runs; confirmed on a terminal, --yes elsewhere; the number is never reused
 ```
 
+A run-now, a schedule and a call by name that starts a team pipe whose source runs on its own (a listener or a scan) all need `task.control` on that team; calling a request source (a webhook, a chat, tools) by name needs `task.data`.
+
 Every verb here fronts a `client.deploy.*` SDK method — prefer the API in
 application code; the CLI is the one-shot form for terminals, CI, and
 quick lifecycle operations (all verbs support `--json`).
