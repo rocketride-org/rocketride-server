@@ -64,6 +64,30 @@ def _blank(value: Any) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
 
 
+def effective_fields(ctype: Optional[CredentialType], row: Any) -> Dict[str, Any]:
+    """
+    A row's fields as they are read: for a type with a ``url`` field, a row that holds no URL reads its saved origin there.
+
+    A row saved before its type had a URL field keeps the address it was
+    made for as its ``origin`` (a legacy Qdrant connection, say). The node
+    is handed that origin as its URL (``node_credentials``); the listing
+    shows it, and the key-again guard compares by it, so all three read the
+    same address. A URL the row holds wins.
+
+    Args:
+        ctype: The row's type; None reads the row's fields as they are.
+        row: The row, as the keyring holds it (``fields``, and ``origin`` when it has one).
+
+    Returns:
+        A copy of its fields, with the saved origin in ``url`` where it applies.
+    """
+    fields = dict(getattr(row, 'fields', None) or {})
+    origin = getattr(row, 'origin', None)
+    if ctype is not None and 'url' in ctype.fields and _blank(fields.get('url')) and isinstance(origin, str) and origin:
+        fields['url'] = origin
+    return fields
+
+
 class KeyNotCarried(ValueError):
     """
     An update a keyring refused inside its write: it moves where the row's stored key goes, without the key.
@@ -184,7 +208,7 @@ class KeyGuard:
         Returns:
             Its fields after the update.
         """
-        return dict(self.stored) if self.writes_fields else (row.fields or {})
+        return dict(self.stored) if self.writes_fields else effective_fields(self.ctype, row)
 
     def values(self, row: SavedRow) -> Dict[str, Any]:
         """
@@ -196,7 +220,7 @@ class KeyGuard:
         Returns:
             ``{field: value}``, plain fields only (a sending field is never secret).
         """
-        held = row.fields or {}
+        held = effective_fields(self.ctype, row)
         found = {name: self._value(held, name) for name in self.sending}
         return {name: value for name, value in found.items() if not _blank(value)}
 
@@ -213,7 +237,7 @@ class KeyGuard:
         """
         if not self.writes_fields:
             return ()
-        held = row.fields or {}
+        held = effective_fields(self.ctype, row)
         after = self._after(row)
         return tuple(name for name in self.sending if self._compared(held, name) != self._compared(after, name))
 

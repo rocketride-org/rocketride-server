@@ -32,7 +32,7 @@ import pytest
 
 from ai.egress.credential_types import parse_type, sending_fields
 from ai.egress.keyring import AccountRef
-from ai.egress.origins import KeyElsewhere, KeyGuard, KeyNotCarried
+from ai.egress.origins import KeyElsewhere, KeyGuard, KeyNotCarried, effective_fields
 
 from .types_fixture import field
 
@@ -129,6 +129,36 @@ def test_a_stated_destination_must_be_where_the_row_sends_its_key_after_the_upda
     assert refused.value.differing == ('url',) and refused.value.field == 'destination.url'
     # A stated value is compared trimmed, as the fields are
     _guard(carries_key=True, stated=(('url', ' https://a.example '), ('region', 'us'))).check(row, holds_key=True)
+
+
+def _legacy(**fields):
+    """A row saved before its type had a URL field: the address it was made for is its saved origin."""
+    return AccountRef('row-1', 'user', 'acme', 'work', 'https://saved.example', fields, ())
+
+
+def test_a_row_with_no_url_reads_its_saved_origin_as_its_url_and_a_url_it_holds_wins():
+    assert effective_fields(ACME, _legacy())['url'] == 'https://saved.example'
+    assert effective_fields(ACME, _legacy(url='  '))['url'] == 'https://saved.example'
+    assert effective_fields(ACME, _legacy(url='https://own.example'))['url'] == 'https://own.example'
+    # A type with no URL field reads the fields as they are; None is no type
+    keyed = parse_type('keyed', {'label': 'Keyed', 'properties': [field('apikey')]})
+    assert 'url' not in effective_fields(keyed, _legacy()) and 'url' not in effective_fields(None, _legacy())
+    # The row is not changed
+    row = _legacy()
+    effective_fields(ACME, row)
+    assert row.fields == {}
+
+
+def test_a_key_rotation_on_a_legacy_row_is_compared_with_the_url_the_node_is_handed():
+    # The node is handed the saved origin as its URL: a rotation stating that URL goes through, and the
+    # receipt names it; one stating another URL, or none, is refused, as for any row
+    row = _legacy(region='us')
+    _guard(carries_key=True, stated=(('url', 'https://saved.example'), ('region', 'us'))).check(row, holds_key=True)
+    assert _guard().values(row)['url'] == 'https://saved.example'
+    for stated in ((('url', 'https://other.example'), ('region', 'us')), (('region', 'us'),)):
+        with pytest.raises(KeyElsewhere) as refused:
+            _guard(carries_key=True, stated=stated).check(row, holds_key=True)
+        assert refused.value.differing == ('url',)
 
 
 def test_values_answer_where_a_rows_key_goes_its_defaults_filled_and_blanks_left_out():

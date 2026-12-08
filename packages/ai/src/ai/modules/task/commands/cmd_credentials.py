@@ -167,7 +167,7 @@ from ai.egress.keyring import (
     secret_fields,
 )
 from ai.egress.login.lane import client_cert_problem, options_problem, rootcert_problem
-from ai.egress.origins import KEY_AGAIN, KeyElsewhere, KeyGuard, KeyNotCarried
+from ai.egress.origins import KEY_AGAIN, KeyElsewhere, KeyGuard, KeyNotCarried, effective_fields
 from ai.common.scopes import is_scope_pattern, scope_pattern_problem, target_refusal, usable_target
 
 from ..address import validate_segment
@@ -1182,7 +1182,8 @@ def _listed(row: StoredRow, reach: _Reach, used_by: Optional[int] = None) -> Dic
         counted; the fields and scopes are copies. For a type with scopes,
         the fields also hold them as ``scopes``, as the form sent them.
     """
-    fields = copy.deepcopy(dict(row.fields or {}))
+    # As the node reads them: a row saved with an origin and no URL shows that origin as its URL
+    fields = copy.deepcopy(effective_fields(credential_types().get(row.provider), row))
     scopes = list(row.scopes or ())
     if _scoped(row.provider):
         fields[SCOPES_FIELD] = list(scopes)
@@ -2082,7 +2083,7 @@ class CredentialsCommands(DAPConn):
         # else the names of those it keeps, read without their values
         secret_names: Iterable[str] = ()
         if 'fields' in changes or secrets is not None:
-            plain = changes['fields'] if 'fields' in changes else (row.fields or {})
+            plain = changes['fields'] if 'fields' in changes else effective_fields(ctype, row)
             if secrets is not None:
                 secret_names, secrets_held = set(secrets), held_fields(secrets)
             else:
@@ -2091,6 +2092,16 @@ class CredentialsCommands(DAPConn):
             # Exactly one of its type's oneOf groups as the connection will be: a kept secret,
             # or a plain field, held when not blank once trimmed
             held = _held_plain(ctype, plain) | secrets_held
+            # A scoped type's scopes are the row's, not a field: as on create, they count as held
+            # when the connection keeps a non-empty list after this save (a oneOf group may name them)
+            if _scoped(row.provider):
+                kept_scopes = changes.get('scopes')
+                if kept_scopes is None and 'scope_edit' in changes:
+                    kept_scopes = scopes
+                if kept_scopes is None:
+                    kept_scopes = list(row.scopes or ())
+                if kept_scopes:
+                    held = held | {SCOPES_FIELD}
             _check_auth_fields(row.provider, changes.get('fields') or {}, secrets or {}, held)
             # A database login's client certificate and key as the connection will hold them, loaded
             # together on a worker: when this save gives secret fields or changes the certificate, the

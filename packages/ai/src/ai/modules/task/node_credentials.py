@@ -329,6 +329,7 @@ def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[
         the form every keyring keeps.
     """
     from ai.egress.credential_types import LOGIN_TYPES, credential_types
+    from ai.egress.origins import effective_fields
     from ai.egress.credentials_file import CredentialsError
     from ai.egress.keyring import keyring_backend, secret_fields
 
@@ -369,8 +370,11 @@ def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[
         and _reaches_a_public_address(fields)
     ):
         fields['sslmode'] = 'verify-full'
-    if ctype is not None and 'url' in ctype.fields and not fields.get('url') and row.origin:
-        fields['url'] = row.origin
+    # A row saved before its type had a URL field reads its saved origin as its URL: the one rule the
+    # listing and the key-again guard read it by too (origins.effective_fields)
+    legacy_url = effective_fields(ctype, row).get('url')
+    if legacy_url and not str(fields.get('url') or '').strip():
+        fields['url'] = legacy_url
     # What the connection allows (its buckets, collections, users, databases), as the row stores it
     if ctype is not None and 'scopes' in ctype.fields:
         fields['scopes'] = list(row.scopes)
