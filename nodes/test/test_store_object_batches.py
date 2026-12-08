@@ -24,6 +24,7 @@ import importlib.util
 import json
 import re
 import sys
+import threading
 import types
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -130,6 +131,8 @@ def _pinecone(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
     store.collection = 'test-index'
     store.payload_limit = 1 << 30
     store.client = MagicMock()
+    # The store opens its index handle once, under this lock, which __init__ (skipped here) makes
+    store._index_lock = threading.Lock()
     store.remove = log.delete
     store.client.Index.return_value.upsert.side_effect = lambda vectors: log.stored.extend(
         (vector['metadata']['objectId'], vector['metadata']['chunkId']) for vector in vectors
