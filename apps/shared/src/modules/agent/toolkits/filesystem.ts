@@ -45,7 +45,7 @@ import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { SaveDroppedError, type EditorControl } from '../host';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import { SUMMARY_BUDGET } from '../wave/summary';
-import { hasRefusedPathChar, listPaths, numberArg, replaceSpans, type ChoiceFn } from './common';
+import { hasRefusedPathChar, listPaths, numberArg, type ChoiceFn } from './common';
 import { HIDDEN_NOTE_LINE, SecretMarkers } from './secretMarkers';
 import { UndoRecord } from './undo';
 
@@ -257,7 +257,8 @@ const FOLDER_CHECK_LISTS_AT_ONCE = 8;
 const SECRET_CHECK_MAX_FILES = 5_000;
 /**
  * The key check before a move: the longest text file, in characters, it reads. A longer one stops the
- * move, since it cannot be checked. Set to the write cap, so every file the agent could write passes,
+ * move, since it cannot be checked. Set to the write cap, so a file the agent could write passes (the cap
+ * counts markers, so values longer than their markers can take a file past it, and its move stops),
  * and so do lockfiles and generated sources (about 1 MiB at most in this repo's apps).
  */
 const SECRET_CHECK_MAX_CHARS = WRITE_MAX_BYTES;
@@ -1034,14 +1035,16 @@ export class FilesystemTools extends AgentToolkit {
 			expect = current.version;
 			before = this.undoText(current.content);
 		}
+		// step: the cap and what the model is told count the content as it wrote it, markers in place. Counted after
+		// the values go back, a write padded to the cap's edge would give away each value's length
+		const written = new TextEncoder().encode(content).length;
+		if (written > WRITE_MAX_BYTES) {
+			throw new Error(`write_file caps at ${WRITE_MAX_BYTES} bytes per file (got ${written}).`);
+		}
 		// step: the model writes markers; the file gets the values they stand for
 		content = this.secrets.reveal(content, path, text, (why) => refusal(`write_file refused: ${why}`, saved));
-		const size = new TextEncoder().encode(content).length;
-		if (size > WRITE_MAX_BYTES) {
-			throw new Error(`write_file caps at ${WRITE_MAX_BYTES} bytes per file (got ${size}).`);
-		}
 		await this.writeAt(path, content, expect, before, 'write_file', existed, saved);
-		return `Wrote ${size} bytes to ${path}.${await this.noteAfterSave(path)}`;
+		return `Wrote ${written} bytes to ${path}.${await this.noteAfterSave(path)}`;
 	}
 
 	/**
@@ -1069,8 +1072,8 @@ export class FilesystemTools extends AgentToolkit {
 		const text = String(content);
 		// step: refuse a marker this file does not hold; the replacement's markers become the values they stand for
 		const refuse = (why: string): Error => refusal(`edit_file refused: ${why}`, saved);
-		this.secrets.reveal(oldString, path, text, refuse);
-		const replacement = this.secrets.reveal(newString, path, text, refuse);
+		this.secrets.reveal(oldString, path, text, refuse, true);
+		this.secrets.reveal(newString, path, text, refuse, true);
 		const stale = seen.readVersion !== version || seen.readHash !== (await sha256Hex(text));
 
 		// step: match the anchor against the file as the model sees it, markers in place, so an anchor cannot test a guess at a hidden value
@@ -1087,9 +1090,10 @@ export class FilesystemTools extends AgentToolkit {
 			throw new Error(`edit_file: oldString matches ${occurrences} places in ${path}. Extend the anchor to make it unique, or pass replaceAll: true.`);
 		}
 
-		// step: splice the replacement in as written, so '$&' and '$$' in newString stay literal
-		const updated = replaceSpans(text, replaceAll ? found : found.slice(0, 1), () => replacement);
-		const size = new TextEncoder().encode(updated).length;
+		// step: splice the replacement in as written, so '$&' and '$$' in newString stay literal; a value put back where a read of the new text would show it is refused
+		const updated = this.secrets.revealEdit(path, text, replaceAll ? found : found.slice(0, 1), newString, refuse);
+		// step: the cap counts the new text as a read would show it, markers in place, so an edit to the cap's edge cannot measure a value
+		const size = new TextEncoder().encode(this.shown(path, updated).text).length;
 		if (size > WRITE_MAX_BYTES) {
 			throw new Error(`edit_file result exceeds the ${WRITE_MAX_BYTES}-byte file cap.`);
 		}

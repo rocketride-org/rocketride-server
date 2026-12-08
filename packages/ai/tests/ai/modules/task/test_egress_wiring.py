@@ -59,7 +59,8 @@ from ai.account.server_bus import (
 )
 from ai.egress.keyring import keyring_backend, set_keyring_backend
 from ai.modules.task.task_engine import TaskEngine
-from ai.modules.task.task_server import ControlRegistry, EgressStartError, TaskServer
+from ai.common.utils.outbound import Outbound
+from ai.modules.task.task_server import ControlRegistry, EgressStartError, OutboundStartError, TaskServer
 
 from . import test_task_engine as engine_tests
 
@@ -447,6 +448,117 @@ async def test_egress_turned_off_is_warned_to_no_longer_keep_credentials_out_of_
     for message in said:
         assert 'no longer keeps credentials out of engines' in message
     await ts.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# The operator's outbound proxy and CA bundle: checked at start, carried on the launch
+# ---------------------------------------------------------------------------
+
+_PROXY_PASSWORD = 'pr0xy-S3cret!'  # gitleaks:allow (a fixture: the tests prove it never comes back)
+
+
+async def test_an_outbound_proxy_that_cannot_be_used_stops_the_boot_naming_the_variable_never_the_value(
+    monkeypatch, file_keyring
+):
+    monkeypatch.setattr(ai.egress.service, 'EgressService', MagicMock())
+    monkeypatch.setenv('RR_OUTBOUND_PROXY', 'socks5://ops:pr0xy-S3cret%21@proxy.corp.example:1080')
+    ts = _server()
+
+    with pytest.raises(OutboundStartError) as stopped:
+        ts.start_egress()
+
+    message = str(stopped.value)
+    assert message.startswith('The outbound setting cannot be used: RR_OUTBOUND_PROXY is not a usable proxy URL')
+    assert 'S3cret' not in message and 'ops' not in message and 'proxy.corp' not in message
+    # The egress advice (turn the service off) is no way around it, so it is not given
+    assert '"enabled": false' not in message
+    # The boot's own refusal is the same text (eaas: SystemExit(str(e)) for any EgressStartError)
+    assert isinstance(stopped.value, EgressStartError)
+
+
+async def test_an_outbound_setting_with_the_egress_service_off_stops_the_boot(monkeypatch, file_keyring):
+    """The setting reaches the engines on the egress block alone: with the service off it would reach none."""
+    monkeypatch.setattr(ai.egress.service, 'EgressService', MagicMock())
+    monkeypatch.setenv('RR_OUTBOUND_PROXY', 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128')
+    ts = _server(config={'egress': {'enabled': False}})
+
+    with pytest.raises(OutboundStartError, match='"egress.enabled" setting is false') as stopped:
+        ts.start_egress()
+    assert 'S3cret' not in str(stopped.value)
+
+
+async def test_unset_the_launch_block_is_what_it_was(monkeypatch):
+    monkeypatch.delenv('RR_OUTBOUND_PROXY', raising=False)
+    monkeypatch.delenv('RR_OUTBOUND_CA_FILE', raising=False)
+    t, launches = _launchable(_server(_Service()))
+    with pytest.raises(_LaunchStop):
+        await TaskEngine.start_task(t)
+    (spec,) = launches
+    assert set(_line_egress(spec)) == {'runtime', 'host', 'ports', 'token'}
+
+
+def _operator_pem(directory) -> str:
+    """A self-signed certificate's PEM text, made by the TLS test helper (loaded by path: it imports no engine)."""
+    import importlib.util
+    from pathlib import Path
+
+    helper = Path(__file__).parents[2] / 'common' / 'utils' / 'tls_test_server.py'
+    spec = importlib.util.spec_from_file_location('egress_wiring_tls_test_server', helper)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    cert, _key = module.make_cert(Path(directory))
+    return Path(cert).read_text(encoding='ascii')
+
+
+async def test_a_valid_outbound_setting_read_at_start_reaches_every_launch(monkeypatch, file_keyring, tmp_path):
+    """The variables the server starts with are the ones its launches carry: read once by start_egress."""
+    cert = tmp_path / 'operator.pem'
+    cert.write_text(_operator_pem(tmp_path), encoding='ascii')
+    monkeypatch.setenv('RR_OUTBOUND_PROXY', 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128')
+    monkeypatch.setenv('RR_OUTBOUND_CA_FILE', str(cert))
+    started = _Service()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', lambda **kwargs: started)
+    ts = _server()
+    started.start = lambda: None
+
+    ts.start_egress()
+    t, launches = _launchable(ts)
+    with pytest.raises(_LaunchStop):
+        await TaskEngine.start_task(t)
+
+    (spec,) = launches
+    block = _line_egress(spec)
+    assert block['outboundProxy'] == 'http://proxy.corp.example:3128'
+    assert block['outboundProxyToken'] == 'ops:pr0xy-S3cret%21'
+    assert block['outboundCaPem'] == cert.read_text(encoding='ascii')
+    assert b'S3cret' not in spec.task_file
+
+
+async def test_a_launch_carries_the_outbound_setting_its_password_on_the_launch_line_alone():
+    ts = _server(_Service())
+    ts._outbound = Outbound(
+        proxy='http://proxy.corp.example:3128', proxy_auth='ops:pr0xy-S3cret%21', ca_pem='-----BEGIN CERTIFICATE-----'
+    )
+    t, launches = _launchable(ts)
+
+    with pytest.raises(_LaunchStop):
+        await TaskEngine.start_task(t)
+
+    (spec,) = launches
+    block = _line_egress(spec)
+    assert block['outboundProxy'] == 'http://proxy.corp.example:3128'
+    assert block['outboundProxyToken'] == 'ops:pr0xy-S3cret%21'
+    assert block['outboundCaPem'] == '-----BEGIN CERTIFICATE-----'
+    # The task file keeps the proxy's address and the certificates, never its credentials
+    task = json.loads(spec.task_file)
+    assert (
+        task['egress']['outboundProxy'] == 'http://proxy.corp.example:3128'
+        and 'outboundProxyToken' not in task['egress']
+    )
+    for secret in ('S3cret', 'ops:pr0xy'):
+        assert secret.encode('utf-8') not in spec.task_file
+        assert not any(secret in arg for arg in spec.args)
+        assert not any(secret in value for value in spec.env.values())
 
 
 # ---------------------------------------------------------------------------
