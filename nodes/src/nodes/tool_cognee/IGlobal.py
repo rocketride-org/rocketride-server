@@ -58,6 +58,7 @@ class IGlobal(IGlobalBase):
         Raises:
             ConfigError: The stored config does not fit the schema (a top_k or
                 request_timeout out of range, a recall strategy not listed).
+            ValueError: The dataset is blank once trimmed; nothing is fetched or built.
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
@@ -68,10 +69,17 @@ class IGlobal(IGlobalBase):
 
         # The dataset and its override gate are the node's settings, not params: a call cannot
         # widen them. Fail safe: only an explicit true lets a call name another dataset; an absent
-        # or None value keeps every call in the configured one. An absent or None dataset is none
-        # at all, which every call refuses rather than widen to the server's default
+        # or None value keeps every call in the configured one
         self.dataset = str(config.get('dataset') or '').strip()
         self.allow_dataset_override = config.get('allow_dataset_override') is True
+
+        # A dataset that is blank once trimmed (whitespace passes the schema's minLength) is none
+        # at all: the node does not start, rather than widen every call to the server's default
+        if not self.dataset:
+            raise ValueError(
+                "tool_cognee: dataset is required: the node's Dataset is blank, which would widen "
+                "every call to the Cognee server's default; set the node's Dataset"
+            )
 
         creds = self.server.credentials('cognee')
         fields = creds.fields
