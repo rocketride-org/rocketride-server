@@ -30,7 +30,7 @@ task execution, debugging sessions, and resource management.
 
 Primary Responsibilities:
 --------------------------
-1. Handles DAP protocol commands for task lifecycle management (launch, execute,
+1. Handles DAP protocol commands for task lifecycle management (execute,
    terminate, restart)
 2. Coordinates with a TaskServer to orchestrate backend task engines
 3. Resolves the run team and its owning org before any task is started
@@ -40,9 +40,10 @@ Architecture:
 -------------
 - Inherits from DAPConn to leverage DAP protocol handling
 - Works in conjunction with TaskServer for actual task management
-- Two entry points start a task: 'launch' (the cloud REST path, via the SaaS
-  ALB) and 'execute' (the SDK path). They are deliberately separate — see
-  on_launch's docstring for the three ways they differ
+- One entry point starts a task: 'execute' (the SDK path, which REST
+  ``POST /task`` and MCP reach through the SDK). The DAP 'launch' command and
+  REST ``PUT /task`` that reached it are gone; a 'launch' is refused as an
+  unsupported command (``TaskConn.on_command``)
 
 Usage Context:
 --------------
@@ -69,7 +70,7 @@ from ..types import require_session
 if TYPE_CHECKING:
     from ..task_server import TaskServer
 
-# Shown when a development run (launch or execute) comes from an account with
+# Shown when a development run (execute) comes from an account with
 # no development team: the run would have no team to bill to. Says where the
 # team is chosen in a way that fits both layouts: the IDE's Settings > Account >
 # Profile page has a "Your development team" dropdown, the cloud shell's Account >
@@ -89,7 +90,7 @@ class TaskCommands(DAPConn):
 
     Key Features:
     - DAP-compliant command processing and response handling
-    - Task lifecycle management (launch, execute, attach, terminate)
+    - Task lifecycle management (execute, attach, terminate)
     - Debugging session control (pause, continue, breakpoints)
     - Multi-client task attachment support
     - Error handling and diagnostic messaging
@@ -126,9 +127,9 @@ class TaskCommands(DAPConn):
         """
         Handle DAP 'execute' command to start a task without debugging.
 
-        Similar to 'launch' but specifically designed for non-interactive task
-        execution. The task runs to completion without debugger attachment,
-        making it suitable for batch processing or automated execution scenarios.
+        Designed for non-interactive task execution. The task runs to
+        completion without debugger attachment, making it suitable for batch
+        processing or automated execution scenarios.
 
         Args:
             request (Dict[str, Any]): Execute request containing:
@@ -242,9 +243,9 @@ class TaskCommands(DAPConn):
             # since the control's environment pulls that team's secrets.
             self.verify_team_permission(team_id, 'task.control')
 
-            # Resolve the org that owns the TARGET team (same resolution as
-            # on_launch): members via their own org, sys.admin/internal via
-            # the account backend — the task file must never carry an empty
+            # Resolve the org that owns the TARGET team: members via their
+            # own org, sys.admin/internal via the account backend — the task
+            # file must never carry an empty
             # orgId as trusted identity, and the environment's org layer must
             # be the TARGET team's real org.
             org_id = await self.resolve_org_for_team(team_id)
@@ -328,95 +329,6 @@ class TaskCommands(DAPConn):
         except Exception as e:
             # Log execution failure and re-raise
             self.debug_message(f'Failed to execute task: {str(e)}')
-            raise
-
-    async def on_launch(self, request: Dict[str, Any]) -> None:
-        """
-        Handle DAP 'launch' command to start a new task.
-
-        This is the cloud pipeline-launch path: the SaaS ALB forwards a
-        'launch' request here (REST ``PUT /task``), which resolves the run
-        team and its owning org, then delegates to TaskServer.start_task.
-
-        Deliberately NOT a wrapper over on_execute — the two differ in three
-        ways that must not converge silently: on_launch takes no caller env
-        overrides (its control resolves its own chain in start_task), does not
-        wait for the task to reach RUNNING,
-        and does not classify the run. See the module history before merging
-        them.
-
-        Args:
-            request (Dict[str, Any]): Launch request containing:
-                - arguments: Task configuration and launch parameters
-
-        Returns:
-            None: the reply is sent directly via send_response.
-
-        Raises:
-            Exception: If task creation fails
-        """
-        try:
-            # Launch runs are development runs: they ALWAYS execute under the
-            # user's profile-assigned development team. Clients do not choose
-            # a team at launch; a stray teamId is rejected rather than
-            # silently ignored so the caller is never surprised by which team
-            # the run was billed/authorized under.
-            args = request.get('arguments') or {}
-
-            # ONE snapshot of the session, with no await before it (R314):
-            # every identity below (team, org, user, owner, developer id) is
-            # this one session's, and the run refuses before it starts if a
-            # second `auth` replaced the session while the org was resolved
-            info = self._account_info
-            epoch = getattr(self, '_session_epoch', 0)
-            developer_id = _developer_id_of(self) or ''
-
-            team_id = info.devTeam
-            # Billing must never guess: no dev team = no dev run.
-            if not team_id:
-                raise PermissionError(_NO_DEV_TEAM_MESSAGE)
-            requested_team = args.get('teamId')
-            if requested_team and requested_team != team_id:
-                raise PermissionError('Tasks run in your assigned development team; change it in your profile')
-
-            # Verify task.debug on the development team.
-            self.verify_team_permission(team_id, 'task.debug')
-
-            # Resolve the org that owns the TARGET team. Members resolve via
-            # their own org; callers passing the permission check without
-            # membership (sys.admin, internal) resolve via the account backend
-            # so the task file never carries an empty orgId as trusted
-            # identity (rejected if the team's org cannot be determined).
-            org_id = await self.resolve_org_for_team(team_id)
-
-            # The org lookup may have awaited the account backend: a session
-            # replaced meanwhile is refused here, nothing started
-            require_session(self, epoch, 'The session changed while the run was prepared: launch it again')
-
-            # Create and start the new task; the session org's developer id is
-            # the address namespace (start_task refuses a run without one)
-            response = await self._server.start_task(
-                request,
-                self,
-                client_id=info.userId,
-                user_id=info.userId,
-                team_id=team_id,
-                org_id=org_id,
-                developer_id=developer_id,
-                env_team=home_team(info) or team_id,
-                owner_account=info,
-            )
-
-            # The run is the snapshot session's: a session that replaced it
-            # while it started never receives its control id and address (R314)
-            require_session(self, epoch, "The session changed while the run started: it is the previous session's")
-
-            # Send successful launch response with the run's address
-            await self.send_response(request, body=response)
-
-        except Exception as e:
-            # Log the error for diagnostics and re-raise
-            self.debug_message(f'Failed to launch task: {str(e)}')
             raise
 
     async def on_terminate(self, request: Dict[str, Any]) -> Dict[str, Any]:

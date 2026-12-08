@@ -228,6 +228,10 @@ def _make_stubs():
             """
             self.answer = value
 
+    def _no_session_in_a_lane_test():
+        """Refuse to build a session: a lane handler never opens one, so a call here is a surprise."""
+        raise AssertionError('a lane test opened an HTTP session')
+
     stubs = {
         'rocketlib': types.ModuleType('rocketlib'),
         'rocketlib.types': types.ModuleType('rocketlib.types'),
@@ -235,6 +239,7 @@ def _make_stubs():
         'ai.common': types.ModuleType('ai.common'),
         'ai.common.schema': types.ModuleType('ai.common.schema'),
         'ai.common.utils': types.ModuleType('ai.common.utils'),
+        'ai.common.egress_chat': types.ModuleType('ai.common.egress_chat'),
         'ai.common.llm_base': types.ModuleType('ai.common.llm_base'),
         'ai.common.avi': types.ModuleType('ai.common.avi'),
         'ai.common.avi.descriptor': types.ModuleType('ai.common.avi.descriptor'),
@@ -258,8 +263,14 @@ def _make_stubs():
     stubs['ai.common.utils'].normalize_tool_input = lambda args, **kw: args
     stubs['ai.common.utils'].optional_int = lambda args, key, default=None, **kw: default
     stubs['ai.common.utils'].require_str = lambda args, key, **kw: str(args[key])
+    # tool_guild's and tool_n8n's client modules build their session with this at import time; the
+    # lane handlers never open one, so a stand-in that is never called is enough here. What such a
+    # session carries through a redirect is read with the real library in each node's own tests.
+    stubs['ai.common.utils'].no_cookie_session = _no_session_in_a_lane_test
     stubs['ai.common.llm_base'].LLMBase = _FakeLLMBase
     stubs['ai.common.avi.descriptor'].rename_ext = lambda metadata, ext: metadata
+    # llamaparse names a failed parse through the shared sanitizer; the lane handlers pass the text through
+    stubs['ai.common.egress_chat'].sanitize_provider_message = lambda text, **kw: text
     # memory_persistent's state backend keeps its values within the state store's ceiling
     stubs['ai.constants'].CONST_STATE_MAX_TTL_SECONDS = 7 * 24 * 3600
     return stubs

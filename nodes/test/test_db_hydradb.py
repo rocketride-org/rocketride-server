@@ -37,6 +37,7 @@ import json
 import os
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -148,6 +149,15 @@ def _install_stubs():
 
     ai_common_utils.post_with_retry = _stub_post_with_retry
     ai_common_utils.get_with_retry = _stub_get
+    # The node's client keeps no cookies through the engine's own helper: the REAL one, loaded from
+    # its file (it imports nothing of the engine's), so the test cannot pass on a policy it invented
+    no_env_http_path = (
+        Path(__file__).parents[2] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'no_env_http.py'
+    )
+    spec = importlib.util.spec_from_file_location('_hydradb_test_no_env_http', str(no_env_http_path))
+    no_env_http = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(no_env_http)
+    ai_common_utils.no_cookies = no_env_http.no_cookies
 
     ai.common = ai_common
     ai_common.utils = ai_common_utils

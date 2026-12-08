@@ -71,7 +71,6 @@ def _server() -> TaskServer:
     ts._deployment_revoked = {}
     ts._engine_ids = itertools.count(1)
     ts._node_id = 1
-    ts._launched = {}
     ts._engine_restarts = {}
     ts._restart_tasks = set()
     ts._release_tasks = set()
@@ -169,7 +168,7 @@ def _pipeline(*components: str, source='parsePDF', project_id='docBrain'):
 
 
 def _launch_request(pipeline, **extra):
-    return {'command': 'launch', 'arguments': {'pipeline': pipeline, **extra}}
+    return {'command': 'execute', 'arguments': {'pipeline': pipeline, **extra}}
 
 
 # =============================================================================

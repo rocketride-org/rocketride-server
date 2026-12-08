@@ -213,7 +213,7 @@ class Credential(Mapping):
 
 class BindingServer:
     """
-    ``self.server``: the clients this node may use, and where it asks for its credential.
+    ``self.server``: the engine's own server, and where this node asks for its credential.
 
     Everything the engine's own server offers answers through it unchanged;
     ``credentials`` exists here because the credential belongs to the binding

@@ -33,21 +33,25 @@ driver-specific knowledge:
   ``password``, ``database``, ``table``.
 
 - ``_build_connection_url``: turns those flat params into a SQLAlchemy DSN
-  string, e.g. ``mysql+pymysql://user:pass@host/db``.
+  string, e.g. ``mysql+pymysql://user:pass@host/db``. Only the default
+  ``_open_engine`` calls it.
+
+``_open_engine`` is where the engine is made. The default builds it on
+``_build_connection_url``'s DSN. A node whose service declares a database
+credential overrides it instead: PostgreSQL (``postgres``) and MySQL/MariaDB
+(``mysql``, ``mariadb``) fetch their connection's fields with
+``self.server.credentials(type)`` and create the engine on them, and their
+``_build_connection_url`` raises :data:`NO_CONNECTION` because the run path
+never calls it.
 
 Everything else — schema reflection, type inference, table auto-creation —
 is handled here and is dialect-agnostic.
 
-A node whose service declares a database credential (``postgres``, ``mysql``,
-``mariadb``) holds no host, user or password: it reaches its database through
-the egress proxy's login lane, with the keyring connection chosen for its
-caller. When ``self.server`` carries that login, the engine comes from
-``self.server.db_engine`` for the node's ``database`` field, and the node's
-``_build_connection_url`` is never asked. Such a node has no DSN of its own to
-fall back on (D4): a run with no connection chosen is refused by the server
-before it starts (``TASK_AUTH_REQUIRED``, "no connection chosen"), and the
-node's ``_build_connection_url`` raises :data:`NO_CONNECTION` for one that
-reached it anyway.
+Such a node holds no host, user or password of its own. A run with no
+connection chosen is refused by the server before it starts
+(``TASK_AUTH_REQUIRED``, "no connection chosen"); a run that reaches the node
+anyway fails in its ``_open_engine``, where ``self.server.credentials(type)``
+raises ``CredentialRefused`` with the server's sentence.
 
 The IGlobal may be shared by every caller whose resolved configuration is the
 same, so it holds only what that configuration determines: the engine (the DSN
@@ -56,9 +60,9 @@ the reflected schema. A connection belongs to one pipe's instance
 (``db_connection.PipeConnection``); the global opens one of its own only to
 reflect the schema, and closes it when the reflection is done.
 
-The rules the egress proxy's database door applies too live here at module
-level, each with the node's method as its caller, so there is one home for
-each (R7 §7.6): ``format_db_error``, ``read_only_connection`` (with the
+The rules the server's database door (``ai.egress.doors.database``) applies
+too live here at module level, each with the node's method as its caller, so
+there is one home for each: ``format_db_error``, ``read_only_connection`` (with the
 per-dialect statements), ``table_from_data`` (the insert lane's CREATE TABLE)
 and ``execute_settings``.
 """
@@ -97,8 +101,9 @@ from .db_connection import exec_as_written
 
 DEFAULT_MAX_EXECUTE_ROWS = 25000
 
-#: Why a node that reaches its database only through its connection cannot connect: it runs with none. The server
-#: refuses such a run before it starts, so this is what a run the server did not resolve meets instead.
+#: What a node that reaches its database only through its connection raises from ``_build_connection_url``, which
+#: its run path never calls (it opens its engine in its own ``_open_engine``). A run with no connection chosen is
+#: refused by the server before it starts, or meets the server's refusal from ``self.server.credentials(type)``.
 NO_CONNECTION = (
     'This node has no connection chosen: it reaches its database only through a connection, '
     'so choose one for it in Agent Connections'
@@ -259,7 +264,7 @@ def format_db_error(exc: Exception) -> str:
     thing the caller needs. The full exception, statement and binds
     included, stays in the server log.
 
-    Module-level so the egress proxy's database door words a failure exactly
+    Module-level so the server's database door words a failure exactly
     as a node does; ``DatabaseGlobalBase._format_db_error`` calls it.
 
     Args:
@@ -722,7 +727,7 @@ def read_only_connection(
     ``pg_terminate_backend``, ``LOAD_FILE``) are reads to the database: only a role without those
     privileges stops them.
 
-    Module-level so the egress proxy's database door runs a generated query under exactly the node's rule;
+    Module-level so the server's database door runs a generated query under exactly the node's rule;
     ``DatabaseGlobalBase.read_only_connection`` calls it with the node's own helpers (ClickHouse's among them,
     which need the node's settings lookup and keep its last warning).
 
@@ -808,9 +813,8 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         Must return a dict with exactly these keys:
             host, user, password, database, table
 
-        A node that reaches its database only through its connection (the
-        login lane) has no host, user or password, and returns ``database``
-        and ``table`` alone.
+        A node that reaches its database only through its connection has no
+        host, user or password, and returns ``database`` and ``table`` alone.
         """
 
     def _max_validation_attempts(self, config: Dict[str, Any]) -> int:
@@ -841,34 +845,26 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             password = urllib.parse.quote_plus(params['password'])
             return f"mysql+pymysql://{params['user']}:{password}@{params['host']}/{params['database']}"
 
-        Never asked while the node runs with a login credential
-        (:meth:`_open_engine`). A node that reaches its database only through
-        its connection has no DSN and raises ``RuntimeError(NO_CONNECTION)``.
+        This is the hook the default :meth:`_open_engine` uses; a node that
+        overrides :meth:`_open_engine` is never asked for it. PostgreSQL and
+        MySQL/MariaDB, which open their engine on the connection they fetch
+        (``self.server.credentials(type)``), implement it to raise
+        ``RuntimeError(NO_CONNECTION)``, because their run path never calls it.
         """
 
     # ------------------------------------------------------------------
-    # The connection: the proxy's login lane, or the node's own DSN
+    # The connection: the node's own DSN
     # ------------------------------------------------------------------
-
-    def _login_credential(self) -> Optional[Mapping[str, Any]]:
-        """Return the node's database login: its connection's resolved value when it is one, else None.
-
-        The server puts the value under ``credential`` in the node's config for a node whose service declares a
-        credential; ``self.server`` is bound to it. A login type's value names the ``protocol`` its listener
-        speaks, which an HTTP type's does not.
-
-        Returns:
-            The value, or None for a node that runs on a DSN of its own.
-        """
-        account = self.server.account
-        return account if isinstance(account, Mapping) and account.get('protocol') else None
 
     def _open_engine(self, params: Dict[str, str], **kwargs: Any) -> Engine:
-        """Return the node's engine: on the proxy's login lane when the node has a login, else on its own DSN.
+        """Return the node's engine. Like :meth:`_create_engine`, it pools nothing.
 
-        On the login lane the URL carries the connection's login and no password, the database is the node's
-        ``database`` field, and under spawn the engine's token is the password of each connection as it opens
-        (``self.server.db_engine``). Like :meth:`_create_engine`, the engine pools nothing.
+        This is the extension point for a node whose database login is a
+        credential. The default opens the engine on the DSN
+        :meth:`_build_connection_url` builds from the node's own config.
+        PostgreSQL and MySQL/MariaDB override it: they fetch their
+        connection's fields with ``self.server.credentials(type)`` and create
+        the engine on them, never calling :meth:`_build_connection_url`.
 
         Args:
             params: The node's connection params (``_connection_params``).
@@ -878,13 +874,10 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             The engine.
 
         Raises:
-            RuntimeError: A node that reaches its database only through its connection runs with none
-                (``NO_CONNECTION``, from its ``_build_connection_url``).
+            CredentialRefused: An override's credential fetch was refused with the server's sentence, such as
+                "the node has no connection of this type in this run"; ``CredentialUnavailable``, its subclass,
+                when the request could not be made.
         """
-        # Step 1: a login credential: the proxy's login lane, and nothing else
-        if self._login_credential() is not None:
-            return self.server.db_engine(params['database'], poolclass=NullPool, **kwargs)
-        # Step 2: no login: the DSN the node builds from its own config
         return self._create_engine(self._build_connection_url(params), **kwargs)
 
     # ------------------------------------------------------------------
@@ -921,7 +914,7 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             raw = self.config
             params = self._connection_params(raw)
 
-            # Step 2: one probe connection with a short connect timeout, on the login lane or the node's DSN as
+            # Step 2: one probe connection with a short connect timeout, on the node's DSN as
             # beginGlobal opens it; the engine pools nothing, so leaving the block closes it and nothing lingers
             # after the config dialog closes
             engine = self._open_engine(params, connect_args={'connect_timeout': 5})
@@ -1346,8 +1339,7 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         self.database = params['database']
         self.table = params['table']
 
-        # The engine, on the proxy's login lane for a node with a database
-        # login, else on the DSN the subclass builds (driver selection and any
+        # The engine, on the DSN the subclass builds (driver selection and any
         # URL-encoding are its own). It pools nothing: each pipe's instance
         # opens the connection it uses and closes it when the pipe ends.
         self.engine = self._open_engine(params)
@@ -1372,3 +1364,9 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
                 f'Table "{self.table}" does not exist in database "{self.database}". It will be created automatically when data is received. If you prefer to create it manually, please do so before running the pipeline.'
             )
             self.schema = {}
+
+    def endGlobal(self) -> None:
+        """Dispose of the engine beginGlobal opened; a node with files of its own to remove overrides this."""
+        engine, self.engine = self.engine, None
+        if engine is not None:
+            engine.dispose()

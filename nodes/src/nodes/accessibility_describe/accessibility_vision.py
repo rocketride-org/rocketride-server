@@ -35,13 +35,32 @@ from depends import depends  # type: ignore
 from typing import Any
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.egress_chat import sanitize_provider_message
+from ai.common.utils import close_async_client
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
+import ssl
+
+import certifi
 from google import genai
 from google.genai.types import Part, Content
+
+#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere,
+#: and the SDK's HTTP clients read no proxy, CA bundle or .netrc from it either. ``ssl`` is the CA context
+#: the SDK builds its websocket (and aiohttp) TLS from when it is given one; without it the SDK builds it
+#: from SSL_CERT_FILE / SSL_CERT_DIR, and a client cannot even be built when they name nothing
+HTTP_OPTIONS = {
+    'base_url': 'https://generativelanguage.googleapis.com/',
+    'client_args': {'trust_env': False, 'verify': True},
+    'async_client_args': {
+        'trust_env': False,
+        'verify': True,
+        'ssl': ssl.create_default_context(cafile=certifi.where()),
+    },
+}
 
 # Hazard priority prompt modifiers
 HAZARD_PROMPTS = {
@@ -103,15 +122,17 @@ class Chat(ChatBase):
         self._model = config.model
 
         try:
-            self._client = genai.Client(api_key=apikey, vertexai=False)
+            self._client = genai.Client(api_key=apikey, vertexai=False, http_options=HTTP_OPTIONS)
         except Exception as e:
-            raise ValueError(f'Failed to initialize Google AI client: {e!s}') from e
+            # The SDK's text, sanitized: it is shown to the caller and logged
+            raise ValueError(f'Failed to initialize Google AI client: {sanitize_provider_message(str(e))}') from e
 
         self._modelTotalTokens = config.modelTotalTokens
 
     def close(self) -> None:
-        """Close the google-genai client the chat opened."""
+        """Close the google-genai client the chat opened: its sync HTTP client, then its async one."""
         self._client.close()
+        close_async_client(self._client.aio)
 
     def getTotalTokens(self) -> int:
         """Get the total token limit for the current model."""
@@ -124,7 +145,13 @@ class Chat(ChatBase):
         return len(value) // 4
 
     def _format_user_error(self, error_msg: str) -> str:
-        """Convert API error messages to user-friendly format."""
+        """
+        Convert API error messages to user-friendly format.
+
+        A known case gets its fixed sentence; any other carries the provider's
+        text sanitized (no URL, host or key, one bounded line), never raw: it
+        reaches the caller and the log.
+        """
         error_lower = error_msg.lower()
         if any(phrase in error_lower for phrase in ['unauthorized', 'invalid api key', 'authentication', 'api_key']):
             return "Authentication failed. Please check the Google AI API key of the node's Gemini connection."
@@ -138,7 +165,7 @@ class Chat(ChatBase):
             return 'Request timed out. Please try again.'
         if any(phrase in error_lower for phrase in ['content policy', 'safety', 'blocked']):
             return 'Image was blocked by safety filters. Please try a different image.'
-        return f'Google AI error: {error_msg}'
+        return f'Google AI error: {sanitize_provider_message(error_msg)}'
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""

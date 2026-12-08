@@ -357,7 +357,7 @@ def test_a_run_with_no_caller_reaches_the_rung_it_was_started_from(probe, kind):
     """A callerless run reaches its rung's scopes, is refused the ones the rung has not, and names no team."""
     # One callerless run of the rung: a file through each scope word, then a team name
     server, play = probe
-    rung = Owner(orgId='org-a', userId='alice', teamId='dev', owner_kind=kind)
+    rung = Owner(orgId='org-a', userId='alice', teamId='dev', owner_kind=kind, source_kind='scan')
     words = CALLERLESS[kind]
     ops = [
         {'op': 'files.write', 'path': f'probe/{index}.txt', 'text': word, 'scope': word}

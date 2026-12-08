@@ -34,6 +34,15 @@ Public surface:
 - ``clients_ignore_the_environment`` — hold the httpx clients a driver builds
   for itself to the node's connection: no proxy and no trust root from the
   engine's environment.
+- ``openai_ignores_the_environment`` — hold the openai SDK clients a node
+  builds, or LangChain builds for it, to the node's own values: no
+  organization, project or custom header from the engine's environment.
+- ``no_cookies`` — a cookie store that keeps none, for a client one caller
+  shares across its requests; ``cookies_refused`` is its policy, for a client
+  that holds a store already, and ``no_cookie_session`` a ``requests`` session
+  that keeps none inside a redirect chain as well as across calls.
+- ``close_async_client`` — close an async HTTP client (``aclose()``) from
+  synchronous code, such as a chat's ``close()``.
 - ``url_matches_pattern``, ``check_allow_pattern`` — fail-closed URL
   allow-list regexes that must pin the scheme and host;
   ``canonicalize_url``, ``url_has_dot_segments`` — the URL form to match
@@ -43,11 +52,12 @@ Implementations live in submodules (``string_utils``, ``content_blocks``,
 ``tool_args``,
 ``config_utils``, ``agent_tools``, ``file_utils``, ``cuda_utils``, ``hardware``,
 ``http_retry``, ``image_utils``, ``url_utils``, ``process_hooks``,
-``pinned_http``, ``no_env_http``, ``url_policy``); this package re-exports them so
+``pinned_http``, ``no_env_http``, ``no_env_openai``, ``async_close``, ``url_policy``); this package re-exports them so
 the canonical import path is ``from ai.common.utils import <name>``.
 """
 
 from .agent_tools import langchain_messages_to_transcript, normalize_bound_tools
+from .async_close import close_async_client
 from .config_utils import config_int, parse_bool
 from .content_blocks import flatten_content_blocks
 from .file_utils import decode_data_url, guess_filename
@@ -62,7 +72,8 @@ from .image_utils import (
     matched_quality,
     source_quality,
 )
-from .no_env_http import clients_ignore_the_environment
+from .no_env_http import clients_ignore_the_environment, cookies_refused, no_cookie_session, no_cookies
+from .no_env_openai import openai_ignores_the_environment
 from .pinned_http import HostResolutionError, pinned_session, resolve_public_addresses
 from .process_hooks import register_debugger_thread, stub_matplotlib_pyplot
 from .string_utils import safe_str
@@ -90,7 +101,9 @@ __all__ = [
     'colorize_depth',
     'check_hardware',
     'clients_ignore_the_environment',
+    'close_async_client',
     'config_int',
+    'cookies_refused',
     'decode_data_url',
     'flatten_content_blocks',
     'guess_filename',
@@ -102,7 +115,10 @@ __all__ = [
     'langchain_messages_to_transcript',
     'matched_quality',
     'normalize_bound_tools',
+    'no_cookie_session',
+    'no_cookies',
     'normalize_tool_input',
+    'openai_ignores_the_environment',
     'post_with_retry',
     'probe_hardware',
     'optional_bool',

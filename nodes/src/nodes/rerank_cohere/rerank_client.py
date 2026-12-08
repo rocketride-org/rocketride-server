@@ -125,10 +125,13 @@ class RerankClient:
             bag: Shared bag for cross-node communication.
             apikey: The key of the node's Cohere connection, fetched by the IGlobal.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         self._logicalType = logicalType
 
         # The node calls the SDK synchronously only, so it builds the sync client alone
-        self._http_client = httpx.Client(trust_env=False, timeout=REQUEST_TIMEOUT)
+        self._http_client = httpx.Client(trust_env=False, cookies=no_cookies(), timeout=REQUEST_TIMEOUT)
         self._client = CohereClient(api_key=apikey, base_url='https://api.cohere.com', httpx_client=self._http_client)
 
     def close(self) -> None:

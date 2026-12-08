@@ -27,6 +27,8 @@ from depends import depends  # type: ignore
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.egress_chat import sanitize_provider_message
+from ai.common.utils import no_cookies, openai_ignores_the_environment
 from rocketlib import warning
 
 # Load requirements
@@ -73,7 +75,13 @@ class Chat(ChatBase):
         return len(value) // 4
 
     def _format_user_error(self, error_msg: str) -> str:
-        """Convert API error messages to user-friendly format."""
+        """
+        Convert API error messages to user-friendly format.
+
+        A known case gets its fixed sentence; any other carries the SDK's text
+        sanitized (no URL, host or key, one bounded line), never raw: it reaches
+        the caller and the log.
+        """
         error_lower = error_msg.lower()
         if any(p in error_lower for p in ['authentication', 'invalid api key', 'incorrect api key', 'unauthorized']):
             return 'Authentication failed. Please check your OpenAI API key.'
@@ -89,7 +97,7 @@ class Chat(ChatBase):
             return 'Request timed out. Please try again.'
         if any(p in error_lower for p in ['server error', '500', '502', '503', '504']):
             return 'OpenAI API is temporarily unavailable. Please try again later.'
-        return f'OpenAI error: {error_msg}'
+        return f'OpenAI error: {sanitize_provider_message(error_msg)}'
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""
@@ -156,11 +164,17 @@ class Chat(ChatBase):
                 def _invoke():
                     # Fresh client per attempt — avoids exhausting a shared HTTP connection pool
                     # when daemon threads from prior timed-out attempts are still running; the
-                    # thread closes it when its request ends
+                    # thread closes it (and its HTTP client, which reads nothing from the environment)
+                    # when its request ends
                     client = openai_sdk.OpenAI(
-                        api_key=self._api_key, base_url='https://api.openai.com/v1', max_retries=0
+                        api_key=self._api_key,
+                        base_url='https://api.openai.com/v1',
+                        max_retries=0,
+                        http_client=openai_sdk.DefaultHttpxClient(trust_env=False, cookies=no_cookies()),
                     )
                     try:
+                        # No organization, project or extra header from the engine's environment rides on the key
+                        openai_ignores_the_environment(client)
                         content = [
                             {
                                 'type': 'image_url',

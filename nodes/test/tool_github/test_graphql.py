@@ -64,6 +64,7 @@ def node(monkeypatch):
             token=TOKEN,
             private_key_pem='',
             get_token=Mock(return_value=TOKEN),
+            redactor=github_client.Redactor(),
         )
         inst.IGlobal.secrets = lambda: (inst.IGlobal.token, inst.IGlobal.private_key_pem)
         # The options are the call's settings

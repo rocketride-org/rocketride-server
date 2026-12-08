@@ -47,17 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to Zhipu AI's GLM large language models for ",
-		"advanced natural language processing. The GLM-5 generation are hybrid-reasoning ",
-		"MoE models with configurable thinking modes, strong agentic and coding ",
-		"performance, and up to a 1M-token context window: GLM-5.2 for frontier ",
-		"long-context reasoning, GLM-5 Turbo for a fast cost-effective tier, and ",
-		"GLM-4.5 Air for efficient workloads. Models are served through the ",
-		"OpenAI-compatible Z.ai API (International or China mainland, general or ",
-		"GLM Coding Plan) on a Z.ai connection; a GLM model on a server of your own belongs to the ",
-		"OpenAI-compatible node with an OpenAI-compatible connection."
-	],
+	"description": ["A component that connects to Zhipu AI's GLM large language models for ", "advanced natural language processing. The GLM-5 generation are hybrid-reasoning ", "MoE models with configurable thinking modes, strong agentic and coding ", "performance, and up to a 1M-token context window: GLM-5.2 for frontier ", "long-context reasoning, GLM-5 Turbo for a fast cost-effective tier, and ", "GLM-4.5 Air for efficient workloads. Models are served through the ", "OpenAI-compatible Z.ai API (International or China mainland, general or ", "GLM Coding Plan) on a Z.ai connection; a GLM model on a server of your own belongs to the ", "OpenAI-compatible node with an OpenAI-compatible connection."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -89,6 +79,24 @@
 	//		connection's (see "credentials"), not the node's.
 	//
 	"propertyDefinitions": {
+		"llm_glm.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
+		"llm_glm.region": {
+			"type": "string",
+			"title": "Region",
+			"description": "Which Z.ai API the key belongs to: International (api.z.ai) or China mainland (open.bigmodel.cn), each with its general API or its GLM Coding Plan API.",
+			"enum": [
+				["global", "International"],
+				["china", "China (mainland)"],
+				["global_coding", "International, GLM Coding Plan"],
+				["china_coding", "China (mainland), GLM Coding Plan"]
+			],
+			"default": "global"
+		},
 		"llm_glm.customModel": {
 			"param": true,
 			"tool": false,
@@ -195,18 +203,20 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Z.ai with: a keyring connection of
-	//		the shared "zai" type (core/services.credentials.json), which holds
-	//		the API key and the region that issued it (International, api.z.ai,
-	//		or China mainland, open.bigmodel.cn, each with its general API or its
-	//		GLM Coding Plan API; the region's origin carries the API path). The
-	//		node's config names none and holds no key: each level (a person, a team, the workspace)
-	//		chooses a connection for the node, and the node fetches its key when
-	//		the pipeline starts. The node reaches only
-	//		the Z.ai API: a GLM model on a server of your own belongs to
-	//		llm_openai_api with an OpenAI-compatible connection.
+	//		The fields of this node's Z.ai connection: its API key and the
+	//		region whose API the key belongs to. They are this node's own
+	//		fields, defined above; the API key is written on the shared LLM API
+	//		key definition. The node reads them with
+	//		self.server.credentials('zai') when the pipeline starts. The node
+	//		reaches only the Z.ai API: a GLM model on a server of your own
+	//		belongs to llm_openai_api with an OpenAI-compatible connection.
 	//
-	"credentials": { "type": "zai" },
+	"credentials": {
+		"type": "zai",
+		"label": "Z.ai",
+		"description": "The Z.ai (GLM) API, with an API key.",
+		"properties": ["llm_glm.apikey", "llm_glm.region"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
@@ -322,12 +332,7 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"modelSource",
-			"serverbase"
-		],
+		"dropped": ["apikey", "capabilities", "modelSource", "serverbase"],
 		"renamed": {
 			"custom.model": "customModel"
 		},
@@ -347,26 +352,7 @@
 				// the GLM Coding Plan's path or the bare origin, over https with or without
 				// :443, or over http with no port. Each path is a region of the "zai" type,
 				// so none is refused
-				"notIn": [
-					"https://api.z.ai/api/paas/v4",
-					"https://api.z.ai",
-					"https://api.z.ai:443/api/paas/v4",
-					"https://api.z.ai:443",
-					"http://api.z.ai/api/paas/v4",
-					"http://api.z.ai",
-					"https://api.z.ai/api/coding/paas/v4",
-					"https://api.z.ai:443/api/coding/paas/v4",
-					"http://api.z.ai/api/coding/paas/v4",
-					"https://open.bigmodel.cn/api/paas/v4",
-					"https://open.bigmodel.cn",
-					"https://open.bigmodel.cn:443/api/paas/v4",
-					"https://open.bigmodel.cn:443",
-					"http://open.bigmodel.cn/api/paas/v4",
-					"http://open.bigmodel.cn",
-					"https://open.bigmodel.cn/api/coding/paas/v4",
-					"https://open.bigmodel.cn:443/api/coding/paas/v4",
-					"http://open.bigmodel.cn/api/coding/paas/v4"
-				],
+				"notIn": ["https://api.z.ai/api/paas/v4", "https://api.z.ai", "https://api.z.ai:443/api/paas/v4", "https://api.z.ai:443", "http://api.z.ai/api/paas/v4", "http://api.z.ai", "https://api.z.ai/api/coding/paas/v4", "https://api.z.ai:443/api/coding/paas/v4", "http://api.z.ai/api/coding/paas/v4", "https://open.bigmodel.cn/api/paas/v4", "https://open.bigmodel.cn", "https://open.bigmodel.cn:443/api/paas/v4", "https://open.bigmodel.cn:443", "http://open.bigmodel.cn/api/paas/v4", "http://open.bigmodel.cn", "https://open.bigmodel.cn/api/coding/paas/v4", "https://open.bigmodel.cn:443/api/coding/paas/v4", "http://open.bigmodel.cn/api/coding/paas/v4"],
 				"message": "this node now reaches only Z.ai's API: remove the serverbase to use Z.ai's API, or for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
 			}
 		],

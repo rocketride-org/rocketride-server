@@ -393,6 +393,30 @@ def test_values_are_clamped_with_a_warning_and_whole_floats_become_integers():
     assert config_of(whole)['limit'] == 15 and isinstance(config_of(whole)['limit'], int)
 
 
+@pytest.mark.parametrize(
+    'stored, expected',
+    [
+        # Unchanged by the whole-float rule: the old-shape conversion clamps any number past a bound, a float that is
+        # not whole on an integer leaf included, and leaves NaN and in-range values as they are
+        (99, 20),
+        (25.5, 20),
+        (12.5, 12.5),
+        (15.0, 15),
+        # The whole-float rule too: a whole float past a bound is clamped as the int it names (before: left as 30.0,
+        # which the resolver refused)
+        (30.0, 20),
+    ],
+)
+def test_the_old_shape_conversion_clamps_every_numeric_leaf_as_before(stored, expected):
+    result = convert({'profile': 'token', 'limit': stored})
+    if expected == 12.5:
+        # in range and not whole: not clamped; the resolver refuses it
+        assert not any('clamped' in w['message'] for w in result.warnings)
+        return
+    assert config_of(result)['limit'] == expected and type(config_of(result)['limit']) is int
+    assert any('clamped' in w['message'] for w in result.warnings) is (stored != expected)
+
+
 def test_a_value_of_the_wrong_type_is_never_guessed_at():
     """A string where the schema wants a list stays what it is; the resolver names it."""
     result = convert({'profile': 'token', 'tags': 'a, b'})
@@ -1545,6 +1569,55 @@ def _scope_rule_problems(where: str, legacy: dict, service: dict, schema_of) -> 
     ]
 
 
+def _door_scope_rule_problems(where: str, legacy: dict, service: dict, schema_of) -> list:
+    """
+    A malformed ``legacy.doorScope`` rule, read against the node's schema as the converter reads it.
+
+    Args:
+        where: The file, as the problems name it.
+        legacy: Its ``legacy`` block.
+        service: The whole services file (its ``protocol`` names the node).
+        schema_of: ``provider -> resolved schema or None``.
+
+    Returns:
+        The problems, one line each.
+    """
+    if 'doorScope' not in legacy:
+        return []
+    schema = _schema_for_service(service, schema_of)
+    if schema is None:
+        return [f'{where}: no schema for {service.get("protocol")!r} to check legacy.doorScope against']
+    plan = task_convert._index_schema(schema)
+    return [
+        f'{where} legacy.doorScope: {problem}'
+        for problem in task_convert.door_scope_rule_problems(legacy['doorScope'], plan)
+    ]
+
+
+def _clamped_rule_problems(where: str, legacy: dict, service: dict, schema_of) -> list:
+    """
+    A malformed ``legacy.clamped`` rule, read against the node's schema as the converter reads it.
+
+    Args:
+        where: The file, as the problems name it.
+        legacy: Its ``legacy`` block.
+        service: The whole services file (its ``protocol`` names the node).
+        schema_of: ``provider -> resolved schema or None``.
+
+    Returns:
+        The problems, one line each.
+    """
+    if 'clamped' not in legacy:
+        return []
+    schema = _schema_for_service(service, schema_of)
+    if schema is None:
+        return [f'{where}: no schema for {service.get("protocol")!r} to check legacy.clamped against']
+    plan = task_convert._index_schema(schema)
+    return [
+        f'{where} legacy.clamped: {problem}' for problem in task_convert.clamped_rule_problems(legacy['clamped'], plan)
+    ]
+
+
 def _dropped_entry_problems(where: str, legacy: dict, service: dict, schema_of) -> list:
     """
     A malformed conditional ``legacy.dropped`` entry, read against the node's schema as the converter reads it (D15).
@@ -1642,6 +1715,8 @@ def _refuse_rule_problems(root: Path, schema_of=_engine_schema) -> list:
         problems.extend(_state_key_rule_problems(where, legacy, service))
         problems.extend(_scope_rule_problems(where, legacy, service, schema_of))
         problems.extend(_dotted_key_problems(where, legacy, service, schema_of))
+        problems.extend(_door_scope_rule_problems(where, legacy, service, schema_of))
+        problems.extend(_clamped_rule_problems(where, legacy, service, schema_of))
         problems.extend(_dropped_entry_problems(where, legacy, service, schema_of))
         if 'refuse' not in legacy:
             continue
@@ -1681,13 +1756,31 @@ def _refuse_rule_problems(root: Path, schema_of=_engine_schema) -> list:
     return problems
 
 
+def test_the_converter_loads_with_the_standard_library_and_its_own_package_alone():
+    # Its contract (the module docstring): loadable by file with no engine. Every module-level import is the
+    # standard library's or relative; what needs more (account.roots) is imported where it is used
+    import ast
+    import sys
+
+    source = (REPO / 'packages' / 'ai' / 'src' / 'ai' / 'modules' / 'task' / 'task_convert.py').read_text('utf-8')
+    outside = []
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Import):
+            outside += [alias.name for alias in node.names if alias.name.split('.')[0] not in sys.stdlib_module_names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module != '__future__':
+            if node.module.split('.')[0] not in sys.stdlib_module_names:
+                outside.append(node.module)
+    assert outside == []
+
+
 def test_every_shipped_refuse_rule_is_well_formed():
     """
     The converter skips a malformed rule at run time, so a typo would fail OPEN: a pipe on a
     self-hosted server would convert onto the provider. CI catches it here instead: every rule a
     shipped services file carries has a string key, a non-empty message, and exactly one of
     `in` / `notIn` / `hostNotUnder` as a non-empty list of strings; a dotted key names a schema path or one
-    legacy.dropped drops; a scopeFromPaths rule names two root arrays of the node's schema.
+    legacy.dropped drops; a scopeFromPaths rule names two root arrays of the node's schema; a clamped
+    rule names root numeric settings that have a bound.
     """
     problems = _refuse_rule_problems(REPO)
     assert not problems, '\n'.join(problems)
@@ -2626,6 +2719,507 @@ def test_the_well_formed_check_names_a_bad_state_key_rule():
     assert any('requires is not a list' in problem for problem in problems)
     assert any('{=secretAccessKey} is no plain field' in problem for problem in problems)
     assert _state_key_rule_problems('x.json', {'stateKey': S3_RULE}, service) == []
+
+
+# ============================================================================
+# legacy.doorScope (R7 §7.6): an old database scope rewritten as its door's word
+# ============================================================================
+
+#: The three RocketRide database nodes' shape: a scope string with its pattern (which the resolver does not
+#: enforce, so an old value resolves), and a table
+DOOR_SCHEMA = {
+    'capabilities': 0,
+    'params': [],
+    'properties': [
+        {'name': 'table', 'path': 'table', 'type': 'string', 'default': 'table'},
+        {
+            'name': 'scope',
+            'path': 'scope',
+            'type': 'string',
+            'default': '@org',
+            'pattern': '^(|@(?!(?:[Ss][Pp][Ee][Cc]|[Pp][Uu][Bb][Ll][Ii][Cc]|[Uu][Ss][Ee][Rr])$)[^@=/\\\\][^/\\\\]*)$',
+        },
+    ],
+}
+
+#: The block rocketride_sql, rocketride_vector and rocketride_graph declare
+DOOR_LEGACY = {
+    'selector': 'profile',
+    'default': 'default',
+    'profiles': {'default': {}},
+    'dropped': [],
+    'doorScope': {'scope': 'scope', 'target': 'target'},
+}
+
+
+def _door(config, **legacy):
+    """Convert one door-node component; return (result, its config as it stands)."""
+
+    def lookup_door(provider):
+        if provider == 'rocketride_sql':
+            return DOOR_SCHEMA, {'title': 'RocketRide SQL', 'legacy': {**DOOR_LEGACY, **legacy}}
+        return None, None
+
+    result = convert_pipeline(pipe(config, provider='rocketride_sql'), lookup_door)
+    return result, result.pipeline['components'][0]['config']
+
+
+@pytest.mark.parametrize(
+    'old, word, meaning',
+    [
+        ('org', '@org', "the organization's database"),
+        ('team', '@team', "the caller's default team"),
+        ('user', '@me', "the caller's own database"),
+        (' Team ', '@team', "the caller's default team"),
+        ('ORG', '@org', "the organization's database"),
+    ],
+)
+def test_an_old_scope_is_rewritten_as_its_word_with_one_warning(old, word, meaning):
+    """Before, the value stayed and reached the door, which refuses a bare word; now the pipe is rewritten.
+
+    The warning says what the new word names. It used to say "the database it reached", which is not so: the new
+    words follow the caller (R49), where the old ones followed the run.
+    """
+    result, config = _door({'scope': old, 'table': 'w'})
+    assert not result.errors and result.touched
+    assert config == {'scope': word, 'table': 'w'}
+    assert [w['message'] for w in result.warnings] == [
+        f'rewrote scope {old.strip()!r} as {word!r} ({meaning}): the database door names a database by scope word alone'
+    ]
+    assert 'the database it reached' not in result.warnings[0]['message']
+
+
+@pytest.mark.parametrize('empty', ['', '   '])
+def test_an_empty_scope_is_the_org_database_it_always_was(empty):
+    """The old nodes read ``config.get('scope') or 'org'``, so a stored empty scope was the org database.
+
+    Fails before this change: the converter left ``''`` as it was, and the door read it as the unscoped door, the
+    caller's own database (created empty), with no warning.
+    """
+    result, config = _door({'scope': empty, 'table': 't'})
+    assert not result.errors and result.touched
+    assert config == {'scope': '@org', 'table': 't'}
+    assert [w['message'] for w in result.warnings] == [
+        "rewrote scope '' as '@org' (the organization's database): the database door names a database by scope "
+        'word alone'
+    ]
+
+
+def test_an_empty_scope_inside_the_profile_block_is_the_org_database_too():
+    """The old shape's block value is read where it was stored, and the word written at the root."""
+    result, config = _door({'profile': 'default', 'default': {'scope': '', 'table': 'w'}})
+    assert not result.errors
+    assert config == {'scope': '@org', 'table': 'w'}
+
+
+def test_user_becomes_me_written_out_never_left_to_the_default():
+    """An empty or absent scope would mean @org (the default) or the run's own: @me is written."""
+    _, config = _door({'scope': 'user'})
+    assert config == {'scope': '@me'}
+
+
+def test_a_pipe_whose_only_old_sign_is_its_scope_converts():
+    """The resolver does not hold the scope to its pattern, so scope='team' resolves as current: the rule finds it."""
+    assert resolveConfig(DOOR_SCHEMA, {'scope': 'team'})['scope'] == 'team'
+    result, config = _door({'scope': 'team'})
+    assert config == {'scope': '@team'} and result.touched and len(result.warnings) == 1
+
+
+def test_a_pipe_whose_only_old_sign_is_an_empty_target_loses_it_with_a_warning():
+    """The old default target: no longer a setting, removed; the scope it sat beside is kept."""
+    result, config = _door({'scope': '@team', 'target': ''})
+    assert not result.errors and config == {'scope': '@team'}
+    assert [w['message'] for w in result.warnings] == [
+        'removed the empty target, which is no longer a setting: the database door names a database by scope word alone'
+    ]
+
+
+def test_an_old_scope_and_its_empty_target_go_together():
+    """Both keys are rewritten in one warning."""
+    result, config = _door({'scope': 'org', 'target': ''})
+    assert config == {'scope': '@org'}
+    assert len(result.warnings) == 1 and 'removed the empty target' in result.warnings[0]['message']
+
+
+def test_a_team_target_converts_to_the_teams_id_form():
+    """An old team scope with a team id as its target becomes =team/<tid>, which every door takes.
+
+    Before: refused ("set scope to @<that team's name>"), the pipe left as saved.
+    """
+    result, config = _door({'scope': 'team', 'target': ' team-7 '})
+    assert not result.errors and config == {'scope': '=team/team-7'}
+    (warning,) = [w['message'] for w in result.warnings]
+    assert "rewrote scope 'team' as '=team/team-7' (the team the target named)" in warning
+    assert 'removed target, which the scope word now names' in warning
+
+
+@pytest.mark.parametrize('target', ['a/b', '.hidden', '@research', '=team/x', 'a\\b'])
+def test_a_team_target_no_scope_can_carry_is_refused_naming_the_fix(target):
+    """An id account.roots.check_id refuses has no id form: the pipe stays as saved, the sentence names both fixes."""
+    saved = {'scope': 'team', 'target': target}
+    result, config = _door(saved)
+    assert config == saved and not result.touched
+    assert [e['message'] for e in result.errors] == [task_convert._DOOR_SCOPE_TEAM_TARGET.format(target=repr(target))]
+    assert "=team/<that team's id> or @<that team's name>" in result.errors[0]['message']
+
+
+def test_a_user_target_is_refused_another_persons_database_is_not_reachable():
+    """R49, C16: no pipeline reaches another person's database; the sentence says what to set instead."""
+    result, config = _door({'scope': 'user', 'target': 'u-42'})
+    assert config == {'scope': 'user', 'target': 'u-42'}
+    assert result.errors[0]['message'] == task_convert._DOOR_SCOPE_USER_TARGET.format(target="'u-42'")
+    assert 'which no pipeline may reach' in result.errors[0]['message']
+
+
+@pytest.mark.parametrize(
+    'saved',
+    [
+        {'scope': 'org', 'target': 't-1'},
+        {'target': 't-1'},
+        {'scope': '', 'target': 't-1'},
+        {'scope': ' ', 'target': 't-1'},
+    ],
+)
+def test_a_target_beside_the_org_scope_is_refused(saved):
+    """The old node never ran with one (the org database takes no target); refused, never dropped.
+
+    An empty or blank scope is the org's too, so its target gets the org's sentence.
+    """
+    result, _ = _door(saved)
+    assert result.errors[0]['message'] == task_convert._DOOR_SCOPE_ORG_TARGET.format(target="'t-1'")
+
+
+def test_a_target_beside_a_scope_word_is_refused():
+    """A target is no setting any more, whatever scope it sits beside."""
+    result, _ = _door({'scope': '@Development', 'target': 't-1'})
+    assert result.errors[0]['message'].startswith("target 't-1' is no longer a setting")
+
+
+@pytest.mark.parametrize('config', [{'scope': '@team'}, {'table': 'w'}, {'scope': '@Data Science'}])
+def test_a_current_pipe_is_left_untouched(config):
+    """A word, and an absent scope (the schema's default, @org), are current: nothing changes.
+
+    An empty scope is not here: the old nodes read it as the org's, so it is rewritten.
+    """
+    result, converted = _door(dict(config))
+    assert converted == config and not result.touched and not result.errors and not result.warnings
+
+
+def test_an_old_scope_inside_the_default_profile_block_is_read_and_moved_to_the_root():
+    """The old shape stored the profile's values in its block; the rule reads it there and writes the word at the root."""
+    result, config = _door({'profile': 'default', 'default': {'scope': 'team', 'table': 'w'}})
+    assert not result.errors
+    assert config == {'scope': '@team', 'table': 'w'}
+
+
+@pytest.mark.parametrize(
+    'saved, word',
+    [
+        ({'profile': 'default', 'default': {'scope': 'team', 'target': 'team-7'}, 'target': None}, '=team/team-7'),
+        ({'profile': 'default', 'default': {'scope': 'team', 'target': 'team-7'}, 'scope': None}, '=team/team-7'),
+        ({'profile': 'default', 'default': {'scope': 'team', 'target': 'team-7'}, 'target': ''}, '@team'),
+    ],
+)
+def test_a_null_at_the_root_leaves_the_profile_blocks_value_as_the_old_merge_did(saved, word):
+    """The old merge skipped a top-level null, so the block's value was the one the node ran with; '' still wins.
+
+    Fails before this change: a top-level null target was read as the empty target, so the team the block named was
+    dropped for the caller's default team; a top-level null scope refused the pipe as an org scope with a target.
+    """
+    result, config = _door(saved)
+    assert not result.errors
+    assert config == {'scope': word}
+
+
+@pytest.mark.parametrize(
+    'rule',
+    [
+        None,
+        {'scope': 'scope'},
+        {'scope': 'scope', 'target': 'target', 'more': 1},
+        {'scope': 'missing', 'target': 'target'},
+        {'scope': 'scope', 'target': 'table'},
+        {'scope': 'scope', 'target': ''},
+    ],
+)
+def test_a_malformed_door_scope_rule_refuses_the_component(rule):
+    """The old scope cannot be read, so the component fails closed, an empty config included."""
+    for config in ({'scope': 'team'}, {}):
+        result, _ = _door(config, doorScope=rule)
+        assert [e['message'] for e in result.errors] == [
+            task_convert._MALFORMED_DOOR_SCOPE_RULE.format(provider='rocketride_sql')
+        ]
+
+
+def test_the_well_formed_check_reads_door_scope_rules_against_the_schema():
+    """CI's check names a doorScope rule whose target is still a setting, or whose scope is no root string."""
+    service = {'protocol': 'rocketride_sql://'}
+    good = _door_scope_rule_problems('x.json', DOOR_LEGACY, service, {'rocketride_sql': DOOR_SCHEMA}.get)
+    bad = _door_scope_rule_problems(
+        'x.json', {'doorScope': {'scope': 'nope', 'target': 'table'}}, service, {'rocketride_sql': DOOR_SCHEMA}.get
+    )
+    assert good == []
+    assert any("scope 'nope' is no string" in problem for problem in bad)
+    assert any("target 'table' is still a setting" in problem for problem in bad)
+
+
+# ============================================================================
+# The RocketRide database and graph nodes' develop keys, on the definitions in this tree
+# ============================================================================
+
+#: The services file of each provider these tests read, under nodes/src/nodes: the nodes whose definitions carry the
+#: develop keys' rules (legacy.dropped and legacy.clamped) in this tree.
+_NODE_FILES = {
+    'rocketride_sql': 'rocketride_sql/services.json',
+    'rocketride_graph': 'rocketride_graph/services.json',
+}
+
+
+def _tree_definition(provider):
+    """The resolved schema and raw definition of ``provider`` as this tree's services file declares it.
+
+    Compiled by the engine under a name of its own (``_shipped``, the mirror name), so the test reads the
+    definitions being changed, never the ones a built server registered, and an engine that ships the node
+    (which refuses its name as a custom service) compiles it all the same.
+    """
+    if provider not in _NODE_FILES:
+        return None, None
+    return _shipped(provider)
+
+
+def _tree_one(provider, config):
+    pipeline = {
+        'name': 'T',
+        'project_id': 't',
+        'components': [{'id': 'c1', 'provider': provider, 'name': 'C', 'config': config}],
+    }
+    result = convert_pipeline(pipeline, _tree_definition)
+    return result, result.pipeline['components'][0]['config']
+
+
+def _engine_resolves_custom_services():
+    try:
+        return _tree_definition('rocketride_graph')[0] is not None
+    except Exception:
+        return False
+
+
+# Evaluated at collection, when the whole module (``_shipped`` among it) is defined
+tree = pytest.mark.skipif(
+    'not _engine_resolves_custom_services()', reason='the engine cannot compile a services file of this tree'
+)
+
+#: The SQL node that read tx_max_sessions, tx_idle_timeout and max_execute_rows undeclared on develop.
+_SQL_NODES = ['rocketride_sql']
+
+#: The develop transaction keys each SQL node read without declaring them, and a value for each.
+_DEVELOP_TX_KEYS = {'tx_max_sessions': 5, 'tx_idle_timeout': 120}
+
+#: The converter's clamp warning for a stored max_execute_rows of 30,000 (``task_convert._coerce``).
+_CLAMPED = 'max_execute_rows: clamped 30000 to the maximum 25000'
+
+
+def _shaped(stored, shape):
+    """``stored`` as a current config, or as the old format's default-profile block."""
+    return stored if shape == 'current' else {'profile': 'default', 'default': stored}
+
+
+@tree
+@pytest.mark.parametrize('provider', _SQL_NODES)
+@pytest.mark.parametrize('shape', ['current', 'old'])
+def test_the_develop_transaction_keys_are_dropped_with_a_warning_and_the_pipe_loads(provider, shape):
+    """tx_max_sessions and tx_idle_timeout were read undeclared on develop: each goes, named; the rest stays."""
+    result, config = _tree_one(provider, _shaped({**_DEVELOP_TX_KEYS, 'max_execute_rows': 1000}, shape))
+
+    assert not result.errors
+    assert config == {'max_execute_rows': 1000}
+    schema, _raw = _tree_definition(provider)
+    assert dict(resolveConfig(schema, config))['max_execute_rows'] == 1000
+    messages = [w['message'] for w in result.warnings]
+    for key, value in _DEVELOP_TX_KEYS.items():
+        assert any(m.startswith(f'this pipe set {key} to {value}') for m in messages), (key, messages)
+    assert not any('max_execute_rows' in m for m in messages)
+
+
+#: The nodes whose legacy.clamped names max_execute_rows.
+_CLAMPED_NODES = [*_SQL_NODES, 'rocketride_graph']
+
+
+@tree
+@pytest.mark.parametrize('provider', _CLAMPED_NODES)
+def test_each_shipped_clamped_rule_names_max_execute_rows_and_is_well_formed(provider):
+    _schema, raw = _tree_definition(provider)
+    assert raw['legacy']['clamped'] == ['max_execute_rows']
+    assert _clamped_rule_problems(provider, raw['legacy'], raw, lambda name: _tree_definition(name)[0]) == []
+
+
+@tree
+@pytest.mark.parametrize('provider', _CLAMPED_NODES)
+@pytest.mark.parametrize('shape', ['current', 'old'])
+def test_a_max_execute_rows_past_25000_is_clamped_with_a_warning_in_either_format(provider, shape):
+    """A value past the declared 25,000 becomes 25,000, named in the warning; the old format omits the default."""
+    result, config = _tree_one(provider, _shaped({'max_execute_rows': 30000, 'max_attempts': 15}, shape))
+    assert not result.errors and result.touched
+    expected = {'max_execute_rows': 25000, 'max_attempts': 15} if shape == 'current' else {'max_attempts': 15}
+    assert config == expected
+    assert [w['message'] for w in result.warnings] == [_CLAMPED]
+    schema, _raw = _tree_definition(provider)
+    assert dict(resolveConfig(schema, config))['max_execute_rows'] == 25000
+    again = convert_pipeline(result.pipeline, _tree_definition)
+    assert not again.touched and not again.warnings
+    # With the develop transaction keys beside it, on a SQL node, both rules apply
+    if provider in _SQL_NODES:
+        result, config = _tree_one(provider, _shaped({**_DEVELOP_TX_KEYS, 'max_execute_rows': 30000}, shape))
+        assert not result.errors
+        assert config == ({'max_execute_rows': 25000} if shape == 'current' else {})
+        assert _CLAMPED in [w['message'] for w in result.warnings]
+
+
+@tree
+@pytest.mark.parametrize('provider', _CLAMPED_NODES)
+def test_the_clamp_touches_only_the_listed_key_and_another_out_of_range_number_is_still_refused(provider):
+    """max_attempts past its maximum is not listed: the converter leaves it as stored and the resolver refuses it."""
+    result, config = _tree_one(provider, {'max_execute_rows': 30000, 'max_attempts': 50})
+    assert not result.errors
+    assert config == {'max_execute_rows': 25000, 'max_attempts': 50}
+    assert [w['message'] for w in result.warnings] == [_CLAMPED]
+    schema, _raw = _tree_definition(provider)
+    with pytest.raises(rocketlib.ConfigError, match='max_attempts'):
+        resolveConfig(schema, config)
+
+
+def test_a_clamped_rule_reaches_only_root_numbers_with_a_bound():
+    """The synthetic chunker: limit (a maximum of 20) is clamped; a branch leaf and an unknown name are skipped."""
+
+    def lookup_clamped(provider):
+        if provider == 'chunker':
+            return SCHEMA, {**RAW, 'legacy': {**LEGACY, 'clamped': ['limit', 'label', 'nope']}}
+        return None, None
+
+    result = convert_pipeline(pipe({'strategy': 'token', 'limit': 25}), lookup_clamped)
+    assert not result.errors and result.touched
+    assert config_of(result) == {'strategy': 'token', 'limit': 20}
+    assert [w['message'] for w in result.warnings] == ['limit: clamped 25 to the maximum 20']
+    result = convert_pipeline(pipe({'strategy': 'token', 'limit': 20}), lookup_clamped)
+    assert not result.touched and not result.warnings
+
+
+@pytest.mark.parametrize('stored', [25.0, 1e5, json.loads('1e5'), float('inf')])
+def test_a_whole_float_past_its_bound_is_clamped_as_an_integer(stored):
+    # (Failing first: a whole float returned before the bounds were read, so 30000.0 or
+    # 1e5 was not clamped and the resolver refused the pipe where 30000 was clamped)
+    def lookup_clamped(provider):
+        if provider == 'chunker':
+            return SCHEMA, {**RAW, 'legacy': {**LEGACY, 'clamped': ['limit']}}
+        return None, None
+
+    result = convert_pipeline(pipe({'strategy': 'token', 'limit': stored}), lookup_clamped)
+    assert not result.errors and result.touched
+    assert config_of(result)['limit'] == 20 and isinstance(config_of(result)['limit'], int)
+    assert len(result.warnings) == 1 and 'clamped' in result.warnings[0]['message']
+    # In range, a whole float is the integer it names, with no warning
+    result = convert_pipeline(pipe({'strategy': 'token', 'limit': 15.0}), lookup_clamped)
+    assert not result.warnings
+
+
+@pytest.mark.parametrize('stored', [25.5, 15.5, float('nan')])
+def test_a_float_that_is_not_whole_is_never_clamped_on_an_integer_leaf(stored):
+    # The pair: a value the clamp cannot make an integer is left as stored, for the resolver to refuse
+    def lookup_clamped(provider):
+        if provider == 'chunker':
+            return SCHEMA, {**RAW, 'legacy': {**LEGACY, 'clamped': ['limit']}}
+        return None, None
+
+    result = convert_pipeline(pipe({'strategy': 'token', 'limit': stored}), lookup_clamped)
+    assert not result.warnings
+    assert not any('clamped' in w['message'] for w in result.warnings)
+
+
+#: A schema with a root number of each kind the clamped check reads.
+_CLAMP_SCHEMA = {
+    'capabilities': 0,
+    'params': [],
+    'properties': [
+        {'name': 'rows', 'path': 'rows', 'type': 'integer', 'default': 10, 'maximum': 100},
+        {'name': 'floor', 'path': 'floor', 'type': 'number', 'default': 1.0, 'minimum': 0.5},
+        {'name': 'loose', 'path': 'loose', 'type': 'integer', 'default': 3},
+        {'name': 'label', 'path': 'label', 'type': 'string', 'default': 'x'},
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    'rule, bad',
+    [
+        (['rows', 'floor'], []),
+        (['rows', 'missing'], ["'missing'"]),
+        (['label'], ["'label'"]),
+        (['loose'], ["'loose'"]),
+        (['rows', 7], ['7']),
+    ],
+)
+def test_the_well_formed_check_names_a_clamped_key_that_is_missing_not_numeric_or_unbounded(rule, bad):
+    service = {'protocol': 'clamp_node://'}
+    problems = _clamped_rule_problems('x.json', {'clamped': rule}, service, {'clamp_node': _CLAMP_SCHEMA}.get)
+    assert len(problems) == len(bad)
+    for name, problem in zip(bad, problems):
+        assert problem.startswith(f'x.json legacy.clamped: {name} is no numeric setting'), problem
+
+
+@pytest.mark.parametrize('rule', [[], 'rows', {'rows': 1}, None])
+def test_the_well_formed_check_refuses_a_clamped_rule_that_is_no_list_of_names(rule):
+    problems = _clamped_rule_problems('x.json', {'clamped': rule}, {'protocol': 'c://'}, {'c': _CLAMP_SCHEMA}.get)
+    assert problems == ['x.json legacy.clamped: not a non-empty list of key names']
+
+
+@tree
+@pytest.mark.parametrize('provider', _CLAMPED_NODES)
+def test_a_max_execute_rows_within_25000_is_kept_as_written(provider):
+    result, config = _tree_one(provider, {'max_execute_rows': 1000})
+    assert not result.touched and not result.errors and not result.warnings and config == {'max_execute_rows': 1000}
+
+
+@tree
+@pytest.mark.parametrize('provider', _SQL_NODES)
+def test_a_stored_max_execute_rows_of_1000_caps_what_execute_returns(provider):
+    """The resolved 1,000 is the node's execute cap, applied as on develop.
+
+    ``execute_settings`` reads it; ``shape_execute_result`` returns a result of 1,000 rows whole and fails one of
+    1,001 rather than cutting it.
+    """
+    import sqlalchemy
+
+    from ai.common.database.db_connection import shape_execute_result
+    from ai.common.database.db_global_base import execute_settings
+
+    schema, _raw = _tree_definition(provider)
+    _allowed, cap = execute_settings(resolveConfig(schema, {'max_execute_rows': 1000}))
+    assert cap == 1000
+    assert execute_settings(resolveConfig(schema, {}))[1] == 25000
+
+    engine = sqlalchemy.create_engine('sqlite://')
+    with engine.connect() as conn:
+        count = 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {}) SELECT i FROM n'
+        whole = shape_execute_result(conn.exec_driver_sql(count.format(1000)), cap)
+        assert whole is not None and len(whole['rows']) == 1000
+        assert shape_execute_result(conn.exec_driver_sql(count.format(1001)), cap) is None
+
+
+@tree
+@pytest.mark.parametrize('provider', ['rocketride_graph'])
+@pytest.mark.parametrize('attempts', [11, 15, 20])
+def test_max_attempts_takes_11_to_20_again_unclamped(provider, attempts):
+    """The maximum of 20 develop had: the resolver takes it, the converter keeps it, the node runs it as stored."""
+    from ai.common.graph.graph_global_base import max_validation_attempts
+
+    schema, _raw = _tree_definition(provider)
+    assert dict(resolveConfig(schema, {'max_attempts': attempts}))['max_attempts'] == attempts
+    for stored in ({'max_attempts': attempts}, {'profile': 'default', 'default': {'max_attempts': attempts}}):
+        result, config = _tree_one(provider, stored)
+        assert not result.errors and not result.warnings and config == {'max_attempts': attempts}
+    assert max_validation_attempts({'max_attempts': attempts}) == attempts
+    with pytest.raises(rocketlib.ConfigError, match='max_attempts'):
+        resolveConfig(schema, {'max_attempts': 21})
 
 
 # =============================================================================

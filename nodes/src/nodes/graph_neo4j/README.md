@@ -111,6 +111,7 @@ agent and lane traffic: generated reads pass the Cypher safety gate and use a
 READ access-mode session. Turn it on only for a trusted caller that must issue
 raw Cypher through `execute` or `QuestionType.EXECUTE`, because that path skips
 both LLM translation and the read-only gate and can write to the database.
+It is the node's setting, not a per-call parameter, so a call cannot turn it on.
 Raw execution is still limited to **Max execute rows**; exceeding that limit
 raises an error and rolls the statement back, so nothing is saved and a retry
 is safe. Batched statements are the exception: `CALL { ... } IN TRANSACTIONS`

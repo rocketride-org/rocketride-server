@@ -104,7 +104,7 @@ def test_authoritative_overlay_checks_each_call_against_its_own_company(monkeypa
     node = 'nodes.authoritative_overlay'
     asked = []
 
-    def query_sec(concept, cik, filters, submission_cache):
+    def query_sec(concept, cik, filters, submission_cache, *, session=None):
         asked.append((cik, submission_cache))
         return [1.0]
 

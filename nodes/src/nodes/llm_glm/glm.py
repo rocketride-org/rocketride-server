@@ -30,8 +30,11 @@ hands its key and region to this chat, which talks to that region's Z.ai API.
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.provider_errors import first_use_error
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
 from openai import DefaultHttpxClient
+from openai import DefaultAsyncHttpxClient
 
 #: The Z.ai API of each region of the ``zai`` type; a connection with no region is International.
 GLM_URLS = {
@@ -68,12 +71,18 @@ class Chat(ChatBase):
             apikey (str): The key of the node's Z.ai connection, fetched by the IGlobal.
             region (str): The connection's region (``GLM_URLS``).
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client.
-        self._http_client = DefaultHttpxClient(trust_env=False)
+        self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+        # Its own async client as well, for the SDK's async calls, which reads nothing from the
+        # environment either; close() closes both clients
+        self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
 
         # Get the llm via the OpenAI-compatible client: one for every call,
         # each request binds its model and max_tokens; a stream asks for its
@@ -85,9 +94,34 @@ class Chat(ChatBase):
             temperature=0,
             stream_usage=True,
             http_client=self._http_client,
+            http_async_client=self._http_async_client,
             openai_proxy=None,
         )
+        # No organization, project or extra header from the engine's environment rides on the key
+        openai_ignores_the_environment(self._llm)
 
     def close(self) -> None:
-        """Close the chat's own HTTP client, and nothing another chat shares."""
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
         self._http_client.close()
+        close_async_client(self._http_async_client)
+
+    def map_exception(self, error: Exception) -> Exception:
+        """
+        Name what went wrong on a call in one sentence, and where to fix it.
+
+        The sentence is ``ai.common.provider_errors.first_use_error``'s: a
+        refused key, a model that does not exist, an unreachable / timed-out /
+        TLS-refused API, a rate limit, or any other answer named by its HTTP
+        status; every answer but a 401 adds the provider's own message,
+        sanitized; never a host, URL or key. It is asked for only after the
+        base's retries are spent. An error that is not an answer from the API
+        keeps the base's handling.
+
+        Args:
+            error: The exception the call raised.
+
+        Returns:
+            A ``ValueError`` with the sentence, caused by ``error``; else what
+            ``ChatBase.map_exception`` returns.
+        """
+        return first_use_error(error, 'GLM (Z.ai)', 'Z.ai') or super().map_exception(error)

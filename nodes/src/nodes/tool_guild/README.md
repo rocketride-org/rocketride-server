@@ -78,6 +78,12 @@ limit an agent that could repeatedly invoke the tool.
 Leave TLS verification enabled. Disable it only for a self-hosted Guild deployment using a
 self-signed certificate, since it otherwise verifies the server certificate for each request.
 
+The node verifies certificates against the system's certificate store and the bundled public
+CA list, so a self-hosted Guild behind a private CA that the system trusts works with
+verification on. Its HTTP session ignores proxy settings, `.netrc`, `REQUESTS_CA_BUNDLE` and
+`CURL_CA_BUNDLE` from the engine's environment (OpenSSL still honours `SSL_CERT_FILE` and
+`SSL_CERT_DIR` for the system store), and keeps no cookies between calls.
+
 ## Authentication
 
 Guild uses HTTP Basic authentication with a trigger API key: **API Key ID** is the username

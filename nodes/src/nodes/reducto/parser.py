@@ -316,13 +316,13 @@ class Parser:
                         import re
 
                         combined = re.sub(r'\n{3,}', '\n\n', combined)
-                        debug(f'Combined text: {combined}')
                     else:
                         combined = ''
                         debug('No text content found')
 
+                    # Sizes only: the text and the tables are a caller's document, never the engine log's
                     for i, table in enumerate(tables, 1):
-                        debug(f'\n--- Table {i} ---\n{table}')
+                        debug(f'Reducto Parser: table {i}: {len(table)} chars')
 
                     debug(f'Reducto Parser: Extracted {len(combined)} chars of text, {len(tables)} table(s)')
                     return combined, tables

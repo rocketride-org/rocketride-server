@@ -18,6 +18,32 @@
 	//		definitions (microsoft.authType selects the app or the signed-in user).
 	//
 	"propertyDefinitions": {
+		"outlook_mail.tenantId": {
+			"type": "string",
+			"title": "Tenant ID",
+			"description": "The Microsoft Entra tenant the app is registered in: its Directory (tenant) ID, or one of its domains such as contoso.onmicrosoft.com.",
+			"required": true
+		},
+		"outlook_mail.clientId": {
+			"type": "string",
+			"title": "Client ID",
+			"description": "The app registration's Application (client) ID.",
+			"required": true
+		},
+		"outlook_mail.clientSecret": {
+			"type": "string",
+			"title": "Client secret",
+			"description": "A client secret of the app registration: its Value, not its Secret ID.",
+			"secret": true,
+			"required": true
+		},
+		"outlook_mail.scopes": {
+			"type": "array",
+			"title": "Users",
+			"description": "The users a node may act as, by user principal name (alice@contoso.com): their mail, calendars and OneDrive. With none listed it reaches none. A node's Acting User must be spelled exactly as it is listed here: the match is letter for letter, while Microsoft ignores case.",
+			"item": { "name": "user", "type": "string", "title": "User (UPN)" },
+			"default": []
+		},
 		"outlook_mail.access": {
 			"type": "string",
 			"title": "Access level",
@@ -43,15 +69,20 @@
 	"properties": ["type", "microsoft.authType", "outlook_mail.access", "outlook_mail.allowHardDelete"],
 	//
 	// Optional:
-	//		The connection the app mode (authType "service") runs on: a keyring
-	//		connection of the shared "microsoft_users" type
-	//		(core/services.credentials.json), an Entra app's tenant, client ID and
-	//		secret, and the users (UPNs) it may act as. The node's Acting User is
-	//		the scope: the node refuses to start for any other user. The user mode
-	//		signs in itself and asks for no connection ("when").
+	//		The fields of this node's Microsoft 365 connection: the app
+	//		registration (its tenant, client ID and client secret) and the
+	//		users it may act as. They are this node's own fields, defined
+	//		above; beginGlobal reads them with
+	//		self.server.credentials('microsoft_users'). The Acting User must
+	//		be one of these users: the node refuses to start for any other.
+	//		"when": only the app mode (authType "service") asks for a
+	//		connection; the user mode signs in itself.
 	//
 	"credentials": {
 		"type": "microsoft_users",
+		"label": "Microsoft 365 users (app)",
+		"description": "Microsoft Graph as an app registered in a Microsoft Entra tenant, with a client secret: the mailboxes, calendars and OneDrive of the users listed. The app's application permissions (Mail.*, Calendars.*, Files.*, with admin consent) reach every user of its tenant; the connection narrows a node to the users it lists. The node signs in with the secret for a short-lived token.",
+		"properties": ["outlook_mail.tenantId", "outlook_mail.clientId", "outlook_mail.clientSecret", "outlook_mail.scopes"],
 		"when": { "authType": ["service"] },
 		"scopes": [{ "field": "userPrincipalName" }]
 	},

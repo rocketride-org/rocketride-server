@@ -67,6 +67,8 @@ def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_
     assert llm.kwargs['api_key'] == _KEY
     assert llm.kwargs['base_url'] == node_chat.MINIMAX_URLS['china']
     assert llm.kwargs['http_client'].is_closed, 'endGlobal closed the client'
+    async_client = llm.kwargs['http_async_client']
+    assert async_client.trust_env is False and async_client.is_closed, 'its own async client, closed with it'
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
@@ -76,6 +78,53 @@ def test_a_refused_fetch_fails_begin_global(monkeypatch):
 
     with pytest.raises(CredentialRefused, match='No connection is chosen'):
         node.beginGlobal()
+    assert _ChatOpenAI.built == []
+
+
+class _FailingChatOpenAI(_ChatOpenAI):
+    """Stand-in for a ``ChatOpenAI`` whose construction fails once it has been given the chat's clients."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        raise RuntimeError('the chat could not be built')
+
+
+def test_a_failed_start_closes_both_clients(monkeypatch):
+    """The chat fails to build after its clients exist: no endGlobal follows a failed start, so the chat closes them."""
+    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'region': 'china'}}))
+    monkeypatch.setattr(node_chat, 'ChatOpenAI', _FailingChatOpenAI)
+
+    with pytest.raises(RuntimeError, match='could not be built'):
+        node.beginGlobal()
+
+    (llm,) = _ChatOpenAI.built
+    assert llm.kwargs['http_client'].is_closed, 'the failed start left its client open'
+    assert llm.kwargs['http_async_client'].is_closed, 'the failed start left its async client open'
+
+
+def test_an_unknown_region_is_refused_in_words_before_any_client_is_built(monkeypatch):
+    """A region the node has no API for is refused by name, and no client is left behind: none was built."""
+    built = []
+    real_sync, real_async = node_chat.DefaultHttpxClient, node_chat.DefaultAsyncHttpxClient
+
+    def recorded(real):
+        """A client factory that keeps every client it builds."""
+
+        def build(**kwargs):
+            client = real(**kwargs)
+            built.append(client)
+            return client
+
+        return build
+
+    monkeypatch.setattr(node_chat, 'DefaultHttpxClient', recorded(real_sync))
+    monkeypatch.setattr(node_chat, 'DefaultAsyncHttpxClient', recorded(real_async))
+    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'region': 'atlantis'}}))
+
+    with pytest.raises(ValueError, match="region 'atlantis'"):
+        node.beginGlobal()
+
+    assert built == [], 'a client was built for a region with no API'
     assert _ChatOpenAI.built == []
 
 

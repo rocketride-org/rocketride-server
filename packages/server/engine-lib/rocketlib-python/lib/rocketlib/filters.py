@@ -238,19 +238,9 @@ class IEndpointBase:
     @property
     def server(self) -> NodeServer:
         """
-        Clients aimed at the egress proxy, for engine-level work such as a source's scan (plan §5).
+        The engine-level ``self.server``, for work such as a source's scan.
 
-        The same object as every node's ``self.server``: a client is built
-        from the credential's resolved value, which names its control, not
-        from anything about this endpoint::
-
-            # account: the credential's resolved value from the node's config
-            with self.server.http(account) as client:
-                listing = client.get('/v1/files').json()
-
-        A SELF-DRIVEN source (a scan, a listener) may ask for its credential
-        here: that is the control's own work, so the request names no
-        binding and the server answers it as engine-level work.
+        The same object every node without a credential of its own gets.
         """
         server = self.__dict__.get(_SERVER_KEY)
         if server is None:
@@ -606,22 +596,13 @@ class IGlobalBase:
     @property
     def server(self) -> NodeServer:
         """
-        Clients aimed at the egress proxy, and this caller's credential (plan §5).
+        This node's ``self.server``, bound to its credential when it has one.
 
-        ``beginGlobal`` is where a node builds its clients. A node whose
-        service declares ``credentials`` gets a server bound to its
-        credential's resolved value (``credential`` in its config, written by
-        the server), which names this IGlobal's control, so a client built
-        from it serves exactly that control::
-
-            def beginGlobal(self):
-                cred = self.server.credential()
-                self.client = OpenAI(
-                    base_url=cred.url, api_key='rr-egress', http_client=self.server.http(self.server.account)
-                )
-
-        The ``api_key`` is a placeholder: the proxy writes the real key in.
-        Any other node gets the shared, unbound ``node_server``.
+        A node whose service declares ``credentials`` gets a server bound to
+        its credential's resolved value (``credential`` in its config, written
+        by the server), which names this IGlobal's control; ``beginGlobal`` is
+        where it builds its clients and keeps them. Any other node gets the
+        shared, unbound ``node_server``.
         """
         # The server's value, read from the control's own config: the resolver
         # skips the key, so self.config never serves it
@@ -1758,15 +1739,13 @@ class IInstanceBase:
     @property
     def server(self) -> NodeServer:
         """
-        Clients aimed at the egress proxy (plan §5); build them in ``beginGlobal`` and keep them there.
+        The IGlobal's ``self.server``; build clients in ``beginGlobal`` and keep them there.
 
-        Everything the engine's own server offers answers through it, and
-        ``credentials(type)`` asks the server for this node's credential -
-        which a node calls in ``beginGlobal`` and keeps on the IGlobal. A
-        client made for one call is closed with it::
-
-            with self.server.http(self.server.account) as client:
-                answer = client.post('/v1/lookup', json={'q': text}).json()
+        Unlike the storage doors it names no binding: it is the IGlobal's,
+        bound to the node's credential when it has one, which names the
+        control. ``credentials(type)`` asks the server for this node's
+        credential, which a node calls in ``beginGlobal`` and keeps on the
+        IGlobal.
         """
         # The engine builds this object and only THEN binds its IGlobal
         # (python-instance.cpp), so a node that reads self.server in its own

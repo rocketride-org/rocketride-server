@@ -943,7 +943,7 @@ def http(monkeypatch):
         state['calls'].append((url, kw))
         return state['resp']
 
-    req.get = get
+    req.session_get = get
     monkeypatch.setitem(sys.modules, 'requests', req)
     return state
 

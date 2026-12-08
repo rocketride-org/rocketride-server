@@ -27,8 +27,10 @@ Slack tool node - global (shared) state.
 The resolved node config's incoming-webhook URL chooses the auth mode and
 builds the shared SlackClient in it:
 
-* webhook mode (a webhook URL is set): the client posts through the webhook;
-  the node uses no connection.
+* webhook mode (a webhook URL is set): the client posts through the webhook,
+  on an httpx client of the node's own built as bot mode's is (no proxy or
+  certificate setting from the environment, no cookies); the node uses no
+  connection.
 * bot mode (no webhook URL): the node holds no token. Its service declares a
   ``slack`` credential that applies only when no webhook URL is set
   (``"when": {"webhookUrl": [null]}``), and the node fetches its bot token
@@ -80,9 +82,10 @@ class IGlobal(IGlobalBase):
 
     _slack = None
     _web: Optional[httpx.Client] = None
+    _hook: Optional[httpx.Client] = None
 
     def _ensure_dependencies(self) -> None:
-        """Install the SDK this node's requirements name (the node reads no environment variable, R427)."""
+        """Declare the packages this node's requirements name (the node reads no environment variable)."""
         from depends import depends
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -98,12 +101,20 @@ class IGlobal(IGlobalBase):
                 where the connection was decided, so the server refused the fetch as not declared
                 (:data:`_SAVED_EMPTY` says what to do).
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         self._ensure_dependencies()
         from .slack_client import SlackClient
 
         webhook_url = _resolve_webhook_url(self.config)
         web = None
-        if not webhook_url:
+        hook = None
+        if webhook_url:
+            # The webhook URL is the secret (its path is the token): it is posted through the node's own
+            # client, which reads no proxy or certificate setting from the environment and keeps no cookie
+            hook = httpx.Client(trust_env=False, cookies=no_cookies())
+        else:
             try:
                 creds = self.server.credentials('slack')
             except Exception as e:
@@ -113,7 +124,10 @@ class IGlobal(IGlobalBase):
                     raise NoConnectionError(_SAVED_EMPTY) from e
                 raise
             web = httpx.Client(
-                trust_env=False, base_url=SLACK_API_BASE, headers={'Authorization': f'Bearer {creds.fields["token"]}'}
+                trust_env=False,
+                cookies=no_cookies(),
+                base_url=SLACK_API_BASE,
+                headers={'Authorization': f'Bearer {creds.fields["token"]}'},
             )
         try:
             self._slack = SlackClient(
@@ -121,16 +135,21 @@ class IGlobal(IGlobalBase):
                 {'webhookUrl': webhook_url},
                 self.IEndpoint.endpoint.bag,
                 web=web,
+                hook=hook,
             )
         except ValueError as e:
-            if web is not None:
-                web.close()
+            for client in (web, hook):
+                if client is not None:
+                    client.close()
             raise ValueError(f'tool_slack: {e}') from e
         self._web = web
+        self._hook = hook
 
     def endGlobal(self) -> None:
-        """Let the client go, and close the connection's HTTP client in bot mode."""
+        """Let the client go, and close the mode's HTTP client (the connection's, or the webhook's)."""
         web, self._web = self._web, None
+        hook, self._hook = self._hook, None
         self._slack = None
-        if web is not None:
-            web.close()
+        for client in (web, hook):
+            if client is not None:
+                client.close()

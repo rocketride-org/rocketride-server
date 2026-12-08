@@ -79,8 +79,10 @@ from .gateway import GatewayError, NoConnectionError
 from .gateway import NodeServer
 from .gateway import setNodeGateway
 from .credentials import BindingServer
+from .credentials import CREDENTIAL_GET
 from .credentials import Credential
 from .credentials import CredentialRefused
+from .credentials import CredentialUnavailable
 from .filters import BindingLogger
 from .filters import Caller
 from .filters import freeze_caller
@@ -130,8 +132,10 @@ __all__ = [
     'Caller',
     'ConfigError',
     'ConfigView',
+    'CREDENTIAL_GET',
     'Credential',
     'CredentialRefused',
+    'CredentialUnavailable',
     'configureLogger',
     'debug',
     'DEFAULT_MAX_COMPONENT',

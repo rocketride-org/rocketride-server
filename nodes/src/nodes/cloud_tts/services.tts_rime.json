@@ -75,6 +75,12 @@
 	//		maintained manually.
 	//
 	"propertyDefinitions": {
+		"tts_rime.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"tts_rime.coda.voice": {
 			"type": "string",
 			"title": "Speaker",
@@ -176,13 +182,17 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Rime with: a keyring connection
-	//		of the shared "rime" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The field of this node's Rime connection: its API key, the node's
+	//		own field defined above on the shared LLM API key definition. The
+	//		node reads it with self.server.credentials('rime') when the pipeline
+	//		starts.
 	//
-	"credentials": { "type": "rime" },
+	"credentials": {
+		"type": "rime",
+		"label": "Rime",
+		"description": "The Rime text-to-speech API, with an API key.",
+		"properties": ["tts_rime.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists

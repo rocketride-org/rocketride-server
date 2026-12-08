@@ -40,7 +40,10 @@ def _registered():
     for logical_type, _ in _NODES:
         definition = rocketlib.getServiceDefinition(logical_type)
         assert definition is not None, f'{logical_type} is not registered with the engine'
-        assert definition.get('credentials') == {'type': 'landing_ai'}, 'the engine reads another tree'
+        assert {k: v for k, v in definition.get('credentials').items() if k not in ('label', 'description')} == {
+            'type': 'landing_ai',
+            'properties': ['landing_ai.apikey', 'landing_ai.region'],
+        }, 'the engine reads another tree'
 
 
 def _convert(logical_type, config):
