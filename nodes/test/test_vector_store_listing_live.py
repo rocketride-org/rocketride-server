@@ -13,6 +13,7 @@ test_vector_store_writes_live.py, whose fixture it shares; set
 RR_REQUIRE_DB_TESTS=1 to fail instead of skip. Each test uses a unique table.
 """
 
+import os
 import types
 
 import pytest
@@ -292,7 +293,8 @@ def test_stats_tool_loads_the_control_row_for_a_reader_that_never_wrote(store_en
     # The provider the store was built with is the service's logical type (store_postgres registers as postgres)
     provider = store.node if store.node != 'rocketride' else 'rocketride_vector'
     # store_postgres opens the reader on the same connection (self.server) as the first store
-    connection = (store.server,) if store.node == 'postgres' else ()
+    # rocketride_vector opens it with the DSN the fixture delivered for the org database
+    connection = (store.server,) if store.node == 'postgres' else (os.environ['RR_TEST_PG_DSN'],)
     reader = type(store)(provider, _resolved(provider, _reader_config(store)), {}, *connection)
     try:
         assert (reader.modelName, reader.vectorSize) == ('', 0)

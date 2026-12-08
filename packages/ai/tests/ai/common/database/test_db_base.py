@@ -1606,3 +1606,39 @@ def test_write_questions_without_llm_does_not_raise_when_text_is_wired():
 
     assert fake_instance.text_written.startswith('No LLM is connected')
     assert fake_instance.table_written is None
+
+
+# ---------------------------------------------------------------------------
+# Lifecycle: one engine per caller, disposed of at the end
+# ---------------------------------------------------------------------------
+
+
+class _ConfiguredGlobal(_TestableGlobal):
+    """A global whose config is a plain attribute, so beginGlobal runs on a dict."""
+
+    config = None
+
+
+def test_begin_global_opens_one_engine_and_end_global_disposes_it():
+    """BeginGlobal opens the engine once; endGlobal disposes of it and drops it."""
+    iglobal = _ConfiguredGlobal.__new__(_ConfiguredGlobal)
+    iglobal.config = {'database': 'main', 'table': 'items'}
+    opened = []
+
+    def open_engine(params, **kwargs):
+        engine = create_engine('sqlite:///:memory:', poolclass=NullPool)
+        disposed = []
+        engine.dispose = lambda *a, **k: disposed.append(True)
+        opened.append((engine, disposed))
+        return engine
+
+    iglobal._open_engine = open_engine
+
+    iglobal.beginGlobal()
+    assert len(opened) == 1 and iglobal.engine is opened[0][0]
+
+    iglobal.endGlobal()
+    assert opened[0][1] == [True]
+    assert iglobal.engine is None
+    iglobal.endGlobal()
+    assert opened[0][1] == [True]

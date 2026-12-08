@@ -651,7 +651,10 @@ class TestRocketrideVectorE2E:
         # Step 2: the driver gets the resolved view the engine hands it: schema defaults applied, short names
         store_cls = _load_vector_store(monkeypatch)
         store = store_cls(
-            'rocketride_vector', _resolved('rocketride_vector', {'collection': VEC_TABLE, 'similarity': 'cosine'}), {}
+            'rocketride_vector',
+            _resolved('rocketride_vector', {'collection': VEC_TABLE, 'similarity': 'cosine'}),
+            {},
+            TEST_DSN,
         )
         yield store
 
@@ -843,7 +846,10 @@ class TestRocketrideVectorE2E:
         # Step 2: the driver on the resolved view the engine hands it
         store_cls = _load_vector_store(monkeypatch)
         store = store_cls(
-            'rocketride_vector', _resolved('rocketride_vector', {'collection': wide_table, 'similarity': 'cosine'}), {}
+            'rocketride_vector',
+            _resolved('rocketride_vector', {'collection': wide_table, 'similarity': 'cosine'}),
+            {},
+            TEST_DSN,
         )
         try:
             # Step 3: one dimension past the HNSW limit: the table is made, the index is not, and the node says why

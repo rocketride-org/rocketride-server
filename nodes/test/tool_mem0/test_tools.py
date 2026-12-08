@@ -86,16 +86,35 @@ def _ensure_requests() -> None:
     exc.HTTPError = type('HTTPError', (mod.RequestException,), {})
     mod.exceptions = exc
     mod.request = lambda *a, **k: None
+
+    class HTTPAdapter:
+        """Stand-in for requests' adapter: builds its pool manager at construction and points pools at a CA bundle."""
+
+        def __init__(self):
+            self.init_poolmanager(10, 10)
+
+        def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+            self.pool_kwargs = pool_kwargs
+
+        def cert_verify(self, conn, url, verify, cert):
+            conn.cert_reqs = 'CERT_REQUIRED'
+            conn.ca_certs = 'bundled-roots.pem'
+
+    adapters = types.ModuleType('requests.adapters')
+    adapters.HTTPAdapter = HTTPAdapter
+    mod.adapters = adapters
     sys.modules['requests'] = mod
     sys.modules['requests.exceptions'] = exc
+    sys.modules['requests.adapters'] = adapters
 
 
 def _ensure_tenacity() -> None:
     """Install a fresh ``tenacity`` stub — the retry layer is patched out in tests."""
     mod = types.ModuleType('tenacity')
     mod.Retrying = lambda **_kw: lambda fn, *a, **k: fn(*a, **k)
-    mod.stop_after_attempt = lambda *a, **k: None
-    mod.stop_after_delay = lambda *a, **k: None
+    # Stop conditions combine with |, as tenacity's do
+    mod.stop_after_attempt = lambda *a, **k: 0
+    mod.stop_after_delay = lambda *a, **k: 0
     mod.wait_exponential = lambda *a, **k: None
     mod.retry_if_exception = lambda *a, **k: None
     sys.modules['tenacity'] = mod
@@ -118,6 +137,7 @@ _CORE_STUBS = (
     'ai.common.utils',
     'requests',
     'requests.exceptions',
+    'requests.adapters',
     'tenacity',
 )
 _saved_core = {_name: sys.modules.get(_name) for _name in _CORE_STUBS}
@@ -137,6 +157,7 @@ try:
         _shape_add,
         _shape_results,
     )
+    from tool_mem0 import IGlobal as IGlobalMod  # noqa: E402
     from tool_mem0.IGlobal import IGlobal  # noqa: E402
 finally:
     for _name, _mod in _saved_core.items():
@@ -166,6 +187,7 @@ def _make_global(**overrides):
     glb = IGlobal()
     glb.api_key = overrides.pop('api_key', 'm0_test')
     glb.base_url = overrides.pop('base_url', 'https://api.mem0.ai')
+    glb.session = overrides.pop('session', 'the-session')
     glb.call_settings = {
         'user_id': 'alice',
         'agent_id': '',
@@ -185,10 +207,11 @@ def captured(monkeypatch):
     """Patch the HTTP layer (routed by URL) and make event polling instant."""
     state = {'calls': [], 'add': {}, 'event': {}, 'search': []}
 
-    def fake_request(method, url, headers, *, payload=None, params=None, **kw):
+    def fake_request(session, method, url, headers, *, payload=None, params=None, **kw):
         """Record the request and return the canned response routed by URL."""
         state['calls'].append(
             {
+                'session': session,
                 'method': method,
                 'url': url,
                 'headers': headers,
@@ -427,3 +450,92 @@ def test_one_control_serves_two_calls_with_their_own_scope_and_limit(captured):
 
     bodies = [call['payload'] for call in captured['calls']]
     assert [(p['user_id'], p['top_k']) for p in bodies] == [('alice', 10), ('bob', 3)]
+
+
+class _Response:
+    """A Mem0 answer with a JSON body and a success status."""
+
+    content = b'{}'
+
+    def __init__(self, body):
+        self._body = body
+
+    def raise_for_status(self):
+        """A success: nothing to raise."""
+
+    def json(self):
+        """The answer's body."""
+        return self._body
+
+
+def test_every_request_goes_through_the_session_opened_at_start(monkeypatch):
+    """The node's own request path: remember and recall send through the IGlobal's session, which endGlobal closes."""
+    sent = []
+
+    class _Cookies:
+        policy = None
+
+        def set_policy(self, policy):
+            self.policy = policy
+
+    class _Session:
+        """Stands in for requests.Session: answers by URL and records what was sent through it."""
+
+        trust_env = True
+        closed = False
+
+        def __init__(self):
+            self.cookies = _Cookies()
+            self.adapters = {}
+
+        def mount(self, prefix, adapter):
+            self.adapters[prefix] = adapter
+
+        def request(self, method, url, **kwargs):
+            sent.append((self, method, url))
+            return _Response([] if '/search/' in url else {'status': 'SUCCEEDED', 'results': []})
+
+        def close(self):
+            self.closed = True
+
+    def bypass(*_args, **_kwargs):
+        raise AssertionError('a request went around the session')
+
+    monkeypatch.setattr(IInstanceMod.requests, 'Session', _Session, raising=False)
+    monkeypatch.setattr(IInstanceMod.requests, 'request', bypass)
+    monkeypatch.setattr(IInstanceMod.time, 'sleep', lambda *a, **k: None)
+    glb = _make_global()
+    glb.config = types.SimpleNamespace(api_key=' m0_test ', base_url='https://api.mem0.ai/')
+    glb.beginGlobal()
+    session = glb.session
+    assert session.trust_env is False
+    assert session.cookies.policy.allowed_domains() == ()
+    assert isinstance(session.adapters['https://'], IGlobalMod._SystemTrustAdapter)
+
+    inst = _instance(glb)
+    inst.remember({'content': 'likes tea'})
+    inst.recall({'query': 'tea'})
+
+    assert [(owner, method, url) for owner, method, url in sent] == [
+        (session, 'POST', 'https://api.mem0.ai/v1/memories/'),
+        (session, 'POST', 'https://api.mem0.ai/v1/memories/search/'),
+    ]
+
+    glb.endGlobal()
+    assert session.closed is True
+    assert glb.session is None
+
+
+def test_a_self_hosted_server_is_checked_against_the_system_trust_store():
+    """Every HTTPS pool gets the system's default context, checking stays on, and no CA bundle is loaded into it."""
+    import ssl
+
+    adapter = IGlobalMod._SystemTrustAdapter()
+    context = adapter.pool_kwargs['ssl_context']
+    assert isinstance(context, ssl.SSLContext)
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname is True
+
+    conn = types.SimpleNamespace(cert_reqs=None, ca_certs=None, ca_cert_dir=None)
+    adapter.cert_verify(conn, 'https://mem0.internal.example/v1/memories/', True, None)
+    assert (conn.cert_reqs, conn.ca_certs, conn.ca_cert_dir) == ('CERT_REQUIRED', None, None)

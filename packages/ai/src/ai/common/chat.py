@@ -23,6 +23,7 @@ ONE object built from the environment and binds the call's values onto it per
 request (``ChatBase.bound_llm``).
 """
 
+import ssl
 import time
 import json
 import threading
@@ -202,6 +203,10 @@ class ChatBase:
     # The driver's LangChain object, built from the environment; None for a
     # driver that talks to its provider's SDK directly
     _llm: Any = None
+
+    # The HTTP client the raw ``openai`` client sends through when the driver
+    # keeps no ``_http_client`` of its own; built on first use, closed by close()
+    _raw_http_client: Any = None
 
     # The call shape of a node that keeps its model leaves as config; None
     # when they are per-call parameters (the call then comes from LLMBase)
@@ -416,6 +421,12 @@ class ChatBase:
         client gets ``KEYLESS_API_KEY``: never None, which the SDK would replace
         with OPENAI_API_KEY. None for a driver without a base URL (plain OpenAI,
         Anthropic) or without the ``openai`` SDK.
+
+        The client sends through the driver's own ``_http_client`` when it has
+        one, so the driver's close() closes it with everything else; otherwise
+        through one client of the chat's own, closed by ``ChatBase.close``,
+        that checks the server against the system's trust store. Either way it
+        reads no proxy, CA or ``.netrc`` from the environment.
         """
         llm = self._llm_for()
         base_url = getattr(llm, 'openai_api_base', None)
@@ -428,15 +439,33 @@ class ChatBase:
 
         def build() -> Any:
             try:
-                from openai import OpenAI
+                from openai import DefaultHttpxClient, OpenAI
 
-                return OpenAI(api_key=api_key, base_url=str(base_url))
+                # Runs under the keyed cache lock, so the chat builds its own client once. A base
+                # URL can name the user's own server, so it is checked against the system's trust store
+                http_client = getattr(self, '_http_client', None)
+                if http_client is None:
+                    if self._raw_http_client is None:
+                        self._raw_http_client = DefaultHttpxClient(trust_env=False, verify=ssl.create_default_context())
+                    http_client = self._raw_http_client
+                return OpenAI(api_key=api_key, base_url=str(base_url), http_client=http_client)
             except Exception as e:  # openai SDK missing / bad client → fall back to generic stream
                 debug(f'    Native reasoning stream unavailable: {type(e).__name__}: {e}')
                 return False
 
         client = self._keyed_handle(('raw_openai', str(base_url)), build)
         return client or None
+
+    def close(self) -> None:
+        """
+        Close the HTTP client this chat built for its raw ``openai`` client, if any.
+
+        A driver with its own clients overrides this to close them; a driver
+        that keeps an ``_http_client`` never gets a client built here.
+        """
+        client, self._raw_http_client = self._raw_http_client, None
+        if client is not None:
+            client.close()
 
     def getTotalTokens(self) -> int:
         """

@@ -219,10 +219,10 @@ class PipedriveToolsBase:
     # -- requests ---------------------------------------------------------
 
     def _call(self, method: str, path: str, **kwargs: Any) -> Any:
-        return call(self._token(), method, path, base_url=self._base(), **kwargs)
+        return call(self._token(), method, path, session=self.IGlobal.session, base_url=self._base(), **kwargs)
 
     def _call_envelope(self, method: str, path: str, **kwargs: Any) -> Any:
-        return call_envelope(self._token(), method, path, base_url=self._base(), **kwargs)
+        return call_envelope(self._token(), method, path, session=self.IGlobal.session, base_url=self._base(), **kwargs)
 
     def _call_envelope_v2(self, method: str, path: str, **kwargs: Any) -> Any:
         """Same as :meth:`_call_envelope` but against ``/api/v2``.
@@ -231,7 +231,9 @@ class PipedriveToolsBase:
         routes normally — a blanket swap would break the many endpoints that have
         no v2 equivalent yet.
         """
-        return call_envelope(self._token(), method, path, base_url=self._base_v2(), **kwargs)
+        return call_envelope(
+            self._token(), method, path, session=self.IGlobal.session, base_url=self._base_v2(), **kwargs
+        )
 
     def _list(self, path: str, args: dict, cleaner, *, extra: dict | None = None, max_limit: int = MAX_LIMIT) -> dict:
         """GET a collection with offset pagination and return cleaned items + cursor."""

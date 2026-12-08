@@ -94,7 +94,7 @@ def test_an_arn_without_a_provider_is_refused_in_our_words_before_anything_is_bu
         _object_for(chat, {'customModel': _PROVISIONED, 'modelOutputTokens': 1024})
 
     assert str(refused.value) == module.NO_PROVIDER_FOR_ARN
-    assert chat._clients == {}, 'no client was built'
+    assert not chat._keyed, 'no model object was built'
 
 
 def test_the_client_alone_cannot_word_an_arn_without_a_provider():
@@ -130,7 +130,7 @@ def test_an_imported_openai_model_is_refused_in_our_words_before_anything_is_bui
     # No model id is named: the node prefixes a bare id with the Region's group (us., eu., apac.), and AWS does not
     # serve every GPT-OSS id under every prefix, so a named id could be one the node cannot call (F64)
     assert 'gpt-oss-' not in module.IMPORTED_GPT_OSS
-    assert chat._clients == {}, 'no client was built'
+    assert not chat._keyed, 'no model object was built'
 
 
 @pytest.mark.parametrize(

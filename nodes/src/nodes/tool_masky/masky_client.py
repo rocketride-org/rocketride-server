@@ -35,6 +35,7 @@ message or a log line.
 from __future__ import annotations
 
 import urllib.parse
+from http.cookiejar import DefaultCookiePolicy
 from typing import Any, Dict, List, Optional
 
 from .masky_core import MASKY_BASE_URL, MAX_DOWNLOAD_BYTES, MaskyError, error_for_status, with_retries
@@ -53,14 +54,28 @@ def normalize_base_url(base_url: str) -> str:
 class MaskyClient:
     """Thin wrapper over the Masky REST API."""
 
-    def __init__(self, api_key: str, *, base_url: str = MASKY_BASE_URL, timeout: float = 30) -> None:  # noqa: D107
+    def __init__(self, api_key: str, *, base_url: str = MASKY_BASE_URL, timeout: float = 30) -> None:
+        """Keep the key and endpoint and open the one HTTP session every request of this client goes through.
+
+        The session carries no credential (each request adds its own header, so a
+        download sends none), keeps no cookie, and ignores the engine's
+        environment, so what the key is sent with and where it goes come from
+        this client alone.
+        """
+        import requests  # deferred: installed by load_depends in beginGlobal
+
         self._api_key = api_key
         self._base_url = normalize_base_url(base_url)
         self._timeout = timeout
+        self._session = requests.Session()
+        self._session.trust_env = False
+        # Nothing one call is sent reaches the next, the unauthenticated calls included
+        self._session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
 
     def close(self) -> None:
-        """Drop the API key so it does not outlive the pipeline run."""
+        """Drop the API key so it does not outlive the pipeline run, and close the HTTP session."""
         self._api_key = ''
+        self._session.close()
 
     # ------------------------------------------------------------------
     # Transport
@@ -73,7 +88,7 @@ class MaskyClient:
         if auth:
             headers['Authorization'] = f'Bearer {self._api_key}'
         try:
-            return requests.request(
+            return self._session.request(
                 method,
                 f'{self._base_url}{path}',
                 headers=headers,
@@ -141,7 +156,7 @@ class MaskyClient:
 
         def send() -> Any:  # noqa: ANN401
             try:
-                return requests.get(url, stream=True, timeout=self._timeout * 4)
+                return self._session.get(url, stream=True, timeout=self._timeout * 4)
             except requests.RequestException as e:
                 raise MaskyError(f'Could not download the rendered media ({type(e).__name__}).') from None
 
@@ -225,7 +240,7 @@ class MaskyClient:
         import requests  # deferred: installed by load_depends in beginGlobal
 
         try:
-            resp = requests.get(
+            resp = self._session.get(
                 f'{self._base_url}/videos/pricing', headers={'Accept': 'application/json'}, timeout=timeout
             )
         except requests.RequestException as e:

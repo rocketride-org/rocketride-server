@@ -1907,6 +1907,32 @@ def test_a_branch_the_remote_refuses_fails_the_push(auth: str) -> None:
     assert wrapper.push(remote='origin') == {'remote': 'origin', 'branch': 'main', 'status': 'pushed'}
 
 
+def test_end_global_lets_go_of_the_credentials() -> None:
+    """Once the node ends, its IGlobal holds no token, SSH key or passphrase."""
+    # Step 1: a token configuration and an SSH one, as beginGlobal reads them
+    glb = type('_Global', (IGlobal,), {'config': None})()
+    glb.config = _Cfg(repoPath='', authType='token', username='u', token='t0ken', sshKey='KEY', sshPassphrase='pw')
+    glb.beginGlobal()
+    assert (glb.token, glb.ssh_key, glb.ssh_passphrase) == ('t0ken', 'KEY', 'pw')
+
+    # Step 2: endGlobal clears every secret
+    glb.endGlobal()
+    assert (glb.token, glb.ssh_key, glb.ssh_passphrase) == ('', '', '')
+
+
+def test_end_global_lets_go_of_a_repository_url_that_carries_a_token() -> None:
+    """A remote URL with a user name and token in it is a credential too: endGlobal clears it and the user name."""
+    glb = type('_Global', (IGlobal,), {'config': None})()
+    glb.config = _Cfg(
+        repoPath='https://user:t0ken@example.com/org/repo.git', authType='token', username='user', token='t0ken'
+    )
+    glb.beginGlobal()
+    assert glb.repo_path == 'https://user:t0ken@example.com/org/repo.git'
+
+    glb.endGlobal()
+    assert (glb.repo_path, glb.username, glb.token) == ('', '', '')
+
+
 def test_the_node_passes_its_lints() -> None:
     """The node lint finds nothing: nothing is released in flush or close, and no state key lacks the provider."""
     script = Path(__file__).resolve().parents[3] / 'scripts' / 'lint-node-code.py'
