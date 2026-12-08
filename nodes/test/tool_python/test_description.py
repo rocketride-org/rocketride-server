@@ -34,3 +34,9 @@ def test_description_lists_every_withheld_name(monkeypatch):
 def test_description_says_an_unoffered_name_raises(monkeypatch):
     text = _description(monkeypatch)
     assert 'raises an error that says what to use instead' in text
+
+
+def test_description_says_type_takes_one_argument(monkeypatch):
+    text = _description(monkeypatch)
+    assert 'type() takes one argument' in text
+    assert 'class statement' in text

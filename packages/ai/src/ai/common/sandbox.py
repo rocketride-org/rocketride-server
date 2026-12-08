@@ -30,7 +30,8 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
    to inject runtime guard calls that prevent attribute/item access escapes.
 
 2. **Safe builtins** — RestrictedPython's ``safe_builtins`` replaces the full
-   ``__builtins__``, removing dangerous functions by default.
+   ``__builtins__``, removing dangerous functions by default. Its ``type``
+   takes one argument only (``_OneArgumentType``).
 
 3. **Allowlist-only ``__import__``** — a gated ``__import__`` is injected that
    only permits modules explicitly listed in ``allowed_modules``.  Everything
@@ -194,8 +195,8 @@ _MODULE_NAMES: Dict[str, FrozenSet[str]] = {
         'Field FrozenInstanceError InitVar KW_ONLY MISSING asdict astuple field fields is_dataclass replace'
     ),
     'enum': _names(
-        'CONFORM CONTINUOUS EJECT Enum EnumCheck EnumDict EnumMeta EnumType Flag FlagBoundary IntEnum IntFlag KEEP '
-        'NAMED_FLAGS ReprEnum STRICT StrEnum UNIQUE auto member nonmember property unique verify'
+        'CONFORM CONTINUOUS EJECT Enum EnumCheck EnumDict Flag FlagBoundary IntEnum IntFlag KEEP NAMED_FLAGS '
+        'ReprEnum STRICT StrEnum UNIQUE auto member nonmember property unique verify'
     ),
     'typing': _names(
         'AbstractSet Annotated Any AnyStr AsyncContextManager AsyncGenerator AsyncIterable AsyncIterator Awaitable '
@@ -302,6 +303,14 @@ _WITHHELD: Dict[str, tuple] = {
     'enum.global_enum_repr': _SHARED_STATE,
     'enum.global_flag_repr': _SHARED_STATE,
     'enum.global_str': _SHARED_STATE,
+    'enum.EnumType': (
+        'a class that creates classes',
+        "derive from enum.Enum in a class statement, or call enum.Enum('Name', 'A B'), instead",
+    ),
+    'enum.EnumMeta': (
+        'a class that creates classes',
+        "derive from enum.Enum in a class statement, or call enum.Enum('Name', 'A B'), instead",
+    ),
 }
 
 
@@ -347,9 +356,47 @@ _EXTRA_SAFE_BUILTINS = frozenset(
         'set',
         'sum',
         'super',
-        'type',
     }
 )
+
+# ── The sandbox's type() ───────────────────────────────────────────────────
+# One argument only: type(x) returns x's type as Python's does. Creating a
+# class with type(name, bases, dict) is refused. type() of a class gives this
+# same one-argument type, never a class that creates classes, so
+# type(int) is type still holds. isinstance(x, type) and issubclass(c, type)
+# still ask about real classes.
+_TYPE_ONE_ARGUMENT = (
+    'type() takes one argument in the sandbox; to define a class use a class statement, '
+    'collections.namedtuple or typing.NamedTuple instead.'
+)
+_CLASS_THAT_CREATES_CLASSES = (
+    'A class that creates classes is not available in the sandbox; use a class statement instead.'
+)
+
+
+def _is_metaclass(value: Any) -> bool:
+    """Whether *value* is a class whose instances are classes (type and its subclasses)."""
+    return isinstance(value, type) and issubclass(value, type)
+
+
+class _OneArgumentTypeMeta(type):
+    """Lets ``isinstance(x, type)`` and ``issubclass(c, type)`` in a script ask about real classes."""
+
+    def __instancecheck__(cls, obj: Any) -> bool:
+        return isinstance(obj, type)
+
+    def __subclasscheck__(cls, sub: Any) -> bool:
+        return isinstance(sub, type) and issubclass(sub, type)
+
+
+class _OneArgumentType(metaclass=_OneArgumentTypeMeta):
+    """The sandbox's ``type``: ``type(x)`` only."""
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Any:
+        if len(args) != 1 or kwargs:
+            raise TypeError(_TYPE_ONE_ARGUMENT)
+        found = type(args[0])
+        return _OneArgumentType if _is_metaclass(found) else found
 
 
 _INPLACE_OPS = {
@@ -389,11 +436,13 @@ def _module_allowed(module: ModuleType, granted: FrozenSet[str], parent: Any = N
 
 
 def _checked(value: Any, granted: FrozenSet[str], error: type, parent: Any = None, attr: str = '') -> Any:
-    """Return *value*, or raise *error* when it is the builtins or a module the script may not import."""
+    """Return *value*, or raise *error* when it is the builtins, a module the script may not import, or a metaclass."""
     if value is builtins or value is _BUILTINS_DICT:
         raise error('The builtins are not available in the sandbox')
     if isinstance(value, ModuleType) and not _module_allowed(value, granted, parent, attr):
         raise error(f"Module '{getattr(value, '__name__', '?')}' is not available in the sandbox")
+    if _is_metaclass(value):
+        raise error(_CLASS_THAT_CREATES_CLASSES)
     return value
 
 
@@ -487,6 +536,7 @@ def execute_sandboxed(
 
     for _name in _EXTRA_SAFE_BUILTINS:
         sandbox_builtins[_name] = getattr(_builtins, _name)
+    sandbox_builtins['type'] = _OneArgumentType
 
     # ── 2. Inject allowlist-only __import__ ────────────────────────────
     original_import = __builtins__.__import__ if hasattr(__builtins__, '__import__') else __import__

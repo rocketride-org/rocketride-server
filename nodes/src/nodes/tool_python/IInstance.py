@@ -73,6 +73,8 @@ class IInstance(IInstanceBase):
             f'Not available even from the allowed modules: {", ".join(sorted(_WITHHELD))}. '
             f'Reading a name a default module does not offer, these included, raises an error that says '
             f'what to use instead. '
+            f'type() takes one argument in the sandbox; to define a class use a class statement, '
+            f'collections.namedtuple or typing.NamedTuple. '
             f'The sandbox has no network, filesystem or subprocess access beyond what the allowed imports provide. '
             f'For web requests use the HTTP request tool (tool_http_request node) if it is connected. '
             f'For code that needs network access or extra packages use the Daytona tool (tool_daytona node) if it is connected.'

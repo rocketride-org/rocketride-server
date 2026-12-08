@@ -337,6 +337,8 @@ _WITHHELD_NAMES = {
     'enum.global_enum_repr': _SHARED,
     'enum.global_flag_repr': _SHARED,
     'enum.global_str': _SHARED,
+    'enum.EnumType': 'enum.Enum',
+    'enum.EnumMeta': 'enum.Enum',
 }
 
 
@@ -409,6 +411,96 @@ def test_every_withheld_name_is_off_its_list_and_tested():
 )
 def test_what_to_use_instead_still_runs(code, expected):
     """Each alternative a refusal names works in the sandbox."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+# ---------------------------------------------------------------------------
+# The sandbox's type(): one argument only, and never a class that creates classes
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('result = [type(1) is int, type("s") == str, type([]) in (list, dict)]', [True, True, True]),
+        ('result = [isinstance(type(1), type), isinstance(1, type), issubclass(int, type)]', [True, False, False]),
+        ('result = [isinstance(x, (int, float)) for x in [1, 2.0, "a"]]', [True, True, False]),
+        ('import collections\nresult = type(collections.Counter("ab")) is collections.Counter', True),
+        (
+            'result = [type(int) is type, type(type) is type, [type(v) is type for v in [1, int]]]',
+            [True, True, [False, True]],
+        ),
+    ],
+)
+def test_type_with_one_argument_still_returns_the_type(code, expected):
+    """``type(x)`` returns x's type, and ``isinstance(x, type)`` still asks whether x is a class."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+def test_type_with_three_arguments_is_refused_with_what_to_use_instead():
+    """The three-argument form of ``type()`` is refused, and the refusal names a class statement."""
+    out = execute_sandboxed('A = type("A", (), {"x": 1})\nresult = 1')
+    assert _refused(out)
+    assert 'type() takes one argument in the sandbox' in out['stderr']
+    assert 'class statement' in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'code',
+    [
+        'result = repr(type(int)("A", (), {}))',
+        'result = repr(type(type(1))("A", (), {}))',
+        'import collections.abc\nresult = repr(type(collections.abc.Mapping)("A", (), {}))',
+    ],
+)
+def test_type_of_a_class_creates_no_class(code):
+    """``type()`` of a class is the sandbox's own one-argument ``type``, so it creates no class."""
+    out = execute_sandboxed(code)
+    assert _refused(out)
+    assert 'type() takes one argument in the sandbox' in out['stderr']
+
+
+def test_class_derived_from_type_creates_no_class():
+    """A class statement deriving from the sandbox's ``type`` gives no way to create classes."""
+    out = execute_sandboxed('class M(type):\n    pass\nA = M("A", (), {"x": 3})\nresult = 1')
+    assert _refused(out)
+    assert 'type() takes one argument in the sandbox' in out['stderr']
+
+
+def test_class_built_for_a_class_generator_is_refused():
+    """A class with a hand-built field table cannot be built, and the dataclass generators stay withheld."""
+    code = (
+        'import dataclasses\n'
+        'Base = type("Base", (), {"__dataclass_fields__": {}})\n'
+        'P = dataclasses.make_dataclass("P", [("y", int)], bases=(Base,))\n'
+        'result = 1'
+    )
+    out = execute_sandboxed(code)
+    assert _refused(out)
+    assert 'type() takes one argument in the sandbox' in out['stderr']
+    assert _refused(execute_sandboxed('import dataclasses\nresult = repr(dataclasses.make_dataclass)'))
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        (
+            'class A:\n    x = 1\n    def f(self):\n        return self.x + 1\n'
+            'class B(A):\n    x = 5\nresult = [A().f(), B().f(), isinstance(B(), A)]',
+            [2, 6, True],
+        ),
+        ('from collections import namedtuple\nP = namedtuple("P", "x y")\nresult = P(1, 2).y', 2),
+        ('from typing import NamedTuple\nP = NamedTuple("P", [("x", int)])\nresult = P(4).x', 4),
+        ('import enum\nclass Color(enum.Enum):\n    RED = 1\nresult = Color.RED.value', 1),
+        ('import enum\nColor = enum.Enum("Color", "RED GREEN")\nresult = Color.GREEN.value', 2),
+    ],
+)
+def test_class_statement_namedtuple_and_enum_still_define_classes(code, expected):
+    """What the type() and metaclass refusals point to works in the sandbox."""
     out = execute_sandboxed(code)
     assert out['exit_code'] == 0, out['stderr']
     assert out['result'] == expected

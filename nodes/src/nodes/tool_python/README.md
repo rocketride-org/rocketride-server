@@ -40,7 +40,7 @@ The node uses RestrictedPython's restricted compiler and safe builtins. A tool c
 
 ### Names the sandbox does not offer
 
-Each default module offers only the names a script needs, and no module object the script could not import itself. Reading a name a default module does not offer raises an error that says what to use instead; such a read used to return `None`. Only `collections.abc` and `json.decoder` import among the default modules' submodules. These public names are withheld, and a script that used them now fails:
+Each default module offers only the names a script needs, and no module object the script could not import itself. Reading a name a default module does not offer raises an error that says what to use instead; such a read used to return `None`. Only `collections.abc` and `json.decoder` import among the default modules' submodules. The sandbox's `type()` takes one argument: `type(x)` returns the type as before (for a class, the sandbox's own `type`, so `type(int) is type` holds), and `isinstance(x, type)` still asks whether `x` is a class. These public names and forms are withheld, and a script that used them now fails:
 
 | Name | Use instead |
 |---|---|
@@ -53,6 +53,8 @@ Each default module offers only the names a script needs, and no module object t
 | `csv.register_dialect`, `csv.unregister_dialect` | dialect options passed to `csv.reader` or `csv.writer` |
 | `calendar.setfirstweekday` | `firstweekday` passed to `calendar.Calendar` or `calendar.TextCalendar` |
 | `calendar.LocaleTextCalendar`, `calendar.LocaleHTMLCalendar` | `calendar.TextCalendar`, `calendar.HTMLCalendar` |
+| `enum.EnumType`, `enum.EnumMeta` | a class statement deriving from `enum.Enum`, or `enum.Enum('Name', 'A B')` |
+| `type(name, bases, dict)` (the three-argument form) | a class statement, `collections.namedtuple` or `typing.NamedTuple` |
 | `copy.dispatch_table`, `csv.field_size_limit`, `enum.global_enum`, `enum.global_enum_repr`, `enum.global_flag_repr`, `enum.global_str`, `typing.clear_overloads` | not available: each changes state shared by the whole process |
 
 ## Upstream docs
