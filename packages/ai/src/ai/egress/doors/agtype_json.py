@@ -291,6 +291,7 @@ class _Out:
 
     __slots__ = (
         '_pieces',
+        '_pending',
         '_chunks',
         '_gathered',
         'length',
@@ -309,6 +310,8 @@ class _Out:
 
     def __init__(self, grow: Callable[[int], None], room: int, over: Callable[[], Exception]) -> None:
         self._pieces: List[str] = []
+        # The characters of the pieces not yet joined into a chunk
+        self._pending = 0
         self._chunks: List[str] = []
         # The chunks before this one were gathered (:meth:`_gather`)
         self._gathered = 0
@@ -363,16 +366,22 @@ class _Out:
 
     def add(self, piece: str) -> None:
         """Write a piece; past what was planned, plan a quarter more first, at the row's widest; past the reply cap, refuse."""
-        self.length += len(piece)
+        size = len(piece)
+        self.length += size
         if self.length > self._planned:
             self.plan(max(self.length - self._planned, self._planned // 4, 64 * 1024), (self._kind, self._encoded))
         if self.length > self._room:
             raise self._past_room()
+        # Joined by their characters too, never by their count only: a wrap's split copies at most _GATHERED
+        # characters, and a longer piece is a chunk of its own, which a split never copies (a map starts between
+        # pieces, so a cut in it lands at its edge)
+        if self._pending + size > _GATHERED:
+            self._flush()
         pieces = self._pieces
         pieces.append(piece)
-        if len(pieces) >= _PIECES:
-            self._chunks.append(''.join(pieces))
-            pieces.clear()
+        self._pending += size
+        if len(pieces) >= _PIECES or self._pending > _GATHERED:
+            self._flush()
 
     def _past_room(self) -> Exception:
         """What passing the reply cap raises: the cap's refusal, or :class:`Fallback` while the value is tentative."""
@@ -382,6 +391,7 @@ class _Out:
         if self._pieces:
             self._chunks.append(''.join(self._pieces))
             self._pieces.clear()
+            self._pending = 0
 
     def insert(self, at: int, piece: str) -> None:
         """Write ``piece`` at character ``at`` of what is written (an object's ``$object`` wrap, found at its close)."""

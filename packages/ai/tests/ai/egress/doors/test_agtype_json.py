@@ -340,14 +340,15 @@ def test_a_value_whose_text_passes_the_room_but_whose_reply_fits_is_answered():
 )
 def test_a_value_of_long_runs_checks_the_deadline_between_its_runs(text):
     # One run token holds up to 8,193 numbers (or 513 pairs), and the deadline was checked every 1,024 tokens: a list
-    # of 100,000 numbers made 15 tokens and was never checked. A run now counts each number (or pair) it holds, so the
-    # deadline is checked at least once a run of numbers, and once every 1,024 pairs
+    # of 100,000 numbers made 15 tokens and was never checked. A run now counts each number (or pair) it holds, so two
+    # checks are never more than 1,024 counted apart plus one run: at least 100,000 / (1,024 + the longest run) checks
     checks: List[int] = []
     agtype_json.row_json(
         ['c'], [text], grow=lambda more: None, room=MAX_RESULT_BYTES, over=graph._over_bytes,
         bound=graph._text_bound, check=lambda: checks.append(1),
     )  # fmt: skip
-    least = 100_000 // (agtype_json._RUN + 1) if text.startswith('[') else 100_000 // 1024 - 1
+    longest = (agtype_json._RUN if text.startswith('[') else agtype_json._PAIR_RUN) + 1
+    least = 100_000 // (agtype_json._CHECK_EVERY + longest + 1)
     assert len(checks) >= least, (len(checks), least)
 
 
@@ -486,6 +487,114 @@ def test_each_wrap_walks_only_the_chunks_its_own_map_was_written_in(monkeypatch,
     once, twice = walk(5000), walk(10000)
     print(f'{shape}: {once} chunks walked for 5,000 maps, {twice} for 10,000; one wrap {worst[0]} of {worst[1]}')
     assert twice <= 2.2 * once, (shape, once, twice)
+
+
+def test_the_wraps_after_a_long_string_never_copy_the_string_again(monkeypatch):
+    # The pending pieces were joined into a chunk by their count only, so a long string and the deep nest of tag maps
+    # after it shared one chunk, and each map's wrap split that chunk again, copying the string each time (200 wraps
+    # after a 2 MiB string copied about 420 million characters). The pieces are now joined at _GATHERED characters too
+    # and a longer piece is a chunk of its own, which a wrap never copies (a map starts between pieces): a split copies
+    # at most _GATHERED characters, and the reply is the old path's bytes
+    depth = 200
+    text = '["' + 'x' * (2 * 1024 * 1024) + '", ' + '{"$date": ' * depth + '1' + '}' * depth + ']'
+    copied = [0, 0]
+
+    class Counted(agtype_json._Out):
+        """The writer's output, the characters each wrap's split copies counted (a cut at a chunk's edge copies none)."""
+
+        __slots__ = ()
+
+        def insert(self, at: int, piece: str) -> None:
+            self._flush()
+            offset = self.length
+            for chunk in reversed(self._chunks):
+                offset -= len(chunk)
+                if offset <= at:
+                    if 0 < at - offset < len(chunk):
+                        copied[0] += len(chunk)
+                        copied[1] = max(copied[1], len(chunk))
+                    break
+            super().insert(at, piece)
+
+    monkeypatch.setattr(agtype_json, '_Out', Counted)
+    fast = _fast(['c'], [text])
+    print(f'{copied[0]} characters copied by {depth} wraps, at most {copied[1]} by one')
+    assert isinstance(fast, RawJSON)
+    assert copied[1] <= agtype_json._GATHERED, copied
+    assert copied[0] <= depth * agtype_json._GATHERED, copied
+    assert _old(['c'], [text]) == ('reply', bytes(fast))
+
+
+def test_a_value_read_again_as_annotated_after_its_chunks_were_gathered_is_the_old_paths_bytes(monkeypatch):
+    # An annotated value whose plain pass wrapped enough tag maps to gather its chunks (about 85 wraps make 256
+    # chunks) is cut back to where it began, inside what was gathered, and read again; the columns before and after
+    # it gather too. The cut leaves the gathered mark within the chunks kept, and the row is the old path's bytes
+    maps = ', '.join(['{"$date": 1}'] * 200)
+    columns, values = ['a', 'b', 'c'], ['[' + maps + ']', '[' + maps + ', 1::numeric]', '[' + maps + ']']
+    gathers, cuts = [0], [0]
+
+    class Counted(agtype_json._Out):
+        """The writer's output, its gatherings counted and each cut checked against its gathered mark."""
+
+        __slots__ = ()
+
+        def _gather(self) -> None:
+            gathers[0] += 1
+            super()._gather()
+
+        def truncate(self, at: int) -> None:
+            assert gathers[0], 'nothing was gathered before the cut'
+            super().truncate(at)
+            cuts[0] += 1
+            assert self._gathered <= len(self._chunks), (self._gathered, len(self._chunks))
+
+    monkeypatch.setattr(agtype_json, '_Out', Counted)
+    fast = _fast(columns, values)
+    assert isinstance(fast, RawJSON)
+    assert cuts == [1] and gathers[0] >= 3, (cuts, gathers)
+    assert _old(columns, values) == ('reply', bytes(fast))
+
+
+@pytest.mark.parametrize('refusal', ['too large to shape', 'a wait that ran out'])
+def test_a_split_in_gathered_chunks_is_reserved_first_and_its_refusal_gives_the_rows_reservation_back(
+    monkeypatch, refusal
+):
+    # One tag map around many: its own wrap splits a chunk gathered while the many were written, which keeps two more
+    # strs to the row's end, so they are asked for first (2 * _CHUNK_BYTES). Refused there, the writer's row is
+    # dropped, all it was granted is given back in one step (all but a byte), and the old path answers the row
+    text = '{"$date": ' + _tag_maps(200) + '}'
+    step = 2 * agtype_json._CHUNK_BYTES
+    asked: List[int] = []
+    row = agtype_json.row_json(
+        ['c'], [text], grow=asked.append, room=MAX_RESULT_BYTES, over=graph._over_bytes, bound=graph._text_bound
+    )
+    assert step in asked, asked
+    old = _old(['c'], [text])
+    assert old == ('reply', bytes(row))
+
+    calls: List[Tuple[int, int]] = []
+
+    def shaping(bound: int, kept: int, cost: int) -> None:
+        calls.append((bound, cost))
+        if not cost and bound == step:
+            if refusal == 'too large to shape':
+                raise graph._too_large_to_shape()
+            raise graph.PoolWaitFailure('busy', 'the pool is busy')
+
+    decoded: List[int] = []
+    real = graph.decode_row
+    monkeypatch.setattr(graph, 'decode_row', lambda *a, **k: decoded.append(1) or real(*a, **k))
+    fed = [(text, False)]
+
+    def fetch(count: int) -> list:
+        taken, fed[:] = fed[:count], fed[count:]
+        return taken
+
+    rows, _ = graph._collect_rows(fetch, _plan(['c']), 10, raw=True, shaping=shaping)
+    refused = calls.index((step, 0))
+    granted = sum(bound for bound, _ in calls[:refused])
+    assert all(cost == 0 for _, cost in calls[:refused]) and calls[refused + 1] == (granted, 1), calls
+    assert decoded == [1] and ('reply', bytes(rows[0])) == old
 
 
 # ==== Memory: what the writer reserves covers what it holds, and passes the old path's bound only for a wider reply ====
