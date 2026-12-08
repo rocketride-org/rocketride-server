@@ -34,6 +34,7 @@ import json
 from typing import Any, Dict, List, Optional
 
 from rocketlib import debug, error, warning
+from ai.common.egress_chat import sanitize_provider_message
 
 from ai.common.agent import AgentBase, AgentContext
 from ai.common.agent.types import AgentRunResult
@@ -342,16 +343,16 @@ class RocketRideDriver(AgentBase):
                     verify_args=wave.verify_args,
                 )
             except Exception as exc:
-                error(f'rocketride wave plan failed run_id={run_id}: {exc}')
+                error(f'rocketride wave plan failed run_id={run_id}: {type(exc).__name__}')
                 trace['stop_reason'] = 'error'
-                trace['error'] = f'{type(exc).__name__}: {exc}'
+                trace['error'] = f'{type(exc).__name__}: {sanitize_provider_message(str(exc))}'
                 # A retry that failed after an unusable reply carries that reply's notes.
                 current_scratch = safe_str(getattr(exc, 'wave_scratch', '')) or current_scratch
                 if not waves and not current_scratch:
                     # Nothing was gathered, so there is nothing to save; the cause
                     # (a bad key, a rate limit, an unreadable reply) is the useful part.
                     self.sendSSE(context, 'thinking', message='Planning failed.', stop_reason='error')
-                    return f'LLM error: {exc}', trace
+                    return f'LLM error: {sanitize_provider_message(str(exc))}', trace
                 # Work was gathered: answer from it instead of discarding it.
                 self.sendSSE(
                     context,
@@ -659,7 +660,9 @@ class RocketRideDriver(AgentBase):
         except Exception as exc:
             # The model cannot be reached for the answer either. Hand the user what
             # was gathered, as it stands, rather than only the error.
-            return _partial_report(f'the model call failed ({type(exc).__name__}: {exc})', lines, scratch)
+            return _partial_report(
+                f'the model call failed ({type(exc).__name__}: {sanitize_provider_message(str(exc))})', lines, scratch
+            )
         if not safe_str(answer).strip():
             # An empty reply is no answer either; the gathered facts still are.
             return _partial_report('the model returned no text', lines, scratch)

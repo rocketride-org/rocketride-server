@@ -49,6 +49,7 @@ import neo4j
 from neo4j.exceptions import Neo4jError, ServiceUnavailable
 
 from rocketlib import error, warning
+from ai.common.egress_chat import sanitize_provider_message
 
 from ai.common.graph import GraphGlobalBase, is_cypher_safe, max_execute_rows, strip_cypher_literals
 
@@ -120,7 +121,7 @@ class IGlobal(GraphGlobalBase):
             with self.driver.session(database=self.database) as session:
                 session.run('RETURN 1').consume()
         except (ServiceUnavailable, Neo4jError) as e:
-            error(f'Neo4J connection failed: {e}')
+            error(f'Neo4J connection failed: {type(e).__name__}')
             raise
 
     def _close_driver(self) -> None:
@@ -143,13 +144,13 @@ class IGlobal(GraphGlobalBase):
             with tmp_driver.session(database=database) as session:
                 session.run('RETURN 1').consume()
         except neo4j.exceptions.AuthError as e:
-            warning(f'Authentication failed: {e}')
+            warning(f'Authentication failed: {sanitize_provider_message(str(e))}')
         except ServiceUnavailable as e:
-            warning(f'Could not connect to Neo4J at {uri}: {e}')
+            warning(f'Could not connect to Neo4J at {uri}: {sanitize_provider_message(str(e))}')
         except Neo4jError as e:
-            warning(str(e.message or e))
+            warning(sanitize_provider_message(str(e.message or e)))
         except Exception as e:
-            warning(str(e))
+            warning(sanitize_provider_message(str(e)))
         finally:
             if tmp_driver is not None:
                 try:
@@ -259,7 +260,7 @@ class IGlobal(GraphGlobalBase):
                 schema['nodes'] = self._reflect_nodes(session)
                 schema['relationships'] = self._reflect_relationships(session)
         except Exception as e:
-            warning(f'Neo4J schema reflection failed: {e}')
+            warning(f'Neo4J schema reflection failed: {type(e).__name__}')
 
         return schema
 

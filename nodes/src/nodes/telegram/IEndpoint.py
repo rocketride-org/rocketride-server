@@ -42,6 +42,30 @@ from rocketlib import (
 )
 
 
+def _failure(e: BaseException) -> str:
+    """Name a failure by its kind and HTTP status, never by its text.
+
+    Every Bot API URL carries the bot token in its path, and aiohttp puts the
+    request URL into the text of its errors: a connection timeout reads
+    "Connection timeout to host <url>", and a ClientResponseError (including the
+    ContentTypeError that ``resp.json()`` raises on a non-JSON reply) ends with
+    "url=<url>". A log line or a raised error that quoted such an exception would
+    publish the token, so the node describes a failure by this instead.
+
+    Args:
+        e (BaseException): The exception to describe.
+
+    Returns:
+        str: The exception's type name, with the HTTP status in front when the
+            exception carries one, e.g. ``'ConnectionTimeoutError'`` or
+            ``'HTTP 502 (ClientResponseError)'``.
+    """
+    status = getattr(e, 'status', None)
+    if isinstance(status, int) and status:
+        return f'HTTP {status} ({type(e).__name__})'
+    return type(e).__name__
+
+
 class IEndpoint(IEndpointBase):
     """
     IEndpoint for the Telegram Bot source node.
@@ -88,8 +112,16 @@ class IEndpoint(IEndpointBase):
         webhook with Telegram or starts the long-polling background task.
         Publishes connection info and a ready status via monitorUser/monitorStatus.
 
+        A start that fails, or is cancelled because ``_run`` stopped waiting
+        for it, closes the session it opened and never reaches the polling
+        task. Its error names the kind of failure only (see ``_failure``).
+
         Returns:
             None
+
+        Raises:
+            RuntimeError: The bot token is missing, or the webhook or polling
+                setup failed.
         """
         self._inflight = set()
 
@@ -105,14 +137,30 @@ class IEndpoint(IEndpointBase):
         # bot token is in the URL). DummyCookieJar is aiohttp's own store that keeps nothing.
         self._http_session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
 
-        if self._mode == 'webhook':
-            self._webhook_secret = secrets.token_hex(32)
-            if not await self._setup_webhook():
-                monitorStatus('Telegram Bot: webhook setup failed')
-                raise RuntimeError('Telegram Bot startup aborted: webhook registration failed')
-        else:
-            await self._clear_webhook()
-            self._poll_task = asyncio.create_task(self._poll_loop())
+        failure = ''
+        try:
+            if self._mode == 'webhook':
+                self._webhook_secret = secrets.token_hex(32)
+                if not await self._setup_webhook():
+                    failure = 'webhook registration failed'
+            else:
+                await self._clear_webhook()
+                self._poll_task = asyncio.create_task(self._poll_loop())
+        except asyncio.CancelledError:
+            # _run gave up waiting and cancelled the start: the session must not outlive it, and
+            # re-raising stops the start before it creates the polling task.
+            await self._close_session()
+            raise
+        except Exception as e:
+            failure = f'{self._mode} setup failed: {_failure(e)}'
+
+        # Raised here, outside the handler, so the aiohttp error (whose text carries the token in
+        # its URL) is not chained onto the error the task reports.
+        if failure:
+            await self._close_session()
+            debug(f'Telegram: startup aborted: {failure}')
+            monitorStatus(f'Telegram Bot: {failure}')
+            raise RuntimeError(f'Telegram Bot startup aborted: {failure}')
 
         info = {
             'url-text': 'Telegram Bot',
@@ -153,6 +201,23 @@ class IEndpoint(IEndpointBase):
             self._http_session = None
 
         monitorUser()
+
+    async def _close_session(self):
+        """Close the aiohttp session opened by a start that did not complete.
+
+        Best effort: the start is already failing, so an error from closing
+        is logged by its kind and the start's own error is the one raised.
+
+        Returns:
+            None
+        """
+        session, self._http_session = self._http_session, None
+        if session is None:
+            return
+        try:
+            await session.close()
+        except Exception as e:
+            debug(f'Telegram: session close error: {_failure(e)}')
 
     # -------------------------------------------------------------------------
     # Webhook management
@@ -198,7 +263,7 @@ class IEndpoint(IEndpointBase):
             async with self._http_session.post(url) as resp:
                 await resp.json()
         except Exception as e:
-            debug(f'Telegram: deleteWebhook error: {e}')
+            debug(f'Telegram: deleteWebhook error: {_failure(e)}')
 
     async def _clear_webhook(self):
         """Clear any previously registered webhook before starting polling.
@@ -262,7 +327,7 @@ class IEndpoint(IEndpointBase):
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                debug(f'Telegram polling error: {e}')
+                debug(f'Telegram polling error: {_failure(e)}')
                 await asyncio.sleep(5)
 
     # -------------------------------------------------------------------------
@@ -366,7 +431,7 @@ class IEndpoint(IEndpointBase):
                 await self._send_message(chat_id, reply)
 
         except Exception as e:
-            debug(f'Telegram: error processing update {uid}: {e}')
+            debug(f'Telegram: error processing update {uid}: {_failure(e)}')
 
     # -------------------------------------------------------------------------
     # Pipeline execution — text
@@ -551,7 +616,7 @@ class IEndpoint(IEndpointBase):
                     debug(f'Telegram: WARNING — 0 bytes downloaded! headers={dict(resp.headers)}')
                 return content
         except Exception as e:
-            debug(f'Telegram: download error for {file_id}: {e}')
+            debug(f'Telegram: download error for {file_id}: {_failure(e)}')
             return None
 
     async def _send_message(self, chat_id: int, text: str):
@@ -579,7 +644,7 @@ class IEndpoint(IEndpointBase):
                 if not data.get('ok'):
                     debug(f'Telegram: sendMessage failed: {data}')
         except Exception as e:
-            debug(f'Telegram: sendMessage error: {e}')
+            debug(f'Telegram: sendMessage error: {_failure(e)}')
 
     # -------------------------------------------------------------------------
     # Server lifecycle
@@ -641,11 +706,23 @@ class IEndpoint(IEndpointBase):
         # duration of the subprocess.
         from ai.node import server_loop
 
+        startup_future = None
         try:
             startup_future = asyncio.run_coroutine_threadsafe(self._startup(), server_loop)
             startup_future.result(timeout=30)
         except Exception as e:
-            debug(f'telegram _startup raised: {e}')
+            # A start that timed out is still running on server_loop. Cancelling it makes it close
+            # its session there instead of going on to start polling for a task that has failed.
+            # If it finished in the moment after the wait gave up, cancel() is too late and the
+            # running bot it left is shut down instead.
+            if startup_future is not None and not startup_future.cancel() and startup_future.exception() is None:
+                try:
+                    asyncio.run_coroutine_threadsafe(self._shutdown(), server_loop).result(timeout=10)
+                except Exception as shutdown_error:
+                    debug(f'telegram _shutdown raised: {_failure(shutdown_error)}')
+            # What reaches here is the wait's timeout or an error _startup raised itself, neither of
+            # which carries a URL, so it is re-raised as it is; the log names its kind all the same.
+            debug(f'telegram _startup raised: {_failure(e)}')
             raise
 
         # Block scanObjects() until something signals shutdown. Today
@@ -664,7 +741,7 @@ class IEndpoint(IEndpointBase):
             shutdown_future = asyncio.run_coroutine_threadsafe(self._shutdown(), server_loop)
             shutdown_future.result(timeout=10)
         except Exception as e:
-            debug(f'telegram _shutdown raised: {e}')
+            debug(f'telegram _shutdown raised: {_failure(e)}')
 
     def scanObjects(self, _path: str, _scanCallback: Callable[[Dict[str, Any]], None]):
         """Entry point called by the RocketRide engine to start the node.

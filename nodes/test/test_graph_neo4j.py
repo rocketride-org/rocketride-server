@@ -48,6 +48,7 @@ _GRAPH_PKG = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'graph'
 _UTILS_DIR = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils'
 _CONFIG_UTILS = _UTILS_DIR / 'config_utils.py'
 _TOOL_ARGS = _UTILS_DIR / 'tool_args.py'
+_EGRESS_CHAT = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'egress_chat.py'
 _NODE_DIR = _REPO / 'nodes' / 'src' / 'nodes' / 'graph_neo4j'
 
 
@@ -154,6 +155,10 @@ def _install_stubs() -> None:
     tool_args = _load_from_path('ai.common.tool_args', _TOOL_ARGS)
     for _fn in ('normalize_tool_input', 'require_str', 'require_dict', 'require_int', 'optional_int', 'optional_str'):
         setattr(utils, _fn, getattr(tool_args, _fn))
+
+    # The real provider-message sanitizer: the node passes driver error text through it, and
+    # it needs nothing beyond the standard library, so it loads from disk under the stub package.
+    _load_from_path('ai.common.egress_chat', _EGRESS_CHAT)
 
 
 @contextmanager
@@ -827,3 +832,89 @@ def test_a_close_that_fails_after_a_failed_start_keeps_the_starts_error(monkeypa
 
     assert driver.closed is True
     assert glb.driver is None
+
+
+# ---------------------------------------------------------------------------
+# Driver error text: the engine log gets the type, a warning the sanitized text
+# ---------------------------------------------------------------------------
+
+# A driver error that repeats the server's address, a token from its query string
+# and a password. None of these may reach the engine log.
+_NEO_HOST = 'graph.example.com'
+_NEO_TOKEN = 'Tq7ZsecretVal'  # gitleaks:allow
+_NEO_PASSWORD = 'Hunter2Secret'  # gitleaks:allow
+_NEO_TEXT = (
+    f'Unable to retrieve routing information from https://{_NEO_HOST}:7473/db/neo4j?token={_NEO_TOKEN}; '
+    f'password={_NEO_PASSWORD}'
+)
+_NEO_SECRETS = (_NEO_HOST, _NEO_TOKEN, _NEO_PASSWORD)
+
+
+def _leaks(line):
+    """The secrets of ``_NEO_TEXT`` that appear in ``line``."""
+    return [secret for secret in _NEO_SECRETS if secret in line]
+
+
+def _logged(monkeypatch, name):
+    """Record every line the node's IGlobal sends to ``rocketlib.<name>``."""
+    lines = []
+    monkeypatch.setattr(_glb_mod, name, lambda msg, *a, **kw: lines.append(str(msg)))
+    return lines
+
+
+class _UnreachableDriver(_FakeDriver):
+    """A Bolt driver whose connectivity check raises ``failure``."""
+
+    def __init__(self, failure):
+        super().__init__()
+        self.failure = failure
+
+    def verify_connectivity(self):
+        raise self.failure
+
+
+def test_a_failed_connection_logs_the_error_type_only(monkeypatch):
+    """The connection error line used to carry the driver's text whole: the server's URL, a token and a password."""
+    errors = _logged(monkeypatch, 'error')
+    failure = _StubServiceUnavailable(_NEO_TEXT)
+    monkeypatch.setattr(_glb_mod.neo4j.GraphDatabase, 'driver', lambda uri, **kw: _UnreachableDriver(failure))
+
+    with pytest.raises(_StubServiceUnavailable):
+        _FakeGlobal(None)._open_driver({'uri': 'bolt://localhost:7687', 'password': _NEO_PASSWORD})
+
+    assert errors == [f'Neo4J connection failed: {_StubServiceUnavailable.__name__}']
+
+
+@pytest.mark.parametrize(
+    'failure, opening',
+    [
+        (_StubServiceUnavailable(_NEO_TEXT), 'Could not connect to Neo4J at bolt://localhost:7687: '),
+        (_StubAuthError(_NEO_TEXT), 'Authentication failed: '),
+    ],
+    ids=['unreachable', 'refused-credentials'],
+)
+def test_the_save_time_probe_warns_with_sanitized_text(monkeypatch, failure, opening):
+    """The probe's warning is shown to the person saving the node, so it keeps the driver's words but not its secrets."""
+    warnings = _logged(monkeypatch, 'warning')
+    monkeypatch.setattr(_glb_mod.neo4j.GraphDatabase, 'driver', lambda uri, **kw: _UnreachableDriver(failure))
+
+    _FakeGlobal(None)._probe_connection({'uri': 'bolt://localhost:7687', 'password': _NEO_PASSWORD})
+
+    assert len(warnings) == 1
+    assert warnings[0].startswith(opening)
+    assert 'Unable to retrieve routing information' in warnings[0]
+    assert _leaks(warnings[0]) == []
+
+
+def test_a_failed_schema_reflection_logs_the_error_type_only(monkeypatch):
+    """The reflection warning used to carry the driver's text whole; the schema still comes back empty."""
+    warnings = _logged(monkeypatch, 'warning')
+
+    class _NoSessionDriver(_FakeDriver):
+        def session(self, **kwargs):
+            raise _StubServiceUnavailable(_NEO_TEXT)
+
+    schema = _FakeGlobal(_NoSessionDriver())._reflect_schema()
+
+    assert schema == {'nodes': {}, 'relationships': []}
+    assert warnings == [f'Neo4J schema reflection failed: {_StubServiceUnavailable.__name__}']

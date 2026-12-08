@@ -249,12 +249,15 @@ class Store(DocumentStoreBase):
         pipeline = [vector_search_stage, {'$addFields': {'score': {'$meta': 'vectorSearchScore'}}}]
 
         # A failed search is the caller's error, as in every other store: it
-        # is logged and raised, never read as no results (R349)
+        # is logged and raised, never read as no results (R349). The log takes
+        # the count and the error code only, since the results carry the caller's
+        # content, metadata and embeddings and the server's message can echo the
+        # filter's values; the raised error still carries the full message.
         try:
             results = list(self.collection.aggregate(pipeline))
-            debug(f'Results: {results}')
+            debug(f'Semantic search returned {len(results)} result(s)')
         except OperationFailure as e:
-            error(f'OperationFailure: {e}')
+            error(f'Semantic search failed: OperationFailure code {getattr(e, "code", None)}')
             raise
 
         return self._convertToDocs(results, include_score=True)
@@ -492,8 +495,9 @@ class Store(DocumentStoreBase):
                         cleaned_meta[field_name] = str(meta_dict[field_name])
                     else:
                         cleaned_meta[field_name] = meta_dict[field_name]
-                except (ValueError, TypeError) as e:
-                    warning(f'Failed to convert {field_name}: {e}')
+                except (ValueError, TypeError):
+                    # The conversion error quotes the stored value, so the log names the field and type only
+                    warning(f'Failed to convert {field_name} from {type(meta_dict[field_name]).__name__}')
                     cleaned_meta[field_name] = default_value
             else:
                 cleaned_meta[field_name] = default_value
@@ -506,7 +510,11 @@ class Store(DocumentStoreBase):
         try:
             return DocMetadata(**cleaned_meta)
         except ValidationError as e:
-            error(f'Failed to create DocMetadata: {e}')
+            # The validation message quotes each rejected input, so the log names the fields and error kinds only
+            problems = [
+                f'{".".join(str(part) for part in err.get("loc", ()))} ({err.get("type")})' for err in e.errors()
+            ]
+            error(f'Failed to create DocMetadata: {len(problems)} invalid field(s): {", ".join(problems)}')
             return None
 
     def _convertToDocs(self, documents: List[Dict[str, Any]], include_score: bool = False) -> List[Doc]:

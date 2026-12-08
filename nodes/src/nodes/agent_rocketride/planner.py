@@ -117,6 +117,25 @@ def _json_default(obj: Any) -> Any:
     return str(obj)
 
 
+def _reply_shape(reply: Any) -> str:
+    """Describe a planning reply for the debug log by its shape alone.
+
+    The reply's answer, thought, scratch and call arguments can all repeat the
+    caller's question, documents or tool results, and the engine log is read by
+    people who may not see those. So the log gets the reply's key names, how many
+    calls it asked for and how long its answer is, never the text itself.
+    """
+    if not isinstance(reply, dict):
+        return f'a JSON {type(reply).__name__}'
+    # Key names only, each cut short: a model that wrote text where a key belongs
+    # must not get that text into the log either.
+    keys = sorted(safe_str(k)[:40] for k in reply)
+    calls = reply.get('tool_calls')
+    count = len(calls) if isinstance(calls, list) else (1 if isinstance(calls, dict) else 0)
+    answer = len(safe_str(reply.get('answer')))
+    return f'keys=[{", ".join(keys)}], {count} calls, answer {answer:,} chars'
+
+
 # ---------------------------------------------------------------------------
 # Private helpers — Question builder
 # ---------------------------------------------------------------------------
@@ -606,14 +625,19 @@ def plan(
         verify_tool=verify_tool,
         verify_args=verify_args,
     )
-    debug(f'plan: request {wave_prompt.getPrompt()}')
+    # Sizes only: the prompt holds the caller's question, documents, earlier tool
+    # results and the scratch notes, none of which belongs in the engine log.
+    debug(
+        f'plan: request {len(wave_prompt.getPrompt()):,} chars, {len(context.tools.list)} tools, '
+        f'{len(question.documents or [])} documents, {len(waves)} prior waves'
+    )
 
     # Single LLM call routed through AgentBase.call_llm_json — like
     # call_llm but returns the parsed JSON dict instead of extracted
     # text.  The wave_prompt is built with expectJson=True so the
     # schema layer parses the response as JSON.
     reply = agent_base.call_llm_json(context, wave_prompt)
-    debug(f'plan: result={json.dumps(reply, ensure_ascii=False, default=str)[:500]}')
+    debug(f'plan: result {_reply_shape(reply)}')
     result, problems = normalize_plan(reply)
 
     # Nothing to run and not finished (normalize_plan clears done when the reply's
@@ -638,24 +662,10 @@ def plan(
             if safe_str(first_scratch or '').strip():
                 exc.wave_scratch = first_scratch
             raise
-        debug(f'plan: retry result={json.dumps(reply, ensure_ascii=False, default=str)[:500]}')
+        debug(f'plan: retry result {_reply_shape(reply)}')
         result, problems = normalize_plan(reply)
         if first_scratch and not safe_str(result.get('scratch', '')).strip():
             result['scratch'] = first_scratch
-
-    # Diagnostic trace file — append each REQUEST/RESULT pair for offline
-    # analysis.  Failures are silently swallowed so a missing/locked file
-    # never crashes the agent loop.
-    # try:
-    #     with open(r'C:\agents\agent.log', 'a', encoding='utf-8') as _f:
-    #         _ts = datetime.datetime.now().isoformat(timespec='seconds')
-    #         _f.write(f'\n{"=" * 80}\n[{_ts}] REQUEST\n{"=" * 80}\n')
-    #         _f.write(wave_prompt.getPrompt())
-    #         _f.write(f'\n{"=" * 80}\n[{_ts}] RESULT\n{"=" * 80}\n')
-    #         _f.write(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-    #         _f.write('\n')
-    # except Exception as _e:
-    #     debug(f'plan: agent.txt write failed: {_e}')
 
     # Still neither done=true nor a usable call: return no plan (only the problems)
     # so the outer loop falls through to the synthesis fallback instead of stalling.
