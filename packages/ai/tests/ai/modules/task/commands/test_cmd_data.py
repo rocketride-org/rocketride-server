@@ -25,8 +25,8 @@
 Every frame is stripped of client-sent context (``_caller``, ``_ctx``,
 ``config``, ``controlId``) and stamped with the server's ``_caller`` (the
 control id on every frame, the control's config on the open); a frame naming
-a pipe must find it on the CALLER's control and goes to the engine that pipe
-opened on; the token slot names a control id, re-checked against the caller,
+a pipe must find it on the CALLER's control, opened by that same caller, and
+goes to the engine that pipe opened on; the token slot names a control id, re-checked against the caller,
 and a frame that starts a binding (an open, a standalone ``tool`` borrow) may
 name an address instead, answered with the control id; params are
 admitted by name and by descriptor before anything is forwarded; credit is
@@ -44,7 +44,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from ai.account.base import OutOfCreditsError
-from ai.account.models import RequestContext
+from ai.account.models import AccountInfo, RequestContext
 from ai.account.store import Store
 from ai.modules.task import caller_stamp
 from ai.modules.task.commands.cmd_data import DataCommands
@@ -1377,3 +1377,289 @@ async def test_a_refresh_keeps_the_sessions_file_handles_and_another_person_clos
 
     await _signs_in(mine, _caller('user-b', org='org-2', developer_id='other'))
     close.assert_awaited_once_with(1)
+
+
+# =============================================================================
+# A PIPE ANSWERS ONLY THE CALLER WHO OPENED IT
+# =============================================================================
+#
+# A control admits more callers than its own person (a teammate, an org admin),
+# so the open-pipe record carries its opener, and every later frame of the pipe
+# (write, cancel, an attached tool call, close) must come from that same
+# caller: the same user in the same org, or the same unattended principal. The
+# caller is the account, never the connection, so the opener signed in again on
+# a new connection keeps the pipe. Another caller is answered exactly as a slot
+# nobody opened is.
+
+#: The close body the engine answers the opener's pipe with: the pipe's results
+RESULTS = {'answers': ['for the opener only']}
+
+
+@pytest.fixture
+def results_log(monkeypatch) -> List[Dict[str, Any]]:
+    """``engine_log``'s engine, except that a close answers with the pipe's results."""
+    sent: List[Dict[str, Any]] = []
+    opened = {'count': 0}
+
+    async def send(self, request):
+        """The engine's data path: opens answer slots 1, 2, ... on trees 7, 8, ...; a close answers ``RESULTS``."""
+        sent.append({'engine': self, **request['arguments']})
+        subcommand = request['arguments'].get('subcommand')
+        if subcommand == 'open':
+            opened['count'] += 1
+            return {'body': {'pipeId': opened['count'], 'traceId': f'1.1.{6 + opened["count"]}'}}
+        if subcommand == 'close':
+            return {'body': dict(RESULTS)}
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
+    return sent
+
+
+def _conn_as(ts, control, info, connection_id: int):
+    """A data connection of its own, signed in as ``info``, whose frames land on ``control`` (the control admits it)."""
+    conn = _data_conn(ts, control)
+    conn._account_info = info
+    conn._connection_id = connection_id
+    return conn
+
+
+def _unattended(team: str = 'team-1', org: str = 'org-1') -> AccountInfo:
+    """The identity an unattended team run sends under: no user, the run's team and org (``task_server_facade``)."""
+    return AccountInfo(
+        userId='',
+        displayName='',
+        email='',
+        devTeam=team,
+        teamOrder=[team],
+        organization={
+            'id': org,
+            'name': '',
+            'permissions': [],
+            'teams': [{'id': team, 'name': '', 'permissions': ['task.control', 'task.monitor', 'task.data']}],
+            'developerId': 'acme',
+        },
+    )
+
+
+async def _teams_control(ts):
+    """user-a's own control of a team-1 publication; user-b, a member of team-1, is admitted to it for task.data."""
+    deployment = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='docBrain')
+    result = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': _pipeline()}},
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        run_kind='deploy',
+        owner_kind='team',
+        rung='team',
+        developer_id='acme',
+        deployment=deployment,
+        caller_id='user-a',
+    )
+    control = ts._task_control[result['token']]
+    # The control admits the teammate: what refuses them below is the pipe, not the control
+    assert ts.control_by_id(control.control_id, _caller('user-b'), 'task.data') is control
+    return control
+
+
+def _attached(subcommand: str, slot: Any, trace_id: Any) -> Dict[str, Any]:
+    """The arguments of a frame on an open pipe, naming its tree when ``trace_id`` is set."""
+    arguments: Dict[str, Any] = {'subcommand': subcommand, 'pipeId': slot}
+    if trace_id is not None:
+        arguments['traceId'] = trace_id
+    if subcommand == 'write':
+        arguments['data'] = b'x'
+    if subcommand == 'tool':
+        arguments['tool'] = 'ask'
+    return arguments
+
+
+async def _refusal(conn, arguments: Dict[str, Any]) -> BaseException:
+    """The exception a frame is refused with (the test fails if it is not refused)."""
+    with pytest.raises(PermissionError) as refused:
+        await _frame(conn, **arguments)
+    return refused.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['write', 'cancel', 'tool'])
+@pytest.mark.parametrize('trace_id', ['1.1.7', None])
+async def test_a_second_caller_cannot_write_to_another_callers_open_pipe(
+    catalog, engines, engine_log, subcommand, trace_id
+):
+    """A teammate the control admits names the opener's slot (and tree): refused, nothing reaches the engine."""
+    ts = _server()
+    control = await _teams_control(ts)
+    mine = _conn_as(ts, control, _caller('user-a'), 1)
+    slot = await _opened(ts, mine)
+    theirs = _conn_as(ts, control, _caller('user-b'), 2)
+    sent = len(engine_log)
+
+    await _refusal(theirs, _attached(subcommand, slot, trace_id))
+
+    assert len(engine_log) == sent
+    assert [record.trace_id for record in control.open_pipes[slot]] == ['1.1.7']
+    assert control.open_pipes[slot][0].bytes == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('trace_id', ['1.1.7', None])
+async def test_a_second_caller_cannot_close_another_callers_open_pipe(catalog, engines, engine_log, trace_id):
+    """The close is refused before anything is sent: the record, its counts and its tree stay the opener's."""
+    ts = _server()
+    control = await _teams_control(ts)
+    mine = _conn_as(ts, control, _caller('user-a'), 1)
+    slot = await _opened(ts, mine)
+    theirs = _conn_as(ts, control, _caller('user-b'), 2)
+    sent = len(engine_log)
+    stats = (control.stats.totalCount, control.stats.completedCount, control.stats.failedCount)
+
+    await _refusal(theirs, _attached('close', slot, trace_id))
+
+    assert len(engine_log) == sent
+    assert slot in control.open_pipes
+    assert (control.stats.totalCount, control.stats.completedCount, control.stats.failedCount) == stats
+    owner = ts.trace_owners.owner('1.1.7')
+    assert owner is not None and not owner.late and owner.conn_id == 1
+
+    # The opener's own close still goes through
+    await _frame(mine, **_attached('close', slot, '1.1.7'))
+    assert slot not in control.open_pipes
+
+
+@pytest.mark.asyncio
+async def test_a_second_caller_cannot_receive_another_callers_results(catalog, engines, results_log):
+    """The pipe's results come back on its close: the opener's close receives them, another caller's nothing."""
+    ts = _server()
+    control = await _teams_control(ts)
+    mine = _conn_as(ts, control, _caller('user-a'), 1)
+    slot = await _opened(ts, mine)
+    theirs = _conn_as(ts, control, _caller('user-b'), 2)
+
+    for trace_id in ('1.1.7', None):
+        refused = await _refusal(theirs, _attached('close', slot, trace_id))
+        assert 'answers' not in str(refused) and 'for the opener only' not in str(refused)
+    assert [entry['subcommand'] for entry in results_log] == ['open']
+
+    assert await _frame(mine, **_attached('close', slot, '1.1.7')) == RESULTS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['write', 'cancel', 'tool', 'close'])
+@pytest.mark.parametrize('trace_id', ['1.1.7', None])
+async def test_another_callers_refusal_is_the_refusal_of_a_slot_nobody_opened(
+    catalog, engines, engine_log, subcommand, trace_id
+):
+    """The same type, message and code as a frame naming a slot nobody opened: nothing tells the pipe exists."""
+    ts = _server()
+    control = await _teams_control(ts)
+    mine = _conn_as(ts, control, _caller('user-a'), 1)
+    theirs = _conn_as(ts, control, _caller('user-b'), 2)
+
+    # Slot 1 before anyone opened it
+    missing = await _refusal(theirs, _attached(subcommand, 1, trace_id))
+    # Slot 1, tree 1.1.7: the opener's pipe now
+    slot = await _opened(ts, mine)
+    assert slot == 1 and control.open_pipes[slot][0].trace_id == '1.1.7'
+    foreign = await _refusal(theirs, _attached(subcommand, slot, trace_id))
+
+    assert type(foreign) is type(missing)
+    assert foreign.args == missing.args
+    assert getattr(foreign, 'code', None) == getattr(missing, 'code', None)
+    assert str(foreign) == str(missing)
+
+
+@pytest.mark.asyncio
+async def test_the_opener_writes_closes_and_receives_as_before(catalog, engines, results_log):
+    """The opener's own frames go through on the open's engine and request id, and its close answers the results."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    mine = _conn_as(ts, control, _caller('user-a'), 1)
+    slot = await _opened(ts, mine)
+
+    await _frame(mine, **_attached('write', slot, '1.1.7'))
+    await _frame(mine, **_attached('write', slot, None))
+    await _frame(mine, **_attached('tool', slot, '1.1.7'))
+    await _frame(mine, **_attached('cancel', slot, '1.1.7'))
+    assert await _frame(mine, **_attached('close', slot, '1.1.7')) == RESULTS
+
+    assert [entry['subcommand'] for entry in results_log] == ['open', 'write', 'write', 'tool', 'cancel', 'close']
+    opened = results_log[0]
+    assert all(entry['engine'] is opened['engine'] for entry in results_log)
+    assert all(entry['_caller']['correlationId'] == opened['correlationId'] for entry in results_log[1:])
+    assert slot not in control.open_pipes
+    assert (control.stats.totalCount, control.stats.completedCount) == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_the_opener_signed_in_again_on_a_new_connection_keeps_its_pipe(catalog, engines, results_log):
+    """A reconnect is the same caller: a new connection, a new token, the same user in the same org.
+
+    The home team is not part of a person's identity, so a sign-in that moved it still reaches the pipe.
+    """
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    first = _conn_as(ts, control, _caller('user-a'), 1)
+    slot = await _opened(ts, first)
+
+    again = _caller('user-a', dev_team='team-2', teams=('team-1', 'team-2'))
+    again.auth = 'rr_another_token'
+    reconnected = _conn_as(ts, control, again, 2)
+
+    await _frame(reconnected, **_attached('write', slot, '1.1.7'))
+    await _frame(reconnected, **_attached('write', slot, None))
+    assert await _frame(reconnected, **_attached('close', slot, '1.1.7')) == RESULTS
+    assert slot not in control.open_pipes
+    assert control.stats.completedCount == 1
+
+
+@pytest.mark.asyncio
+async def test_an_unattended_opener_is_held_to_the_same_rule(catalog, engines, results_log):
+    """A pipe an unattended identity opened answers that identity (on any connection) and no other caller.
+
+    Refused: a person of the same org and team, and the unattended identity of another team of the org.
+    """
+    ts = _server()
+    deployment = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='docBrain')
+    control = await _start(ts, _pipeline(), user='', run_kind='deploy', owner_kind='team', deployment=deployment)
+    opener = _conn_as(ts, control, _unattended('team-1'), 1)
+    slot = await _opened(ts, opener)
+
+    for stranger, connection_id in (
+        (_caller('user-a'), 2),
+        (_unattended('team-2'), 3),
+        (_unattended('team-1', 'org-2'), 4),
+    ):
+        others = _conn_as(ts, control, stranger, connection_id)
+        for subcommand in ('write', 'close'):
+            await _refusal(others, _attached(subcommand, slot, '1.1.7'))
+    assert [entry['subcommand'] for entry in results_log] == ['open']
+
+    # The same unattended identity, read again on another connection, is the opener
+    same = _conn_as(ts, control, _unattended('team-1'), 5)
+    await _frame(same, **_attached('write', slot, '1.1.7'))
+    assert await _frame(same, **_attached('close', slot, '1.1.7')) == RESULTS
+    assert slot not in control.open_pipes
+
+
+@pytest.mark.asyncio
+async def test_the_same_user_in_another_org_is_another_caller(catalog, engines, results_log):
+    """The user's own control admits them from another org (the owner by identity), but the pipe does not."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    mine = _conn_as(ts, control, _caller('user-a'), 1)
+    slot = await _opened(ts, mine)
+    elsewhere = _conn_as(ts, control, _caller('user-a', org='org-2', developer_id='other'), 2)
+    assert ts.control_by_id(control.control_id, elsewhere._account_info, 'task.data') is control
+
+    for subcommand in ('write', 'cancel', 'tool', 'close'):
+        for trace_id in ('1.1.7', None):
+            await _refusal(elsewhere, _attached(subcommand, slot, trace_id))
+    assert [entry['subcommand'] for entry in results_log] == ['open']
+    assert slot in control.open_pipes
+
+    assert await _frame(mine, **_attached('close', slot, '1.1.7')) == RESULTS
