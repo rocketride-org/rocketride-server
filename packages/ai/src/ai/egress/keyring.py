@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The server's keyring seam (egress proxy plan §4).
+The server's keyring seam.
 
 Every credential is a row in the server's database, never a value in an
 engine. This module is the one door between the server and that store:
@@ -46,15 +46,16 @@ engine. This module is the one door between the server and that store:
   backend may be registered after the server starts, so every caller reads it
   at the moment it needs it.
 - :func:`secret_fields`: the one form a credential's secret is kept in. A
-  backend checks a secret with it before sealing it, and the proxy reads
-  :meth:`KeyringBackend.secret`'s answer with it, so the two ends agree.
+  backend checks a secret with it before sealing it, and the credential fetch
+  (``node_credentials``) reads :meth:`KeyringBackend.secret`'s answer with it,
+  so the two ends agree.
 
 Every backend method is synchronous and may block on a database or a file.
-Server code calls them off its event loop (``asyncio.to_thread``), and the
-proxy off its own (its worker pool). Only :meth:`KeyringBackend.secret`
-returns plaintext. The proxy calls it to place a credential; the server
-only to read the names of a credential's secret fields (``rrext_credentials``
-``update``), dropping the text at once.
+Server code calls them off its event loop (``asyncio.to_thread``). Only
+:meth:`KeyringBackend.secret` returns plaintext. The credential fetch calls it
+to hand a node its connection's fields; the credentials commands only to read
+a credential's secret fields (``rrext_credentials`` ``update``, a client
+certificate's check), dropping the text at once.
 """
 
 from __future__ import annotations
@@ -94,11 +95,11 @@ class AccountRef:
         row_id: The row's id in the keyring.
         scope: Whose row it is: ``user``, ``team`` or ``org``.
         provider: The credential type (``qdrant``, ``openai``): the type's
-            name, which the proxy's path ``/h/<provider>/`` names.
+            name, which a node's credential declaration names.
         name: The name its owner gave it, for people to choose by.
         origin: The upstream origin the row names (``https://host[:port]``),
-            or ``''``. The proxy does not read it: a type's origin is fixed or
-            one of the connection's fields.
+            or ``''``. A node is handed it as its ``url`` only when the type
+            has a ``url`` field the row leaves empty (``origins.effective_fields``).
         fields: The row's other non-secret fields (host, region, tenant,
             database user), read-only.
         scopes: The scopes the row holds (an OAuth grant's, a key's tier).
@@ -114,7 +115,7 @@ class AccountRef:
     scopes: Tuple[str, ...]
 
     def __post_init__(self) -> None:
-        """Freeze the fields and the scopes, so a ref handed to the proxy's thread cannot change under it."""
+        """Freeze the fields and the scopes, so a ref shared between threads cannot change under it."""
         object.__setattr__(self, 'fields', MappingProxyType(dict(self.fields or {})))
         object.__setattr__(self, 'scopes', tuple(self.scopes or ()))
 
@@ -222,12 +223,13 @@ class KeyringBackend(Protocol):
         """
         A row's secret, decrypted: the only plaintext.
 
-        The proxy calls it to place the credential. The server calls it only
-        to read the names of the row's secret fields, so an ``update`` never
-        leaves a field both secret and not; it keeps no value. The proxy
-        reads :meth:`get` before and after it and uses the pair only
-        when the row did not change between, so a backend need not read the
-        row and its secret in one transaction.
+        The credential fetch (``node_credentials``) calls it to hand a node
+        its connection's fields. The credentials commands call it only to read
+        the row's secret fields (so an ``update`` never leaves a field both
+        secret and not, or to check a client certificate); they keep no value.
+        The fetch reads :meth:`get` and then this, and a change between the
+        two reads is read whole at the node's next IGlobal build, so a backend
+        need not read the row and its secret in one transaction.
 
         Args:
             row_id: The row's id.
@@ -435,7 +437,7 @@ class StoredRow(CreatedRow, Protocol):
 
     @property
     def origin(self) -> str:
-        """The upstream origin it names, or ``''``; the proxy reads a type's origin field instead."""
+        """The upstream origin it names, or ``''``; read as ``url`` by a type whose ``url`` the row leaves empty."""
         ...
 
     @property
@@ -514,10 +516,10 @@ class KeyringAdmin(Protocol):
                 object's text: the form :func:`secret_fields` reads, ``{}``
                 for a connection whose type's key is optional and left
                 empty. It may hold several fields (a login's password and its
-                read-only user's, an S3 session token): the proxy reads every
+                read-only user's, an S3 session token): a node is handed every
                 one.
-            origin: The upstream origin it names, or ``''``; the proxy reads
-                a type's origin field instead.
+            origin: The upstream origin it names, or ``''``; read as ``url``
+                by a type whose ``url`` the row leaves empty.
             fields: Its non-secret fields.
             scopes: The scopes it holds.
             created_by: The user adding it, for a store that records who
@@ -667,8 +669,8 @@ def secret_fields(sealed: Any) -> Optional[Dict[str, str]]:
     no secret, whose type's key is optional (a keyless local server's). A
     bare key is not that form, and neither is a secret that is itself JSON
     (a service account's key file): it is one member's value. A backend
-    checks a secret with this before it seals it, and the proxy reads what
-    :meth:`KeyringBackend.secret` returns with it, so a secret one end
+    checks a secret with this before it seals it, and the credential fetch
+    reads what :meth:`KeyringBackend.secret` returns with it, so a secret one end
     accepts is one the other can use. Whether a type may go without its
     key is the type's (``required``), checked where a connection is saved.
 
@@ -704,8 +706,7 @@ def secret_fields(sealed: Any) -> Optional[Dict[str, str]]:
 
 
 # The one registered backend. Written by the server's start and the SaaS
-# extension's load, read from the server's loop, its worker threads and the
-# proxy's thread
+# extension's load, read from the server's loop and its worker threads
 _lock = threading.Lock()
 _backend: Optional[KeyringBackend] = None
 

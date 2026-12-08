@@ -893,8 +893,8 @@ CONST_OPERATOR_ONLY_ARGS = frozenset({'--dumps'} | CONST_ENGINE_SET_ARGS)
 # And a pipeline's own model server (R451) where the engine names one itself,
 # and on a hosted or shared-host engine (the facts behind --hosted and
 # --shared-host, as for R436) always: where the operator named none, it would
-# make the engine's host connect, from inside the platform's network and
-# outside the egress proxy, to an address the tenant chose, and send it every
+# make the engine's host connect, from inside the platform's network, to an
+# address the tenant chose, and send it every
 # inference's inputs. On a single-tenant self-hosted engine that names none
 # the pipeline's author is the operator, and it stays as it was.
 CONST_SHARED_ENGINE_ONLY_ARGS = CONST_OPERATOR_ONLY_ARGS | {MODEL_SERVER_FLAG.rstrip('=')}
@@ -2434,8 +2434,8 @@ class TaskEngine(DAPBase):
         cannot name exactly one such control for).
 
         The task never carries the launch's secrets (R293, R294): its
-        ``config.env`` is empty and its ``egress`` section keeps the proxy's
-        addresses without the token. They go on ``line``, which the runtime
+        ``config.env`` is empty and its ``egress`` section keeps the egress
+        service's addresses without the token. They go on ``line``, which the runtime
         writes to the engine's stdin, and the engine merges them into the task
         in memory. A task that has them says so with ``launchLine``, and the
         engine refuses it without its line. A shared engine has no env, but
@@ -2451,10 +2451,10 @@ class TaskEngine(DAPBase):
             data_path: The engine data directory as the task sees it; the
                       runtime's (``Launcher.task_data_path``), this engine's by default.
             egress: This launch's egress block (``TaskServer.egress_admit``):
-                    the proxy's addresses and the launch's token. The task
-                    gets the addresses, ``line`` the whole block. None writes
-                    no ``egress`` key: no proxy runs, or the runtime is not
-                    wired to it yet.
+                    the egress service's addresses and the launch's token.
+                    The task gets the addresses, ``line`` the whole block. None
+                    writes no ``egress`` key: no egress service runs, or the
+                    runtime is not wired to it yet.
             line: Receives the secrets the task does not carry. None drops
                   them (the task is the same either way).
 
@@ -2538,8 +2538,8 @@ class TaskEngine(DAPBase):
             'type': 'pipeline',
         }
 
-        # Where the engine reaches its egress proxy (egress proxy plan §2,
-        # §3): the addresses here, the token that proves this launch to it on
+        # Where the engine reaches the egress service's doors listener: the
+        # addresses here, the token that proves this launch to it on
         # the launch line alone, never the engine's environment. The members
         # held back are the ones egress.cpp masks in a log line
         if egress is not None:
@@ -3196,7 +3196,7 @@ class TaskEngine(DAPBase):
         if binding is not None and binding.trace_id is not None and self._task_metrics is not None:
             self._task_metrics.end_tree(binding.trace_id)
 
-        # Its door handles close with it, rolling back (R7 §7.2), on the proxy's loop: whether or not this one runs
+        # Its door handles close with it, rolling back (R7 §7.2), on the core's loop: whether or not this one runs
         from ai.egress.doors.service import end_binding as end_door_binding
 
         end_door_binding(self.engine_id, correlation_id)
@@ -3415,7 +3415,7 @@ class TaskEngine(DAPBase):
 
         Manages subprocess termination, resource cleanup, connection management,
         and final status updates. The run's channel token is dropped here, and
-        the egress proxy revokes the launch's token.
+        the egress service revokes the launch's token.
 
         Idempotent: safe to call multiple times (only the first call performs
         cleanup; subsequent calls return immediately).
@@ -3430,7 +3430,7 @@ class TaskEngine(DAPBase):
         # The launch's egress token dies first, before any teardown step can
         # raise: every end of a run comes through here (an exit, a crash, a
         # kill, a start that failed or was cancelled), and a token left
-        # registered would outlive the engine it proves (egress proxy plan §3)
+        # registered would outlive the engine it proves
         self._server.egress_revoke(self)
 
         # Run the teardown, then signal anyone waiting in wait_terminated(),
@@ -3820,8 +3820,8 @@ class TaskEngine(DAPBase):
         """
         Who pays for usage booked on a control that has no request on this engine yet (R90).
 
-        A listener's own loop calls its provider through the egress proxy
-        with no request open; that usage is the control's, paid by the same
+        A listener's own loop calls its provider with its own client, with no
+        request open; that usage is the control's, paid by the same
         attribution its requests' trees are claimed with (``cmd_data._claim``).
 
         Args:
@@ -5214,7 +5214,7 @@ class TaskEngine(DAPBase):
         """
         End the engine-level ('' binding) door and file handles, decided on holds that just changed.
 
-        The database, vector and graph handles close on the proxy's loop, rolling back; the ``self.files`` handles
+        The database, vector and graph handles close on the egress core's loop, rolling back; the ``self.files`` handles
         close too, a write still open discarded (the file keeps its old content, as at a binding's end and the
         engine's end: a forced close never publishes a half-written file), and their owner leaves the engine's
         set. With no loop running (a synchronous teardown) the engine's end closes the files handles
@@ -5254,10 +5254,8 @@ class TaskEngine(DAPBase):
         """
         Drop a control's hold on this engine.
 
-        Every path that lets go of a hold ends here, so here the egress proxy
-        drops what it cached for the control: its labels are checked against
-        the holds again on their next request, and one naming a control this
-        engine no longer holds is refused (egress proxy plan §3).
+        Every path that lets go of a hold ends here, so a hold's end does
+        the same work whichever path let it go.
 
         The control's bindings here end with its hold: a drain lets go only
         once none is open, so what is left is a binding the server never
@@ -5505,8 +5503,7 @@ class TaskEngine(DAPBase):
         itself, inside the engine, which the server never forwards, so with
         this False neither its loop nor its message handling is ever busy:
         a private listener engine's CPU is not billed (today's behaviour,
-        kept until Rod rules; the egress proxy's usage for it still is,
-        ``add_control_usage``). Rod's option (a), a listener billed like a
+        kept until Rod rules). Rod's option (a), a listener billed like a
         scan, is the ``!= 'listener'`` test below dropped.
 
         Args:
@@ -5656,11 +5653,11 @@ class TaskEngine(DAPBase):
             if refusal:
                 raise ValueError(refusal)
 
-            # The egress proxy's addresses and this launch's token (egress proxy
-            # plan §3), registered before the task file is written; from here
-            # on any end of the run revokes it (_terminated). Held only in this
-            # local and the launch line, never on self or in the task file.
-            # None without a proxy or under a runtime not wired to it yet
+            # The egress service's addresses and this launch's token,
+            # registered before the task file is written; from here on any end
+            # of the run revokes it (_terminated). Held only in this local and
+            # the launch line, never on self or in the task file. None without
+            # the egress service or under a runtime not wired to it yet
             egress = self._server.egress_admit(self, self._launcher.name)
 
             # Serialize it for the runtime: the task file without a secret,

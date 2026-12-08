@@ -309,7 +309,7 @@ def _home_team(context: Any) -> Optional[str]:
 def _usable_by_type(records: Any, kinds: Iterable[str], home_team: Optional[str]) -> Dict[str, tuple]:
     """The usable connections of one unfiltered ``credentials.list`` answer, grouped by type.
 
-    Usable is active with no ``problem`` (a record the proxy will not serve
+    Usable is active with no ``problem`` (a record the credential fetch will not serve
     as saved is still listed, but a node cannot run on it), and at a level
     that serves the caller's own runs: their own (``user``), the workspace's
     (``org``), or a team's only when that team is their home team. A team
