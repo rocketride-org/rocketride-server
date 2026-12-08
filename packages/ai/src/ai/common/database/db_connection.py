@@ -678,7 +678,7 @@ def sanitize_value(val: Any) -> Any:
     """Convert a single database value to a JSON-serializable type.
 
     The tool layer's rule (``DatabaseInstanceBase._sanitize_value`` calls it), for what a tool hands a model. The
-    egress proxy's database door never applies it: ``self.database`` rows carry their types (bytes, Decimal, dates,
+    database door never applies it: ``self.database`` rows carry their types (bytes, Decimal, dates,
     json, arrays) to the node, which sanitizes them here when a tool answers.
 
     Args:

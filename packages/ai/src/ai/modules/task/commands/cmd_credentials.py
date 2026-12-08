@@ -698,24 +698,74 @@ _NO_KEY_GUARD = (
 )
 
 
-def _takes_key_guard(backend: Any) -> bool:
+def _takes_key_guard(backend: Any, name: str = 'key_guard') -> bool:
     """
-    Whether a keyring's ``update`` takes ``key_guard`` (T1, checked inside its own write).
+    Whether a keyring's ``update`` takes ``key_guard`` (T1), or another check made inside its own write (``row_check``).
 
     A capability read from the call's signature, so a keyring of another
     release is refused in words rather than failing with a ``TypeError``.
 
     Args:
         backend: The registered keyring.
+        name: The parameter asked about.
 
     Returns:
-        True when its ``update`` names ``key_guard`` or takes ``**kwargs``.
+        True when its ``update`` names it or takes ``**kwargs``.
     """
     try:
         parameters = inspect.signature(backend.update).parameters
     except (TypeError, ValueError):
         return False
-    return 'key_guard' in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+    return name in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+
+
+def _row_check(
+    kind: str, ctype: Optional[CredentialType], secrets: Optional[Mapping[str, Any]]
+) -> Callable[[Any, Callable[[], Mapping[str, Any]]], None]:
+    """
+    The update's checks of the connection as it will be stored, made again inside the keyring's write (``row_check``).
+
+    The command checks them first, on the row it read (a refusal in words
+    before the write is even asked for). A save between that read and the
+    write can change what the connection holds: another form's scope edit,
+    a rotation of its key. So the keyring calls this inside its write, on the
+    row it would keep and the secret it would hold, and nothing is written
+    when it refuses:
+
+    - exactly one of the type's ``oneOf`` groups is held (a plain field not
+      blank once trimmed, a secret field kept or given, a non-empty scopes
+      list on a scoped type);
+    - a client certificate and its key load together (``sslcert``,
+      ``sslkey``, ``sslpassword``), when either is set.
+
+    Args:
+        kind: The credential type.
+        ctype: Its form.
+        secrets: The secret fields this save gives (they replace the kept ones whole); None when it keeps them.
+
+    Returns:
+        The check, as :data:`ai.egress.keyring.RowCheck` takes it.
+    """
+
+    def check(after: Any, read_secret: Callable[[], Mapping[str, Any]]) -> None:
+        plain = effective_fields(ctype, after)
+        held_secret = dict(secrets if secrets is not None else (read_secret() or {}))
+        # Held as the check before the write counts it: a kept secret trimmed (a value of spaces alone is none);
+        # the raw values stay for loading the certificate pair
+        held = _held_plain(ctype, plain) | held_fields(trimmed_fields(ctype, held_secret))
+        if _scoped(kind) and list(getattr(after, 'scopes', None) or ()):
+            held = held | {SCOPES_FIELD}
+        _check_auth_fields(kind, plain, held_secret, held)
+        cert, key = plain.get('sslcert'), held_secret.get('sslkey')
+        if all(value is None or (isinstance(value, str) and not value.strip()) for value in (cert, key)):
+            return
+        problem = client_cert_problem(
+            '' if cert is None else cert, '' if key is None else key, held_secret.get('sslpassword') or ''
+        )
+        if problem is not None:
+            raise _refuse('secretFields', problem)
+
+    return check
 
 
 def _scoped(kind: str) -> bool:
@@ -2229,6 +2279,14 @@ class CredentialsCommands(DAPConn):
             if not _takes_key_guard(backend):
                 raise RuntimeError(_NO_KEY_GUARD if not secrets else _NO_DESTINATION_GUARD)
             changes['key_guard'] = guard
+
+        # Step 4c: the oneOf groups and the client certificate's pair, checked above on the row as read,
+        # are checked again inside the keyring's write on the row it would keep: a save in between (another
+        # form's scope edit, a rotation of the key) cannot leave the connection holding no group or a pair
+        # that does not load. A keyring of an earlier release, which cannot take the check, keeps the one
+        # above alone
+        if ('fields' in changes or secrets is not None) and _takes_key_guard(backend, 'row_check'):
+            changes['row_check'] = _row_check(row.provider, ctype, secrets)
 
         # Step 5: change it in the caller's org; one deleted meanwhile is the protocol's KeyError
         try:

@@ -950,33 +950,86 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK_FALSE(own.isMember("origin"));
     }
 
-    SECTION(
-        "two nodes' forms of one type merge: the union of their fields, the "
-        "first node's label") {
+    SECTION("two nodes declaring the same form of one type register it once, and each node's schema carries it") {
+        const auto form = R"js({ "type": "fxsame", "label": "Fx Same", "description": "Shared.",
+            "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
         const auto root = writeFixture(
-            "credential-forms-merge",
-            {{"fx_a/services.json",
-              formNode("fxmerga", "Fx A",
-                       R"js({ "type": "fxmerge", "description": "Merged.",
-                           "properties": ["fxf.url", "fxf.key"] })js")},
-             {"fx_b/services.json",
-              formNode("fxmergb", "Fx B",
-                       R"js({ "type": "fxmerge", "label": "Fx B's",
-                           "properties": ["fxf.url", "fxf.region"] })js")}});
+            "credential-forms-same",
+            {{"fx_a/services.json", formNode("fxsamea", "Fx A", form)},
+             {"fx_b/services.json", formNode("fxsameb", "Fx B", form)}});
         loadFixture(root);
-        const auto types = credentialTypes();
-        const auto &merged = types["fxmerge"];
-        CHECK(merged["label"] == "Fx A");
-        CHECK(merged["description"] == "Merged.");
-        REQUIRE(merged["properties"].size() == 3u);
-        CHECK(merged["properties"][0]["path"] == "url");
-        CHECK(merged["properties"][1]["path"] == "key");
-        CHECK(merged["properties"][2]["path"] == "region");
+        const auto same = credentialTypes()["fxsame"];
+        CHECK(same["label"] == "Fx Same");
+        CHECK(same["description"] == "Shared.");
+        REQUIRE(same["properties"].size() == 2u);
+        for (const auto *service : {"fxsamea", "fxsameb"}) {
+            INFO(service);
+            auto def = IServices::getServiceDefinition((Text) service);
+            REQUIRE(def);
+            auto carried = (*def)->serviceSchema["credentials"];
+            carried.removeMember("scopes");
+            CHECK(carried == same);
+        }
+    }
 
-        // Each node's built schema carries the merged form
-        auto def = IServices::getServiceDefinition((Text) "fxmergb");
-        REQUIRE(def);
-        CHECK((*def)->serviceSchema["credentials"]["properties"].size() == 3u);
+    SECTION("two nodes' forms of one type that differ in any way are refused, naming both and how, and nothing registers") {
+        // Nothing is merged: a field one form has and the other lacks, the
+        // same fields in another order, another label, another description
+        struct Case {
+            const char *name;
+            const char *a;
+            const char *b;
+            const char *how;
+            // For a field one form lacks: the folder of the node that has it, named after "is only in"
+            const char *holder;
+        };
+        const std::vector<Case> cases{
+            {"field-one-only", R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url", "fxf.key"] })js",
+             R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url", "fxf.region"] })js",
+             "the field \"key\" is only in ", "fx_da"},
+            {"field-added", R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url"] })js",
+             R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url", "fxf.key"] })js",
+             "the field \"key\" is only in ", "fx_db"},
+            {"order", R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url", "fxf.key"] })js",
+             R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.key", "fxf.url"] })js",
+             "its fields are listed in another order", nullptr},
+            {"label", R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url"] })js",
+             R"js({ "type": "fxdiff", "label": "M", "properties": ["fxf.url"] })js", "its label differs", nullptr},
+            // No label written: each takes its node's title, and the titles differ
+            {"label-from-title", R"js({ "type": "fxdiff", "properties": ["fxf.url"] })js",
+             R"js({ "type": "fxdiff", "properties": ["fxf.url"] })js", "its label differs", nullptr},
+            {"description", R"js({ "type": "fxdiff", "label": "L", "description": "D", "properties": ["fxf.url"] })js",
+             R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url"] })js", "its description differs", nullptr},
+            // oneOf groups in one form and none in the other
+            {"oneof-one-only",
+             R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.key", "fxf.region"], "oneOf": [["key"], ["region"]] })js",
+             R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.key", "fxf.region"] })js",
+             "its \"oneOf\" groups differ", nullptr}};
+        for (const auto &one : cases) {
+            INFO(one.name);
+            const auto root = writeFixture(
+                _ts("credential-forms-differ-", one.name).c_str(),
+                {{"fx_da/services.json", formNode("fxdiffa", "Fx DA", one.a)},
+                 {"fx_db/services.json", formNode("fxdiffb", "Fx DB", one.b)}});
+            const auto ccode = IServices::loadServices(root, (Text) "*");
+            REQUIRE_ERROR(ccode, Ec::InvalidParam, "The credential type fxdiff is declared one way in");
+            CHECK(refusal(ccode).contains(one.how));
+            if (one.holder) {
+                // The node named after "is only in" is the one that has the field, not the other
+                const auto text = refusal(ccode);
+                const auto at = text.find(one.how);
+                REQUIRE(at != Text::npos);
+                // Up to the closing parenthesis: the holder's path alone
+                const Text named{text.substr(at + std::strlen(one.how), text.find(')', at) - at - std::strlen(one.how))};
+                CHECK(named.contains(one.holder));
+                CHECK_FALSE(named.contains(Text{one.holder} == "fx_da" ? "fx_db" : "fx_da"));
+            }
+            CHECK(refusal(ccode).contains("fx_da"));
+            CHECK(refusal(ccode).contains("fx_db"));
+            CHECK(refusal(ccode).contains("every node of a type declares the same form"));
+            CHECK_FALSE(IServices::getServiceDefinition((Text) "fxdiffa"));
+            CHECK_FALSE(credentialTypes().isMember("fxdiff"));
+        }
     }
 
     SECTION(
@@ -993,7 +1046,8 @@ TEST_CASE("store::Services::credentialTypes") {
                            "properties": [{ "base": "fxf.url", "title": "Address" }] })js")}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
         REQUIRE_ERROR(ccode, Ec::InvalidParam,
-                      "The credential type fxconflict defines the field");
+                      "The credential type fxconflict is declared one way in");
+        CHECK(refusal(ccode).contains("it defines the field \"url\" differently"));
         CHECK(refusal(ccode).contains("fx_a"));
         CHECK(refusal(ccode).contains("fx_b"));
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxconfa"));
@@ -1005,15 +1059,15 @@ TEST_CASE("store::Services::credentialTypes") {
             "credential-forms-oneof",
             {{"fx_a/services.json",
               formNode("fxonea", "Fx A",
-                       R"js({ "type": "fxoneof", "properties": ["fxf.key", "fxf.region"],
+                       R"js({ "type": "fxoneof", "label": "Fx One Of", "properties": ["fxf.key", "fxf.region"],
                            "oneOf": [["key"], ["region"]] })js")},
              {"fx_b/services.json",
               formNode("fxoneb", "Fx B",
-                       R"js({ "type": "fxoneof", "properties": ["fxf.key", "fxf.region"],
+                       R"js({ "type": "fxoneof", "label": "Fx One Of", "properties": ["fxf.key", "fxf.region"],
                            "oneOf": [["region"], ["key"]] })js")}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE_ERROR(ccode, Ec::InvalidParam,
-                      "The credential type fxoneof names its \"oneOf\" groups (compared in order)");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "The credential type fxoneof is declared one way in");
+        CHECK(refusal(ccode).contains("its \"oneOf\" groups differ (compared in order)"));
     }
 
     SECTION("a form's own rules") {
@@ -1127,7 +1181,7 @@ TEST_CASE("store::Services::credentialTypes") {
         }
     }
 
-    SECTION("a merged form is checked whole: a oneOf member another form requires") {
+    SECTION("two forms that differ in one field's required flag are refused: a oneOf member the other requires") {
         const auto root = writeFixture(
             "credential-forms-merged-oneof",
             {{"fx_a/services.json",
@@ -1140,7 +1194,7 @@ TEST_CASE("store::Services::credentialTypes") {
                            "properties": ["fxf.key", { "base": "fxf.region", "required": true }] })js")}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
         REQUIRE(ccode);
-        // The region field differs between the two forms: the merge refuses it
+        // The region field differs between the two forms: refused
         CHECK(refusal(ccode).contains("fxmergedoneof"));
         CHECK(refusal(ccode).contains("fx_a"));
         CHECK(refusal(ccode).contains("fx_b"));
@@ -1238,36 +1292,56 @@ TEST_CASE("store::Services::credentialTypes") {
     };
 
     SECTION("a call's custom services settle a type exactly as a walk of the same nodes does") {
-        const auto a = R"js({ "type": "%s", "description": "Shared.",
+        const auto a = R"js({ "type": "%s", "label": "Fx Cmp", "description": "Shared.",
             "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
-        const auto b = R"js({ "type": "%s", "properties": ["fxf.url", "fxf.region"] })js";
+        const auto b = R"js({ "type": "%s", "label": "Fx Cmp", "properties": ["fxf.url", "fxf.region"] })js";
         const auto block = [](const char *form, const char *type) {
             return typedForm(form, type);
         };
         const auto root = writeFixture(
             "credential-forms-walked",
             {{"fx_wa/services.json", formNode("fxcmpa", "Fx Cmp", block(a, "fxwalked").c_str())},
-             {"fx_wb/services.json", formNode("fxcmpb", "Fx Cmp B", block(b, "fxwalked").c_str())}});
+             {"fx_wb/services.json", formNode("fxcmpb", "Fx Cmp B", block(a, "fxwalked").c_str())}});
         loadFixture(root);
         const auto walked = credentialTypes()["fxwalked"];
-        REQUIRE(walked["properties"].size() == 3u);
+        REQUIRE(walked["properties"].size() == 2u);
 
-        auto first = customForm("fxcalla", "Fx Cmp", block(a, "fxcalled").c_str());
-        auto second = customForm("fxcallb", "Fx Cmp B", block(b, "fxcalled").c_str());
-        auto scope = IServices::withCustomServices(customList({second, first}));
-        REQUIRE_NO_ERROR(scope);
-        const auto called = credentialTypes()["fxcalled"];
-        CHECK(renamed(called, "fxwalked") == walked);
+        {
+            auto first = customForm("fxcalla", "Fx Cmp", block(a, "fxcalled").c_str());
+            auto second = customForm("fxcallb", "Fx Cmp B", block(a, "fxcalled").c_str());
+            auto scope = IServices::withCustomServices(customList({second, first}));
+            REQUIRE_NO_ERROR(scope);
+            const auto called = credentialTypes()["fxcalled"];
+            CHECK(renamed(called, "fxwalked") == walked);
 
-        // Each service of the type carries the type as the call settled it
-        for (const auto *service : {"fxcalla", "fxcallb"}) {
-            INFO(service);
-            auto def = IServices::getServiceDefinition((Text) service);
-            REQUIRE(def);
-            auto carried = (*def)->serviceSchema["credentials"];
-            carried.removeMember("scopes");
-            CHECK(carried == called);
+            // Each service of the type carries the type as the call settled it
+            for (const auto *service : {"fxcalla", "fxcallb"}) {
+                INFO(service);
+                auto def = IServices::getServiceDefinition((Text) service);
+                REQUIRE(def);
+                auto carried = (*def)->serviceSchema["credentials"];
+                carried.removeMember("scopes");
+                CHECK(carried == called);
+            }
         }
+
+        // Two forms that differ are refused by a call as a walk refuses them, in words alike
+        const auto walkedApart = writeFixture(
+            "credential-forms-walked-apart",
+            {{"fx_wpa/services.json", formNode("fxapa", "Fx Cmp", block(a, "fxapart").c_str())},
+             {"fx_wpb/services.json", formNode("fxapb", "Fx Cmp B", block(b, "fxapart").c_str())}});
+        const auto walk = IServices::loadServices(walkedApart, (Text) "*");
+        REQUIRE(walk);
+        auto call = IServices::withCustomServices(
+            customList({customForm("fxcalla", "Fx Cmp", block(a, "fxcalledapart").c_str()),
+                        customForm("fxcallb", "Fx Cmp B", block(b, "fxcalledapart").c_str())}));
+        REQUIRE_FALSE(call);
+        for (const auto *how : {"the field \"key\" is only in ", "every node of a type declares the same form"}) {
+            INFO(how);
+            CHECK(refusal(walk).contains(how));
+            CHECK(refusal(call.ccode()).contains(how));
+        }
+        CHECK_FALSE(credentialTypes().isMember("fxcalledapart"));
     }
 
     SECTION("a call's custom services keep the form the engine's own nodes declare for their type") {
@@ -1299,23 +1373,66 @@ TEST_CASE("store::Services::credentialTypes") {
             }
         }
 
-        // One that adds a field the registered node does not declare would
-        // leave that node's schema behind: refused, naming the field
+        // One whose fields differ from the registered node's form is refused,
+        // naming the field: whether it adds one or lacks one (a form that
+        // only leaves a field out was taken before: one form per type now)
         auto added = IServices::withCustomServices(
             customList({customForm("fxmixa", "Fx Mix A", typedForm(region, "fxmixed").c_str())}));
         REQUIRE_FALSE(added);
-        CHECK(refusal(added.ccode()).contains("would take the field \"region\""));
+        CHECK(refusal(added.ccode()).contains("the field \"key\" is only in "));
         CHECK(refusal(added.ccode()).contains("fxmixa"));
+        CHECK(refusal(added.ccode()).contains("fx_mixb"));
+        auto lacking = IServices::withCustomServices(customList({customForm(
+            "fxmixa", "Fx Mix A", R"js({ "type": "fxmixed", "label": "Fx Mix", "properties": ["fxf.url"] })js")}));
+        REQUIRE_FALSE(lacking);
+        CHECK(refusal(lacking.ccode()).contains("the field \"key\" is only in "));
 
-        // So is one with another label
+        // So is one with another label, or the same fields in another order
         auto relabelled = IServices::withCustomServices(customList({customForm(
             "fxmixa", "Fx Mix A",
-            R"js({ "type": "fxmixed", "label": "Other", "properties": ["fxf.url"] })js")}));
+            R"js({ "type": "fxmixed", "label": "Other", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js")}));
         REQUIRE_FALSE(relabelled);
-        CHECK(refusal(relabelled.ccode()).contains("another label"));
+        CHECK(refusal(relabelled.ccode()).contains("its label differs"));
+        auto reordered = IServices::withCustomServices(customList({customForm(
+            "fxmixa", "Fx Mix A",
+            R"js({ "type": "fxmixed", "label": "Fx Mix", "properties": [{ "base": "fxf.key", "secret": true }, "fxf.url"] })js")}));
+        REQUIRE_FALSE(reordered);
+        CHECK(refusal(reordered.ccode()).contains("its fields are listed in another order"));
 
         // The registered type is as it was
         CHECK(credentialTypes()["fxmixed"] == registered);
+    }
+
+    SECTION("a call's form that differs from the registered one only in its description or its oneOf groups is refused; an equal call right after is taken") {
+        const auto form = R"js({ "type": "fxdsc", "label": "Fx Dsc", "properties": ["fxf.key", "fxf.region"],
+            "oneOf": [["key"], ["region"]] })js";
+        const auto carried =
+            writeFixture("credential-forms-dsc", {{"fx_dsc/services.json", formNode("fxdscreg", "Fx Dsc", form)}});
+        loadFixture(carried);
+        const auto registered = credentialTypes()["fxdsc"];
+
+        // Only the description differs
+        auto described = IServices::withCustomServices(customList({customForm(
+            "fxdsccall", "Fx Dsc Call",
+            R"js({ "type": "fxdsc", "label": "Fx Dsc", "description": "Another.", "properties": ["fxf.key", "fxf.region"],
+                "oneOf": [["key"], ["region"]] })js")}));
+        REQUIRE_FALSE(described);
+        CHECK(refusal(described.ccode()).contains("its description differs"));
+
+        // Only the oneOf groups differ (none)
+        auto ungrouped = IServices::withCustomServices(customList({customForm(
+            "fxdsccall", "Fx Dsc Call",
+            R"js({ "type": "fxdsc", "label": "Fx Dsc", "properties": ["fxf.key", "fxf.region"] })js")}));
+        REQUIRE_FALSE(ungrouped);
+        CHECK(refusal(ungrouped.ccode()).contains("its \"oneOf\" groups differ"));
+
+        // A refused call leaves nothing behind: the equal form right after is taken, and the type is the registered one
+        {
+            auto equal = IServices::withCustomServices(customList({customForm("fxdsccall", "Fx Dsc Call", form)}));
+            REQUIRE_NO_ERROR(equal);
+            CHECK(credentialTypes()["fxdsc"] == registered);
+        }
+        CHECK(credentialTypes()["fxdsc"] == registered);
     }
 
     SECTION("a field two declarers define differently refuses the call, naming it") {
@@ -1398,15 +1515,15 @@ TEST_CASE("store::Services::credentialTypes") {
     SECTION("a node unpacked from this build's release is walked as the server's own; one from another release is not loaded and the start goes on") {
         // The build's index names each node's digest; the node store writes
         // the digest it unpacked into the folder
-        const auto own = R"js({ "type": "fxrel", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
+        const auto own = R"js({ "type": "fxrel", "label": "Fx Rel", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
         const auto root = writeFixture(
             "credential-forms-release",
             {{"index.json", R"js({ "contract": 1, "nodes": {
                   "fx_relsame": { "sha256": "aaaa" }, "fx_relold": { "sha256": "bbbb" } } })js"},
              {"fx_relown/services.json", formNode("fxrelown", "Fx Rel", own)},
-             // This release: its form merges as a node the server carries
+             // This release: its form is the one the server's own node of the type declares
              {"fx_relsame/services.json",
-              formNode("fxrelsame", "Fx Rel Same", R"js({ "type": "fxrel", "properties": ["fxf.url", "fxf.region"] })js")},
+              formNode("fxrelsame", "Fx Rel Same", own)},
              {"fx_relsame/.rrnode.sha256", "aaaa\n"},
              // An earlier release: its key is not secret, which would refuse the start were it walked
              {"fx_relold/services.json",
@@ -1430,7 +1547,7 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxrelref"));
         CHECK_FALSE(credentialTypes().isMember("fxprecut"));
         const auto rel = credentialTypes()["fxrel"];
-        REQUIRE(rel["properties"].size() == 3u);
+        REQUIRE(rel["properties"].size() == 2u);
         CHECK(rel["properties"][1]["secret"] == true);
     }
 
@@ -1523,7 +1640,7 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK_FALSE(IServices::getServiceDefinition((Text) "fxstalenode"));
         CHECK_FALSE(credentialTypes().isMember("fxstaletype"));
 
-        // The call's type is this release's nodes' merge, the same as for a type no folder names at all
+        // The call's type is this release's nodes' form, the same as for a type no folder names at all
         const auto form = R"js({ "type": "%s", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
         json::Value withFolder, without;
         {
@@ -1545,7 +1662,7 @@ TEST_CASE("store::Services::credentialTypes") {
     SECTION("one declarer of a type, walked or in a call, settles it as the full set does when their forms are the same") {
         // A task engine walks only the nodes placed so far: one declarer of a
         // type the server's call settles over all of them
-        const auto form = R"js({ "type": "%s", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
+        const auto form = R"js({ "type": "%s", "label": "Fx One", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
         const auto block = [&](const char *type) { return typedForm(form, type); };
         const auto one = writeFixture(
             "credential-forms-one",

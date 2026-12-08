@@ -989,8 +989,8 @@ class TaskMetrics:
         # arrives: the engine answers from the server's trace owners (a tree
         # nobody claimed is the engine's own work, metered engine-wide only)
         self._attribute = attribute
-        # Who a control is, for usage added to one with no request here yet
-        # (a listener's own-loop provider calls through the egress proxy)
+        # Who a control is, for one none of whose trees has reached a snapshot
+        # yet: its admitted requests are counted under it (_known_control)
         self._attribute_control = attribute_control
         self._own_pipes = own_pipes
         self._own_source = own_source
@@ -1521,8 +1521,7 @@ class TaskMetrics:
           shared engine's callers' shares as posted
         - The snapshot's GPU inference time (ms) and GPU memory (GB-sec) on a
           private engine; what was posted on a shared one
-        - The usage posted under a metered name of its own (the egress
-          proxy's), as posted
+        - The usage posted under a metered name of its own, as posted
 
         No other figure in the snapshot makes tokens: a timer or counter a
         node reports is recorded (the dashboard reads the snapshot), never
@@ -2485,8 +2484,8 @@ class TaskMetrics:
         # All values are already converted to tokens by _update_tokens().
         # Each entry is (resource_bucket, description, amount).
         # Infrastructure metrics (cpu, gpu) bill against 'tokens'; a metered
-        # name of its own (the egress proxy's) against its own resource
-        # bucket. Memory is not charged.
+        # name of its own against its own resource bucket. Memory is not
+        # charged.
         from ai.account import account
 
         # Rates that cannot be read price no owner line: the rows keep what
@@ -2509,7 +2508,7 @@ class TaskMetrics:
         for counter_name, counter_tokens in self._posted_custom.items():
             token_totals.append((counter_name, counter_name, counter_tokens))
         # A caller's request is charged once: what the usage sink posted to the
-        # callers' usage rows (the trees' GPU time, the egress proxy's usage)
+        # callers' usage rows (the trees' GPU time, a metered name's usage)
         # comes off the engine owner's cumulative debit, per resource
         # (dashboard totals above stay engine-wide). A metered name's line is
         # what was posted under it, so it always comes to zero. The CPU line
