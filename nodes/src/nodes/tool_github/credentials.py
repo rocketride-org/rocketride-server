@@ -205,10 +205,16 @@ class AppCredential:
 
     kind = 'app'
 
-    def __init__(self, app_id: str, private_key_pem: str, installation_id: str = '', raw_key: str = '') -> None:
+    def __init__(
+        self, app_id: str, private_key_pem: str, installation_id: str = '', raw_key: str = '', session=None
+    ) -> None:
         self.app_id = app_id
         self.private_key_pem = private_key_pem
         self.installation_id = installation_id
+        # The control's own session, for the two calls this makes with the App JWT on them. None
+        # where there is no control -- reading a connection's config -- and the client then builds
+        # one for the call through the shared helper rather than sending without a session at all.
+        self.session = session
         # The key as configured (a data URL upload, say) is a secret too.
         self._raw_key = raw_key
         self._installations: dict[str, str] = {}
@@ -234,7 +240,7 @@ class AppCredential:
             return found, True
         # Not under the lock: a slow lookup must not hold up calls for other repositories.
         # Two calls racing for one repository both look it up, which is harmless.
-        found = github_client.find_repo_installation(self.app_id, self.private_key_pem, repo)
+        found = github_client.find_repo_installation(self.app_id, self.private_key_pem, repo, self.session)
         with self._lock:
             self._installations[key] = found
         return found, False
@@ -270,7 +276,9 @@ class AppCredential:
             slot = self._slots.get(installation)
             if slot is None:
                 slot = self._slots[installation] = _TokenSlot()
-        return slot.get(lambda: github_client.mint_installation_token(self.app_id, self.private_key_pem, installation))
+        return slot.get(
+            lambda: github_client.mint_installation_token(self.app_id, self.private_key_pem, installation, self.session)
+        )
 
     def _forget(self, repo: str) -> None:
         with self._lock:

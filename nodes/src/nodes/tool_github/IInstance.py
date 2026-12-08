@@ -528,8 +528,12 @@ class IInstance(IInstanceBase):
                 raise github_client.AuthenticationFailed() from None
 
         # The tool wrapper redacts the result, once, with every credential this call used.
-        # The provider carries this control's pattern store: every client function is given it
-        return send(github_client.Handed(credential, self.IGlobal.redactor), self.IGlobal.secrets())
+        # The provider carries this control's pattern store and its session: every client
+        # function is given it, so neither has to be threaded through a signature of its own
+        return send(
+            github_client.Handed(credential, self.IGlobal.redactor, self.IGlobal.session),
+            self.IGlobal.secrets(),
+        )
 
     @staticmethod
     def _auth_failed(exc: Exception) -> None:

@@ -45,6 +45,8 @@ from __future__ import annotations
 
 from rocketlib import IGlobalBase
 
+from ai.common.utils import no_cookie_session
+
 from . import credentials, github_client, node_config
 
 
@@ -70,6 +72,9 @@ class IGlobal(IGlobalBase):
     # This control's compiled redaction patterns, built in beginGlobal and dropped in endGlobal.
     redactor: github_client.Redactor | None = None
 
+    #: The one HTTP session this control's requests go through; built at start, closed at end.
+    session = None
+
     def beginGlobal(self) -> None:
         """Read the auth branch and the map; on the connection, fetch its token.
 
@@ -87,6 +92,10 @@ class IGlobal(IGlobalBase):
         # This control's own redaction patterns, built from its own secrets as they appear and
         # dropped in endGlobal: nothing of one caller's is held where another caller can reach it
         self.redactor = github_client.Redactor()
+        # The one HTTP session every request of this control goes through. It reads nothing from
+        # the engine's environment and keeps no cookie, through a redirect as well as between
+        # calls, which the session requests builds for a single call does neither of.
+        self.session = no_cookie_session()
         self.on_connection = bool(auth.get('connection'))
         if self.on_connection:
             # The connection's fields, as stored: its personal access token
@@ -98,7 +107,7 @@ class IGlobal(IGlobalBase):
             self.private_key_pem = auth['privateKeyPem']
             self.installation_id = auth['installationId']
             self._credential = credentials.AppCredential(
-                self.app_id, self.private_key_pem, self.installation_id, auth['rawKey']
+                self.app_id, self.private_key_pem, self.installation_id, auth['rawKey'], self.session
             )
         elif 'token' in auth:
             self.token = auth['token']
@@ -118,6 +127,10 @@ class IGlobal(IGlobalBase):
         redactor, self.redactor = self.redactor, None
         if redactor is not None:
             redactor.clear()
+        # The session is this control's too, and its connections go with it
+        session, self.session = self.session, None
+        if session is not None:
+            session.close()
 
     # -----------------------------------------------------------------------
     # Per-call credentials. ``repo`` is the call's repository; ``owner`` is used
