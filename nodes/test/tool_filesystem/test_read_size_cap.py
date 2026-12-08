@@ -101,6 +101,8 @@ def _install_tool_filesystem_pkg_stub() -> None:
 
 # Stub rocketlib only while importing the node, then restore so it never leaks.
 _saved_rl = sys.modules.get('rocketlib')
+# The node package alias and the modules built under it, against the stub: put back too
+_saved_alias = {n: m for n, m in sys.modules.items() if n == 'tool_filesystem' or n.startswith('tool_filesystem.')}
 _install_rocketlib_stub()
 _install_tool_filesystem_pkg_stub()
 
@@ -116,6 +118,10 @@ finally:
         sys.modules['rocketlib'] = _saved_rl
     else:
         sys.modules.pop('rocketlib', None)
+    for _name in [n for n in sys.modules if n == 'tool_filesystem' or n.startswith('tool_filesystem.')]:
+        if _name not in _saved_alias:
+            sys.modules.pop(_name, None)
+    sys.modules.update(_saved_alias)
 
 
 # ---------------------------------------------------------------------------
