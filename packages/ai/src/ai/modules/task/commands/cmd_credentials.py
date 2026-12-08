@@ -2096,8 +2096,14 @@ class CredentialsCommands(DAPConn):
             # when the connection keeps a non-empty list after this save (a oneOf group may name them)
             if _scoped(row.provider):
                 kept_scopes = changes.get('scopes')
-                if kept_scopes is None and 'scope_edit' in changes:
-                    kept_scopes = scopes
+                if 'scope_edit' in changes:
+                    # The edit as the write applies it: to the scopes the row holds, not the list the
+                    # form saves, which another save may have changed since the form loaded
+                    try:
+                        kept_scopes = changes['scope_edit'].apply(row.scopes or ())
+                    except ValueError:
+                        # Beyond the limit: the write refuses it, naming the limit
+                        kept_scopes = list(changes['scope_edit'].added)
                 if kept_scopes is None:
                     kept_scopes = list(row.scopes or ())
                 if kept_scopes:
