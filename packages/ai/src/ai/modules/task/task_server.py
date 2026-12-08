@@ -157,6 +157,7 @@ from .task_control import (
     mint_control_id,
 )
 from .engine_key import (
+    CONST_REQUEST_SOURCE_KIND,
     EngineContent,
     engine_content,
     key_for_control,
@@ -2532,6 +2533,34 @@ class TaskServer(DAPBase):
         components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
         return source, source in {c.get('id') for c in components}
 
+    @staticmethod
+    def _drives_itself(components: List[Dict[str, Any]], source: str) -> bool:
+        """
+        Whether an artifact's entry source drives itself (a listener or a scan), read as its engine will read it.
+
+        The kind is the one the engine's shape is keyed by (``component_facts``,
+        through ``interfaces.source_kind``: a service that declares no
+        ``sourceKind`` is a scan). A source whose kind cannot be read here
+        (an unknown provider, a provider named through a variable that only
+        the start resolves) counts as one that drives itself: the start's
+        permission is then the stricter one, never the looser.
+
+        Args:
+            components: The artifact's components.
+            source: The entry source's component id.
+
+        Returns:
+            True for a listener or a scan, or a source whose kind cannot be read.
+        """
+        component = next((c for c in components if c.get('id') == source), None)
+        if component is None:
+            return True
+        try:
+            _config, kind = component_facts(str(component.get('provider') or ''), component.get('config') or {})
+        except Exception:
+            return True
+        return kind != CONST_REQUEST_SOURCE_KIND
+
     async def _read_pin(self, pin: Pin, parsed: Address) -> Optional[Dict[str, Any]]:
         """
         The pinned artifact when ``pin`` answers a ``read`` of ``parsed``; None when it yields.
@@ -2651,6 +2680,7 @@ class TaskServer(DAPBase):
         address = build_address(parsed.developer_id, parsed.pipe_id, source)
         endpoints = getattr(account_info, 'endpoints', None)
         check_endpoint_scope(endpoints, address)
+        self_driven = self._drives_itself(components, source)
 
         # Step 2: the run's row of the rung table, and a team member's permission
         attribution = caller_attribution(
@@ -2708,6 +2738,14 @@ class TaskServer(DAPBase):
                     reason='superseded',
                     version=superseded.version,
                 )
+            # Starting a listener or a scan is controlling a task: on the team
+            # rung it needs task.control on the pipe's team, whatever the
+            # request asks for. A request source answers the request's own
+            # permission (task.data), as before. Checked here, at the start:
+            # a caller's control already running is attached to above
+            if self_driven and pin.rung == 'team':
+                if 'task.control' not in resolve_task_permissions(account_info, attribution.owner_id):
+                    raise PermissionError("Permission 'task.control' denied for this task")
             pipeline['source'] = source
             started = await start_server_task_as_team(
                 self,

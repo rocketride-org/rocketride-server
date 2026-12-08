@@ -74,13 +74,36 @@ async def engine_for(
     if epoch is not None:
         require_session(conn, epoch, refusal or 'The session changed while the request was prepared: send it again')
 
-    # Step 1: a restart loads the team's current secrets: re-check the team
+    # Step 1: a restart loads the team's current secrets: re-check the team.
+    # Starting a listener or a scan again is controlling a task: it needs
+    # task.control on the team, whatever the request asks for; a request
+    # source's engine needs the request's own permission. Refused, the run
+    # stays dormant
     if control.dormant:
-        conn.verify_team_permission(control.teamId, perm)
+        needed = 'task.control' if _starts_self_driven(control) else perm
+        conn.verify_team_permission(control.teamId, needed)
 
     # Step 2: the live engine, or the one started again under the same key
     # (plan 7.2)
     return await conn._server.ensure_engine(control)
+
+
+def _starts_self_driven(control: 'TaskControl') -> bool:
+    """
+    Whether waking a dormant control starts an engine whose source drives itself (a listener or a scan).
+
+    The engine it starts is the one its spec moved to, when a restart moved
+    it (``moved_to``), else the stopped engine's own key and shape.
+
+    Args:
+        control: The dormant control.
+
+    Returns:
+        True when that engine's source is a listener or a scan.
+    """
+    moved = getattr(control, 'moved_to', None)
+    shape = moved if moved is not None else getattr(control, 'task', None)
+    return bool(getattr(shape, 'self_driven', False))
 
 
 async def wait_running(engine: 'TaskEngine') -> None:
