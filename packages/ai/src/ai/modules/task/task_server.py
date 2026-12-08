@@ -3730,12 +3730,25 @@ class TaskServer(DAPBase):
                     conn._monitors.pop(monitor_key, None)
 
     def _drop_engine(self, engine: TaskEngine) -> None:
-        """Take ``engine`` out of the pool, unless a newer engine already holds its key."""
+        """Take ``engine`` out of the pool, unless a newer engine holds its key or its stop left it running."""
+        if engine.left_running:
+            return
         self._engines.unregister(engine)
 
     async def _stop_engine_now(self, engine: TaskEngine, reason: str) -> None:
         """
-        Stop an engine and take it out of the pool.
+        Stop an engine; it leaves the pool unless its stop left it running.
+
+        A stop that gives up while the engine's launch still runs
+        (``TaskEngine.left_running``) leaves the engine under its key, or puts
+        it back there when no other engine of the key serves or still runs:
+        while it runs a self-driven source, the start gate refuses its key and
+        a new start of its pipeline is refused (``_require_not_left_running``;
+        such an engine's key names its control, R199), and
+        ``stop_engine(key)`` reaches it to signal it again. A later stop that ends it takes it out. An engine
+        started under the key while the stop still signalled keeps the key.
+        Every engine stop comes here: the take-back and the pool removal after
+        the stop live only here.
 
         Args:
             engine: The engine to stop.
@@ -3743,6 +3756,16 @@ class TaskServer(DAPBase):
         """
         self._drop_engine(engine)
         await engine.stop_task(reason)
+        if not engine.left_running:
+            self._engines.unregister(engine)
+            return
+        key = engine.engine_key
+        current = self._engines.get(key)
+        if current is None or not (current.accepting_holds or current.left_running):
+            self._engines.register(key, engine)
+            self.debug_message(f'Engine "{key}" keeps its key while it runs')
+        elif current is not engine:
+            self.debug_message(f'Engine "{key}" is left running beside a newer engine of its key, which keeps the key')
 
     async def remove_task(self, key: str, *, reason: str = 'user') -> TaskControl:
         """
@@ -5206,6 +5229,8 @@ class TaskServer(DAPBase):
         for existing_control in self._task_control.lookup(control.index_key):
             engine = existing_control.task
             if engine.state is EngineState.STOPPING and not existing_control.dormant:
+                # A listener its stop left running still takes the input: no second one starts beside it
+                self._require_not_left_running(engine, control.address)
                 # Its engine is in teardown: it takes no new hold, and a reused
                 # control would hand out an id the teardown is about to retire.
                 # It stays registered meanwhile: the terminal events and the
@@ -5314,7 +5339,7 @@ class TaskServer(DAPBase):
         # failed one does, below: the engine's start ends its run, the gate
         # takes it out of the pool, and the control this call registered goes
         try:
-            await self._acquire_engine(key, _build, _register)
+            await self._acquire_engine(key, _build, _register, address=control.address)
 
             # The gate answered with a twin: the caller's control already runs.
             # A twin may run another spec than the one this caller submitted
@@ -6195,6 +6220,28 @@ class TaskServer(DAPBase):
         )
         return key, threads, content
 
+    @staticmethod
+    def _require_not_left_running(engine: Optional[TaskEngine], address: str) -> None:
+        """
+        Refuse a start beside ``engine`` while the launch its stop gave up on still runs a self-driven source.
+
+        A second engine of such a shape would take the same input. A door
+        source's requests reach only the engine their control holds, so a door
+        shape starts anew beside it.
+
+        Raises:
+            TaskError: TASK_ENGINE_UNAVAILABLE with ``address``, ``engineKey`` and ``reason='stopping'``.
+        """
+        if engine is not None and engine.left_running and engine.self_driven:
+            raise TaskError(
+                TaskError.ENGINE_UNAVAILABLE,
+                f'The engine {engine.engine_key!r} did not end when it was stopped and still runs; '
+                'stop it again, or call again once it has ended',
+                address=address,
+                engineKey=engine.engine_key,
+                reason='stopping',
+            )
+
     def _new_engine(self, control: TaskControl, shape: EngineShape) -> TaskEngine:
         """
         Build (not start) an engine of ``shape`` on behalf of ``control``.
@@ -6343,6 +6390,8 @@ class TaskServer(DAPBase):
         key: str,
         build: Callable[[], TaskEngine],
         hold: Callable[[TaskEngine], None],
+        *,
+        address: str = '',
     ) -> TaskEngine:
         """
         The start gate: attach to the live engine of ``key``, or start one.
@@ -6351,20 +6400,27 @@ class TaskServer(DAPBase):
         builds and starts the engine, the rest attach to it. A finished or
         stopping engine takes no new holds. ``start_task`` (a new control) and
         ``ensure_engine`` (a dormant control's next request) both come here,
-        so a restart and a fresh start of the same key are one start.
+        so a restart and a fresh start of the same key are one start. A key
+        whose engine a stop left running a self-driven source starts nothing
+        meanwhile (``_require_not_left_running``).
 
         Args:
             key: The engine key.
             build: Builds the engine when none is live.
             hold: Takes the caller's hold on the engine (under the lock).
+            address: The caller's address, carried by a refusal.
 
         Returns:
             The engine the hold is on.
+
+        Raises:
+            TaskError: TASK_ENGINE_UNAVAILABLE (reason ``stopping``) from ``_require_not_left_running``.
         """
         # Step 1: one gate per key, removed when its last user leaves
         async with self._engines.start_lock(key):
-            # Step 2: the live engine of the key, if any
+            # Step 2: the live engine of the key, if any; none beside one a stop left running
             engine = self._engines.get(key)
+            self._require_not_left_running(engine, address)
             if engine is not None and not engine.accepting_holds:
                 engine = None
 
@@ -6403,7 +6459,10 @@ class TaskServer(DAPBase):
         deployment and ttl are the control's and do not change. Concurrent
         requests (through this or any other holder of the stopped engine)
         attach to the one new engine. Startup is paid once; there is no error
-        and no re-resolve.
+        and no re-resolve, except while an engine of the key that a stop left
+        running still runs a self-driven source: the gate refuses
+        (``TASK_ENGINE_UNAVAILABLE``, reason ``stopping``) and the control
+        stays dormant for its next request.
 
         An engine that is running, or that stopped for any other reason (an
         operator's stop, a terminate, a natural completion, a failure before
@@ -6594,7 +6653,7 @@ class TaskServer(DAPBase):
         control.engine_starting += 1
         try:
             try:
-                engine = await self._acquire_engine(shape.key, _build, _hold)
+                engine = await self._acquire_engine(shape.key, _build, _hold, address=control.address)
 
             except (Exception, asyncio.CancelledError):
                 # Step 4: a failed start leaves the control as it was, so the next
@@ -6757,7 +6816,9 @@ class TaskServer(DAPBase):
                 resolved through was revoked (engine_unavailable,
                 ``reason='unpublished'``) or a team or org of its run was
                 deleted (``reason='deleted'``), or a stop is ending the control
-                (TASK_STOPPED).
+                (TASK_STOPPED), or the run's engine, which a stop left running,
+                still runs a self-driven source (engine_unavailable,
+                ``reason='stopping'``); the run stays as it was.
         """
         try:
             args = request.get('arguments', {})
@@ -6929,6 +6990,9 @@ class TaskServer(DAPBase):
             ):
                 raise TaskPermissionDenied(CONST_RESTART_OTHERS_MOVED)
 
+            # A Play over a listener its stop left running moves nothing off it, whatever the new shape
+            self._require_not_left_running(control.task, control.address)
+
             # Step 5: the spec goes on the control in place, by its two keys,
             # and the listeners hear of a move before the engine it moved to
             # can start: a request that would start it waits for this
@@ -7064,9 +7128,10 @@ class TaskServer(DAPBase):
                 self.debug_message(f'Task "{control.id}" released its engine (reason: {reason})')
                 return True
 
-            # The last hold: the engine stops with it, at once
-            self._drop_engine(engine)
-            await engine.stop_task(reason)
+            # The last hold: the engine stops with it, at once. Nobody is left
+            # to keep dormant, also when an inactivity stop gave up before it
+            engine.dormant_reason = None
+            await self._stop_engine_now(engine, reason)
             self.debug_message(f'Task "{control.id}" stopped on request (reason: {reason})')
 
             # A @spec control ends with its run: no grace window and no

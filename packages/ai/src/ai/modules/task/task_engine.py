@@ -2223,6 +2223,8 @@ class TaskEngine(DAPBase):
         # Bumped by every stop_task, so a restart can tell whether a stop arrived
         # while it loaded, even on a task whose last run was already stopped
         self._stop_count = 0
+        # The launch a stop gave up on, its signals not taken (left_running)
+        self._given_up_on: Optional[Launch] = None
         # WHY the stop was requested ('user' | 'ttl'); None until requested.
         # A ttl-window expiry is SUCCESS (the run stayed up exactly as
         # configured), so the run-log outcome derives from this.
@@ -5287,6 +5289,12 @@ class TaskEngine(DAPBase):
         """True while a control may take a hold: built, starting or running; never once a stop began."""
         return self.state in (EngineState.NEW, EngineState.STARTING, EngineState.RUNNING)
 
+    @property
+    def left_running(self) -> bool:
+        """True from a stop's give-up until the launch it gave up on has an exit code or the engine has ended."""
+        given_up_on = self._given_up_on
+        return self.state is EngineState.STOPPING and given_up_on is not None and given_up_on.returncode is None
+
     async def wait_for_running(self, *, start: bool = False) -> None:
         """
         Wait until task reaches RUNNING state with sliding timeout.
@@ -5851,12 +5859,13 @@ class TaskEngine(DAPBase):
             self._terminated_called = False
             self._teardown_done = asyncio.Event()
             self._exit_event_seen = False
-            # A crash, and a kill by the server, belong to the run they
-            # happened in: a relaunch that exits cleanly must read Completed,
-            # and one that crashes must be classified on its own exit
+            # A crash, a kill by the server and a stop that gave up belong to
+            # the run they happened in: a relaunch that exits cleanly must read
+            # Completed, and one that crashes must be classified on its own exit
             self._crash = None
             self._process_killed = False
             self._start_failed = False
+            self._given_up_on = None
             self._stop_reason = None
             self.dormant_reason = None
 
@@ -6168,7 +6177,8 @@ class TaskEngine(DAPBase):
 
         Returns when the run has ended, or ``CONST_STOP_WAIT_TIMEOUT`` after
         the signals when its runtime did not take them: the engine then stays
-        stopping, the task runs on, and a later stop signals it again.
+        stopping (``left_running``), the task runs on, and a later stop signals
+        it again.
 
         Args:
             reason: WHY the stop happens — 'user' (explicit request) or
@@ -6227,6 +6237,7 @@ class TaskEngine(DAPBase):
                         )
                         warning(message)
                         self.debug_message(message)
+                        self._given_up_on = self._launch
                         return
                     await asyncio.sleep(0.1)
 
