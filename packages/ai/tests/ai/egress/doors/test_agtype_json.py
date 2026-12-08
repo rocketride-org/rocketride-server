@@ -323,6 +323,58 @@ def test_growth_is_reserved_before_the_output_passes_it():
     assert sum(asked) >= 3 * len(row) and len(row) > len(text)
 
 
+def _tag_maps(count: int) -> str:
+    """A list of ``count`` maps of one key that reads as a tag, each wrapped in the escape when written."""
+    return '[' + ', '.join(['{"$date": 1}'] * count) + ']'
+
+
+def test_a_long_list_of_one_key_tag_maps_is_written_byte_for_byte_as_the_old_path_writes_it():
+    # Each one-key tag map is wrapped at its close, inside what is already written: a large row of them (about a
+    # megabyte of output) is the old path's bytes
+    values = [_tag_maps(40000)]
+    fast = _fast(['c'], values)
+    assert isinstance(fast, RawJSON)
+    assert _old(['c'], values) == ('reply', bytes(fast))
+
+
+def test_wrapping_one_key_tag_maps_looks_at_a_few_chunks_per_map(monkeypatch):
+    # The wrap of a map finds where the map began by looking back from the end of what is written, so a row of tag
+    # maps is written in linear time: twice the maps look at about twice the chunks, never four times
+    looked = [0]
+
+    class Walked(list):
+        """The writer's chunk list, counting every chunk looked at by index or by iteration."""
+
+        def __getitem__(self, index):
+            looked[0] += 1
+            return super().__getitem__(index)
+
+        def __iter__(self):
+            for chunk in super().__iter__():
+                looked[0] += 1
+                yield chunk
+
+    class Counted(agtype_json._Out):
+        """The writer's output with its chunk list counted."""
+
+        __slots__ = ()
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._chunks = Walked()
+
+    monkeypatch.setattr(agtype_json, '_Out', Counted)
+
+    def walked(count: int) -> int:
+        looked[0] = 0
+        assert isinstance(_fast(['c'], [_tag_maps(count)]), RawJSON)
+        return looked[0]
+
+    once, twice = walked(1000), walked(2000)
+    assert twice < 3 * once, (once, twice)
+    assert once < 10 * 1000, once
+
+
 # ==== Memory: what the writer reserves covers what it holds, and passes the old path's bound only for a wider reply ====
 
 MIB = 1024 * 1024

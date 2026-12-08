@@ -362,15 +362,20 @@ class _Out:
     def insert(self, at: int, piece: str) -> None:
         """Write ``piece`` at character ``at`` of what is written (an object's ``$object`` wrap, found at its close)."""
         self._flush()
-        offset = 0
-        for index, chunk in enumerate(self._chunks):
-            if offset + len(chunk) >= at:
+        # Walked from the end: the point is where the object that just closed began, so it lies in the last chunks
+        # and a row of many wrapped objects is written in linear time. Once flushed, the chunks hold all ``length``
+        # characters written.
+        offset = self.length
+        chunks = self._chunks
+        for index in range(len(chunks) - 1, -1, -1):
+            chunk = chunks[index]
+            offset -= len(chunk)
+            if offset <= at:
                 cut = at - offset
-                self._chunks[index : index + 1] = [chunk[:cut], piece, chunk[cut:]]
+                chunks[index : index + 1] = [chunk[:cut], piece, chunk[cut:]]
                 break
-            offset += len(chunk)
         else:
-            self._chunks.append(piece)
+            chunks.insert(0, piece)
         self.length += len(piece)
         if self.length > self._room:
             raise self._over()
