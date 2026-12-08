@@ -122,6 +122,34 @@ def test_a_langchain_object_whose_clients_are_not_where_expected_is_refused():
         openai_ignores_the_environment(chat)
 
 
+def test_a_langchain_that_cannot_be_imported_under_a_stand_in_openai_leaves_the_target_alone(monkeypatch):
+    """A stand-in ``openai`` fails langchain_openai's first import with AttributeError: not a LangChain object.
+
+    The real openai._client is loaded, langchain_openai is not, and ``openai`` is a stand-in without
+    DefaultAsyncHttpxClient, as a node test installs one.
+    """
+    pytest.importorskip('openai._client')
+    pytest.importorskip('langchain_openai')
+    import sys
+
+    for name in [name for name in sys.modules if name == 'langchain_openai' or name.startswith('langchain_openai.')]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setitem(sys.modules, 'openai', types.ModuleType('openai'))
+    stand_in = types.SimpleNamespace(chat=None)
+
+    assert openai_ignores_the_environment(stand_in) is stand_in
+
+
+def test_a_langchain_class_missing_from_a_loaded_module_is_raised(monkeypatch):
+    """LangChain has loaded but its chat class cannot be had from it: a real fault, raised, never read as 'not LangChain'."""
+    chat_models = pytest.importorskip('langchain_openai.chat_models.base')
+    monkeypatch.delattr(chat_models, 'BaseChatOpenAI')
+    stand_in = types.SimpleNamespace(chat=None)
+
+    with pytest.raises(AttributeError, match='BaseChatOpenAI'):
+        openai_ignores_the_environment(stand_in)
+
+
 def test_anything_without_an_openai_client_is_left_as_it_is():
     stand_in = types.SimpleNamespace(kwargs={'api_key': KEY}, openai_organization='kept')
 
