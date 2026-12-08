@@ -16,9 +16,11 @@ import time
 import uuid
 from pathlib import Path
 from typing import Optional
+from unittest import mock
 
 import pytest
 
+from ai.account.store import Store
 from ai.constants import CONST_TASK_DATA_PATH
 from rocketride import TASK_STATE, RocketRideClient
 
@@ -108,8 +110,13 @@ def server(request, tmp_path_factory):
         ROCKETRIDE_CRASHDB_DIR=str(workspace / 'crashdb'),
         RR_STORE_URL=f'filesystem://{store}',
     )
-    assert Path(env['RR_STORE_URL'].split('://', 1)[1]).resolve().is_relative_to(workspace.resolve()), (
-        f"the server's store is not inside the test's workspace {workspace}: {env['RR_STORE_URL']}"
+    # Checked as the server will open it: the URL after its own expansion (%VAR%, ${VAR},
+    # a leading ~) in the environment the server is given, so a workspace path holding
+    # one of those can never send the store somewhere else unnoticed
+    with mock.patch.dict(os.environ, env, clear=True):
+        opened = Store._expand_url_path(env['RR_STORE_URL'])
+    assert Path(opened.split('://', 1)[1]).resolve().is_relative_to(workspace.resolve()), (
+        f"the server's store is not inside the test's workspace {workspace}: {opened}"
     )
     # A developer's opt-out would keep the engine dumpable (R348); the tests read the flag
     env.pop('RR_DUMPABLE', None)
