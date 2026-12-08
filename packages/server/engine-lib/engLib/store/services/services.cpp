@@ -2915,7 +2915,10 @@ Error IServices::init() noexcept {
         // The exec path if the engine is running in the prod mode
         rootPath = application::execDir() / "nodes";
     if (!file::exists(rootPath) || !file::isDir(rootPath)) {
-        LOG(Services, "Loading skipped: the nodes directory not found");
+        // Said in the default log: an engine that serves no node at all is
+        // otherwise silent about why (the Services category is off)
+        LOG(Always, "Loading skipped: the nodes directory not found at",
+            rootPath);
         return {};
     }
 

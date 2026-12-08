@@ -133,6 +133,20 @@ public:
     //-----------------------------------------------------------------
     static ErrorOr<TrustBundle> make(TextView certificate) noexcept;
 
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Write the engine's roots, then the server's outbound CA,
+    ///		then the connection's own CA. Either CA may be empty, not
+    ///		both
+    ///	@param[in]	certificate
+    ///		The connection's CA, as PEM text; empty for none
+    ///	@param[in]	operatorCertificates
+    ///		The server's outbound CA (operatorCertificates()); empty
+    ///		for none
+    //-----------------------------------------------------------------
+    static ErrorOr<TrustBundle> make(TextView certificate,
+                                     TextView operatorCertificates) noexcept;
+
     /// The file an SDK is pointed at; empty when there is none
     const file::Path &path() const noexcept { return m_path; }
     explicit operator bool() const noexcept { return bool(m_path); }
@@ -188,6 +202,25 @@ ROCKETRIDE_CORE_API bool engineRootsFile(file::Path &chosen) noexcept;
 /// at all for that endpoint, which is a man-in-the-middle risk the form
 /// warns about, so a caller that honours it logs one line per client build
 ROCKETRIDE_CORE_API bool verifyCertificate(const json::Value &fields) noexcept;
+
+/// The server's outbound CA certificates (RR_OUTBOUND_CA_FILE), as the
+/// launch line's egress section carries them (outboundCaPem); empty when
+/// the server names none or the engine was started without a line
+ROCKETRIDE_CORE_API Text operatorCertificates() noexcept;
+
+/// The trust a connection's client is built with: a bundle of the
+/// engine's roots, the server's outbound CA and the connection's own CA,
+/// or none for the client's own default trust. None when the connection
+/// does not verify, or names no CA and the server names none. Where the
+/// engine has no roots file (Windows), the server's CA alone never
+/// replaces the system store: a bundle is made only when the connection
+/// names a CA, as before, and then carries the server's CA beside it
+ROCKETRIDE_CORE_API ErrorOr<Opt<TrustBundle>> connectionTrust(
+    const json::Value &fields, TextView operatorPem) noexcept;
+
+/// connectionTrust() with the server's CA from the launch line
+ROCKETRIDE_CORE_API ErrorOr<Opt<TrustBundle>> connectionTrust(
+    const json::Value &fields) noexcept;
 
 /// The task JSON for a log line: every secret under `egress`, every value
 /// of each `env` object at any depth, and every leaf of each component's
