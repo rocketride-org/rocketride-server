@@ -60,8 +60,10 @@
 	//
 	// Optional:
 	//     Local property definitions. The SMB share settings live in the
-	//     "parameters" group, which is where IEndpoint reads them; the
-	//     password is a secret the account variable supplies.
+	//     "parameters" group, which is where IEndpoint reads them. The
+	//     password is a secret stored with the pipeline beside its user
+	//     name and server; it names no environment variable, so no value
+	//     set on the server is offered for it.
 	//
 	"propertyDefinitions": {
 		"text_output.server": {
@@ -79,7 +81,6 @@
 			"title": "Password",
 			"description": "Password for the SMB user name above. Required.",
 			"secret": true,
-			"env": "ROCKETRIDE_TEXT_OUTPUT_PASSWORD",
 			"maxLength": 127
 		}
 	},

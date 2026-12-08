@@ -51,12 +51,24 @@ class IEndpoint:
 
         # Connect and open key-value storage only when action is running
         if self.task_type == 'action':
+            # Refused before anything is opened
             self.smb_credentials()
-            self.connect()
+            try:
+                self.connect()
+            except BaseException:
+                # A failed start closes what it opened itself: the connection
+                # may already sit in the cache when the sign-in is refused, and
+                # nothing promises that endEndpoint follows a failed beginEndpoint
+                self.close_own_connection_cache()
+                raise
 
     def endEndpoint(self):
         """Call from engLib, Endpoint cleanup."""
         # Close this endpoint's SMB connections and sessions
+        self.close_own_connection_cache()
+
+    def close_own_connection_cache(self):
+        """Close this endpoint's SMB connections and sessions; calling it again does nothing."""
         cache, self.smb_connection_cache = self.smb_connection_cache, None
         IEndpoint.close_connection_cache(cache)
 
@@ -73,7 +85,8 @@ class IEndpoint:
             SERVER_REGEX = f'{IP_REGEX}|{HOSTNAME_REGEX}'
             IEndpoint.validate_param('Server Name', self.smb_server, pattern=SERVER_REGEX)
 
-            # An empty pair would log in as the engine's own account, so both are required.
+            # An empty pair would log in as the engine's own account, so both are
+            # required; a value of only whitespace counts as empty.
             self.smb_credentials()
             IEndpoint.validate_param('User Name', self.username, validator=IEndpoint.validate_smb_username)
             IEndpoint.validate_param('Password', self.password, max_length=127)
@@ -198,6 +211,11 @@ class IEndpoint:
         # process-wide singleton, so using it here would let one endpoint's
         # validation overwrite the credential another endpoint is already
         # connected with, in any process that runs both.
+        #
+        # The protocol stays "negotiate", so a server that accepts only
+        # Kerberos still works. With a user name and password given, the
+        # client signs in with exactly that pair (on Windows, an SSPI
+        # credential acquired from them), never the process's own logon.
         smbclient.register_session(self.smb_server, **session_args)
 
         # Build paths to check
@@ -229,12 +247,27 @@ class IEndpoint:
             The ``username`` and ``password`` keyword arguments for smbclient.
 
         Raises:
-            ValueError: when the user name or password is empty, since an empty
-                pair would log in as the engine's own account.
+            ValueError: when the user name or password is empty or only
+                whitespace, since an empty pair would log in as the engine's
+                own account.
         """
-        if not self.username or not self.password:
+        username, password = self.username, self.password
+        if IEndpoint.is_blank(username) or IEndpoint.is_blank(password):
             raise ValueError(IEndpoint.CREDENTIALS_REQUIRED)
-        return {'username': self.username, 'password': self.password}
+        # Checked stripped, passed as configured: a password's whitespace is its own
+        return {'username': username, 'password': password}
+
+    @staticmethod
+    def is_blank(value: Any) -> bool:
+        """Whether a credential value is missing, empty or only whitespace.
+
+        Args:
+            value: the configured value.
+
+        Returns:
+            True when the value gives no credential at all.
+        """
+        return value is None or not str(value).strip()
 
     def smb_session_args(self, connection_cache: dict = None) -> dict:
         """The keyword arguments for every smbclient call: the configured user and a cache of this endpoint's own.

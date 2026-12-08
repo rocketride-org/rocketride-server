@@ -11,13 +11,18 @@ that:
 
 * every smbclient call the node makes names the configured user and password,
   so a call only ever runs as the endpoint's own user;
-* an empty user name or password is refused at validation and at start, rather
-  than logging in with the engine's own account.
+* an empty user name or password, or one of only whitespace, is refused at
+  validation, at start and at each write, rather than logging in with the
+  engine's own account;
+* a start that fails after its connection is registered closes the endpoint's
+  own cache itself;
+* the password field names no environment variable.
 
 smbclient is replaced by a recorder in ``sys.modules``; the node imports it
 lazily inside its methods, so the recorder sees every call.
 """
 
+import importlib.util
 import sys
 import types
 from pathlib import Path
@@ -249,6 +254,11 @@ EMPTY_CREDENTIALS = [
     pytest.param((None, None), id='both-missing'),
     pytest.param(('DOMAIN\\alice', ''), id='no-password'),
     pytest.param(('', 'alice-secret'), id='no-user'),
+    pytest.param(('   ', '   '), id='both-whitespace'),
+    pytest.param(('DOMAIN\\alice', ' '), id='password-one-space'),
+    pytest.param(('DOMAIN\\alice', '\t \n'), id='password-whitespace'),
+    pytest.param((' ', 'alice-secret'), id='user-one-space'),
+    pytest.param(('\t\n', 'alice-secret'), id='user-whitespace'),
 ]
 
 
@@ -284,6 +294,8 @@ def test_writing_refuses_empty_credentials(smb_calls, recorded, monkeypatch, use
     monkeypatch.setattr(instance_module.engLib, 'debug', lambda *a, **k: None, raising=False)
     endpoint = make_endpoint(user)
     endpoint.settings_changed_value = True
+    # The endpoint's cache is open, so the credential check alone refuses the write
+    endpoint.smb_connection_cache = {}
     instance = make_instance(endpoint)
     entry = _entry()
     instance.open(entry)
@@ -291,6 +303,8 @@ def test_writing_refuses_empty_credentials(smb_calls, recorded, monkeypatch, use
     instance.close()
 
     assert entry.failures, 'the object must fail'
+    assert all(isinstance(failure, ValueError) for failure in entry.failures)
+    assert 'user name and password' in str(entry.failures[0]).lower()
     assert smb_calls == [], 'a write must not reach the share without credentials'
 
 
@@ -299,6 +313,94 @@ def test_configured_credentials_start_and_connect(smb_calls, recorded):
 
     assert smb_calls
     assert_every_call_names(smb_calls, USER_A)
+
+
+def test_password_whitespace_around_text_is_kept(smb_calls, recorded, monkeypatch):
+    """Only a password of nothing but whitespace is refused; one with text is sent exactly as configured."""
+    user = ('DOMAIN\\alice', ' pass word ')
+    run_endpoint(make_endpoint(user), monkeypatch)
+
+    assert_every_call_names(smb_calls, user)
+
+
+# -----------------------------------------------------------------------------
+# A failed start closes the cache it opened
+# -----------------------------------------------------------------------------
+
+
+class _SignInRefused(Exception):
+    """Stand-in for a refused sign-in raised while the session is set up."""
+
+
+@pytest.mark.parametrize(
+    'failing_call, failure',
+    [
+        pytest.param('register_session', _SignInRefused('refused'), id='sign-in-refused'),
+        pytest.param('stat', _SMBOSError(13, 'access denied'), id='share-refused'),
+        pytest.param('stat', ConnectionRefusedError(111, 'refused'), id='unreachable'),
+    ],
+)
+def test_failed_start_closes_its_own_cache(smb_calls, recorded, failing_call, failure):
+    """A start that fails once its connection is in the cache closes that cache itself, without endEndpoint."""
+
+    def registering(server, **kwargs):
+        smb_calls.append(('register_session', (server,), kwargs))
+        # smbclient puts the connection in the cache before the session signs in
+        kwargs['connection_cache'][f'{server}:445'] = object()
+        if failing_call == 'register_session':
+            raise failure
+
+    def stat(*args, **kwargs):
+        smb_calls.append(('stat', args, kwargs))
+        if failing_call == 'stat':
+            raise failure
+        return types.SimpleNamespace(st_mtime=1, st_size=2)
+
+    smb_calls.module.register_session = registering
+    smb_calls.module.stat = stat
+    endpoint = make_endpoint()
+
+    with pytest.raises(type(failure)):
+        endpoint.beginEndpoint()
+
+    caches = caches_used(smb_calls)
+    assert len(caches) == 1
+    (cache,) = caches.values()
+    assert cache, 'the connection was registered in the endpoint cache'
+    resets = reset_caches(smb_calls)
+    assert len(resets) == 1 and resets[0] is cache, 'the failed start closes its own cache, and only it'
+    assert smb_calls[-1][0] == RESET, 'the cache is closed after the last share call'
+    assert endpoint.smb_connection_cache is None
+
+    # An endEndpoint that does follow finds nothing left to close
+    smb_calls.clear()
+    endpoint.endEndpoint()
+    assert smb_calls == []
+
+
+# -----------------------------------------------------------------------------
+# The password names no environment variable
+# -----------------------------------------------------------------------------
+
+
+def _service_definition():
+    """The node's services.json, parsed with the test framework's JSONC reader."""
+    discovery_py = Path(__file__).parent.parent / 'framework' / 'discovery.py'
+    spec = importlib.util.spec_from_file_location('_text_output_discovery', discovery_py)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    definition = module._parse_service_json(str(NODES_SRC / 'text_output' / 'services.json'))
+    assert definition, 'services.json did not parse'
+    return definition
+
+
+def test_no_property_names_an_environment_variable():
+    """No credential field offers a value set on the server, so a pipeline pairs only its own user and password."""
+    definitions = _service_definition()['propertyDefinitions']
+
+    assert 'text_output.password' in definitions
+    named = {name: prop['env'] for name, prop in definitions.items() if isinstance(prop, dict) and 'env' in prop}
+    assert named == {}, f'properties naming an environment variable: {named}'
 
 
 # -----------------------------------------------------------------------------
