@@ -65,6 +65,7 @@ from ai.account.server_bus import (
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_TEAM,
+    ServerBusError,
     server_bus,
 )
 
@@ -136,17 +137,32 @@ CONST_RELEASING_STATES = frozenset({'disabled', 'removed'})
 #: before init_account): one per process, and no subscription has it.
 _NO_SERVER_SENDER = uuid.uuid4().hex
 
+#: How many times a release is sent before the bus is given up on, and the
+#: wait before the second send (doubled before each later one), in seconds.
+CONST_RELEASE_PUBLISH_ATTEMPTS = 3
+CONST_RELEASE_PUBLISH_BACKOFF = 0.1
+
 
 async def _publish_release(server: Any, topic: str, payload: Dict[str, str], what: str) -> None:
     """Tell every other server process to release what this one just released.
 
     The local release has already run: this only carries it on the server
-    bus. ``publish`` may block for a network round trip, so it runs on a
-    worker thread, never on the event loop. A failure is logged as an error,
-    by its type only, and never raised: the command that released goes on,
-    and this process's own kill switch still refuses what it holds. The
-    other processes then keep the released runs until their idle expiry,
-    which is what the log line says.
+    bus. ``publish`` may block for a network round trip, so each send runs on
+    a worker thread, never on the event loop. A send the transport fails is
+    tried again, up to ``CONST_RELEASE_PUBLISH_ATTEMPTS`` sends in all, after
+    a short wait that doubles; a message the bus refuses (``ServerBusError``:
+    its shape) is not, as another send would be refused the same way. A
+    retry may deliver twice (the first send may have gone before it
+    failed): every receiver's release is safe to run again, and a
+    deployment's is read again before it runs.
+
+    When every send fails, one error is logged, by the exception's type only,
+    and nothing is raised: the command that released goes on, and this
+    process's own kill switch still refuses what it holds. No other process
+    is told, and none re-checks for it (only a bus reconnect calls the gap
+    hook), so each keeps its runs of what was released until the run
+    completes, is stopped, or its control idles past its own ttl (never by
+    idle with a ttl of 0), which is what the log line says.
 
     Args:
         server: The task server (its ``bus_sender_id`` lets its own
@@ -161,14 +177,26 @@ async def _publish_release(server: Any, topic: str, payload: Dict[str, str], wha
     if not isinstance(sender, str) or not sender:
         sender = _NO_SERVER_SENDER
 
-    # Step 2: off the loop; never raised
-    try:
-        await asyncio.to_thread(server_bus().publish, topic, payload, sender=sender)
-    except Exception as e:
-        error(
-            f'[DEPLOY] {what}: the server bus did not carry the release to the other server processes: '
-            f'{type(e).__name__}; their runs of it keep their holds until they idle out'
-        )
+    # Step 2: off the loop, a bounded number of times; never raised
+    failure: Optional[Exception] = None
+    for attempt in range(CONST_RELEASE_PUBLISH_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(CONST_RELEASE_PUBLISH_BACKOFF * (2 ** (attempt - 1)))
+        try:
+            await asyncio.to_thread(server_bus().publish, topic, payload, sender=sender)
+            return
+        except ServerBusError as e:
+            failure = e
+            break
+        except Exception as e:
+            failure = e
+
+    # Step 3: given up: said once, by the type only
+    error(
+        f'[DEPLOY] {what}: the server bus did not carry the release to the other server processes: '
+        f'{type(failure).__name__}; each keeps its runs of it until the run completes, is stopped, or its '
+        'control idles past its own ttl (a ttl-0 control never does)'
+    )
 
 
 async def release_deployment_holds(server: Any, org_id: str, team_id: str, project_id: str, action: str) -> None:
@@ -217,11 +245,17 @@ async def release_team_holds(server: Any, org_id: str, team_id: str) -> None:
     it released the team's deployments. This process releases first
     (``TaskServer.release_team_holds``: every control whose run the team
     owns, is billed to, furnishes the environment of, or reached through a
-    deployment to the team), stamping the team revoked so a run of it
+    deployment to the team, always in ``org_id``: a team id another org also
+    uses is another team), stamping the team revoked so a run of it
     registered meanwhile is refused on its next request; then the release
     is published on the server bus (``TOPIC_HOLDS_RELEASE_TEAM``) for every
     other process. Best-effort like every deploy event: a failure is logged
     and never raised into the deletion.
+
+    Pass the task server this process subscribed (``app.state.task``): its
+    bus id is what lets its own subscription skip the message. With None,
+    this process releases nothing now and its own subscription releases on
+    the message instead, after this call returns.
 
     Args:
         server: The task server, or None in a process with none (nothing is
@@ -233,10 +267,12 @@ async def release_team_holds(server: Any, org_id: str, team_id: str) -> None:
         return
     if server is not None:
         try:
-            await server.release_team_holds(team_id)
+            await server.release_team_holds(org_id, team_id)
         except Exception as e:
-            error(f'[DEPLOY] team {team_id}: releasing the holds of the deleted team failed: {e}')
-    await _publish_release(server, TOPIC_HOLDS_RELEASE_TEAM, {'org_id': org_id, 'team_id': team_id}, f'team {team_id}')
+            error(f'[DEPLOY] team {org_id}/{team_id}: releasing the holds of the deleted team failed: {e}')
+    await _publish_release(
+        server, TOPIC_HOLDS_RELEASE_TEAM, {'org_id': org_id, 'team_id': team_id}, f'team {org_id}/{team_id}'
+    )
 
 
 async def release_org_holds(server: Any, org_id: str) -> None:

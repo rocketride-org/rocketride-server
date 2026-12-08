@@ -77,6 +77,24 @@ def bus():
     install_server_bus(None)
 
 
+@pytest.fixture(autouse=True)
+def states(monkeypatch) -> Dict[str, Any]:
+    """
+    The deployments' states as ``account.deployments_get`` reads them, by project id.
+
+    A process that hears another's unpublish reads the deployment again before
+    it releases; a project with no entry reads as gone (``None``), so a
+    release goes through unless a test says the deployment serves.
+    """
+    table: Dict[str, Any] = {}
+
+    async def deployments_get(org_id, team_id, project_id):
+        return table.get(project_id)
+
+    monkeypatch.setattr(ai.account.account, 'deployments_get', deployments_get, raising=False)
+    return table
+
+
 # =============================================================================
 # HELPERS
 # =============================================================================
@@ -147,7 +165,7 @@ async def test_an_unpublish_on_one_process_releases_the_other_processes_runs_of_
 
 
 async def test_an_action_that_releases_nothing_publishes_nothing(catalog, engines):
-    """Enabling a deployment is not a release: no process is told anything."""
+    """Enabling a deployment is not a release: no process is told anything, though the same process hears a disable."""
     a, b = await _process(), await _process()
     on_b = await _deployed(b)
     heard = _counting(b, 'release_deployment_holds')
@@ -157,6 +175,32 @@ async def test_an_action_that_releases_nothing_publishes_nothing(catalog, engine
 
     assert heard == []
     assert b._task_control[on_b.key] is on_b
+
+    # B was listening all along: the disable that follows reaches it
+    await deploy_events.release_deployment_holds(a, 'org-1', '=team/team-1', 'docBrain', 'disabled')
+    await _settle(a, b)
+    assert heard == [(DEPLOYMENT,)]
+    assert on_b.key not in b._task_control
+
+
+async def test_a_late_disable_never_releases_a_deployment_enabled_again(catalog, engines, bus, states):
+    """A disables, then enables again; B runs it since, then hears the disable: B reads it serving and keeps its run."""
+    b = await _process()
+    states['docBrain'] = {'state': 'enabled'}
+    run = await _deployed(b)
+    payload = {'org_id': 'org-1', 'team_id': '=team/team-1', 'project_id': 'docBrain'}
+
+    bus.publish(TOPIC_HOLDS_RELEASE_DEPLOYMENT, payload, sender='another-process')
+    await _settle(b)
+
+    assert b._task_control[run.key] is run
+    assert DEPLOYMENT not in b._deployment_revoked
+
+    # Disabled for real now: the same message releases it
+    states['docBrain'] = {'state': 'disabled'}
+    bus.publish(TOPIC_HOLDS_RELEASE_DEPLOYMENT, payload, sender='another-process')
+    await _settle(b)
+    assert run.key not in b._task_control
 
 
 async def test_a_team_deletion_on_one_process_releases_the_other_processes_runs_of_the_team_of_every_rung(
@@ -174,7 +218,37 @@ async def test_a_team_deletion_on_one_process_releases_the_other_processes_runs_
     assert spec_run.key not in b._task_control
     assert team_run.key not in b._task_control
     assert b._task_control[other_team.key] is other_team
-    assert (task_server.SCOPE_TEAM, 'team-1') in b._scope_revoked
+    assert (task_server.SCOPE_TEAM, 'org-1', 'team-1') in b._scope_revoked
+
+
+async def test_a_team_id_two_orgs_share_is_deleted_only_in_its_own_org(catalog, engines):
+    """Org 1 deletes team-1: org 2's team-1 runs stay, on both processes, and are never refused for it."""
+    a, b = await _process(), await _process()
+    theirs_on_a = await _start(a, _pipeline(), user='user-b', team='team-1', org='org-2')
+    ours_on_b = await _start(b, _pipeline(), user='user-a', team='team-1', org='org-1')
+    theirs_on_b = await _start(b, _copy(), user='user-b', team='team-1', org='org-2')
+    # A run through org 2's deployment to its own team-1
+    theirs_deployed = await _start(
+        b,
+        _pipeline(project_id='theirs'),
+        user='',
+        org='org-2',
+        run_kind='deploy',
+        owner_kind='team',
+        deployment=DeploymentRef(org_id='org-2', team_id='=team/team-1', project_id='theirs'),
+    )
+    await asyncio.sleep(TICK)  # the deletion comes later than the registrations
+
+    await deploy_events.release_team_holds(a, 'org-1', 'team-1')
+    await _settle(a, b)
+
+    # Org 1's team-1 run went on the other process (the subscriber released it)
+    assert ours_on_b.key not in b._task_control
+    # Org 2's stayed everywhere, and the stamp never refuses them
+    for ts, run in ((a, theirs_on_a), (b, theirs_on_b), (b, theirs_deployed)):
+        assert ts._task_control[run.key] is run
+        assert ts._revoked_after(run, run.registered_at) is None
+        assert ts._check_engine_available(run) is run
 
 
 async def test_an_org_deletion_on_one_process_releases_the_other_processes_runs_of_the_org(catalog, engines):
@@ -249,7 +323,7 @@ async def test_a_run_of_a_deleted_team_that_started_before_the_release_is_never_
     ts = _server()
     state_epoch = time.monotonic()
     await asyncio.sleep(TICK)  # the start is under way
-    await ts.release_team_holds('team-1')  # the deletion lands meanwhile
+    await ts.release_team_holds('org-1', 'team-1')  # the deletion lands meanwhile
 
     with pytest.raises(TaskError) as err:
         await ts.start_task(
@@ -304,10 +378,24 @@ async def test_a_hold_the_org_release_could_not_drop_is_refused_on_its_next_requ
 
 
 class _DownBus(MemoryServerBus):
-    """A networked bus whose transport is down: every publish raises, its text naming the transport."""
+    """A networked bus whose transport fails its first ``failures`` sends (every one by default), then delivers."""
+
+    def __init__(self, failures: int = 1_000) -> None:
+        super().__init__()
+        self.failures = failures
+        self.sends = 0
 
     def publish(self, topic, payload, *, sender):
-        raise ConnectionError('redis://secret-host:6379 refused the connection')
+        self.sends += 1
+        if self.sends <= self.failures:
+            raise ConnectionError('redis://secret-host:6379 refused the connection')
+        super().publish(topic, payload, sender=sender)
+
+
+@pytest.fixture
+def no_backoff(monkeypatch):
+    """The publish retries without waiting between sends."""
+    monkeypatch.setattr(deploy_events, 'CONST_RELEASE_PUBLISH_BACKOFF', 0)
 
 
 @pytest.mark.parametrize(
@@ -322,10 +410,11 @@ class _DownBus(MemoryServerBus):
     ],
 )
 async def test_a_publish_failure_leaves_the_local_release_done_and_the_command_unbroken(
-    catalog, engines, monkeypatch, release
+    catalog, engines, monkeypatch, no_backoff, release
 ):
-    """The bus is down: the call returns, this process's run is gone, and the failure is one error naming its type only."""
-    install_server_bus(_DownBus())
+    """The bus stays down: every send is tried, the call returns, this process's run is gone, and one error names the type only."""
+    down = _DownBus()
+    install_server_bus(down)
     logged: List[str] = []
     monkeypatch.setattr(deploy_events, 'error', logged.append)
     ts = _server()
@@ -334,8 +423,43 @@ async def test_a_publish_failure_leaves_the_local_release_done_and_the_command_u
     assert await release(ts) is None
 
     assert run.key not in ts._task_control
+    assert down.sends == deploy_events.CONST_RELEASE_PUBLISH_ATTEMPTS
     assert len(logged) == 1
     assert 'ConnectionError' in logged[0] and 'secret-host' not in logged[0]
+    # What is true of the other processes, never "until they idle out"
+    assert 'its own ttl' in logged[0] and 'ttl-0' in logged[0]
+
+
+async def test_a_publish_that_fails_then_goes_through_reaches_the_other_process(
+    catalog, engines, monkeypatch, no_backoff
+):
+    """Two failed sends, then the bus is back: the third send releases the other process's run, and nothing is logged."""
+    down = _DownBus(failures=2)
+    install_server_bus(down)
+    logged: List[str] = []
+    monkeypatch.setattr(deploy_events, 'error', logged.append)
+    a, b = await _process(), await _process()
+    on_b = await _start(b, _pipeline(), user='user-a', org='org-1')
+
+    await deploy_events.release_org_holds(a, 'org-1')
+    await _settle(a, b)
+
+    assert down.sends == 3
+    assert on_b.key not in b._task_control
+    assert logged == []
+
+
+async def test_a_release_the_bus_refuses_is_sent_once_and_logged(monkeypatch, no_backoff):
+    """An id over the bus's bound: another send would be refused the same way, so none is made."""
+    down = _DownBus(failures=0)
+    install_server_bus(down)
+    logged: List[str] = []
+    monkeypatch.setattr(deploy_events, 'error', logged.append)
+
+    await deploy_events.release_org_holds(None, 'o' * 1_000)
+
+    assert down.sends == 1
+    assert len(logged) == 1 and 'ServerBusError' in logged[0]
 
 
 async def test_a_release_with_no_task_server_is_still_published(bus):
@@ -387,23 +511,50 @@ async def test_a_bad_release_message_is_dropped_and_releases_nothing(catalog, en
     assert b._task_control[deployed.key] is deployed
     assert b._release_tasks == set()
 
+    # The same server takes a well-formed message on the wire: the drop was the shape's, not a deaf subscriber's
+    good = {'topic': TOPIC_HOLDS_RELEASE_TEAM, 'sender': 'p', 'payload': {'org_id': 'org-1', 'team_id': 'team-1'}}
+    assert bus._subscribers.deliver_encoded(json.dumps(good)) == 1
+    await _settle(b)
+    assert team_run.key not in b._task_control
 
-async def test_a_bus_that_cannot_subscribe_is_an_error_and_not_a_stopped_boot(monkeypatch):
-    """The process then keeps other processes' released runs until they idle out, and says so."""
 
-    class _NoSubscribe(MemoryServerBus):
-        def subscribe(self, topic, handler, *, on_gap=None):
+class _FailsOn(MemoryServerBus):
+    """A bus whose subscribe to one topic (every topic, for None) fails, its text naming the transport."""
+
+    def __init__(self, topic=None) -> None:
+        super().__init__()
+        self.topic = topic
+
+    def subscribe(self, topic, handler, *, on_gap=None):
+        if self.topic is None or topic == self.topic:
             raise ConnectionError('redis://secret-host:6379 refused the connection')
+        return super().subscribe(topic, handler, on_gap=on_gap)
 
-    install_server_bus(_NoSubscribe())
+
+@pytest.mark.parametrize('failing', [None, TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG])
+async def test_a_bus_that_cannot_subscribe_is_an_error_and_not_a_stopped_boot(catalog, engines, monkeypatch, failing):
+    """All three subscriptions or none: one that fails ends those taken before it, and the error says so truly."""
+    failing_bus = _FailsOn(failing)
+    install_server_bus(failing_bus)
     logged: List[str] = []
     monkeypatch.setattr(task_server, 'error', logged.append)
     ts = _server()
+    run = await _deployed(ts)
 
     ts.subscribe_server_bus()
 
     assert ts._bus_unsubscribes == ()
     assert len(logged) == 1 and 'ConnectionError' in logged[0] and 'secret-host' not in logged[0]
+    assert 'not subscribed' in logged[0] and 'its own ttl' in logged[0]
+    # Nothing is left subscribed: a deployment's release from another process reaches nothing here
+    assert failing_bus._subscribers._entries == {}
+    failing_bus.publish(
+        TOPIC_HOLDS_RELEASE_DEPLOYMENT,
+        {'org_id': 'org-1', 'team_id': '=team/team-1', 'project_id': 'docBrain'},
+        sender='another-process',
+    )
+    await _settle(ts)
+    assert ts._task_control[run.key] is run
 
 
 # =============================================================================
@@ -426,6 +577,7 @@ async def test_after_a_gap_the_held_deployments_are_read_again_and_those_revoked
             raise ConnectionError('the database is away')
         return states[project_id]
 
+    # Over the states fixture's reader: this one can also fail
     monkeypatch.setattr(ai.account.account, 'deployments_get', deployments_get, raising=False)
     warned: List[str] = []
     monkeypatch.setattr(task_server, 'warning', warned.append)

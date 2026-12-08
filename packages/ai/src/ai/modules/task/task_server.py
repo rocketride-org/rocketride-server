@@ -528,6 +528,16 @@ SCOPE_ORG = 'org'
 #: team or org it belongs to was deleted; an unpublish's is 'unpublished'.
 CONST_DELETED_REASON = 'deleted'
 
+#: How long a process keeps a run that another process released and this one
+#: never heard of (a lost or unsent bus message): its control goes when its
+#: run completes (the cleanup pass), when it is stopped, or when the control
+#: idles past its own ttl (the ttl pass), and never by idle with ttl 0. A hold
+#: that does not age the engine (the deploy rail) still ends on its control's
+#: ttl; only the engine's own inactivity timer skips it.
+CONST_KEPT_HOLD = (
+    'until its run completes, it is stopped, or its control idles past its own ttl (a ttl-0 control never does)'
+)
+
 
 def _revoked_cause(reason: str, address: str) -> str:
     """
@@ -545,28 +555,42 @@ def _revoked_cause(reason: str, address: str) -> str:
     return f'The deployment serving {address!r} was disabled or removed'
 
 
-def control_scopes(control: TaskControl) -> Set[Tuple[str, str]]:
+#: A team or an org a deletion releases: ``(SCOPE_TEAM, <org id>, <team id>)``
+#: or ``(SCOPE_ORG, <org id>, '')``. A team is always named with its org, so a
+#: team id that two orgs happen to share is never one team.
+Scope = Tuple[str, str, str]
+
+
+def control_scopes(control: TaskControl) -> Set[Scope]:
     """
     The teams and orgs a control's run belongs to: what a team's or an org's deletion takes from it.
 
     A run is a team's when the team is its ledger team (``teamId``: the team
-    owning a team-rung run, the team a member's run is billed to), the team
-    layer of its environment (``env_team``), or the audience of the
-    deployment it resolved through. It is an org's when the org pays for it
-    (``orgId``) or published the deployment it resolved through. Every rung
-    alike: the deleted team or org can no longer own, pay for, or furnish the
-    environment of any run.
+    owning a team-rung run, the team a member's run is billed to) or the team
+    layer of its environment (``env_team``), each in the org that pays for
+    the run (``orgId``); or when the team is the audience of the deployment
+    it resolved through, in the deployment's org. It is an org's when the org
+    pays for it (``orgId``) or published the deployment it resolved through.
+    Every rung alike: the deleted team or org can no longer own, pay for, or
+    furnish the environment of any run.
 
     Args:
         control: The control.
 
     Returns:
-        ``(SCOPE_TEAM, <team id>)`` and ``(SCOPE_ORG, <org id>)`` pairs, never an empty id.
+        ``(SCOPE_TEAM, <org id>, <team id>)`` and ``(SCOPE_ORG, <org id>, '')``
+        triples; a team with no org, or an empty id, is none of them.
     """
     deployment = control.deployment
-    teams = {control.teamId, control.env_team, deployment.team if deployment is not None else ''}
-    orgs = {control.orgId, deployment.org_id if deployment is not None else ''}
-    return {(SCOPE_TEAM, team) for team in teams if team} | {(SCOPE_ORG, org) for org in orgs if org}
+    org = control.orgId
+    teams = {(org, control.teamId), (org, control.env_team)}
+    orgs = {org}
+    if deployment is not None:
+        teams.add((deployment.org_id, deployment.team))
+        orgs.add(deployment.org_id)
+    return {(SCOPE_TEAM, in_org, team) for in_org, team in teams if in_org and team} | {
+        (SCOPE_ORG, in_org, '') for in_org in orgs if in_org
+    }
 
 
 class ControlRegistry(MutableMapping):
@@ -710,7 +734,7 @@ class ControlRegistry(MutableMapping):
         """
         return list(self._by_deployment)
 
-    def for_scope(self, scope: Tuple[str, str]) -> List[TaskControl]:
+    def for_scope(self, scope: Scope) -> List[TaskControl]:
         """
         The controls whose run belongs to a team or an org (``control_scopes``): a deletion's targets.
 
@@ -718,7 +742,7 @@ class ControlRegistry(MutableMapping):
         life, and an index kept for it would cost every register and forget.
 
         Args:
-            scope: ``(SCOPE_TEAM, <team id>)`` or ``(SCOPE_ORG, <org id>)``.
+            scope: ``(SCOPE_TEAM, <org id>, <team id>)`` or ``(SCOPE_ORG, <org id>, '')``.
 
         Returns:
             Those controls, a snapshot.
@@ -920,11 +944,11 @@ class TaskServer(DAPBase):
     _default_keyring: Optional['KeyringBackend'] = None
 
     # Teams and orgs whose runs were released for a deletion, by
-    # ``(SCOPE_TEAM | SCOPE_ORG, id)``, at the monotonic time of the release:
+    # ``Scope`` (a team always with its org), at the monotonic time of the release:
     # the scope's counterpart of _deployment_revoked, read by _revoked_after.
     # Empty and read-only as a class default, for the same reason as above;
     # _release_scope_holds replaces it with a new mapping, never edits it
-    _scope_revoked: Mapping[Tuple[str, str], float] = MappingProxyType({})
+    _scope_revoked: Mapping[Scope, float] = MappingProxyType({})
 
     # This process's id on the server bus, carried in each envelope it sends
     # so its own subscription skips it: minted on first use, one
@@ -4076,11 +4100,16 @@ class TaskServer(DAPBase):
             )
         return released
 
-    async def release_team_holds(self, team_id: str) -> int:
+    async def release_team_holds(self, org_id: str, team_id: str) -> int:
         """
         Release every hold of a deleted team's runs, of every rung.
 
+        The team is named with its org: a run is the team's only in that org
+        (``control_scopes``), so a team id another org also uses is never
+        released or stamped revoked by this deletion.
+
         Args:
+            org_id: The deleted team's org.
             team_id: The deleted team's id.
 
         Returns:
@@ -4090,7 +4119,7 @@ class TaskServer(DAPBase):
             RuntimeError: Some holds could not be released; each such
                 control is refused on its next request.
         """
-        return await self._release_scope_holds((SCOPE_TEAM, team_id))
+        return await self._release_scope_holds((SCOPE_TEAM, org_id, team_id))
 
     async def release_org_holds(self, org_id: str) -> int:
         """
@@ -4106,9 +4135,9 @@ class TaskServer(DAPBase):
             RuntimeError: Some holds could not be released; each such
                 control is refused on its next request.
         """
-        return await self._release_scope_holds((SCOPE_ORG, org_id))
+        return await self._release_scope_holds((SCOPE_ORG, org_id, ''))
 
-    async def _release_scope_holds(self, scope: Tuple[str, str]) -> int:
+    async def _release_scope_holds(self, scope: Scope) -> int:
         """
         The deletion's kill switch: stamp the team or org revoked, then remove every control of it.
 
@@ -4119,7 +4148,7 @@ class TaskServer(DAPBase):
         the stamp is the account's to refuse, as the team or org is gone.
 
         Args:
-            scope: ``(SCOPE_TEAM, <team id>)`` or ``(SCOPE_ORG, <org id>)``.
+            scope: ``(SCOPE_TEAM, <org id>, <team id>)`` or ``(SCOPE_ORG, <org id>, '')``.
 
         Returns:
             The number of holds released.
@@ -4139,7 +4168,8 @@ class TaskServer(DAPBase):
                 released += 1
             except Exception as exc:  # noqa: BLE001 - every remaining control is still released
                 failures.append(f'{control.key}: {exc!r}')
-        kind, scope_id = scope
+        kind, org_id, team_id = scope
+        scope_id = f'{org_id}/{team_id}' if team_id else org_id
         if released:
             self.debug_message(f'Released {released} hold(s) of {kind} {scope_id} (deleted)')
         if failures:
@@ -4177,9 +4207,12 @@ class TaskServer(DAPBase):
         command is served, so the subscriptions are on the bus every process
         shares. On OSS the bus is the in-process one: a single process hears
         only its own messages, and skips them. A second call replaces the
-        first. A bus that cannot subscribe is a loud error, never a stopped
-        boot: this process then keeps another process's released runs until
-        their idle expiry, as before the bus carried releases.
+        first. All three subscriptions or none: when one cannot be taken,
+        those already taken are ended, so the log's "not subscribed" is
+        exactly true. A bus that cannot subscribe is a loud error, never a
+        stopped boot: this process then keeps a run another process
+        unpublishes or deletes as before the bus carried releases
+        (``CONST_KEPT_HOLD``).
 
         Raises:
             RuntimeError: Not called on a running event loop.
@@ -4196,11 +4229,15 @@ class TaskServer(DAPBase):
             for topic in (TOPIC_HOLDS_RELEASE_DEPLOYMENT, TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG):
                 subscribed.append(bus.subscribe(topic, self._on_bus_release, on_gap=self._on_bus_gap))
         except Exception as e:
+            # Step 3: none, then: the ones taken end (a partial set would release some kinds and not others)
+            self._bus_unsubscribes = tuple(subscribed)
+            self.unsubscribe_server_bus()
             # its type only: a transport's error text is not ours to log
             error(
                 'The task server is not subscribed to the hold releases of the other server processes: '
-                f'{type(e).__name__}; a run they unpublish or delete keeps its hold here until it idles out'
+                f'{type(e).__name__}; a run they unpublish or delete keeps its hold here {CONST_KEPT_HOLD}'
             )
+            return
         self._bus_unsubscribes = tuple(subscribed)
 
     def unsubscribe_server_bus(self) -> None:
@@ -4248,15 +4285,16 @@ class TaskServer(DAPBase):
             topic: One of the ``holds.*`` topics.
             payload: Its fields, validated by the bus.
         """
-        # Step 1: the release the topic names, as the local paths run it
+        # Step 1: the release the topic names, as the local paths run it; a
+        # deployment's only once its state is read again (a late message)
         if topic == TOPIC_HOLDS_RELEASE_DEPLOYMENT:
             what = f'{payload["team_id"]}/{payload["project_id"]}'
-            work = self.release_deployment_holds(
+            work = self._release_deployment_if_ended(
                 DeploymentRef(org_id=payload['org_id'], team_id=payload['team_id'], project_id=payload['project_id'])
             )
         elif topic == TOPIC_HOLDS_RELEASE_TEAM:
-            what = f'team {payload["team_id"]}'
-            work = self.release_team_holds(payload['team_id'])
+            what = f'team {payload["org_id"]}/{payload["team_id"]}'
+            work = self.release_team_holds(payload['org_id'], payload['team_id'])
         elif topic == TOPIC_HOLDS_RELEASE_ORG:
             what = f'org {payload["org_id"]}'
             work = self.release_org_holds(payload['org_id'])
@@ -4285,12 +4323,19 @@ class TaskServer(DAPBase):
         re-reads the state of every deployment a run it holds resolved
         through, the way the trusted dispatch reads it, and releases each one
         disabled or removed meanwhile (``_recheck_deployments_after_gap``).
-        For a team or an org there is no such read on the server: a deletion
-        ends the deletee's deployments too, so the deployment re-check
-        releases the runs that resolved through them, but a run of a deleted
-        team or org that resolved through no deployment (a member's ``@spec``
-        run billed to the team) keeps its hold here until it idles out. That
-        is said in the log. Runs on the bus's thread; never raises.
+
+        For a team or an org there is no such read: the account interface
+        the server holds (``AccountBase``) has no call that says whether a
+        team or an org still exists (``get_team`` and ``get_organization``
+        are the SaaS account's own, outside that interface). A deletion ends
+        the deletee's deployments too, so the deployment re-check releases
+        the runs that resolved through them; a run of a deleted team or org
+        that resolved through no deployment (a member's ``@spec`` run billed
+        to the team) keeps its hold here ``CONST_KEPT_HOLD``, and the log
+        says so. Runs on the bus's thread; never raises.
+
+        A publish that failed is not a gap: no process is told of it, and
+        nothing here re-checks for it.
 
         Args:
             topic: The subscription's topic.
@@ -4300,7 +4345,7 @@ class TaskServer(DAPBase):
             warning(
                 f'The server bus reconnected after a gap: {topic} messages sent meanwhile may be lost, so a run of '
                 'a team or org deleted on another server process that resolved through no deployment keeps its '
-                'hold here until it idles out'
+                f'hold here {CONST_KEPT_HOLD}'
             )
             return
 
@@ -4331,31 +4376,70 @@ class TaskServer(DAPBase):
         Returns:
             The number of holds released.
         """
-        # Deferred: the account singleton and the deploy events load after this module
-        from ai.account import account
-
-        from .deploy_events import CONST_RELEASING_STATES
-
         released = 0
         for deployment in self._task_control.deployments():
-            # Step 1: its state now, as the dispatch reads it
-            try:
-                dep = await account.deployments_get(deployment.org_id, deployment.team_id, deployment.project_id)
-            except Exception as e:  # noqa: BLE001 - one unreadable deployment never stops the others
+            # Step 1: its state now, as the dispatch reads it; unreadable keeps its runs
+            ended = await self._deployment_ended(deployment)
+            if ended is None:
                 warning(
-                    f'After a server bus gap, {deployment.team_id}/{deployment.project_id} could not be re-read '
-                    f'({type(e).__name__}); its runs keep their holds here'
+                    f'After a server bus gap, {deployment.team_id}/{deployment.project_id} could not be re-read; '
+                    'its runs keep their holds here'
                 )
                 continue
 
             # Step 2: gone, disabled or removed: released as an unpublish here would release it
-            if dep is not None and dep.get('state') not in CONST_RELEASING_STATES:
+            if not ended:
                 continue
             try:
                 released += await self.release_deployment_holds(deployment)
             except Exception as e:  # noqa: BLE001 - the stamp refuses what the pass missed
                 warning(f'After a server bus gap, releasing {deployment.team_id}/{deployment.project_id} failed: {e}')
         return released
+
+    async def _deployment_ended(self, deployment: DeploymentRef) -> Optional[bool]:
+        """
+        Whether a deployment is gone, disabled or removed now, read as the scheduler's trusted dispatch reads it.
+
+        Args:
+            deployment: The deployment.
+
+        Returns:
+            True when ``account.deployments_get`` finds none, or finds it in a
+            releasing state (``deploy_events.CONST_RELEASING_STATES``); False
+            when it serves; None when the read failed (logged by its type).
+        """
+        # Deferred: the account singleton and the deploy events load after this module
+        from ai.account import account
+
+        from .deploy_events import CONST_RELEASING_STATES
+
+        try:
+            dep = await account.deployments_get(deployment.org_id, deployment.team_id, deployment.project_id)
+        except Exception as e:  # noqa: BLE001 - the caller decides what an unreadable state means
+            warning(f'The state of {deployment.team_id}/{deployment.project_id} could not be read: {type(e).__name__}')
+            return None
+        return dep is None or dep.get('state') in CONST_RELEASING_STATES
+
+    async def _release_deployment_if_ended(self, deployment: DeploymentRef) -> int:
+        """
+        Release a deployment another process unpublished, once its state, read again, says it still is.
+
+        A message can arrive late or twice: a deployment disabled and enabled
+        again meanwhile, whose runs started since are legitimate, must keep
+        them. So the state is read again as the dispatch reads it; a
+        deployment that serves releases nothing and stamps nothing. A read
+        that fails releases: the message is the publisher's word that the
+        deployment ended, and an unreadable state is no evidence it serves.
+
+        Args:
+            deployment: The deployment the message names.
+
+        Returns:
+            The number of holds released.
+        """
+        if await self._deployment_ended(deployment) is False:
+            return 0
+        return await self.release_deployment_holds(deployment)
 
     async def start_task(
         self,
