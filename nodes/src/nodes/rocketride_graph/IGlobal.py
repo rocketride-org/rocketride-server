@@ -28,7 +28,7 @@ every query: it holds the tenant database's connection, its Apache AGE
 version and the Cypher-to-AGE translation (``ai.common.graph.age``), and it
 caches the reflected schema. So this IGlobal holds no connection, no DSN, no
 AGE version and no schema cache. It holds what its configuration says: the
-scope word its instances open the door with.
+scope word its instances open the door with, and whether raw Cypher may run.
 
 The query hooks of ``GraphGlobalBase`` run on the session the calling
 instance hands them: that instance's ``self.graph`` for the configured scope
@@ -49,9 +49,10 @@ hook                  door call
 
 Every door call is one transaction of its own in the gateway (C9): the graph
 door has no begin, commit or rollback, as the node had none before. The graph
-name, the row caps, the timeout and the gates are per-call parameters read
-from the calling instance's ``settings``. The scope is configuration only
-(C3): a caller cannot switch the database a call reaches.
+name, the row caps and the timeout are per-call parameters read from the
+calling instance's ``settings``. The scope is configuration only (C3): a
+caller cannot switch the database a call reaches. The execute gate is
+configuration too: a caller cannot turn raw Cypher on.
 
 A refusal (the scope, an authorization, a limit, or the graph door on a
 server without a database broker) is raised by the door as ``DoorRefused``
@@ -177,7 +178,7 @@ def schema_of(result: Mapping) -> Dict[str, Any]:
 
 
 class IGlobal(GraphGlobalBase):
-    """The RocketRide cloud graph's control: its scope word, nothing else."""
+    """The RocketRide cloud graph's control: its scope word and its execute gate, nothing else."""
 
     supports_execute_params = True
     # The graph is a per-call parameter and the IGlobal has no connection:
@@ -190,12 +191,16 @@ class IGlobal(GraphGlobalBase):
     #: a caller cannot switch it (C3).
     scope: str = ''
 
+    #: Whether the execute tool may run raw Cypher. Configuration, never a
+    #: parameter, so a caller cannot turn it on.
+    allow_execute: bool = False
+
     # ------------------------------------------------------------------
     # Lifecycle: configuration only
     # ------------------------------------------------------------------
 
     def beginGlobal(self) -> None:
-        """Read the scope word from the control's config, refusing one the door would not take; nothing is opened.
+        """Read the scope word and the execute gate from the control's config, refusing a scope the door would not take.
 
         No database is reached here: the door opens on an instance's first
         call, for that instance's binding, and the gateway decides the scope
@@ -210,6 +215,10 @@ class IGlobal(GraphGlobalBase):
         if problem is not None:
             raise ValueError(problem)
         self.scope = str(self.config['scope'] or '')
+
+        # Fail safe: only an explicit true turns raw Cypher on; an absent or None value
+        # (a config the schema's default did not fill) keeps it off
+        self.allow_execute = self.config.get('allow_execute') is True
 
     # ------------------------------------------------------------------
     # The schema of the graph a call names
@@ -361,9 +370,14 @@ class IGlobal(GraphGlobalBase):
             Dict[str, Any]: ``{'rows': [...], 'affected_rows': int}``.
 
         Raises:
+            ValueError: The node's config does not allow execute; the door is not called.
             DoorRefused: The door refused the call.
             DoorQueryError: The translation or the database refused the statement, or its result is over the cap.
         """
+        # The gate is the control's (beginGlobal), never the call's: whatever a call's settings say
+        if not self.allow_execute:
+            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
+
         result = session.query(
             query,
             params or None,

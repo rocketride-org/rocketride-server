@@ -25,9 +25,10 @@
 
 """Neo4J graph node — global (shared) connection state.
 
-Thin driver over ``GraphGlobalBase``: it owns the Bolt driver and the Neo4J
-schema procedures, and inherits the lifecycle, config parsing, schema caching
-and LLM query loop from the base class.
+Thin driver over ``GraphGlobalBase``: it owns the Bolt driver, the Neo4J
+schema procedures and the execute gate (the node's setting), and inherits the
+lifecycle, config parsing, schema caching and LLM query loop from the base
+class.
 """
 
 from __future__ import annotations
@@ -74,6 +75,24 @@ class IGlobal(GraphGlobalBase):
 
     uri: str = ''
     database: str = DEFAULT_DATABASE
+
+    #: Whether raw Cypher may run (the execute tool and QuestionType.EXECUTE): the node's setting,
+    #: which a call cannot turn on
+    allow_execute: bool = False
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    def beginGlobal(self) -> None:
+        """Read the execute gate from the control's config, then open the driver and cache the schema.
+
+        The gate is the node's setting, not a param: a call cannot turn it on.
+        Fail safe: only an explicit true turns it on; an absent or None value
+        (a config the schema's default did not fill) keeps raw Cypher off.
+        """
+        self.allow_execute = self.config.get('allow_execute') is True
+        super().beginGlobal()
 
     # ------------------------------------------------------------------
     # Driver hooks
@@ -170,7 +189,14 @@ class IGlobal(GraphGlobalBase):
 
         ``params`` binds ``$name`` values as Bolt parameters. ``settings`` is the
         calling instance's ``self.settings``, which carries the call's row cap.
+
+        Raises:
+            ValueError: The node's config does not allow execute; nothing reaches the database.
         """
+        # The gate is the control's (beginGlobal), never the call's: whatever a call's settings say
+        if not self.allow_execute:
+            raise ValueError('execute tool is disabled for this node (set allow_execute=true)')
+
         max_rows = max_execute_rows(settings)
         with self.driver.session(database=self.database) as session:
             if _needs_auto_commit(query):

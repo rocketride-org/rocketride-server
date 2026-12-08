@@ -44,11 +44,13 @@ Configure the endpoint, database, credentials, and an accurate database descript
 
 ### Result limits and direct execution
 
-`max_execute_rows` caps raw `QuestionType.EXECUTE` results; a query above the cap fails rather than streaming unbounded rows. `allow_execute` is false by default. Enable it only for a trusted caller, because that path runs raw AQL without LLM translation or the normal read-only gate.
+`max_execute_rows` caps raw `QuestionType.EXECUTE` results; a query above the cap fails rather than streaming unbounded rows. `allow_execute` is false by default. Enable it only for a trusted caller, because that path runs raw AQL without LLM translation or the normal read-only gate. It is the node's setting, not a per-call parameter, so a call cannot turn it on.
 
 ## Authentication
 
 The default `userpass` method uses `user` and `password`; a blank user falls back to `root`. The `token` method passes the configured bearer/JWT token to the ArangoDB client. Startup verifies the configured database and performs a `RETURN 1` probe, so connection and permission failures surface before processing questions.
+
+The client sends on an HTTP session of the node's own. It reads no proxy setting (`HTTPS_PROXY`, `HTTP_PROXY`), certificate bundle (`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`) or `.netrc` login from the engine's environment, and keeps no cookie. TLS is verified against the certificate roots the HTTP library ships with.
 
 ## Limitations
 

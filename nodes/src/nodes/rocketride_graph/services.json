@@ -139,8 +139,6 @@
 			"type": "boolean",
 			"title": "Allow direct query execution",
 			"default": false,
-			"param": true,
-			"tool": false,
 			"description": "Permit callers of the execute tool to run raw Cypher without LLM translation or read-only safety checks. Resource limits still apply. Leave OFF unless a trusted application explicitly needs to issue Cypher directly."
 		},
 		"rocketridegraph.max_execute_rows": {

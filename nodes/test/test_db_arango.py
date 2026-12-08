@@ -134,6 +134,10 @@ def _build_import_stubs() -> dict:
     arango_exc.ArangoError = _ArangoError
     arango_exc.ServerConnectionError = type('ServerConnectionError', (_ArangoError,), {})
     arango.exceptions = arango_exc
+    # The node's HTTP client subclasses python-arango's; the stub client never builds a session from it
+    arango_http = types.ModuleType('arango.http')
+    arango_http.DefaultHTTPClient = type('DefaultHTTPClient', (), {})
+    arango.http = arango_http
 
     ai_pkg = types.ModuleType('ai')
     ai_pkg.__path__ = []
@@ -145,16 +149,22 @@ def _build_import_stubs() -> dict:
     ai_schema.QuestionType = _QTYPE
     ai_table = types.ModuleType('ai.common.table')
     ai_table.Table = _StubTable
+    # The session the node's HTTP client builds; nothing here sends on one
+    # (nodes/test/graph_arango/test_arango_no_environment.py reads it through the real libraries)
+    ai_utils = types.ModuleType('ai.common.utils')
+    ai_utils.no_cookie_session = lambda: SimpleNamespace()
 
     return {
         'rocketlib': rocketlib,
         'rocketlib.types': rocketlib_types,
         'arango': arango,
         'arango.exceptions': arango_exc,
+        'arango.http': arango_http,
         'ai': ai_pkg,
         'ai.common': ai_common,
         'ai.common.schema': ai_schema,
         'ai.common.table': ai_table,
+        'ai.common.utils': ai_utils,
     }
 
 
@@ -291,7 +301,7 @@ class _FakeInstance:
 
 
 # The node's per-call params at the values these tests assume
-_CALL_DEFAULTS = {'max_attempts': 1, 'db_description': '', 'allow_execute': False, 'max_execute_rows': 25000}
+_CALL_DEFAULTS = {'max_attempts': 1, 'db_description': '', 'max_execute_rows': 25000}
 
 
 def _make_instance(ig=None, instance=None) -> IInstance:
@@ -304,15 +314,19 @@ def _make_instance(ig=None, instance=None) -> IInstance:
 
 
 def _fake_ig(**overrides):
-    """A fake IGlobal; per-call keys among ``overrides`` become the next call's settings, not global state."""
+    """A fake IGlobal; per-call keys among ``overrides`` become the next call's settings, not global state.
+
+    ``allow_execute`` is the control's setting, so it stays on the fake IGlobal (off unless a test turns it on).
+    """
     call = dict(_CALL_DEFAULTS)
     if 'max_validation_attempts' in overrides:
         call['max_attempts'] = overrides.pop('max_validation_attempts')
-    for key in ('db_description', 'allow_execute', 'max_execute_rows'):
+    for key in ('db_description', 'max_execute_rows'):
         if key in overrides:
             call[key] = overrides.pop(key)
     base = dict(
         database='_system',
+        allow_execute=False,
         graph_schema={'collections': {}, 'graphs': [], 'views': []},
         _validate_query=lambda aql: (True, ''),
         _run_query=lambda aql, *a, **k: [{'name': 'Alice'}],
@@ -610,17 +624,55 @@ class TestBeginGlobalResolution:
         assert ig.endpoint == 'http://localhost:8529'
         assert ig.database == '_system'
         # The per-call params are not read into the global
-        for name in ('max_validation_attempts', 'max_execute_rows', 'allow_execute', 'db_description'):
+        for name in ('max_validation_attempts', 'max_execute_rows', 'db_description'):
             assert name not in vars(ig)
+        # The execute gate is the control's, off by default
+        assert ig.allow_execute is False
         assert config['auth_method'] == 'userpass' and config['user'] == 'root'
 
-    @pytest.mark.parametrize('key', ['db_description', 'max_attempts', 'max_execute_rows', 'allow_execute'])
+    @pytest.mark.parametrize('key', ['db_description', 'max_attempts', 'max_execute_rows'])
     def test_a_param_read_through_the_global_config_raises(self, key, monkeypatch):
         ig, _config = self._begin_with({}, monkeypatch)
         from rocketlib.config import ConfigError
 
         with pytest.raises(ConfigError):
             ig.config[key]
+
+    def test_the_execute_gate_is_the_controls_config(self, monkeypatch):
+        """The control's config holds allow_execute (it is no longer a param it refuses), and a call cannot send it."""
+        from rocketlib.config import ConfigError
+
+        from .framework.controls import control_config, resolved_config
+
+        assert control_config('db_arango', {'allow_execute': True}).allow_execute is True
+        ig, _config = self._begin_with({'allow_execute': True}, monkeypatch)
+        assert ig.allow_execute is True
+        with pytest.raises(ConfigError):
+            resolved_config('db_arango').overlay({'allow_execute': True})
+
+    def test_execute_is_off_unless_the_config_turns_it_on(self, monkeypatch):
+        """Only an explicit true turns raw AQL on; a config without the key, or one that gives None, keeps it off."""
+        assert self._begin_with({}, monkeypatch)[0].allow_execute is False
+        assert self._begin_with({'allow_execute': None}, monkeypatch)[0].allow_execute is False
+        assert self._begin_with({'allow_execute': False}, monkeypatch)[0].allow_execute is False
+
+        # A config view that hands back None, as one the schema's default never filled would
+        class _NoneGate:
+            def __init__(self, view):
+                self._view = view
+
+            def __getattr__(self, name):
+                return None if name == 'allow_execute' else getattr(self._view, name)
+
+            def __getitem__(self, key):
+                return None if key == 'allow_execute' else self._view[key]
+
+            def get(self, key, default=None):
+                return None if key == 'allow_execute' else self._view.get(key, default)
+
+        real = IGlobal.config
+        monkeypatch.setattr(IGlobal, 'config', property(lambda self: _NoneGate(real.fget(self))))
+        assert self._begin_with({}, monkeypatch)[0].allow_execute is False
 
     def test_token_branch_flattens_to_the_token(self, monkeypatch):
         _ig, config = self._begin_with({'auth_method': 'token', 'token': {'token': 'jwt'}}, monkeypatch)
@@ -835,6 +887,19 @@ class TestWriteQuestions:
         inst.writeQuestions(self._question(_QTYPE.EXECUTE, text='FOR u IN users RETURN u'))
         assert inst.instance.tables  # a markdown table was written
         assert inst.instance.answers
+
+    def test_a_call_cannot_turn_execute_on(self):
+        """The gate is the control's: a call's settings that say allow_execute=true run nothing."""
+        _reset_logs()
+        ran = []
+        ig = _fake_ig(_run_query_raw=lambda aql, *a, **k: ran.append(aql) or {'rows': [], 'affected_rows': 0})
+        inst = _make_instance(ig=ig, instance=_FakeInstance())
+        # A call's settings that say otherwise
+        inst._settings = {**inst._settings, 'allow_execute': True}
+        inst.writeQuestions(self._question(_QTYPE.EXECUTE, text='REMOVE {_key: "1"} IN users'))
+        assert ran == []
+        assert inst.instance.answers == [] and inst.instance.texts == []
+        assert any('EXECUTE is disabled' in w for w in _WARNING_CALLS)
 
     def test_question_happy_path_writes_all_lanes(self):
         ig = _fake_ig(_run_query=lambda aql, *a, **k: [{'name': 'Alice'}])

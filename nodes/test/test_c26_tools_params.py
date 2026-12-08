@@ -261,11 +261,7 @@ SCHEMAS = {
         {},
     ),
     'tool_bland_ai': (['voice', 'maxDuration', 'language', 'record'], ['maxDuration', 'record'], {}),
-    'tool_cognee': (
-        ['dataset', 'allow_dataset_override', 'search_type', 'top_k', 'request_timeout'],
-        ['allow_dataset_override'],
-        {},
-    ),
+    'tool_cognee': (['search_type', 'top_k', 'request_timeout'], [], {}),
     'tool_filesystem': (_FILESYSTEM_GATES, _FILESYSTEM_GATES, {}),
     'filestore': (
         ['targetDir', 'onConflict', 'emitUrl', 'urlExpiresIn', 'pathWhitelist'],

@@ -322,17 +322,21 @@ class _FakeDriver:
 
 
 class _FakeGlobal(_glb_mod.IGlobal):
-    """The real Neo4J IGlobal with a fake Bolt driver: the driver and the schema, nothing a call decides."""
+    """The real Neo4J IGlobal with a fake Bolt driver: the driver, the schema and the execute gate, nothing a call decides.
 
-    def __init__(self, driver, *, database='neo4j'):
+    The raw-path tests run with execute allowed; the gate tests turn it off.
+    """
+
+    def __init__(self, driver, *, database='neo4j', allow_execute=True):
         self.driver = driver
         self.database = database
+        self.allow_execute = allow_execute
         self.graph_schema = {'nodes': {}, 'relationships': []}
 
 
 def _settings(**overrides):
     """One call's settings: the node's params at their schema defaults, overridden per test."""
-    settings = {'db_description': '', 'max_attempts': 5, 'allow_execute': False}
+    settings = {'db_description': '', 'max_attempts': 5}
     settings.update(overrides)
     return settings
 
@@ -340,7 +344,8 @@ def _settings(**overrides):
 def _instance(global_state, **settings):
     inst = mod.IInstance()
     inst.IGlobal = global_state
-    inst._settings = _settings(**settings)
+    # A call's settings carry the control's config too: allow_execute is the control's value
+    inst._settings = _settings(allow_execute=global_state.allow_execute, **settings)
     return inst
 
 
@@ -524,8 +529,8 @@ def test_dialect_reports_neo4j():
 
 def test_execute_tool_passes_params_to_the_driver():
     driver = _FakeDriver(_FakeResult())
-    glb = _FakeGlobal(driver)
-    _instance(glb, allow_execute=True).execute({'query': 'CREATE (n:Person {name: $name})', 'params': {'name': 'Ada'}})
+    glb = _FakeGlobal(driver, allow_execute=True)
+    _instance(glb).execute({'query': 'CREATE (n:Person {name: $name})', 'params': {'name': 'Ada'}})
     assert driver.calls == [('CREATE (n:Person {name: $name})', {'name': 'Ada'})]
 
 
@@ -600,16 +605,127 @@ def test_get_data_enforces_limit_and_flags_truncation():
 
 
 # ---------------------------------------------------------------------------
-# One control, two calls: the execute gate is each call's own
+# The execute gate is the control's: every call gets it, no call can change it
 # ---------------------------------------------------------------------------
 
 
-def test_two_calls_on_one_global_carry_their_own_execute_gate():
+def test_the_execute_gate_is_the_controls_for_every_call():
+    """A control that allows execute serves every call; one that does not refuses every call."""
     driver = _FakeDriver(_FakeResult())
-    glb = _FakeGlobal(driver)
+    allowed = _FakeGlobal(driver, allow_execute=True)
+    closed = _FakeGlobal(driver, allow_execute=False)
 
-    _instance(glb, allow_execute=True).execute({'query': 'CREATE (n:Item)'})
+    _instance(allowed).execute({'query': 'CREATE (n:Item)'})
+    _instance(allowed).execute({'query': 'CREATE (n:Item)'})
     with pytest.raises(ValueError, match='allow_execute'):
-        _instance(glb, allow_execute=False).execute({'query': 'CREATE (n:Item)'})
+        _instance(closed).execute({'query': 'CREATE (n:Item)'})
 
-    assert driver.calls == [('CREATE (n:Item)', {})]
+    assert driver.calls == [('CREATE (n:Item)', {}), ('CREATE (n:Item)', {})]
+
+
+def test_a_call_cannot_turn_execute_on():
+    """The control's config says no: a call's settings that say allow_execute=true reach no database."""
+    driver = _FakeDriver(_FakeResult())
+    inst = _instance(_FakeGlobal(driver, allow_execute=False))
+    # A call's settings that say otherwise
+    inst._settings['allow_execute'] = True
+
+    with pytest.raises(ValueError, match='allow_execute'):
+        inst.execute({'query': 'CREATE (n:Item)'})
+
+    # The QuestionType.EXECUTE lane path is refused the same way: the failure is logged, nothing is written
+    written = []
+    inst.instance = types.SimpleNamespace(writeText=written.append, writeTable=written.append)
+    inst._answerExecute('MATCH (n) DETACH DELETE n', ['text', 'table'])
+
+    assert driver.calls == [] and driver.tx_events == [] and written == []
+
+
+def test_the_base_execute_path_refuses_when_the_control_says_off_whatever_the_call_sends(monkeypatch):
+    """The shared graph base's own check (``allow_execute(self.settings)``) refuses, before any hook runs.
+
+    The control's config says off and the call's params say on. The engine's overlay refuses the
+    call's value (the gate is no param), so the call's settings are the control's and the base
+    refuses through its own path: ``_run_query_raw`` (which holds the node's second check) is a
+    recorder here and is never reached.
+    """
+    from rocketlib.config import ConfigError
+
+    from .framework.controls import resolved_config
+
+    control = resolved_config('graph_neo4j', {'allow_execute': False})
+    with pytest.raises(ConfigError):
+        control.overlay({'allow_execute': True})
+
+    raw = []
+    glb = _FakeGlobal(_FakeDriver(_FakeResult()), allow_execute=False)
+    glb._run_query_raw = lambda query, **kw: raw.append(query) or {'rows': [], 'affected_rows': 0}
+    inst = mod.IInstance()
+    inst.IGlobal = glb
+    # The call's settings as the engine serves them: the control's config with no param of the call
+    inst._settings = control.overlay({})
+
+    # The execute tool: the base's check at the top of execute()
+    with pytest.raises(ValueError, match='execute tool is disabled'):
+        inst.execute({'query': 'CREATE (n:Item)'})
+
+    # The QuestionType.EXECUTE lane: the base's check at the top of _answerExecute()
+    warnings = []
+    monkeypatch.setitem(mod.IInstance._answerExecute.__globals__, 'warning', warnings.append)
+    inst.instance = types.SimpleNamespace(writeText=raw.append, writeTable=raw.append)
+    inst._answerExecute('MATCH (n) DETACH DELETE n', ['text', 'table'])
+
+    assert raw == []
+    assert len(warnings) == 1 and 'QuestionType.EXECUTE is disabled' in warnings[0]
+
+
+def test_allow_execute_is_the_controls_config(monkeypatch):
+    """The control's config holds allow_execute (it is no longer a param), a call cannot send it, and beginGlobal reads it."""
+    from rocketlib.config import ConfigError
+
+    from .framework.controls import control_config, resolved_config
+
+    assert control_config('graph_neo4j', {'allow_execute': True}).allow_execute is True
+    with pytest.raises(ConfigError):
+        resolved_config('graph_neo4j').overlay({'allow_execute': True})
+
+    started = []
+    monkeypatch.setattr(graph_base.GraphGlobalBase, 'beginGlobal', lambda self: started.append(self))
+    glb = _begin({'allow_execute': True})
+    assert glb.allow_execute is True
+    # The gate is read, then the base opens the driver and reflects the schema as before
+    assert started == [glb]
+
+
+def test_execute_is_off_unless_the_config_turns_it_on(monkeypatch):
+    """Only an explicit true turns raw Cypher on; a config without the key, or one that gives None, keeps it off."""
+    monkeypatch.setattr(graph_base.GraphGlobalBase, 'beginGlobal', lambda self: None)
+    assert _begin({}).allow_execute is False
+    assert _begin({'allow_execute': None}).allow_execute is False
+    assert _begin({'allow_execute': False}).allow_execute is False
+
+    # A config view that hands back None, as one the schema's default never filled would
+    class _NoneGate:
+        def __init__(self, view):
+            self._view = view
+
+        def __getattr__(self, name):
+            return None if name == 'allow_execute' else getattr(self._view, name)
+
+        def __getitem__(self, key):
+            return None if key == 'allow_execute' else self._view[key]
+
+        def get(self, key, default=None):
+            return None if key == 'allow_execute' else self._view.get(key, default)
+
+    real = _glb_mod.IGlobal.config
+    monkeypatch.setattr(_glb_mod.IGlobal, 'config', property(lambda self: _NoneGate(real.fget(self))))
+    assert _begin({}).allow_execute is False
+
+
+def _begin(stored):
+    """The Neo4J IGlobal started on ``stored`` (the pipe's config), resolved by the engine's schema."""
+    glb = _glb_mod.IGlobal()
+    glb.glb = types.SimpleNamespace(logicalType='graph_neo4j', connConfig=stored)
+    glb.beginGlobal()
+    return glb

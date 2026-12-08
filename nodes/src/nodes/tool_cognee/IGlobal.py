@@ -8,9 +8,10 @@ Cognee node - global (per-pipe) state.
 
 Holds the control's HTTP client, built from the node's Cognee connection:
 the server's URL, its API key in ``X-Api-Key`` (none for a keyless server) and
-its CA certificate, if it has one. The three instance tools reuse it; the
-dataset scope, its override gate, the recall defaults and the request timeout
-are each call's settings.
+its CA certificate, if it has one. The three instance tools reuse it. It holds
+the dataset scope and its override gate too, read from the node's config, so a
+call cannot widen them; the recall defaults and the request timeout are each
+call's settings.
 """
 
 from __future__ import annotations
@@ -42,13 +43,17 @@ SEARCH_TYPES = frozenset(
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_cognee: the connection's HTTP client."""
+    """Global state for tool_cognee: the connection's HTTP client and the node's dataset scope."""
 
     client: Optional[httpx.Client] = None
+    #: The operator's dataset every call uses unless the override gate is on ('' when none is configured)
+    dataset: str = ''
+    #: Whether a call may name another dataset than ``dataset`` (the node's setting)
+    allow_dataset_override: bool = False
 
     def beginGlobal(self) -> None:
         """
-        Fetch the node's Cognee connection and build the control's HTTP client from it.
+        Read the dataset scope, fetch the node's Cognee connection and build the control's HTTP client from it.
 
         Raises:
             ConfigError: The stored config does not fit the schema (a top_k or
@@ -57,9 +62,16 @@ class IGlobal(IGlobalBase):
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
 
-        # The resolved config, read first and only for its check: a stored value
-        # off the schema stops the node at start, as it did before the connection
-        self.config
+        # The resolved config, read first: a stored value off the schema stops
+        # the node at start, as it did before the connection
+        config = self.config
+
+        # The dataset and its override gate are the node's settings, not params: a call cannot
+        # widen them. Fail safe: only an explicit true lets a call name another dataset; an absent
+        # or None value keeps every call in the configured one. An absent or None dataset is none
+        # at all, which every call refuses rather than widen to the server's default
+        self.dataset = str(config.get('dataset') or '').strip()
+        self.allow_dataset_override = config.get('allow_dataset_override') is True
 
         creds = self.server.credentials('cognee')
         fields = creds.fields
