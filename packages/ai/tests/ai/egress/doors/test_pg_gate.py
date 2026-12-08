@@ -1544,6 +1544,44 @@ def test_a_host_list_goes_on_to_the_next_host_as_libpq_does(scripts, gated):
         gate.close()
 
 
+def test_prefer_standby_never_dials_a_dead_host_again_in_its_second_pass(scripts, monkeypatch):
+    # A dead host and a primary: the first pass finds the dead host refusing and the primary no standby; the
+    # second pass goes straight to the primary. Dialling the dead host again would spend the connect's budget twice
+    dead = socket.create_server(('127.0.0.1', 0))
+    dead_port = dead.getsockname()[1]
+    dead.close()
+    primary = scripts(status=(('in_hot_standby', 'off'), ('default_transaction_read_only', 'off')))
+    dialled: List[int] = []
+    real = pg_gate.Gate._open
+
+    async def counted(self: Any, config: Any, candidate: Any) -> Any:
+        dialled.append(candidate.port)
+        return await real(self, config, candidate)
+
+    monkeypatch.setattr(pg_gate.Gate, '_open', counted)
+    dsn = (
+        f'postgresql://u:pencil@127.0.0.1:{dead_port},127.0.0.1:{primary.port}/db'
+        '?sslmode=disable&target_session_attrs=prefer-standby'
+    )
+    gate = open_gate(dsn, connect_timeout=3, party='org-a', memory=DoorMemory())
+    try:
+        conn = psycopg2.connect(connect_timeout=libpq_timeout(gate), **gate.libpq_params())
+        conn.autocommit = True
+        try:
+            cur = conn.cursor()
+            cur.execute('SELECT 1')
+            assert cur.fetchall() == [('1',)]
+        finally:
+            conn.close()
+        # The dead host dialled once across both passes, the primary once in each
+        assert dialled == [dead_port, primary.port, primary.port]
+        # The login landed on the primary: its second pass's session is the one the statement ran on
+        assert len(primary.sessions) == 2
+        assert primary.sessions[1].queries == ['SELECT 1']
+    finally:
+        gate.close()
+
+
 def test_one_upstream_silent_in_its_handshake_never_holds_up_another_gate(scripts, gated):
     silent = scripts(silent_tls=True)
     normal = scripts()
