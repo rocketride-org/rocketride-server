@@ -293,8 +293,7 @@ SCHEMAS = {
         {},
     ),
     'tool_xtrace_memory': (
-        ['user_id', 'group_ids', 'agent_id', 'app_id', 'wait', 'ingest_timeout']
-        + ['extract_artifacts', 'search_mode', 'search_limit'],
+        ['agent_id', 'app_id', 'wait', 'ingest_timeout'] + ['extract_artifacts', 'search_mode', 'search_limit'],
         ['agent_id', 'app_id', 'wait', 'ingest_timeout'],
         {},
     ),

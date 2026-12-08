@@ -49,19 +49,17 @@
 			"format": "url"
 		},
 		"xtrace_memory.user_id": {
-			"param": true,
 			"type": "string",
 			"optional": true,
 			"title": "User id",
-			"description": "Who this memory belongs to (used to store and recall). Can be passed by the agent per call.",
+			"description": "Who this memory belongs to (used to store and recall). The node's setting: neither a call nor the agent can name another user.",
 			"default": ""
 		},
 		"xtrace_memory.group_ids": {
-			"param": true,
 			"type": "string",
 			"optional": true,
 			"title": "Group ids (shared memory)",
-			"description": "Optional. Comma-separated group ids (grp_...) to share memory across users/agents. Leave empty for private memory.",
+			"description": "Optional. Comma-separated group ids (grp_...) to share memory across users/agents. Leave empty for private memory. The node's setting: neither a call nor the agent can name another group.",
 			"default": ""
 		},
 		"xtrace_memory.agent_id": {
