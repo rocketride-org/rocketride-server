@@ -46,6 +46,13 @@ like a secret (``UV_PUBLISH_TOKEN``, ``UV_INDEX_<NAME>_PASSWORD``; the rule the
 hosted task filter uses, ``ai.common.secret_names``) does not pass.
 Only a self-hosted engine starts such a program: RocketRide Cloud refuses the
 stdio transport.
+
+The home names (HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA, LOCALAPPDATA,
+XDG_*) are read from the engine's own environment, never from the server's, so
+the program gets the home its engine has: on a self-hosted engine the
+operator's, and on a hosted one the launch's own fresh folder,
+which the engine's end removes; none of the operator's values reaches such an
+engine at all (``ai.modules.task.task_home``).
 """
 
 import os

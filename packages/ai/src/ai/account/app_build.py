@@ -1278,13 +1278,18 @@ class AppBuildWorker:
         archive = zipfile.ZipFile(io.BytesIO(zip_bytes))
         # A zip retained before the deploy door refused .env files (R456) is
         # refused here by the same rule, before any entry reaches the scratch
-        # workspace: the build never reads a developer's env file either.
-        from ai.account.app_deploy import env_file_refusal
-        from ai.account.file_store import is_env_file
+        # workspace: the build never reads a developer's env file either. An
+        # .npmrc holding a registry credential, retained before the door read
+        # its content, is refused the same way.
+        from ai.account.app_deploy import env_file_refusal, npmrc_token_refusal
+        from ai.account.file_store import is_env_file, is_npmrc_file, npmrc_holds_token
 
         for env_name in archive.namelist():
             if is_env_file(env_name):
                 raise BuildFailure('materialize', env_file_refusal(env_name))
+        for item in archive.infolist():
+            if not item.is_dir() and is_npmrc_file(item.filename) and npmrc_holds_token(archive.read(item)):
+                raise BuildFailure('materialize', npmrc_token_refusal(item.filename))
         for item in archive.infolist():
             name = item.filename.replace('\\', '/')
             if name.startswith('/') or '..' in name.split('/') or (len(name) > 1 and name[1] == ':'):
