@@ -63,14 +63,12 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
                 conversion = None
 
         # Resolve source: explicit param > pipeline field > implied from components
+        # (the task's own resolver, which refuses a component or config that is not an object, naming it)
         resolved_source = source or pipeline.get('source', None)
         if not resolved_source:
-            for component in pipeline.get('components', []):
-                config = component.get('config', {})
-                if config.get('mode', '') == 'Source':
-                    if resolved_source is not None:
-                        raise ValueError('Pipeline has multiple source components, please specify one explicitly')
-                    resolved_source = component.get('id', None)
+            from ai.modules.task.pipeline import resolve_implied_source
+
+            resolved_source = resolve_implied_source(pipeline)
 
         # Build the C++ payload with resolved source and default version
         inner = {**pipeline, 'version': pipeline.get('version', 1)}
