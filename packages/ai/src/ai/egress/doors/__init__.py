@@ -22,10 +22,11 @@
 # =============================================================================
 
 """
-The doors (R7, plan Appendix K §7.2): a node's database, vector and graph doors, run by the proxy.
+The doors (R7, plan Appendix K §7.2): a node's database, vector and graph doors, run by the server.
 
-An engine's nodes send door operations to the proxy's ``doors`` listener; the
-proxy holds the connection, the credential and the transaction. The package:
+An engine's nodes send door operations to the server's ``doors`` listener, on
+the egress service's core; the server holds the connection, the credential and
+the transaction. The package:
 
 - :mod:`.service`: the listener, its handles, and the calls the server makes
   when a binding or an engine ends;
