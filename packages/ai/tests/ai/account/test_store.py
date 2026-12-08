@@ -797,7 +797,7 @@ class TestFilesystemStore(BaseStoreTest):
         assert await store.read_bytes('doc/catalog.json') == b'the old content'
         assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
 
-    # ---- The start-up sweep of stale temporaries (R460) ---------------------
+    # ---- The start-up sweep of stale temporaries ---------------------------
 
     @staticmethod
     def _age(path, seconds):
@@ -956,7 +956,7 @@ class TestFilesystemStore(BaseStoreTest):
                     os.rmdir(linked)
             shutil.rmtree(outside, ignore_errors=True)
 
-    # ---- write_file and write_file_atomic replace the file whole (R461) -----
+    # ---- write_file and write_file_atomic replace the file whole -----------
 
     @pytest.mark.parametrize('how', ['write_file', 'write_file_atomic'])
     @pytest.mark.asyncio
@@ -1056,7 +1056,7 @@ class TestFilesystemStore(BaseStoreTest):
         assert link.is_symlink()
         assert real.read_text() == 'the new content'
 
-    # ---- The store's own readers share delete on Windows (R499) -------------
+    # ---- The store's own readers share delete on Windows -------------------
 
     @pytest.mark.skipif(sys.platform != 'win32', reason='only Windows refuses a replace while a reader holds the file')
     @pytest.mark.parametrize('how', ['write_object', 'write_file'])
