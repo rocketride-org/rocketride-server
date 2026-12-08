@@ -32,10 +32,10 @@ are each call's settings (``PipedriveToolsBase._options``).
 
 from __future__ import annotations
 
-from http.cookiejar import DefaultCookiePolicy
-
 import requests
 from rocketlib import IGlobalBase
+
+from ai.common.utils import no_cookie_session
 
 from .pipedrive_client import BASE_URL, BASE_URL_V2, base_url_for, base_url_v2_for
 
@@ -64,10 +64,10 @@ class IGlobal(IGlobalBase):
 
         # The one HTTP session every request of this configuration goes through;
         # the engine's environment never decides where the token is sent
-        self.session = requests.Session()
+        # The session may serve several callers: it keeps no cookie, so nothing of one call reaches
+        # the next, and nothing a redirect sets reaches the host it redirects to
+        self.session = no_cookie_session()
         self.session.trust_env = False
-        # The session may serve several callers: it keeps no cookie, so nothing of one call reaches the next
-        self.session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
 
     def endGlobal(self) -> None:
         if self.session is not None:
