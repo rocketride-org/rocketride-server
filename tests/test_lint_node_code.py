@@ -1002,12 +1002,14 @@ def test_a_starred_element_on_both_sides_pairs_with_nothing(tmp_path):
 
 
 def test_source_nested_past_the_limit_is_still_read_as_far_as_it_goes(tmp_path):
-    """A file the interpreter cannot walk is one finding, and the other files keep theirs.
+    """A file the interpreter cannot walk is named, and nothing else loses its findings.
 
     A chain of several hundred ``elif``s raises ``RecursionError`` out of a rule that has nothing
     to do with it. That used to end the whole run, so one file's accident read as every other
     file being clean -- here the credential in ``other.py`` would have gone unreported. The file
-    that cannot be read is named as a finding of its own and the run carries on.
+    that cannot be read is named as a finding of its own, the run carries on, and that file keeps
+    what the rules which ran before the failure had already found: it holds a credential either
+    way, and the rule that gave up is not a reason to stop saying so.
     """
     chain = ['def label(creds, n):', "    key = creds.fields['pat']", '    if n == 0:', '        pass']
     chain += [line for i in range(1, 900) for line in (f'    elif n == {i}:', '        pass')]
@@ -1019,7 +1021,10 @@ def test_source_nested_past_the_limit_is_still_read_as_far_as_it_goes(tmp_path):
             'other.py': _MEMOISED + "\n\ndef other(creds):\n    key = creds.fields['pat']\n    return compiled(key)\n",
         },
     )
+    # deep.py keeps what the rules found before the one that gave up, which is why it is here
+    # twice: the credential it really does hold, and the note that the file could not be finished.
     assert sorted(f'{Path(f.path).name}: {f.rule}' for f in LINT.lint_node(node)) == [
+        'deep.py: module-cache',
         'deep.py: unreadable',
         'other.py: module-cache',
     ]
