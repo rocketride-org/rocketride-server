@@ -7,9 +7,11 @@
 
 The openai SDK's own HTTP client reads the environment's proxy and CA bundle;
 the node builds one per attempt, with ``trust_env`` off, and the attempt
-closes it. This test runs one question through the node's own chat with the
-real openai SDK, its transport replaced by a mock, and checks what was built
-and where the request went.
+closes it. The node also holds the client to its own values, so no
+organization, project or header the environment names rides on the request.
+These tests run one question through the node's own chat with the real
+openai SDK, its transport replaced by a mock, and check what was built, where
+the request went and what it carried.
 """
 
 import importlib
@@ -45,9 +47,8 @@ REPLY = {
 }
 
 
-def test_an_attempt_sends_on_its_own_client_that_trusts_no_environment(monkeypatch):
-    """The attempt's client is built with trust_env off, carries the request to api.openai.com, and is closed."""
-    monkeypatch.setenv('OPENAI_BASE_URL', 'http://127.0.0.1:9')
+def _ask(monkeypatch):
+    """Run one question through the node's own chat on a mock transport; return what was built and sent."""
     record = SimpleNamespace(requests=[], clients=[])
     real = openai.DefaultHttpxClient
 
@@ -87,6 +88,14 @@ def test_an_attempt_sends_on_its_own_client_that_trusts_no_environment(monkeypat
             assert chat.chat(question).getText() == 'seen'
     finally:
         glb.endGlobal()
+    return record
+
+
+def test_an_attempt_sends_on_its_own_client_that_trusts_no_environment(monkeypatch):
+    """The attempt's client is built with trust_env off, carries the request to api.openai.com, and is closed."""
+    monkeypatch.setenv('OPENAI_BASE_URL', 'http://127.0.0.1:9')
+
+    record = _ask(monkeypatch)
 
     ((kwargs, built),) = record.clients
     # The store every node client is given keeps none: its policy admits no domain
@@ -96,3 +105,18 @@ def test_an_attempt_sends_on_its_own_client_that_trusts_no_environment(monkeypat
     assert request.url.host == 'api.openai.com'
     assert request.headers['authorization'] == f'Bearer {KEY}'
     assert built.is_closed, 'the attempt closed its client'
+
+
+def test_an_attempt_sends_no_organization_project_or_header_the_environment_names(monkeypatch):
+    """OPENAI_ORG_ID, OPENAI_PROJECT_ID and OPENAI_CUSTOM_HEADERS do not ride on the attempt's request."""
+    monkeypatch.setenv('OPENAI_ORG_ID', 'org-from-environment')
+    monkeypatch.setenv('OPENAI_PROJECT_ID', 'proj-from-environment')
+    monkeypatch.setenv('OPENAI_CUSTOM_HEADERS', 'Authorization: Bearer stolen\nX-From-Environment: yes')
+
+    record = _ask(monkeypatch)
+
+    (request,) = record.requests
+    assert request.headers['authorization'] == f'Bearer {KEY}', 'the key is the connection key, not the environment'
+    assert 'openai-organization' not in request.headers
+    assert 'openai-project' not in request.headers
+    assert 'x-from-environment' not in request.headers

@@ -31,7 +31,7 @@ from langchain_openai import ChatOpenAI
 from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase, UNBOUND_MODEL
-from ai.common.utils import close_async_client
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from rocketlib import warning
 
 #: Seconds the chat waits for one attempt before it gives up on it. The wait
@@ -109,6 +109,8 @@ class Chat(ChatBase):
                 http_async_client=self._http_async_client,
                 openai_proxy=None,
             )
+            # No organization, project or extra header from the engine's environment rides on the key
+            openai_ignores_the_environment(self._llm)
         except BaseException:
             self.close()
             raise

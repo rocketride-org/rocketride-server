@@ -28,7 +28,7 @@ Ollame binding for the ChatLLM.
 import ssl
 from typing import Any, Dict
 from ai.common.chat import KEYLESS_API_KEY, ChatBase, UNBOUND_MODEL
-from ai.common.utils import close_async_client
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
 from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 
@@ -93,6 +93,8 @@ class Chat(ChatBase):
                 http_async_client=self._http_async_client,
                 openai_proxy=None,
             )
+            # No organization, project or extra header from the engine's environment rides on the key
+            openai_ignores_the_environment(self._llm)
         except Exception:
             self.close()
             raise
