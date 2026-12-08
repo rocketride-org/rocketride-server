@@ -280,28 +280,33 @@ def ssl_context(*, system_store: bool = False, extra_pem: str = '') -> ssl.SSLCo
     return context
 
 
-def httpx_kwargs(*, system_store: bool = False, extra_pem: str = '', verify: bool = True) -> Dict[str, Any]:
+def httpx_kwargs(*, system_store: bool = False, extra_pem: str = '', verify: Optional[bool] = None) -> Dict[str, Any]:
     """
     The keyword arguments a node's httpx client takes: no environment, and the operator's proxy and roots when set.
 
-    Unset, and with no extra roots, this is ``{'trust_env': False}``: what a node's client passed before.
+    Unset, and with no extra roots, this is ``{'trust_env': False}`` (plus ``'verify': True`` when the caller
+    passes ``verify=True``): what a node's client passed before.
 
     Args:
         system_store: As :func:`ssl_context`.
         extra_pem: As :func:`ssl_context`.
-        verify: False for a connection whose owner turned verification off; the operator's roots then do nothing.
+        verify: False for a connection whose owner turned verification off (the operator's roots then do
+            nothing); True for a client that has always passed ``verify=True`` itself, which it is then
+            given whenever no context is needed; None (the default) to leave httpx's own default.
 
     Returns:
-        ``trust_env``, and ``proxy`` and ``verify`` when they differ from httpx's own.
+        ``trust_env``, and ``proxy`` and ``verify`` when they are set.
     """
     kwargs: Dict[str, Any] = {'trust_env': False}
     outbound = current()
     if outbound is not None and outbound.proxy:
         kwargs['proxy'] = outbound.proxy_url()
-    if not verify:
+    if verify is False:
         kwargs['verify'] = False
     elif system_store or extra_pem or (outbound is not None and outbound.ca_pem):
         kwargs['verify'] = ssl_context(system_store=system_store, extra_pem=extra_pem)
+    elif verify is True:
+        kwargs['verify'] = True
     return kwargs
 
 

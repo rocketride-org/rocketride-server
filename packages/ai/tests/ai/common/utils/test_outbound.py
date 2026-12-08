@@ -159,6 +159,8 @@ def test_unset_every_helper_answers_what_a_node_passed_before():
     assert httpx_kwargs() == {'trust_env': False}
     assert requests_kwargs() == {}
     assert httpx_kwargs(verify=False) == {'trust_env': False, 'verify': False}
+    # A client that always passed verify=True itself keeps it, unset
+    assert httpx_kwargs(verify=True) == {'trust_env': False, 'verify': True}
 
 
 def test_set_the_proxy_and_roots_ride_every_client(ca):
