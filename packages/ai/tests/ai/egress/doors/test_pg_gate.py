@@ -1416,6 +1416,32 @@ def test_try_reserve_takes_what_fits_at_once_and_never_waits_for_the_rest():
     assert memory.used == 0
 
 
+def test_a_refused_at_once_ask_leaves_no_limit_for_a_later_refusal_to_name():
+    # The writer's larger step, tried at once and refused, is a refusal no caller sees: the old path's own ask follows.
+    # It records no limit, so a later refusal on the connection names its own limit, or the pool's, never that one
+    memory = DoorMemory(1000, 1.0)
+    config = pg_gate.read_config('postgresql://u@127.0.0.1:1/db?sslmode=disable', 5)
+    gate = pg_gate.Gate(config, 'org-a', memory, pg_gate._runner())
+    try:
+        # An ask larger than the pool, at once: refused, and nothing recorded (the oversize limit would be)
+        assert not gate.try_reserve(5000)
+        assert gate._holder.limit is None and gate.memory_limit() == pg_gate.LIMIT_POOL
+        # An ask past what is free, at once: refused, nothing recorded, nothing held
+        assert gate.try_reserve(600)
+        assert not gate.try_reserve(500)
+        assert gate._holder.limit is None and gate.held == memory.used == 600
+        # The old path's smaller ask then succeeds, and the connection still names no limit
+        assert gate.try_reserve(300) and gate.held == 900
+        assert gate.memory_limit() == pg_gate.LIMIT_POOL
+    finally:
+        gate.release()
+    assert memory.used == 0
+    # The mutation pair: the pool's own at-once ask with the note does record the limit
+    holder = Holder(party='p')
+    assert not memory.try_reserve(holder, 5000)
+    assert holder.limit is not None
+
+
 def test_dns_and_pbkdf2_run_on_the_gates_own_daemon_threads(monkeypatch):
     # The loop's default executor is joined at the interpreter's exit
     seen: List[threading.Thread] = []
