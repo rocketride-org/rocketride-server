@@ -2730,7 +2730,27 @@ def lint_node(node_dir: Path) -> List[Finding]:
         except SyntaxError as e:
             findings.append(Finding('syntax', rel, e.lineno or 0, f'cannot parse: {e.msg}'))
             continue
-        findings.extend(FileLint(path, rel, tree, params, providers).run())
+        except Exception as e:  # noqa: BLE001 - one file, not the run; see below
+            # Not only SyntaxError: an undecodable byte, a file that went away between the listing
+            # and the read, a parser that gives up on deeply nested source.
+            findings.append(Finding('unreadable', rel, 0, f'lint could not read this file: {type(e).__name__}'))
+            continue
+        lint = FileLint(path, rel, tree, params, providers)
+        try:
+            findings.extend(lint.run())
+        except Exception as e:  # noqa: BLE001 - one file must not take every other folder down
+            # A rule that raises is this file's finding, and the run carries on. A lint that dies
+            # on one file loses every other file's findings, which is the one failure a lint must
+            # not have: a chain of several hundred elifs raises RecursionError out of a rule that
+            # has nothing to do with it, and took the whole run with it.
+            #
+            # What the rules found BEFORE the failure is kept: those findings are as true as they
+            # were, and dropping them would let one rule's accident hide the other rules' work on
+            # the same file. Nothing is hidden either way -- the finding names the exception's
+            # type, and a run with any finding exits non-zero, so a mistake in a rule still fails
+            # a gate rather than going quiet.
+            findings.extend(lint.findings)
+            findings.append(Finding('unreadable', rel, 0, f'lint could not read this file: {type(e).__name__}'))
     return findings
 
 

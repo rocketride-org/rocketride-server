@@ -159,6 +159,11 @@ class _Cfg:
         self.token = token
         self.default_repo = default_repo
         self.read_only = read_only
+        # The control's HTTP session, which every tool names through IInstance._call. None here on
+        # purpose: these tests stand in for the client itself, so no request is ever sent and no
+        # session is used. That the session a request rides IS the control's is read in
+        # test_session_identity.py, against the real client.
+        self.session = None
 
     def get_token(self, repo=None, owner=None):
         return self.token

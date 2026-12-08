@@ -68,6 +68,53 @@ def rules(node: Path) -> list:
     return [f.rule for f in LINT.lint_node(node)]
 
 
+#: A memoised function for the fixtures that need one; a credential reaching it is a finding.
+_MEMOISED = """
+import functools
+
+
+@functools.cache
+def compiled(value):
+    return value
+"""
+
+
+def test_a_file_the_reader_refuses_is_one_finding_and_the_others_keep_theirs(tmp_path):
+    """A byte no decoder accepts is this file's finding; nothing else in the node loses anything."""
+    node = write_node(tmp_path, {'fine.py': "def ok(creds):\n    return creds.fields['pat']\n"})
+    (node / 'broken.py').write_bytes(b"x = '\xff\xfe not valid utf-8'\n")
+    assert [f'{Path(f.path).name}: {f.rule}' for f in LINT.lint_node(node)] == ['broken.py: unreadable']
+
+
+def test_a_rule_that_gives_up_does_not_take_the_run_with_it(tmp_path):
+    """A file the interpreter cannot walk is named, and nothing else loses its findings.
+
+    A chain of several hundred ``elif``s raises ``RecursionError`` out of a rule that has nothing
+    to do with it. That ended the whole run, so one file's accident read as every other file being
+    clean -- here the credential in ``other.py`` would have gone unreported. The file that cannot
+    be read is named as a finding of its own, the run carries on, and that file keeps what the
+    rules which ran before the failure had already found: it holds a credential either way, and a
+    rule giving up is not a reason to stop saying so.
+    """
+    chain = ['def label(creds, n):', "    key = creds.fields['pat']", '    answer = compiled(key)']
+    chain += ['    if n == 0:', '        pass']
+    chain += [line for i in range(1, 900) for line in (f'    elif n == {i}:', '        pass')]
+    chain += ['    return answer']
+    node = write_node(
+        tmp_path,
+        {
+            'deep.py': _MEMOISED + '\n' + '\n'.join(chain) + '\n',
+            'other.py': _MEMOISED + "\n\ndef other(creds):\n    key = creds.fields['pat']\n    return compiled(key)\n",
+        },
+    )
+    # deep.py twice: the credential it really does hold, and the note that it could not be finished
+    assert sorted(f'{Path(f.path).name}: {f.rule}' for f in LINT.lint_node(node)) == [
+        'deep.py: module-cache',
+        'deep.py: unreadable',
+        'other.py: module-cache',
+    ]
+
+
 # =============================================================================
 # The plan's two named fixtures
 # =============================================================================
