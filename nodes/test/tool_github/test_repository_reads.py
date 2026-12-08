@@ -48,6 +48,7 @@ def node(monkeypatch):
             token=TOKEN,
             private_key_pem='',
             get_token=Mock(return_value=TOKEN),
+            redactor=github_client.Redactor(),
         )
         # The options are the call's settings
         inst._call_options = call_options(github_client, default_repo='owner/repo', read_only=True)

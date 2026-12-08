@@ -165,6 +165,16 @@ MEMO_DECORATORS = {'lru_cache', 'cache', 'cached'}
 #: Names whose value is the node's configuration (the taint sources).
 CONFIG_NAMES = {'config', 'settings', 'connConfig'}
 
+#: What a credential reaches node code through: the server's call for one, the fields it holds, the
+#: node's own list of them, and the names a node keeps them under. A memoised function called with a
+#: value from any of these holds a credential for the life of the process, keyed across controls --
+#: the same rule as the config one, and worse, because the key is the secret itself.
+CREDENTIAL_NAMES = {'credentials', 'creds', 'secrets', 'apikey', 'api_key', 'token', 'secret'}
+
+#: A name that is a credential only when it is read off one: a schema's own ``fields`` is a schema's,
+#: so ``SCHEMA.fields`` is nothing of the kind, while ``creds.fields['pat']`` is.
+CREDENTIAL_OF_A_CREDENTIAL = {'fields'}
+
 #: The caller's identity fields (plan 4.1 rule 7): who a call is for. Whatever a
 #: node persists by identity is keyed by the SERVER (self.state / self.files).
 IDENTITY_FIELDS = {'userId', 'teamId', 'orgId', 'address', 'controlId'}
@@ -504,13 +514,33 @@ def is_mutable(expr: Optional[ast.AST]) -> bool:
     return call_name(expr) in MUTABLE_FACTORIES
 
 
+def mentions_names(expr: ast.AST, names: Set[str], tainted: Set[str]) -> bool:
+    """True when ``expr`` reads one of ``names``, as an attribute or a name, or a tainted name."""
+    for sub in ast.walk(expr):
+        if isinstance(sub, ast.Attribute) and sub.attr in names:
+            return True
+        if isinstance(sub, ast.Name) and (sub.id in names or sub.id in tainted):
+            return True
+    return False
+
+
 def mentions_config(expr: ast.AST, tainted: Set[str]) -> bool:
     """True when ``expr`` reads the node's configuration or a name derived from it."""
+    return mentions_names(expr, CONFIG_NAMES, tainted)
+
+
+def mentions_credential(expr: ast.AST, tainted: Set[str]) -> bool:
+    """True when ``expr`` reads a credential the node fetched, or a name derived from one.
+
+    ``fields`` counts only when it is read off a credential: a schema with its own ``fields``
+    tuple is not one, and a lint that said so would refuse code that holds no credential at all.
+    """
+    if mentions_names(expr, CREDENTIAL_NAMES, tainted):
+        return True
     for sub in ast.walk(expr):
-        if isinstance(sub, ast.Attribute) and sub.attr in CONFIG_NAMES:
-            return True
-        if isinstance(sub, ast.Name) and (sub.id in CONFIG_NAMES or sub.id in tainted):
-            return True
+        if isinstance(sub, ast.Attribute) and sub.attr in CREDENTIAL_OF_A_CREDENTIAL:
+            if mentions_names(sub.value, CREDENTIAL_NAMES, tainted):
+                return True
     return False
 
 
@@ -650,20 +680,30 @@ def function_scopes(node: ast.AST, enclosing: frozenset = frozenset()) -> Iterat
             yield from function_scopes(sub, bound)
 
 
-def function_taint(func: ast.AST) -> Set[str]:
-    """Return the names of ``func`` assigned from config, iterated until no new name is tainted."""
+def taint_from(func: ast.AST, names: Set[str]) -> Set[str]:
+    """The names of ``func`` assigned from ``names``, iterated until no new name is tainted."""
     tainted: Set[str] = set()
     while True:
         before = len(tainted)
         for sub in ast.walk(func):
             value = assigned_value(sub)
-            if value is not None and mentions_config(value, tainted):
+            if value is not None and mentions_names(value, names, tainted):
                 for t in write_targets(sub):
                     tainted.update(assigned_names(t))
-            elif isinstance(sub, (ast.For, ast.comprehension)) and mentions_config(sub.iter, tainted):
+            elif isinstance(sub, (ast.For, ast.comprehension)) and mentions_names(sub.iter, names, tainted):
                 tainted.update(assigned_names(sub.target))
         if len(tainted) == before:
             return tainted
+
+
+def function_taint(func: ast.AST) -> Set[str]:
+    """Return the names of ``func`` assigned from config, iterated until no new name is tainted."""
+    return taint_from(func, CONFIG_NAMES)
+
+
+def credential_taint(func: ast.AST) -> Set[str]:
+    """Return the names of ``func`` assigned from a credential the node fetched."""
+    return taint_from(func, CREDENTIAL_NAMES | CREDENTIAL_OF_A_CREDENTIAL)
 
 
 def is_caller_record(expr: ast.AST) -> bool:
@@ -1640,6 +1680,7 @@ class FileLint:
         if memo:
             for func in functions(self.tree):
                 tainted = function_taint(func)
+                credentials = credential_taint(func)
                 for sub in ast.walk(func):
                     if call_name(sub) in memo:
                         args = list(sub.args) + [k.value for k in sub.keywords]
@@ -1649,6 +1690,14 @@ class FileLint:
                                 sub,
                                 f'"{call_name(sub)}" is memoised for the life of the process and called with '
                                 'config: the cache is keyed across controls',
+                            )
+                        elif any(mentions_credential(a, credentials) for a in args):
+                            self.add(
+                                'module-cache',
+                                sub,
+                                f'"{call_name(sub)}" is memoised for the life of the process and called with '
+                                "a credential: the cache is keyed across controls, by the caller's own secret; "
+                                'keep the store on the IGlobal and drop it in endGlobal',
                             )
 
     # -------------------------------------------------------------------------
