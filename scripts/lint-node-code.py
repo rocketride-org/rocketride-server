@@ -925,7 +925,12 @@ def taint_at(func: ast.AST, names: Set[str]) -> Dict[int, FrozenSet[str]]:
             current, defer = todo.pop()
             at[id(current)] = deferred if defer else tainted
             for sub in ast.iter_child_nodes(current):
-                if current is not node and isinstance(sub, (ast.stmt, ast.excepthandler)):
+                # Statements under a statement are left to the walker, which reaches each with its
+                # own set -- but ONLY where the walker goes. Under a deferred root it does not go
+                # at all: a nested def's body is marked here and nowhere else, so skipping its
+                # statements left every call inside a compound statement there with no set, which
+                # reads as no taint. Deferred roots are marked whole.
+                if not defer and current is not node and isinstance(sub, (ast.stmt, ast.excepthandler)):
                     continue
                 todo.append(
                     (
@@ -2932,7 +2937,18 @@ def lint_node(node_dir: Path) -> List[Finding]:
         except SyntaxError as e:
             findings.append(Finding('syntax', rel, e.lineno or 0, f'cannot parse: {e.msg}'))
             continue
-        findings.extend(FileLint(path, rel, tree, params, providers).run())
+        try:
+            findings.extend(FileLint(path, rel, tree, params, providers).run())
+        except Exception as e:  # noqa: BLE001 - one file must not take the other 145 folders down
+            # A rule that raises is reported as this file's finding and the run carries on. A lint
+            # that dies on one file loses every other file's findings, which is the one failure a
+            # lint must not have -- a chain of several hundred elifs raises RecursionError out of
+            # a rule that has nothing to do with it, and took the whole run with it.
+            #
+            # This hides nothing: the finding names the exception's type, and a run with any
+            # finding exits non-zero, so a mistake in a rule still fails the gate. What it stops
+            # is one file's accident being read as every other file being clean.
+            findings.append(Finding('unreadable', rel, 0, f'lint could not read this file: {type(e).__name__}'))
     return findings
 
 

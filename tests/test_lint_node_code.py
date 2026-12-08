@@ -484,7 +484,10 @@ def taint_case(tmp_path, body: str) -> list:
     """
     source = _MEMOISED + '\n' + textwrap.dedent(body)
     compile(source, 'client.py', 'exec')  # a fixture that does not parse tests nothing
-    return rules(write_node(tmp_path, {'client.py': source}))
+    # Its own directory each time, so one test may read more than one shape
+    root = Path(tmp_path) / f'case{len(list(Path(tmp_path).glob("case*")))}'
+    root.mkdir(parents=True)
+    return rules(write_node(root, {'client.py': source}))
 
 
 def test_a_comprehension_variable_carries_what_it_iterates(tmp_path):
@@ -677,6 +680,100 @@ def test_a_walrus_binds_where_it_stands(tmp_path):
             return compiled(key)
         """,
     ) == ['module-cache']
+
+
+def test_a_deferred_body_is_read_through_its_compound_statements(tmp_path):
+    """A nested ``def``'s own ``if`` and ``try`` are marked, because nothing else marks them.
+
+    Statements inside a statement are left to the walker, which reaches each with its own set --
+    but only where the walker goes, and under a nested ``def`` it does not go at all: that body is
+    marked in one pass or not at all. Skipping its statements there left every call inside one of
+    them with no set, which reads as no taint, so the credential this closure holds went unseen.
+    """
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = creds.fields['pat']
+
+            def later():
+                if True:
+                    return compiled(key)
+
+            return later
+        """,
+    ) == ['module-cache']
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = creds.fields['pat']
+
+            def later():
+                try:
+                    return compiled(key)
+                except Exception:
+                    return None
+
+            return later
+        """,
+    ) == ['module-cache']
+
+
+def test_a_function_two_deep_is_read_as_well(tmp_path):
+    """The marking is done once at the outermost deferred body, so it has to reach all the way in."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = creds.fields['pat']
+
+            def outer():
+                def inner():
+                    return compiled(key)
+
+                return inner
+
+            return outer
+        """,
+    ) == ['module-cache']
+
+
+def test_a_starred_element_on_both_sides_pairs_with_nothing(tmp_path):
+    """``a, *b = *toks, 'p'`` cannot be paired one to one, so the whole value taints both names."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            toks = creds.fields.values()
+            a, *b = *toks, 'p'
+            return compiled(tuple(b))
+        """,
+    ) == ['module-cache']
+
+
+def test_source_nested_past_the_limit_is_still_read_as_far_as_it_goes(tmp_path):
+    """A file the interpreter cannot walk is one finding, and the other files keep theirs.
+
+    A chain of several hundred ``elif``s raises ``RecursionError`` out of a rule that has nothing
+    to do with it. That used to end the whole run, so one file's accident read as every other
+    file being clean -- here the credential in ``other.py`` would have gone unreported. The file
+    that cannot be read is named as a finding of its own and the run carries on.
+    """
+    chain = ['def label(creds, n):', "    key = creds.fields['pat']", '    if n == 0:', '        pass']
+    chain += [line for i in range(1, 900) for line in (f'    elif n == {i}:', '        pass')]
+    chain += ['    if n:', '        return compiled(key)']
+    node = write_node(
+        tmp_path,
+        {
+            'deep.py': _MEMOISED + '\n' + '\n'.join(chain) + '\n',
+            'other.py': _MEMOISED + "\n\ndef other(creds):\n    key = creds.fields['pat']\n    return compiled(key)\n",
+        },
+    )
+    assert sorted(f'{Path(f.path).name}: {f.rule}' for f in LINT.lint_node(node)) == [
+        'deep.py: unreadable',
+        'other.py: module-cache',
+    ]
 
 
 # =============================================================================
