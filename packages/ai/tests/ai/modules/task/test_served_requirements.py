@@ -39,9 +39,11 @@ from typing import Any, Dict, List
 
 import pytest
 
+from ai.account.store import Store
 from ai.egress.keyring import set_keyring_backend
 from ai.modules.task import served_requirements as served
 from ai.modules.task.task_credentials import record_requirements
+from tests.ai.account.test_app_build import _TextBlobStore
 
 #: The module's own extraction, kept before the fixture replaces it.
 _REAL_NEEDS = served._needs
@@ -417,6 +419,91 @@ async def test_an_app_pipe_that_is_not_the_file_it_shipped_keeps_its_rows(world,
 
     await served.on_serve_change(ORG, APP, 'deploy')
     assert ring.rows(f'app:{APP}/doc') == [_need('store_1')]
+
+
+# ==== An app's pipe on a backend that keeps text as UTF-8 (Azure's semantics) =====
+
+#: A pipe's name, by what its bytes are: plain ASCII; characters above U+00FF, which write_bytes'
+#: encoding never produces; Latin-1-range characters only, whose two readings are both well-formed
+NAMES = {
+    'ascii': 'Doc brain',
+    'above U+00FF': 'Doc brain — 文档',
+    'latin-1 range': 'Café über straße',
+}
+
+#: The two writers of a source/ tree: the deploy stores the file raw, the seeder through write_bytes
+WRITERS = {'raw as the deploy writes': 'write_object', 'write_bytes as the seeder writes': 'write_bytes'}
+
+
+def _named_pipe_file(name: str) -> bytes:
+    """A pipe needing ``store_1``, its name as given (UTF-8, not escaped)."""
+    pipeline = {'project_id': 'doc', 'name': name, 'needs': [_need('store_1')]}
+    return json.dumps({'pipeline': pipeline}, ensure_ascii=False).encode('utf-8')
+
+
+def _app_in_text_store(monkeypatch, recorded: bytes):
+    """Version 1 of the app, its one pipe recorded as ``recorded``, its source tree in a text backend read for real.
+
+    Returns:
+        ``(backend, the pipe's store path)``.
+    """
+    import ai.account.app_deploy as app_deploy
+
+    path = 'orgs/org-1/files/.deployments/acme.brandy/v000001'
+    pipes = [{'path': 'p/doc.pipe', 'projectId': 'doc', 'sha256': hashlib.sha256(recorded).hexdigest()}]
+    entry = {'artifactPath': f'{path}.json', 'metadata': {'pipes': pipes}}
+
+    async def entry_of(org_id, artifact_id, version):
+        return entry if (org_id, version) == (ORG, 1) else None
+
+    backend = _TextBlobStore()
+    monkeypatch.setattr(app_deploy, 'registry_entry_of', entry_of)
+    monkeypatch.setattr(Store, '_instance', Store(backend))
+    return backend, f'{path}/source/p/doc.pipe'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('writer', list(WRITERS.values()), ids=list(WRITERS))
+@pytest.mark.parametrize('name', list(NAMES.values()), ids=list(NAMES))
+async def test_an_app_pipe_on_a_text_backend_is_read_whichever_writer_stored_it(world, monkeypatch, name, writer):
+    """The stored object is read raw; the raw bytes or their Latin-1 pair decoding, whichever is recorded, is read."""
+    ring, registry = world
+    original = _named_pipe_file(name)
+    backend, where = _app_in_text_store(monkeypatch, original)
+    await getattr(backend, writer)(where, original)
+    registry.publishes[APP] = [_row(1, TEAM, build='ok')]
+
+    assert await served.on_serve_change(ORG, APP, 'deploy') is True
+    assert ring.rows(f'app:{APP}/doc') == [_need('store_1')]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'stored, writer',
+    [
+        (_named_pipe_file('Doc brain (changed)'), 'write_object'),
+        (_named_pipe_file('Doc brain — 文档 (changed)'), 'write_object'),
+        (_named_pipe_file('Café über straße (changed)'), 'write_object'),
+        (_named_pipe_file('Café über straße (changed)'), 'write_bytes'),
+        (b'\x89PNG\r\n\x1a\n' + bytes(range(256)), 'write_object'),
+    ],
+    ids=['ascii', 'above U+00FF', 'latin-1 range raw', 'latin-1 range through write_bytes', 'not UTF-8'],
+)
+async def test_an_app_pipe_on_a_text_backend_matching_neither_reading_keeps_its_rows(
+    world, monkeypatch, stored, writer
+):
+    """Neither reading is the recorded file: the key is unknown, as for any changed file, and nothing raises."""
+    ring, registry = world
+    backend, where = _app_in_text_store(monkeypatch, _named_pipe_file(NAMES['latin-1 range']))
+    await getattr(backend, writer)(where, stored)
+    warned: List[str] = []
+    monkeypatch.setattr(served, 'warning', warned.append)
+    registry.publishes[APP] = [_row(1, TEAM, build='ok')]
+    ring.needs[(ORG, f'app:{APP}/doc', None)] = [_need('store_1')]
+
+    assert await served.on_serve_change(ORG, APP, 'deploy') is True
+    assert ring.rows(f'app:{APP}/doc') == [_need('store_1')]
+    assert warned and all('is not the file it shipped' in text for text in warned)
 
 
 # ==== Review M1, M3, M4, M5 ========================================================
