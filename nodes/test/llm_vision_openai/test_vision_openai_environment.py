@@ -89,6 +89,8 @@ def test_an_attempt_sends_on_its_own_client_that_trusts_no_environment(monkeypat
         glb.endGlobal()
 
     ((kwargs, built),) = record.clients
+    # The store every node client is given keeps none: its policy admits no domain
+    assert kwargs.pop('cookies')._policy.allowed_domains() == ()
     assert kwargs == {'trust_env': False}
     (request,) = record.requests
     assert request.url.host == 'api.openai.com'

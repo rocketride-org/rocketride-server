@@ -95,6 +95,8 @@ def test_the_sdk_sends_through_the_nodes_own_httpx2_client_to_the_mistral_api(mo
         kwargs, built = sent.clients[0]
         assert sdk.sdk_configuration.client is built
         assert kwargs.get('trust_env') is False
+        # The store this client keeps no cookie with: its policy admits no domain
+        assert kwargs['cookies']._policy.allowed_domains() == ()
         assert sdk.sdk_configuration.server_url == 'https://api.mistral.ai'
 
         reply = sdk.chat.complete(model='mistral-small-latest', messages=[{'role': 'user', 'content': 'Say hello.'}])
