@@ -19,7 +19,7 @@ The prefix defaults to `xtrace`.
 | `xtrace.remember` | Ingest conversation turns into shared persistent memory. |
 | `xtrace.recall` | Search memory for context relevant to a required query. |
 
-`remember` accepts either `messages` (preferred: objects with `role` and `content`) or one `content` value, plus an optional `conv_id`. It returns `success`, `status`, `job_id`, `memories_created`, and `error`; missing content or user scope returns a failed result. `recall` accepts `query`, optional `mode`, and `limit`, and returns `context`, ranked `results`, `count`, and `error`. A recall with no user, group, agent, or app scope returns an error instead of searching the entire organization. The user id and the group ids are the node's settings: neither a call nor the agent can set them, and a tool call that names either is refused.
+`remember` accepts either `messages` (preferred: objects with `role` and `content`) or one `content` value, plus an optional `conv_id`. It returns `success`, `status`, `job_id`, `memories_created`, and `error`; missing content or user scope returns a failed result. `recall` accepts `query`, optional `mode`, and `limit`, and returns `context`, ranked `results`, `count`, and `error`. A recall always runs in the node's user or group scope, narrowed by its agent and app ids when set; it never searches the entire organization. The user id and the group ids are the node's settings: neither a call nor the agent can set them, and a tool call that names either is refused.
 
 ## Configuration
 
@@ -39,7 +39,7 @@ Synchronous ingest is on by default, so `remember` waits for extraction to reach
 
 ### Agent and App scope
 
-Optional agent and app IDs are attached at ingest and both narrow recall. Use them to partition one organization memory pool; both values participate in the recall scope.
+Optional agent and app IDs are attached at ingest and both narrow recall. Use them to partition one organization memory pool within a user or group scope. Both are the node's settings, and neither is a scope by itself: without a User id or Group ids the node starts, but recall answers that one is needed and sends nothing.
 
 ## Authentication
 
@@ -80,8 +80,8 @@ Failed HTTP requests are returned to the tool as failed result objects; idempote
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `xtrace_memory.agent_id` | `string` | **Agent id**<br/>Optional agent scope stamped on ingested memories and AND-narrowed on recall. | `""` |
-| `xtrace_memory.app_id` | `string` | **App id**<br/>Optional app scope stamped on ingested memories and AND-narrowed on recall. | `""` |
+| `xtrace_memory.agent_id` | `string` | **Agent id**<br/>Optional agent scope stamped on ingested memories and AND-narrowed on recall. The node's setting; it narrows a user or group scope and is never a whole scope by itself. | `""` |
+| `xtrace_memory.app_id` | `string` | **App id**<br/>Optional app scope stamped on ingested memories and AND-narrowed on recall. The node's setting; it narrows a user or group scope and is never a whole scope by itself. | `""` |
 | `xtrace_memory.extract_artifacts` | `boolean` | **Extract artifacts**<br/>Opt into artifact extraction (the most expensive stage). Facts and episodes are always extracted. Leave off unless you need it. | `false` |
 | `xtrace_memory.group_ids` | `string` | **Group ids (shared memory)**<br/>Optional. Comma-separated group ids (grp_...) to share memory across users/agents. Leave empty for private memory. The node's setting: neither a call nor the agent can name another group. | `""` |
 | `xtrace_memory.ingest_timeout` | `integer` | **Ingest timeout (s)**<br/>Max seconds to wait/poll for an ingest job to reach a terminal state. | `30` |

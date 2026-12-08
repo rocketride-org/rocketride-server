@@ -46,6 +46,10 @@ class IGlobal(IGlobalBase):
     user_id: str = ''
     #: The shared groups every call stores into and recalls from: the node's setting
     group_ids: tuple = ()
+    #: The agent scope stamped on what is stored and narrowing every recall: the node's setting
+    agent_id: str = ''
+    #: The app scope stamped on what is stored and narrowing every recall: the node's setting
+    app_id: str = ''
 
     def beginGlobal(self) -> None:
         """
@@ -66,6 +70,8 @@ class IGlobal(IGlobalBase):
         # An absent or None value is no scope on that axis
         self.user_id = str(config.get('user_id') or '').strip()
         self.group_ids = tuple(split_group_ids(config.get('group_ids')))
+        self.agent_id = str(config.get('agent_id') or '').strip()
+        self.app_id = str(config.get('app_id') or '').strip()
 
         # The key and org id go on every request; each request sends its own
         # timeout (IInstance._REQUEST_TIMEOUT)

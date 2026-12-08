@@ -63,21 +63,17 @@
 			"default": ""
 		},
 		"xtrace_memory.agent_id": {
-			"param": true,
-			"tool": false,
 			"type": "string",
 			"optional": true,
 			"title": "Agent id",
-			"description": "Optional agent scope stamped on ingested memories and AND-narrowed on recall.",
+			"description": "Optional agent scope stamped on ingested memories and AND-narrowed on recall. The node's setting; it narrows a user or group scope and is never a whole scope by itself.",
 			"default": ""
 		},
 		"xtrace_memory.app_id": {
-			"param": true,
-			"tool": false,
 			"type": "string",
 			"optional": true,
 			"title": "App id",
-			"description": "Optional app scope stamped on ingested memories and AND-narrowed on recall.",
+			"description": "Optional app scope stamped on ingested memories and AND-narrowed on recall. The node's setting; it narrows a user or group scope and is never a whole scope by itself.",
 			"default": ""
 		},
 		"xtrace_memory.wait": {

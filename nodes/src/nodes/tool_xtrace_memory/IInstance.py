@@ -65,6 +65,10 @@ _SCOPE_REFUSED = (
 )
 
 
+#: The answer to a recall on a node with neither a user id nor group ids
+_NO_RECALL_SCOPE = "set the node's User id or Group ids; an Agent id or App id narrows a scope and is not one by itself"
+
+
 def _names_the_scope(args: Dict[str, Any]) -> bool:
     """Whether a tool call's arguments name the memory scope, which only the node's settings set."""
     return any(key in args for key in _SCOPE_ARGS)
@@ -83,9 +87,9 @@ class IInstance(IInstanceBase):
         """
         This call's memory scope and its ingest and recall options.
 
-        The user id and the group ids are the node's settings (``IGlobal``); the agent
-        and app scopes, and the ingest and recall options (wait, ingest timeout,
-        artifact extraction, search mode and limit), are the call's settings.
+        The memory scope (user id, group ids, agent and app ids) is the node's setting
+        (``IGlobal``); the ingest and recall options (wait, ingest timeout, artifact
+        extraction, search mode and limit) are the call's settings.
 
         Returns:
             The options, read once per call.
@@ -94,8 +98,8 @@ class IInstance(IInstanceBase):
             settings = self.settings
             self._call = SimpleNamespace(
                 user_id=self.IGlobal.user_id,
-                agent_id=str(settings.agent_id or '').strip(),
-                app_id=str(settings.app_id or '').strip(),
+                agent_id=self.IGlobal.agent_id,
+                app_id=self.IGlobal.app_id,
                 group_ids=list(self.IGlobal.group_ids),
                 wait=settings.wait,
                 ingest_timeout=settings.ingest_timeout,
@@ -285,14 +289,15 @@ class IInstance(IInstanceBase):
         user_id = call.user_id
         group_ids = call.group_ids
 
-        # At least one scope axis is required by the API.
-        if not user_id and not group_ids and not call.agent_id and not call.app_id:
+        # A user id or group ids are the scope; an agent or app id only narrows it, never
+        # a whole scope by itself
+        if not user_id and not group_ids:
             return {
                 'success': False,
                 'context': '',
                 'results': [],
                 'count': 0,
-                'error': "a scope is required to recall memory: set the node's User id or Group ids",
+                'error': _NO_RECALL_SCOPE,
             }
 
         mode = str(args.get('mode') or call.search_mode).strip().lower()
