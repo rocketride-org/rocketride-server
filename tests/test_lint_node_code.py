@@ -693,6 +693,65 @@ def test_the_headers_read_for_a_credential_are_the_names_and_not_the_values(tmp_
     assert rules(node) == ['http-client']
 
 
+def test_a_headers_mapping_built_a_line_above_the_call_is_the_same_mapping(tmp_path):
+    """Two lines or one is a matter of taste, so the rule reads both the same way.
+
+    Most of these are written as a name assigned just above the call, and a rule that read only
+    the inline form would report the shorter half of identical code. A name bound once to a
+    literal is read through; one assigned twice is dropped rather than guessed at, since this
+    walker is not flow-sensitive and a finding on a guess is worse than a miss.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'assigned.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key):
+                    headers = {'x-api-key': key}
+                    return httpx.Client(
+                        trust_env=False, cookies=no_cookies(), follow_redirects=True, headers=headers
+                    )
+            """,
+            'filled_in.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key):
+                    headers = {}
+                    headers['X-Api-Key'] = key
+                    return httpx.Client(
+                        trust_env=False, cookies=no_cookies(), follow_redirects=True, headers=headers
+                    )
+            """,
+            'authorization_only.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(token):
+                    headers = {'Authorization': token}
+                    return httpx.Client(
+                        trust_env=False, cookies=no_cookies(), follow_redirects=True, headers=headers
+                    )
+            """,
+            'not_following.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key):
+                    headers = {'x-api-key': key}
+                    return httpx.Client(trust_env=False, cookies=no_cookies(), headers=headers)
+            """,
+        },
+    )
+    assert rules(node) == ['http-client', 'http-client']
+
+
 def test_a_urllib_opener_that_follows_the_environments_proxy_is_refused(tmp_path):
     """The default handlers read HTTP_PROXY and HTTPS_PROXY; a node's requests carry a credential."""
     node = write_node(

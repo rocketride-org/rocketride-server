@@ -567,6 +567,45 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
     return bound
 
 
+def literal_keys(mapping: ast.Dict) -> Set[str]:
+    """The string keys of a dictionary literal, lower-cased; the others cannot be read."""
+    return {key.value.lower() for key in mapping.keys if isinstance(key, ast.Constant) and isinstance(key.value, str)}
+
+
+def header_mappings(body: List[ast.stmt], visible: Dict[str, Set[str]]) -> Dict[str, Set[str]]:
+    """The header names each name in this scope is bound to, where that can be read at all.
+
+    ``headers = {...}`` on the line above the call is the same mapping as one written inline, and
+    a rule that read only the inline form would report the shorter half of the same code. A name
+    assigned more than once is dropped instead of guessed at: this walker is not flow-sensitive,
+    so the second assignment could be anything, and a finding on a guess is worse than a miss.
+    """
+    bound: Dict[str, Set[str]] = dict(visible)
+    assigned: Dict[str, int] = {}
+    for stmt in own_statements(body):
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else []
+        if isinstance(stmt, ast.AnnAssign):
+            targets = [stmt.target]
+        for target in targets:
+            if isinstance(target, ast.Name):
+                assigned[target.id] = assigned.get(target.id, 0) + 1
+                value = getattr(stmt, 'value', None)
+                bound[target.id] = literal_keys(value) if isinstance(value, ast.Dict) else set()
+            # headers['x-api-key'] = key, which builds the same mapping a line later
+            elif (
+                isinstance(target, ast.Subscript)
+                and isinstance(target.value, ast.Name)
+                and target.value.id in bound
+                and isinstance(target.slice, ast.Constant)
+                and isinstance(target.slice.value, str)
+            ):
+                bound[target.value.id] = bound[target.value.id] | {target.slice.value.lower()}
+    for name, times in assigned.items():
+        if times > 1:
+            bound.pop(name, None)
+    return bound
+
+
 def root_name(node: ast.AST) -> Optional[str]:
     """Return the left-most Name of an attribute / subscript / call chain."""
     while True:
@@ -1940,44 +1979,55 @@ class FileLint:
                     return not (isinstance(value, (ast.List, ast.Tuple, ast.Set)) and not value.elts)
             return False
 
-        def credential_header(expr) -> bool:
+        def credential_header(expr, mappings: Dict[str, Set[str]]) -> bool:
             """Whether a headers mapping NAMES a credential header other than ``Authorization``.
 
             The keys are the headers; the values are whatever the node happened to call its
             locals. Reading the whole expression would let a node clear the rule by renaming a
             variable, and would report ``{'Authorization': token}``, which httpx takes off itself.
-            """
-            if not isinstance(expr, ast.Dict):
-                return False
-            for key in expr.keys:
-                if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
-                    continue
-                header = key.value.lower()
-                if header == 'authorization':
-                    continue
-                if any(name in header for name in CREDENTIAL_HEADERS):
-                    return True
-            return False
 
-        def scope(body: List[ast.stmt], inherited: Dict[str, str], shares: bool = True) -> None:
+            A mapping built just above the call and passed by name is the same mapping, so a name
+            bound once to a literal in this scope is read through -- otherwise the inline form
+            would be reported and the two-line form, which is how most of these are written,
+            would not.
+            """
+            if isinstance(expr, ast.Name):
+                headers = mappings.get(expr.id)
+            elif isinstance(expr, ast.Dict):
+                headers = literal_keys(expr)
+            else:
+                headers = None
+            if not headers:
+                return False
+            return any(
+                header != 'authorization' and any(name in header for name in CREDENTIAL_HEADERS) for header in headers
+            )
+
+        def scope(
+            body: List[ast.stmt],
+            inherited: Dict[str, str],
+            visible: Dict[str, Set[str]],
+            shares: bool = True,
+        ) -> None:
             """Read one scope's calls with its own bindings, then each scope inside it.
 
             A class body's imports are the class's: its methods see what the class saw, not what
             the class body bound, which is what ``shares`` is for.
             """
             bound = http_bindings(body, inherited)
+            mappings = header_mappings(body, visible)
             for stmt in own_statements(body):
                 if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    scope(stmt.body, bound if shares else inherited)
+                    scope(stmt.body, bound if shares else inherited, mappings if shares else visible)
                     continue
                 if isinstance(stmt, ast.ClassDef):
-                    scope(stmt.body, bound, shares=False)
+                    scope(stmt.body, bound, mappings, shares=False)
                     continue
                 for sub in ast.walk(stmt):
                     if isinstance(sub, ast.Call):
-                        check(sub, builds(sub, bound))
+                        check(sub, builds(sub, bound), mappings)
 
-        def check(sub: ast.Call, kind: Optional[str]) -> None:
+        def check(sub: ast.Call, kind: Optional[str], mappings: Dict[str, Set[str]]) -> None:
             """Read one client-building call against both rules."""
             if kind == 'httpx':
                 trust = argument(sub, 'trust_env')
@@ -2003,7 +2053,7 @@ class FileLint:
                     isinstance(follows, ast.Constant)
                     and follows.value is True
                     and not has_request_hook(argument(sub, 'event_hooks'))
-                    and credential_header(argument(sub, 'headers'))
+                    and credential_header(argument(sub, 'headers'), mappings)
                 ):
                     self.add(
                         'http-client',
@@ -2020,7 +2070,7 @@ class FileLint:
                     'cookie through a redirect either, and set trust_env = False on it',
                 )
 
-        scope(self.tree.body, {})
+        scope(self.tree.body, {}, {})
 
     # -------------------------------------------------------------------------
     # urllib-proxy
