@@ -71,9 +71,33 @@ constexpr const char *Unlisted = "beta";
 
 //: What the run writes and reads back
 constexpr const char *ObjectName = "live/a.txt";
-//: What the NODE writes, rendered from the seeded object
-constexpr const char *CopyName = "live/copy.txt";
+//: Where the NODE writes, rendered from the seeded object: its target's
+//: store path is this folder, and the object keeps the source's own name
+//: under it once the common path is stripped
+constexpr const char *Copies = "copies";
+constexpr const char *CopyName = "copies/live/a.txt";
 constexpr const char *Body = "the direct client wrote this";
+
+//-------------------------------------------------------------------------
+/// @details
+///		An entry the node can act on: a URL with the node's own scheme,
+///		not a name alone. A target's open MAPS this url to the object it
+///		writes and then reads a path back out of it, so an entry built
+///		from a bare name fails on the url before anything reaches the
+///		store
+///	@param[in]	path
+///		The path under the account
+//-------------------------------------------------------------------------
+Entry liveEntry(TextView path) {
+    Url url;
+    if (auto ccode = Url::toUrl(
+            "azure"_itv, engine::store::Path{_ts(Account, "/", path)}, url))
+        throw ccode;
+    Entry entry(url);
+    entry.objectId("obj1");
+    entry.version(1);
+    return entry;
+}
 
 //-------------------------------------------------------------------------
 /// @details
@@ -155,7 +179,23 @@ json::Value taskOf(const json::Value &node) {
 ErrorOr<ServiceEndpoint> endpointOf(json::Value node, OPEN_MODE mode) {
     if (mode == OPEN_MODE::SOURCE && !node.isMember("include"))
         node["include"].append(_ts(Listed, "/live"));
+
+    // A TARGET NAMES THE CONTAINER IT WRITES INTO, in its store path, as
+    // every target config does: without one the node has no container to
+    // build an object URL from, and the open fails on the URL rather than
+    // on anything this file is about. It writes under a folder of its own,
+    // so the copy never lands on the seeded object
+    if (mode == OPEN_MODE::TARGET && !node["parameters"].isMember("storePath"))
+        node["parameters"]["storePath"] = _ts(Listed, "/", Copies);
     auto job = taskOf(node);
+
+    // WHAT THE TARGET STRIPS off a source path before appending it to its
+    // store path, which a real run computes across its sources. Without it
+    // the account and container of the source would be repeated inside the
+    // written object's name
+    if (mode == OPEN_MODE::TARGET)
+        job["config"]["commonTargetPath"] = _ts(Account, "/", Listed);
+
     auto config = job["config"];
     auto service = config["service"];
     // ENDPOINT_PARAM is taken by rvalue reference, so each branch builds
@@ -208,9 +248,11 @@ TEST_CASE("azure-live: the direct client writes, lists, reads and deletes") {
         auto targetPipe = (*target)->getPipe();
         REQUIRE_NO_ERROR(targetPipe);
 
-        // READ the seeded object, and WRITE it back under another name
-        Entry entry;
-        entry.name(_ts(Account, "/", Listed, "/", CopyName));
+        // READ THE SEEDED OBJECT, and write it into the target, which maps
+        // the source's own path under its store path: the entry is the
+        // SOURCE's, and where it lands is the target's decision, not this
+        // file's
+        auto entry = liveEntry(_ts(Listed, "/", ObjectName));
         entry.size(std::strlen(Body));
         REQUIRE_NO_ERROR((*targetPipe)->open(entry));
         REQUIRE_NO_ERROR((*sourcePipe)->renderObject(*targetPipe, entry));
@@ -240,15 +282,17 @@ TEST_CASE("azure-live: the direct client writes, lists, reads and deletes") {
         }));
         REQUIRE_FALSE(found.empty());
 
-        // STAT the copy the node wrote, then DELETE it
-        Entry written;
-        written.name(_ts(Account, "/", Listed, "/", CopyName));
+        // STAT the copy the node wrote, where its own mapping put it, then
+        // DELETE it
+        auto written = liveEntry(_ts(Listed, "/", CopyName));
         auto there = (*sourcePipe)->stat(written);
         REQUIRE_NO_ERROR(there);
-        // Out of the ErrorOr before the assertion: Catch cannot decompose a
+        // The node's stat answers GONE, not exists: true is the account's
+        // own 404 for the blob and false is "it is there". Out of the
+        // ErrorOr before the assertion, because Catch cannot decompose a
         // dereference of one
-        const bool exists = there.value();
-        REQUIRE(exists);
+        const bool gone = there.value();
+        REQUIRE_FALSE(gone);
         REQUIRE_NO_ERROR((*sourcePipe)->removeObject(written));
 
         REQUIRE_NO_ERROR((*target)->putPipe(*targetPipe));
@@ -268,8 +312,7 @@ TEST_CASE("azure-live: the direct client writes, lists, reads and deletes") {
         auto pipe = (*source)->getPipe();
         REQUIRE_NO_ERROR(pipe);
 
-        Entry entry;
-        entry.name(_ts(Account, "/", Unlisted, "/", ObjectName));
+        auto entry = liveEntry(_ts(Unlisted, "/", ObjectName));
         const auto refused = (*pipe)->stat(entry);
         REQUIRE(refused.ccode());
         REQUIRE_NO_ERROR((*source)->putPipe(*pipe));
@@ -360,8 +403,7 @@ TEST_CASE("azure-live: the connection's TLS settings decide what is trusted") {
         REQUIRE_NO_ERROR(source);
         auto pipe = (*source)->getPipe();
         REQUIRE_NO_ERROR(pipe);
-        Entry entry;
-        entry.name(_ts(Account, "/", Listed, "/", ObjectName));
+        auto entry = liveEntry(_ts(Listed, "/", ObjectName));
         // Gone or there, either answer is the SERVER's: what matters is
         // that the handshake succeeded and a real reply came back
         (*pipe)->stat(entry);
@@ -378,8 +420,7 @@ TEST_CASE("azure-live: the connection's TLS settings decide what is trusted") {
         REQUIRE_NO_ERROR(source);
         auto pipe = (*source)->getPipe();
         REQUIRE_NO_ERROR(pipe);
-        Entry entry;
-        entry.name(_ts(Account, "/", Listed, "/", ObjectName));
+        auto entry = liveEntry(_ts(Listed, "/", ObjectName));
         REQUIRE(((*pipe)->stat(entry)).ccode());
         REQUIRE_NO_ERROR((*source)->putPipe(*pipe));
     }
@@ -392,8 +433,7 @@ TEST_CASE("azure-live: the connection's TLS settings decide what is trusted") {
         REQUIRE_NO_ERROR(source);
         auto pipe = (*source)->getPipe();
         REQUIRE_NO_ERROR(pipe);
-        Entry entry;
-        entry.name(_ts(Account, "/", Listed, "/", ObjectName));
+        auto entry = liveEntry(_ts(Listed, "/", ObjectName));
         (*pipe)->stat(entry);
         REQUIRE(served.asked().size() == 1);
         REQUIRE_NO_ERROR((*source)->putPipe(*pipe));
