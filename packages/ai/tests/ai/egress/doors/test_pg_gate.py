@@ -43,6 +43,7 @@ import base64
 import hashlib
 import hmac
 import logging
+import re
 import socket
 import ssl
 import struct
@@ -1976,7 +1977,9 @@ def libpq_17(monkeypatch):
 
     def parse_dsn(text: str) -> Dict[str, str]:
         given.append(text)
-        if any(f'{name}=' in text or f'{name} ' in text for name in LIBPQ_18_ONLY):
+        # A whole key only (a URI query key, or a key=value key with optional blanks): ssl_min_protocol_version is
+        # a libpq 17 parameter, and must not read as min_protocol_version
+        if any(re.search(rf'(?:^|[?&\s]){re.escape(name)}\s*=', text) for name in LIBPQ_18_ONLY):
             raise psycopg2.ProgrammingError('invalid connection option')
         return real(text)
 
