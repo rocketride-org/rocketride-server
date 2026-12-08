@@ -443,8 +443,16 @@ class DoorsRig(Rig):
         while time.monotonic() < deadline:
             for kind in ('user', 'team', 'org'):
                 candidate = self.node_storage(kind) / path
-                if candidate.is_file():
-                    return kind, candidate.read_text(encoding='utf-8')
+                if not candidate.is_file():
+                    continue
+                # The probe may still be writing it: on Windows the file cannot be opened then, and elsewhere it
+                # may hold part of the report. Either way it has not landed yet
+                try:
+                    text = candidate.read_text(encoding='utf-8')
+                    json.loads(text)
+                except (OSError, ValueError):
+                    continue
+                return kind, text
             await asyncio.sleep(0.5)
         pytest.fail(f'{what}: no report at {path} after {REPORT_WAIT:.0f}s')
 

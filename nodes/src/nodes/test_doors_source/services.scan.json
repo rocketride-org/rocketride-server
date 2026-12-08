@@ -28,7 +28,7 @@
 	//		probe (test_doors) a script of the pipeline's choosing; "internal"
 	//		only hides it from the catalog.
 	//
-	"capabilities": ["internal", "experimental", "nosaas"],
+	"capabilities": ["internal", "experimental", "nosaas", "noinclude"],
 	//
 	// Optional:
 	//		Register is either filter, endpoint or ignored if not specified
