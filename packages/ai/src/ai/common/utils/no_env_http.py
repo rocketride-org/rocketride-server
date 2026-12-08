@@ -70,17 +70,22 @@ class _NoEnvHttpx:
         return getattr(self._httpx, name)
 
     def Client(self, *args: Any, **kwargs: Any) -> Any:  # noqa: N802 - httpx's own name, which the driver calls
-        """An httpx client that follows no proxy the environment names."""
-        return self._httpx.Client(*args, **{**kwargs, 'trust_env': False})
+        """An httpx client that follows no proxy the environment names and keeps no cookies."""
+        return self._httpx.Client(*args, **{**kwargs, 'trust_env': False, 'cookies': no_cookies()})
 
     def AsyncClient(self, *args: Any, **kwargs: Any) -> Any:  # noqa: N802 - httpx's own name
         """The same for the async client, whether or not the node sends on one."""
-        return self._httpx.AsyncClient(*args, **{**kwargs, 'trust_env': False})
+        return self._httpx.AsyncClient(*args, **{**kwargs, 'trust_env': False, 'cookies': no_cookies()})
 
 
 def clients_ignore_the_environment(module: ModuleType) -> None:
     """
     Hold the httpx clients a driver builds in ``module`` to what the node gives it, never the environment.
+
+    Each client it builds afterwards carries ``trust_env=False`` and a cookie
+    store that keeps none (:func:`no_cookies`), which is what a node's own
+    client carries: the driver's client lives as long as the caller's, so a
+    cookie set on one request would ride on all the rest of them.
 
     Done once per process, and harmless to call again: a module already held
     is left as it is. The module keeps the httpx it had for everything but

@@ -37,6 +37,7 @@ from ai.common.schema import Answer, Question
 from ai.common.config import check_credential_resolved
 from ai.common.egress_chat import sanitize_provider_message
 from ai.common.util import EmptyResponseError, ThinkTruncatedError, parseJson
+from ai.common.utils import no_cookies
 from ai.common.validation import (
     validate_model_name,
     validate_max_tokens,
@@ -446,7 +447,11 @@ class ChatBase:
                 http_client = getattr(self, '_http_client', None)
                 if http_client is None:
                     if self._raw_http_client is None:
-                        self._raw_http_client = DefaultHttpxClient(trust_env=False, verify=ssl.create_default_context())
+                        # Kept until close(), so it keeps no cookies either: a cookie the provider
+                        # set on one request would ride on every later one of this chat's
+                        self._raw_http_client = DefaultHttpxClient(
+                            trust_env=False, cookies=no_cookies(), verify=ssl.create_default_context()
+                        )
                     http_client = self._raw_http_client
                 return OpenAI(api_key=api_key, base_url=str(base_url), http_client=http_client)
             except Exception as e:  # openai SDK missing / bad client → fall back to generic stream
