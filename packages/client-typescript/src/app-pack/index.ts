@@ -278,6 +278,28 @@ function isWithin(root: string, target: string): boolean {
 }
 
 /**
+ * SECURITY: true when the path really is inside containRoot, links resolved.
+ *
+ * Asked of the REAL path, so a link, a junction or any other reparse point that leaves
+ * the workspace answers false whatever its name looks like. walkDir used to ask this only
+ * of an entry it had itself recognised as a link, which left two ways out: an include root
+ * that is a link (nothing resolved it), and a reparse point the platform does not report as
+ * a symlink. Asking it of every path that becomes a packed file, and of every root a walk
+ * starts at, closes both without enumerating the kinds of link there are.
+ *
+ * @param containRoot - Absolute, realpath-canonicalized workspace root.
+ * @param absPath - The path about to be walked or packed.
+ * @returns True when its real path is inside the workspace.
+ */
+function contained(containRoot: string, absPath: string): boolean {
+	try {
+		return isWithin(containRoot, fs.realpathSync(absPath));
+	} catch {
+		return false;
+	}
+}
+
+/**
  * Recursively collects the surviving files under one directory.
  *
  * @param absDir - Absolute directory being walked.
@@ -347,6 +369,10 @@ function walkDir(absDir: string, relDir: string, containRoot: string, matchers: 
 		} else if (isFile) {
 			// step: .rrapp markers are deploy provenance — always packed
 			if (!entry.name.endsWith('.rrapp') && isIgnored(rel, false, active)) continue;
+			// step: containment (SECURITY) — of every file about to be packed, and of its real
+			// path, so nothing whose bytes live outside the workspace is carried however
+			// it was reached
+			if (!contained(containRoot, abs)) continue;
 			if (!out.has(rel)) out.set(rel, { zipPath: rel, absPath: abs });
 		}
 	}
@@ -392,6 +418,11 @@ export function collectPackedFiles(workspaceRoot: string, packRoots: string[]): 
 		} catch {
 			throw new Error(`Pack path "${rootRel}" does not exist in the workspace.`);
 		}
+
+		// step: containment (SECURITY) — the named root itself. Only links found INSIDE a walk
+		// were resolved, so a root that is a link elsewhere was walked from there and everything
+		// under it packed, with app verify reporting the app ready to deploy.
+		if (!contained(containRoot, abs)) continue;
 
 		if (stat.isDirectory()) {
 			// step: the named root wins over rules that would exclude it —

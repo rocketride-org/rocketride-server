@@ -379,3 +379,92 @@ def test_pack_carries_an_npmrc_without_a_credential(tmp_path, content):
     with zipfile.ZipFile(io.BytesIO(packed.data)) as archive:
         assert 'apps/clock/.npmrc' in archive.namelist()
     assert not any(c.id == 'env-files' for c in _app_pack.verify_app_source(str(tmp_path), 'apps/clock').checks)
+# ---------------------------------------------------------------------------
+# Containment: nothing outside the workspace is packed, however it is reached
+# ---------------------------------------------------------------------------
+
+
+_SECRET = 'ssh-rsa AAAA-not-yours'
+
+
+def _secret_outside(tmp_path):
+    """A file next to the workspace, standing in for anything the workspace must not carry."""
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    secret = outside / 'id_rsa'
+    secret.write_text(_SECRET, encoding='utf-8')
+    return outside, secret
+
+
+def _link(target, where):
+    """A symlink, or a skip: creating one needs a privilege this process may not have."""
+    try:
+        os.symlink(str(target), str(where))
+    except (OSError, NotImplementedError, AttributeError):
+        pytest.skip('symlinks are not available to this process')
+
+
+def _zip_bytes(packed):
+    """Every byte the archive carries, so a secret can be looked for rather than inferred."""
+    with zipfile.ZipFile(io.BytesIO(packed.data)) as archive:
+        return b''.join(archive.read(name) for name in archive.namelist()), archive.namelist()
+
+
+def test_an_include_entry_that_leads_outside_the_workspace_is_refused(tmp_path):
+    """A plain relative include entry may still be a link to anywhere, and was followed.
+
+    The entry's TEXT was held to a workspace-relative path with no ``..`` and no drive letter,
+    which says nothing about where it leads. ``data`` as a link to another directory passed that
+    check, existed, and was walked from there -- so the pack carried files from outside the
+    workspace and verify reported the app ready to deploy.
+    """
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    _, secret = _secret_outside(tmp_path)
+    _write_app(str(workspace), {'id': 'clock', 'name': 'Clock', 'include': ['data']})
+    _link(secret.parent, workspace / 'data')
+
+    with pytest.raises(ValueError, match='leads outside the workspace'):
+        _app_pack.pack_app_source(str(workspace), 'apps/clock')
+
+    report = _app_pack.verify_app_source(str(workspace), 'apps/clock')
+    assert report.ok is False, 'verify called an app ready to deploy whose include leaves the workspace'
+
+
+def test_a_file_inside_the_app_that_links_outside_is_not_packed(tmp_path):
+    """Its bytes are not in the archive -- asserted on the archive, not on a file list."""
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    _, secret = _secret_outside(tmp_path)
+    folder = _write_app(str(workspace), {'id': 'clock', 'name': 'Clock'})
+    _link(secret, Path(folder) / 'src' / 'key.txt')
+
+    packed = _app_pack.pack_app_source(str(workspace), 'apps/clock')
+    carried, names = _zip_bytes(packed)
+
+    assert _SECRET.encode() not in carried, f'the archive carries a file from outside: {names}'
+
+    # The control: the same assertion, on an archive that really does carry those bytes. Without
+    # it this test would pass for any reason at all -- including a byte search that cannot search.
+    (Path(folder) / 'src' / 'carried.txt').write_text(_SECRET, encoding='utf-8')
+    control, _ = _zip_bytes(_app_pack.pack_app_source(str(workspace), 'apps/clock'))
+    assert _SECRET.encode() in control, 'the byte search finds nothing even when the bytes are there'
+
+
+def test_a_directory_link_inside_the_app_carries_nothing_from_outside(tmp_path):
+    """The same for a whole directory reached through a link, not only a single file."""
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    outside, _ = _secret_outside(tmp_path)
+    folder = _write_app(str(workspace), {'id': 'clock', 'name': 'Clock'})
+    _link(outside, Path(folder) / 'src' / 'shared')
+
+    packed = _app_pack.pack_app_source(str(workspace), 'apps/clock')
+    carried, names = _zip_bytes(packed)
+
+    assert _SECRET.encode() not in carried, f'the archive carries a directory from outside: {names}'
+
+    # The control, as above: the same search, on an archive that does carry the bytes
+    (Path(folder) / 'src' / 'carried.txt').write_text(_SECRET, encoding='utf-8')
+    control, _ = _zip_bytes(_app_pack.pack_app_source(str(workspace), 'apps/clock'))
+    assert _SECRET.encode() in control, 'the byte search finds nothing even when the bytes are there'

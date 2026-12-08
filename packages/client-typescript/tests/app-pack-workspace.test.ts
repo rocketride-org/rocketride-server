@@ -427,6 +427,77 @@ describe('packAppSource .npmrc content check', () => {
 	});
 });
 
+
+describe('packAppSource containment', () => {
+	const SECRET = 'ssh-rsa AAAA-not-yours';
+
+	/** A file next to the workspace, standing in for anything the workspace must not carry. */
+	const secretOutside = (): string => {
+		const outside = path.join(path.dirname(ws), 'outside');
+		fs.mkdirSync(outside, { recursive: true });
+		fs.writeFileSync(path.join(outside, 'id_rsa'), SECRET);
+		return outside;
+	};
+
+	/** A symlink, or a skip: creating one needs a privilege this process may not have. */
+	const link = (target: string, where: string): boolean => {
+		try {
+			fs.symlinkSync(target, where, fs.statSync(target).isDirectory() ? 'junction' : 'file');
+			return true;
+		} catch {
+			return false;
+		}
+	};
+
+	it('refuses an include entry that leads outside the workspace', () => {
+		const outside = secretOutside();
+		writeApp('apps/clock', { id: 'clock', name: 'Clock', include: ['data'] });
+		if (!link(outside, path.join(ws, 'data'))) return;
+
+		// The entry text is a plain relative path, which says nothing about where it leads
+		expect(() => packAppSource(ws, 'apps/clock')).toThrow(/leads outside the workspace/);
+		expect(verifyAppSource(ws, 'apps/clock').ok).toBe(false);
+	});
+
+	it('packs no byte of a file inside the app that links outside', () => {
+		const outside = secretOutside();
+		writeApp('apps/clock', { id: 'clock', name: 'Clock' });
+		if (!link(path.join(outside, 'id_rsa'), path.join(ws, 'apps', 'clock', 'key.txt'))) return;
+
+		const packed = packAppSource(ws, 'apps/clock');
+
+		// Asserted on the archive's bytes, not on a file list
+		// Buffer.includes takes a subarray; Uint8Array.includes takes ONE byte and would
+		// have answered false for every secret, passing this test without reading anything
+		expect(Buffer.from(packed.data).includes(Buffer.from(SECRET))).toBe(false);
+
+		// The control: the same assertion on an archive that really does carry those bytes.
+		// Without it this test would pass for any reason at all, a search that cannot search
+		// included.
+		fs.writeFileSync(path.join(ws, 'apps', 'clock', 'carried.txt'), SECRET);
+		const control = packAppSource(ws, 'apps/clock');
+		expect(Buffer.from(control.data).includes(Buffer.from(SECRET))).toBe(true);
+	});
+
+	it('packs no byte of a directory inside the app that links outside', () => {
+		const outside = secretOutside();
+		writeApp('apps/clock', { id: 'clock', name: 'Clock' });
+		if (!link(outside, path.join(ws, 'apps', 'clock', 'shared'))) return;
+
+		const packed = packAppSource(ws, 'apps/clock');
+
+		// Buffer.includes takes a subarray; Uint8Array.includes takes ONE byte and would
+		// have answered false for every secret, passing this test without reading anything
+		expect(Buffer.from(packed.data).includes(Buffer.from(SECRET))).toBe(false);
+
+		// The control: the same assertion on an archive that really does carry those bytes.
+		// Without it this test would pass for any reason at all, a search that cannot search
+		// included.
+		fs.writeFileSync(path.join(ws, 'apps', 'clock', 'carried.txt'), SECRET);
+		const control = packAppSource(ws, 'apps/clock');
+		expect(Buffer.from(control.data).includes(Buffer.from(SECRET))).toBe(true);
+	});
+});
 describe('scanAppMarkers', () => {
 	it('keeps the shallowest binding per app id and skips non-apps', async () => {
 		const shallow = writeApp('apps/clock', { id: 'acme.clock', name: 'Clock' });

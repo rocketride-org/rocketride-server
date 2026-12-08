@@ -707,6 +707,22 @@ def _ancestor_matchers_of(workspace_root: str, root_rel: str) -> list[_Matcher]:
     return matchers
 
 
+def _contained(contain_root: str, abs_path: str) -> bool:
+    """SECURITY: True when ``abs_path`` really is inside ``contain_root``, links resolved.
+
+    Asked of the REAL path, so a link, a junction or any other reparse point that leaves the
+    workspace answers False whatever its name looks like. ``_walk_dir`` used to ask this only of
+    an entry it had itself recognised as a link, which left two ways out of the workspace: an
+    include root that is a link (nothing resolved it), and a reparse point the platform does not
+    report as a symlink. Asking it of every path that becomes a packed file, and of every root a
+    walk starts at, closes both without having to enumerate the kinds of link there are.
+    """
+    try:
+        return _is_within(contain_root, os.path.realpath(abs_path))
+    except OSError:
+        return False
+
+
 def _is_within(root: str, target: str) -> bool:
     """SECURITY: symlink containment — True when target is inside root."""
     try:
@@ -775,6 +791,11 @@ def _walk_dir(
             # step: .rrapp markers are deploy provenance — always packed
             if not entry.name.endswith('.rrapp') and _is_ignored(rel, False, active):
                 continue
+            # step: containment (SECURITY) — asked of every file that is about to be packed, and
+            # of its real path, so nothing whose bytes live outside the workspace is carried
+            # however it was reached
+            if not _contained(contain_root, abs_path):
+                continue
             if rel not in out:
                 out[rel] = abs_path
 
@@ -801,6 +822,12 @@ def collect_packed_files(workspace_root: str, pack_roots: list[str]) -> list[tup
         abs_path = workspace_root if root_rel == '' else os.path.join(workspace_root, root_rel)
         if not os.path.exists(abs_path):
             raise ValueError(f'Pack path "{root_rel}" does not exist in the workspace.')
+
+        # step: containment (SECURITY) — the named root itself. Only links found INSIDE a walk
+        # were resolved, so a root that is a link to somewhere else entirely was walked from
+        # there and everything under it packed, with `app verify` reporting the app ready.
+        if not _contained(contain_root, abs_path):
+            continue
 
         if os.path.isdir(abs_path):
             # step: the named root wins over rules that would exclude it
@@ -868,6 +895,18 @@ def read_include_entries(
             if on_progress:
                 on_progress(f'check include "{entry}" - FAILED: does not exist in the workspace')
             raise ValueError(f'appManifest.include entry "{entry}" does not exist in the workspace.')
+        # step: containment (SECURITY) — the text of the entry is already held to a plain relative
+        # path, which says nothing about where it LEADS: `data` may be a link to anywhere. Verify
+        # reported such an entry as OK and the app as ready to deploy, and the pack carried the
+        # bytes it pointed at. Checked against the real path of the workspace, since the workspace
+        # itself may legitimately be reached through a link.
+        if not _contained(os.path.realpath(workspace_root), abs_path):
+            if on_progress:
+                on_progress(f'check include "{entry}" - FAILED: leads outside the workspace')
+            raise ValueError(
+                f'appManifest.include entry "{entry}" leads outside the workspace. An include may '
+                f'only carry files that live in the workspace, and this one resolves elsewhere.'
+            )
         if on_progress:
             kind = 'directory' if os.path.isdir(abs_path) else 'file'
             on_progress(f'check include "{entry}" - OK ({kind})')
