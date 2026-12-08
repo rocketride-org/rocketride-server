@@ -302,6 +302,8 @@ class _BrokerCredentials:  # real base class is google.oauth2.credentials.Creden
 
     _broker_url: 'str | None' = None
     _product: str = ''
+    # The opener the refresh POSTs through (``_broker_opener``), built once with the credentials
+    _opener: Any = None
 
     def refresh(self, request: object) -> None:  # type: ignore[override]
         import datetime as _dt
@@ -322,7 +324,9 @@ class _BrokerCredentials:  # real base class is google.oauth2.credentials.Creden
             method='POST',
         )
         try:
-            with _req.urlopen(req, timeout=10) as resp:
+            # The refresh token goes through the credentials' own opener, never a proxy the
+            # environment names
+            with self._opener.open(req, timeout=10) as resp:
                 raw = resp.read().decode()
             data = json.loads(raw)
         except _uerr.HTTPError as exc:
@@ -383,7 +387,24 @@ def _make_broker_credentials(svc: GoogleService, broker_url: 'str | None', **kwa
     creds = cls(**kwargs)
     creds._broker_url = broker_url
     creds._product = svc.product
+    if broker_url:
+        creds._opener = _broker_opener()
     return creds
+
+
+def _broker_opener() -> Any:
+    """The opener a broker refresh POSTs through: no proxy from the environment, certifi's trust roots.
+
+    ``urllib.request.urlopen`` would build one that follows HTTP_PROXY and
+    HTTPS_PROXY, and the refresh token is a credential: it goes to the broker
+    and nowhere else. Built once per credentials; urllib keeps no connection
+    open between requests, so there is nothing to close.
+    """
+    import ssl
+    import urllib.request as _req
+
+    context = ssl.create_default_context(cafile=_ca_certs())
+    return _req.build_opener(_req.ProxyHandler({}), _req.HTTPSHandler(context=context))
 
 
 def build_service(svc: GoogleService, auth_type: str, cfg: dict, scopes: list[str]) -> Any:
@@ -468,7 +489,22 @@ def build_service(svc: GoogleService, auth_type: str, cfg: dict, scopes: list[st
             # Domain-wide delegation: act as the named user.
             creds = creds.with_subject(admin_email)
 
-    return build(svc.api, svc.version, credentials=creds, cache_discovery=False)
+    # The service's own transport, built here rather than by build(credentials=...), whose
+    # transport would follow the environment's proxy and trust-root variables. It carries
+    # the timeout and redirect handling googleapiclient's build_http() gives one.
+    import socket
+
+    import google_auth_httplib2
+
+    timeout = socket.getdefaulttimeout()
+    http = _new_http(timeout if timeout is not None else _DEFAULT_HTTP_TIMEOUT_SEC)
+    try:
+        # 308 is a resumable upload's "Resume Incomplete", not a redirect to follow
+        http.redirect_codes = http.redirect_codes - {308}
+    except AttributeError:
+        pass
+    authorized = google_auth_httplib2.AuthorizedHttp(creds, http=http)
+    return build(svc.api, svc.version, http=authorized, cache_discovery=False)
 
 
 # A worker thread's cache is bounded rather than open ended: an unbounded map
@@ -509,6 +545,13 @@ def _ca_certs() -> str:
         from httplib2 import certs
 
         return certs.BUILTIN_CA_CERTS
+
+
+def _new_http(timeout: float) -> Any:
+    """An httplib2 transport that reads nothing from the environment: no proxy, and its own trust roots."""
+    import httplib2
+
+    return httplib2.Http(timeout=timeout, proxy_info=None, ca_certs=_ca_certs())
 
 
 class ThreadTransports:
@@ -573,7 +616,7 @@ class ThreadTransports:
         timeout = getattr(getattr(shared, 'http', None), 'timeout', None) or _DEFAULT_HTTP_TIMEOUT_SEC
         try:
             import google_auth_httplib2
-            import httplib2
+            import httplib2  # noqa: F401 - checked here, used by _new_http
         except ImportError:
             return None
         cache = getattr(self._local, 'by_creds', None)
@@ -585,9 +628,7 @@ class ThreadTransports:
         if http is not None:
             cache.move_to_end(key)
             return http
-        http = google_auth_httplib2.AuthorizedHttp(
-            creds, http=httplib2.Http(timeout=timeout, proxy_info=None, ca_certs=_ca_certs())
-        )
+        http = google_auth_httplib2.AuthorizedHttp(creds, http=_new_http(timeout))
         cache[key] = http
         with self._lock:
             self._live.add(http)

@@ -226,10 +226,9 @@ def _broker_credentials(monkeypatch, service, urlopen, *, token_extra=None):
     pytest.importorskip('google.oauth2.credentials')
     pytest.importorskip('google.auth.exceptions')
     import googleapiclient.discovery
-    import urllib.request
 
-    monkeypatch.setattr(urllib.request, 'urlopen', urlopen)
-    monkeypatch.setattr(googleapiclient.discovery, 'build', lambda *args, credentials, **kwargs: credentials)
+    monkeypatch.setattr(google_client, '_broker_opener', lambda: types.SimpleNamespace(open=urlopen))
+    monkeypatch.setattr(googleapiclient.discovery, 'build', lambda *args, http, **kwargs: http.credentials)
     token = {
         'access_token': 'old-access',
         'refresh_token': 'refresh-token',
@@ -367,8 +366,10 @@ def test_broker_refresh_invalid_expiry_raises_and_keeps_credentials_unchanged(se
         def read(self):
             return b'{"access_token": "fresh", "expiry_date": "not-a-number"}'
 
-    monkeypatch.setattr('urllib.request.urlopen', lambda *a, **k: _Response())
-    monkeypatch.setattr('googleapiclient.discovery.build', lambda *a, **kw: kw['credentials'])
+    monkeypatch.setattr(
+        google_client, '_broker_opener', lambda: types.SimpleNamespace(open=lambda *a, **k: _Response())
+    )
+    monkeypatch.setattr('googleapiclient.discovery.build', lambda *a, **kw: kw['http'].credentials)
     creds = google_client.build_service(
         service,
         'user',
