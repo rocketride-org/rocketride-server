@@ -143,6 +143,35 @@ private:
     //-------------------------------------------------------------
     json::Value *m_pjson;
 
+    //-------------------------------------------------------------
+    /// A SNAPSHOT REFUSES A WRITE rather than losing it.
+    ///
+    /// Most IJson objects are views into engine memory, and a write
+    /// through one reaches the engine's own value, which is the point.
+    /// A SNAPSHOT is not: it owns a copy taken for a reader who may
+    /// not keep a view - the config a loader's handle hands out - and
+    /// a write to it would change the copy alone and vanish. Rather
+    /// than drop such a write silently, the snapshot says what to do
+    /// instead: write through the parent, or take toDict() and keep
+    /// the result.
+    ///
+    /// Set only where a snapshot is built; an ordinary IJson, built
+    /// from a value or from a dict, is writable as it always was
+    //-------------------------------------------------------------
+    bool m_snapshot = false;
+
+    //-------------------------------------------------------------
+    /// @details
+    ///     Refuses a write to a snapshot, naming what to do instead
+    //-------------------------------------------------------------
+    void refuseIfSnapshot() const {
+        if (!m_snapshot) return;
+        throw std::invalid_argument(
+            "This configuration is a snapshot taken for reading: a write to "
+            "it would be lost. Write through the object that owns it, or take "
+            "toDict() and keep the dictionary you get back");
+    }
+
 public:
     //-------------------------------------------------------------
     /// @details
@@ -476,6 +505,7 @@ public:
     ///     value.
     //-------------------------------------------------------------
     void setitem(py::object &key, py::object value) {
+        refuseIfSnapshot();
         // If the key is a string or a number
         if (py::isinstance<py::str>(key)) {
             // If the value is null, initialize it as an object
@@ -594,6 +624,7 @@ public:
     ///     Clear the object
     //-------------------------------------------------------------
     void clear() {
+        refuseIfSnapshot();
         // Create a value
         auto item = json::Value(json::objectValue);
         m_pjson->operator=(_mv(item));
@@ -604,6 +635,7 @@ public:
     ///     Return the length of the collection - number of keys
     //-------------------------------------------------------------
     void append(py::object value) {
+        refuseIfSnapshot();
         // If the value is null or an object, initialize it as an array
         if (m_pjson->isNull() || m_pjson->isObject())
             m_pjson->operator=(json::Value(json::arrayValue));
@@ -627,6 +659,7 @@ public:
     ///     Inserts a new item into the array at the given index
     //-------------------------------------------------------------
     void insert(py::int_ index, py::object value) {
+        refuseIfSnapshot();
         // If the value is null, initialize it as an array
         if (m_pjson->isNull())
             m_pjson->operator=(json::Value(json::arrayValue));
@@ -668,6 +701,7 @@ public:
     ///     Remove an item from the array at the given index
     //-------------------------------------------------------------
     void remove(py::int_ index) {
+        refuseIfSnapshot();
         // Get the index
         unsigned removeIndex = index;
 

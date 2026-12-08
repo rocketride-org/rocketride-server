@@ -53,7 +53,7 @@ void buildInstances(const ServiceEndpoint &endpoint) {
 // A loader OWNS the endpoint beginLoad creates, so it must END it, not merely
 // let go of it. endLoad dropped the reference and nothing else, so the node's
 // endEndpoint, endInstance and endGlobal never ran: nothing told the loader's
-// nodes to release what they held and the endpoint outlived the load (R393).
+// nodes to release what they held and the endpoint outlived the load.
 //
 // Both cases hold the endpoint in a reference of their own, so it can be
 // looked at after the loader has let go.
@@ -84,7 +84,7 @@ TEST_CASE("store::ILoader::endLoad ends the endpoint it created") {
     // The loader has let go, as it always did
     REQUIRE_FALSE(loader.endpoint());
 
-    // And the endpoint has ENDED. Before R393 this failed here: the stacks
+    // And the endpoint has ENDED. Before this change it failed here: the stacks
     // stayed, so the node was never told to release anything
     REQUIRE(endpoint->m_instanceStacks.empty());
 }
@@ -112,7 +112,7 @@ TEST_CASE("store::ILoader::a loader destroyed without endLoad still ends it") {
 // A Python handle taken from `loader.target` outlives endLoad perfectly well -
 // nothing stops a caller keeping it - so what it does afterwards is the
 // question. Before this it named freed memory: the getter handed out a raw
-// pointer, and once R393 ended the endpoint properly the reference cycles that
+// pointer, and once the endpoint ended properly the reference cycles that
 // had been keeping it alive (the leak) were gone.
 //
 // Now the handle holds the endpoint's own reference, so the memory stays, and

@@ -2296,9 +2296,19 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                  // temporary, because casting one would invoke that same
                  // non-owning copy constructor and leave the new instance
                  // pointing into the dead temporary
-                 if (py::isinstance<IJson>(member))
-                     return member.attr("__class__")(
+                 // AND IT SAYS SO WHEN IT IS WRITTEN TO. A snapshot is a
+                 // copy: a write to it would change the copy and vanish,
+                 // which is the one thing a reader must not be allowed to
+                 // believe worked. Marked as a snapshot, so every mutator
+                 // refuses with a sentence naming what to do instead -
+                 // write through the object that owns it, or keep what
+                 // toDict() hands back
+                 if (py::isinstance<IJson>(member)) {
+                     py::object copy = member.attr("__class__")(
                          member.attr("toDict")());
+                     copy.cast<IJson &>().m_snapshot = true;
+                     return copy;
+                 }
 
                  if (!py::isinstance<py::function>(member)) return member;
 

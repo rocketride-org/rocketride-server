@@ -163,7 +163,7 @@ void ILoader::beginLoad(const py::dict &pipes = py::dict()) {
 ///		Ends the endpoint this loader created, the way a task's owner
 ///		ends one: endEndpointRetrying waits for a call still in flight
 ///		and retries, bounded, so the node's endEndpoint, endInstance
-///		and endGlobal all run (R393).
+///		and endGlobal all run.
 ///
 ///		Releasing the reference alone never ran any of them: nothing
 ///		told the loader's nodes to release what they held, and the

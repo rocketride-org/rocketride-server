@@ -33,8 +33,8 @@ namespace py = pybind11;
 ///		The endpoint is held BY REFERENCE here, so a Python handle that
 ///		outlives endLoad keeps the endpoint alive instead of pointing at
 ///		freed memory, and `ended` makes such a handle refuse rather than act.
-///		Before R393 this was not needed: the filter and global reference
-///		cycles kept the endpoint alive - the very leak R393 removes - so
+///		Before this change it was not needed: the filter and global
+///		reference cycles kept the endpoint alive - the very leak this
 ///		ending it properly is what made the lifetime real
 //-----------------------------------------------------------------------------
 struct LoaderTarget {
@@ -60,7 +60,7 @@ public:
     ILoader() {}
 
     // Ends the endpoint when endLoad did not, so a node's endEndpoint,
-    // endInstance and endGlobal run once however the loader goes (R393).
+    // endInstance and endGlobal run once however the loader goes.
     // Out of line, so the endpoint's full type is visible, and it never
     // throws
     ~ILoader();
