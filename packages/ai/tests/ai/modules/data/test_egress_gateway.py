@@ -36,12 +36,25 @@ import json
 
 import pytest
 
+from ai.egress import client as egress_client
 from ai.egress.client import current_binding, set_binding_source
 from ai.modules.data import data_conn, data_server
 from ai.modules.data.data_server import _node_gateway, task_file_path
 
 TOKEN = 'per-launch-token'
 SECTION = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7489}, 'token': TOKEN}
+
+
+@pytest.fixture(autouse=True)
+def _restore_binding_source(monkeypatch):
+    """
+    Put the process-wide binding source back after each test, passed or failed.
+
+    ``_node_gateway`` installs ``trace_binding`` as the egress client's binding
+    source for the whole process, and a test may install none; either would
+    otherwise outlive the test and name bindings in every test after it.
+    """
+    monkeypatch.setattr(egress_client, '_binding_source', egress_client._binding_source)
 
 
 @pytest.fixture
