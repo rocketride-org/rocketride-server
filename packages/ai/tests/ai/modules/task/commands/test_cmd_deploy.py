@@ -932,6 +932,8 @@ class TestReads:
     async def test_artifact_returns_the_pipeline(self, account_stub):
         # The registry is the source of truth for what a deployed version
         # IS — the read-only DESIGN render is built from this body.
+        # A teammate pointed team-1 at it, and the caller monitors team-1
+        _trail(account_stub, [_row(team_audience('team-1'))])
         conn = _make_conn(_account_info())
         result = await conn._deploy_artifact({}, {'projectId': 'proj-1', 'version': 3})
         assert result['body'] == {'project_id': 'proj-1', 'components': [{'id': 's1'}, {'id': 'webhook_1'}]}
@@ -940,8 +942,8 @@ class TestReads:
     @pytest.mark.asyncio
     async def test_artifact_needs_task_monitor_and_integer_version(self, account_stub):
         # The artifact BODY is the full pipeline JSON: a member with no grant on a team that points at
-        # the project is answered as for a version that does not exist (R518), never shown the body
-        _trail(account_stub, [{'action': 'deploy', 'teamId': team_audience('team-1')}])
+        # the project is answered as for a version that does not exist, never shown the body
+        _trail(account_stub, [_row(team_audience('team-1'))])
         denied = _make_conn(_account_info(teams=[{'id': 'team-1', 'name': 'D', 'permissions': []}]))
         with pytest.raises(StorageError, match='acme.proj-1 v1: not in the registry'):
             await denied._deploy_artifact({}, {'projectId': 'proj-1', 'version': 1})
@@ -1044,126 +1046,204 @@ class TestReads:
 # ============================================================================
 
 
-def _trail(account_stub, rows, versions=None):
+def _trail(account_stub, rows, versions=None, *, honour_filter=True):
     """
-    Give the stub a project history (and versions) the artifact gate reads (R518).
+    Give the stub a project history (and versions) the artifact gate reads.
 
-    The history stub applies the list filter the gate sends as both editions do: a list under
-    ``filters.teamId`` is set membership on the row's ``teamId``.
+    The history stub applies the list filter the gate sends as both editions do (a list under
+    ``filters.teamId`` is set membership on the row's ``teamId``), and pages by ``page`` / ``page_size``.
+    ``honour_filter=False`` stands for a backend that skips the filter, as the file edition does when
+    the first row lacks the filtered key: the gate must still admit only by the rows themselves.
     """
+    asked = []
 
     async def history(org_id, project_id, team_id=None, list_args=None):
-        wanted = ((list_args or {}).get('filters') or {}).get('teamId')
-        kept = [r for r in rows if not isinstance(wanted, list) or r.get('teamId') in wanted]
-        return {'rows': kept[:1], 'total': len(kept), 'page': 1, 'pageSize': 1}
+        args = dict(list_args or {})
+        asked.append(args)
+        wanted = (args.get('filters') or {}).get('teamId')
+        kept = [r for r in rows if not honour_filter or not isinstance(wanted, list) or r.get('teamId') in wanted]
+        page, size = int(args.get('page') or 1), int(args.get('page_size') or 50)
+        return {'rows': kept[(page - 1) * size : page * size], 'total': len(kept), 'page': page, 'pageSize': size}
 
     account_stub.deployments_history = AsyncMock(side_effect=history)
     account_stub.deployments_versions = AsyncMock(return_value=list(versions or [{'version': 3}]))
+    return asked
 
 
-def _monitor(team_id='team-1', *, user_id='user-1', admin=False, grant=True):
-    """A conn whose caller monitors one team (or holds no grant on it), optionally an org admin."""
+def _row(audience, actor='user-9', action='deploy'):
+    """One history row: a pointer move into ``audience`` by ``actor`` ('' for a row with no actor)."""
+    row = {'action': action, 'teamId': audience}
+    if actor:
+        row['actor'] = {'userId': actor, 'display': '', 'email': ''}
+    return row
+
+
+def _caller(teams, *, user_id='user-1', admin=False):
+    """A conn whose caller holds ``teams`` (``{team id: [permissions]}``), optionally an org admin."""
     info = _account_info(
-        teams=[{'id': team_id, 'name': 'T', 'permissions': ['task.monitor'] if grant else []}], user_id=user_id
+        teams=[{'id': team_id, 'name': team_id, 'permissions': perms} for team_id, perms in teams.items()],
+        user_id=user_id,
     )
     if admin:
         info.organization['permissions'] = ['org.admin']
     return _make_conn(info)
 
 
+MONITOR = ['task.monitor']
+CONTROL = ['task.control', 'task.monitor']
+
+
 class TestArtifactReaders:
-    """Who may read a deployed version's artifact (R518): admins, its publisher, and the audiences that point or pointed at it."""
+    """Who may read a deployed version's artifact: never anyone the earlier rule refused, narrowed from there."""
 
     @staticmethod
-    async def _read(conn):
-        return await conn._deploy_artifact({}, {'projectId': 'proj-1', 'version': 3})
+    async def _read(conn, version=3):
+        return await conn._deploy_artifact({}, {'projectId': 'proj-1', 'version': version})
 
-    @pytest.mark.asyncio
-    async def test_a_monitor_on_an_unrelated_team_is_answered_as_a_missing_version(self, account_stub):
-        _trail(account_stub, [{'action': 'deploy', 'teamId': team_audience('team-2')}])
+    async def _refused(self, account_stub, conn, version=3):
         with pytest.raises(StorageError) as refused:
-            await self._read(_monitor('team-1'))
-        # The same words the registry gives a version it does not hold, and the body never loaded
-        assert str(refused.value) == 'acme.proj-1 v3: not in the registry'
+            await self._read(conn, version)
+        # The registry's own words for a version it does not hold, and the body never loaded
+        assert str(refused.value) == f'acme.proj-1 v{version}: not in the registry'
         account_stub.deployments_artifact.assert_not_awaited()
 
+    # ---- point 1: the earlier rule first -------------------------------------------------
+
     @pytest.mark.asyncio
-    async def test_a_monitor_on_a_team_that_points_at_it_now_reads(self, account_stub):
-        _trail(account_stub, [{'action': 'deploy', 'teamId': team_audience('team-1')}])
-        result = await self._read(_monitor('team-1'))
+    async def test_a_member_with_no_monitor_who_points_their_own_space_is_refused(self, account_stub):
+        # Any member may point their own space at any project; that pointer never admits them, and with no
+        # task.monitor anywhere the earlier rule refused them before any of this
+        _trail(account_stub, [_row(user_audience('user-1'), actor='user-1')])
+        await self._refused(account_stub, _caller({'team-1': []}))
+
+    @pytest.mark.asyncio
+    async def test_a_scoped_key_that_published_the_version_without_monitor_is_refused(self, account_stub):
+        _trail(account_stub, [], versions=[{'version': 3, 'publishedBy': {'userId': 'user-1'}}])
+        await self._refused(account_stub, _caller({'team-1': ['task.control']}))
+
+    # ---- point 2: admins --------------------------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_an_org_admin_reads_without_a_history_read(self, account_stub):
+        _trail(account_stub, [])
+        result = await self._read(_caller({}, admin=True))
         assert result['body']['project_id'] == 'proj-1'
+        account_stub.deployments_history.assert_not_awaited()
+
+    # ---- point 3: the publisher of exactly this version -------------------------------------
 
     @pytest.mark.asyncio
-    async def test_a_monitor_on_a_team_that_pointed_at_it_before_reads(self, account_stub):
-        # The pointer moved on and was removed: the team's history rows still say it pointed here
-        _trail(
-            account_stub,
-            [
-                {'action': 'remove', 'teamId': team_audience('team-1')},
-                {'action': 'deploy', 'teamId': team_audience('team-2')},
-                {'action': 'deploy', 'teamId': team_audience('team-1')},
-            ],
-        )
-        result = await self._read(_monitor('team-1'))
-        assert result['body']['project_id'] == 'proj-1'
-
-    @pytest.mark.asyncio
-    async def test_a_member_without_monitor_on_a_pointing_team_is_refused(self, account_stub):
-        _trail(account_stub, [{'action': 'deploy', 'teamId': team_audience('team-1')}])
-        with pytest.raises(StorageError):
-            await self._read(_monitor('team-1', grant=False))
-
-    @pytest.mark.asyncio
-    async def test_the_publisher_reads_with_no_grant_anywhere(self, account_stub):
-        _trail(account_stub, [], versions=[{'version': 3, 'publishedBy': {'userId': 'user-1', 'display': 'R'}}])
-        result = await self._read(_monitor('team-1', grant=False))
+    async def test_the_publisher_with_monitor_somewhere_reads_their_version(self, account_stub):
+        _trail(account_stub, [], versions=[{'version': 3, 'publishedBy': {'userId': 'user-1'}}])
+        result = await self._read(_caller({'team-2': MONITOR}))
         assert result['body']['project_id'] == 'proj-1'
 
     @pytest.mark.asyncio
     async def test_another_versions_publisher_is_not_this_ones(self, account_stub):
         _trail(account_stub, [], versions=[{'version': 4, 'publishedBy': {'userId': 'user-1'}}, {'version': 3}])
-        with pytest.raises(StorageError):
-            await self._read(_monitor('team-1', grant=False))
+        await self._refused(account_stub, _caller({'team-1': MONITOR}))
+
+    # ---- point 4: someone else's pointer on a team the caller monitors -----------------------
 
     @pytest.mark.asyncio
-    async def test_an_org_admin_reads_without_a_history_read(self, account_stub):
+    async def test_a_monitor_on_an_unrelated_team_is_refused(self, account_stub):
+        _trail(account_stub, [_row(team_audience('team-2'))])
+        await self._refused(account_stub, _caller({'team-1': MONITOR}))
+
+    @pytest.mark.asyncio
+    async def test_a_monitor_reads_once_someone_else_pointed_their_team_now_or_before(self, account_stub):
+        # The pointer moved on and was removed: the team's rows still say someone else pointed it here
+        _trail(
+            account_stub,
+            [
+                _row(team_audience('team-1'), action='remove'),
+                _row(team_audience('team-2')),
+                _row(team_audience('team-1'), actor='user-7'),
+            ],
+        )
+        result = await self._read(_caller({'team-1': MONITOR}))
+        assert result['body']['project_id'] == 'proj-1'
+
+    @pytest.mark.asyncio
+    async def test_a_control_holder_who_points_an_unrelated_team_is_refused_until_someone_else_does(self, account_stub):
+        # task.control + task.monitor on team-2, which never had the project: pointing it yourself admits nothing
+        rows = [_row(team_audience('team-2'), actor='user-1')]
+        _trail(account_stub, rows)
+        await self._refused(account_stub, _caller({'team-2': CONTROL}))
+        # Someone ELSE's pointer row for the team they monitor: admitted
+        rows.append(_row(team_audience('team-2'), actor='user-5'))
+        result = await self._read(_caller({'team-2': CONTROL}))
+        assert result['body']['project_id'] == 'proj-1'
+
+    @pytest.mark.asyncio
+    async def test_a_member_without_monitor_on_a_pointing_team_is_refused(self, account_stub):
+        _trail(account_stub, [_row(team_audience('team-1'))])
+        await self._refused(account_stub, _caller({'team-1': [], 'team-3': MONITOR}))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'audience',
+        [user_audience('user-2'), user_audience('user-1'), org_audience('org-1'), PUBLIC_AUDIENCE],
+        ids=['another-users-space', 'own-space', 'org', 'public'],
+    )
+    async def test_a_personal_org_or_public_pointer_admits_no_one_but_admins(self, account_stub, audience):
+        _trail(account_stub, [_row(audience, actor='user-5')])
+        await self._refused(account_stub, _caller({'team-1': MONITOR}))
+        assert (await self._read(_caller({}, admin=True)))['body']['project_id'] == 'proj-1'
+
+    @pytest.mark.asyncio
+    async def test_a_legacy_row_with_no_team_admits_nobody_even_when_the_filter_is_skipped(self, account_stub):
+        # The file edition drops a filter whose key the first row lacks: the rows are checked by the gate itself
+        _trail(account_stub, [{'action': 'publish', 'seq': 1}, _row(team_audience('team-2'))], honour_filter=False)
+        await self._refused(account_stub, _caller({'team-1': MONITOR}))
+
+    @pytest.mark.asyncio
+    async def test_a_row_with_no_actor_admits_nobody(self, account_stub):
+        _trail(account_stub, [_row(team_audience('team-1'), actor='')])
+        await self._refused(account_stub, _caller({'team-1': MONITOR}))
+
+    @pytest.mark.asyncio
+    async def test_every_page_of_the_history_is_read(self, account_stub):
+        # 150 rows the caller set themselves, then one by someone else on the second page
+        rows = [_row(team_audience('team-1'), actor='user-1') for _ in range(150)] + [_row(team_audience('team-1'))]
+        asked = _trail(account_stub, rows)
+        result = await self._read(_caller({'team-1': MONITOR}))
+        assert result['body']['project_id'] == 'proj-1'
+        assert [args['page'] for args in asked] == [1, 2]
+        # A list filter: set membership on both editions (a scalar is a substring match on the file edition)
+        assert all(args['filters'] == {'teamId': [team_audience('team-1')]} for args in asked)
+
+    # ---- point 5: the session the gate read ----------------------------------------------------
+
+    @pytest.mark.asyncio
+    async def test_a_session_replaced_during_the_gate_gets_the_missing_version_answer(self, account_stub):
+        conn = _caller({'team-1': MONITOR})
+        rows = [_row(team_audience('team-1'))]
+        asked = _trail(account_stub, rows)
+        history = account_stub.deployments_history.side_effect
+
+        async def replaced_meanwhile(*args, **kwargs):
+            # A second auth installs another principal while the gate awaits the history
+            conn._account_info = _account_info(teams=[], user_id='user-8')
+            return await history(*args, **kwargs)
+
+        account_stub.deployments_history = AsyncMock(side_effect=replaced_meanwhile)
+        await self._refused(account_stub, conn)
+        assert asked
+
+    @pytest.mark.asyncio
+    async def test_a_session_replaced_while_the_body_loads_never_gets_it(self, account_stub):
+        conn = _caller({}, admin=True)
         _trail(account_stub, [])
-        result = await self._read(_monitor('team-9', grant=False, admin=True))
-        assert result['body']['project_id'] == 'proj-1'
-        account_stub.deployments_history.assert_not_awaited()
+        body = account_stub.deployments_artifact.return_value
 
-    @pytest.mark.asyncio
-    async def test_the_owner_of_a_personal_space_that_points_at_it_reads(self, account_stub):
-        _trail(account_stub, [{'action': 'deploy', 'teamId': user_audience('user-1')}])
-        result = await self._read(_monitor('team-1', grant=False))
-        assert result['body']['project_id'] == 'proj-1'
+        async def replaced_meanwhile(*args, **kwargs):
+            conn._account_info = _account_info(teams=[], user_id='user-8')
+            return body
 
-    @pytest.mark.asyncio
-    async def test_another_users_personal_space_admits_no_one_else(self, account_stub):
-        _trail(account_stub, [{'action': 'deploy', 'teamId': user_audience('user-2')}])
-        with pytest.raises(StorageError):
-            await self._read(_monitor('team-1'))
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize('audience', [org_audience('org-1'), PUBLIC_AUDIENCE], ids=['org', 'public'])
-    async def test_an_org_or_public_pointer_admits_only_admins_and_the_publisher(self, account_stub, audience):
-        _trail(account_stub, [{'action': 'deploy', 'teamId': audience}])
-        with pytest.raises(StorageError):
-            await self._read(_monitor('team-1'))
-        assert (await self._read(_monitor('team-1', admin=True)))['body']['project_id'] == 'proj-1'
-
-    @pytest.mark.asyncio
-    async def test_the_history_read_asks_exactly_the_callers_audiences_as_a_list(self, account_stub):
-        # A list filter is set membership on both editions (the SQL path's IN); a scalar would be a
-        # substring match on the file edition, so the gate always sends a list
-        _trail(account_stub, [{'action': 'deploy', 'teamId': team_audience('team-1')}])
-        await self._read(_monitor('team-1'))
-        org_id, project_id, team_id, list_args = account_stub.deployments_history.await_args.args
-        assert (org_id, project_id, team_id) == ('org-1', 'acme.proj-1', None)
-        assert list_args == {
-            'filters': {'teamId': [team_audience('team-1'), user_audience('user-1')]},
-            'page_size': 1,
-        }
+        account_stub.deployments_artifact = AsyncMock(side_effect=replaced_meanwhile)
+        with pytest.raises(StorageError, match='acme.proj-1 v3: not in the registry'):
+            await self._read(conn)
 
 
 class TestPersonalDeploy:
