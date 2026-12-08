@@ -54,3 +54,33 @@ RR_LIVE_AZURITE_KEY="$KEY" \
 
 The run leaves the store as it found it: the object the node writes is the
 object the node deletes, so it can be run again without reseeding.
+
+# The object store node
+
+`objstore_live.cpp` is the same idea for the object store node, against an
+S3-compatible store, opt-in on `RR_LIVE_OBJSTORE`. It is named in the evidence
+as S3-**compatible**, not as Amazon.
+
+```sh
+docker run -d --name bugs_moto -p 127.0.0.1:11001:5000 motoserver/moto:5.1.4
+
+cd dist/server
+./engine.exe -I ../../nodes/test/live/seed_moto.py http://127.0.0.1:11001
+RR_LIVE_OBJSTORE=http://127.0.0.1:11001 ./nodetest.exe "objstore-live*"
+```
+
+Two things a local store cannot show, said rather than faked:
+
+- It does not **check signatures**, so a wrong secret proves nothing there.
+  The converted suite's signature case covers the node's half, and the
+  refusal cases use the store's own 403.
+- There is **no TLS case**, for the node's own reason: on Windows this SDK
+  build ships only the WinHTTP client, where `caFile` does nothing, so the
+  node never applies a connection's CA (D106). A TLS case here would assert
+  the Windows certificate store rather than anything the node does. The trust
+  bundle is proved by `azure-live`, which can be handed one, and by the
+  engine's own roots cases in `engtest`.
+
+The store's access log is worth reading after a run: it is where "nothing left
+for the bucket the node does not list" is observed rather than assumed
+(`docker logs bugs_moto`).
