@@ -81,6 +81,27 @@ def test_a_refused_fetch_fails_begin_global(monkeypatch):
     assert _ChatOpenAI.built == []
 
 
+class _FailingChatOpenAI(_ChatOpenAI):
+    """Stand-in for a ``ChatOpenAI`` whose construction fails once it has been given the chat's clients."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        raise RuntimeError('the chat could not be built')
+
+
+def test_a_failed_start_closes_both_clients(monkeypatch):
+    """The chat fails to build after its clients exist: no endGlobal follows a failed start, so the chat closes them."""
+    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY}}))
+    monkeypatch.setattr(node_chat, 'ChatOpenAI', _FailingChatOpenAI)
+
+    with pytest.raises(RuntimeError, match='could not be built'):
+        node.beginGlobal()
+
+    (llm,) = _ChatOpenAI.built
+    assert llm.kwargs['http_client'].is_closed, 'the failed start left its client open'
+    assert llm.kwargs['http_async_client'].is_closed, 'the failed start left its async client open'
+
+
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for path in (NODES_SRC / _LOGICAL_TYPE).glob('*.py'):
         source = path.read_text(encoding='utf-8')
