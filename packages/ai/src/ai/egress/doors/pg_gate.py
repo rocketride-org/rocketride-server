@@ -717,10 +717,14 @@ def _uri_decode(text: str) -> Optional[str]:
     """
     One URI piece as libpq decodes it (``conninfo_uri_decode``): ``%XX`` decoded, ``+`` left as it is.
 
+    A literal space is left to libpq: libpq 18 drops one at either end and refuses one inside (``%20`` is kept as
+    part of the text), and an older libpq may not, so the pre-scan does not guess.
+
     Returns:
-        The decoded text, or None where libpq refuses it (a malformed escape, ``%00``, or bytes that are not UTF-8).
+        The decoded text, or None where libpq refuses it (a malformed escape, ``%00``, or bytes that are not UTF-8)
+        or where the text holds a literal space.
     """
-    if _BAD_PERCENT.search(text) or '%00' in text:
+    if ' ' in text or _BAD_PERCENT.search(text) or '%00' in text:
         return None
     try:
         return urllib.parse.unquote(text, encoding='utf-8', errors='strict')
@@ -1117,12 +1121,13 @@ def read_config(dsn: str, connect_timeout: Optional[float], *, hosted: bool = Fa
         newer = [name for name in NEWER_LIBPQ if name in scanned]
         version = _libpq_version() if newer else 0
         for name in newer:
-            # Its value first: a bad value is refused for being bad, whatever libpq runs here
+            # Every value first: a bad one is refused for being bad, whatever libpq runs here
             value = scanned[name].strip().lower()
             for (refused, bad), why in REFUSED_VALUES.items():
                 if refused == name and value == bad:
                     raise GateRefusal(_refused(name, why))
             _check_value(scanned, name)
+        for name in newer:
             if version < NEWER_LIBPQ[name]:
                 raise GateRefusal(_libpq_lacks(name, version))
     params = _read_dsn(dsn)

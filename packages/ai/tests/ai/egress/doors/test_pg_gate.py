@@ -43,7 +43,6 @@ import base64
 import hashlib
 import hmac
 import logging
-import re
 import socket
 import ssl
 import struct
@@ -1968,8 +1967,10 @@ def _libpq_17_says(name: str) -> str:
 @pytest.fixture
 def libpq_17(monkeypatch):
     """
-    The gate on libpq 17, whatever libpq the test runs on: the version says 170009, and parse_dsn refuses
-    a text naming a libpq-18 parameter (as libpq 17's PQconninfoParse does), else reads it with the real libpq.
+    The gate on libpq 17, whatever libpq the test runs on: the version says 170009, and parse_dsn reads the text
+    with the real libpq, then refuses it when what it read names a libpq-18 parameter (as libpq 17's
+    PQconninfoParse does). The names are libpq's own reading, so a name inside a quoted, escaped or encoded value
+    is the value, as on libpq 17.
 
     Yields the texts parse_dsn was given, so a test sees whether libpq's parse was reached.
     """
@@ -1978,11 +1979,10 @@ def libpq_17(monkeypatch):
 
     def parse_dsn(text: str) -> Dict[str, str]:
         given.append(text)
-        # A whole key only (a URI query key, or a key=value key with optional blanks): ssl_min_protocol_version is
-        # a libpq 17 parameter, and must not read as min_protocol_version
-        if any(re.search(rf'(?:^|[?&\s]){re.escape(name)}\s*=', text) for name in LIBPQ_18_ONLY):
+        parsed = real(text)
+        if any(name in parsed for name in LIBPQ_18_ONLY):
             raise psycopg2.ProgrammingError('invalid connection option')
-        return real(text)
+        return parsed
 
     monkeypatch.setattr(psycopg2.extensions, 'parse_dsn', parse_dsn)
     monkeypatch.setattr(pg_gate, '_libpq_version', lambda: 170009)
@@ -2089,6 +2089,12 @@ def test_the_mutation_pair_on_libpq_17_a_dsn_without_them_reaches_libpqs_parse_a
         ('min_protocol_version=2.0', 'min_protocol_version', 'it is not one of 3.0'),
         ('min_protocol_version=latest', 'min_protocol_version', 'the doors speak protocol 3.0 to the database'),
         ('min_protocol_version=3.2', 'min_protocol_version', 'the doors speak protocol 3.0 to the database'),
+        # Every value before any libpq's version: a good minimum does not hide a bad maximum
+        (
+            'min_protocol_version=3.0&max_protocol_version=3.9',
+            'max_protocol_version',
+            'it is not one of 3.0, 3.2, latest',
+        ),
     ],
 )
 def test_a_protocol_version_value_the_gate_does_not_take_is_refused_for_its_value_on_every_libpq(
@@ -2198,6 +2204,9 @@ def test_the_pre_scan_reads_names_and_values_as_libpqs_grammar_does(dsn, expecte
         'postgresql://h/db?a=b&&c=d',
         'postgresql://h/db?&a=b',
         'postgresql://[::1/db?a=b',
+        'postgresql://h/db?a=b ',
+        'postgresql://h/db? a=b',
+        'postgresql://h/db?a=b c',
         'host=h\x00 sslkeylogfile=/tmp/k',
     ],
 )
@@ -2241,7 +2250,10 @@ def test_text_the_pre_scan_cannot_read_refuses_nothing_by_itself_and_libpqs_pars
         ),
     ],
 )
-def test_a_parameter_name_inside_a_value_is_the_value_as_libpq_reads_it(dsn, value):
+@pytest.mark.parametrize('simulated', [True, False])
+def test_a_parameter_name_inside_a_value_is_the_value_as_libpq_reads_it(request, dsn, value, simulated):
+    if simulated:
+        request.getfixturevalue('libpq_17')
     assert psycopg2.extensions.parse_dsn(dsn)['application_name'] == value
     assert pg_gate._scan_dsn(dsn)['application_name'] == value
     assert pg_gate.read_config(dsn, 3).passed['application_name'] == value
@@ -2284,6 +2296,34 @@ def test_libpqs_ssl_alias_is_read_as_libpq_reads_it():
     with pytest.raises(GateRefusal) as info:
         pg_gate.read_config('postgresql://u@db.internal/tenant?ssl=false', 3)
     assert str(info.value) == pg_gate.DSN_UNREADABLE
+
+
+def test_a_literal_space_in_a_uri_query_is_left_to_libpqs_parse():
+    # Failing first (libpq 18.3): the pre-scan kept the space libpq drops, and refused max_protocol_version=3.2
+    dsn = 'postgresql://u@db.internal/tenant?sslmode=require&max_protocol_version=3.2 '
+    assert pg_gate._scan_dsn(dsn) is None
+    try:
+        parsed = psycopg2.extensions.parse_dsn(dsn)
+    except psycopg2.Error:
+        # A libpq that does not know the name (before 18): its own answer, as before the pre-scan
+        with pytest.raises(GateRefusal) as info:
+            pg_gate.read_config(dsn, 3)
+        assert str(info.value) == pg_gate.DSN_UNREADABLE
+        return
+    assert parsed['max_protocol_version'] == '3.2'
+    pg_gate.read_config(dsn, 3)
+
+
+@pytest.mark.parametrize('simulated', [True, False])
+def test_a_percent_encoded_space_stays_part_of_the_value(request, simulated):
+    # The mutation pair: %20 is the value's own space on every libpq, so 3.2 with one is refused for its value
+    if simulated:
+        request.getfixturevalue('libpq_17')
+    dsn = 'postgresql://u@db.internal/tenant?sslmode=require&max_protocol_version=3.2%20'
+    assert pg_gate._scan_dsn(dsn)['max_protocol_version'] == '3.2 '
+    with pytest.raises(GateRefusal) as info:
+        pg_gate.read_config(dsn, 3)
+    assert str(info.value) == pg_gate._refused('max_protocol_version', 'it is not one of 3.0, 3.2, latest')
 
 
 @pytest.mark.parametrize('simulated', [True, False])
