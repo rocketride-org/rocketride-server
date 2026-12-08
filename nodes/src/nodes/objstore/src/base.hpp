@@ -361,7 +361,8 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     // with "..", it holds an escaped NUL), never the store's error
     if (refusedByProxy(e)) {
         // Its sentence (its code when it gave none), as the proxy wrote it
-        // (ProxyS3Client::BuildAWSError), never the transport's text
+        // (ProxyS3Client::BuildAWSError): worded as the Python nodes word
+        // it (ai.egress.client.proxy_refusal), never the transport's text
         const Text code = e.GetExceptionName();
         Text detail = e.GetMessage().empty() ? code : Text{e.GetMessage()};
 

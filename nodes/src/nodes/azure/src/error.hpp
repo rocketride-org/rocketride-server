@@ -68,8 +68,9 @@ inline bool providerNotFound(
 ///		sentence (its code when it gave none), from its JSON body
 ///		({"error": <code>, "message": <sentence>}) or, when the answer has
 ///		no body (a HEAD), from ProxyReasonHeader ("<code>: <sentence>"),
-///		kept to printable ASCII and 300 characters: the proxy's sentence,
-///		never the transport's text or the proxy's address. Empty
+///		kept to printable ASCII and 300 characters. Worded as the Python
+///		nodes word it (ai.egress.client.proxy_refusal): the proxy's
+///		sentence, never the transport's text or the proxy's address. Empty
 ///		when the proxy did not refuse it (no x-rr-proxy: refused). Its sentence
 ///names why (a container 		the connection does not list, a blob name that climbs
 ///above its 		container with "..", R261)
