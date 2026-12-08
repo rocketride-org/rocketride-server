@@ -1800,6 +1800,85 @@ async def test_a_terminate_whose_engine_does_not_finish_stopping_says_so_and_kee
     assert err.value.code == TaskError.STOPPED and not control.moved
 
 
+def _removals(ts) -> list:
+    """Record the id of every control the server announces removed (its ``task_removed`` dashboard event)."""
+    removed: list = []
+    broadcast = ts.broadcast_server_event
+
+    async def recording(event_type, body, **kwargs):
+        """Note a removal, then broadcast as before."""
+        if body.get('body', {}).get('action') == 'task_removed':
+            removed.append(body['body']['taskId'])
+        return await broadcast(event_type, body, **kwargs)
+
+    ts.broadcast_server_event = recording
+    return removed
+
+
+@pytest.mark.asyncio
+async def test_a_release_while_a_terminate_stops_the_engine_removes_the_control_once(catalog, engines, monkeypatch):
+    """A team release landing while a terminate's engine stop is held: one removal, one stop, nothing comes back."""
+    # A running control whose engine stop the test holds, its terminate under way
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    held = _held_stop(monkeypatch)
+    removed = _removals(ts)
+    stop = asyncio.ensure_future(ts.stop_task(control.key))
+    await asyncio.wait_for(held.entered.wait(), 5)
+
+    # The team's release (another process's deletion, heard on the bus) comes in meanwhile
+    release = asyncio.ensure_future(ts.release_team_holds('org-1', 'team-1'))
+    await asyncio.sleep(0)
+
+    # Released, both end: the release removed the control, the stop finds it gone and removes nothing more
+    held.gate.set()
+    assert await asyncio.wait_for(release, 5) == 1
+    assert await asyncio.wait_for(stop, 5) is True
+    assert removed == [control.id]
+    assert held.stopped == [(engine, 'user')]
+    assert control.key not in ts._task_control and dict(ts._engines) == {}
+
+    # Nothing brings it back: a restart is refused, and so is the next request through it
+    with pytest.raises((TaskError, PermissionError)):
+        await _restart(ts, control, _pipeline())
+    assert control.key not in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_a_release_racing_a_terminate_to_remove_the_control_is_no_failure(catalog, engines, monkeypatch):
+    """A stop and a release both removing one control: one removal, and the release reports no failed hold."""
+    # Two controls sharing an engine (the terminate only removes its own), the end of a run held at a gate
+    ts = _server()
+    first = await _start(ts, _pipeline(), user='user-a')
+    second = await _start(ts, sharing._copy(), user='user-a')
+    assert first.task is second.task
+    removed = _removals(ts)
+    entered, gate = asyncio.Event(), asyncio.Event()
+    announce = ts._announce_ended
+
+    async def held_announce(control, reason):
+        """The run's end, told to its listeners, held until the test releases it."""
+        entered.set()
+        await gate.wait()
+        return await announce(control, reason)
+
+    monkeypatch.setattr(ts, '_announce_ended', held_announce)
+
+    # The terminate of the first is under way, and the team's release reaches the same control meanwhile
+    stop = asyncio.ensure_future(ts.stop_task(first.key))
+    await asyncio.wait_for(entered.wait(), 5)
+    release = asyncio.ensure_future(ts.release_team_holds('org-1', 'team-1'))
+    await asyncio.sleep(0)
+
+    # Released: the stop removes the first, the release finds it gone (no failure) and removes the second
+    gate.set()
+    assert await asyncio.wait_for(stop, 5) is True
+    assert await asyncio.wait_for(release, 5) == 1
+    assert sorted(removed) == sorted([first.id, second.id])
+    assert dict(ts._task_control) == {}
+
+
 @pytest.mark.asyncio
 async def test_a_submit_waiting_to_apply_its_values_when_a_terminate_begins_is_refused(
     catalog, engines, deployments, monkeypatch

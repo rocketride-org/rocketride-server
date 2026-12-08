@@ -4125,6 +4125,10 @@ class TaskServer(DAPBase):
             try:
                 await self.remove_task(control.key, reason='unpublished')
                 released += 1
+            except TaskError as exc:
+                # Removed meanwhile (a stop, another release): nothing is left to release, which is no failure
+                if exc.code != TaskError.NOT_REGISTERED:
+                    failures.append(f'{control.key}: {exc!r}')
             except Exception as exc:  # noqa: BLE001 - every remaining control is still released
                 failures.append(f'{control.key}: {exc!r}')
         if released:
@@ -4204,6 +4208,10 @@ class TaskServer(DAPBase):
             try:
                 await self.remove_task(control.key, reason=CONST_DELETED_REASON)
                 released += 1
+            except TaskError as exc:
+                # Removed meanwhile (a stop, another release): nothing is left to release, which is no failure
+                if exc.code != TaskError.NOT_REGISTERED:
+                    failures.append(f'{control.key}: {exc!r}')
             except Exception as exc:  # noqa: BLE001 - every remaining control is still released
                 failures.append(f'{control.key}: {exc!r}')
         kind, org_id, team_id = scope
