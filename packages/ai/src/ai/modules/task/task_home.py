@@ -45,8 +45,9 @@ container's layout), which is the operator's, not the server's.
 
 The model caches are the exception (``CONST_MODEL_CACHE_NAMES``,
 ``model_cache_env``). EasyOCR, DocTR, nltk, Hugging Face and torch download
-their models into a folder under the home unless their own variable names
-another. Those folders hold downloaded models, not credentials, and a task
+their models, and uv and pip the wheels ``depends()`` installs, into a folder
+under the home unless their own variable names another. Those folders hold
+downloaded models and wheels, not credentials, and a task
 today finds there what an earlier launch in the same container downloaded; a
 fresh home per launch would download every model again on every launch. So
 the launch keeps each cache where it is today: the operator's own variable
@@ -111,7 +112,22 @@ _TASK_HOME_WINDOWS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
 #:   default is made)
 #: - ``HF_HOME``: ``$XDG_CACHE_HOME/huggingface``, ``~/.cache/huggingface`` without it (huggingface_hub constants)
 #: - ``TORCH_HOME``: ``$XDG_CACHE_HOME/torch``, ``~/.cache/torch`` without it (torch.hub)
-CONST_MODEL_CACHE_NAMES = ('EASYOCR_MODULE_PATH', 'DOCTR_CACHE_DIR', 'NLTK_DATA', 'HF_HOME', 'TORCH_HOME')
+#: - ``UV_CACHE_DIR``: ``$XDG_CACHE_HOME/uv``, ``~/.cache/uv`` without it; on Windows ``%LOCALAPPDATA%\uv\cache``
+#:   (uv; the wheels ``depends()`` installs, torch-sized among them, which the engine image does not pre-set)
+#: - ``PIP_CACHE_DIR``: ``$XDG_CACHE_HOME/pip``, ``~/.cache/pip`` without it; on Windows
+#:   ``%LOCALAPPDATA%\pip\Cache`` (pip, as ``depends()`` bootstraps it)
+#:
+#: The last two are package caches rather than model caches; they hold downloaded wheels, not credentials, and
+#: are kept for the same reason.
+CONST_MODEL_CACHE_NAMES = (
+    'EASYOCR_MODULE_PATH',
+    'DOCTR_CACHE_DIR',
+    'NLTK_DATA',
+    'HF_HOME',
+    'TORCH_HOME',
+    'UV_CACHE_DIR',
+    'PIP_CACHE_DIR',
+)
 
 
 # ==== The folder ==================================================================
@@ -224,8 +240,11 @@ def model_cache_defaults(
     The folder each model cache (``CONST_MODEL_CACHE_NAMES``) defaults to under the operator's home.
 
     Derived as each library derives it, from the server's own environment
-    (``operator_home``, its XDG_CACHE_HOME and, on Windows, its APPDATA), so
+    (``operator_home``, its XDG_CACHE_HOME and, on Windows, its APPDATA and
+    LOCALAPPDATA, each falling back to where a Windows profile keeps it), so
     the path is the one a task found before its launch had a home of its own.
+    On Windows uv's and pip's caches sit under LOCALAPPDATA and ignore
+    XDG_CACHE_HOME, as those tools do there.
 
     Args:
         environ: The server's environment (default: this process's).
@@ -239,12 +258,21 @@ def model_cache_defaults(
     home = operator_home(environ, windows=windows)
     cache = environ.get('XDG_CACHE_HOME') or os.path.join(home, '.cache')
     nltk_parent = (environ.get('APPDATA') if windows else None) or home
+    if windows:
+        local = environ.get('LOCALAPPDATA') or os.path.join(home, 'AppData', 'Local')
+        uv_cache = os.path.join(local, 'uv', 'cache')
+        pip_cache = os.path.join(local, 'pip', 'Cache')
+    else:
+        uv_cache = os.path.join(cache, 'uv')
+        pip_cache = os.path.join(cache, 'pip')
     return {
         'EASYOCR_MODULE_PATH': os.path.join(home, '.EasyOCR'),
         'DOCTR_CACHE_DIR': os.path.join(home, '.cache', 'doctr'),
         'NLTK_DATA': os.path.join(nltk_parent, 'nltk_data'),
         'HF_HOME': os.path.join(cache, 'huggingface'),
         'TORCH_HOME': os.path.join(cache, 'torch'),
+        'UV_CACHE_DIR': uv_cache,
+        'PIP_CACHE_DIR': pip_cache,
     }
 
 

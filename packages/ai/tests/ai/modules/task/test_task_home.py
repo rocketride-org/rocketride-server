@@ -27,7 +27,8 @@ and XDG_* values never reach such a task, by default or by any opt-in; the
 engine makes a fresh, empty home folder for the launch, points the home names
 at it, and removes it when the launch ends, however it ends. A self-hosted
 engine's task keeps the operator's home. The model caches (EasyOCR, DocTR,
-nltk, Hugging Face, torch) keep the folders a task found before: the
+nltk, Hugging Face, torch) and uv's and pip's wheel caches keep the folders a
+task found before: the
 operator's own variable as given, else its library's default under the
 operator's home.
 
@@ -285,6 +286,14 @@ def _library_default(name, values, *, xdg):
         'HF_HOME': os.path.join(cache, 'huggingface'),
         # torch.hub: $XDG_CACHE_HOME/torch, else ~/.cache/torch
         'TORCH_HOME': os.path.join(cache, 'torch'),
+        # uv: %LOCALAPPDATA%\uv\cache on Windows, else $XDG_CACHE_HOME/uv, else ~/.cache/uv
+        'UV_CACHE_DIR': (
+            os.path.join(values['LOCALAPPDATA'], 'uv', 'cache') if os.name == 'nt' else os.path.join(cache, 'uv')
+        ),
+        # pip: %LOCALAPPDATA%\pip\Cache on Windows, else $XDG_CACHE_HOME/pip, else ~/.cache/pip
+        'PIP_CACHE_DIR': (
+            os.path.join(values['LOCALAPPDATA'], 'pip', 'Cache') if os.name == 'nt' else os.path.join(cache, 'pip')
+        ),
     }[name]
 
 
@@ -295,6 +304,8 @@ _LIBRARIES = [
     pytest.param('NLTK_DATA', id='nltk'),
     pytest.param('HF_HOME', id='huggingface'),
     pytest.param('TORCH_HOME', id='torch'),
+    pytest.param('UV_CACHE_DIR', id='uv'),
+    pytest.param('PIP_CACHE_DIR', id='pip'),
 ]
 
 
@@ -345,7 +356,7 @@ async def test_a_model_cache_the_operator_sets_passes_as_given(
 @pytest.mark.parametrize(
     'opt_in',
     [
-        'HOME,EASYOCR_MODULE_PATH,DOCTR_CACHE_DIR,NLTK_DATA,HF_HOME,TORCH_HOME',
+        'HOME,EASYOCR_MODULE_PATH,DOCTR_CACHE_DIR,NLTK_DATA,HF_HOME,TORCH_HOME,UV_CACHE_DIR,PIP_CACHE_DIR',
         'EASYOCR_*,DOCTR_*,NLTK_*,TORCH_*,HOME',
         'USERPROFILE,XDG_CACHE_HOME,HF_HOME',
     ],
@@ -386,15 +397,31 @@ def test_model_cache_env_reads_the_servers_own_environment_and_sets_only_the_uns
         'DOCTR_CACHE_DIR': os.path.join(home, '.cache', 'doctr'),
         'NLTK_DATA': os.path.join(home, 'nltk_data'),
         'TORCH_HOME': os.path.join(home, '.cache', 'torch'),
+        'UV_CACHE_DIR': os.path.join(home, '.cache', 'uv'),
+        'PIP_CACHE_DIR': os.path.join(home, '.cache', 'pip'),
     }
     assert os.path.isdir(env['NLTK_DATA'])
-    assert not os.path.exists(env['EASYOCR_MODULE_PATH']) and not os.path.exists(env['DOCTR_CACHE_DIR'])
+    assert not [name for name, folder in env.items() if name != 'NLTK_DATA' and os.path.exists(folder)]
 
-    # As on Windows: the profile is USERPROFILE, and nltk's data goes under APPDATA
+    # As on Windows: the profile is USERPROFILE, nltk's data goes under APPDATA, and uv's and pip's caches under
+    # LOCALAPPDATA whatever XDG_CACHE_HOME says
     appdata = os.path.join(home, 'AppData', 'Roaming')
-    windows = model_cache_env({'HOME': '/elsewhere', 'USERPROFILE': home, 'APPDATA': appdata}, windows=True)
+    local = os.path.join(home, 'AppData', 'Local')
+    windows = model_cache_env(
+        {
+            'HOME': '/elsewhere',
+            'USERPROFILE': home,
+            'APPDATA': appdata,
+            'LOCALAPPDATA': local,
+            'XDG_CACHE_HOME': os.path.join(home, 'xdg-cache'),
+        },
+        windows=True,
+    )
     assert windows['EASYOCR_MODULE_PATH'] == os.path.join(home, '.EasyOCR')
     assert windows['NLTK_DATA'] == os.path.join(appdata, 'nltk_data')
+    assert windows['UV_CACHE_DIR'] == os.path.join(local, 'uv', 'cache')
+    assert windows['PIP_CACHE_DIR'] == os.path.join(local, 'pip', 'Cache')
+    assert windows['HF_HOME'] == os.path.join(home, 'xdg-cache', 'huggingface')
 
 
 def test_a_model_cache_folder_that_cannot_be_made_is_logged_and_the_launch_goes_on(monkeypatch, tmp_path):
