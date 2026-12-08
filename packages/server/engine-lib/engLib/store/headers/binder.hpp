@@ -180,11 +180,61 @@ public:
     //-----------------------------------------------------------------
     static const IServiceFilterInstancePipe *innermost() noexcept;
 
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The refusal of a driver that came in after a put claimed its
+    ///		binding. Python's putPipe claims the binding first and only
+    ///		then looks at the pipe's `driving` count, and a driver counts
+    ///		itself in first and only then looks here, so of a put and a
+    ///		driver racing, at least one sees the other: the put refuses
+    ///		(the driver is in the chain), or the driver does (the put
+    ///		owns the binding). Only the mark that counted the thread in
+    ///		looks: one nested in it was admitted with it. The thread
+    ///		ending the binding is never refused (EndingScope::endingHere):
+    ///		a node's endInstance writes on into the next node
+    ///	@returns
+    ///		Error, when the driver must not run; none otherwise
+    //-----------------------------------------------------------------
+    Error refused() const noexcept;
+
 private:
     const IServiceFilterInstancePipe *m_pipe;
     InChain *m_outer;
     // The pipe whose `driving` this mark counted in, none if it counted
     // nothing; held, so the count-out never reaches a pipe freed meanwhile
     ServicePipe m_driving;
+};
+
+//-------------------------------------------------------------------------
+/// @details
+///		The binding the calling thread is ending, outside putPipe()'s own
+///		pass: the endpoint's teardown running the end of a node still
+///		bound, or a deferred end (endUnended). While a scope lives, a call
+///		this thread makes through a handle of that binding is the end's
+///		own (a node's endInstance using its own handle) and is admitted,
+///		whatever the teardown has already marked on the pipe (closing, or
+///		no longer busy). Scopes of one thread nest, innermost first
+//-------------------------------------------------------------------------
+class EndingScope {
+public:
+    EndingScope(const IServiceFilterInstancePipe *pipe,
+                uint64_t generation) noexcept;
+    ~EndingScope() noexcept;
+    EndingScope(const EndingScope &) = delete;
+    EndingScope &operator=(const EndingScope &) = delete;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Whether the calling thread is ending the pipe's binding of
+    ///		that generation: inside a scope of it, or the thread
+    ///		putPipe() marked as ending it (endingThread)
+    //-----------------------------------------------------------------
+    static bool endingHere(const IServiceFilterInstancePipe *pipe,
+                           uint64_t generation) noexcept;
+
+private:
+    const IServiceFilterInstancePipe *m_pipe;
+    uint64_t m_generation;
+    EndingScope *m_outer;
 };
 }  // namespace engine::store

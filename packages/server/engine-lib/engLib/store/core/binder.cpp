@@ -141,6 +141,53 @@ const IServiceFilterInstancePipe *InChain::innermost() noexcept {
     return t_innermostChain ? t_innermostChain->m_pipe : nullptr;
 }
 
+//-------------------------------------------------------------------------
+/// @details
+///		A driver that counted itself in after a put claimed its binding is
+///		refused: the put will not wait for it, and frees the slot. The
+///		count-in came first (the constructor), so a put that claimed later
+///		sees it and refuses instead. A binding never handed out (generation
+///		0) has no put to claim it
+//-------------------------------------------------------------------------
+Error InChain::refused() const noexcept {
+    if (!m_driving) return {};
+    const uint64_t generation = m_driving->generation.load();
+    if (!generation || m_driving->putGeneration.load() != generation) return {};
+    if (EndingScope::endingHere(m_driving.get(), generation)) return {};
+    return APERR(Ec::InvalidCommand,
+                 "The pipe's binding is being put back; nothing more runs "
+                 "through it");
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The calling thread's innermost ending scope (EndingScope); each
+///		links the one it nests in
+//-------------------------------------------------------------------------
+static thread_local EndingScope *t_innermostEnding = nullptr;
+
+EndingScope::EndingScope(const IServiceFilterInstancePipe *pipe,
+                         uint64_t generation) noexcept
+    : m_pipe(pipe), m_generation(generation), m_outer(t_innermostEnding) {
+    t_innermostEnding = this;
+}
+
+EndingScope::~EndingScope() noexcept { t_innermostEnding = m_outer; }
+
+bool EndingScope::endingHere(const IServiceFilterInstancePipe *pipe,
+                             uint64_t generation) noexcept {
+    if (!pipe || !generation) return false;
+    // putPipe()'s own pass marks the pipe with the thread running it
+    if (pipe->endingGeneration.load() == generation &&
+        pipe->endingThread.load() == std::this_thread::get_id())
+        return true;
+    // The endpoint's teardown and a deferred end mark the thread instead
+    for (auto *scope = t_innermostEnding; scope; scope = scope->m_outer)
+        if (scope->m_pipe == pipe && scope->m_generation == generation)
+            return true;
+    return false;
+}
+
 /**
  * @brief Invokes all bound service filter instances for the given method.
  *
@@ -186,6 +233,10 @@ Error Binder::callMethods(
     // This thread is inside the pipe's chain until the lane returns: a node
     // called from here that puts the pipe back is refused (R367)
     InChain inChain{pipe, InChain::Kind::Driver};
+
+    // A lane that came in after a put claimed the binding runs nothing: the
+    // put does not wait for it and frees the slot (InChain::refused)
+    if (auto rc = inChain.refused()) return rc;
 
     if (depth.exceeded()) {
         ccode = APERR(Ec::Recursion, "Pipeline binding depth exceeded",

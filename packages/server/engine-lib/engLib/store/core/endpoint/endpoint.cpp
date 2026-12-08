@@ -167,6 +167,18 @@ Error IServiceEndpoint::endEndpoint() noexcept {
         auto instanceStack = _mv(instanceStacks.back());
         instanceStacks.pop_back();
 
+        // This thread ends the binding the stack's pipe still holds: a node's
+        // endInstance run by its filter's end may use its own handle, and is
+        // admitted, though the pipe is marked closing and counted back in
+        // (EndingScope). The scope only compares the pipe's address with the
+        // pipe a call holds; it never reads it
+        const IServiceFilterInstancePipe *head =
+            !instanceStack.empty() && instanceStack.front()
+                ? static_cast<const IServiceFilterInstancePipe *>(
+                      instanceStack.front().get())
+                : nullptr;
+        EndingScope ending{head, head ? head->generation.load() : 0};
+
         // For each filter in this instance stack
         while (!instanceStack.empty()) {
             // Get the last filter

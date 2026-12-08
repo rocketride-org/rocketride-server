@@ -1107,7 +1107,7 @@ state = {
     'begin_sleep': 0.0, 'write_sleep': 0.0, 'end_sleep': 0.0, 'put_in_open': None, 'touch_in_end': None,
     'endpoint': None, 'first_raw': None, 'last_raw': None, 'touch_target': None, 'cycle': False,
     'touch_last_in_begin': None, 'last_global_sleep': 0.0, 'end_hold': False, 'controls_stop': False,
-    'binding_probe': None,
+    'binding_probe': None, 'own_touch_in_end': None,
 }
 writing = threading.Event()  # cc_last's writeText has begun
 ending = threading.Event()   # cc_last's endInstance has begun
@@ -1277,6 +1277,10 @@ class Last(IInstanceBase):
             # clients would name it (R396)
             log.append('binding:' + state['binding_probe']())
         ending.set()
+        if state['own_touch_in_end']:
+            # The node uses its own handle on the thread ending its binding,
+            # as an endInstance that flushes through itself does
+            record(state['own_touch_in_end'], lambda: kept['last'].pyInstance)
         if state['touch_in_end']:
             # A worker the node waits for touches the node while its binding
             # ends (review of 262 item 3); through the raw instance when the
@@ -1783,6 +1787,9 @@ TEST_CASE("store::concurrent calls over Python nodes") {
                 std::string::npos);
         REQUIRE(held->busy.load());
         REQUIRE(held->driving.load() == 0);
+        // The refused put gave its claim back: the binding is not marked
+        // as being put back, so the put below is its one put
+        REQUIRE(held->putGeneration.load() != held->generation.load());
 
         // Once the lane has returned nothing drives it: the put through the
         // kept handle is the binding's one put
@@ -2377,6 +2384,64 @@ TEST_CASE("store::concurrent calls over Python nodes") {
 
     SECTION("a deferred end of a pipe with no caller runs as engine-level work, never in the binding of the thread that counts out (R396)") {
         deferredEnd("");
+    }
+
+    SECTION("a node's endInstance the endpoint's end runs reaches the node's own handle") {
+        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(pipe);
+        ServicePipe held = *pipe;
+        REQUIRE_NO_ERROR(held->open(entry));
+        REQUIRE_NO_ERROR(held->close());
+
+        // The pipe is never put back: the endpoint's end ends its binding,
+        // on this thread, after marking the pipe closing and counting it
+        // back in (no longer busy). cc_last's endInstance uses its own
+        // handle there; before, that call was refused
+        setState("own_touch_in_end", "own-touch-at-the-end");
+        REQUIRE_NO_ERROR(test.disconnect());
+        REQUIRE(count("end:cc_last:begin") == 1);
+        REQUIRE(result("own-touch-at-the-end") == "written");
+    }
+
+    SECTION("a deferred end's endInstance reaches the node's own handle, though the pipe is marked closing") {
+        // The deferred end runs on the thread that counts the last call out,
+        // after putPipe() marked the pipe closing; cc_last's endInstance uses
+        // its own handle there. Before, that call was refused
+        setState("own_touch_in_end", "own-touch-in-a-deferred-end");
+        deferredEnd("");
+        REQUIRE(result("own-touch-in-a-deferred-end") == "written");
+    }
+
+    SECTION("a driver that comes in after a put claimed the binding runs nothing; the thread ending it still does") {
+        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(pipe);
+        ServicePipe held = *pipe;
+        const uint64_t generation = held->generation.load();
+        util::Guard unclaim{[] {}, [&] {
+                                held->endingGeneration = 0;
+                                held->putGeneration = 0;
+                            }};
+
+        // A put has claimed the binding, as Python's putPipe does before it
+        // looks at the driving count: a lane that counts itself in after
+        // that runs no node (before, it ran, and the put freed the slot
+        // under it)
+        held->putGeneration = generation;
+        REQUIRE_ERROR(held->open(entry), Ec::InvalidCommand,
+                      "being put back");
+        REQUIRE(held->driving.load() == 0);
+
+        // The thread ending the binding is never refused: a node's
+        // endInstance writes on into the next node
+        held->endingThread = std::this_thread::get_id();
+        held->endingGeneration = generation;
+        REQUIRE_NO_ERROR(held->open(entry));
+        REQUIRE_NO_ERROR(held->close());
+
+        // Unclaimed, the binding is put back as usual
+        held->endingGeneration = 0;
+        held->putGeneration = 0;
+        REQUIRE_NO_ERROR(endpoint->putPipe(held));
     }
 
     SECTION("a second end of a binding waits for the first one's endInstance (third round, item 6)") {
