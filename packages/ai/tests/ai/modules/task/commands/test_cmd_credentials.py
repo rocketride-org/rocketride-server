@@ -361,6 +361,7 @@ class _AdminKeyring(_Keyring):
         status=None,
         scope_edit=None,
         key_guard=None,
+        row_check=None,
     ):
         given = {
             'name': name,
@@ -385,9 +386,14 @@ class _AdminKeyring(_Keyring):
         if scope_edit is not None:
             # As the protocol has it: applied to the scopes held now, in this write
             changes['scopes'] = tuple(scope_edit.apply(row.scopes))
+        row = dataclasses.replace(row, updated_at=ADDED + timedelta(hours=1), **changes)
+        if row_check is not None:
+            # As the protocol has it: the row this write would keep, and the secret it would hold, before anything
+            # is written; a refusal writes nothing
+            held = secret if secret is not None else (self.secrets.get(row_id) or json.dumps({'apikey': APIKEY}))
+            row_check(row, lambda: secret_fields(held) or {})
         if secret is not None:
             self.secrets[row_id] = secret
-        row = dataclasses.replace(row, updated_at=ADDED + timedelta(hours=1), **changes)
         self.rows[row_id] = row
         return row
 
@@ -4430,3 +4436,179 @@ async def test_a_key_of_whitespace_alone_is_refused_as_an_empty_one(file_keyring
         await _call(_conn(), 'create', **_create_args(secretFields={'apikey': blank}))
     assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, 'secretFields')
     assert file_keyring.list(org_id=ORG) == []
+
+
+# ==== The checks made again inside the keyring's write ============================
+
+
+def _another_save_lands_first(keyring, monkeypatch, row_id, fields=None, secret=None) -> None:
+    """Between the command's read of the row and its write, another save changes what the row holds."""
+    write = keyring.update
+
+    def update(*args, **kwargs):
+        row = keyring.rows[row_id]
+        if fields is not None:
+            keyring.rows[row_id] = dataclasses.replace(row, **fields)
+        if secret is not None:
+            keyring.secrets[row_id] = json.dumps(secret)
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(keyring, 'update', update)
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_would_leave_no_oneof_group_after_another_save_is_refused_inside_the_write(
+    keyring, monkeypatch
+):
+    """The group check, made on the row as read, is made again on the row the write would keep."""
+    from ....egress.types_fixture import BEARER, kind
+
+    schemas = {
+        'scopedone': {
+            **kind(BEARER, names=('url', 'token'), scoped=True, oneOf=[['token'], ['scopes']]),
+            'type': 'scopedone',
+        }
+    }
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    conn = _conn()
+    url = 'https://scoped.example.com'
+    await _call(
+        conn, 'create', **_create_args(type='scopedone', fields={'url': url, 'scopes': ['logs']}, secretFields={})
+    )
+    (created,) = keyring.created
+    row_id = created.get('id') or 'new-1'
+
+    # This save keeps the scopes it read (['logs']); another save empties them before this one writes
+    _another_save_lands_first(keyring, monkeypatch, row_id, fields={'scopes': ()})
+    with pytest.raises(TaskError) as refused:
+        await _call(conn, 'update', credentialId=row_id, fields={'url': 'https://scoped2.example.com'})
+    assert (refused.value.field, 'holds none of token or scopes' in str(refused.value)) == ('fields', True)
+    # Nothing written: the row is what the other save left
+    assert keyring.rows[row_id].fields == {'url': url} and keyring.rows[row_id].scopes == ()
+
+
+@pytest.mark.asyncio
+async def test_a_fields_save_that_would_pair_a_stale_certificate_with_a_rotated_key_is_refused_inside_the_write(
+    keyring, monkeypatch
+):
+    """
+    The certificate the form read is saved as it was; another save rotated the pair meanwhile.
+
+    The stale certificate is a change of a field deciding where the key goes
+    (the stored one is the rotated pair's), so the key guard made inside the
+    write refuses it before any pair is read, and nothing is written. The
+    pair check inside the write stands behind it (the next test).
+    """
+    from ....egress.test_login_lane import _client_pair
+
+    _postgres_with_client_cert(monkeypatch)
+    cert, key = _client_pair()
+    other_cert, other_key = _client_pair()
+    base = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'scopes': ['write']}
+    created = await _call(
+        _conn(),
+        'create',
+        **_create_args(
+            type='postgres', fields={**base, 'sslcert': cert}, secretFields={'password': APIKEY, 'sslkey': key}
+        ),
+    )
+    row_id = created['id']
+
+    # Another save rotated both, a pair that loads; this one still sends the certificate it read, unchanged,
+    # so the check on the row as read has nothing to load
+    rotated = dict(keyring.rows[row_id].fields, sslcert=other_cert)
+    _another_save_lands_first(
+        keyring, monkeypatch, row_id, fields={'fields': rotated}, secret={'password': APIKEY, 'sslkey': other_key}
+    )
+    with pytest.raises(TaskError, match='Changing sslcert needs the key entered again') as refused:
+        await _call(
+            _conn(), 'update', credentialId=row_id, fields={**base, 'sslcert': cert, 'scopes': ['write', 'read']}
+        )
+    assert 'PRIVATE KEY' not in str(refused.value)
+    # Nothing written: the rotated pair stands
+    assert keyring.rows[row_id].fields['sslcert'] == other_cert
+    assert secret_fields(keyring.secrets[row_id])['sslkey'] == other_key
+
+
+def test_the_check_inside_the_write_refuses_a_certificate_and_key_that_do_not_load(monkeypatch):
+    """The pair as the write would keep it: the row's certificate, and the key it would hold, read only when asked."""
+    from types import SimpleNamespace
+
+    from ....egress.test_login_lane import _client_pair
+
+    _postgres_with_client_cert(monkeypatch)
+    ctype = cmd_credentials.credential_types().get('postgres')
+    cert, key = _client_pair()
+    _other_cert, other_key = _client_pair()
+    fields = {'host': 'db.example.com', 'port': 5432, 'user': 'app', 'sslcert': cert}
+    row = SimpleNamespace(fields=fields, scopes=('write',), origin='')
+
+    # The key this save keeps (none given): read from the write's secret, the rotated one, which is not cert's
+    check = cmd_credentials._row_check('postgres', ctype, None)
+    with pytest.raises(TaskError, match='sslcert and sslkey do not load') as refused:
+        check(row, lambda: {'password': APIKEY, 'sslkey': other_key})
+    assert refused.value.field == 'secretFields' and 'PRIVATE KEY' not in str(refused.value)
+
+    # The pair that loads passes, and a save giving its secrets is checked with them, never reading the kept ones
+    check(row, lambda: {'password': APIKEY, 'sslkey': key})
+    given = cmd_credentials._row_check('postgres', ctype, {'password': APIKEY, 'sslkey': key})
+    given(row, lambda: pytest.fail('the kept secret was read though this save gives its own'))
+
+
+@pytest.mark.asyncio
+async def test_a_keyring_that_cannot_take_the_row_check_keeps_the_check_made_before_the_write(keyring, monkeypatch):
+    """A keyring of an earlier release (no row_check in its update): the save goes on, held to the first check only."""
+    from ....egress.types_fixture import BEARER, kind
+
+    schemas = {
+        'scopedone': {
+            **kind(BEARER, names=('url', 'token'), scoped=True, oneOf=[['token'], ['scopes']]),
+            'type': 'scopedone',
+        }
+    }
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    conn = _conn()
+    await _call(
+        conn,
+        'create',
+        **_create_args(type='scopedone', fields={'url': 'https://s.example.com', 'scopes': ['logs']}, secretFields={}),
+    )
+    (created,) = keyring.created
+    row_id = created.get('id') or 'new-1'
+    write = keyring.update
+    asked = []
+
+    def earlier_release(
+        row_id,
+        *,
+        org_id,
+        name=None,
+        secret=None,
+        origin=None,
+        fields=None,
+        scopes=None,
+        status=None,
+        scope_edit=None,
+        key_guard=None,
+    ):
+        asked.append(row_id)
+        return write(
+            row_id,
+            org_id=org_id,
+            name=name,
+            secret=secret,
+            origin=origin,
+            fields=fields,
+            scopes=scopes,
+            status=status,
+            scope_edit=scope_edit,
+            key_guard=key_guard,
+        )
+
+    monkeypatch.setattr(keyring, 'update', earlier_release)
+    await _call(conn, 'update', credentialId=row_id, fields={'url': 'https://s2.example.com'})
+    assert asked == [row_id] and keyring.rows[row_id].fields == {'url': 'https://s2.example.com'}
