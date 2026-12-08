@@ -32,10 +32,11 @@ This module works in conjunction with TaskServer to:
 - Handle processing errors and edge cases
 """
 
+import asyncio
 import time
 import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
 
 from ai.account.base import OutOfCreditsError
 from ai.common.dap import DAPConn, TransportBase
@@ -61,6 +62,10 @@ if TYPE_CHECKING:
     from ..task_engine import TaskEngine
     from ..task_server import TaskServer
 
+
+#: The engine releases scheduled for pipes whose session ended, held until each finishes (a task with no
+#: reference left can be collected before it runs)
+_ENGINE_RELEASES: Set['asyncio.Task'] = set()
 
 #: The data subcommands only the server sends an engine, never a client: a
 #: ``release`` names a global key that controls of other callers may share
@@ -739,8 +744,11 @@ class DataCommands(DAPConn):
         session that opened it pays for what it did), and its binding ended,
         so its nodes reach no state or files after it. A record the engine
         gave no tree (an engine before traceIds) has no owner entry and is
-        left to the engine's idle reaper, as the engine's slot of every pipe
-        closed here is: nothing is sent to an engine.
+        left to the engine's idle reaper.
+
+        The engine's slot of each pipe retired here is released too, off this
+        path (``_release_engine_slot``): without it the slot stays held until
+        the engine reaps the pipe idle.
 
         Synchronous: ``TaskConn._end_session`` calls it before its first
         await, so no frame of the ending session interleaves with it.
@@ -751,14 +759,71 @@ class DataCommands(DAPConn):
             if control is None:
                 continue
 
-            # Step 2: the tree's record on its control, retired as not completed
-            records = [record for held in control.open_pipes.values() for record in held if record.trace_id == trace_id]
-            for record in records:
+            # Step 2: the tree's record on its control, retired as not completed, and its engine slot released
+            records = [
+                (slot, record)
+                for slot, held in control.open_pipes.items()
+                for record in held
+                if record.trace_id == trace_id
+            ]
+            for slot, record in records:
                 self._retire(control, record, False)
+                self._release_engine_slot(control, slot, record)
 
             # Step 3: a control a restart moved off an engine lets it go once its last pipe there is gone
             if records:
                 self._server.settle_drains_soon(control)
+
+    def _release_engine_slot(self, control: 'TaskControl', slot: Any, record: OpenPipe) -> None:
+        """
+        Schedule the engine's end of a pipe whose session ended, so its slot is free now, not when it is reaped idle.
+
+        Scheduled, never awaited: the session's end runs this before its first
+        await. With no running loop the engine's idle reaper takes the slot,
+        as it did before.
+
+        Args:
+            control: The control the pipe was open on.
+            slot: The slot the engine numbered the pipe with.
+            record: The pipe's record, retired already.
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self._abandon_engine_pipe(control, slot, record))
+        _ENGINE_RELEASES.add(task)
+        task.add_done_callback(_ENGINE_RELEASES.discard)
+
+    async def _abandon_engine_pipe(self, control: 'TaskControl', slot: Any, record: OpenPipe) -> None:
+        """
+        End a pipe nobody will close on its engine: cancel it, then close it, as the engine's idle reaper would.
+
+        A cancel first, so an object the session left part-written fails
+        before any node's close hook could commit it, and no node produces
+        output nobody will receive; the close then returns the slot. Each is
+        matched by the open's request id, so a slot the engine has already
+        reaped and given to another request refuses both. Best effort: a
+        refusal, or an engine that has gone, is logged and swallowed, never
+        raised into the session's end.
+
+        Args:
+            control: The control the pipe was open on.
+            slot: The slot the engine numbered the pipe with.
+            record: The pipe's record, retired already.
+        """
+        for subcommand in ('cancel', 'close'):
+            arguments: Dict[str, Any] = {'subcommand': subcommand, 'pipeId': slot}
+            if record.trace_id:
+                arguments['traceId'] = record.trace_id
+            # No session is left to stamp: the stamp carries the open's request id and the control, not the caller
+            arguments['_caller'] = caller_stamp.mint(
+                None, control, correlation_id=record.correlation_id, subcommand=subcommand, pipe_id=slot
+            )
+            try:
+                await record.engine._send_data(self.build_request('rrext_process', arguments=arguments))
+            except Exception as e:
+                self.debug_message(f'Pipe {slot}, whose session ended: the engine did not take its {subcommand}: {e}')
 
     async def _require_credit(self, control: 'TaskControl') -> None:
         """

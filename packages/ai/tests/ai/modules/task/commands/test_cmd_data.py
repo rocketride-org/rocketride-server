@@ -1209,8 +1209,29 @@ async def test_a_replacing_auth_by_another_person_closes_the_sessions_pipes_and_
     assert owner.late and owner.control_key == control.key and owner.billing == control.billing
     assert ts.trace_owners.opened_by(1) == []
     assert [trace_id for trace_id, _ in ts.trace_owners.opened_by(2)] == [kept.trace_id]
-    # Closed on the server's side: nothing is sent to the engine, whose idle reaper takes the slot
-    assert [entry['subcommand'] for entry in engine_log] == ['open', 'open']
+    # The engine's slot is released at once, as its idle reaper would release it: a cancel, so a part-written
+    # object fails before any close hook commits it, then the close. Before this change nothing was sent, and the
+    # slot stayed held until the reaper took it. The other connection's pipe gets nothing
+    await _engine_releases()
+    _assert_released(engine_log[2:], record, my_slot)
+
+
+async def _engine_releases() -> None:
+    """Wait for the engine releases the session's end scheduled (cmd_data._release_engine_slot)."""
+    from ai.modules.task.commands import cmd_data
+
+    await asyncio.gather(*list(getattr(cmd_data, '_ENGINE_RELEASES', ())))
+
+
+def _assert_released(sent: List[Dict[str, Any]], record, slot) -> None:
+    """``sent`` is exactly a cancel then a close of ``record``'s pipe, to its engine, matched by its request id."""
+    assert [entry['subcommand'] for entry in sent] == ['cancel', 'close']
+    for entry in sent:
+        assert entry['engine'] is record.engine
+        assert entry['pipeId'] == slot and entry['traceId'] == record.trace_id
+        assert entry['_caller']['correlationId'] == record.correlation_id
+        # No session is left to stamp: no person rides the frame
+        assert entry['_caller']['userId'] == ''
 
 
 @pytest.mark.asyncio
@@ -1244,6 +1265,35 @@ async def test_a_deauth_closes_the_sessions_pipes(catalog, engines, engine_log, 
     assert mine._authenticated is False
     assert my_slot not in control.open_pipes and other_slot in control.open_pipes
     assert session_end == [record.correlation_id]
+    await _engine_releases()
+    _assert_released(engine_log[2:], record, my_slot)
+
+
+@pytest.mark.asyncio
+async def test_a_session_end_whose_engine_has_gone_logs_the_release_and_still_ends(
+    catalog, engines, engine_log, session_end, monkeypatch
+):
+    """The release is best effort: an engine that has gone refuses the cancel and the close, each refusal is logged,
+    and nothing reaches the session's end, which completes as before.
+    """
+    ts = _server()
+    control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
+
+    async def gone(self, request):
+        raise ConnectionError('the engine has gone')
+
+    monkeypatch.setattr(TaskEngine, '_send_data', gone)
+    logged: List[str] = []
+    monkeypatch.setattr(mine, 'debug_message', logged.append)
+
+    await TaskConn.on_receive(mine, {'type': 'request', 'command': 'deauth', 'seq': 9, 'arguments': {}})
+    await _engine_releases()
+
+    assert mine._authenticated is False
+    assert my_slot not in control.open_pipes and other_slot in control.open_pipes
+    released = [line for line in logged if f'Pipe {my_slot}, whose session ended' in line]
+    assert len(released) == 2
+    assert 'its cancel: the engine has gone' in released[0] and 'its close: the engine has gone' in released[1]
 
 
 @pytest.mark.asyncio
