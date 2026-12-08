@@ -122,7 +122,7 @@
 		"postgres.sslmode": {
 			"type": "string",
 			"title": "TLS",
-			"description": "How the connection to the database is protected, as libpq's sslmode names it. A hosted server always uses verify-full.",
+			"description": "How the connection to the database is protected, as libpq's sslmode names it. A hosted server uses verify-full for a database on a public address.",
 			"default": "prefer",
 			"enum": [
 				["disable", "Disable"],

@@ -153,7 +153,7 @@
 		"milvus.caCertificate": {
 			"type": "string",
 			"title": "CA certificate (optional)",
-			"description": "The PEM certificate of the CA that issued the Milvus server's own certificate, for a Milvus behind a private CA. It is trusted beside the usual trusted roots, never instead of them. At most 64 KB. A CA set for the whole deployment (RR_EGRESS_CA_BUNDLE) needs no field here.",
+			"description": "The PEM certificate of the CA that issued the Milvus server's own certificate, for a Milvus behind a private CA. It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
 			"format": "textarea"
 		},
 		"milvus.serverName": {
