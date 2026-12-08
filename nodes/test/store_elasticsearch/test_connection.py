@@ -547,7 +547,7 @@ def test_an_elastic_cloud_index_must_start_with_a_letter_or_digit(warnings, inde
 
     assert warnings == [
         'Index name must start with a lowercase letter or a digit on Elastic Cloud: '
-        'the Elasticsearch connection reaches no hidden or system index'
+        "a name starting with '.' is one of Elasticsearch's own hidden or system indices"
     ]
 
 
