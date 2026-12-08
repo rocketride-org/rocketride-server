@@ -1,6 +1,6 @@
 ---
 title: Portability and Licensing
-description: What you can take with you and what is tied to where you run. RocketRide is MIT licensed, a pipeline is plain JSON, and the same format runs on Cloud and on your own engine.
+description: What you can take with you and what is tied to where you run. RocketRide is MIT licensed, and a pipeline is plain JSON in one format on Cloud and self-hosted.
 ---
 
 # Portability and licensing
@@ -15,11 +15,14 @@ Third-party components bundled with the engine keep their own licenses; see
 
 A pipeline is a plain JSON file ([the format](/concepts/pipelines)). You can
 write it by hand, generate it from code, keep it in git and compare versions
-with `rocketride diff`. The same format runs on RocketRide Cloud, on an engine
-you host, and on the local engine the VS Code extension starts. Moving between
-them means changing the address your client connects to (`ROCKETRIDE_URI`) and
-the credentials. Use the same release on both ends: the format can change
-between releases, as the [CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md) records.
+with `rocketride diff`. The same format is used on RocketRide Cloud, on an
+engine you host, and on the local engine the VS Code extension starts. Moving
+between them means changing the address your client connects to
+(`ROCKETRIDE_URI`), choosing the connections again on the new engine, and
+replacing any node that works on only one side (see below). The format can
+change between releases: before you move a pipeline to an engine on another
+release, check the breaking changes in the
+[CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md).
 
 Most nodes are Python files you can open, edit and test, and the SDKs are open
 source.
@@ -36,19 +39,38 @@ RocketRide Cloud adds things a self-hosted engine does not have:
 - Developer-id registration for publishing apps, which is Cloud only. A
   self-hosted server registers nothing.
 
-A pipeline that uses the Cloud database nodes (`rocketride_sql`, `rocketride_vector`, `rocketride_graph`) does: on a self-hosted engine with no database broker it fails at start, so switch those nodes to connection-configured ones such as `db_postgres` or a vector store node. Those replacements log in to their database through the server's egress proxy, which serves only engines the server starts as processes for now: on a Docker or Kubernetes engine they cannot log in yet (see the [CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md)). Other pipelines need none of these to run.
+The Cloud database nodes (`rocketride_sql`, `rocketride_vector`,
+`rocketride_graph`) run only on RocketRide Cloud. On a self-hosted engine they
+fail at start, so switch them to nodes you configure with your own database
+connection, such as `db_postgres` or a vector store node. Other pipelines need
+none of these to run.
+
+## What Cloud refuses
+
+RocketRide Cloud refuses to start a pipeline that contains:
+
+- One of these nodes: Local File System, Local Text Output, Text Output or
+  the audio Player.
+- An MCP client node that uses the `stdio` transport. Use `streamable-http` or
+  `sse` instead.
 
 ## How to leave Cloud
 
 1. Keep your pipelines in your own repository.
 2. Start an engine; see [self-hosting](/operate/self-hosting) and
    [Docker](/operate/self-hosting/docker).
-3. Point your client at it: set `ROCKETRIDE_URI`, and change or remove any `uri` your code passes to the client, which takes precedence over the variable. A client given an `env` map reads only that map, not the process environment, so set `ROCKETRIDE_URI` in the map or pass the new `uri`.
+3. Point your client at it: set `ROCKETRIDE_URI`, and change or remove any
+   `uri` your code passes to the client, which takes precedence over the
+   variable. A client given an `env` map reads only that map, not the process
+   environment, so set `ROCKETRIDE_URI` in the map or pass the new `uri`.
 4. Add your model, store and database keys as connections in Settings > Agent
    Connections on the new engine and choose them for the nodes that use them.
    Any `${ROCKETRIDE_*}` values your pipelines reference come from the engine's
    environment or from values your client sends.
-5. Copy out any data you kept in Cloud databases. The export pipeline runs on Cloud, so connect a client to Cloud for this step (or do it before step 3). [Export](/operate/cloud-databases#export) has the steps and limits (vector `get` reads at most 10,000 chunks of a document).
+5. Copy out any data you kept in Cloud databases. The export pipeline runs on
+   Cloud, so connect a client to Cloud for this step (or do it before step 3).
+   [Export](/operate/cloud-databases#export) has the steps and limits (vector
+   `get` reads at most 10,000 chunks of a document).
 
 ## What is not portable
 

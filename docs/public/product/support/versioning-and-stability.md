@@ -22,12 +22,13 @@ community node (`n8n-nodes-rocketride`) is released separately on
 
 ## Where changes are recorded
 
-Every release after 1.0.2 is in the
-[CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md),
-which follows Keep a Changelog; notes for 1.0.2 and earlier are on
-[GitHub Releases](https://github.com/rocketride-org/rocketride-server/releases). Changes that are not released yet are listed
-under Unreleased. The same notes are published as the body of each stable GitHub
-release. Pipelines can change between releases, so check the CHANGELOG before
+The
+[CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md)
+follows Keep a Changelog and covers 1.0.3 and 3.3.0 onward, labeled by server
+version. Changes that are not released yet are listed under Unreleased.
+[GitHub Releases](https://github.com/rocketride-org/rocketride-server/releases)
+has every release, and each stable release there carries the same notes as
+the CHANGELOG. Pipelines can change between releases, so check the CHANGELOG before
 you upgrade an engine that runs pipelines you depend on.
 
 ## Security fixes
@@ -35,8 +36,7 @@ you upgrade an engine that runs pipelines you depend on.
 Report vulnerabilities privately, as described in the
 [Security policy](/support/security-policy). The triage and remediation windows
 by severity are in
-[SECURITY.md](https://github.com/rocketride-org/rocketride-server/blob/develop/SECURITY.md),
-which is also where the list of versions that receive security fixes lives.
+[SECURITY.md](https://github.com/rocketride-org/rocketride-server/blob/develop/SECURITY.md).
 
 ## Governance and examples
 
