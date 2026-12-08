@@ -21,8 +21,12 @@
 # SOFTWARE.
 # =============================================================================
 
+import ssl
 import time
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Dict
+
+import httpx
 from langchain_openai import ChatOpenAI
 from openai import DefaultHttpxClient
 from ai.common.schema import Answer, Question
@@ -30,9 +34,16 @@ from ai.common.chat import ChatBase, UNBOUND_MODEL
 from rocketlib import warning
 
 #: Seconds one attempt may take before the chat gives up on it. The HTTP
-#: client's timeouts are the same, so a request an abandoned attempt left
-#: running ends by itself and hands its connection back to the pool.
+#: client's read, write and pool timeouts are the same, so a request an
+#: abandoned attempt left running ends by itself and hands its connection
+#: back to the pool.
 HARD_TIMEOUT = 30
+
+#: Seconds to wait for a connection to the Ollama server, as the OpenAI SDK's default.
+CONNECT_TIMEOUT = 5.0
+
+#: The client's timeouts: the SDK's connect timeout, the attempt's for the rest.
+REQUEST_TIMEOUT = httpx.Timeout(HARD_TIMEOUT, connect=CONNECT_TIMEOUT)
 
 
 class Chat(ChatBase):
@@ -64,22 +75,35 @@ class Chat(ChatBase):
         self._serverbase = serverbase
 
         # The chat's own HTTP client, closed by close(): one connection pool for every
-        # attempt of every call, reading nothing from the environment. Its timeouts are
-        # the attempt's, so an attempt abandoned at HARD_TIMEOUT frees its connection too.
-        self._http_client = DefaultHttpxClient(trust_env=False, timeout=HARD_TIMEOUT)
+        # attempt of every call. It reads nothing from the environment (no proxy, no
+        # .netrc), trusts the system's store (an Ollama server is the user's own, often
+        # behind their own CA), and keeps no cookie from one request for the next. Its
+        # read timeout is the attempt's, so an attempt abandoned at HARD_TIMEOUT frees
+        # its connection too.
+        self._http_client = DefaultHttpxClient(
+            trust_env=False,
+            verify=ssl.create_default_context(),
+            cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
+            timeout=REQUEST_TIMEOUT,
+        )
 
         # One llm for every call: each request binds its model and max_tokens. The
         # timeout is given here as well, since LangChain would otherwise pass none
-        # to the SDK and the SDK would then ignore the client's.
-        self._llm = ChatOpenAI(
-            model=UNBOUND_MODEL,
-            base_url=self._serverbase,
-            api_key='ollama',
-            temperature=0,
-            timeout=HARD_TIMEOUT,
-            http_client=self._http_client,
-            openai_proxy=None,
-        )
+        # to the SDK and the SDK would then ignore the client's. A failed build
+        # closes the client: the engine calls no endGlobal after a failed start.
+        try:
+            self._llm = ChatOpenAI(
+                model=UNBOUND_MODEL,
+                base_url=self._serverbase,
+                api_key='ollama',
+                temperature=0,
+                timeout=REQUEST_TIMEOUT,
+                http_client=self._http_client,
+                openai_proxy=None,
+            )
+        except BaseException:
+            self._http_client.close()
+            raise
 
     def close(self) -> None:
         """Close the chat's own HTTP client, and nothing another chat shares."""

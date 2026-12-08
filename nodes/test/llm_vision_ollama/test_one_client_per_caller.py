@@ -131,10 +131,11 @@ def test_one_client_serves_every_call_and_end_global_closes_it(monkeypatch):
     assert rec.sent == [(llm, 'llava:7b'), (llm, 'llama3.2-vision:11b')]
     assert llm.kwargs['http_client'] is client and llm.kwargs['openai_proxy'] is None
 
-    # It reads nothing from the environment and gives up no later than an attempt does
+    # It reads nothing from the environment, connects within the SDK's 5 s, and reads no longer than an attempt lasts
     assert client.kwargs['trust_env'] is False
-    assert client.kwargs['timeout'] <= driver.HARD_TIMEOUT
-    assert llm.kwargs['timeout'] <= driver.HARD_TIMEOUT
+    for timeout in (client.kwargs['timeout'], llm.kwargs['timeout']):
+        assert timeout.connect == driver.CONNECT_TIMEOUT == 5
+        assert timeout.read <= driver.HARD_TIMEOUT
     assert not client.closed
 
     glb.endGlobal()
