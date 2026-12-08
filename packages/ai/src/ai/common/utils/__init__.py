@@ -34,6 +34,10 @@ Public surface:
 - ``clients_ignore_the_environment`` — hold the httpx clients a driver builds
   for itself to the node's connection: no proxy and no trust root from the
   engine's environment.
+- ``no_cookies`` — a cookie store that keeps none, for a client one caller
+  shares across its requests; ``cookies_refused`` is its policy, for a client
+  that holds a store already, and ``no_cookie_session`` a ``requests`` session
+  that keeps none inside a redirect chain as well as across calls.
 - ``url_matches_pattern``, ``check_allow_pattern`` — fail-closed URL
   allow-list regexes that must pin the scheme and host;
   ``canonicalize_url``, ``url_has_dot_segments`` — the URL form to match
@@ -62,7 +66,7 @@ from .image_utils import (
     matched_quality,
     source_quality,
 )
-from .no_env_http import clients_ignore_the_environment
+from .no_env_http import clients_ignore_the_environment, cookies_refused, no_cookie_session, no_cookies
 from .pinned_http import HostResolutionError, pinned_session, resolve_public_addresses
 from .process_hooks import register_debugger_thread, stub_matplotlib_pyplot
 from .string_utils import safe_str
@@ -91,6 +95,7 @@ __all__ = [
     'check_hardware',
     'clients_ignore_the_environment',
     'config_int',
+    'cookies_refused',
     'decode_data_url',
     'flatten_content_blocks',
     'guess_filename',
@@ -102,6 +107,8 @@ __all__ = [
     'langchain_messages_to_transcript',
     'matched_quality',
     'normalize_bound_tools',
+    'no_cookie_session',
+    'no_cookies',
     'normalize_tool_input',
     'post_with_retry',
     'probe_hardware',

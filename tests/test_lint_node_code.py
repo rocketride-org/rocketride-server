@@ -232,6 +232,60 @@ def test_print_and_logging_are_refused(tmp_path):
     assert rules(node) == ['print-logging', 'print-logging']
 
 
+def test_a_urllib_opener_that_follows_the_environments_proxy_is_refused(tmp_path):
+    """The default handlers read HTTP_PROXY and HTTPS_PROXY; a node's requests carry a credential."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import urllib.request
+
+                def opener():
+                    return urllib.request.build_opener(urllib.request.HTTPRedirectHandler)
+
+                def fetch(url):
+                    return urllib.request.urlopen(url)
+            """
+        },
+    )
+    assert rules(node) == ['urllib-proxy', 'urllib-proxy']
+
+
+def test_a_urllib_opener_with_no_proxies_is_what_a_node_sends_on(tmp_path):
+    """``ProxyHandler({})`` says it outright: the address is the node's and its connection's."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import urllib.request
+
+                def opener():
+                    return urllib.request.build_opener(
+                        urllib.request.ProxyHandler({}), urllib.request.HTTPRedirectHandler
+                    )
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_proxy_handler_holding_proxies_is_not_an_empty_one(tmp_path):
+    """A handler built from something is not the same as one built from nothing."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import os
+                import urllib.request
+
+                def opener():
+                    return urllib.request.build_opener(urllib.request.ProxyHandler({'https': os.environ['P']}))
+            """
+        },
+    )
+    assert rules(node) == ['urllib-proxy']
+
+
 def test_a_begin_global_resource_end_global_drops_nothing_of_is_refused(tmp_path):
     node = write_node(
         tmp_path,

@@ -144,6 +144,59 @@ def test_a_refused_fetch_fails_begin_global(gcs, monkeypatch):
     assert _Client.built == []
 
 
+def test_the_list_is_read_by_the_one_rule_every_connections_list_is_read_by(gcs, monkeypatch):
+    """
+    The node admits a bucket exactly where the server would admit it, not by a grammar of its own.
+
+    fnmatch's classes are not the shared grammar's: a cross-kind range and a POSIX-style negation
+    are no pattern at all and name nothing, and ``*`` names a bucket rather than any text.
+    """
+    from rocketlib.testing.credentials import StandInServer
+
+    listed = ['docs', 'logs-*', 'bucket[A-z]', 'bucket[^0-9]']
+    server = StandInServer({'google_storage': {'serviceAccountKey': json.dumps(KEY), 'scopes': listed}})
+    iglobal = _iglobal(gcs, monkeypatch, server)
+    iglobal.beginGlobal()
+    try:
+        assert iglobal.may_read('docs') is True
+        assert iglobal.may_read('logs-2026') is True
+        assert iglobal.may_read('bucketx') is False, 'a cross-kind range is not a pattern of this grammar'
+        assert iglobal.may_read('bucket1') is False, 'a POSIX negation is not this grammar either'
+        assert iglobal.may_read('') is False, 'no bucket is named by no name'
+    finally:
+        iglobal.endGlobal()
+
+
+def test_a_name_that_is_not_a_bucket_name_is_refused_before_the_list_is_read(gcs, monkeypatch):
+    """
+    The SDK writes a bucket name into the request path as it is given, so the name must be one.
+
+    A URL ends at its first "#": with a list holding "*-public", the name "secret#-public" would
+    be admitted (it ends in "-public") and the request would read the bucket "secret", which the
+    list does not cover. Nothing of the sort is a Cloud Storage name, so it is refused here.
+    """
+    from rocketlib.testing.credentials import StandInServer
+
+    server = StandInServer({'google_storage': {'serviceAccountKey': json.dumps(KEY), 'scopes': ['*-public', '*']}})
+    iglobal = _iglobal(gcs, monkeypatch, server)
+    iglobal.beginGlobal()
+    try:
+        assert iglobal.may_read('docs-public') is True
+        for name in ('secret#-public', 'other/../docs-public', 'docs public', 'Docs-Public', 'a', ''):
+            assert iglobal.may_read(name) is False, name
+
+        # The lengths are Cloud Storage's own: 63 for a plain name, 222 for a domain-named bucket
+        # (one holding dots), whose every dot-separated component is itself at most 63
+        dotted = '.'.join(['a' * 24] * 4)  # 99 characters, four components
+        assert len(dotted) == 99 and iglobal.may_read(dotted) is True
+        assert iglobal.may_read('b' * 63) is True
+        assert iglobal.may_read('b' * 64) is False
+        assert iglobal.may_read('.'.join(['c' * 64] * 2)) is False, 'a component longer than 63'
+        assert iglobal.may_read('.'.join(['d' * 36] * 7)) is False, '258 characters, past 222'
+    finally:
+        iglobal.endGlobal()
+
+
 def test_a_bucket_the_connection_does_not_list_is_refused_before_anything_is_sent(gcs, monkeypatch):
     iglobal = _iglobal(gcs, monkeypatch, _server())
     iglobal.beginGlobal()

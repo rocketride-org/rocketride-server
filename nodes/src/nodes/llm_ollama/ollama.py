@@ -70,7 +70,12 @@ class Chat(ChatBase):
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client. The server is the user's own, so its
         # certificate is checked against the system's trust store, not a bundled one
-        self._http_client = DefaultHttpxClient(trust_env=False, verify=ssl.create_default_context())
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
+        self._http_client = DefaultHttpxClient(
+            trust_env=False, cookies=no_cookies(), verify=ssl.create_default_context()
+        )
 
         # Get the llm: one for every call, each request binds its model,
         # max_tokens, temperature and reasoning effort. A chat that fails to

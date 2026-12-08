@@ -96,6 +96,25 @@ def test_an_acting_user_the_connection_does_not_list_fails_the_start():
         glb.beginGlobal()
 
 
+def test_the_list_is_read_by_the_one_rule_every_connections_list_is_read_by():
+    """A list of "*", or of a pattern, admits as the server admits: a plain membership test admitted neither."""
+    for listed in (['*'], [f'*@{UPN.split("@")[1]}']):
+        server = StandInServer({'microsoft_users': {**APP, 'scopes': listed}})
+        glb, serving = _excel_global(server, {'authType': 'service', 'userPrincipalName': UPN})
+        with serving:
+            glb.beginGlobal()
+        assert glb.auth is not None, listed
+        glb.endGlobal()
+
+
+def test_a_node_that_names_no_acting_user_is_refused_whatever_the_list_says():
+    """An empty name is no user, so even "*" does not admit it: the node must name whom it acts as."""
+    server = StandInServer({'microsoft_users': {**APP, 'scopes': ['*']}})
+    glb, serving = _excel_global(server, {'authType': 'service', 'userPrincipalName': ''})
+    with serving, pytest.raises(ValueError, match='does not list'):
+        glb.beginGlobal()
+
+
 def test_a_refused_fetch_fails_the_start():
     glb, serving = _excel_global(StandInServer({}), {'authType': 'service', 'userPrincipalName': UPN})
     with serving, pytest.raises(CredentialRefused):

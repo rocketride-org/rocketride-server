@@ -68,12 +68,15 @@ class Chat(ChatBase):
             apikey (str): The key of the node's Z.ai connection, fetched by the IGlobal.
             region (str): The connection's region (``GLM_URLS``).
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client.
-        self._http_client = DefaultHttpxClient(trust_env=False)
+        self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
 
         # Get the llm via the OpenAI-compatible client: one for every call,
         # each request binds its model and max_tokens; a stream asks for its

@@ -148,7 +148,11 @@ def test_the_key_is_fetched_once_and_reaches_the_client_and_endglobal_closes_it(
 
     assert server.fetches == [('hydradb', ())], 'one fetch, in beginGlobal'
     (client,) = _Client.built
-    assert client.kwargs == {
+    kwargs = dict(client.kwargs)
+    # The shared cookie store every node client is given; what it keeps is proved in ai.common.utils
+    # The store the node is given keeps none: its policy admits no domain
+    assert kwargs.pop('cookies')._policy.allowed_domains() == ()
+    assert kwargs == {
         'trust_env': False,
         'base_url': 'https://api.hydradb.com',
         'headers': {'Authorization': f'Bearer {CONNECTION_KEY}'},

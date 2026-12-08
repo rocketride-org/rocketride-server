@@ -208,12 +208,15 @@ class Chat(ChatBase):
                 server that takes no key.
             base_url: The server's API base: the connection's URL, or ``NEBIUS_URL``.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client.
-        self._http_client = DefaultHttpxClient(trust_env=False)
+        self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
 
         # Get the llm: one client for every call, each request binds its
         # model, max_tokens and temperature (call_kwargs); a server that takes
