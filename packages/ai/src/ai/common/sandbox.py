@@ -36,6 +36,11 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
    only permits modules explicitly listed in ``allowed_modules``.  Everything
    else raises ``ImportError``.
 
+   A default module hands out only the names on its list in ``_MODULE_NAMES``
+   (attribute and ``from ... import``), and only its listed submodules import.
+   No attribute, item or import hands the script a module it may not import
+   itself, or the builtins module or dict.
+
 4. **stdout capture** via a ``StringIO``-backed ``print()`` override.
 
 5. **Timeout enforcement** via a daemon thread with ``thread.join(timeout)``.
@@ -43,6 +48,8 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
 
 from __future__ import annotations
 
+import builtins
+import functools
 import importlib
 import subprocess
 import operator
@@ -50,7 +57,8 @@ import sys
 import threading
 import traceback
 import warnings
-from typing import Any, Dict, Set
+from types import ModuleType
+from typing import Any, Dict, FrozenSet, Set
 
 from RestrictedPython import compile_restricted, safe_builtins, PrintCollector
 from RestrictedPython.Eval import default_guarded_getiter
@@ -106,6 +114,152 @@ _DEFAULT_ALLOWED_MODULES = frozenset(
 )
 
 
+def _names(text: str) -> FrozenSet[str]:
+    """One module's allowed names, written as a space-separated string."""
+    return frozenset(text.split())
+
+
+# ── Names a script may read from each default module ───────────────────────
+# An allow-list per module (and per listed submodule): a name not listed here
+# is refused, so a module, helper or name a module gains in a later Python is
+# out until it is added. Left out on purpose:
+# - names that are other modules, internal helpers and main()/test entry points;
+# - names that evaluate text as code or build code from given names
+#   (typing.get_type_hints, typing.ForwardRef, dataclasses.dataclass: class
+#   annotations do not compile in the sandbox, make_dataclass is the way);
+# - names that read attributes or items without the sandbox's guards, or copy
+#   one object's attributes onto another (operator.attrgetter,
+#   operator.methodcaller, operator.setitem, operator.delitem,
+#   string.Formatter, functools.wraps, functools.update_wrapper);
+# - names that change state every caller in the process shares
+#   (copy.dispatch_table, csv dialect registration and field_size_limit,
+#   calendar.setfirstweekday, the locale calendars, enum.global_*,
+#   typing.clear_overloads).
+_MODULE_NAMES: Dict[str, FrozenSet[str]] = {
+    'math': _names(
+        'acos acosh asin asinh atan atan2 atanh cbrt ceil comb copysign cos cosh degrees dist e erf erfc exp exp2 '
+        'expm1 fabs factorial floor fma fmod frexp fsum gamma gcd hypot inf isclose isfinite isinf isnan isqrt lcm '
+        'ldexp lgamma log log10 log1p log2 modf nan nextafter perm pi pow prod radians remainder sin sinh sqrt '
+        'sumprod tan tanh tau trunc ulp'
+    ),
+    'cmath': _names(
+        'acos acosh asin asinh atan atanh cos cosh e exp inf infj isclose isfinite isinf isnan log log10 nan nanj '
+        'phase pi polar rect sin sinh sqrt tan tanh tau'
+    ),
+    'decimal': _names(
+        'BasicContext Clamped Context ConversionSyntax Decimal DecimalException DecimalTuple DefaultContext '
+        'DivisionByZero DivisionImpossible DivisionUndefined ExtendedContext FloatOperation HAVE_CONTEXTVAR '
+        'HAVE_THREADS Inexact InvalidContext InvalidOperation MAX_EMAX MAX_PREC MIN_EMIN MIN_ETINY Overflow '
+        'ROUND_05UP ROUND_CEILING ROUND_DOWN ROUND_FLOOR ROUND_HALF_DOWN ROUND_HALF_EVEN ROUND_HALF_UP ROUND_UP '
+        'Rounded Subnormal Underflow getcontext localcontext setcontext'
+    ),
+    'fractions': _names('Fraction'),
+    'statistics': _names(
+        'NormalDist StatisticsError correlation covariance fmean geometric_mean harmonic_mean kde kde_random '
+        'linear_regression mean median median_grouped median_high median_low mode multimode pstdev pvariance '
+        'quantiles stdev variance'
+    ),
+    'random': _names(
+        'Random SystemRandom betavariate binomialvariate choice choices expovariate gammavariate gauss getrandbits '
+        'getstate lognormvariate normalvariate paretovariate randbytes randint random randrange sample seed '
+        'setstate shuffle triangular uniform vonmisesvariate weibullvariate'
+    ),
+    'string': _names(
+        'Template ascii_letters ascii_lowercase ascii_uppercase capwords digits hexdigits octdigits printable '
+        'punctuation whitespace'
+    ),
+    'textwrap': _names('TextWrapper dedent fill indent shorten wrap'),
+    're': _names(
+        'A ASCII DOTALL I IGNORECASE L LOCALE M MULTILINE Match NOFLAG Pattern PatternError RegexFlag S U UNICODE '
+        'VERBOSE X compile error escape findall finditer fullmatch match purge search split sub subn'
+    ),
+    'json': _names('JSONDecodeError JSONDecoder JSONEncoder decoder dump dumps load loads'),
+    'json.decoder': _names('JSONDecodeError JSONDecoder scanstring'),
+    'csv': _names(
+        'Dialect DictReader DictWriter Error QUOTE_ALL QUOTE_MINIMAL QUOTE_NONE QUOTE_NONNUMERIC QUOTE_NOTNULL '
+        'QUOTE_STRINGS Sniffer excel excel_tab get_dialect list_dialects reader unix_dialect writer'
+    ),
+    'collections': _names('ChainMap Counter OrderedDict UserDict UserList UserString abc defaultdict deque namedtuple'),
+    'collections.abc': _names(
+        'AsyncGenerator AsyncIterable AsyncIterator Awaitable Buffer ByteString Callable Collection Container '
+        'Coroutine Generator Hashable ItemsView Iterable Iterator KeysView Mapping MappingView MutableMapping '
+        'MutableSequence MutableSet Reversible Sequence Set Sized ValuesView'
+    ),
+    'itertools': _names(
+        'accumulate batched chain combinations combinations_with_replacement compress count cycle dropwhile '
+        'filterfalse groupby islice pairwise permutations product repeat starmap takewhile tee zip_longest'
+    ),
+    'functools': _names(
+        'cache cached_property cmp_to_key lru_cache partial partialmethod reduce singledispatch '
+        'singledispatchmethod total_ordering'
+    ),
+    'operator': _names(
+        'abs add and_ call concat contains countOf eq floordiv ge getitem gt iadd iand iconcat ifloordiv ilshift '
+        'imatmul imod imul index indexOf inv invert ior ipow irshift is_ is_not isub itemgetter itruediv ixor le '
+        'length_hint lshift lt matmul mod mul ne neg not_ or_ pos pow rshift sub truediv truth xor'
+    ),
+    'copy': _names('Error copy deepcopy error replace'),
+    'dataclasses': _names(
+        'Field FrozenInstanceError InitVar KW_ONLY MISSING asdict astuple field fields is_dataclass '
+        'make_dataclass replace'
+    ),
+    'enum': _names(
+        'CONFORM CONTINUOUS EJECT Enum EnumCheck EnumDict EnumMeta EnumType Flag FlagBoundary IntEnum IntFlag KEEP '
+        'NAMED_FLAGS ReprEnum STRICT StrEnum UNIQUE auto member nonmember property unique verify'
+    ),
+    'typing': _names(
+        'AbstractSet Annotated Any AnyStr AsyncContextManager AsyncGenerator AsyncIterable AsyncIterator Awaitable '
+        'BinaryIO ByteString Callable ChainMap ClassVar Collection Concatenate Container ContextManager Coroutine '
+        'Counter DefaultDict Deque Dict Final FrozenSet Generator Generic Hashable IO ItemsView Iterable Iterator '
+        'KeysView List Literal LiteralString Mapping MappingView Match MutableMapping MutableSequence MutableSet '
+        'NamedTuple Never NewType NoDefault NoReturn NotRequired Optional OrderedDict ParamSpec ParamSpecArgs '
+        'ParamSpecKwargs Pattern Protocol ReadOnly Required Reversible Self Sequence Set Sized SupportsAbs '
+        'SupportsBytes SupportsComplex SupportsFloat SupportsIndex SupportsInt SupportsRound TYPE_CHECKING Text '
+        'TextIO Tuple Type TypeAlias TypeAliasType TypeGuard TypeIs TypeVar TypeVarTuple TypedDict Union Unpack '
+        'ValuesView assert_never assert_type cast dataclass_transform final get_args get_origin get_overloads '
+        'get_protocol_members is_protocol is_typeddict overload override reveal_type runtime_checkable'
+    ),
+    'datetime': _names('MAXYEAR MINYEAR UTC date datetime time timedelta timezone tzinfo'),
+    'time': _names(
+        'altzone asctime ctime daylight get_clock_info gmtime localtime mktime monotonic monotonic_ns perf_counter '
+        'perf_counter_ns process_time process_time_ns sleep strftime strptime struct_time thread_time '
+        'thread_time_ns time time_ns timezone tzname'
+    ),
+    'calendar': _names(
+        'APRIL AUGUST Calendar DECEMBER Day FEBRUARY FRIDAY HTMLCalendar IllegalMonthError IllegalWeekdayError '
+        'JANUARY JULY JUNE MARCH MAY MONDAY Month NOVEMBER OCTOBER SATURDAY SEPTEMBER SUNDAY THURSDAY TUESDAY '
+        'TextCalendar WEDNESDAY calendar day_abbr day_name firstweekday isleap leapdays month month_abbr '
+        'month_name monthcalendar monthrange prcal prmonth timegm weekday weekheader'
+    ),
+    'base64': _names(
+        'a85decode a85encode b16decode b16encode b32decode b32encode b32hexdecode b32hexencode b64decode b64encode '
+        'b85decode b85encode decode decodebytes encode encodebytes standard_b64decode standard_b64encode '
+        'urlsafe_b64decode urlsafe_b64encode z85decode z85encode'
+    ),
+    'hashlib': _names(
+        'algorithms_available algorithms_guaranteed blake2b blake2s file_digest md5 new pbkdf2_hmac scrypt sha1 '
+        'sha224 sha256 sha384 sha3_224 sha3_256 sha3_384 sha3_512 sha512 shake_128 shake_256'
+    ),
+    'hmac': _names('HMAC compare_digest digest digest_size new'),
+    'struct': _names('Struct calcsize error iter_unpack pack pack_into unpack unpack_from'),
+    'difflib': _names(
+        'Differ HtmlDiff IS_CHARACTER_JUNK IS_LINE_JUNK Match SequenceMatcher context_diff diff_bytes '
+        'get_close_matches ndiff restore unified_diff'
+    ),
+    'pprint': _names('PrettyPrinter isreadable isrecursive pformat pp pprint saferepr'),
+    'bisect': _names('bisect bisect_left bisect_right insort insort_left insort_right'),
+    'heapq': _names('heapify heappop heappush heappushpop heapreplace merge nlargest nsmallest'),
+    'array': _names('ArrayType array typecodes'),
+    'numbers': _names('Complex Integral Number Rational Real'),
+    'unicodedata': _names(
+        'UCD bidirectional category combining decimal decomposition digit east_asian_width is_normalized lookup '
+        'mirrored name normalize numeric ucd_3_2_0 unidata_version'
+    ),
+}
+
+_BUILTINS_DICT = vars(builtins)
+
+
 # ── Extra builtins added on top of RestrictedPython's safe_builtins ───────
 # safe_builtins is intentionally minimal (no dict, list, enumerate, etc.).
 # These are non-dangerous builtins agents need for everyday data work.
@@ -156,9 +310,47 @@ _INPLACE_OPS = {
 }
 
 
-def _guarded_getitem(obj: Any, key: Any) -> Any:
-    """Allow subscript access — RestrictedPython requires this guard."""
-    return obj[key]
+def _import_allowed(name: str, granted: FrozenSet[str]) -> bool:
+    """Whether the script may import *name*: a default module, a listed submodule, or a call's extra module."""
+    return name in _MODULE_NAMES or name.split('.')[0] in granted
+
+
+def _module_allowed(module: ModuleType, granted: FrozenSet[str], parent: Any = None, attr: str = '') -> bool:
+    """Whether *module* is one the script may import itself (reached as *parent*.*attr*, when given)."""
+    if module is builtins:
+        return False
+    name = getattr(module, '__name__', None)
+    if isinstance(name, str) and sys.modules.get(name) is module and _import_allowed(name, granted):
+        return True
+    # A submodule a module carries under another name (os.path), when that dotted name is allowed
+    if isinstance(parent, ModuleType):
+        alias = f'{getattr(parent, "__name__", "")}.{attr}'
+        return sys.modules.get(alias) is module and _import_allowed(alias, granted)
+    return False
+
+
+def _checked(value: Any, granted: FrozenSet[str], error: type, parent: Any = None, attr: str = '') -> Any:
+    """Return *value*, or raise *error* when it is the builtins or a module the script may not import."""
+    if value is builtins or value is _BUILTINS_DICT:
+        raise error('The builtins are not available in the sandbox')
+    if isinstance(value, ModuleType) and not _module_allowed(value, granted, parent, attr):
+        raise error(f"Module '{getattr(value, '__name__', '?')}' is not available in the sandbox")
+    return value
+
+
+def _guarded_getattr(obj: Any, name: str, default: Any = None, *, granted: FrozenSet[str] = frozenset()) -> Any:
+    """RestrictedPython's attribute guard, plus each default module's name list and the module/builtins check."""
+    if isinstance(obj, ModuleType):
+        allowed = _MODULE_NAMES.get(getattr(obj, '__name__', None))
+        if allowed is not None and name not in allowed:
+            raise AttributeError(f"'{obj.__name__}.{name}' is not available in the sandbox")
+        return _checked(safer_getattr(obj, name, default), granted, AttributeError, obj, name)
+    return _checked(safer_getattr(obj, name, default), granted, AttributeError)
+
+
+def _guarded_getitem(obj: Any, key: Any, *, granted: FrozenSet[str] = frozenset()) -> Any:
+    """Subscript access (RestrictedPython requires this guard), with the module/builtins check on the item."""
+    return _checked(obj[key], granted, KeyError)
 
 
 # warnings.catch_warnings() swaps the interpreter-GLOBAL filter list, so two
@@ -224,6 +416,8 @@ def execute_sandboxed(
     # engine container's own access, not the user's.
     shared_host = is_shared_host()
     allowlist = _DEFAULT_ALLOWED_MODULES | (set() if shared_host else (allowed_modules or set()))
+    # A call's extra modules: no name list, but still no module they hold that is not itself allowed
+    granted = frozenset(allowlist - _DEFAULT_ALLOWED_MODULES)
 
     # ── 1. Build safe builtins ─────────────────────────────────────────
     # RestrictedPython's safe_builtins is very minimal — it omits common
@@ -238,21 +432,34 @@ def execute_sandboxed(
     # ── 2. Inject allowlist-only __import__ ────────────────────────────
     original_import = __builtins__.__import__ if hasattr(__builtins__, '__import__') else __import__
 
-    def restricted_import(name: str, *args: Any, **kwargs: Any) -> Any:
+    def restricted_import(
+        name: str, globals_: Any = None, locals_: Any = None, fromlist: Any = (), level: int = 0
+    ) -> Any:
         top_level = name.split('.')[0]
-        if top_level not in allowlist:
+        if level or top_level == 'builtins' or not _import_allowed(name, granted):
             where = ' on RocketRide Cloud' if shared_host else ''
             raise ImportError(
                 f"Import of '{name}' is not allowed{where}. Allowed modules: {', '.join(sorted(allowlist))}"
             )
+        # ``from <default module> import <name>``: the name must be on the module's list (or a listed submodule)
+        listed = _MODULE_NAMES.get(name)
+        for item in fromlist or ():
+            if listed is not None and item not in listed and f'{name}.{item}' not in _MODULE_NAMES:
+                raise ImportError(f"'{item}' cannot be imported from '{name}' in the sandbox")
         try:
-            return original_import(name, *args, **kwargs)
+            module = original_import(name, globals_, locals_, fromlist, level)
         except ModuleNotFoundError:
             # Module is allowed but not installed — auto-install via pip
             if top_level not in _DEFAULT_ALLOWED_MODULES:
                 _pip_install(top_level)
-                return original_import(name, *args, **kwargs)
-            raise
+                module = original_import(name, globals_, locals_, fromlist, level)
+            else:
+                raise
+        # Each imported name goes through the same module/builtins check as an attribute
+        for item in fromlist or ():
+            if hasattr(module, item):
+                _checked(getattr(module, item), granted, ImportError, module, item)
+        return module
 
     sandbox_builtins['__import__'] = restricted_import
 
@@ -261,8 +468,8 @@ def execute_sandboxed(
     # After execution, the collected output is in the ``printed`` variable.
     sandbox_globals: Dict[str, Any] = {
         '__builtins__': sandbox_builtins,
-        '_getattr_': safer_getattr,
-        '_getitem_': _guarded_getitem,
+        '_getattr_': functools.partial(_guarded_getattr, granted=granted),
+        '_getitem_': functools.partial(_guarded_getitem, granted=granted),
         '_getiter_': default_guarded_getiter,
         '_iter_unpack_sequence_': guarded_unpack_sequence,
         '_write_': full_write_guard,

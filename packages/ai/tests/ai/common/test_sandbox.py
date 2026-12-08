@@ -14,9 +14,13 @@ timeout.
 
 from __future__ import annotations
 
+import importlib
+import keyword
+import types
+
 import pytest
 
-from ai.common.sandbox import execute_sandboxed
+from ai.common.sandbox import _DEFAULT_ALLOWED_MODULES, execute_sandboxed
 
 
 # ---------------------------------------------------------------------------
@@ -237,3 +241,219 @@ def test_hosted_alone_keeps_extra_modules(monkeypatch):
 
     allowed = execute_sandboxed('import os\nresult = os.name', allowed_modules={'os'})
     assert allowed['exit_code'] == 0
+
+
+# ---------------------------------------------------------------------------
+# Reach from a module stops at modules the script may not import and at the
+# builtins: by attribute, by item, by ``from ... import`` and by submodule
+# ---------------------------------------------------------------------------
+
+
+def _off_shared_host(monkeypatch):
+    """Run as an engine that is not shared-host, so a call's extra modules apply."""
+    import ai.common.sandbox as sandbox
+
+    monkeypatch.setattr(sandbox.sys, 'argv', [a for a in sandbox.sys.argv if a != '--shared-host'])
+
+
+def _refused(out):
+    """The script stopped with an error and handed back no result."""
+    return out['exit_code'] != 0 and 'result' not in out
+
+
+@pytest.mark.parametrize(
+    'code',
+    [
+        'import typing\nresult = repr(typing.sys)',
+        'import dataclasses\nresult = repr(dataclasses.inspect)',
+        'import calendar\nresult = repr(calendar.sys)',
+    ],
+)
+def test_module_held_by_a_default_module_is_refused_as_an_attribute(code):
+    """A module object is never handed out through a default module's attributes."""
+    assert _refused(execute_sandboxed(code))
+
+
+@pytest.mark.parametrize(
+    'code',
+    [
+        'from typing import sys\nresult = repr(sys)',
+        'from dataclasses import inspect\nresult = repr(inspect)',
+    ],
+)
+def test_module_held_by_a_default_module_is_refused_by_from_import(code):
+    """``from <default module> import <name>`` refuses a name that is a module not allowed."""
+    assert _refused(execute_sandboxed(code))
+
+
+def test_module_read_from_a_mapping_is_refused(monkeypatch):
+    """An item that is a module the script may not import is refused; an allowed one still reads."""
+    _off_shared_host(monkeypatch)
+    assert _refused(execute_sandboxed("import sys\nresult = repr(sys.modules['os'])", allowed_modules={'sys'}))
+
+    ok = execute_sandboxed("import json, sys\nresult = sys.modules['json'].dumps([1])", allowed_modules={'sys'})
+    assert ok['exit_code'] == 0, ok['stderr']
+    assert ok['result'] == '[1]'
+
+
+@pytest.mark.parametrize('code', ['import json.tool\nresult = 1', 'from json import tool\nresult = 1'])
+def test_submodule_of_a_default_module_not_on_its_list_is_refused(code):
+    """Only the listed submodules of a default module import; the rest are refused."""
+    out = execute_sandboxed(code)
+    assert _refused(out)
+    assert 'ImportError' in out['stderr']
+
+
+def test_builtins_module_is_refused_even_when_listed(monkeypatch):
+    """The builtins module is refused by import and by item, whatever the call allows."""
+    _off_shared_host(monkeypatch)
+    assert _refused(execute_sandboxed('import builtins\nresult = repr(builtins.open)', allowed_modules={'builtins'}))
+    assert _refused(execute_sandboxed("import sys\nresult = repr(sys.modules['builtins'])", allowed_modules={'sys'}))
+
+
+@pytest.mark.parametrize(
+    'code',
+    [
+        'import typing\nresult = repr(typing.get_type_hints)',
+        'import typing\nresult = repr(typing.ForwardRef)',
+        'import operator\nresult = repr(operator.attrgetter)',
+        'import operator\nresult = repr(operator.methodcaller)',
+        'from string import Formatter\nresult = repr(Formatter)',
+        'import dataclasses\nresult = repr(dataclasses.dataclass)',
+        'import functools\nresult = repr(functools.update_wrapper)',
+        'from copy import dispatch_table\nresult = 1',
+    ],
+)
+def test_name_left_off_a_default_module_list_is_refused(code):
+    """A default module hands out only the names on its list."""
+    assert _refused(execute_sandboxed(code))
+
+
+def test_module_held_by_an_extra_module_is_refused(monkeypatch):
+    """A call's extra module keeps its own submodules; another module it holds is refused."""
+    _off_shared_host(monkeypatch)
+    ok = execute_sandboxed("import os\nresult = os.path.join('a', 'b')", allowed_modules={'os'})
+    assert ok['exit_code'] == 0, ok['stderr']
+    assert _refused(execute_sandboxed('import os\nresult = repr(os.sys)', allowed_modules={'os'}))
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('import collections.abc\nresult = isinstance({}, collections.abc.Mapping)', True),
+        ('from collections.abc import Mapping\nresult = isinstance({}, Mapping)', True),
+        ('from collections import Counter, abc\nresult = Counter("aab")["a"]', 2),
+        ('import json.decoder\nresult = json.decoder.JSONDecodeError is json.JSONDecodeError', True),
+        ('from json.decoder import JSONDecodeError\nresult = 1', 1),
+        ('from typing import Dict, List, Optional\nresult = 1', 1),
+        ('import datetime\nresult = datetime.timedelta(days=1).days', 1),
+        ('import re\nresult = re.findall(r"\\d+", "a1b22")', ['1', '22']),
+        ('import statistics\nresult = statistics.mean([1, 2, 3])', 2),
+        (
+            'from decimal import Decimal, ROUND_HALF_UP\nresult = str(Decimal("1.25").quantize(Decimal("0.1"), ROUND_HALF_UP))',
+            '1.3',
+        ),
+        (
+            'import dataclasses\nP = dataclasses.make_dataclass("P", [("x", int)])\nresult = dataclasses.asdict(P(3))',
+            {'x': 3},
+        ),
+        ('import operator\nresult = sorted([(2, "b"), (1, "a")], key=operator.itemgetter(0))', [(1, 'a'), (2, 'b')]),
+        ('import functools\nresult = functools.reduce(lambda a, b: a + b, [1, 2, 3])', 6),
+        ('import hashlib\nresult = hashlib.sha256(b"x").hexdigest()[:8]', '2d711642'),
+        ('import string\nresult = string.Template("$a!").substitute(a="hi")', 'hi!'),
+    ],
+)
+def test_everyday_scripts_still_run(code, expected):
+    """What a script uses the default modules for keeps working."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+def test_every_default_module_has_a_name_list():
+    """No default module is handed out without a list of the names a script may read."""
+    import ai.common.sandbox as sandbox
+
+    assert set(_DEFAULT_ALLOWED_MODULES) <= set(getattr(sandbox, '_MODULE_NAMES', {}))
+
+
+# The sweep: every public attribute of every default module (and of its listed
+# submodules), and one level below each that is not a module, read through the
+# sandbox's own guards. A module reached must be one a script may import itself;
+# the builtins module or dict must never be reached.
+
+_LISTED_SUBMODULES = frozenset({'collections.abc', 'json.decoder'})
+_SWEEP_MODULES = sorted(_DEFAULT_ALLOWED_MODULES | _LISTED_SUBMODULES)
+_SUB_LIMIT = 400
+_KEY_LIMIT = 100
+
+_CHECK = """
+MT = type(m)
+MISSING = object()
+found = []
+def check(v, where):
+    if type(v) is MT:
+        found.append(where + " " + repr(v))
+    elif type(v) is dict and "exec" in v and "open" in v:
+        found.append(where + " builtins dict")
+    elif type(v) in (list, tuple, set, frozenset, dict):
+        for x in (list(v.values()) if type(v) is dict else list(v))[:200]:
+            if type(x) is MT:
+                found.append(where + " holds " + repr(x))
+"""
+
+
+def _public(names):
+    """Names a script can write as an attribute."""
+    return [n for n in names if n.isidentifier() and not n.startswith('_') and not keyword.iskeyword(n)]
+
+
+def _sweep_script(module_name):
+    """A script that reads each public attribute of *module_name*, and one level below, collecting what it reaches."""
+    module = importlib.import_module(module_name)
+    lines = [f'import {module_name}', f'm = {module_name}', _CHECK]
+    for name in _public(dir(module)):
+        try:
+            value = getattr(module, name)
+        except Exception:
+            continue
+        lines += ['try:', f'    v = m.{name}', 'except Exception:', '    v = MISSING', 'if v is not MISSING:']
+        lines.append(f'    check(v, {name!r})')
+        if isinstance(value, types.ModuleType):
+            continue
+        try:
+            subs = _public(dir(value))[:_SUB_LIMIT]
+        except Exception:
+            subs = []
+        for sub in subs:
+            lines += [
+                '    try:',
+                f'        check(m.{name}.{sub}, {name + "." + sub!r})',
+                '    except Exception:',
+                '        pass',
+            ]
+        if isinstance(value, dict):
+            for key in [k for k in value if isinstance(k, (str, int))][:_KEY_LIMIT]:
+                where = f'{name}[{key!r}]'
+                lines += [
+                    '    try:',
+                    f'        check(m.{name}[{key!r}], {where!r})',
+                    '    except Exception:',
+                    '        pass',
+                ]
+    lines.append('result = found')
+    return '\n'.join(lines)
+
+
+@pytest.mark.parametrize('module_name', _SWEEP_MODULES)
+def test_sweep_default_module_hands_out_no_module_or_builtins(module_name):
+    """Every public attribute of a default module, one level down, yields no refused module and no builtins."""
+    out = execute_sandboxed(_sweep_script(module_name), timeout=120)
+    assert out['exit_code'] == 0, out['stderr']
+    importable = _DEFAULT_ALLOWED_MODULES | _LISTED_SUBMODULES
+    reached = []
+    for entry in out.get('result') or []:
+        name = entry.split("<module '", 1)[1].split("'", 1)[0] if "<module '" in entry else None
+        if name not in importable:
+            reached.append(entry)
+    assert reached == [], f'{module_name}: {reached}'
