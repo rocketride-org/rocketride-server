@@ -92,6 +92,19 @@ whatever `RR_SUBPROCESS_ENV` says:
   task simply does not get it. The task gets
   `HF_HUB_DISABLE_IMPLICIT_TOKEN=1`, so the Hugging Face library attaches no
   token it finds by itself to its downloads
+- the engine's home does not pass: none of its `HOME`, `USERPROFILE`,
+  `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA` or `XDG_*` values, by
+  default or by any `RR_SUBPROCESS_ENV` entry. Each engine launch gets a fresh,
+  empty home folder of its own in the system temp folder instead, with `HOME`,
+  `USERPROFILE`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and
+  `XDG_STATE_HOME` (and on Windows `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and
+  `HOMEPATH`) pointing into it, and the folder is removed when the launch
+  ends. A cache that defaults to the home (`~/.cache`) therefore starts empty
+  on every launch: point it at a shared folder with its own variable
+  (`HF_HOME`, `TORCH_HOME`, `UV_CACHE_DIR`, `NLTK_DATA`, ...), which still
+  passes. This keeps a task from being told where the engine account's home
+  is; keeping it from reading that home by its path is the host's file
+  permissions' job
 - an `RR_SUBPROCESS_ENV` prefix that would have to be narrowed (a bare `*`,
   or a prefix such as `AWS_*`, `A*`, `RR_*`, `HF_*` or `AWS_S3_*` that covers
   or falls inside a variable or family it never passes) is refused: the
