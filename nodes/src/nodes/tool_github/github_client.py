@@ -541,6 +541,14 @@ def _secret_pattern(secrets: frozenset[str]) -> re.Pattern[str]:
     """One compiled alternation of every secret.
 
     Longest first, so a secret that contains another is replaced whole.
+
+    Compiling this leaves a copy of the pattern's text -- which for an alternation of
+    secrets is the secrets -- in the regular expression library's own cache, keyed by that
+    text, for as long as that cache keeps it. Nothing a node owns can reach it; the only
+    call that empties it is ``re.purge()``, which would discard every compiled pattern in
+    the engine and is not a node's to make. So this is called only where the saving pays
+    for that: once per secret set of a caller that is scrubbing whole trees. A caller with
+    no store compiles nothing and goes through ``_redact_one_by_one`` instead.
     """
     ordered = sorted(secrets, key=lambda secret: (-len(secret), secret))
     return re.compile('|'.join(re.escape(secret) for secret in ordered))
@@ -557,6 +565,18 @@ class Redactor:
     deliberately NOT a module-level cache: a cache in module scope is shared by every
     caller in the engine process, so two controls' secret sets sit in one place and either
     one's end empties the other's.
+
+    What this store does and does not hold, exactly, because the difference matters to a
+    reader checking where a secret can be found. The store is this caller's alone: no
+    other caller reads it, and ``endGlobal`` empties it. What it holds is the compiled
+    patterns, keyed by the caller's own secret sets. What it does NOT control is the copy
+    the regular expression library keeps: compiling an alternation of secrets puts that
+    alternation's text into a cache belonging to the process, and emptying this store does
+    not remove it -- see ``_secret_pattern``. So a secret this caller compiled a pattern
+    for is out of this node's reach while that library cache keeps it, bounded by that
+    cache's own size and read by nothing outside the library. Making the stronger claim
+    true needs a multi-pattern matcher of our own, which would compile no secret into any
+    pattern text at all; that belongs in ``ai.common``, not here.
     """
 
     #: How many secret sets of one caller are kept; past it the oldest goes.
@@ -587,7 +607,13 @@ class Redactor:
             return found
 
     def clear(self) -> None:
-        """Forget every pattern, and with them the secret sets they were built from."""
+        """Drop this caller's compiled patterns and the secret sets they are keyed by.
+
+        That is the whole of what this store holds. It is not a promise that the secrets
+        are gone from the process: the regular expression library still holds the text of
+        every pattern compiled here, which is those secrets, until its own cache evicts
+        them. See ``_secret_pattern``.
+        """
         with self._lock:
             self._patterns.clear()
 

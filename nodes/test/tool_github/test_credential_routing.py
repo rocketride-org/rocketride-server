@@ -1133,3 +1133,41 @@ def test_a_redaction_without_a_store_holds_nothing_anywhere():
         github_client.redact_result({'m': 'ghs_another_secret'}, ('ghs_another_secret',))
         held = ' '.join(str(key) for key in getattr(re, '_cache', {}))
         assert 'ghs_another_secret' not in held
+
+
+def test_a_store_releases_its_own_patterns_and_not_the_librarys_copy():
+    """What a store's end does and does not reach, asserted as it is rather than as wanted.
+
+    The store is the caller's own and ``clear()`` empties it. The text of every pattern
+    compiled through it stays in the regular expression library's cache, which is the
+    process's and which no node can empty, and that text is the secrets. The docstrings on
+    ``Redactor`` and ``_secret_pattern`` say so; this holds them to it, and will fail -- to
+    be rewritten, not deleted -- the day a matcher that compiles no secret replaces this.
+    """
+    import re
+
+    from ._stubs import scoped_stubs
+
+    with scoped_stubs():
+        from tool_github import github_client
+
+        if not isinstance(getattr(re, '_cache', None), dict):
+            pytest.skip('this build of the library keeps no readable cache to assert about')
+
+        re.purge()
+        store = github_client.Redactor()
+        assert github_client.redact_result({'m': 'ghs_through_a_store'}, ('ghs_through_a_store',), store) == {
+            'm': '[REDACTED]'
+        }
+        assert len(store) == 1
+
+        store.clear()
+        assert len(store) == 0, "the caller's own patterns are gone"
+
+        held = ' '.join(str(key) for key in re._cache)
+        assert 'ghs_through_a_store' in held, 'the library still holds the text, and clear() cannot reach it'
+
+        # Only re.purge() reaches it, which is why no node calls it: it would discard every
+        # compiled pattern in the engine, not just this node's.
+        re.purge()
+        assert 'ghs_through_a_store' not in ' '.join(str(key) for key in re._cache)
