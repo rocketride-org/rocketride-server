@@ -74,6 +74,35 @@ def _engine_holding(section):
     return SimpleNamespace(launchEgress=lambda: None if section is None else dict(section))
 
 
+def test_the_launch_lines_section_gives_the_gateway_and_no_file_is_needed(monkeypatch, tmp_path):
+    """The engine's in-memory section is used: the task file is not even there.
+
+    Today: ``_node_gateway`` reads only the file; with none it returns None.
+    """
+    monkeypatch.setattr(data_server, 'engLib', _engine_holding(SECTION))
+
+    gateway = _node_gateway(['node.py', str(tmp_path / 'gone.json'), '--data_port=5'])
+
+    assert isinstance(gateway, NodeGateway)
+
+
+def test_the_launch_lines_section_wins_over_the_files_addresses(monkeypatch, task_file):
+    """The file of a launch with a line has no token; the gateway is the line's, token included.
+
+    Today: the file's section has no token, so ``from_task`` refuses it
+    (warned) and there is no gateway.
+    """
+    monkeypatch.setattr(data_server, 'engLib', _engine_holding(SECTION))
+    warned = []
+    monkeypatch.setattr(data_server, 'warning', lambda *args: warned.append(' '.join(map(str, args))))
+
+    # The file alone gives no gateway (it expects a line and has no token), so a
+    # gateway with nothing warned can only have been built from the line
+    gateway = _node_gateway(['node.py', task_file(egress=ADDRESSES, launchLine=1)])
+
+    assert isinstance(gateway, NodeGateway) and warned == []
+
+
 def test_a_file_that_expects_a_line_the_engine_does_not_hold_gives_no_gateway_quietly(monkeypatch, task_file):
     """No line held and the file says one is due: no gateway (the engine refuses the task at load), no warning.
 
