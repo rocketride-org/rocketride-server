@@ -47,7 +47,12 @@ def _sent(client):
 
 
 def _client(**kwargs):
-    """An openai client on a local address, which the mock transport answers for."""
+    """An openai client on a local address, which the mock transport answers for.
+
+    Its HTTP client reads no proxy from the test's environment, so no proxy mount is chosen ahead
+    of the mock transport.
+    """
+    kwargs.setdefault('http_client', httpx.Client(trust_env=False))
     return openai.OpenAI(api_key=KEY, base_url='http://127.0.0.1:9/v1', **kwargs)
 
 
@@ -100,6 +105,21 @@ def test_a_client_that_keeps_no_custom_headers_is_refused(monkeypatch):
 
     with pytest.raises(AttributeError, match='keeps no custom headers'):
         openai_ignores_the_environment(client)
+
+
+def test_a_langchain_object_whose_clients_are_not_where_expected_is_refused():
+    """If LangChain stops keeping its openai clients where the helper looks, the helper raises rather than skip them."""
+    chat_models = pytest.importorskip('langchain_openai.chat_models.base')
+
+    class _Moved(chat_models.BaseChatOpenAI):
+        """A LangChain OpenAI chat whose clients are kept under other names."""
+
+    chat = _Moved(model='gpt-4o', api_key=KEY, base_url='http://127.0.0.1:9/v1')
+    for name in ('root_client', 'root_async_client', 'client', 'async_client'):
+        object.__setattr__(chat, name, None)
+
+    with pytest.raises(AttributeError, match='exposes no openai client'):
+        openai_ignores_the_environment(chat)
 
 
 def test_anything_without_an_openai_client_is_left_as_it_is():

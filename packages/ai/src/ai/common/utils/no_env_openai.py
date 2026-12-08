@@ -69,6 +69,8 @@ def _hold(client: Any, headers: Mapping[str, str]) -> None:
         raise AttributeError(f'{type(client).__name__} keeps no custom headers where expected; the openai SDK changed')
     client.organization = None
     client.project = None
+    # OPENAI_ADMIN_KEY lands here from the environment; the node's connection names no admin key
+    client.admin_api_key = None
     client._custom_headers = dict(headers)
 
 
@@ -103,7 +105,8 @@ def openai_ignores_the_environment(target: Any, default_headers: Optional[Mappin
 
     Raises:
         AttributeError: The openai SDK keeps its custom headers somewhere else,
-            so the client cannot be held and must not be used.
+            or a LangChain OpenAI object holds no openai client where this
+            looks, so it cannot be held and must not be used.
     """
     try:
         # The classes from the module that defines them: a stand-in put on the package's name is not one
@@ -124,6 +127,27 @@ def openai_ignores_the_environment(target: Any, default_headers: Optional[Mappin
         if client is not None and id(client) not in held:
             _hold(client, headers)
             held.add(id(client))
+    if not held and _is_langchain_openai(target):
+        # A LangChain OpenAI object whose clients are not where this looks: fail rather than send the environment's
+        raise AttributeError(f'{type(target).__name__} exposes no openai client where expected; LangChain changed')
     if held and getattr(target, 'openai_organization', None) is not None:
         target.openai_organization = None
     return target
+
+
+def _is_langchain_openai(target: Any) -> bool:
+    """Whether ``target`` is one of LangChain's OpenAI classes (chat, embeddings, and their subclasses such as ChatXAI)."""
+    kinds = []
+    try:
+        from langchain_openai.chat_models.base import BaseChatOpenAI
+
+        kinds.append(BaseChatOpenAI)
+    except ImportError:
+        pass
+    try:
+        from langchain_openai.embeddings.base import OpenAIEmbeddings
+
+        kinds.append(OpenAIEmbeddings)
+    except ImportError:
+        pass
+    return bool(kinds) and isinstance(target, tuple(kinds))

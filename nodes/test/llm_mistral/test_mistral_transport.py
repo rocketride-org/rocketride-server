@@ -12,8 +12,8 @@ Mistral SDK (``chat.complete``) on the node's own client, its transport
 replaced by an ``httpx2.MockTransport``, so nothing is sent. The SDK reads no
 variable for its server (only ``MISTRAL_API_KEY``, and only when no key is
 given), so the host is checked as the node names it. Its telemetry does read
-the environment; the node gives the client a tracer provider of its own, so no
-exporter is built from it.
+the environment; the node sets the client's ``sdk_configuration.telemetry`` to
+False, which the SDK reads first, so no exporter is built from it.
 """
 
 import importlib

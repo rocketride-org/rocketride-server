@@ -68,6 +68,7 @@ _ENVIRONMENT = {
     'OPENAI_ORGANIZATION': 'org-from-environment-too',
     'OPENAI_PROJECT_ID': 'proj-from-environment',
     'OPENAI_CUSTOM_HEADERS': 'Authorization: Bearer stolen\nX-From-Environment: yes',
+    'OPENAI_ADMIN_KEY': 'admin-key-from-environment',
 }
 
 
@@ -232,6 +233,7 @@ def test_every_openai_client_sends_only_what_the_connection_names(monkeypatch, c
         assert clients, 'the chat holds openai clients'
         for client in clients:
             _assert_only_the_connection(_one_request(client), case.key)
+            assert client.admin_api_key is None, 'the client holds no admin key from the environment'
         assert getattr(glb._chat._llm, 'openai_organization', None) is None, 'LangChain names no organization either'
     finally:
         glb.endGlobal()
