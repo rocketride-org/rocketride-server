@@ -50,9 +50,30 @@ a second call in wave 2, and then answers.
 | Setting | What it does |
 | --- | --- |
 | `max_waves` | Caps the number of waves (default 10, from 1 to 50). When the cap is reached, the agent writes a best-effort answer from what it has, and the run stops with the reason `max_waves`. A tool call that ran past its time limit still holds the run until it returns, so a tool that never returns keeps the answer from reaching the caller. |
-| `verify_tool` | Names a connected tool that checks the work, such as a test runner. The agent must call it after its last change, and it cannot finish with the reason `done` until that check has run without failing. A check fails when the call errors or its result reports a failure the agent recognizes, such as `ok: false`, a non-zero `exit_code` or, for `tool_python`, a failed `assert`; a field such as `valid: false` is only data for the agent to read. If the check tool can also change things, such as a command runner, set `verify_args` to the check's exact arguments; otherwise every call to that tool counts as a check. A run that calls only the check may finish with `done` after a failing check. If `max_waves` is reached first, it still answers, with the reason `max_waves`, so check the stop reason. |
+| `verify_tool` | Names a connected tool that checks the work, such as a test runner. The agent cannot finish with the reason `done` until that check has passed after its last change; see [The check tool](#the-check-tool). |
 | `require_tool_call` | Refuses an answer unless the agent called at least one real tool, so an answer cannot come from the model alone. |
 | `instructions` | Rules added to every planning step. |
+
+### The check tool
+
+With `verify_tool` set, the agent must call the check after its last change,
+and it cannot finish with the reason `done` until that check has run without
+failing. Every call to another tool counts as a change, so a check that passed
+before a later change no longer counts.
+
+A check fails when the call errors or its result reports a failure the agent
+recognizes, such as `ok: false`, a non-zero `exit_code` or, for `tool_python`, a
+failed `assert`. A result that only describes a problem in text, or a field such
+as `valid: false`, is data for the agent to read, not a failed check.
+
+If the check tool can also change things, such as a command runner, set
+`verify_args` to the check's exact arguments as JSON text; otherwise every call
+to that tool counts as a check.
+
+The rule does not guarantee that every problem was fixed. A run that calls only
+the check may finish with `done` after a failing check. If `max_waves` is
+reached first, the agent still answers, with the reason `max_waves`. Read the
+check result and the stop reason (see [Watch the agent work](#watch-the-agent-work)).
 
 ## When something fails
 
@@ -84,8 +105,8 @@ loop with its own LLM, memory and tools, then returns its answer.
 ]
 ```
 
-(Each agent also needs its own LLM and memory nodes, wired to it with
-`control`.)
+(Each `agent_rocketride` also needs an LLM and a memory node, wired to it with
+`control`. They can be its own, or shared with other agents.)
 
 - Handoffs nest: a sub-agent can have sub-agents of its own.
 - The agent that receives questions on a data lane cannot also be another
@@ -140,15 +161,21 @@ An agent can also manage its own long-term memory through a tool. Attach
 live:
 
 ```json
-{ "id": "agent_1", "provider": "agent_rocketride",
-  "config": { "instructions": ["Your long-term memory is the file memory/notes.md. At the start of every question, read it if it exists. When the user asks you to remember something, add it to that file."] },
-  "input": [{ "lane": "questions", "from": "chat_1" }] },
-{ "id": "fs_1", "provider": "tool_filesystem",
-  "config": { "pathWhitelist": [{ "whitelistPattern": "^memory/" }] },
-  "control": [{ "classType": "tool", "from": "agent_1" }] }
+[
+  { "id": "agent_1", "provider": "agent_rocketride",
+    "config": { "instructions": ["Your long-term memory is the file memory/notes.md. At the start of every question, read it if it exists. When the user asks you to remember something, add it to that file."] },
+    "input": [{ "lane": "questions", "from": "chat_1" }] },
+  { "id": "fs_1", "provider": "tool_filesystem",
+    "config": { "pathWhitelist": [{ "whitelistPattern": "^memory/" }] },
+    "control": [{ "classType": "tool", "from": "agent_1" }] }
+]
 ```
 
-The `pathWhitelist` limits the paths the agent can read and write to `memory/`.
+The `pathWhitelist` refuses any call whose path does not start with `memory/`,
+and the store refuses paths with `..`. It checks the path the agent names, not
+where the file really is: the agent cannot create links, but a symbolic link
+that someone with access to the server places under `memory/` is followed. Do
+not treat it as a sandbox.
 Listing with no path still shows the top level of the node storage folder,
 where other nodes keep files too; add `"allowList": false` to `fs_1` if the
 agent must not see it.

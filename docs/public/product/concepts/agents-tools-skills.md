@@ -73,7 +73,7 @@ earlier messages with each question as history. See
 
 Only `agent_rocketride` has a memory port. Do not wire memory to the other
 agent nodes. What each framework node does and where it stops:
-[CrewAI and LlamaIndex nodes](/guides/framework-agents).
+[Framework agent nodes](/guides/framework-agents).
 
 ## Multi-agent pipelines
 

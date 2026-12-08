@@ -75,7 +75,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Real output, answering `y` and then `n`:
+Illustrative output, answering `y` and then `n` (the model's wording can differ):
 
 ```text
 Proposed: {"action": "issue_refund", "amount_usd": 45, "order_id": "A-1001", "reason": "Order arrived damaged"}
@@ -98,9 +98,11 @@ does not need it. A pipeline started with `use()` stops by itself after its idle
 With native tool calling, the model's tool calls come back to your code before
 anything runs. Your code asks the person, runs the tool or answers with an
 error to reject it, and sends the result back. The loop is described under
-[Native tool calling](/clients/python/chat#native-tool-calling). It needs an
-engine that includes native tool calling; an engine without it answers as plain
-text, so check the version your engine runs.
+[Native tool calling](/clients/python/chat#native-tool-calling). Only the
+Anthropic, OpenAI and OpenAI-Compatible LLM nodes support it; any other LLM node
+answers with the error code `tools_unsupported`. It also needs an engine that
+includes native tool calling; an engine without it answers as plain text, so
+check the version your engine runs.
 
 ## 3. Approval in a workflow tool
 
@@ -120,7 +122,7 @@ check on its own loop (see [How agents run](/concepts/how-agents-run)):
 
 | Setting | Effect |
 | --- | --- |
-| `verify_tool` | Names a connected tool that checks the work. After any other tool call, the agent must call it again until it does not fail before it may finish with `done`; a run that calls only the check may finish with `done` after a failing check and report what it found, so read the check result too; a check fails when the call errors or reports failure (for `tool_python`, a failed assert). At `max_waves` it still answers. |
+| `verify_tool` | Names a connected tool that checks the work. The agent cannot finish with `done` until the check has passed after its last change, but it still answers at `max_waves`. What counts as a failed check, and what the rule does not guarantee, is under [The check tool](/concepts/how-agents-run#the-check-tool). |
 | `verify_args` | The exact arguments of the check, as JSON text. Set it when the check tool can also change things, such as a code runner. |
 | `require_tool_call` | Refuses an answer from a run that called no real tool. |
 | `max_waves` | The most rounds the agent may take. At the limit it writes a best-effort answer and stops with the reason `max_waves`. |
@@ -134,11 +136,10 @@ CHECKED = {
 ```
 
 Here `py_2` is a second `tool_python` node wired to the agent as a tool, and
-`py_1` does the work. Asked to compute 17 times 23, the agent called
-`py_1.execute`, then `py_2.execute`, then finished with the stop reason `done`.
-With `max_waves` set to 1 and a question that needs two rounds, it stopped after
-one with the stop reason `max_waves` and an answer that said the work was
-incomplete.
+`py_1` does the work. Asked to compute 17 times 23, the agent is expected to
+call `py_1.execute`, then `py_2.execute`, then finish with the stop reason
+`done`. With `max_waves` set to 1 and a question that needs two rounds, it stops
+after one with the stop reason `max_waves` and a best-effort answer.
 
 This check asserts a fixed fact, so it only shows the wiring; a real check reads
 what the work produced, such as running the tests of the code the agent changed.

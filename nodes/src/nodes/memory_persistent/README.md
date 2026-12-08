@@ -4,9 +4,10 @@ Experimental: a `Question` has no metadata field today, so no `session_id`
 reaches the node and it stores nothing. To continue a conversation, send the
 history with each question.
 
-A RocketRide filter node that carries session memory across pipeline work by
-`session_id`. Pick it when downstream nodes need prior session state; use
-`memory_internal` for temporary, instance-scoped agent scratch space.
+A RocketRide filter node designed to carry session memory across pipeline work
+by `session_id`. Do not pick it for conversation memory until questions can
+carry a `session_id`; use `memory_internal` for temporary, instance-scoped agent
+scratch space.
 
 ## About Redis
 
@@ -16,12 +17,13 @@ default backend keeps the same data in the node's state, which the server holds.
 
 ## What it does
 
-On the `questions` lane, the node resumes or creates the session named in
+Intended behavior, once a question can carry a `session_id` (today nothing is
+stored): on the `questions` lane, the node resumes or creates the session named in
 question metadata and attaches its stored values as `memory_context` before
 forwarding the question. On the `answers` lane, it writes the answer text to
 `last_answer`, increments `answer_count`, and forwards the answer unchanged.
-Choose it over `memory_internal` when this lane-based session context, a Redis
-backend, or configurable expiry is needed.
+Once that works, choose it over `memory_internal` when this lane-based session
+context, a Redis backend, or configurable expiry is needed.
 
 ## Lanes
 

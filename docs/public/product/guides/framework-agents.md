@@ -1,51 +1,68 @@
 ---
-title: CrewAI and LlamaIndex Nodes
+title: Framework Agent Nodes
 description: What the CrewAI, LangChain, LlamaIndex and Deep Agents nodes do inside a pipeline, what they do not do, and when to use them instead of the native agent.
 ---
 
-# CrewAI and LlamaIndex agents in a pipeline
+# Framework agent nodes
 
-RocketRide runs agents from other frameworks as nodes. A CrewAI or LlamaIndex
-agent becomes one component in a pipeline and uses the models and tools you
-connect to it. It does not import or run your existing CrewAI or LlamaIndex
-code.
+RocketRide runs agents from other frameworks as nodes. A CrewAI, LangChain,
+LlamaIndex or Deep Agents agent becomes one component in a pipeline and uses the
+models and tools you connect to it. It does not import or run your existing
+framework code.
 
 ## The agent nodes
 
 | Node | What runs inside | Memory port | Tools | Can be another agent's tool |
 | --- | --- | --- | --- | --- |
 | [`agent_rocketride`](/nodes/agent_rocketride) | RocketRide's own planning loop (waves) | Yes, required | Yes | Yes |
-| [`agent_crewai`](/nodes/agent_crewai) Agent | A one-agent CrewAI crew per question | No | Yes | Yes |
-| `agent_crewai` Manager | A hierarchical CrewAI crew built from connected Subagent nodes | No | Yes | Yes |
-| `agent_crewai` Subagent | A specialist the Manager builds; not runnable alone | No | Yes | No |
+| [`agent_crewai`](/nodes/agent_crewai) | A one-agent CrewAI crew per question | No | Yes | Yes |
+| `agent_crewai_manager` | A hierarchical CrewAI crew built from connected `agent_crewai_subagent` nodes | No | Yes | Yes |
+| `agent_crewai_subagent` | A specialist the Manager builds; not runnable alone | No | Yes | No |
 | [`agent_langchain`](/nodes/agent_langchain) | A LangChain agent loop | No | Yes | Yes |
 | [`agent_llamaindex`](/nodes/agent_llamaindex) | A LlamaIndex ReAct loop | No | Yes | Yes |
-| [`agent_deepagent`](/nodes/agent_deepagent) | A Deep Agents loop, with optional Subagent nodes | No | Yes | Yes |
+| [`agent_deepagent`](/nodes/agent_deepagent) | A Deep Agents loop, with optional `agent_deepagent_subagent` nodes | No | Yes | Yes |
+| `agent_deepagent_subagent` | A specialist the Deep Agent can delegate to; not runnable alone | No | Yes | No |
 
-Only `agent_rocketride` has a memory port. The other agents keep nothing
-between questions; see [How agents run](/concepts/how-agents-run).
+Only `agent_rocketride` has a memory port. No agent node keeps anything between
+questions. `agent_rocketride`'s memory holds tool results only while it answers
+one; see [How agents run](/concepts/how-agents-run).
 
 ## CrewAI
 
-- **Agent:** for each question it builds a one-agent crew and sends the result
-  to `answers`.
-- **Manager:** collects the Subagent nodes wired to it, builds a hierarchical
-  crew and returns the manager's final answer. It stops with an error if no
-  Subagent is connected.
-- **Subagent:** a specialist with its own role, goal, backstory, LLM and
-  tools. It is driven by the Manager, never by a question lane.
+CrewAI comes as three separate nodes: `agent_crewai`, `agent_crewai_manager` and
+`agent_crewai_subagent`.
+
+- **Agent (`agent_crewai`):** for each question it builds a one-agent crew and
+  sends the result to `answers`.
+- **Manager (`agent_crewai_manager`):** collects the Subagent nodes wired to
+  it and builds a hierarchical crew. The Manager's LLM then combines the
+  Subagents' outputs into the answer. It stops with an error if no Subagent is
+  connected.
+- **Subagent (`agent_crewai_subagent`):** a specialist with its own role, goal,
+  backstory, LLM and tools. It is driven by the Manager, never by a question lane.
 
 Wire the LLM to the node's `llm` connection and tools to `tool`, as for any
-agent. Role, goal, backstory and task are fields on the Agent and Subagent nodes; the
-Manager has goal and backstory only.
+agent. Wire each Subagent to the Manager's `crewai` connection:
+
+```json
+{ "id": "subagent_1", "provider": "agent_crewai_subagent",
+  "control": [{ "classType": "crewai", "from": "manager_1" }] }
+```
+
+Each Subagent needs its own LLM, wired to it with `control`, and can have its
+own tools. Role, goal, backstory and task are fields on the Agent and Subagent
+nodes. The Manager has goal, backstory, `planning` (Crew Planning),
+`instructions`, `agent_description` and `require_tool_call`.
 
 ## LlamaIndex
 
 `agent_llamaindex` runs a ReAct loop (Thought, Action, Action Input,
 Observation). It uses `llama-index-core` for the prompt formatter and output
-parser; RocketRide drives the loop and runs the tools. It takes up to 10 steps
-and then stops. It works with any model that can follow the format, because it
-does not need native function calling. An example pipeline ships with the node:
+parser; RocketRide drives the loop and runs the tools. It takes up to 10 steps.
+If it has no final answer by then, it does not fail: it returns the fixed answer
+"Agent stopped after reaching the maximum number of reasoning steps." It works
+with any model that can follow the format, because it does not need native
+function calling. An example pipeline ships with the node:
 [`example.pipe`](https://github.com/rocketride-org/rocketride-server/blob/develop/nodes/src/nodes/agent_llamaindex/example.pipe).
 
 ## Use it when
@@ -76,7 +93,8 @@ does not need native function calling. An example pipeline ships with the node:
 - The CrewAI dependency is held to the current major version. Minor CrewAI
   releases have changed the model interface before, so check the node page before
   upgrading.
-- The LlamaIndex node stops after 10 steps.
+- The LlamaIndex node stops after 10 steps and returns a fixed answer instead of
+  an error, so check the answer text.
 
 The node pages list every field: [agent_crewai](/nodes/agent_crewai),
 [agent_llamaindex](/nodes/agent_llamaindex).

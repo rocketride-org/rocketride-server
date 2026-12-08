@@ -68,7 +68,7 @@ const SPINE = [
 			{ id: 'guides/advanced-agents', label: 'Advanced Agents' },
 			{ id: 'guides/best-practices', label: 'Best Practices' },
 			{ id: 'guides/human-in-the-loop', label: 'Human Approval and Review Loops' },
-			{ id: 'guides/framework-agents', label: 'CrewAI and LlamaIndex Nodes' },
+			{ id: 'guides/framework-agents', label: 'Framework Agent Nodes' },
 			// Placeholder until the content pass (plan phase 2).
 			{ id: 'guides/observability', label: 'Observability' },
 			{
