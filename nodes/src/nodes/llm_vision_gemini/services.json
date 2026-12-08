@@ -47,12 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to Google Gemini's vision-capable models for image analysis, ",
-		"OCR, visual understanding, and scene description. Supports Gemini 2.5 and 3.x models ",
-		"with multimodal capabilities. Features robust error handling, automatic image processing, ",
-		"and flexible prompt configuration for a wide range of vision use cases."
-	],
+	"description": ["A component that connects to Google Gemini's vision-capable models for image analysis, ", "OCR, visual understanding, and scene description. Supports Gemini 2.5 and 3.x models ", "with multimodal capabilities. Features robust error handling, automatic image processing, ", "and flexible prompt configuration for a wide range of vision use cases."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -83,6 +78,12 @@
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
+		"llm_vision_gemini.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"llm_vision_gemini.systemPrompt": {
 			"type": "string",
 			"format": "textarea",
@@ -141,41 +142,27 @@
 			"enum": {
 				"models/gemini-2.5-flash": {
 					"title": "Gemini 2.5 Flash - Fast Vision (1M tokens)",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }]
 				},
 				"models/gemini-2.5-pro": {
 					"title": "Gemini 2.5 Pro - High Quality Vision (1M tokens)",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }]
 				},
 				"models/gemini-2.5-flash-lite": {
 					"title": "Gemini 2.5 Flash Lite - Fastest & Cheapest (1M tokens)",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }]
 				},
 				"models/gemini-3.1-pro-preview": {
 					"title": "Gemini 3.1 Pro - Latest Vision (1M tokens)",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 }]
 				},
 				"models/gemini-3.1-flash-image-preview": {
 					"title": "Gemini 3.1 Flash Image Preview (131k tokens)",
-					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }
-					]
+					"properties": [{ "name": "modelTotalTokens", "type": "constant", "default": 131072 }]
 				},
 				"custom": {
 					"title": "Custom model",
-					"properties": [
-						"llm_vision_gemini.customModel",
-						"llm_vision_gemini.custom.modelTotalTokens",
-						"llm_vision_gemini.custom.modelOutputTokens"
-					]
+					"properties": ["llm_vision_gemini.customModel", "llm_vision_gemini.custom.modelTotalTokens", "llm_vision_gemini.custom.modelOutputTokens"]
 				}
 			}
 		},
@@ -184,13 +171,17 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Gemini with: a keyring connection
-	//		of the shared "gemini" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its key into each request.
+	//		The field of this node's Gemini connection: its API key, the node's
+	//		own field defined above on the shared LLM API key definition. The
+	//		node reads it with self.server.credentials('gemini') when the
+	//		pipeline starts.
 	//
-	"credentials": { "type": "gemini" },
+	"credentials": {
+		"type": "gemini",
+		"label": "Google Gemini",
+		"description": "The Gemini API, with an API key.",
+		"properties": ["llm_vision_gemini.apikey"]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "gemini-2_5-flash",

@@ -389,7 +389,7 @@ def test_the_converse_request_is_signed_with_the_nodes_keys_and_nothing_the_envi
     # Given as empty, not None: ChatBedrockConverse takes None as "not given" and reads the bearer token
     assert llm.bedrock_api_key is not None and llm.bedrock_api_key.get_secret_value() == ''
     assert llm.aws_access_key_id.get_secret_value() == 'AKIDEXAMPLE'
-    assert llm.client is chat._clients_for()[0], "the driver's client, not one the object built"
+    assert llm.client is chat._client, "the driver's client, not one the object built"
 
     captured = {}
 

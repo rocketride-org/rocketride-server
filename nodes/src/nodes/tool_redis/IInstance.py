@@ -3,18 +3,20 @@
 
 """Agent-facing Redis string tools, using RocketRide's standard dispatcher.
 
-Each call builds its store from the control's client and the call's own
-settings: the key prefix, the write gate, the default TTL and the value cap are
-parameters of the call, which a pipeline can expose and an agent cannot set.
+Each call builds its store from the control's client, namespace and write gate
+and the call's own settings: the default TTL and the value cap are parameters
+of the call, which a pipeline can expose and an agent cannot set. The key
+prefix and the write gate are the node's settings, so a call cannot widen them.
 """
 
 import json
+from dataclasses import replace
 
 from ai.common.utils import normalize_tool_input
 from rocketlib import IInstanceBase, tool_function
 
 from .IGlobal import IGlobal
-from .IValidator import redis_settings
+from .IValidator import CALL_KEYS, redis_settings
 from .redis_client import MAX_TTL_SECONDS, MAX_VALUE_BYTES, RedisNodeError, RedisStore, bounded_result
 
 _KEY = {
@@ -65,17 +67,21 @@ class IInstance(IInstanceBase):
     IGlobal: IGlobal
 
     def _store(self) -> RedisStore:
-        """This call's store: the control's client, scoped and limited by the call's settings.
+        """This call's store: the control's client, namespace and write gate, limited by the call's settings.
 
         Returns:
-            A store over the control's client with the call's namespace, write gate and limits.
+            A store over the control's client with the control's namespace and write gate and the call's limits.
         Raises:
             RedisNodeError: If the control has no client, or a call setting fails the node's checks.
         """
         client = self.IGlobal.client
         if client is None:
             raise RedisNodeError('not_initialized', 'Redis node is not initialized.')
-        return RedisStore(client, redis_settings(self.settings))
+        # The namespace and the write gate are the control's, never the call's settings
+        limits = redis_settings(self.settings, CALL_KEYS)
+        return RedisStore(
+            client, replace(limits, key_prefix=self.IGlobal.key_prefix, allow_writes=self.IGlobal.allow_writes)
+        )
 
     def _run(self, operation, raw, allowed, required):
         try:

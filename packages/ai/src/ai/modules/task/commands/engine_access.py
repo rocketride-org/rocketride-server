@@ -47,13 +47,11 @@ async def engine_for(
     """
     The engine a request through ``control`` runs on, started again when it is dormant.
 
-    The permission re-check and the credential a restart presents are read
-    from the connection's session, with no await between them and the start.
-    A handler that snapshotted its session passes its ``epoch`` (R314): a
-    session replaced since (a second ``auth`` while the handler awaited) is
-    refused here, before either is read, so a dormant engine is never started
-    and its databases never authorized under the next session's permission
-    and credential.
+    The permission re-check is read from the connection's session, with no
+    await between it and the start. A handler that snapshotted its session
+    passes its ``epoch`` (R314): a session replaced since (a second ``auth``
+    while the handler awaited) is refused here, before it is read, so a
+    dormant engine is never started under the next session's permission.
 
     Args:
         conn: The command connection (``verify_team_permission`` and ``_server``).
@@ -81,11 +79,8 @@ async def engine_for(
         conn.verify_team_permission(control.teamId, perm)
 
     # Step 2: the live engine, or the one started again under the same key
-    # (plan 7.2). A restart authorizes the control's cloud databases again, as
-    # this request: its connection's credential goes along and is not kept
-    from ..task_engine import presenting_credential
-
-    return await conn._server.ensure_engine(control, credential=presenting_credential(conn))
+    # (plan 7.2)
+    return await conn._server.ensure_engine(control)
 
 
 async def wait_running(engine: 'TaskEngine') -> None:

@@ -63,8 +63,28 @@ def test_a_listed_type_carries_its_fields_and_none_of_the_proxys_members():
         'label': 'Qdrant',
         'description': 'A Qdrant server.',
         'fields': RESOLVED['properties'],
+        'scopePatterns': True,
     }
     assert not {'origin', 'auth', 'allow', 'tls', 'test', 'defaultPort'} & set(entry)
+
+
+def test_a_type_with_a_scopes_field_is_listed_as_taking_patterns():
+    """The connection screens offer "every bucket" (``*``) and read a pattern's grants by this member."""
+    entry = catalogue.listing_entry(
+        's3',
+        {'properties': [{'name': 'buckets', 'path': 'scopes', 'type': 'array'}]},
+    )
+
+    assert entry['scopePatterns'] is True
+
+
+def test_a_type_without_a_scopes_field_is_not_listed_as_taking_patterns():
+    entry = catalogue.listing_entry(
+        'openai',
+        {'properties': [{'name': 'apikey', 'path': 'apikey', 'type': 'string', 'secret': True}]},
+    )
+
+    assert 'scopePatterns' not in entry
 
 
 def test_a_listed_types_fields_are_copies():
@@ -74,9 +94,10 @@ def test_a_listed_types_fields_are_copies():
     assert RESOLVED['properties'][2]['items']['enum'] == ['a', 'b']
 
 
-def test_scope_patterns_is_listed_only_where_the_type_has_it():
-    assert catalogue.listing_entry('s3', {'scopePatterns': True})['scopePatterns'] is True
-    assert 'scopePatterns' not in catalogue.listing_entry('s3', {'scopePatterns': False})
+def test_a_listed_type_is_its_form_and_nothing_an_older_answer_carries_beside_it():
+    """An older answer's own ``scopePatterns`` is not read: the member follows the scopes field alone."""
+    entry = catalogue.listing_entry('s3', {'scopePatterns': True, 'origin': '$endpoint', 'properties': []})
+    assert set(entry) == {'type', 'label', 'description', 'fields'}
 
 
 def test_field_paths_split_plain_and_secret_fields_with_their_required_flag():
@@ -94,7 +115,7 @@ def test_the_catalogue_is_empty_without_an_engine(monkeypatch):
 
 
 def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
-    """Pinned on the shipped services.credentials.json: the engine parses 55 types and the egress proxy serves all of them.
+    """Pinned on the forms the shipped nodes declare: the engine parses 51 types and the egress serves all of them.
 
     The listing answers every type the engine parsed, whether or not the proxy serves it. Today the two sets are equal,
     so moving the listing here showed no type that was not listed before. A type added, removed or refused changes
@@ -107,5 +128,5 @@ def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
     parsed = catalogue.catalogue_types()
     served = credential_types()
 
-    assert len(parsed) == 55
+    assert len(parsed) == 51
     assert sorted(name for name in parsed if name not in served) == []

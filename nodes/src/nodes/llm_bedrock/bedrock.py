@@ -395,17 +395,30 @@ class Chat(ChatBase):
         # Get the AWS region, save it
         self.region = config.get('region')
 
-        # The boto3 clients of the model objects built so far, by the credentials and
-        # region they were built with: a model object shares clients only with one built
-        # with the same ones (_build)
-        self._clients: Dict[tuple, tuple] = {}
-
         # The cross-region inference prefix of the region
         self._model_prefix = 'us.'
         if self.region[:2] == 'eu':
             self._model_prefix = 'eu.'
         elif self.region[:2] == 'ap':
             self._model_prefix = 'apac.'
+
+        # The two boto3 clients every model object shares, built once from the node's keys and
+        # region and closed by close(); a region botocore refuses is named in the same sentence
+        # a first call would name it in. A start that fails half way closes what it built: the
+        # engine calls no endGlobal after a failed beginGlobal
+        try:
+            runtime = self._create_client('bedrock-runtime')
+            try:
+                self._bedrock_client = self._create_client('bedrock')
+            except Exception:
+                runtime.close()
+                raise
+            self._client = runtime
+        except Exception as e:
+            sentence = _first_use_sentence(e)
+            if sentence is None:
+                raise
+            raise ValueError(sentence) from e
 
     def _llm_for(self) -> Any:
         """Return the model object of this call's model and output window (keyed cache): see ``_build``."""
@@ -420,7 +433,7 @@ class Chat(ChatBase):
         )
 
     def _build(self, model_id: str, output_tokens: int, provider: Optional[str] = None) -> Any:
-        """Build one model's object, sharing boto3 clients only with an object built with the same credentials.
+        """Build one model's object on the chat's two boto3 clients.
 
         A model id that names its provider, and an Anthropic ARN, get a ``_ChatBedrock`` (InvokeModel, or the
         Converse API where langchain-aws chooses it, as for Nova). An ARN of any other provider gets a
@@ -429,14 +442,13 @@ class Chat(ChatBase):
         all alike. It is built here, not through ``ChatBedrock``'s own switch to Converse, which builds a new
         object on every call without the node's arguments, so it would read ``AWS_BEARER_TOKEN_BEDROCK``.
 
-        A boto3 client signs with the credentials and region it was made with, so one
-        built for other credentials must never serve this object; until credentials can
-        differ within one driver, every object here shares the clients built for the first.
-        The driver builds them (``_clients_for``) and hands them to every object, so no
-        object builds one of its own. Runs under the keyed cache's lock, like every build.
+        A boto3 client signs with the credentials and region it was made with; the chat
+        builds its two once from the node's own (``__init__``) and hands them to every
+        object, so no object builds one of its own. Runs under the keyed cache's lock,
+        like every build.
         """
-        # Step 1: the clients of these credentials and region, built on first use
-        client, bedrock_client = self._clients_for()
+        # Step 1: the chat's clients, built once from the node's keys and region
+        client, bedrock_client = self._client, self._bedrock_client
         # Step 2: what every object is built with. The session token is given as None: left out, langchain-aws
         # reads AWS_SESSION_TOKEN. The clients are the driver's, so nothing an object reads from the environment
         # signs or routes a request
@@ -482,31 +494,30 @@ class Chat(ChatBase):
             )
         return llm
 
-    def _clients_for(self) -> tuple:
-        """Return the (bedrock-runtime, bedrock) clients of the node's credentials and region, built on first use.
+    def _create_client(self, service: str) -> Any:
+        """Return one boto3 client of the node's credentials and region for ``service``.
 
         Built as langchain-aws builds its own (``create_aws_client``), with the node's keys, no session token,
         no API key (so no bearer token), the node's client settings (SigV4, no configured endpoint) and the
-        node's endpoint (AWS's own for the region). Runs under the keyed cache's lock, like every build.
+        node's endpoint (AWS's own for the region).
         """
-        credentials = (self._access_key, self._secret_key, self.region)
-        clients = self._clients.get(credentials)
-        if clients is None:
-            built = {
-                service: create_aws_client(
-                    service,
-                    region_name=self.region,
-                    aws_access_key_id=SecretStr(self._access_key),
-                    aws_secret_access_key=SecretStr(self._secret_key),
-                    aws_session_token=None,
-                    endpoint_url=_ENDPOINT_URL,
-                    config=_CLIENT_CONFIG,
-                    api_key=None,
-                )
-                for service in ('bedrock-runtime', 'bedrock')
-            }
-            clients = self._clients[credentials] = (built['bedrock-runtime'], built['bedrock'])
-        return clients
+        return create_aws_client(
+            service,
+            region_name=self.region,
+            aws_access_key_id=SecretStr(self._access_key),
+            aws_secret_access_key=SecretStr(self._secret_key),
+            aws_session_token=None,
+            endpoint_url=_ENDPOINT_URL,
+            config=_CLIENT_CONFIG,
+            api_key=None,
+        )
+
+    def close(self) -> None:
+        """Close the chat's two boto3 clients, the second even when the first fails to; nothing is sent on them after this."""
+        try:
+            self._client.close()
+        finally:
+            self._bedrock_client.close()
 
     def map_exception(self, error: Exception) -> Exception:
         """

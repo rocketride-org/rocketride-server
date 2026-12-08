@@ -309,13 +309,10 @@ class ControlUsage:
     Attributes:
         attribution: The paying unit, address, rung and publication its
             shares are posted under (its first tree's, or the control's own
-            when usage was added for it, or a binding admitted, before any
-            of its trees reached a snapshot).
+            when a binding was admitted before any of its trees reached a
+            snapshot).
         closed: ``cpu_thread`` / ``cpu_child`` ms of its closed trees.
         seen: The same figures as the last report split them.
-        timers: Usage added for the control from outside the engine's
-            snapshot (``add_control_usage``), not yet posted.
-        counters: The same, for counters.
         shown: The tokens posted under it, by status token field
             (``CONST_STATUS_TOKEN_FIELDS``): what its own status shows on a
             shared engine. Each post's amounts are added as they were
@@ -337,8 +334,6 @@ class ControlUsage:
     attribution: TraceUsage
     closed: Dict[str, float] = field(default_factory=dict)
     seen: Dict[str, float] = field(default_factory=dict)
-    timers: Dict[str, float] = field(default_factory=dict)
-    counters: Dict[str, float] = field(default_factory=dict)
     shown: Dict[str, float] = field(default_factory=dict)
     shown_custom: Dict[str, float] = field(default_factory=dict)
     advisory: Dict[str, int] = field(default_factory=dict)
@@ -465,8 +460,8 @@ class UsageSink:
 
     Every post is an INCREMENT to one ledger row per resource, written with
     the account's additive ``apply_usage``: a closed tree's GPU tokens
-    (``TaskMetrics._trace_priced``), a control's share of a shared engine's
-    CPU, and the usage the egress proxy added for a control. Requests are
+    (``TaskMetrics._trace_priced``) and a control's share of a shared
+    engine's CPU. Requests are
     counted by the server, one per binding it admitted, and ride a control's
     CPU share at each report (``request_count`` n); a post that counts
     requests writes its row even with no tokens, so a request that used
@@ -533,7 +528,7 @@ class UsageSink:
                 binding. ``TaskMetrics`` passes the bindings admitted for the
                 control since the last report with its CPU share (or alone,
                 with no tokens), and 0 for usage that counts no request (a
-                closed tree's GPU, the egress proxy's usage). A resource
+                closed tree's GPU). A resource
                 whose amount is not positive still writes its row when this
                 is positive, with amount 0.
         """
@@ -944,9 +939,9 @@ class TaskMetrics:
                      (a container); the GPU half then reads zero
             ops: Puts a line on the engine's ops stream (``kind``, body): the
                 health line, when a report measured too little of the engine's CPU
-            attribute_control: Who pays for usage added to a control that has
-                no request on this engine yet (``add_control_usage``): the
-                control's own attribution, or None when it is not known
+            attribute_control: Who a control that has no entry on this engine
+                yet is (``_known_control``, when its requests are counted):
+                the control's own attribution, or None when it is not known
             own_pipes: The engine takes pipes of its own (a listener's
                 bindings, a scan's items), so busy CPU while no request holds a
                 pipe is its own work, not a pipe nobody put back: no
@@ -994,8 +989,8 @@ class TaskMetrics:
         # arrives: the engine answers from the server's trace owners (a tree
         # nobody claimed is the engine's own work, metered engine-wide only)
         self._attribute = attribute
-        # Who a control is, for usage added to one with no request here yet
-        # (a listener's own-loop provider calls through the egress proxy)
+        # Who a control is, for one none of whose trees has reached a snapshot
+        # yet: its admitted requests are counted under it (_known_control)
         self._attribute_control = attribute_control
         self._own_pipes = own_pipes
         self._own_source = own_source
@@ -1526,8 +1521,7 @@ class TaskMetrics:
           shared engine's callers' shares as posted
         - The snapshot's GPU inference time (ms) and GPU memory (GB-sec) on a
           private engine; what was posted on a shared one
-        - The usage posted under a metered name of its own (the egress
-          proxy's), as posted
+        - The usage posted under a metered name of its own, as posted
 
         No other figure in the snapshot makes tokens: a timer or counter a
         node reports is recorded (the dashboard reads the snapshot), never
@@ -1560,9 +1554,8 @@ class TaskMetrics:
         gpu_memory_gb_sec = self._subprocess_timers.get('gpu_memory', 0.0)
         gpu_memory_tokens = gpu_memory_gb_sec * rates.get('gpu_memory', 0.0)
 
-        # Every other metered name shows what was posted under it (the egress
-        # proxy's usage, add_control_usage), each amount rounded, on every
-        # engine: a snapshot figure is never priced
+        # Every other metered name shows what was posted under it, each
+        # amount rounded, on every engine: a snapshot figure is never priced
         custom_tokens = {name: round(tokens, 1) for name, tokens in self._posted_custom.items()}
 
         # A shared engine's GPU figures above are every holder's work: it
@@ -1636,43 +1629,6 @@ class TaskMetrics:
         # Notify that metrics were updated
         if self._on_update_callback:
             self._on_update_callback()
-
-    def add_control_usage(
-        self,
-        control_key: str,
-        timers: Optional[Dict[str, float]] = None,
-        counters: Optional[Dict[str, float]] = None,
-    ) -> bool:
-        """
-        Add usage that does not arrive in the node engine's snapshot to a control (the egress proxy's).
-
-        The next billing report converts it at the rates (allow-listed names
-        only, ``_priced``) and posts it under the control's paying unit with
-        ``requests=0``. A control this engine has not yet
-        seen a request of (a listener whose own loop calls its provider, R90)
-        is booked under the control's own attribution (``attribute_control``);
-        the usage is dropped only when nobody can say who the control is.
-
-        Args:
-            control_key: The control's registry key.
-            timers: Milliseconds (or GB-s) per metric name.
-            counters: Counts per metric name.
-
-        Returns:
-            True when booked; False when dropped (the control is not known).
-        """
-        control = self._controls.get(control_key)
-        if control is None:
-            usage = self._attribute_control(control_key) if self._attribute_control is not None else None
-            if usage is None:
-                debug(f'[TaskMetrics] Usage for control {control_key} dropped: the control is not known')
-                return False
-            control = self._control(usage)
-        for name, value in (timers or {}).items():
-            control.timers[name] = control.timers.get(name, 0.0) + float(value)
-        for name, value in (counters or {}).items():
-            control.counters[name] = control.counters.get(name, 0.0) + float(value)
-        return True
 
     def _control(self, usage: TraceUsage) -> ControlUsage:
         """The control a tree belongs to, recorded with the tree's attribution on its first tree."""
@@ -1931,11 +1887,7 @@ class TaskMetrics:
         for key in [
             key
             for key, control in self._controls.items()
-            if control.ended
-            and key not in self._open_controls
-            and key not in busy
-            and not control.timers
-            and not control.counters
+            if control.ended and key not in self._open_controls and key not in busy
         ]:
             pruned = self._controls.pop(key)
             # What it showed, for if it holds the engine again (F75): the most recent ones only
@@ -2268,8 +2220,7 @@ class TaskMetrics:
         The bindings the server admitted for each control in the window are
         its requests, posted with its CPU share (``requests=n``), or alone
         with no tokens when it has no share (every control of a private
-        engine). Usage added with ``add_control_usage`` is posted here too,
-        and the health lines (plan 4.4, and the busy window of R106) are noted
+        engine). The health lines (plan 4.4, and the busy window of R106) are noted
         for the report to send.
 
         The window (its busy CPU, in-flight time and admitted bindings) and
@@ -2310,26 +2261,7 @@ class TaskMetrics:
             for key, now in control_seen.items():
                 self._controls[key].seen = now
 
-        # Step 2: usage added from outside the snapshot, at the rates. What is
-        # posted here comes off the owner's lines of a private engine, so no
-        # metered name is charged twice (_less_attributed)
-        for control in self._controls.values():
-            if control.timers or control.counters:
-                extra = TraceUsage(
-                    control_key=control.attribution.control_key,
-                    timers=control.timers,
-                    counters={name: int(value) for name, value in control.counters.items()},
-                    billing=control.attribution.billing,
-                )
-                priced = self._priced(extra)
-                tokens = self._by_resource(priced)
-                if tokens:
-                    self.usage_sink.post(control.attribution, tokens, requests=0)
-                    self._show(control, extra, priced)
-                    self._attribute_posted(control.attribution, tokens)
-                control.timers, control.counters = {}, {}
-
-        # Step 3: the window's billable CPU (the busy samples'), and the
+        # Step 2: the window's billable CPU (the busy samples'), and the
         # controls' in-flight time and admitted bindings in it, all from the
         # server's own records: read now, taken below once the charges are
         # worked out
@@ -2342,10 +2274,10 @@ class TaskMetrics:
             if key not in deltas and self._known_control(key) is not None:
                 deltas[key] = {name: 0.0 for name in CONST_SPLIT_TIMERS}
 
-        # Step 4: the health lines, diagnostics only, from the engine block
+        # Step 3: the health lines, diagnostics only, from the engine block
         self._note_health(deltas)
 
-        # Step 5: one payer (a @spec run, a listener, a scan) takes all of the
+        # Step 4: one payer (a @spec run, a listener, a scan) takes all of the
         # window's billable CPU; its requests are counted with no tokens
         if self.debit_remainder:
             commit_window()
@@ -2354,7 +2286,7 @@ class TaskMetrics:
                 self._post_requests(key, count)
             return
 
-        # Step 6: a shared engine: S split by thread CPU (the controls' and
+        # Step 5: a shared engine: S split by thread CPU (the controls' and
         # the unclaimed trees'). A tree nobody has claimed yet weighs in by
         # what it measured since it was last weighed: its share is reserved,
         # posted to its control when the claim lands (_settle_claim), or
@@ -2385,7 +2317,7 @@ class TaskMetrics:
         }
         shares = self._bounded(shares, weights)
 
-        # Step 7: the charges are worked out: the window is taken, then posted
+        # Step 6: the charges are worked out: the window is taken, then posted
         commit_window()
         for trace_id, cpu_thread in tree_weighed.items():
             self._weighed.setdefault(trace_id, {})['cpu_thread'] = cpu_thread
@@ -2552,8 +2484,8 @@ class TaskMetrics:
         # All values are already converted to tokens by _update_tokens().
         # Each entry is (resource_bucket, description, amount).
         # Infrastructure metrics (cpu, gpu) bill against 'tokens'; a metered
-        # name of its own (the egress proxy's) against its own resource
-        # bucket. Memory is not charged.
+        # name of its own against its own resource bucket. Memory is not
+        # charged.
         from ai.account import account
 
         # Rates that cannot be read price no owner line: the rows keep what
@@ -2576,7 +2508,7 @@ class TaskMetrics:
         for counter_name, counter_tokens in self._posted_custom.items():
             token_totals.append((counter_name, counter_name, counter_tokens))
         # A caller's request is charged once: what the usage sink posted to the
-        # callers' usage rows (the trees' GPU time, the egress proxy's usage)
+        # callers' usage rows (the trees' GPU time, a metered name's usage)
         # comes off the engine owner's cumulative debit, per resource
         # (dashboard totals above stay engine-wide). A metered name's line is
         # what was posted under it, so it always comes to zero. The CPU line
@@ -3263,12 +3195,11 @@ class TaskMetrics:
         named tree, only the engine binds a context to a tree, and the
         engine writes each snapshot itself (R389), so no node can name a
         neighbour's tree for it. Every
-        other figure (its hold, its bytes, a custom timer or counter, a
-        name the egress proxy also uses) is recorded in the accumulator and
-        never priced. On a private engine what a request posts comes off
-        the owner's GPU lines (``_less_attributed``). Neither the CPU
-        (``_bill_cpu``) nor the usage the egress proxy adds for a control
-        (``add_control_usage``) is a tree's figure.
+        other figure (its hold, its bytes, a custom timer or counter) is
+        recorded in the accumulator and never priced. On a private engine
+        what a request posts comes off the owner's GPU lines
+        (``_less_attributed``). The CPU (``_bill_cpu``) is not a tree's
+        figure.
 
         Args:
             usage: The tree's accumulator.

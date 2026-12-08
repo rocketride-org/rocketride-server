@@ -16,32 +16,32 @@ It has no pipeline lanes.
 
 ## As a tool
 
-The tool server prefix is `git` by default. It registers the following functions:
+It registers the following functions. Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_git_1.status` for a node with id `tool_git_1`).
 
 | Function | Description |
 | --- | --- |
-| `git.clone` | Clones a remote repository into the request's working area. |
-| `git.init` | Initializes a repository in the request's working area. |
-| `git.status` | Returns working-tree and branch state. |
-| `git.log` | Returns filtered commit history. |
-| `git.show` | Returns one commit's metadata, patch, and statistics. |
-| `git.diff` | Produces a working-tree, staged, or ref-to-ref diff. |
-| `git.blame` | Returns per-line commit and author information. |
-| `git.file_at` | Returns a file's content at a ref. |
-| `git.write_file` | Creates or overwrites a working-tree text file. |
-| `git.stage` | Stages a non-empty list of paths. |
-| `git.commit` | Commits the staged index. |
-| `git.stash` | Pushes, pops, lists, or drops stash entries. |
-| `git.branch_list` | Lists local and optional remote branches. |
-| `git.branch_create` | Creates a branch, optionally from a ref. |
-| `git.checkout` | Checks out an existing local branch. |
-| `git.branch_delete` | Deletes a branch. |
-| `git.merge` | Merges a branch into the current branch. |
-| `git.fetch` | Fetches a remote without merging. |
-| `git.pull` | Fetches then fast-forwards the current branch. |
-| `git.push` | Pushes the current or requested branch. |
-| `git.grep` | Searches tracked content with a regular expression. |
-| `git.ls_files` | Lists tracked files, with optional prefix and untracked files. |
+| `clone` | Clones a remote repository into the request's working area. |
+| `init` | Initializes a repository in the request's working area. |
+| `status` | Returns working-tree and branch state. |
+| `log` | Returns filtered commit history. |
+| `show` | Returns one commit's metadata, patch, and statistics. |
+| `diff` | Produces a working-tree, staged, or ref-to-ref diff. |
+| `blame` | Returns per-line commit and author information. |
+| `file_at` | Returns a file's content at a ref. |
+| `write_file` | Creates or overwrites a working-tree text file. |
+| `stage` | Stages a non-empty list of paths. |
+| `commit` | Commits the staged index. |
+| `stash` | Pushes, pops, lists, or drops stash entries. |
+| `branch_list` | Lists local and optional remote branches. |
+| `branch_create` | Creates a branch, optionally from a ref. |
+| `checkout` | Checks out an existing local branch. |
+| `branch_delete` | Deletes a branch. |
+| `merge` | Merges a branch into the current branch. |
+| `fetch` | Fetches a remote without merging. |
+| `pull` | Fetches then fast-forwards the current branch. |
+| `push` | Pushes the current or requested branch. |
+| `grep` | Searches tracked content with a regular expression. |
+| `ls_files` | Lists tracked files, with optional prefix and untracked files. |
 
 All calls require an initialized repository and reject unknown arguments. `clone` requires
 `url` (optional `path`, default the repository name, and `branch`); `init` takes an optional

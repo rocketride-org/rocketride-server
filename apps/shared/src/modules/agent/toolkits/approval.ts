@@ -51,7 +51,7 @@ import { grantsFrom, type ApprovalPrefs, type ApprovalSettings, type Grant } fro
 import { RefusedError, type ToolAct, type UserTime } from '../tools';
 import type { RunRecord } from '../turn';
 import { brief, isJsonObject, messageOf, requireClient, type ClientGetter } from './common';
-import { AGENT_ORIGIN, agentMarkedUnder, markAgentPath } from './filesystem';
+import { AGENT_ORIGIN, agentMarkedUnder, beforeBootCard, buildWritesUnder, isBuildWrite, markAgentPath } from './filesystem';
 import { readApps } from './inventory';
 import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
 
@@ -199,6 +199,9 @@ const deployedBy = new WeakMap<IWorkspaceFileSystem, Set<string>>();
 
 /** The longest a card waits for one name lookup, in milliseconds. */
 const LOOKUP_LIMIT_MS = 2_000;
+
+/** The longest a boot card waits for the builds waiting on it to resolve what they will read (beforeBootCard), in milliseconds. */
+const BOOT_CARD_PREPARE_MS = 10_000;
 
 /** How many upcoming runs a schedule card shows. */
 const NEXT_RUNS = 3;
@@ -397,7 +400,9 @@ const CLIENT_POLICY: ClientPolicy = {
 	fsReadString: never(FILES),
 	fsWriteString: never(FILES),
 	fsReadJson: never(FILES),
+	fsReadJsonVersioned: never(FILES),
 	fsWriteJson: never(FILES),
+	fsWriteJsonVersioned: never(FILES),
 
 	// Apps: versions, review, publishing
 	listDeployments: FREE,
@@ -483,6 +488,9 @@ const CLIENT_POLICY: ClientPolicy = {
 	'credentials.delete': never(CONNECTIONS),
 	'credentials.allow': never(CONNECTIONS),
 	'credentials.choose': never(CONNECTIONS),
+
+	// doors: the on-demand Test of a node door (reads; it creates no database), as a credential's Test is
+	'doors.probe': FREE,
 
 	// database: SQL on a database node of a pipeline the agent runs
 	'database.query': ask(async ([o]) => ({ title: 'Run SQL on a pipeline database', detail: brief(field(o, 'sql')) }), { grant: 'sqlQueries' }),
@@ -645,11 +653,14 @@ function agentTouched(vfs: IWorkspaceFileSystem, folder: string): boolean {
 	return agentMarkedUnder(vfs, folder) || pathsUnder(vfs, folder).some((path) => vfs.lastWriter(path) === AGENT_ORIGIN);
 }
 
-/** A folder's fingerprint when its code was let run: each listed path's version. */
+/**
+ * A folder's fingerprint when its code was let run: each listed path's version, and each path a build wrote
+ * under it (buildWritesUnder) listed or not, so a build-written file deleted since is still seen to move.
+ */
 type FolderStamp = ReadonlyMap<string, number>;
 
 function folderStamp(vfs: IWorkspaceFileSystem, folder: string): FolderStamp {
-	return new Map(pathsUnder(vfs, folder).map((path) => [path, vfs.version(path)]));
+	return new Map([...pathsUnder(vfs, folder), ...buildWritesUnder(vfs, folder)].map((path) => [path, vfs.version(path)]));
 }
 
 /**
@@ -657,11 +668,17 @@ function folderStamp(vfs: IWorkspaceFileSystem, folder: string): FolderStamp {
  * moved, whoever wrote it. A version counts every write, delete and rename of the path and of the folders
  * above it, and a deleted path keeps its count. The last writer can't decide it: an agent edit that the
  * user then saves over leaves the user as the last writer with the agent's change still in the file.
+ * One move is part of what was approved and does not count: the write the build made right after the
+ * approval (isBuildWrite, the dependency versions it settled), as long as the path is still at it. A path a
+ * build wrote counts even once it is gone from the listing (buildWritesUnder): deleting a lock file the build
+ * made after the approval moves its version, and asks again.
  */
 function changedSince(vfs: IWorkspaceFileSystem, folder: string, stamp: FolderStamp): boolean {
-	const paths = new Set([...stamp.keys(), ...pathsUnder(vfs, folder)]);
+	const paths = new Set([...stamp.keys(), ...pathsUnder(vfs, folder), ...buildWritesUnder(vfs, folder)]);
 	for (const path of paths) {
-		if (vfs.version(path) !== stamp.get(path)) return true;
+		const now = vfs.version(path);
+		const stamped = stamp.get(path);
+		if (now !== stamped && !isBuildWrite(vfs, path, stamped, now)) return true;
 	}
 	return false;
 }
@@ -782,9 +799,9 @@ function quoted(message: unknown): string {
 
 /**
  * Resolves with a lookup's answer, or with the fallback when the lookup fails,
- * answers nothing, takes longer than LOOKUP_LIMIT_MS, or the run is stopped.
+ * answers nothing, takes longer than `limitMs` (LOOKUP_LIMIT_MS by default), or the run is stopped.
  */
-function capped<T>(lookup: () => Promise<T>, fallback: T, signal: AbortSignal): Promise<T> {
+function capped<T>(lookup: () => Promise<T>, fallback: T, signal: AbortSignal, limitMs = LOOKUP_LIMIT_MS): Promise<T> {
 	if (signal.aborted) return Promise.resolve(fallback);
 	return new Promise((resolve) => {
 		const settle = (answer: T): void => {
@@ -793,7 +810,7 @@ function capped<T>(lookup: () => Promise<T>, fallback: T, signal: AbortSignal): 
 			resolve(answer || fallback);
 		};
 		const stop = (): void => settle(fallback);
-		const timer = setTimeout(stop, LOOKUP_LIMIT_MS);
+		const timer = setTimeout(stop, limitMs);
 		signal.addEventListener('abort', stop, { once: true });
 		Promise.resolve().then(lookup).then(settle, stop);
 	});
@@ -982,6 +999,16 @@ export class Approvals {
 		if (later) return later;
 		if (target && this.prefs().mode === 'auto') return refuseForeign();
 		if (!this.o.ask) throw new Error(noChat(card.title));
+		// step: a build waiting on this boot card resolves what it will read first (onBootCard), so the card covers it; the
+		// wait is bounded, and past it the card shows and the build resolves after the approval instead
+		const bootFolder = act.name === BOOT_ACT ? act.params[1] : undefined;
+		if (typeof bootFolder === 'string') {
+			await capped(async () => (await beforeBootCard(this.o.vfs, bootFolder), true), true, this.o.signal, BOOT_CARD_PREPARE_MS);
+			if (this.o.signal.aborted) throw new Error(notAnswered(card.title));
+			// step: the settings may have changed while it prepared (a switch to Auto, or the grant turned on): no card then
+			const prepared = unasked();
+			if (prepared) return prepared;
+		}
 
 		// without settings an Always click would save nothing; on a run this conversation did not start the grant would not cover the next one
 		const asking = this.o.ask(rule.grant && this.o.settings && (!target || own()) ? { ...card, alwaysLabel: ALWAYS_LABELS[rule.grant] } : card);

@@ -35,7 +35,7 @@ This module works in conjunction with TaskServer to:
 import time
 import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from ai.account.base import OutOfCreditsError
 from ai.common.dap import DAPConn, TransportBase
@@ -179,9 +179,10 @@ class DataCommands(DAPConn):
 
         Raises:
             PermissionError: The caller has no access, names a pipe that is
-                not open on their control, uses a scoped key on a
-                publication that is not free, or sends a subcommand only the
-                server sends (``release``).
+                not open on their control (or that another caller opened:
+                the same answer, so it says nothing of that pipe), uses a
+                scoped key on a publication that is not free, or sends a
+                subcommand only the server sends (``release``).
             TaskError: The engine could not start, or the params were rejected.
             OutOfCreditsError: The control's paying unit is out of credit.
             SubscriptionRequiredError: The caller has no subscription to a
@@ -214,6 +215,9 @@ class DataCommands(DAPConn):
             # back only while that principal holds the connection, which a
             # refresh of the same person's token with the same rights does
             standing = session_standing(info)
+            # Who the frame is from, as an open pipe compares it: the account
+            # (user and org, or the unattended principal), never the socket
+            caller = caller_stamp.caller_identity(info)
             control = await self._control_for(request, subcommand, pipe_id)
 
             # The control was resolved for that session (an address awaits the
@@ -235,9 +239,12 @@ class DataCommands(DAPConn):
             if pipe_id is None:
                 frame = await self._new_binding(control, arguments, info, epoch)
                 require_session(self, epoch, _SESSION_CHANGED)
-                self._server.admit_binding(control, frame.engine, frame.correlation_id, info)
+                # The deploy dispatch is known by its connection (TaskConn.deploy_dispatch),
+                # never by the credential; a connection that does not say so is not it
+                dispatch = getattr(self, 'deploy_dispatch', False) is True
+                self._server.admit_binding(control, frame.engine, frame.correlation_id, info, dispatch=dispatch)
             else:
-                frame = self._attached_binding(control, pipe_id, arguments.get('traceId'))
+                frame = self._attached_binding(control, pipe_id, arguments.get('traceId'), caller)
 
             # Step 3: forward with the caller stamped, as activity of this
             # control; a close retires its record whatever the engine answered
@@ -262,7 +269,7 @@ class DataCommands(DAPConn):
                 # address learns the id its later frames name. A standalone tool
                 # call was a binding that opened and closed
                 if subcommand == 'open':
-                    kept = self._record_open(control, frame, body)
+                    kept = self._record_open(control, frame, body, caller)
                     if kept:
                         body['controlId'] = control.control_id
                         body['address'] = control.address
@@ -405,7 +412,9 @@ class DataCommands(DAPConn):
         return _Frame(engine=engine, correlation_id=uuid.uuid4().hex, params=params)
 
     @staticmethod
-    def _attached_binding(control: 'TaskControl', pipe_id: Any, trace_id: Any = None) -> '_Frame':
+    def _attached_binding(
+        control: 'TaskControl', pipe_id: Any, trace_id: Any, caller: Tuple[str, str, str]
+    ) -> '_Frame':
         """
         The binding a write/close/cancel/tool frame names, from the control's open-pipe record.
 
@@ -415,6 +424,15 @@ class DataCommands(DAPConn):
         the subprocess), and the frame goes to the engine the pipe opened on,
         whatever the control holds now: a pipe opened before a restart moved
         the control to another engine finishes on the engine it opened on.
+
+        A pipe answers only the caller who opened it. The control admits more
+        callers than its own person (a teammate, an org admin), so only the
+        records ``caller`` opened are looked at: another caller's pipe is not
+        there for this frame, and the frame gets the very refusal a slot
+        nobody opened gets, which says nothing of the pipe. ``caller`` is the
+        account (``caller_stamp.caller_identity``), not the connection: the
+        opener signed in again on a new connection, as the same user in the
+        same org, is the same caller and reaches the pipe.
 
         A slot is reused: the engine frees it when it reaps a pipe idle, and
         the control's next open may get it. A frame that names the request
@@ -434,17 +452,20 @@ class DataCommands(DAPConn):
             control: The caller's control.
             pipe_id: The slot the frame names.
             trace_id: The ``traceId`` the frame names, or None.
+            caller: Who the frame is from (``caller_stamp.caller_identity``).
 
         Returns:
             The frame on the recorded engine, under the open's request id.
 
         Raises:
-            PermissionError: The slot is not open on this control, is open for
-                another binding than the one the frame was opened as, or (for
-                a frame naming no tree) is open on more than one engine.
+            PermissionError: The slot is not open on this control by this
+                caller, is open for another binding than the one the frame
+                was opened as, or (for a frame naming no tree) is open on more
+                than one engine.
         """
-        # Step 1: the slot's records, open on the caller's control
-        records = control.open_pipes.get(pipe_id) or []
+        # Step 1: the slot's records the caller opened, on the caller's control. Another caller's are left out
+        # before anything below looks at the slot, so each answer is the one it would be without them
+        records = [record for record in control.open_pipes.get(pipe_id) or [] if record.opener == caller]
         if not records:
             raise PermissionError(f'Pipe {pipe_id} is not open on your control for {control.address!r}')
 
@@ -533,12 +554,13 @@ class DataCommands(DAPConn):
             frame.engine.note_activity(control.last_activity)
         return response.get('body')
 
-    def _record_open(self, control: 'TaskControl', frame: '_Frame', body: Any) -> bool:
+    def _record_open(self, control: 'TaskControl', frame: '_Frame', body: Any, opener: Tuple[str, str, str]) -> bool:
         """
-        Record a successful open on the control: the slot, its engine and its request tree.
+        Record a successful open on the control: the slot, its engine, its request tree and who opened it.
 
         The tree is CLAIMED for the control (plan 7.5): its pipe-tagged events
-        route to this control only, the opener connection first.
+        route to this control only, the opener connection first. The opener is
+        recorded so the pipe answers that caller only (``_attached_binding``).
 
         The record goes beside any the slot already has on OTHER engines: an
         engine numbers its own slots, so the pipe a restart left finishing on
@@ -551,6 +573,7 @@ class DataCommands(DAPConn):
             control: The caller's control.
             frame: The binding the open started.
             body: The engine's open response (``pipe_id``, wire ``traceId``).
+            opener: Who opened it (``caller_stamp.caller_identity`` of the open's account).
 
         Returns:
             True when the binding is open on the control now.
@@ -568,7 +591,7 @@ class DataCommands(DAPConn):
 
         # Step 3: the new pipe's record, its count, and its request tree claimed for the control
         control.open_pipes.setdefault(slot, []).append(
-            OpenPipe(engine=frame.engine, trace_id=trace_id, correlation_id=frame.correlation_id)
+            OpenPipe(engine=frame.engine, trace_id=trace_id, correlation_id=frame.correlation_id, opener=opener)
         )
         control.stats.totalCount += 1
         self._claim(control, trace_id)
@@ -623,7 +646,9 @@ class DataCommands(DAPConn):
         if trace_id:
             arguments['traceId'] = trace_id
         try:
-            frame = self._attached_binding(control, body['pipeId'], trace_id or None)
+            frame = self._attached_binding(
+                control, body['pipeId'], trace_id or None, caller_stamp.caller_identity(caller)
+            )
         except PermissionError as e:
             # Nothing is recorded under the slot any more (the engine reaped it): nothing to close
             self.debug_message(f'An unanswered open has no record left to close: {e}')

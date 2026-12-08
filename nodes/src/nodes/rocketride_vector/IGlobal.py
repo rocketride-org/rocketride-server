@@ -24,29 +24,32 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task.
 #
-# Sits on the shared store base like store_postgres, differing only in how it
-# connects: there are no host/user/password fields; the task engine delivers
-# the authorized DSN for this node's scope / target. The base supplies the
-# lifecycle (open a store per call settings from the bounded cache; the tool
-# switches are read per call) and, through StoreInstanceBase, the agent tools.
+# It holds configuration only (R7 C7). The store is the instance's: each
+# IInstance builds one Store on its own vector door (self.vector, scoped by the
+# config's scope word), because one IGlobal serves every caller of a pipeline
+# configuration and a door names the binding it serves. Nothing here opens,
+# caches or connects: the server holds the database and its credential.
 #
-# The table is the team's managed database, so the whole tool surface is
-# opt-in through the expose_tools setting (off by default), and the write tools
-# (upsert, delete, soft_delete, restore) also need the allow_write setting (off
-# by default). The data lanes are always available.
+# The table is a managed database, so the whole tool surface is opt-in through
+# the expose_tools setting (off by default), and the write tools (upsert,
+# delete, soft_delete, restore) also need the allow_write setting (off by
+# default). The data lanes are always available.
 # ------------------------------------------------------------------------------
-from typing import Any, Dict, Mapping
+from rocketlib import IGlobalBase
 
-from ai.common.store import StoreGlobalBase
+from .IValidator import scope_problem
 
 
-class IGlobal(StoreGlobalBase):
+class IGlobal(IGlobalBase):
+    """The node's configuration defaults, read by the tool mixin; no store, no connection."""
+
+    # The label tool messages carry, when a call sets no serverName.
     serverName: str = 'rrvector'
 
     # Read by VectorStoreToolMixin when the engine lists or dispatches tools.
     # A call's expose_tools setting decides; this class default
     # keeps the tool surface off when nothing is configured, because objdir
-    # and get together return the whole table of the team's managed database
+    # and get together return the whole table of the managed database
     # to any caller of the pipeline's tool path.
     expose_tools: bool = False
 
@@ -55,8 +58,18 @@ class IGlobal(StoreGlobalBase):
     # when nothing is configured.
     allow_write: bool = False
 
-    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any]):
-        """Return the driver's Store, imported lazily so the validator path never loads the driver."""
-        from .rocketride_vector import Store
+    def beginGlobal(self) -> None:
+        """
+        Refuse a scope that is not one of the resolver's words, before any call reaches the door.
 
-        return Store(logical_type, config, bag)
+        The scope is configuration, never a parameter (C3), so it is checked
+        once here. An old value (``org``, ``team``, ``user``) names its new
+        spelling; the pipe conversion's ``doorScope`` rule normally rewrites it
+        before a run, so this is the backstop for a value it could not.
+
+        Raises:
+            ValueError: The configured scope is not a scope word.
+        """
+        problem = scope_problem(self.config['scope'])
+        if problem is not None:
+            raise ValueError(problem)

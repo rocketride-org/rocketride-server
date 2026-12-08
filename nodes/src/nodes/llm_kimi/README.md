@@ -6,7 +6,7 @@ A RocketRide LLM node that connects Moonshot AI's Kimi models to a pipeline thro
 
 Provides chat completion using Kimi and Moonshot models as an `llm`-class invoke filter. It can be wired directly via lanes or consumed by any agent or node that needs an LLM backend.
 
-Built on **langchain-openai** (`ChatOpenAI`) aimed at the Moonshot AI API (`/v1`) through the egress proxy, on the node's Moonshot AI connection; the connection names the region (see Authentication). The **openai** SDK streams the reasoning models. The request's `max_tokens` is set from the selected model's output token limit.
+Built on **langchain-openai** (`ChatOpenAI`) aimed at the Moonshot AI API (`/v1`) with the key of the node's Moonshot AI connection; the connection names the region (see Authentication). The **openai** SDK streams the reasoning models. The request's `max_tokens` is set from the selected model's output token limit.
 
 Temperature is set automatically per model family: Kimi K2 models run at temperature `1` (the API rejects any other value with "invalid temperature: only 1 is allowed for this model"), while the classic Moonshot v1 models run at temperature `0` for deterministic pipeline output.
 
@@ -69,26 +69,11 @@ workspace).
 | China (mainland) | `https://api.moonshot.cn`     |
 | Kimi Code        | `https://api.kimi.com/coding` |
 
-The node reaches Moonshot AI through the egress proxy, which writes the connection's key
-into each request; the node's client carries only a placeholder key. A pipeline started
+The node fetches its key when the pipeline starts. A pipeline started
 with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the
 node ("no connection chosen").
 
-When a call fails, the error names what went wrong and where to fix it: "Kimi (Moonshot):
-Moonshot AI refused the key: check the connection chosen for this node in Agent
-Connections" (for a 403, followed by Moonshot's message in parentheses, which says whether
-the key, its plan, its region or the account was refused); "Kimi (Moonshot): could not reach Moonshot AI (unreachable / timed out / TLS
-refused): check the connection chosen for this node in Agent Connections"; "Kimi
-(Moonshot): the model does not exist at Moonshot AI: check the node's Model (<Moonshot's
-message>)"; "Kimi (Moonshot): Moonshot AI is limiting requests (rate limit): <Moonshot's
-message>", or "try again later" when it gave none; any other API error, a 400 or a 5xx,
-names its HTTP status and Moonshot's message: "Kimi (Moonshot): Moonshot AI answered with
-an error (HTTP 400): <Moonshot's message>", or "the run log holds its message" when it gave
-none. Moonshot's message is shown on one line of at most 300 characters, with any URL or
-host replaced by `<url>` / `<host>` and anything shaped like a key, whole or masked (such as
-`sk-...abcd`), by `<redacted>`; a 401's sentence never carries it. The whole error stays in the log. A request the
-egress proxy itself refused shows the proxy's own sentence after "Kimi (Moonshot): ".
-Rate-limit and connection errors are retried first; the sentence is shown once the retries
+Rate-limit and connection errors are retried first; the error is shown once the retries
 are spent.
 
 ## Notes

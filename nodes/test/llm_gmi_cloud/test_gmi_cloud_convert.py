@@ -48,7 +48,10 @@ def _registered():
     """The engine serves this tree's definition of the node."""
     definition = rocketlib.getServiceDefinition(_LOGICAL_TYPE)
     assert definition is not None, f'{_LOGICAL_TYPE} is not registered with the engine'
-    assert definition.get('credentials') == {'type': 'gmi'}, 'the engine reads another tree'
+    assert {k: v for k, v in definition.get('credentials').items() if k not in ('label', 'description')} == {
+        'type': 'gmi',
+        'properties': ['llm_gmi_cloud.deployment', 'llm_gmi_cloud.apikey'],
+    }, 'the engine reads another tree'
 
 
 def _convert(config):

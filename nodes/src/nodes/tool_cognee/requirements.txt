@@ -1,6 +1,6 @@
-# tool_cognee talks to the Cognee REST API through the egress proxy: each call
-# goes through the httpx client ai.egress builds on the node's connection (the
-# GETs through the shared get_with_retry, whose retries are tenacity's).
+# tool_cognee talks to the Cognee REST API: each call goes through the node's
+# httpx client (the GETs through the shared get_with_retry, whose retries are
+# tenacity's).
 # Declares the dependencies only; both are already present in the engine. No SDK.
 httpx
 tenacity

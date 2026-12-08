@@ -27,9 +27,8 @@
 Notion tool node instance.
 
 Exposes search, read, and write operations against a Notion workspace as
-@tool_function methods. The node holds no key: each call goes through the
-control's client on its ``notion`` connection (an internal integration
-secret, no OAuth), which the egress proxy writes into the request. See
+@tool_function methods. Each call goes through the control's client, built from the secret of its
+``notion`` connection (an internal integration secret, no OAuth). See
 notion_client.py's module docstring for the verified API surface this targets.
 """
 

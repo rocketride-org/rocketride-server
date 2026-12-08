@@ -106,16 +106,14 @@ class LAUNCH_TYPE(Enum):
     optimized for specific use cases.
 
     Launch Types:
-    - LAUNCH: Interactive debugging-enabled task creation
     - ATTACH: Connection to existing running task instances
-    - EXECUTE: Batch processing without debugging overhead
+    - EXECUTE: Every task's start (the DAP execute command, which REST
+      POST /task, the scheduler, run-now and submit all send). LAUNCH, the
+      start by the retired DAP launch command (REST PUT /task), is gone
+      (R7).
 
     Usage Scenarios:
     ---------------
-    LAUNCH: Development and debugging scenarios where interactive debugging
-            capabilities are required. Provides full DAP protocol support,
-            breakpoint management, variable inspection, and step debugging.
-
     ATTACH: Multi-client collaborative debugging where multiple clients
             need to connect to the same running task instance. Enables
             shared debugging sessions and monitoring.
@@ -126,18 +124,15 @@ class LAUNCH_TYPE(Enum):
 
     Resource Implications:
     ---------------------
-    - LAUNCH: Full resource allocation including debug ports and interfaces
     - ATTACH: Minimal resource overhead, reuses existing task resources
     - EXECUTE: Optimized resource usage with reduced debugging infrastructure
 
     Client Behavior:
     ---------------
-    - LAUNCH: Client becomes primary debugger with full control capabilities
     - ATTACH: Client shares debugging access with other attached clients
     - EXECUTE: Client receives monitoring events but limited debugging access
     """
 
-    LAUNCH = 'launch'  # Create new task with full debugging capabilities
     ATTACH = 'attach'  # Connect to existing task instance for debugging
     EXECUTE = 'execute'  # Create new task optimized for batch processing
 
@@ -192,11 +187,21 @@ class TaskError(RuntimeError):
       use it as it runs; a ``submit`` applies them in place instead
     - TASK_AUTH_REQUIRED: nodes whose services declare ``credentials`` have
       no keyring row the caller picked, and none could be picked for them
-      (egress proxy plan §4, credentials add-on spec §6); ``missing`` rides
+      (credentials add-on spec §6); ``missing`` rides
       the error packet, one ``{node, type, reason}`` per node, so a client
       asks for those nodes alone, all at once. ``pipelineKey`` names the
       agent whose choices the run read, and ``authUrl`` the page where they
       are made, on a host with a public origin only (:func:`connections_url`)
+    - STORE_VERSION_MISMATCH: a conditional store write or delete
+      (``rrext_store`` ``fs_put_json`` / ``fs_delete`` with ``ifVersion``)
+      found the file at another version than the one the caller read, absent
+      when a version was given, or present when it had to be absent: the
+      refused attempt wrote (or deleted) nothing. It does not prove the
+      caller's bytes were never written: an earlier request whose answer was
+      lost, or on S3 an earlier attempt of the same call (a retry after a
+      transport failure), may already have stored them, and another writer
+      may since have replaced them. The message names the path and never the
+      stored version: read the file again to see what stands
 
     Extra keyword fields (``field``, ``address``, ``sources``, …) become
     attributes so a caller can classify on more than the code. Only the ones
@@ -217,6 +222,7 @@ class TaskError(RuntimeError):
     ENV_CHANGED = 'TASK_ENV_CHANGED'
     AUTH_REQUIRED = 'TASK_AUTH_REQUIRED'
     PERMISSION_DENIED = 'TASK_PERMISSION_DENIED'
+    STORE_VERSION_MISMATCH = 'STORE_VERSION_MISMATCH'
 
     #: The fields an error of each code carries on its DAP error packet, beside
     #: ``code`` and ``message``, as structured values a client reads instead of

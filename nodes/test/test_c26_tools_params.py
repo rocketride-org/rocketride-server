@@ -172,8 +172,8 @@ SCHEMAS = {
     ),
     'tool_python': (['timeout', 'allowedModules'], ['timeout', 'allowedModules'], {}),
     'tool_guild': (
-        ['agent', 'resultMode', 'timeout', 'maxSessions', 'verifyTls'],
-        ['maxSessions', 'verifyTls'],
+        ['agent', 'resultMode', 'timeout', 'maxSessions'],
+        ['maxSessions'],
         {'apiKeyId': 'k1', 'apiKeySecret': 'k2', 'owner': 'acme', 'workspace': 'ws'},
     ),
     'authoritative-overlay': (['regulator_type', 'cik'], ['regulator_type', 'cik'], {}),
@@ -261,11 +261,7 @@ SCHEMAS = {
         {},
     ),
     'tool_bland_ai': (['voice', 'maxDuration', 'language', 'record'], ['maxDuration', 'record'], {}),
-    'tool_cognee': (
-        ['dataset', 'allow_dataset_override', 'search_type', 'top_k', 'request_timeout'],
-        ['allow_dataset_override'],
-        {},
-    ),
+    'tool_cognee': (['search_type', 'top_k', 'request_timeout'], [], {}),
     'tool_filesystem': (_FILESYSTEM_GATES, _FILESYSTEM_GATES, {}),
     'filestore': (
         ['targetDir', 'onConflict', 'emitUrl', 'urlExpiresIn', 'pathWhitelist'],
@@ -292,14 +288,13 @@ SCHEMAS = {
         {'api_key': 'k1'},
     ),
     'tool_n8n': (
-        ['workflow', 'payloadMode', 'mode', 'sync.syncTimeout', 'async.asyncTimeout', 'verifyTls', 'readOnly'],
-        ['payloadMode', 'mode', 'sync.syncTimeout', 'async.asyncTimeout', 'verifyTls', 'readOnly'],
+        ['workflow', 'payloadMode', 'mode', 'sync.syncTimeout', 'async.asyncTimeout', 'readOnly'],
+        ['payloadMode', 'mode', 'sync.syncTimeout', 'async.asyncTimeout', 'readOnly'],
         {},
     ),
     'tool_xtrace_memory': (
-        ['user_id', 'group_ids', 'agent_id', 'app_id', 'wait', 'ingest_timeout']
-        + ['extract_artifacts', 'search_mode', 'search_limit'],
-        ['agent_id', 'app_id', 'wait', 'ingest_timeout'],
+        ['wait', 'ingest_timeout', 'extract_artifacts', 'search_mode', 'search_limit'],
+        ['wait', 'ingest_timeout'],
         {},
     ),
     'reducto': (

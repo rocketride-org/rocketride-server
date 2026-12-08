@@ -40,6 +40,39 @@ import pytest_asyncio
 from pathlib import Path
 from typing import Dict, Any, List
 
+
+# A store of the run's own. Without RR_STORE_URL the server code keeps its store under the
+# user's home (~/.rocketlib/store), the developer's own. The same lines sit in the conftest.py
+# of every pytest root, since no module is importable from all of them: packages/ai/tests,
+# nodes/test, packages/client-python/tests, packages/client-mcp/tests,
+# packages/server/engine-lib/rocketlib-python/tests, tools/contract_checks/test,
+# tools/sync_models/test and tests/.
+def _own_store() -> str:
+    """Name a fresh, empty store for the run when the runner named none; return it, or '' when the runner did.
+
+    Set in os.environ as this conftest loads, before xdist starts its workers, so the
+    workers and every process a test starts inherit it. A value the runner set is kept.
+    """
+    import os
+    import tempfile
+
+    if os.environ.get('RR_STORE_URL'):
+        return ''
+    os.environ['RR_STORE_URL'] = 'filesystem://' + Path(tempfile.mkdtemp(prefix='rr-test-store-')).as_posix()
+    return os.environ['RR_STORE_URL']
+
+
+_OWN_STORE = _own_store()
+
+
+@pytest.hookimpl(trylast=True, specname='pytest_configure')
+def pytest_configure_own_store(config: pytest.Config) -> None:
+    """Say once, at the top of the run, which store it uses when this conftest named it."""
+    reporter = config.pluginmanager.get_plugin('terminalreporter')
+    if _OWN_STORE and reporter is not None:
+        reporter.write_line(f'RR_STORE_URL={_OWN_STORE} (a fresh store of this run; set RR_STORE_URL to name another)')
+
+
 # Derive paths from the engine executable (dist/server/engine.exe)
 # so they resolve correctly whether rocketride-server is standalone or a submodule.
 import sys
@@ -55,18 +88,13 @@ except ImportError:
     pass  # dotenv is optional
 
 
-# The sys.modules isolation guard (see #1640) lives in _sys_modules_guard so it is
-# unit-testable in isolation; importing the hooks registers them with pytest.
+# The sys.modules guard: each test, and each test module's import, leaves the node packages, the libraries and
+# SDKs it stands in for and the engine's own packages as it found them; numpy, depends and engLib are imported
+# here, once, when the guard is built. A plugin object, registered in pytest_configure below.
 # Imported package-relative on purpose: putting this directory on sys.path would let
 # its node-named subpackages (text_output/, response/, telegram/, ...) shadow the real
 # node packages under src/nodes (see #1687).
-from ._sys_modules_guard import (  # noqa: E402,F401
-    pytest_collectreport,
-    pytest_collectstart,
-    pytest_runtest_teardown,
-    pytest_sessionfinish,
-    pytest_terminal_summary,
-)
+from . import _sys_modules_watch  # noqa: E402
 
 
 # =============================================================================
@@ -192,6 +220,8 @@ def _reset_egress_gateway():
 
 def pytest_configure(config):
     """Register custom markers, resolve the hardware snapshot, enable collect-only modes."""
+    # The sys.modules guard for the watched names: registered here, after the options it reads exist
+    _sys_modules_watch.GUARD.register(config)
     config.addinivalue_line('markers', 'requires_server: mark test as requiring a running server')
     config.addinivalue_line('markers', 'node(name): mark test as testing a specific node')
     config.addinivalue_line(
@@ -312,6 +342,7 @@ _PLAN = pytest.StashKey[gate.Plan]()
 
 def pytest_addoption(parser):
     """Register the collect-only modes."""
+    _sys_modules_watch.GUARD.add_options(parser)
     group = parser.getgroup('rocketride', 'RocketRide node tests')
     group.addoption(
         '--warmup-models',
@@ -524,7 +555,7 @@ class _CollectMode:
         config.hook.pytest_deselected(items=selected)
         items[:] = []
 
-    def pytest_sessionfinish(self, session, exitstatus):  # noqa: F811 - plugin-object hook, not the conftest one
+    def pytest_sessionfinish(self, session, exitstatus):
         """Report success (running no tests is the point) and write the report file, if asked."""
         if exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED:
             session.exitstatus = pytest.ExitCode.OK
@@ -533,7 +564,7 @@ class _CollectMode:
             heading = self.title[:1].upper() + self.title[1:]
             Path(report).write_text('\n'.join([heading, *self.lines]) + '\n', encoding='utf-8')
 
-    def pytest_terminal_summary(self, terminalreporter):  # noqa: F811 - plugin-object hook, not the conftest one
+    def pytest_terminal_summary(self, terminalreporter):
         """Print the accumulated report as its own section."""
         if self.lines:
             terminalreporter.section(self.title)
@@ -551,7 +582,7 @@ class _SkipReportMode(_CollectMode):
         super().__init__(config)
         self.collect_skips = []
 
-    def pytest_collectreport(self, report):  # noqa: F811 - plugin-object hook, not the conftest one
+    def pytest_collectreport(self, report):
         """Record a module skipped at collection (``pytest.skip(allow_module_level=True)``)."""
         if report.skipped and isinstance(report.longrepr, tuple):
             category, text = gate.split_reason(str(report.longrepr[2]))

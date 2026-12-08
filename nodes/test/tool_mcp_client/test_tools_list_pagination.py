@@ -95,12 +95,14 @@ def _transports():
         ),
         pytest.param(
             mcp_sse_client,
-            lambda: mcp_sse_client.McpSseClient(sse_endpoint='http://127.0.0.1:1/sse', process=None),
+            lambda: mcp_sse_client.McpSseClient(sse_endpoint='http://127.0.0.1:1/sse', process=None, http_client=None),
             id='sse',
         ),
         pytest.param(
             mcp_streamable_http_client,
-            lambda: mcp_streamable_http_client.McpStreamableHttpClient(endpoint='http://127.0.0.1:1/mcp'),
+            lambda: mcp_streamable_http_client.McpStreamableHttpClient(
+                endpoint='http://127.0.0.1:1/mcp', http_client=None
+            ),
             id='streamable-http',
         ),
     ]

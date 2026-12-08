@@ -70,7 +70,7 @@ from .roots import (
     parse_root,
     team_name_key,
 )
-from .store import IStore, StorageError, run_to_end
+from .store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, run_to_end
 
 # Sentinel file used to represent empty directories on object stores
 DIR_MARKER = '.dirmarker'
@@ -97,6 +97,19 @@ FETCH_CLAIM_VERSION = 2
 # drive-letter syntax (C:\...) from leaking through after the '\\' -> '/'
 # conversion in _validate_path.
 _INVALID_SEGMENT_CHARS = frozenset('*?<>|":\x00')
+
+
+class _Unconditional:
+    """The type of :data:`UNCONDITIONAL`: one instance, told apart from every version and from None by identity."""
+
+    def __repr__(self) -> str:
+        """Name it in a signature or a log."""
+        return 'UNCONDITIONAL'
+
+
+#: The ``if_version`` of a JSON write that replaces whatever is at the path, as ``put_json`` always has (its default).
+#: A string there means "only while the file is at this version", None "only while no file is there".
+UNCONDITIONAL: Any = _Unconditional()
 
 
 def mint_directory_url(dir_path: str, entry_file: str, expires_in: int = 86400, sub: str = 'system') -> str:
@@ -286,8 +299,64 @@ _ENV_FILE_PREFIXES = ('.env.', '.env-', '.env_', '.env~')
 # Whole names that are .env files without the `.env` stem's prefixes or suffix
 _ENV_FILE_NAMES = frozenset({'.env', '.envrc', '.flaskenv'})
 
+# A .env file's name without its leading dot, followed by one or more known mode suffixes (`env.local`,
+# `env.production`, `env.development.local`); `env.ts` and `env.example` are not
+_BARE_ENV_NAME = re.compile(
+    r'env(?:\.(?:local|dev|development|prod|production|stage|staging|test|testing|ci|qa|uat|preview|preprod))+'
+)
+
+# The name suffix of a JSON env file (`x.env.json`, `prod.env.json`)
+_ENV_JSON_SUFFIX = '.env.json'
+
 # Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins (R469)
 _CREDENTIALS_FILE_NAMES = frozenset({'.dev.vars', '.netrc'})
+
+# The whitespace npm's ini parser trims from a key and a value: JavaScript's String.prototype.trim set (tab, line
+# tabulation, form feed, the space separators, the line terminators and U+FEFF), spelled out so every copy of the
+# .npmrc check trims the same characters
+_INI_SPACE = (
+    '\t\n\x0b\x0c\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a'
+    '\u2028\u2029\u202f\u205f\u3000\ufeff'
+)
+
+# A line ini skips as a comment: whitespace, then `;` or `#`
+_INI_COMMENT = re.compile(f'[{_INI_SPACE}]*[;#]')
+
+# A section header line (`[name]`), which sets no key
+_INI_SECTION = re.compile(r'\[[^\]]*\]')
+
+# An escape pair of ini's unquoted text: a backslash and whatever character follows it
+_INI_ESCAPE_PAIR = re.compile(r'\\[\s\S]')
+
+# An inline comment's marker
+_INI_MARKER = re.compile(r'[;#]')
+
+# ini's unescaping of the text before an inline comment: `\;`, `\#` and `\\` drop the backslash, any other pair
+# stays as written
+_INI_UNESCAPE = re.compile(r'\\([\\;#])|(\\[^\\;#])')
+
+# A piece of a line between unescaped comment markers that holds an `=`, matched on the line with its escape pairs
+# and its quoted key or value masked, from the start of a piece only (so a piece without `=` is scanned once)
+_INI_PIECE_WITH_KEY = re.compile(r'(?:^|(?<=[;#]))[^;#]*=[^;#]*')
+
+# Comment markers inside a quoted key or value, which ini does not cut at
+_INI_UNMARK = str.maketrans(';#', '\x00\x00')
+
+# JSON nested deeper than this counts as not parsing, so no copy depends on its language's recursion limit
+_JSON_MAX_DEPTH = 100
+
+# Text that can hold a credential key at all: `auth` or `password` written out (any case), or a JSON `\u`
+# escape that may spell one. ini's unescaping only drops a backslash before `\`, `;` or `#`, and String()
+# joins array items with `,`, so neither can put a credential key's letters together; a line or piece
+# without this cannot set one and is not read further (it only saves work: every answer is the same)
+_NPMRC_MAY_HOLD_KEY = re.compile(r'auth|password|\\u', re.IGNORECASE)
+
+# The credential keys of an `.npmrc`, matched against the last `:`-separated segment of a key
+# (`//registry.npmjs.org/:_authToken`), in any (ASCII) case
+_NPMRC_CREDENTIAL_KEY = re.compile(r'_authtoken|_auth|_password', re.IGNORECASE | re.ASCII)
+
+# A value that is exactly an environment reference, which npm fills in when it reads the file: it holds no secret
+_NPMRC_ENV_REFERENCE = re.compile(r'\$\{[A-Za-z_][A-Za-z0-9_]*\}')
 
 # The conventionally secret-free templates a project commits beside its .env files
 _ENV_FILE_TEMPLATES = frozenset({'.env.example', '.env.sample', '.env.template'})
@@ -311,6 +380,9 @@ _ENV_SHORT_STEM = re.compile(r'env|flaske|(?:en|fl)[0-9a-f]{4}$')
 # Short-name stems of the credentials files: `NETRC~1` (`.netrc`), and `DEV~1.VAR` (`.dev.vars`) with its extension
 _NETRC_SHORT_STEM = re.compile(r'netrc|ne[0-9a-f]{4}$')
 _DEV_VARS_SHORT_STEM = re.compile(r'dev|de[0-9a-f]{4}')
+
+# Short-name stem of `.npmrc` (`NPMRC~1`), whose content check reads it by that name too
+_NPMRC_SHORT_STEM = re.compile(r'npmrc|np[0-9a-f]{4}$')
 
 
 def _clean_segment(segment: str) -> str:
@@ -344,6 +416,8 @@ def _is_env_name(name: str) -> bool:
         name in _ENV_FILE_NAMES
         or name.startswith(_ENV_FILE_PREFIXES)
         or name.endswith('.env')
+        or name.endswith(_ENV_JSON_SUFFIX)
+        or _BARE_ENV_NAME.fullmatch(name) is not None
         or _is_env_short_name(name)
     )
 
@@ -375,7 +449,8 @@ def is_credentials_file(path: str) -> bool:
     dots and spaces dropped). :func:`is_env_file` refuses these too; this
     test only picks the wording, since neither is a ``.env`` file. A
     token-free ``.npmrc`` is legitimate registry config and is not refused
-    by name; a token-bearing one is a follow-up content check.
+    by name; a token-bearing one is refused by its content
+    (:func:`is_npmrc_file`, :func:`npmrc_holds_token`).
 
     Args:
         path: A file path, relative or absolute, with either separator.
@@ -385,6 +460,225 @@ def is_credentials_file(path: str) -> bool:
     """
     segments = _path_segments(path)
     return bool(segments) and any(_is_credentials_name(read) for read in segments[-1])
+
+
+def is_npmrc_file(path: str) -> bool:
+    """
+    Whether a path's file name is ``.npmrc``, the one file an upload is refused for by its content.
+
+    Read as :func:`is_env_file` reads a name (any case, either reading of the
+    name, without leading whitespace or trailing dots and whitespace), and by
+    its 8.3 short name (``NPMRC~1``). The name alone refuses nothing: an
+    ``.npmrc`` is refused only when :func:`npmrc_holds_token` finds a
+    registry credential in it.
+
+    Args:
+        path: A file path, relative or absolute, with either separator.
+
+    Returns:
+        True when the file name is ``.npmrc``.
+    """
+    segments = _path_segments(path)
+    if not segments:
+        return False
+    for read in segments[-1]:
+        if read == '.npmrc':
+            return True
+        short = _SHORT_NAME.fullmatch(read)
+        if short is not None and short.group(2) is None and _NPMRC_SHORT_STEM.match(short.group(1)):
+            return True
+    return False
+
+
+def _no_json_constant(name: str) -> Any:
+    """Refuse ``NaN`` and ``Infinity``, which Python's JSON reader takes and JavaScript's ``JSON.parse`` does not."""
+    raise ValueError(f'{name} is not JSON')
+
+
+def _json_depth(value: Any) -> int:
+    """How deeply a parsed JSON value nests arrays and objects, counted without recursion (stops past the cap)."""
+    deepest = 0
+    stack = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, list):
+            children = item
+        elif isinstance(item, dict):
+            children = list(item.values())
+        else:
+            continue
+        deepest = max(deepest, depth + 1)
+        if deepest > _JSON_MAX_DEPTH:
+            break
+        stack.extend((child, depth + 1) for child in children)
+    return deepest
+
+
+def _js_string(value: Any) -> str:
+    """
+    A parsed JSON value as JavaScript's ``String()`` gives it, which is how ini uses a key or value that parsed.
+
+    A string is itself; ``null``, ``true`` and ``false`` their names; an array its items joined with ``,`` (a
+    ``null`` item empty, an array item joined the same way); an object ``[object Object]``; a number its
+    JavaScript form where that can matter (no number's form holds a ``:``, a letter of a credential key or a
+    ``$``, so no answer turns on a number's digits).
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return 'null'
+    if value is True:
+        return 'true'
+    if value is False:
+        return 'false'
+    if isinstance(value, list):
+        return ','.join('' if item is None else _js_string(item) for item in value)
+    if isinstance(value, dict):
+        return '[object Object]'
+    if value in (float('inf'), float('-inf')):
+        return 'Infinity' if value > 0 else '-Infinity'
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e21:
+        return str(int(value))
+    return str(value)
+
+
+def _ini_unsafe(raw: str) -> Any:
+    """
+    A key or a value as npm's ini parser reads it (its ``unsafe``).
+
+    The text is trimmed of :data:`_INI_SPACE`. Wrapped in a matching pair of ``"`` or ``'`` it is unquoted:
+    single quotes are dropped, then the text is JSON-parsed when it parses as JavaScript's ``JSON.parse``
+    parses it (so ``"\\u005fauth"`` reads ``_auth`` and ``["_auth"]`` an array; numbers are read as
+    JavaScript's doubles; JSON nested deeper than :data:`_JSON_MAX_DEPTH` counts as not parsing). Otherwise it
+    ends at the first unescaped ``;`` or ``#`` (``\\;``, ``\\#`` and ``\\\\`` are escapes, any other
+    backslash stays) and is trimmed again.
+
+    Args:
+        raw: The key (the text before a line's first ``=``) or the value (the text after it).
+
+    Returns:
+        The text as read, or the JSON value it parsed to.
+    """
+    val = raw.strip(_INI_SPACE)
+    if val and val[0] == val[-1] and val[0] in '"\'':
+        if val[0] == "'":
+            val = val[1:-1]
+        try:
+            parsed = json.loads(val, parse_int=float, parse_constant=_no_json_constant)
+        except (ValueError, RecursionError):
+            return val
+        return parsed if _json_depth(parsed) <= _JSON_MAX_DEPTH else val
+    cut = _INI_MARKER.search(_INI_ESCAPE_PAIR.sub('\x00\x00', val))
+    text = val if cut is None else val[: cut.start()]
+    return _INI_UNESCAPE.sub(r'\1\2', text).strip(_INI_SPACE)
+
+
+def _npmrc_read_line(line: str) -> bool:
+    """
+    Whether one ``.npmrc`` line, read as npm's ini parser reads it, sets a credential.
+
+    A section header or a line without a key before an ``=`` sets nothing. The key and the value are read by
+    :func:`_ini_unsafe`; a key that reads as a string ending ``[]`` (an array key) is read without it. A key or
+    value that parsed as JSON is used as JavaScript's ``String()`` gives it (:func:`_js_string`), as ini uses
+    it. The line sets a credential when the key's last ``:``-separated segment is ``_authToken``, ``_auth`` or
+    ``_password`` (any case) and the value is anything but exactly ``${NAME}``.
+
+    Args:
+        line: One line, without its line break.
+
+    Returns:
+        True when the line sets a credential.
+    """
+    if _INI_SECTION.fullmatch(line):
+        return False
+    eq = line.find('=')
+    if eq < 1:
+        return False
+    key = _ini_unsafe(line[:eq])
+    value = _ini_unsafe(line[eq + 1 :])
+    if isinstance(key, str) and len(key) > 2 and key.endswith('[]'):
+        key = key[:-2]
+    return (
+        _NPMRC_CREDENTIAL_KEY.fullmatch(_js_string(key).rsplit(':', 1)[-1]) is not None
+        and _NPMRC_ENV_REFERENCE.fullmatch(_js_string(value)) is None
+    )
+
+
+def _npmrc_hidden_lines(line: str) -> list[str]:
+    """
+    The pieces of a line between its unescaped comment markers that hold an ``=``, each to be read as a line.
+
+    ini drops the text after a key's or value's first unescaped ``;`` or ``#``; a credential commented out that
+    way still ships in the file. The line is cut at every unescaped marker in one pass, so text behind any
+    number of markers is read: escape pairs (``\\;``, ``\\#``, ``\\\\``) never cut, and neither does a
+    marker inside the line's key or value when ini reads that key or value as quoted. A piece without ``=``, or
+    without a credential key's word (:data:`_NPMRC_MAY_HOLD_KEY`), sets nothing and is not returned. The work
+    is linear in the line's length.
+
+    Args:
+        line: One line, without its line break.
+
+    Returns:
+        The pieces holding an ``=``, or an empty list when the line has no unescaped marker.
+    """
+    eq = line.find('=')
+    if eq < 0:
+        return []
+    masked = _INI_ESCAPE_PAIR.sub('\x00\x00', line)
+    for start, end in ((0, eq), (eq + 1, len(line))):
+        part = line[start:end]
+        lead = len(part) - len(part.lstrip(_INI_SPACE))
+        inner = part.strip(_INI_SPACE)
+        if inner and inner[0] == inner[-1] and inner[0] in '"\'':
+            first, last = start + lead, start + lead + len(inner)
+            masked = masked[:first] + masked[first:last].translate(_INI_UNMARK) + masked[last:]
+    if _INI_MARKER.search(masked) is None:
+        return []
+    pieces = (line[piece.start() : piece.end()] for piece in _INI_PIECE_WITH_KEY.finditer(masked))
+    return [piece for piece in pieces if _NPMRC_MAY_HOLD_KEY.search(piece)]
+
+
+def npmrc_holds_token(content: bytes) -> bool:
+    """
+    Whether an ``.npmrc``'s content holds a registry credential, which refuses the upload carrying it.
+
+    The content is read as npm reads it (UTF-8, ini 2.0.0's ``decode``):
+    lines split at ``\\r`` and ``\\n``; a key is the text before a line's
+    first ``=``, the value the text after it; each is trimmed of every
+    whitespace JavaScript's ``trim`` drops (tab, form feed, vertical tab, NBSP,
+    U+FEFF, the other Unicode spaces), unquoted from a matching pair of ``"``
+    or ``'`` (then JSON-parsed when it parses, and used as JavaScript's
+    ``String()`` gives it: ``'["_authToken"]'`` is the key ``_authToken``), and
+    otherwise cut at an inline ``;`` or ``#`` comment; a key ending ``[]`` is
+    an array key. A credential is a key whose last ``:``-separated segment is
+    ``_authToken``, ``_auth`` or ``_password`` (any case), bare or under a
+    registry scope (``//registry.npmjs.org/:_authToken=...``), quoted or not.
+    A value that is exactly an environment reference after that reading
+    (``${NPM_TOKEN}``, ``"${NPM_TOKEN}"``, ``'${NPM_TOKEN}'``) holds no secret
+    and is not one; ``${NPM_TOKEN}x``, ``$NPM_TOKEN`` and a literal value are.
+    A commented-out credential ships in the file all the same, so a comment
+    line is read without its markers, and every piece of a line between
+    unescaped comment markers is read as a line too, however many markers
+    stand before it (one pass, linear in the line's length). An ``.npmrc``
+    without one is plain registry config and ships.
+    The SDK packers read the same bytes the same way, so every copy answers
+    alike.
+
+    Args:
+        content: The file's bytes.
+
+    Returns:
+        True when a line sets one of the credential keys.
+    """
+    text = content.decode('utf-8', errors='replace')
+    for line in re.split(r'[\r\n]+', text):
+        if not _NPMRC_MAY_HOLD_KEY.search(line):
+            continue
+        if _INI_COMMENT.match(line):
+            line = line.lstrip(_INI_SPACE + ';#')
+        if _npmrc_read_line(line) or any(_npmrc_read_line(piece) for piece in _npmrc_hidden_lines(line)):
+            return True
+    return False
 
 
 def is_env_file(path: str) -> bool:
@@ -401,11 +695,14 @@ def is_env_file(path: str) -> bool:
     trailing dots and spaces (a Windows store drops them, so ``.env `` and
     ``.env.`` open ``.env``) and in any case. The name matches when it is
     ``.env``, ``.envrc`` or ``.flaskenv``, starts with ``.env.``, ``.env-``,
-    ``.env_`` or ``.env~``, or ends with ``.env`` (``prod.env``); any folder
-    segment named ``.env`` matches the whole path. The secret-free templates
-    ``.env.example``, ``.env.sample`` and ``.env.template`` are not env files
-    (outside a ``.env`` folder). ``.environment``, ``.envoy.yaml`` and
-    ``environment.ts`` are not env files either.
+    ``.env_`` or ``.env~``, ends with ``.env`` (``prod.env``) or ``.env.json``
+    (``x.env.json``), or is ``env.`` without the leading dot followed by known
+    mode suffixes (``env.local``, ``env.production``, ``env.development.local``);
+    any folder segment named ``.env`` matches the whole path. The
+    secret-free templates ``.env.example``, ``.env.sample`` and
+    ``.env.template`` are not env files (outside a ``.env`` folder).
+    ``.environment``, ``.envoy.yaml``, ``environment.ts``, ``env.ts`` and
+    ``env.example`` are not env files either.
 
     Each segment is read twice (R464), each time without leading whitespace
     or trailing dots and whitespace: as written (a POSIX store, where a colon
@@ -419,8 +716,9 @@ def is_env_file(path: str) -> bool:
 
     The credentials files ``.dev.vars`` and ``.netrc`` are refused too (exact
     names, R469; :func:`is_credentials_file` words their refusal). A token-free
-    ``.npmrc`` is legitimate registry config and is not refused by name; a
-    token-bearing one is a follow-up content check.
+    ``.npmrc`` is legitimate registry config and is not refused by name; one
+    holding a registry credential is refused by its content where the bytes
+    are read (:func:`is_npmrc_file`, :func:`npmrc_holds_token`).
 
     Args:
         path: A file path, relative or absolute, with either separator.
@@ -1215,9 +1513,24 @@ class FileStore:
             self._write_locks.discard(full_path)
         return len(data)
 
-    async def put_json(self, path: str, value: Any) -> int:
+    async def put_json(self, path: str, value: Any, *, if_version: Any = UNCONDITIONAL) -> int:
         """
-        Write a JSON value to a file in ONE operation.
+        Write a JSON value to a file in ONE operation; optionally only while the file is at a version.
+
+        :meth:`put_json_with_version` with the new version left out: see it
+        for ``if_version``. Left out, the write is exactly what it always was.
+
+        Returns:
+            Number of bytes written.
+        """
+        written, _version = await self.put_json_with_version(path, value, if_version=if_version)
+        return written
+
+    async def put_json_with_version(
+        self, path: str, value: Any, *, if_version: Any = UNCONDITIONAL
+    ) -> 'tuple[int, Optional[str]]':
+        """
+        Write a JSON value to a file in ONE operation, and say the version it now has.
 
         The handle API (open_write / write_chunk / close_write) spreads a
         write across several round trips, and a handle that never reaches
@@ -1236,20 +1549,53 @@ class FileStore:
         atomically. The single write is both the simplest and the most
         atomic thing every backend can offer.
 
+        ``if_version`` makes the write conditional, decided by the backend's
+        own atomic primitive, so a writer that lands between a caller's read
+        and its write is refused rather than overwritten:
+
+        - left out (:data:`UNCONDITIONAL`): replace whatever is there, as this
+          method always has;
+        - a version string (as :meth:`get_json_with_version` answered it):
+          only while the file is still at that version
+          (``IStore.write_object_if_version``); an absent file is a mismatch;
+        - None: only while no file is at the path
+          (``IStore.write_bytes_if_absent``).
+
+        A version is an opaque string (an object store's ETag, a filesystem
+        modification time): compare it for equality only, never parse it.
+
         Args:
             path: Relative path within the account store.
             value: Any JSON-serialisable value.
+            if_version: The condition, as above.
 
         Returns:
-            Number of bytes written.
+            The number of bytes written, and the file's new version: the
+            backend's answer for a conditional write; for a create (None), the
+            version a read-back finds when it holds exactly these bytes (None
+            when another writer replaced them already, or the read-back
+            failed: the caller then holds no version and reads before its next
+            conditional write); None for an unconditional write, whose backend
+            write answers no version and a read-back could pair these bytes
+            with another writer's version.
 
         Raises:
+            VersionMismatchError: The condition did not hold (the file is at
+                another version, absent when a version was given, or present
+                when None was); nothing was written. It names ``path`` and no
+                version. It holds even when the file already holds exactly
+                these bytes: a create is a create-once claim, and a version
+                is the caller's view, not the content's.
             StorageError: If the value is not serialisable, exceeds
-                MAX_CHUNK_SIZE, or the write fails.
+                MAX_CHUNK_SIZE, the path is open for writing here, or the
+                write fails.
         """
-        # The document's bytes, refused before any write when the value cannot be stored whole
+        # 1. The document's bytes, refused before any write when the value cannot be stored whole
         payload = self._json_payload(path, value)
 
+        # 2. Authorized and resolved before anything reads or writes the backend: a path the
+        #    caller may not write is refused here, the same whatever is stored there
+        #
         # Go through the raw store operation, not self.write(): the handle
         # API registers a committable handle that disconnect cleanup would
         # commit mid-write — the exact window this method exists to close.
@@ -1259,13 +1605,51 @@ class FileStore:
             raise StorageError(f'File already open for writing: {path}')
         self._write_locks.add(full_path)
         try:
-            # write_object stores the payload's bytes as given, which get_json reads back through the handle API;
-            # write_bytes may not (on Azure it re-encodes them as UTF-8 text, R447). The payload is ASCII today
-            # (json.dumps escapes the rest), so this keeps it right whatever the document holds
-            await self._store.write_object(full_path, payload)
+            # 3. One backend write, conditional when asked. write_object stores the payload's bytes as given, which
+            #    get_json reads back through the handle API; write_bytes may not (on Azure it re-encodes them as
+            #    UTF-8 text, R447). The payload is ASCII today (json.dumps escapes the rest), so this keeps it right
+            #    whatever the document holds; the conditional writes store the bytes as given too
+            if if_version is UNCONDITIONAL:
+                await self._store.write_object(full_path, payload)
+                return len(payload), None
+            if if_version is None:
+                # A refusal is final here: the create is a create-once claim, so of two callers with the same bytes
+                # exactly one succeeds (a backend that retries its own request settles that itself, S3's)
+                if not await self._store.write_bytes_if_absent(full_path, payload):
+                    raise VersionMismatchError(path)
+                return len(payload), await self._version_of(full_path, payload)
+            if not isinstance(if_version, str) or not if_version:
+                raise StorageError(f'A JSON write condition is a version string or None, not {if_version!r}: {path}')
+            try:
+                version = await self._store.write_object_if_version(full_path, payload, if_version)
+            except VersionMismatchError:
+                # The backend's error names the physical path and the stored version: the caller gets neither
+                raise VersionMismatchError(path) from None
+            return len(payload), version or None
         finally:
             self._write_locks.discard(full_path)
-        return len(payload)
+
+    async def _version_of(self, full_path: str, payload: bytes) -> Optional[str]:
+        """
+        The version of the file this call just created, when a read-back shows it still holds exactly ``payload``.
+
+        ``write_bytes_if_absent`` answers no version. A read-back holding these
+        very bytes names a version under which the file holds them: a later
+        write conditioned on it can only replace these bytes. Anything else
+        (another writer replaced them already, or the read failed) is None.
+        Only ever after a create that succeeded, never to turn a refusal into
+        a success. The create has landed, so a failed read-back is no failure
+        of the call: any ordinary exception (a store error, or a transport
+        error a backend raises as it is, S3's ConnectionError or TimeoutError
+        once its retries run out) gives None. A cancellation, and any other
+        exit that is no ``Exception``, goes on.
+        """
+        try:
+            content, version = await self._store.read_file_with_metadata(full_path)
+        except Exception:
+            return None
+        # The payload is ASCII (_json_payload), so every backend's text decoding of it is the payload itself
+        return version if version and content == payload.decode('ascii') else None
 
     async def create_json(self, path: str, value: Any) -> bool:
         """
@@ -1346,15 +1730,68 @@ class FileStore:
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise StorageError(f'File is not valid JSON: {path}: {exc}') from exc
 
-    async def delete(self, path: str) -> None:
+    async def get_json_with_version(self, path: str) -> 'tuple[Any, str]':
         """
-        Delete a file.
+        Read and parse a JSON file together with the version of exactly what was read.
+
+        The content and its version come from ONE backend read
+        (``IStore.read_file_with_metadata``), so the version names the bytes
+        parsed: a write conditioned on it (:meth:`put_json_with_version`)
+        succeeds only while the file is still what this call returned.
+
+        A version is an opaque string (an object store's ETag, a filesystem
+        modification time): compare it for equality only, never parse it.
 
         Args:
             path: Relative path within the account store.
 
+        Returns:
+            The parsed value and its version.
+
         Raises:
-            StorageError: If file does not exist, delete fails, or file is open for writing.
+            PermissionError: The caller may not read ``path`` (raised before
+                the backend is asked anything, so it says nothing about what
+                is stored there).
+            StorageNotFoundError: No file is at ``path`` (``File not found: <path>``,
+                naming the path as the caller sent it).
+            StorageError: If the file exceeds MAX_READ_SIZE (the cap
+                :meth:`read` applies), is unreadable, or is not valid JSON.
+        """
+        # 1. Authorized and resolved before the backend is read: a refusal is the same whatever is stored there
+        full_path = self._full_path(path)
+
+        # 2. Bounded as read() is, before anything is read whole; then the content and its version, from one read
+        try:
+            size = (await self._store.get_file_info(full_path))['size']
+            if size > MAX_READ_SIZE:
+                raise StorageError(f'File exceeds {MAX_READ_SIZE} bytes; use the streaming handle API: {path}')
+            content, version = await self._store.read_file_with_metadata(full_path)
+        except StorageNotFoundError:
+            # The backend's message names the physical path: the caller's own spelling instead
+            raise StorageNotFoundError(f'File not found: {path}') from None
+        try:
+            return json.loads(content), version
+        except json.JSONDecodeError as exc:
+            raise StorageError(f'File is not valid JSON: {path}: {exc}') from exc
+
+    async def delete(self, path: str, *, if_version: Optional[str] = None) -> None:
+        """
+        Delete a file; optionally only while it is at a version.
+
+        Args:
+            path: Relative path within the account store.
+            if_version: When given, the file is deleted only while it is at
+                this version (as :meth:`get_json_with_version` answered it),
+                checked by the backend (``IStore.delete_file``; on S3 a check
+                followed by the delete, not one atomic request). A version is
+                an opaque string: compare it for equality only.
+
+        Raises:
+            VersionMismatchError: ``if_version`` was given and the file is at
+                another version or is gone: this request deleted nothing. A
+                file that is absent is not at the version the caller read,
+                whichever backend reports it. It names ``path`` and no version.
+            StorageError: If file does not exist (an unconditional delete), delete fails, or file is open for writing.
         """
         full_path, kind, rest = self._resolve(path)
         # Root guard: deleting a root — the caller's own account root
@@ -1363,7 +1800,16 @@ class FileStore:
             raise StorageError('Cannot delete a scope root')
         if full_path in self._write_locks:
             raise StorageError(f'Cannot delete file while it is open for writing: {path}')
-        await self._store.delete_file(full_path)
+        if if_version is None:
+            await self._store.delete_file(full_path)
+            return
+        try:
+            await self._store.delete_file(full_path, expected_version=if_version)
+        except (VersionMismatchError, StorageNotFoundError):
+            # A file gone is not at the version read (the memory and filesystem backends report it as not found
+            # before they compare). The backend's error names the physical path and the stored version: the
+            # caller gets neither
+            raise VersionMismatchError(path) from None
 
     async def list_dir(self, path: str = '', *, with_info: bool = True) -> dict:
         """
@@ -1830,4 +2276,5 @@ __all__ = [
     'MAX_HANDLES_PER_CONNECTION',
     'FETCH_CLAIM_VERSION',
     'DIR_MARKER',
+    'UNCONDITIONAL',
 ]

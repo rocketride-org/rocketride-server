@@ -44,7 +44,9 @@ depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
 from arango import ArangoClient
 from arango.exceptions import ArangoError, ServerConnectionError
+from arango.http import DefaultHTTPClient
 
+from ai.common.utils import no_cookie_session
 from rocketlib import IGlobalBase, debug, error, warning
 
 from .IValidator import open_database
@@ -54,6 +56,40 @@ DEFAULT_MAX_EXECUTE_ROWS = 25000
 
 # Map ArangoDB's numeric collection type codes to readable names.
 _COLLECTION_TYPE_EDGE = 3
+
+
+class _NoEnvironmentHTTPClient(DefaultHTTPClient):
+    """python-arango's default HTTP client, on a session that reads nothing from the engine's environment.
+
+    python-arango builds one ``requests`` session per host and sends every call
+    of the node on it. Left to itself, that session takes from the engine's
+    environment a proxy (``HTTP_PROXY``, ``HTTPS_PROXY``), a certificate bundle
+    (``REQUESTS_CA_BUNDLE``, ``CURL_CA_BUNDLE``) and, for a request that carries
+    no login of its own, the engine user's ``.netrc`` login. A token login is such
+    a request: the token goes in a header, so the ``.netrc`` login's Basic header
+    would replace it and be sent to the endpoint the connection names.
+
+    This session takes none of them and keeps no cookie. Everything else
+    python-arango sets is kept: its retries, its connection pool and its timeout.
+    TLS is still verified, against the roots ``requests`` ships with.
+    """
+
+    def create_session(self, host: str) -> Any:
+        """Build python-arango's session for ``host``, then move its adapter onto a session of the node's own.
+
+        Args:
+            host: The ArangoDB host URL.
+
+        Returns:
+            The ``requests`` session python-arango sends to ``host`` on.
+        """
+        built = super().create_session(host)
+        session = no_cookie_session()
+        session.trust_env = False
+        # python-arango's adapter carries its retries, its connection pool and its timeout
+        for prefix, adapter in built.adapters.items():
+            session.mount(prefix, adapter)
+        return session
 
 
 class IGlobal(IGlobalBase):
@@ -73,10 +109,13 @@ class IGlobal(IGlobalBase):
     graph_schema: Dict[str, Any]
 
     # Unprefixed config values set during beginGlobal. The description, the
-    # retry budget, the row cap and the execute gate are per-call parameters:
-    # the instance reads them from its settings.
+    # retry budget and the row cap are per-call parameters: the instance reads
+    # them from its settings.
     endpoint: str = ''
     database: str = '_system'
+
+    #: Whether QuestionType.EXECUTE may run raw AQL: the node's setting, which a call cannot turn on
+    allow_execute: bool = False
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -86,8 +125,9 @@ class IGlobal(IGlobalBase):
         """Open the ArangoDB client, verify connectivity, and cache the schema.
 
         The resolver applied the defaults and flattened the selected
-        authentication branch (user/password or token). Only what opens the
-        verified handle is read here: everything a call decides is a parameter.
+        authentication branch (user/password or token). What opens the verified
+        handle is read here, and the execute gate, which is the node's setting:
+        everything else a call decides is a parameter.
         """
         self.graph_schema = {'collections': {}, 'graphs': [], 'views': []}
         config = self.config
@@ -95,18 +135,29 @@ class IGlobal(IGlobalBase):
         self.endpoint = config.endpoint.strip()
         self.database = config.database.strip()
 
+        # The execute gate is the node's setting, not a param: a call cannot turn it on. Fail safe:
+        # only an explicit true turns it on; an absent or None value (a config the schema's default
+        # did not fill) keeps raw AQL off
+        self.allow_execute = config.get('allow_execute') is True
+
         try:
-            self.client = ArangoClient(hosts=self.endpoint)
-            # verify=True pings the server and authenticates, raising on failure.
-            self.db = open_database(self.client, config, verify=True)
-            # Probe the configured database explicitly so a wrong name or missing
-            # permissions fail fast rather than mid-pipeline.
-            self.db.aql.execute('RETURN 1')
-        except (ServerConnectionError, ArangoError) as e:
-            error(f'ArangoDB connection failed: {e}')
+            self.client = ArangoClient(hosts=self.endpoint, http_client=_NoEnvironmentHTTPClient())
+            try:
+                # verify=True pings the server and authenticates, raising on failure.
+                self.db = open_database(self.client, config, verify=True)
+                # Probe the configured database explicitly so a wrong name or missing
+                # permissions fail fast rather than mid-pipeline.
+                self.db.aql.execute('RETURN 1')
+            except (ServerConnectionError, ArangoError) as e:
+                error(f'ArangoDB connection failed: {e}')
+                raise
+
+            self.graph_schema = self._reflect_schema()
+        except BaseException:
+            # The engine calls no endGlobal after a failed start: close the logged-in sessions here
+            self.endGlobal()
             raise
 
-        self.graph_schema = self._reflect_schema()
         debug(f'ArangoDB connected: {self.endpoint}, database={self.database}')
 
     def endGlobal(self) -> None:

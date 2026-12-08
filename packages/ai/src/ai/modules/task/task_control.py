@@ -257,7 +257,6 @@ def expand_note(note: Any, address: str, project_id: str) -> Any:
 if TYPE_CHECKING:
     from ai.account.file_store import DeclaredRoot
 
-    from .task_conn import TaskConn
     from .task_credentials import NodeCredential
     from .task_engine import TaskEngine
 
@@ -816,15 +815,26 @@ class OpenPipe:
     Slots are numbered per engine, so the control keeps a list of records per
     slot (``TaskControl.open_pipes``): one per engine with that slot open.
 
+    A pipe answers only the caller who opened it: a later frame (a write, a
+    close, a cancel, a tool call on the pipe) is matched against ``opener``,
+    and one from another caller finds no record, exactly as a frame naming a
+    slot nobody opened (``DataCommands._attached_binding``). The opener is
+    the account, not the connection, so the same caller reconnecting keeps
+    their pipe (``caller_stamp.caller_identity``).
+
     Attributes:
         engine: The engine the pipe was opened on.
         trace_id: The request tree's wire ``traceId`` (``nodeId.engineId.n``).
         correlation_id: The server-minted request id the open carried.
+        opener: Who opened the pipe: ``caller_stamp.caller_identity`` of the
+            open's account.
+        bytes: The bytes the pipe's writes carried.
     """
 
     engine: 'TaskEngine'
     trace_id: str
     correlation_id: str
+    opener: Tuple[str, str, str]
     bytes: int = 0
 
 
@@ -927,7 +937,7 @@ class TaskControl:
             stamped from the audience that answered, never derived.
         trigger: What fired a deployment run (``''``, ``'manual'``, ``'schedule'``, or
             ``'submit'`` for a name call started from a published artifact).
-        launch_owner / launch_type: The connection that launched it and how.
+        launch_type: How it was started (execute: every start is).
         project_id / source / provider: The pipeline's short id, entry
             component and that component's provider.
         pipeline: The spec this control submitted (placeholders unexpanded).
@@ -940,21 +950,27 @@ class TaskControl:
         config_hash: sha256 of the sort-keyed JSON of the RESOLVED config by
             stack index (defaults applied): the configuration half of the
             identity, so a spelled-out default is not another control.
-        global_key: The key the engine shares IGlobals by (``global_key_of``
-            over ``resolved_caller_config()``): every control whose nodes
-            resolve to the same values, its env filled in, shares one
-            IGlobal per node, however its spec spells them. It rides every
-            frame's ``_caller.globalKey``; ``refresh_global_key`` recomputes it.
-        credentials: Each node with a credential, by node id (egress proxy
-            plan §4), resolved with the spec as one ``NodeCredential``: the
+        global_key: A fingerprint of this control's resolved configuration,
+            stamped on every frame. The engine keys an IGlobal by control,
+            org, user AND this, so a request always runs on one built from
+            its own frame's configuration, and a changed configuration also
+            releases every caller's IGlobal of the control (``global_key_of``
+            over ``resolved_caller_config()``): two controls whose nodes
+            resolve to the same values, env filled in, carry the same key
+            however their specs spell them - and still never share an
+            IGlobal, since the control is part of its key too. It rides
+            every frame's ``_caller.globalKey``; ``refresh_global_key``
+            recomputes it.
+        credentials: Each node with a credential, by node id, resolved
+            with the spec as one ``NodeCredential``: the
             keyring row it runs on, the choice the ladder gives its caller
             (``task_credentials.select_account``); its scopes, the catalog
             names its label carries and the targets read from its config (a
             collection) kept for the approval; and the value its config
             carries under the reserved key ``credential`` (``{node,
             control, url, host, port, user, verify, scopes}``, ``scopes``
-            the catalog names). Not secret; the egress proxy reads the row
-            and scopes for every label of this control. The value names
+            the catalog names). Not secret; the credential fetch reads the row
+            and scopes for each node of this control. The value names
             this control, so the global key hashes a control of its own for
             a pipeline with one.
         parameters: The pipeline's ``parameters`` admission map (plan 5.2).
@@ -1022,6 +1038,12 @@ class TaskControl:
             attached to one, tells the control's ``begin``, so a later move's
             ``end`` never overtakes it. Only whoever set it clears it: a later
             restart of the control waits for it before setting its own.
+        stopping: How many stops are ending the control
+            (``TaskServer.stop_task``), set before a stop's first await. While
+            it is nonzero a restart, or a submit's values, is refused
+            (TASK_STOPPED): either could move the control onto a new engine
+            the stop never stopped. A stop whose engine did not finish
+            stopping in time leaves it set, for the cleanup pass.
         lifecycle: Held while one task-lifecycle event of the control
             (``apaevt_task`` begin, end or restart) goes out to every
             connection (``TaskServer.broadcast_task_event``). The server and
@@ -1083,9 +1105,8 @@ class TaskControl:
     rung: str = 'spec'
     trigger: str = ''
 
-    # Launch type and owning connection
-    launch_owner: Optional['TaskConn'] = None
-    launch_type: LAUNCH_TYPE = LAUNCH_TYPE.LAUNCH
+    # Launch type: every start is execute
+    launch_type: LAUNCH_TYPE = LAUNCH_TYPE.EXECUTE
 
     # The pipeline this control submitted
     project_id: Optional[str] = None
@@ -1118,17 +1139,11 @@ class TaskControl:
     env: Dict[str, str] = field(default_factory=dict)
 
     # Each credentialed node's keyring row, scopes and resolved value, by node
-    # id (egress proxy plan §4), resolved with the spec as one record. The map
-    # is replaced whole in one assignment, never changed in place: the egress
-    # proxy reads a node's row and scopes from its own thread, and one record
-    # never pairs a row with another spec's scopes
+    # id, resolved with the spec as one record. The map is replaced whole in
+    # one assignment, never changed in place: the credential fetch reads a
+    # node's row and scopes from it, and one record never pairs a row with
+    # another spec's scopes
     credentials: Dict[str, 'NodeCredential'] = field(default_factory=dict, repr=False, compare=False)
-
-    # The RocketRide cloud databases this control's DB nodes may open, as
-    # dsn_key -> the owner the account approved FOR THIS CONTROL'S RUN
-    # (SDD 4.4); empty without DB nodes. Authorized when the control is
-    # created; the engine it holds must have been handed exactly these
-    db_approved: Dict[str, str] = field(default_factory=dict, repr=False, compare=False)
 
     # The pipes this control has open, by slot (plan 3.1 P1/P2), and what its
     # bindings did so far (plan 7.5). An engine numbers its own slots, so one
@@ -1203,6 +1218,10 @@ class TaskControl:
     # the moved run's end is told first, and a later restart waits for either
     # before setting its own
     restarting: Optional[asyncio.Event] = field(default=None, repr=False, compare=False)
+
+    # How many stops (a terminate, an idle expiry) are ending this control:
+    # while any is, a restart or a submit's values are refused
+    stopping: int = field(default=0, repr=False, compare=False)
 
     # Held while one task-lifecycle event of this control (begin, end,
     # restart) goes out to every connection, so the next one starts only
@@ -1579,15 +1598,13 @@ class TaskControl:
         self.env = dict(spec.env)
         self.global_key = spec.global_key
 
-        # Step 3: what the check resolved for the run: its declared roots,
-        # the databases the account approved for it and each node's
-        # credential. A submit checks its spec on the call's own control, so
+        # Step 3: what the check resolved for the run: its declared roots and
+        # each node's credential. A submit checks its spec on the call's own control, so
         # its credential values name that control: they are this one's from
         # here, and the key that hashes them is computed again. Each node's
         # row, scopes and value move as one record, in one assignment: the
-        # egress proxy reads them from its own thread
+        # credential fetch reads them
         self.roots = spec.roots
-        self.db_approved = dict(spec.db_approved)
         self.credentials = {
             node: replace(credential, value={**copy.deepcopy(credential.value), 'control': self.control_id})
             for node, credential in spec.credentials.items()
@@ -1619,31 +1636,6 @@ class TaskControl:
             True when ``engine`` is one of the control's drains.
         """
         return engine is not None and any(drain.engine is engine for drain in self.draining)
-
-    def global_key_on(self, engine: Optional['TaskEngine']) -> str:
-        """
-        The global key this control's requests use on ``engine``.
-
-        The key its requests opened under on an engine it drains; its own
-        key on the engine of its spec; none on any other engine (an engine
-        it moved off and holds no more).
-
-        Args:
-            engine: An engine.
-
-        Returns:
-            The key, or '' when the control runs nothing there.
-        """
-        # Step 1: requests still finishing there opened under the old key
-        for drain in self.draining:
-            if drain.engine is engine:
-                return drain.global_key
-
-        # Step 2: the engine of its spec runs on its own key; an engine it
-        # moved off runs nothing of it
-        if engine is not None and engine is self.task and not self.moved:
-            return self.global_key
-        return ''
 
     def held_engines(self) -> List['TaskEngine']:
         """

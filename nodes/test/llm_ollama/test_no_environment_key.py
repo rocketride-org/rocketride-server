@@ -109,3 +109,123 @@ def test_a_set_key_and_server_are_used_as_given(environment):
     assert _key(llm) == 'node-key'
     assert llm.openai_api_base == 'http://ollama.internal:11434/v1'
     assert llm.root_client.api_key == 'node-key'
+
+
+def test_the_chat_builds_one_http_client_that_end_global_closes(environment):
+    """The client carries no proxy or certificate from the environment, and endGlobal closes it."""
+    from nodes.llm_ollama.IGlobal import IGlobal
+
+    chat = _chat()
+    http_client = chat._http_client
+    assert http_client.trust_env is False
+    assert chat._llm.root_client._client is http_client
+    # And the async client the SDK holds for async calls is the chat's own, built the same way
+    http_async_client = chat._http_async_client
+    assert http_async_client.trust_env is False
+    assert chat._llm.root_async_client._client is http_async_client
+
+    glb = IGlobal.__new__(IGlobal)
+    glb._chat = chat
+    glb.endGlobal()
+
+    assert http_client.is_closed and http_async_client.is_closed
+    assert glb._chat is None
+
+
+def test_the_servers_certificate_is_checked_against_the_system_trust_store(environment, monkeypatch):
+    """The Ollama server is the user's own: the client's context is the system's default one, checking on."""
+    import ssl
+
+    made = []
+    default_context = ssl.create_default_context
+
+    def recording(*args, **kwargs):
+        context = default_context(*args, **kwargs)
+        if not args and not kwargs:
+            made.append(context)
+        return context
+
+    monkeypatch.setattr(ssl, 'create_default_context', recording)
+    chat = _chat()
+    try:
+        for client in (chat._http_client, chat._http_async_client):
+            context = client._transport._pool._ssl_context
+
+            assert any(context is system for system in made)
+            assert context.verify_mode == ssl.CERT_REQUIRED
+            assert context.check_hostname is True
+    finally:
+        chat.close()
+
+
+def test_a_reasoning_stream_sends_through_the_chats_own_client(environment):
+    """The raw openai client of the reasoning stream sends through the chat's client, so endGlobal closes it too."""
+    chat = _chat()
+
+    raw = chat.raw_openai_client()
+
+    assert raw._client is chat._http_client
+    assert chat._raw_http_client is None
+
+
+def test_a_chat_that_fails_to_build_closes_its_client(environment, monkeypatch):
+    """No endGlobal follows a failed start, so the half-built chat closes the client it opened."""
+    import httpx
+    import openai
+
+    opened = []
+
+    def opening(original):
+        def build(*args, **kwargs):
+            client = original(*args, **kwargs)
+            opened.append(client)
+            return client
+
+        return build
+
+    def refusing(*_args, **_kwargs):
+        raise ValueError('refused')
+
+    monkeypatch.setattr(openai, 'DefaultHttpxClient', opening(openai.DefaultHttpxClient))
+    monkeypatch.setattr(openai, 'DefaultAsyncHttpxClient', opening(openai.DefaultAsyncHttpxClient))
+    spec = importlib.util.spec_from_file_location('_llm_ollama_half_built_test', _MOD_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, 'ChatOpenAI', refusing)
+    view = resolveConfig(rocketlib.getServiceSchema('llm_ollama'), {})
+
+    with pytest.raises(ValueError, match='refused'):
+        module.Chat('llm_ollama', view, {})
+
+    assert len(opened) == 2 and isinstance(opened[0], httpx.Client) and isinstance(opened[1], httpx.AsyncClient)
+    assert opened[0].is_closed and opened[1].is_closed
+
+
+def test_a_chat_whose_async_client_fails_to_build_closes_its_sync_client(environment, monkeypatch):
+    """The async client fails after the sync one exists: no endGlobal follows, so the chat closes the sync client."""
+    import httpx
+    import openai
+
+    opened = []
+    real = openai.DefaultHttpxClient
+
+    def opening(*args, **kwargs):
+        client = real(*args, **kwargs)
+        opened.append(client)
+        return client
+
+    def refusing(*_args, **_kwargs):
+        raise ValueError('the async client could not be built')
+
+    monkeypatch.setattr(openai, 'DefaultHttpxClient', opening)
+    monkeypatch.setattr(openai, 'DefaultAsyncHttpxClient', refusing)
+    spec = importlib.util.spec_from_file_location('_llm_ollama_half_built_async_test', _MOD_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    view = resolveConfig(rocketlib.getServiceSchema('llm_ollama'), {})
+
+    with pytest.raises(ValueError, match='async client could not be built'):
+        module.Chat('llm_ollama', view, {})
+
+    assert len(opened) == 1 and isinstance(opened[0], httpx.Client)
+    assert opened[0].is_closed, 'the failed start left its client open'

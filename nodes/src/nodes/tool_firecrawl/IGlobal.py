@@ -24,43 +24,40 @@
 """
 Firecrawl tool node - global (shared) state.
 
-Holds the control's HTTP client on its Firecrawl connection. Tool logic lives
-on IInstance via @tool_function; the two Firecrawl calls are firecrawl_api's.
-
-The node holds no key: its service declares a ``firecrawl`` credential, so
-the server resolves the connection the caller's levels chose, and the client
-reaches Firecrawl through the egress proxy, which writes the connection's key
-into each request.
+Holds the control's HTTP client, built from the key of the node's Firecrawl
+connection. Tool logic lives on IInstance via @tool_function; the two
+Firecrawl calls are firecrawl_api's.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+import httpx
+
 from rocketlib import IGlobalBase
 
-from ai.egress.client import http_client
+#: Firecrawl's API (the calls name /v2/...).
+FIRECRAWL_API_URL = 'https://api.firecrawl.dev'
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_firecrawl: the connection's HTTP client."""
+    """Global state for tool_firecrawl: the HTTP client on the key of the node's firecrawl connection."""
 
     client: Any = None
 
     def beginGlobal(self) -> None:
-        """
-        Build the control's HTTP client on the node's connection at the egress proxy.
+        """Fetch the node's Firecrawl connection and build the control's HTTP client from its key."""
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
 
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
-
-        # The client's base URL is the Firecrawl origin at the proxy (the type
-        # has no clientBase: the calls name /v2/...), and its hook adds the
-        # label and the engine's token to each request
-        self.client = http_client(credential)
+        creds = self.server.credentials('firecrawl')
+        self.client = httpx.Client(
+            trust_env=False,
+            cookies=no_cookies(),
+            base_url=FIRECRAWL_API_URL,
+            headers={'authorization': f'Bearer {creds.fields["apikey"]}'},
+        )
 
     def endGlobal(self) -> None:
         """Close the control's HTTP client and let it go."""

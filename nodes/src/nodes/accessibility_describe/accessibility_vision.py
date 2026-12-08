@@ -24,10 +24,8 @@
 """
 Gemini Vision binding for accessibility scene descriptions.
 
-The node reaches the Gemini API through the egress proxy, on the connection
-its caller's levels chose (its service declares a ``gemini`` credential): the
-google-genai client is aimed at the connection's proxy URL with a placeholder
-key, and the proxy writes the connection's own key into each request.
+The node's IGlobal fetches its ``gemini`` connection when the pipeline starts
+and hands the key to this chat, which talks to the Gemini API with google-genai.
 """
 
 import os
@@ -37,15 +35,32 @@ from depends import depends  # type: ignore
 from typing import Any
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
-from ai.common.egress_chat import EgressChat
-from ai.egress.client import PLACEHOLDER_KEY, Credential
+from ai.common.egress_chat import sanitize_provider_message
+from ai.common.utils import close_async_client
 
 # Load requirements
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
+import ssl
+
+import certifi
 from google import genai
 from google.genai.types import Part, Content
+
+#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere,
+#: and the SDK's HTTP clients read no proxy, CA bundle or .netrc from it either. ``ssl`` is the CA context
+#: the SDK builds its websocket (and aiohttp) TLS from when it is given one; without it the SDK builds it
+#: from SSL_CERT_FILE / SSL_CERT_DIR, and a client cannot even be built when they name nothing
+HTTP_OPTIONS = {
+    'base_url': 'https://generativelanguage.googleapis.com/',
+    'client_args': {'trust_env': False, 'verify': True},
+    'async_client_args': {
+        'trust_env': False,
+        'verify': True,
+        'ssl': ssl.create_default_context(cafile=certifi.where()),
+    },
+}
 
 # Hazard priority prompt modifiers
 HAZARD_PROMPTS = {
@@ -84,13 +99,13 @@ class AccessibilityVisionError(Exception):
     """Raised when accessibility vision analysis fails."""
 
 
-class Chat(EgressChat, ChatBase):
-    """Google Gemini Vision chat for accessibility scene descriptions; it holds no key."""
+class Chat(ChatBase):
+    """Google Gemini Vision chat for accessibility scene descriptions."""
 
     _model: str = ''
     _client: genai.Client
 
-    def __init__(self, provider: str, connConfig: Any, bag: dict[str, Any], credential: Credential):
+    def __init__(self, provider: str, connConfig: Any, bag: dict[str, Any], apikey: str):
         """Initialize the Gemini Vision accessibility chat instance.
 
         Args:
@@ -99,37 +114,26 @@ class Chat(EgressChat, ChatBase):
                 modelTotalTokens. The prompts and their modifiers are each
                 call's (see ``system_prompt_for``; the question carries the prompt).
             bag: The endpoint's shared runtime state.
-            credential: The node's connection at the egress proxy
-                (``self.server.credential()`` in the IGlobal).
+            apikey: The key of the node's Gemini connection, fetched by the IGlobal.
         """
         super().__init__(provider, connConfig, bag)
         config = connConfig
 
         self._model = config.model
 
-        # The client sends to the proxy's URL for the connection, through the
-        # two httpx clients (EgressChat), which google-genai uses as given and
-        # never closes. The SDK requires a key and sends it as x-goog-api-key,
-        # where the type places the connection's: it gets a placeholder, which
-        # the proxy replaces. No timeout is set on the clients: google-genai
-        # sends its own with each request (HttpOptions.timeout, none by default),
-        # as it did before the proxy. vertexai=False: the connection is the
-        # Gemini Developer API, whatever GOOGLE_GENAI_USE_VERTEXAI says
-        self._egress_begin(credential)
         try:
-            self._client = genai.Client(
-                vertexai=False,
-                api_key=PLACEHOLDER_KEY,
-                http_options={
-                    'base_url': credential.url,
-                    'httpx_client': self._http_client,
-                    'httpx_async_client': self._http_async_client,
-                },
-            )
+            self._client = genai.Client(api_key=apikey, vertexai=False, http_options=HTTP_OPTIONS)
         except Exception as e:
-            raise ValueError(f'Failed to initialize Google AI client: {e!s}') from e
+            # The SDK's text, sanitized: it is shown to the caller and logged. Not chained,
+            # so no traceback shows the SDK's raw error
+            raise ValueError(f'Failed to initialize Google AI client: {sanitize_provider_message(str(e))}') from None
 
         self._modelTotalTokens = config.modelTotalTokens
+
+    def close(self) -> None:
+        """Close the google-genai client the chat opened: its sync HTTP client, then its async one."""
+        self._client.close()
+        close_async_client(self._client.aio)
 
     def getTotalTokens(self) -> int:
         """Get the total token limit for the current model."""
@@ -142,7 +146,13 @@ class Chat(EgressChat, ChatBase):
         return len(value) // 4
 
     def _format_user_error(self, error_msg: str) -> str:
-        """Convert API error messages to user-friendly format."""
+        """
+        Convert API error messages to user-friendly format.
+
+        A known case gets its fixed sentence; any other carries the provider's
+        text sanitized (no URL, host or key, one bounded line), never raw: it
+        reaches the caller and the log.
+        """
         error_lower = error_msg.lower()
         if any(phrase in error_lower for phrase in ['unauthorized', 'invalid api key', 'authentication', 'api_key']):
             return "Authentication failed. Please check the Google AI API key of the node's Gemini connection."
@@ -156,7 +166,7 @@ class Chat(EgressChat, ChatBase):
             return 'Request timed out. Please try again.'
         if any(phrase in error_lower for phrase in ['content policy', 'safety', 'blocked']):
             return 'Image was blocked by safety filters. Please try a different image.'
-        return f'Google AI error: {error_msg}'
+        return f'Google AI error: {sanitize_provider_message(error_msg)}'
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""
@@ -239,5 +249,6 @@ class Chat(EgressChat, ChatBase):
                     continue
                 break
 
+        # Not chained: the sanitized sentence is the whole error, and no traceback shows the SDK's raw one
         user_friendly_error = self._format_user_error(str(last_error))
-        raise AccessibilityVisionError(user_friendly_error) from last_error
+        raise AccessibilityVisionError(user_friendly_error) from None

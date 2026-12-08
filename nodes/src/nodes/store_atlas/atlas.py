@@ -69,7 +69,6 @@ class Store(DocumentStoreBase):
     MongoDB Atlas vector search functionality.
     """
 
-    host: str | None = None
     node: str = 'atlas'
     database_name: str = ''
     collection_name: str = ''
@@ -79,47 +78,36 @@ class Store(DocumentStoreBase):
     similarity: str = 'cosine'
     threshold_search: float = 0.0
     client: MongoClient | None = None
-    host: str = ''
     database: Database | None = None
     collection: Collection | None = None
     vector_index_name: str = 'vector_index'
     text_index_name: str = 'text_index'
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any]):
-        """Initialize the MongoDB Atlas vector store."""
-        super().__init__(provider, config, bag)
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: MongoClient):
+        """Initialize the MongoDB Atlas vector store on the caller's client.
 
-        # Get configuration
+        Args:
+            provider: The name of the provider.
+            config: The resolved node config (defaults applied, keys by short name).
+            bag: A dictionary of additional parameters.
+            client: The caller's MongoClient, built once by the IGlobal, which
+                closes it; the store never does.
+        """
+        super().__init__(provider, config, bag)
 
         # Store configuration
         self.database_name = config['database']
         self.collection_name = config['collection']
-        self.host = (config['host'] or '').strip()
         self.threshold_search = config['score']
 
         # Validate similarity metric
         if self.similarity not in ['cosine', 'euclidean', 'dotproduct']:
             raise Exception('Similarity metric must be cosine, euclidean, or dotproduct')
 
-        # Initialize MongoDB client
-        self.client = MongoClient(self.host)
+        # The caller's MongoDB client
+        self.client = client
         self.database = self.client[self.database_name]
         self.collection = self.database[self.collection_name]
-
-    def __del__(self):
-        """Clean up MongoDB connection."""
-        if hasattr(self, 'client') and self.client:
-            self.client.close()
-
-        # Deinit everything we did
-        self.host = None
-        self.database_name = ''
-        self.collection_name = ''
-        self.renderChunkSize = 0
-        self.similarity = 'cosine'
-        self.client = None
-        self.database = None
-        self.collection = None
 
     def _doesCollectionExist(self) -> bool:
         """Check if the collection exists."""

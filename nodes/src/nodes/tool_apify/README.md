@@ -12,18 +12,18 @@ Use this node when an agent needs Actor-produced structured items or an existing
 
 ## As a tool
 
-The registered prefix is `apify`, so the agent sees `apify.run_actor` and `apify.get_dataset_items`.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_apify_1.run_actor` for a node with id `tool_apify_1`).
 
 | Function | Description |
 |---|---|
-| `apify.run_actor` | Runs an Actor to completion, then reads items from its default dataset. |
-| `apify.get_dataset_items` | Reads items from an existing dataset. |
+| `run_actor` | Runs an Actor to completion, then reads items from its default dataset. |
+| `get_dataset_items` | Reads items from an existing dataset. |
 
-### `apify.run_actor`
+### `run_actor`
 
 `actor_id` is required and may be an Actor ID or name. `run_input` is an optional object passed directly to that Actor, so its shape depends on the chosen Actor. `limit` is optional and is clamped to the configured item cap. The result contains `success`, `dataset_id`, `count`, and `items`; a run without a default dataset succeeds with an empty dataset ID and item list. Invalid input raises an error, and client errors from the Actor or dataset request are surfaced as tool failures.
 
-### `apify.get_dataset_items`
+### `get_dataset_items`
 
 `dataset_id` is required; `limit` is optional and uses the same configured cap. The result contains `success`, `count`, and `items`. A missing dataset ID raises an error, and client request failures are surfaced rather than represented as an empty result.
 
@@ -48,27 +48,10 @@ This value is passed as the per-run total-charge limit for pay-per-event Actors 
 The node has no `apikey` field and holds no token. Its service declares an `apify`
 credential, so the token is the one held by an **Agent Connections** connection of the
 Apify type: add one in Settings → Agent Connections with your Apify API token, then
-choose it for the node (for yourself, your team or the workspace). The node's Apify
-client sends every request, the Actor run's log stream included, through the egress
-proxy, which writes the connection's token into each one; the client carries only a
-placeholder token. A pipeline started with no connection chosen for the node is refused
+choose it for the node (for yourself, your team or the workspace). The node fetches its
+token when the pipeline starts. A pipeline started with no connection chosen for the node is refused
 with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
 connections existed still opens: the `apikey` it stored is dropped when it is converted.
-
-## Notes
-
-### Timeouts and redirects
-
-Each request keeps the Apify client's own timeout: none for starting the Actor, waiting
-for its run and streaming its log (the run's wait is bounded by **Run Timeout**), and the
-client's 360-second tier for reading the run, the Actor and the dataset. The node's
-client now applies a timeout to each connect and each socket read, so an answer that
-keeps arriving slowly can outlast it, where the Apify client's default transport held
-the whole request to it.
-
-The node follows no redirect: a 3xx answer is raised as an error, where the Apify
-client's default transport followed it. None of the node's calls (an Actor's run, its
-wait and log, a dataset's items) is answered with a redirect.
 
 ## Upstream docs
 

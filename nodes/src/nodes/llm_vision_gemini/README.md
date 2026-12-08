@@ -6,7 +6,7 @@ A RocketRide filter node that sends images to Google Gemini vision-capable model
 
 Sends images to Google Gemini vision models and returns text analysis: image description, OCR, visual understanding, and scene description. Accepts either a single streamed image (via the `image` lane) or a stream of image documents such as frames from a frame grabber (via the `documents` lane). Metadata such as frame number and timestamp is preserved on the `documents` output.
 
-Uses the **google-genai** SDK (`>=2`), reaching Gemini through the egress proxy. Each inference call runs in its own client and worker thread with a **30-second hard timeout**, plus one automatic retry with exponential backoff for transient errors (timeouts, connection failures, 5xx responses). The **Prompt** field defaults to `Describe this image in detail.`
+Uses the **google-genai** SDK (`>=2`). Each inference call runs in its own client and worker thread with a **30-second hard timeout**, plus one automatic retry with exponential backoff for transient errors (timeouts, connection failures, 5xx responses). The **Prompt** field defaults to `Describe this image in detail.`
 
 Most models support a 1 million token context window, making this node well-suited for high-volume frame analysis pipelines where many images are processed in sequence. The exception is Gemini 3.1 Flash Image Preview, which has a 131,072-token limit.
 
@@ -88,9 +88,8 @@ The node has no `apikey` field and holds no key. Its service declares a `gemini`
 credential, so the key is the one held by an **Agent Connections** connection of the
 Google Gemini type: add one in Settings → Agent Connections with your Google AI API key
 (get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)), then
-choose it for the node (for yourself, your team or the workspace). The node reaches
-Gemini through the egress proxy, which writes the connection's key into each request
-(`x-goog-api-key`); the node's client carries only a placeholder key. A pipeline
+choose it for the node (for yourself, your team or the workspace). The node fetches its
+key when the pipeline starts. A pipeline
 started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED`
 naming the node ("no connection chosen"). A pipe saved before connections existed
 still opens: the `apikey` it stored is dropped when it is converted.

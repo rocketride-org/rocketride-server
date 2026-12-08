@@ -108,6 +108,18 @@ class IGlobal(IGlobalBase):
         self.ssh_key = str(cfg.get('sshKey') or '').strip()
         self.ssh_passphrase = str(cfg.get('sshPassphrase') or '').strip()
 
+    def endGlobal(self) -> None:
+        """Let go of the credentials, so nothing secret is held once the node ends.
+
+        The repository location goes too: a remote URL can carry a user name
+        and token (``https://user:token@host/repo``).
+        """
+        self.repo_path = ''
+        self.username = ''
+        self.token = ''
+        self.ssh_key = ''
+        self.ssh_passphrase = ''
+
     @property
     def is_remote(self) -> bool:
         """Whether the configured repository is a remote URL, cloned by each request that needs it."""

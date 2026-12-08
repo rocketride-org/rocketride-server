@@ -97,8 +97,7 @@ def _make_store(module, fail_for):
     store.collection = 'test-collection'
     store.similarity = module.VectorDistances.COSINE
     collections = _RecordingCollections(fail_for)
-    # close() is here because Store.__del__ calls it during collection.
-    store.client = types.SimpleNamespace(collections=collections, close=lambda: None)
+    store.client = types.SimpleNamespace(collections=collections)
     return store, collections
 
 
