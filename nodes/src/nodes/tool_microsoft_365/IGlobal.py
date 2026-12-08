@@ -88,9 +88,15 @@ class MicrosoftToolGlobalBase(IGlobalBase):
             self.auth = build_auth(self.SERVICE, cfg['authType'], cfg)
         else:
             # The app mode: the tenant, client and secret are its Microsoft 365 users connection's
+            # deferred: an engine-path import
+            from ai.common.scopes import scopes_admit
+
             creds = self.server.credentials('microsoft_users')
-            # The connection lists the users the app may act as: the node's acting user must be one
-            if cfg.get('userPrincipalName') not in (creds.fields.get('scopes') or ()):
+            # The connection lists the users the app may act as: the node's acting user must be one.
+            # Read by the one rule every type's list is read by, so a list of "*" or "*@example.com"
+            # admits as the server would admit it; an acting user the node does not name is refused
+            # whatever the list says.
+            if not scopes_admit(creds.fields.get('scopes') or (), cfg.get('userPrincipalName') or ''):
                 raise ValueError("The Microsoft 365 users connection does not list this node's acting user")
             # The connection's fields alone: unpacking the config would read every one of its keys,
             # and the engine's view of it refuses a per-call parameter ("access") to an IGlobal.

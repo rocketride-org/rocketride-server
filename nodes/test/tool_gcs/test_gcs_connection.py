@@ -144,6 +144,29 @@ def test_a_refused_fetch_fails_begin_global(gcs, monkeypatch):
     assert _Client.built == []
 
 
+def test_the_list_is_read_by_the_one_rule_every_connections_list_is_read_by(gcs, monkeypatch):
+    """
+    The node admits a bucket exactly where the server would admit it, not by a grammar of its own.
+
+    fnmatch's classes are not the shared grammar's: a cross-kind range and a POSIX-style negation
+    are no pattern at all and name nothing, and ``*`` names a bucket rather than any text.
+    """
+    from rocketlib.testing.credentials import StandInServer
+
+    listed = ['docs', 'logs-*', 'bucket[A-z]', 'bucket[^0-9]']
+    server = StandInServer({'google_storage': {'serviceAccountKey': json.dumps(KEY), 'scopes': listed}})
+    iglobal = _iglobal(gcs, monkeypatch, server)
+    iglobal.beginGlobal()
+    try:
+        assert iglobal.may_read('docs') is True
+        assert iglobal.may_read('logs-2026') is True
+        assert iglobal.may_read('bucketx') is False, 'a cross-kind range is not a pattern of this grammar'
+        assert iglobal.may_read('bucket1') is False, 'a POSIX negation is not this grammar either'
+        assert iglobal.may_read('') is False, 'no bucket is named by no name'
+    finally:
+        iglobal.endGlobal()
+
+
 def test_a_bucket_the_connection_does_not_list_is_refused_before_anything_is_sent(gcs, monkeypatch):
     iglobal = _iglobal(gcs, monkeypatch, _server())
     iglobal.beginGlobal()

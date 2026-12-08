@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import json
 import os
-from fnmatch import fnmatchcase
 from typing import Any, Optional
 
 from rocketlib import IGlobalBase, debug
@@ -121,8 +120,23 @@ class IGlobal(IGlobalBase):
         debug(f'tool_gcs: connected to project {self.client.project}')
 
     def may_read(self, bucket: str) -> bool:
-        """Whether the connection lists ``bucket`` (by name or by pattern)."""
-        return any(fnmatchcase(bucket, allowed) for allowed in self.buckets)
+        """
+        Whether the connection lists ``bucket``, by the one rule every type's list is read by.
+
+        ``scopes_admit`` is what the server reads a connection's list with, so a bucket is
+        admitted here exactly where the server would admit it: a name the list holds, or a
+        pattern of the shared grammar that names it.
+
+        Args:
+            bucket: The bucket a call asks for.
+
+        Returns:
+            True when the connection's list admits it.
+        """
+        # deferred: an engine-path import, as the node's other shared imports are
+        from ai.common.scopes import scopes_admit
+
+        return scopes_admit(self.buckets, bucket)
 
     def gcs_client(self) -> Any:
         """The shared storage client (an accessor: instances read IGlobal through methods)."""
