@@ -232,6 +232,71 @@ def test_print_and_logging_are_refused(tmp_path):
     assert rules(node) == ['print-logging', 'print-logging']
 
 
+def test_a_memoised_function_keyed_by_a_credential_is_refused(tmp_path):
+    """A cache in module scope keyed by the caller's own secret: shared by every control, and kept."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import functools
+
+                @functools.lru_cache(maxsize=32)
+                def compiled(secrets):
+                    return secrets
+
+                def redact(creds):
+                    return compiled(frozenset(creds.fields['apikey']))
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_memoised_function_keyed_by_a_token_a_name_holds_is_refused(tmp_path):
+    """The taint follows the name a node keeps a credential under, as the config rule's does."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import functools
+
+                @functools.cache
+                def signer(token):
+                    return token
+
+                def sign(creds):
+                    secret = creds.fields['pat']
+                    return signer(secret)
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_per_caller_store_for_the_same_patterns_is_not_refused(tmp_path):
+    """The fix the rule asks for: the store belongs to one control and goes when it ends."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                class Redactor:
+                    def __init__(self):
+                        self._patterns = {}
+
+                    def pattern(self, secrets):
+                        found = self._patterns.get(secrets)
+                        if found is None:
+                            found = self._patterns[secrets] = frozenset(secrets)
+                        return found
+
+                def redact(creds, redactor):
+                    return redactor.pattern(frozenset(creds.fields['apikey']))
+            """
+        },
+    )
+    assert rules(node) == []
+
+
 def test_a_urllib_opener_that_follows_the_environments_proxy_is_refused(tmp_path):
     """The default handlers read HTTP_PROXY and HTTPS_PROXY; a node's requests carry a credential."""
     node = write_node(
