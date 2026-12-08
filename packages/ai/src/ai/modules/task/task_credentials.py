@@ -495,7 +495,8 @@ def credential_decl(
     Raises:
         ValueError: The block breaks a rule: not one object (a node has at
             most one credential), a type the server does not know (with
-            the reason, for a declared type it cannot read), a name that
+            the reason, for a declared type it cannot read, and with the
+            node store's, while it serves no nodes), a name that
             cannot travel in a label, a fixed name or map value the type's
             scopes field does not take (rule 3), a scope field on a type
             with no scopes field (its targets could never be allowed), or a
@@ -522,7 +523,12 @@ def credential_decl(
         refusal = table.refusal(kind)
         if refusal is not None:
             raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which the server cannot read: {refusal}')
-        raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which is no credential type the server knows')
+        # A type only a served node declares is unknown while the node store serves nothing: say why
+        from . import node_store
+
+        unserved = node_store.unavailable()
+        why = f'; the node store serves no nodes in this process: {unserved}' if unserved else ''
+        raise ValueError(f'"{CREDENTIALS_BLOCK}.type" is {kind!r}, which is no credential type the server knows{why}')
     rule = scope_rule((schemas if schemas is not None else load_credential_types()).get(kind), kind)
 
     # Step 3: the scopes, each a fixed name, a field value or a field map.
