@@ -62,9 +62,14 @@ overrides:
   shell: 'workspace:*'
   rocketride: 'workspace:*'
   '@remix-run/router': '>=1.23.3 <2'
-  adm-zip: '>=0.6.0 <1'
-  body-parser: '>=1.20.6 <2'
-  brace-expansion: '>=5.0.7 <6'
+  # adm-zip 0.6.1: decompression-bomb guard bypass, SUID bits kept on extract,
+  # async DEFLATE crash (GHSA-rcw4-f5rp-g42v, GHSA-j5f4-cc29-5x44, GHSA-8238-w5pm-2374).
+  adm-zip: '>=0.6.1 <1'
+  # body-parser 1.20.9: DoS via trailing bytes after a compressed body (GHSA-27r3-jxmh-p828).
+  body-parser: '>=1.20.9 <2'
+  # brace-expansion recursion / quadratic DoS (GHSA-6j4f-fj2g-mc7p, GHSA-qhr7-859c-m2p7,
+  # GHSA-q2hr-2g5m-vwhr): 5.0.12 and 1.1.21.
+  brace-expansion: '>=5.0.12 <5.1'
   # browserslist: DoS via untrusted browserslist-stats.json (GHSA-73wf-gq98-2v4g)
   # and unbounded cache growth (GHSA-c83g-rgw3-j3cx). Transitive-only, so
   # Dependabot can't open a PR for it.
@@ -78,12 +83,14 @@ overrides:
   # Similarly, minimatch@9 declares ^2.0.2 and cannot semantically accept
   # v5. Scope each parent to the major it actually asked for; 1.1.18 and
   # 2.1.4 carry the same fixes the global floor exists for.
-  'minimatch@3>brace-expansion': '>=1.1.18 <2'
+  'minimatch@3>brace-expansion': '>=1.1.21 <2'
   'minimatch@9>brace-expansion': '>=2.1.4 <3'
   'diff@7': '>=8.0.3 <9'
   # DOMPurify: SAFE_FOR_TEMPLATES bypass via split template expressions
   # (GHSA-cg2g-xh64-v4q7, 3.4.17).
-  dompurify: '>=3.4.17 <3.5.0'
+  # 3.4.18: template-expression reassembly (GHSA-qm7q-q8h9-jg8q). GHSA-hrxw-jjj6-2g2j
+  # needs 3.5.0, which is above the shell's ~3.4 range: left for a reviewed bump.
+  dompurify: '>=3.4.18 <3.5.0'
   # fast-uri host-confusion / SSRF set (GHSA-jqff-g426-hqxp, GHSA-f65p-4m7j-42xc,
   # GHSA-fph4-wmhf-6fwf, GHSA-5jgf-p345-68v8). Fixed in 3.1.6; floor to 3.1.7 to
   # match the resolved version and keep future resolution off 3.1.6.
@@ -104,7 +111,8 @@ overrides:
   # joi: __proto__ prototype pollution in custom messages (GHSA-6w3j-5fw6-r9vr,
   # 18.2.5) and rename() to a template target writing to the validated object
   # prototype (GHSA-gg4h-3hg2-grpc, 18.2.4). Floor 18.2.5 covers both.
-  joi: '>=18.2.5 <19'
+  # 18.3.1: quadratic email({ multiple }) DoS (GHSA-4528-x5fx-h6hg), __proto__ messages (GHSA-wr44-6hxh-3jwq).
+  joi: '>=18.3.1 <19'
   # js-yaml: maxTotalMergeKeys does not bound CPU on empty merge sources
   # (GHSA-2883-xcg3-v3hh, 4.3.2).
   js-yaml: '>=4.3.2 <5'
@@ -134,14 +142,27 @@ overrides:
   # characters (GHSA-w27v-7q3p-w38r, high), and incompletely sanitizes executable
   # HTML in SVG foreignObject (GHSA-4vpr-x523-8j87, medium). Both fixed in 3.3.5.
   svgo: '>=3.3.5 <4'
-  undici: '>=7.29.0 <8'
+  # undici 7.30.1: TLS validation bypass via dropped options (GHSA-2m5v-pch6-74hx,
+  # GHSA-w293-vg96-wgc3), cross-user cache disclosure (GHSA-4w7w-5xrc-9h26), DoS set.
+  undici: '>=7.30.1 <8'
   uuid: '>=11.1.1 <12'
   # Vitest and its @vitest/mocker: Path Traversal / Arbitrary File Read via
   # Redirect Mock (GHSA-82fw-gwwq-j7x9, 4.1.11).
   vitest: '>=4.1.11 <5'
   '@vitest/mocker': '>=4.1.11 <5'
   webpack-dev-server: '>=5.2.6 <6'
-  ws: '>=8.21.0 <9'
+  # ws 8.23.0: memory exhaustion via unbounded automatic pongs (GHSA-37g9-w4hg-h9qr).
+  ws: '>=8.23.0 <9'
+  # Security floors added 2026-12 (pnpm audit). Patch/minor lines only; the
+  # fixes that need a new major (tar 8, dompurify 3.5) are left for review.
+  # follow-redirects 1.16.2: credential headers kept across origins (GHSA-q3jh-wrc6-jgq8, GHSA-mrwp-f3q8-3g9p).
+  follow-redirects: '>=1.16.2 <2'
+  # @grpc/grpc-js 1.14.5: getAuthContext can return an unauthorized context (GHSA-m9gg-hp2v-232j).
+  '@grpc/grpc-js': '>=1.14.5 <2'
+  # source-map-js 1.2.2: event-loop DoS through indexed source maps (GHSA-68fv-2mgg-jv7q).
+  source-map-js: '>=1.2.2 <1.3'
+  # tar 7.5.24: non-finite PAX size bypass (GHSA-ph3c-p786-j4rp). The rest of the tar set needs 8.x.
+  tar: '>=7.5.24 <8'
 
 # Patch gray-matter's frontmatter handling for the docs site (see patches/).
 patchedDependencies:
