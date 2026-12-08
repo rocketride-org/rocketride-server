@@ -1592,9 +1592,12 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
 
     // A "secret" or "readonly" leaf is registered by its path. Nothing
     // encrypts or decrypts a stored config any more; the registration is
-    // what the editor and the connection machinery read to know which
-    // settings are secret, and what a refusal names when a setting exists
-    // only as an older engine's sealed value. A hoisted leaf is expanded
+    // what names a node's secret settings to the editor and the connection
+    // machinery, which read it through the RESOLVED schema rather than
+    // through this map. It is NOT what the sealed-only refusal reads: that
+    // one takes the paths from the stored block's own "secure" array, so a
+    // pipeline an older engine saved is judged by what it carries and not
+    // by what its node declares today. A hoisted leaf is expanded
     // once, so it lands once at its hoisted path; "secret" wins when both
     // flags are set. A leaf without a path (or an empty one) is never
     // registered, and a secret inside an array item is a load error: a

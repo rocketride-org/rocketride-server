@@ -2630,10 +2630,14 @@ Text registeredType() {
 // This was the gate on removing the sealing, and now that the sealing is gone
 // it is what keeps the ground it won. Nothing moves a declared secret out of
 // a config any more: a path listed below is saved as it is, echoed by
-// validate and written to the task file in plain text. The list is empty, so
-// this case asserts that no shipped node declares one - a path that appears
-// means either a node declared a new secret field, or the list is stale, and
-// either way a secret has started riding in a pipeline instead of in a
+// validate and written to the task file in plain text.
+//
+// WHAT THIS CASE ACTUALLY ASSERTS, since the list is not empty: that the
+// registered paths are EXACTLY the ones listed, 48 of them today. It is an
+// inventory, not a guarantee that no shipped node declares a secret - a new
+// path appearing fails it, which is the point, but a passing run means the
+// inventory matches and not that the inventory is empty. Emptying it is a
+// separate piece of work, node by node, as each one's key moves to a
 // connection.
 //
 // It walks the REGISTERED map (def->secureParameters, SECURE entries) rather

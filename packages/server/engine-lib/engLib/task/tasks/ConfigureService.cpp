@@ -112,8 +112,13 @@ Error Task::exec() noexcept {
         // Nothing on the engine side reads the monitor's info back (the
         // stored copy has no reader; App::info prints the argument), and the
         // server's own copy of it has no consumer either, so masking costs a
-        // display and protects a credential
-        monitor["service"] = egress::redacted(resultConfig);
+        // display and protects a credential.
+        //
+        // redactedConfig, not redacted: this is the SERVICE'S OWN config
+        // object, with the node's settings at its root and no `pipeline` or
+        // `component` name above them, so the search redacted() makes would
+        // find nothing to mask here
+        monitor["service"] = egress::redactedConfig(resultConfig);
 
         // End the end point, validate will open it again
         // in the modes it needs to

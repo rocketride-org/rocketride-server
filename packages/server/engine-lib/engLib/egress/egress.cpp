@@ -285,7 +285,14 @@ void maskLeaves(json::Value &value) noexcept {
 /// Every leaf of the config of each component of each `pipeline` object, at
 /// any depth (a task file's config.pipeline, a manifest's
 /// taskOptions.config.pipeline, an Exec job's): a self-driven source's
-/// config carries its control's filled values and credential value
+/// config carries its control's filled values and credential value.
+///
+/// AND A STANDALONE `component`, which is the other shape a config arrives
+/// in: validate takes either a whole pipeline or one component, and a
+/// configure task passes whichever it was given straight through. Masking
+/// only the pipeline shape left the single-component form untouched, so the
+/// place a config is most often validated on its own was the place nothing
+/// was masked
 void maskComponentConfigs(json::Value &value) noexcept {
     if (value.isArray()) {
         for (auto &item : value) maskComponentConfigs(item);
@@ -300,6 +307,9 @@ void maskComponentConfigs(json::Value &value) noexcept {
                 if (component.isObject() && component.isMember("config"))
                     maskLeaves(component["config"]);
         }
+        if (name == "component" && member.isObject() &&
+            member.isMember("config"))
+            maskLeaves(member["config"]);
         maskComponentConfigs(member);
     }
 }
@@ -726,6 +736,29 @@ json::Value redacted(const json::Value &task) noexcept {
         for (const auto &name : egress.getMemberNames())
             if (isSecretKey(name)) egress[name] = Redacted;
     }
+    return copy;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		One config's own values, masked: every leaf reads *** and every key
+///		stays.
+///
+///		redacted() takes a TASK and finds the configs inside it, by the
+///		names they sit under (`pipeline`, `component`). A bare config has
+///		no such wrapper - the configure task's reply is the service's own
+///		config object, with the node's settings at its root - so there is
+///		nothing for that search to find, and masking it needs saying
+///		directly. Same masking, same fixed string, one place that decides
+///		what masked means
+///	@param[in]	config
+///		A component's or a service's config object
+///	@returns
+///		A copy with every leaf masked
+//-------------------------------------------------------------------------
+json::Value redactedConfig(const json::Value &config) noexcept {
+    json::Value copy = config;
+    maskLeaves(copy);
     return copy;
 }
 

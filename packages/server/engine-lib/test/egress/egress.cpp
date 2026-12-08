@@ -309,6 +309,54 @@ TEST_CASE("egress: no log line carries the token") {
         REQUIRE(sawKey);
     }
 
+    SECTION("a configure task's SERVICE reply is masked, keys kept") {
+        // The other branch of the same task, and the one the first version of
+        // this fix did not reach. A configure of a SERVICE answers with the
+        // service's own config object - the node's settings at its root, no
+        // `pipeline` or `component` name above them - so the search redacted()
+        // makes finds nothing in it. getConfig hands back a plain secret now
+        // where it used to hand back a sealed one, and this block rides the
+        // same printed line
+        auto capture = new CaptureMonitor(
+            engine::monitor::Monitor::FactoryArgs{"TestConsole"});
+        ap::Ptr<engine::monitor::Monitor> mine(
+            capture, [](engine::monitor::Monitor *p) { delete p; });
+        auto saved = _mv(::engine::config::monitor());
+        ::engine::config::monitor() = _mv(mine);
+        util::Guard restore{[] {}, [&] {
+                                ::engine::config::monitor() = _mv(saved);
+                            }};
+
+        const auto folder = testPath() / "egress-configure-service";
+        if (!file::exists(folder)) REQUIRE_NO_ERROR(file::mkdir(folder));
+        auto path = testPath() / "egress-service-secret.json";
+        write(path, _ts(R"({"paths": {"base": ")",
+                        (testPath() / "egress-run").gen(),
+                        R"("}, "nodeId": "egress-test",
+                        "taskId": "7f3a1c00-0000-4000-8000-0000000003b8",
+                        "type": "configureService",
+                        "config": {"service": {"name": "probe",
+                            "type": "filesys", "mode": "source",
+                            "key": "filesys://)",
+                        folder.gen(), R"(",
+                            "parameters": {"botToken": ")",
+                        ConfigSentinel, R"("}}}})"));
+        (void)logged([&] { (void)task::executeTaskConfigFile(path); });
+
+        // THE POSITIVE CONTROL FIRST, because without it this section passes
+        // when the endpoint never opened and getConfig never ran: the reply's
+        // own block has to be there before its masking means anything
+        bool sawServiceBlock = false;
+        for (const auto &said : capture->infos)
+            if (said.isObject() && said.isMember("service"))
+                sawServiceBlock = true;
+        REQUIRE(sawServiceBlock);
+
+        // Then: the secret is in none of it
+        for (const auto &said : capture->infos)
+            REQUIRE(said.stringify(false).find(ConfigSentinel) == Text::npos);
+    }
+
     SECTION("a .task manifest logged at the Job level") {
         config::paths() = testPath() / "egress-run";
         auto path = testPath() / "egress-manifest.task";

@@ -227,6 +227,19 @@ ROCKETRIDE_CORE_API ErrorOr<Opt<TrustBundle>> connectionTrust(
 /// config, replaced (env names and config keys stay)
 json::Value redacted(const json::Value &task) noexcept;
 
+//-----------------------------------------------------------------------------
+/// @details
+///		One config's own values, masked, for a config that arrives without
+///		the wrapper redacted() searches for: a configure task's reply is
+///		the service's own config object, so there is no `pipeline` or
+///		`component` name for that search to find
+///	@param[in]	config
+///		A component's or a service's config object
+///	@returns
+///		A copy with every leaf masked and every key kept
+//-----------------------------------------------------------------------------
+json::Value redactedConfig(const json::Value &config) noexcept;
+
 //-------------------------------------------------------------------------
 // THE BINDING (R396)
 //
