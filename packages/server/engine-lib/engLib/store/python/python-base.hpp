@@ -37,6 +37,36 @@ class IPythonInstanceBase;
 
 //-------------------------------------------------------------------------
 /// @details
+///		Marks the thread while the engine runs a node's LIFECYCLE callback
+///		- `endInstance` and its kin - which no chain mark covers.
+///
+///		WHY A SECOND MARK AND NOT `InChain`. The guards that ask "is this
+///		node code?" ask `InChain::innermost()`, which is set on a lane and
+///		on a call through a node's handle (BoundCall). A lifecycle callback
+///		is invoked DIRECTLY by the engine (endBinding calls the hook), so
+///		`innermost()` is null there and a guard written on it does not fire
+///		during teardown: node code in `endInstance` could name a `caller=`
+///		to getPipe and choose which caller's IGlobal the new tree's nodes
+///		run on. Marking the hook with an `InChain` instead would also make
+///		`InChain::isInside` true for that pipe, which putPipe uses to
+///		refuse a node putting its own pipe back - a behaviour change wider
+///		than the hole being closed. So the lifecycle window has its own
+///		mark, and only the guards that should fire on it read it (R577)
+//-------------------------------------------------------------------------
+class ROCKETRIDE_CORE_API LifecycleScope {
+public:
+    LifecycleScope() noexcept;
+    ~LifecycleScope() noexcept;
+    LifecycleScope(const LifecycleScope &) = delete;
+    LifecycleScope &operator=(const LifecycleScope &) = delete;
+
+    /// True while this thread is inside a node's lifecycle callback. Nested
+    /// scopes count, so an inner one leaving does not clear an outer's mark
+    static bool inside() noexcept;
+};
+
+//-------------------------------------------------------------------------
+/// @details
 ///		The `instance` a node's IInstance holds for its binding (R325,
 ///		bindings.cpp): the slot's filter instance, usable only while the
 ///		pipe still holds the binding of the given generation

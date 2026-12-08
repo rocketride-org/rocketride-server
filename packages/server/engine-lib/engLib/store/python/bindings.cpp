@@ -1820,8 +1820,13 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                                 "a sub-pipe carries its parent's caller");
 
                 // Node code may not name a caller: it would be choosing
-                // which caller's IGlobal the new tree's nodes run on
-                if (!callerObject.is_none() && InChain::innermost())
+                // which caller's IGlobal the new tree's nodes run on.
+                // A LIFECYCLE CALLBACK IS NODE CODE TOO: it is called
+                // directly by the engine, with no chain mark, so asking
+                // InChain alone left endInstance and its kin outside the
+                // restriction (R577)
+                if (!callerObject.is_none()
+                    && (InChain::innermost() || LifecycleScope::inside()))
                     throw APERR(Ec::InvalidParam,
                                 "getPipe: caller is the server's to set - "
                                 "open a sub-pipe with parent= to run for "

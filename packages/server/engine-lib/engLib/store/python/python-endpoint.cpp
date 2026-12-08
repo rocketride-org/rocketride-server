@@ -124,8 +124,13 @@ Error IPythonEndpointBase::beginEndpoint(OPEN_MODE openMode_) noexcept {
 
         // Define this so we can set a breakpoint if we need to
         auto python = localfcn()->Error {
-            if (py::hasattr(m_pyEndpoint, "beginEndpoint"))
+            // A lifecycle callback is node code the engine calls directly,
+            // with no chain mark: marked so the caller restriction in
+            // getPipe fires inside it as it does on a lane (R577)
+            if (py::hasattr(m_pyEndpoint, "beginEndpoint")) {
+                LifecycleScope lifecycle;
                 m_pyEndpoint.attr("beginEndpoint")();
+            }
             return {};
         };
 
@@ -215,8 +220,10 @@ Error IPythonEndpointBase::endEndpoint() noexcept {
             if (Txticmp(taskType, task::commitScan::Task::Type) != 0) {
                 // This may actually fail, so grab the return code
                 ccode = _callChk([&] {
-                    if (py::hasattr(m_pyEndpoint, "endEndpoint"))
+                    if (py::hasattr(m_pyEndpoint, "endEndpoint")) {
+                        LifecycleScope lifecycle;  // R577
                         m_pyEndpoint.attr("endEndpoint")();
+                    }
                     return Error{};
                 });
             }

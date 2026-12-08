@@ -257,8 +257,10 @@ Error IPythonInstanceBase::beginBinding() noexcept {
             m_pyInstance.attr("_caller") = pipe->caller();
 
         // If it has a begin instance, call it
-        if (m_pyMethods & PythonMethod::BeginInstance)
+        if (m_pyMethods & PythonMethod::BeginInstance) {
+            LifecycleScope lifecycle;  // R577
             m_pyInstance.attr("beginInstance")();
+        }
         return {};
     };
 
@@ -284,6 +286,21 @@ Error IPythonInstanceBase::beginBinding() noexcept {
 ///		taken off this filter BEFORE endInstance runs, so a node that
 ///		fails on its way out still leaves nothing behind
 //-------------------------------------------------------------------------
+//-------------------------------------------------------------------------
+// THE LIFECYCLE MARK (R577)
+//
+// A counter rather than a flag: a lifecycle callback can reach another
+// (endInstance ending a sub-pipe whose own endInstance runs), and an inner
+// scope leaving must not clear the outer's mark
+//-------------------------------------------------------------------------
+namespace {
+thread_local unsigned g_inLifecycle = 0;
+}  // namespace
+
+LifecycleScope::LifecycleScope() noexcept { ++g_inLifecycle; }
+LifecycleScope::~LifecycleScope() noexcept { --g_inLifecycle; }
+bool LifecycleScope::inside() noexcept { return g_inLifecycle != 0; }
+
 Error IPythonInstanceBase::endBinding() noexcept {
     LOGPIPE();
 
@@ -293,8 +310,17 @@ Error IPythonInstanceBase::endBinding() noexcept {
         auto instance = _mv(m_pyInstance);
         m_pyInstance = {};
 
-        if (m_pyMethods & PythonMethod::EndInstance)
+        if (m_pyMethods & PythonMethod::EndInstance) {
+            // TEARDOWN IS NODE CODE TOO. The hook is called here directly,
+            // with no chain mark, so a guard written on InChain::innermost()
+            // does not fire inside it - which let node code in endInstance
+            // name a caller= to getPipe and choose whose IGlobal the new
+            // tree's nodes run on. The mark says "a node's lifecycle
+            // callback is running on this thread" so that guard fires
+            // (R577)
+            LifecycleScope lifecycle;
             instance.attr("endInstance")();
+        }
         return {};
     };
 
