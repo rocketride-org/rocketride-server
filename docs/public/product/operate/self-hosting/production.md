@@ -62,7 +62,8 @@ Both are optional. Unset, the nodes connect exactly as before.
 
 - the proxy is not an `http` or `https` URL with a host and a port from 1 to 65535, or has a path;
 - the CA file cannot be read, holds a private key, holds no PEM certificate, holds one that does not load, or holds more than 256 KiB of certificates (the setting rides every pipeline's launch data, which is capped);
-- either variable is set while the egress service is turned off (`"egress": {"enabled": false}`), because the setting reaches the pipelines on the egress service's launch data alone.
+- either variable is set while the egress service is turned off (`"egress": {"enabled": false}`), because the setting reaches the pipelines on the egress service's launch data alone;
+- either variable is set while pipelines run in containers or pods (`--runtime=docker` or `--runtime=k8s`): for now the setting is only for pipelines under `--runtime=spawn`, the default, because that launch data reaches no container or pod yet (see [Tasks in containers](/operate/self-hosting/task-containers#known-limits)).
 
 The message never repeats the value. The proxy's password is never written to a log line, an error, a status reply or a task file. It travels to each pipeline process on its launch line only.
 

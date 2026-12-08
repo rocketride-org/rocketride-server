@@ -341,6 +341,23 @@ class OutboundStartError(EgressStartError):
         RuntimeError.__init__(self, f'The outbound setting cannot be used: {cause}')
 
 
+def _egress_reaches(runtime: str) -> bool:
+    """
+    Whether an engine launched under a runtime gets the egress block: spawn alone for now.
+
+    Docker and k8s also need the address map and, under k8s, TLS.
+    ``egress_admit`` gives the block by it, and ``start_egress`` refuses the
+    outbound setting that rides the block by it, so the two cannot disagree.
+
+    Args:
+        runtime: The runtime's name, as given to ``--runtime``.
+
+    Returns:
+        True when the block reaches an engine of that runtime.
+    """
+    return runtime == 'spawn'
+
+
 @dataclass
 class _StartGate:
     """
@@ -4060,6 +4077,16 @@ class TaskServer(DAPBase):
                 'RR_OUTBOUND_PROXY or RR_OUTBOUND_CA_FILE is set, but the "egress.enabled" setting is false: the '
                 'setting reaches the engines only on their egress block; turn the service on or unset both'
             )
+        # Nor does the block reach a task in a container or a pod yet (egress_admit), whose nodes would go out
+        # directly, around the proxy and without the CA bundle: refused the same way. The runtime is the one
+        # launcher() is built from, read here without building it
+        runtime = self._config.get('runtime') or 'spawn'
+        if outbound is not None and not _egress_reaches(runtime):
+            raise OutboundStartError(
+                f'RR_OUTBOUND_PROXY or RR_OUTBOUND_CA_FILE is set, but tasks run under --runtime={runtime}: the '
+                f'setting reaches the engines only on their egress block, which no {runtime} task gets yet; run '
+                'tasks with --runtime=spawn or unset both'
+            )
         self._outbound = outbound
 
         # The keyring is the connections' store, whatever the egress setting: nodes read their connections
@@ -4182,7 +4209,7 @@ class TaskServer(DAPBase):
         """
         # Step 1: no egress service, or a runtime it does not serve yet: no block
         service = self._egress
-        if service is None or runtime != 'spawn':
+        if service is None or not _egress_reaches(runtime):
             return None
 
         # Step 2: known before the token exists, so the doors' first question

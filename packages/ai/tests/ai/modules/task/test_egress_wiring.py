@@ -491,6 +491,64 @@ async def test_an_outbound_setting_with_the_egress_service_off_stops_the_boot(mo
     assert 'S3cret' not in str(stopped.value)
 
 
+@pytest.mark.parametrize(
+    ('runtime', 'variable'),
+    [
+        ('docker', 'RR_OUTBOUND_PROXY'),
+        ('docker', 'RR_OUTBOUND_CA_FILE'),
+        ('k8s', 'RR_OUTBOUND_PROXY'),
+        ('k8s', 'RR_OUTBOUND_CA_FILE'),
+    ],
+)
+async def test_an_outbound_setting_with_tasks_in_containers_or_pods_stops_the_boot(
+    monkeypatch, file_keyring, tmp_path, runtime, variable
+):
+    """The egress block reaches spawn tasks alone: under docker or k8s the setting would reach none."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    monkeypatch.delenv('RR_OUTBOUND_PROXY', raising=False)
+    monkeypatch.delenv('RR_OUTBOUND_CA_FILE', raising=False)
+    if variable == 'RR_OUTBOUND_PROXY':
+        monkeypatch.setenv(variable, 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128')
+    else:
+        cert = tmp_path / 'operator.pem'
+        cert.write_text(_operator_pem(tmp_path), encoding='ascii')
+        monkeypatch.setenv(variable, str(cert))
+    ts = _server(config={'runtime': runtime})
+
+    with pytest.raises(OutboundStartError) as stopped:
+        ts.start_egress()
+
+    message = str(stopped.value)
+    assert message.startswith(
+        'The outbound setting cannot be used: RR_OUTBOUND_PROXY or RR_OUTBOUND_CA_FILE is set, but tasks run '
+        f'under --runtime={runtime}: '
+    )
+    assert variable in message
+    # Never the value: no proxy URL (its password), no file's path or content
+    for value in ('S3cret', 'ops', 'proxy.corp', str(tmp_path), 'operator.pem', 'BEGIN CERTIFICATE'):
+        assert value not in message
+    built.assert_not_called()
+    assert ts._outbound is None
+
+
+@pytest.mark.parametrize('config', [{}, {'runtime': ''}, {'runtime': 'spawn'}], ids=['unset', 'empty', 'spawn'])
+async def test_an_outbound_setting_with_spawn_tasks_starts_the_server_as_before(monkeypatch, file_keyring, config):
+    """Spawn, named or by default, is the runtime the block reaches: the service starts and keeps the setting."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    monkeypatch.setenv('RR_OUTBOUND_PROXY', 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128')
+    monkeypatch.delenv('RR_OUTBOUND_CA_FILE', raising=False)
+    ts = _server(config=config)
+
+    ts.start_egress()
+
+    built.return_value.start.assert_called_once_with()
+    assert ts._egress is built.return_value
+    assert ts._outbound is not None and ts._outbound.proxy == 'http://proxy.corp.example:3128'
+    await ts.shutdown()
+
+
 async def test_unset_the_launch_block_is_what_it_was(monkeypatch):
     monkeypatch.delenv('RR_OUTBOUND_PROXY', raising=False)
     monkeypatch.delenv('RR_OUTBOUND_CA_FILE', raising=False)
