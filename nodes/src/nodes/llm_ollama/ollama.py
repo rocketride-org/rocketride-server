@@ -25,9 +25,11 @@
 Ollame binding for the ChatLLM.
 """
 
+import ssl
 from typing import Any, Dict
 from ai.common.chat import KEYLESS_API_KEY, ChatBase, UNBOUND_MODEL
 from langchain_openai import ChatOpenAI
+from openai import DefaultHttpxClient
 
 
 class Chat(ChatBase):
@@ -65,9 +67,29 @@ class Chat(ChatBase):
         if not serverbase.rstrip('/').endswith('/v1'):
             serverbase = serverbase.rstrip('/') + '/v1'
 
+        # The chat's own HTTP client, closed by close(): without one LangChain hands every
+        # chat on the same URL one shared client. The server is the user's own, so its
+        # certificate is checked against the system's trust store, not a bundled one
+        self._http_client = DefaultHttpxClient(trust_env=False, verify=ssl.create_default_context())
+
         # Get the llm: one for every call, each request binds its model,
-        # max_tokens, temperature and reasoning effort
-        self._llm = ChatOpenAI(model=UNBOUND_MODEL, base_url=serverbase, api_key=apikey)
+        # max_tokens, temperature and reasoning effort. A chat that fails to
+        # build closes its client: the engine calls no endGlobal after a failed start
+        try:
+            self._llm = ChatOpenAI(
+                model=UNBOUND_MODEL,
+                base_url=serverbase,
+                api_key=apikey,
+                http_client=self._http_client,
+                openai_proxy=None,
+            )
+        except Exception:
+            self._http_client.close()
+            raise
+
+    def close(self) -> None:
+        """Close the chat's own HTTP client, and nothing another chat shares."""
+        self._http_client.close()
 
     def call_kwargs(self) -> Dict[str, Any]:
         """
