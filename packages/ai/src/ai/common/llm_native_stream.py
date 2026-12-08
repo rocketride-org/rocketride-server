@@ -20,6 +20,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from rocketlib import debug, warning
 
+from ai.common.egress_chat import sanitize_provider_message
+
 from ai.common.llm_adapter import (
     Event,
     drive_adapter,
@@ -325,7 +327,10 @@ class NativeAnthropicAdapter:
         except Exception as e:
             # Retry only before any chunks reach the UI (create-time 400).
             if stop and is_stop_rejection(e, True):
-                warning(f"LLM rejected 'stop' parameter: {e}. Retrying native stream without stop.")
+                warning(
+                    f"LLM rejected 'stop' parameter: {sanitize_provider_message(str(e))}. "
+                    'Retrying native stream without stop.'
+                )
                 payload = self._payload(llm, user_text, None)
                 raw_stream = _open_raw_message_stream(client, payload)
             else:
@@ -408,7 +413,7 @@ def try_anthropic_native_chat_stream(
         return text
     except Exception as e:
         warning(
-            f'llm_native_stream anthropic: native stream failed ({type(e).__name__}): {e} '
+            f'llm_native_stream anthropic: native stream failed ({type(e).__name__}): {sanitize_provider_message(str(e))} '
             '(falling back to LangChain; thinking text may be missing).'
         )
         return None
@@ -493,7 +498,10 @@ def try_openai_compat_reasoning_stream(
         # Retry stop and/or include_usage only before any chunk has reached the UI.
         pending = e
         if emitted == 0 and stop and is_stop_rejection(e, True):
-            warning(f"LLM rejected 'stop' parameter: {e}. Retrying openai_compat stream without stop.")
+            warning(
+                f"LLM rejected 'stop' parameter: {sanitize_provider_message(str(e))}. "
+                'Retrying openai_compat stream without stop.'
+            )
             kwargs.pop('stop', None)
             try:
                 _drain(kwargs)
@@ -520,13 +528,15 @@ def try_openai_compat_reasoning_stream(
                     _drain(kwargs)
                 except Exception as e2:
                     warning(
-                        f'llm_native_stream openai_compat_reasoning: stream failed ({type(e2).__name__}): {e2} '
+                        f'llm_native_stream openai_compat_reasoning: stream failed ({type(e2).__name__}): '
+                        f'{sanitize_provider_message(str(e2))} '
                         '(falling back to non-streaming chat).'
                     )
                     return None
             else:
                 warning(
-                    f'llm_native_stream openai_compat_reasoning: stream failed ({type(pending).__name__}): {pending} '
+                    f'llm_native_stream openai_compat_reasoning: stream failed ({type(pending).__name__}): '
+                    f'{sanitize_provider_message(str(pending))} '
                     '(falling back to non-streaming chat).'
                 )
                 return None

@@ -581,7 +581,11 @@ class LangChainAdapter:
                     # Local import avoids a rocketlib <-> ai.common cycle at module load.
                     from rocketlib import warning
 
-                    warning(f"LLM rejected 'stop' parameter: {e}. Retrying stream without stop.")
+                    from ai.common.egress_chat import sanitize_provider_message
+
+                    warning(
+                        f"LLM rejected 'stop' parameter: {sanitize_provider_message(str(e))}. Retrying stream without stop."
+                    )
                     skw.pop('stop', None)
                     dropped_stop = True
                 elif not dropped_usage and ask_usage and skw.get('stream_usage') and is_usage_flag_rejection(e):
@@ -678,7 +682,9 @@ class LangChainAdapter:
                 # Local import avoids a rocketlib <-> ai.common cycle at module load.
                 from rocketlib import warning
 
-                warning(f"LLM rejected 'stop' parameter: {e}. Retrying without stop.")
+                from ai.common.egress_chat import sanitize_provider_message
+
+                warning(f"LLM rejected 'stop' parameter: {sanitize_provider_message(str(e))}. Retrying without stop.")
                 kwargs.pop('stop', None)
                 result = self.llm.invoke(payload, **kwargs)
             else:

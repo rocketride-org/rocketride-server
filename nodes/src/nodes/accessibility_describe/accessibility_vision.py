@@ -40,15 +40,24 @@ from ai.common.chat import ChatBase
 requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
 depends(requirements)
 
+import ssl
+
+import certifi
 from google import genai
 from google.genai.types import Part, Content
 
 #: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere,
-#: and the SDK's HTTP clients read no proxy, CA bundle or .netrc from it either
+#: and the SDK's HTTP clients read no proxy, CA bundle or .netrc from it either. ``ssl`` is the CA context
+#: the SDK builds its websocket (and aiohttp) TLS from when it is given one; without it the SDK builds it
+#: from SSL_CERT_FILE / SSL_CERT_DIR, and a client cannot even be built when they name nothing
 HTTP_OPTIONS = {
     'base_url': 'https://generativelanguage.googleapis.com/',
     'client_args': {'trust_env': False, 'verify': True},
-    'async_client_args': {'trust_env': False, 'verify': True},
+    'async_client_args': {
+        'trust_env': False,
+        'verify': True,
+        'ssl': ssl.create_default_context(cafile=certifi.where()),
+    },
 }
 
 # Hazard priority prompt modifiers

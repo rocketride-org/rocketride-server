@@ -30,9 +30,9 @@ mapping when that is None). There is no save-time probe of the key or the
 API, so the first call says what went wrong instead, by a fixed
 classification: a refused key, a model that does not exist, a service that
 could not be reached (timed out, TLS refused, unreachable), a rate limit, or
-any other answer named by its HTTP status. Every answer but a 401 carries the
-provider's own words, sanitized (``sanitize_provider_message``: no URL, host
-or key, one bounded line), so the caller learns why.
+any other answer, named by its HTTP status when it has one. Every answer but
+a 401 carries the provider's own words, sanitized (``sanitize_provider_message``:
+no URL, host or key, one bounded line), so the caller learns why.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ from typing import Optional
 
 # The provider-message reader and the TLS check stay where every node already finds them; this module adds the
 # sentences
-from ai.common.egress_chat import CONNECTION_FIX, _caused_by_tls, _provider_message
+from ai.common.egress_chat import CONNECTION_FIX, _caused_by_tls, _provider_message, sanitize_provider_message
 
 #: What an answer's sentence ends with when the provider gave no words of its own.
 _SEE_THE_LOG = 'the run log holds its message'
@@ -59,8 +59,10 @@ def first_use_error(
 
     The classification, in order: a refused key (401 or 403), a model that
     does not exist (404), a service that could not be reached (timed out,
-    TLS refused, unreachable), a rate limit (429), and any other answer with
-    an HTTP status (a 400, a 422, a 5xx), which names its status.
+    TLS refused, unreachable), a rate limit (429), any other answer with an
+    HTTP status (a 400, a 422, a 5xx), which names its status, and any other
+    error of the SDK's with no status (an error event inside a stream, an
+    answer the SDK could not read).
 
     Every answer but a 401 carries the provider's own message, sanitized: a
     403's or a missing model's sentence adds it in parentheses, a rate
@@ -68,8 +70,13 @@ def first_use_error(
     follows its status, or points to the run log when the provider gave
     none. A 401's sentence never does: it only says the key is wrong, and its
     body is the likeliest to echo the key. No sentence names a host, URL or
-    key; the provider's whole error stays in the log as the sentence's
-    ``__cause__``.
+    key.
+
+    The provider's raw error is not chained to the sentence (no
+    ``__cause__``, and its context suppressed, as ``raise ... from None``
+    leaves it): a traceback of the sentence would print the raw text, masked
+    key included. ``ChatBase._with_retries`` writes the error, sanitized, to
+    the debug log before it asks ``map_exception``.
 
     Retries are not affected: ``ChatBase._with_retries`` asks
     ``is_retryable_error`` of the raw error and calls ``map_exception`` only
@@ -83,12 +90,13 @@ def first_use_error(
         model_fix: Where to fix a model the service does not have.
 
     Returns:
-        A ``ValueError`` with the sentence, caused by ``error``; None for an
-        error that is not an answer from the API (no status, or not the SDK's).
+        A ``ValueError`` with the sentence; None for an error that is not the
+        openai SDK's.
     """
     # Imported here, so this module stays importable without the openai SDK
     from openai import (
         APIConnectionError,
+        APIError,
         APIStatusError,
         APITimeoutError,
         AuthenticationError,
@@ -118,10 +126,16 @@ def first_use_error(
     # Any other answer, a 4xx or a 5xx: its status, then the provider's words, or where they are
     elif isinstance(error, APIStatusError):
         message = f'{node}: {service} answered with an error (HTTP {error.status_code}): {said or _SEE_THE_LOG}'
+    # An error of the SDK's with no status: its own text is the provider's (or names the request), so it is
+    # sanitized like every other answer's words
+    elif isinstance(error, APIError):
+        message = f'{node}: {service} answered with an error: {sanitize_provider_message(str(error)) or _SEE_THE_LOG}'
     else:
         return None
 
     mapped = ValueError(message)
-    # Raised by ChatBase as `raise self.map_exception(e)`: the cause keeps the driver's text in the log
-    mapped.__cause__ = error
+    # Raised by ChatBase as `raise self.map_exception(e)`, inside the handler of the raw error: as `from None`,
+    # so no traceback of the sentence prints the raw text
+    mapped.__cause__ = None
+    mapped.__suppress_context__ = True
     return mapped

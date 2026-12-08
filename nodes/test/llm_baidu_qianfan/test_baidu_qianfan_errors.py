@@ -70,7 +70,8 @@ def test_a_refused_key_names_the_connection_and_never_the_providers_words(monkey
     mapped = _chat(monkeypatch).map_exception(error)
 
     assert str(mapped) == f'Baidu Qianfan: Baidu Qianfan refused the key: {_FIX}'
-    assert mapped.__cause__ is error
+    # The raw error is not chained: a traceback of the sentence prints none of the provider's text
+    assert mapped.__cause__ is None and mapped.__suppress_context__
 
 
 def test_another_answer_names_its_status_and_the_providers_words(monkeypatch):
@@ -95,4 +96,5 @@ def test_a_missing_model_names_the_model_and_the_region_and_quotes_the_provider(
         "Baidu Qianfan: the model does not exist at Baidu Qianfan: check the node's Model, "
         'and the region of the connection chosen for this node in Agent Connections (Model ernie-9 not found)'
     )
-    assert mapped.__cause__ is error
+    # The raw error is not chained: a traceback of the sentence prints none of the provider's text
+    assert mapped.__cause__ is None and mapped.__suppress_context__

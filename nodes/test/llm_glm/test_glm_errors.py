@@ -70,7 +70,8 @@ def test_a_refused_key_names_the_connection_and_never_the_providers_words(monkey
     mapped = _chat(monkeypatch).map_exception(error)
 
     assert str(mapped) == f'GLM (Z.ai): Z.ai refused the key: {_FIX}'
-    assert mapped.__cause__ is error
+    # The raw error is not chained: a traceback of the sentence prints none of the provider's text
+    assert mapped.__cause__ is None and mapped.__suppress_context__
 
 
 def test_another_answer_names_its_status_and_the_providers_words(monkeypatch):
