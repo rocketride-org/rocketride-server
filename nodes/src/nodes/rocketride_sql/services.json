@@ -128,7 +128,7 @@
 			"type": "string",
 			"title": "Database",
 			"default": "@org",
-			"pattern": "^(|@(?!(?:[Ss][Pp][Ee][Cc]|[Pp][Uu][Bb][Ll][Ii][Cc]|[Uu][Ss][Ee][Rr])$)[^@=/\\\\][^/\\\\]*|=[Tt][Ee][Aa][Mm]/[^@=./\\\\\\x00-\\x1f][^/\\\\\\x00-\\x1f]*)$",
+			"pattern": "^(|@(?!\\s*(?:[Ss][Pp][Ee][Cc]|[Pp][Uu][Bb][Ll][Ii][Cc]|[Uu][Ss][Ee][Rr])\\s*$)(?!\\s*\\.\\.?\\s*$)\\s*[^\\s@=/\\\\\\x00-\\x1f][^/\\\\\\x00-\\x1f]*\\s*|=[Tt][Ee][Aa][Mm]/[^@=./\\\\\\x00-\\x1f][^/\\\\\\x00-\\x1f]*)$",
 			"description": "Whose RocketRide cloud database the node uses. @org (default): the organization's, shared by everyone in it. @team: your default team's (on a team deployment run with no caller, that team's). @me: your own (refused on a team or organization deployment run with no caller). @<team name>: a team you are a member of, by name. =team/<team id>: a team by its id: your own team, or another as that team's admin or an organization admin. An empty scope is read as @org, the organization's database, as older pipelines meant it. Each is a separate database: switching doesn't move data, and a new one starts empty."
 		}
 	},

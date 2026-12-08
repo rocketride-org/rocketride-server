@@ -1826,22 +1826,25 @@ class _Component:
         Whether the stored config holds ``key``, and its value as the old node read it.
 
         The root first, then the blocks that take effect (``active_blocks``):
-        the old merge put a top-level key over a profile block's.
+        the old merge (``flatten``) put a top-level key over a profile block's,
+        unless the top-level value is null, which it skipped. An empty string
+        is a value and still wins.
 
         Args:
             config: The stored config.
             key: The key's name.
 
         Returns:
-            ``(present, value)``.
+            ``(present, value)``; a key stored only as a top-level null is
+            present, with the value None.
         """
-        if key in config:
+        if config.get(key) is not None:
             return True, config[key]
         active = self.active_blocks(config)
         for name, block in config.items():
             if name in active and isinstance(block, dict) and key in block:
                 return True, block[key]
-        return False, None
+        return key in config, None
 
     def door_scope(self, config: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], List[str], List[str]]:
         """

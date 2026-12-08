@@ -342,6 +342,35 @@ async def test_a_persons_callerless_run_reaches_a_team_of_theirs_by_id_in_files(
     ]
 
 
+async def test_a_handle_of_a_door_bound_to_a_team_id_is_let_go_when_the_persons_teams_cannot_be_read(
+    files, alice_teams, monkeypatch
+):
+    # (Failing first: fs_discard and fs_close read the person's teams again, so with the account unreadable they were
+    # refused before reaching the handle, and the write handle kept its path's lock until the engine ended)
+    engine = _Engine({'': (ALICE_RUN, None)}, engine_id=19)
+    write = (await _ask(engine, 'fs_open', scope='=team/team-ops', path='scan.json', mode='w'))[0]['handle']
+    read_path = 'other.json'
+    await _ask(engine, 'fs_put_json', scope='=team/team-ops', path=read_path, value=1)
+    read = (await _ask(engine, 'fs_open', scope='=team/team-ops', path=read_path, mode='r'))[0]['handle']
+
+    async def unreadable(org_id, user_id):
+        raise ConnectionError('the account is down')
+
+    monkeypatch.setattr(alice_teams, 'person_teams', unreadable)
+    # A path command still reads the teams live, and is refused
+    with pytest.raises(RuntimeError, match="fs_open: =team/team-ops: the person's teams could not be read"):
+        await _ask(engine, 'fs_open', scope='=team/team-ops', path='scan.json', mode='w')
+    # The releases read nothing: the write is discarded, its lock gone, and the read handle closes
+    assert (await _ask(engine, 'fs_discard', scope='=team/team-ops', handle=write))[0] == {}
+    assert (await _ask(engine, 'fs_close', scope='=team/team-ops', handle=read, mode='r'))[0] == {}
+    assert not files._shared_handles and not files._shared_write_locks
+    assert _on_disk(files) == ['teams/team-ops/files/.node-storage/other.json']
+    # Its word is still checked as a word
+    with pytest.raises(RuntimeError, match='fs_discard: .*is not a scope word'):
+        await _ask(engine, 'fs_discard', scope='nonsense', handle=write)
+    await node_doors.release_engine(engine)
+
+
 async def test_a_persons_callerless_run_reaches_no_team_they_are_no_member_of_in_files(files, alice_teams):
     engine = _Engine({'': (ALICE_RUN, None)})
     with pytest.raises(RuntimeError, match="fs_put_json: =team/team-sales: .*not a member of team 'team-sales'"):
@@ -1194,6 +1223,32 @@ async def test_a_binding_that_ends_while_the_account_decides_its_open_gets_no_ha
         await opening
     assert not files._shared_handles and not files._shared_write_locks
     assert 15 not in node_doors._engine_conns and 15 not in node_doors._binding_conns
+
+
+async def test_a_binding_that_ends_while_the_account_decides_its_state_write_writes_nothing(state, saas, monkeypatch):
+    # (Failing first: the binding ended while authorize_door awaited the account, and the write then went ahead
+    # with the ended binding's scope, though an ended binding's nodes reach no state)
+    bindings = {'c1': (DAVE_PLAY, DAVE)}
+    engine = _Engine(bindings, engine_id=18)
+    parked, go = asyncio.Event(), asyncio.Event()
+    decide = saas.authorize_door_target
+
+    async def authorize_door_target(target):
+        parked.set()
+        await go.wait()
+        return await decide(target)
+
+    monkeypatch.setattr(saas, 'authorize_door_target', authorize_door_target)
+    writing = asyncio.ensure_future(
+        _ask(engine, 'state.put', correlationId='c1', scope='@Ops', key='p.k', value='late')
+    )
+    await parked.wait()
+    # TaskEngine.end_binding: the binding is forgotten
+    del bindings['c1']
+    go.set()
+    with pytest.raises(RuntimeError, match='state.put: the call this request belongs to has ended'):
+        await writing
+    assert list(state._values) == []
 
 
 #: Where Alice's node storage is on disk, and the file the abandoned writes below aim at

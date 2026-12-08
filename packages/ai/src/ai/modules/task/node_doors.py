@@ -125,6 +125,9 @@ NO_BINDING_REFUSAL = (
 #: FileStore's refusal of a handle another connection opened (account/file_store.py _get_handle)
 _FOREIGN_HANDLE = 'Handle belongs to another connection'
 
+#: The commands that only release a handle: they read nothing live, so a handle can always be let go (_files)
+_RELEASES = ('fs_close', 'fs_discard')
+
 # The handle owners (conn ids) each engine launch opened through self.files,
 # so its handles close with it (release_engine). A binding's owner leaves it
 # once that binding's handles are closed and no fs_open of it is in flight
@@ -368,8 +371,9 @@ async def _key(task: 'TaskEngine', arguments: Dict[str, Any], command: str) -> T
         a write's default ttl), the scope's prefix and the physical key.
 
     Raises:
-        ChannelRefused: No owner, a scope the binding does not have, or a key
-            that is missing, not a string, empty or too long.
+        ChannelRefused: No owner, a scope the binding does not have, a
+            binding that ended while its scope was decided, or a key that is
+            missing, not a string, empty or too long.
     """
     # Step 1: the binding (control and caller read together, before any await), the scope its door names, and
     # the account's live decision on it unless it is the caller's own (unscoped, @me)
@@ -378,7 +382,13 @@ async def _key(task: 'TaskEngine', arguments: Dict[str, Any], command: str) -> T
     scope = await _resolve(control, caller, word, command)
     await _authorize(task, arguments, control, caller, scope, word, command)
 
-    # Step 2: the scope's pool and the node's key in it
+    # Step 2: a binding that ended while the scope or the account was awaited reaches no state after its end
+    # (TaskEngine.end_binding): its owner is read again with no await before the store is touched, as _files does
+    now_owner = task.binding_control(str(arguments.get('correlationId') or ''))
+    if now_owner is None or now_owner.key != control.key:
+        raise ChannelRefused(_ended_refusal(command))
+
+    # Step 3: the scope's pool and the node's key in it
     try:
         return (
             control,
@@ -584,8 +594,19 @@ async def _files(
         rests.append(rest)
 
     # Step 3: one scope for the request (a handle-only command has the door's word alone); each word once, and
-    # the account's live decision on each word but the caller's own (unscoped, @me)
-    resolved = {word: await _resolve(control, caller, word, command) for word in dict.fromkeys(words or [bound])}
+    # the account's live decision on each word but the caller's own (unscoped, @me). A command that only releases
+    # a handle (fs_close, fs_discard) reads nothing live: its handle was resolved and decided at its fs_open,
+    # FileStore finds it by its id and its binding's connection (never under the store's folder), and a membership
+    # that changed or an account that cannot be read must not keep the handle and its path's write lock open until
+    # the binding ends. Its word is still checked as a word, and its store is built over the binding's own scope
+    targets = words or [bound]
+    if command in _RELEASES:
+        try:
+            scope_word(bound)
+        except ScopeRefused as e:
+            raise ChannelRefused(f'{command}: {e}') from None
+        targets = ['']
+    resolved = {word: await _resolve(control, caller, word, command) for word in dict.fromkeys(targets)}
     scopes = set(resolved.values())
     if len(scopes) != 1:
         raise ChannelRefused(f'{command}: both paths stay inside one scope')

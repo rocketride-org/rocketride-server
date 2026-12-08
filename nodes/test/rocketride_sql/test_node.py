@@ -665,7 +665,9 @@ def test_the_resolver_defaults_the_scope_and_refuses_a_target():
         _resolved({'scope': '@team', 'target': 't-1'})
 
 
-@pytest.mark.parametrize('scope', ['', '@org', '@team', '@me', '@Development', '=team/t1', '=TEAM/t-1'])
+@pytest.mark.parametrize(
+    'scope', ['', '@org', '@team', '@me', '@Development', '@ Development', '=team/t1', '=TEAM/t-1']
+)
 def test_the_validator_accepts_every_scope_word(scope):
     """A scope word draws no warning: whether the run may reach it the server decides at the first call."""
     assert validator.scope_problem(scope) is None
@@ -673,10 +675,32 @@ def test_the_validator_accepts_every_scope_word(scope):
 
 @pytest.mark.parametrize(
     'scope',
-    ['org', 'team', 'nonsense', '=user/u1', '=org/o1', '=team/', '=team/a/b', '@a/b', '@', '@spec', '@Public', '@user'],
+    [
+        'org',
+        'team',
+        'nonsense',
+        '=user/u1',
+        '=org/o1',
+        '=team/',
+        '=team/a/b',
+        '@a/b',
+        '@',
+        '@spec',
+        '@Public',
+        '@user',
+        '@.',
+        '@..',
+        '@  ',
+        '@a\x01b',
+        '@ spec',
+    ],
 )
 def test_the_validator_names_what_is_no_scope_word(scope):
-    """The door would refuse it (the server's grammar: @spec, @public and @user too); the person learns it at save."""
+    """The door would refuse it (the server's grammar: @spec, @public and @user too); the person learns it at save.
+
+    A team name is read trimmed, so '.', '..', a blank name, a control character and a reserved word with spaces
+    around it are refused here as the server's team-name check refuses them.
+    """
     assert 'is not a scope word' in validator.scope_problem(scope)
 
 

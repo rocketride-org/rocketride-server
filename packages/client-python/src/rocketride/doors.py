@@ -33,7 +33,9 @@ for the graph door, holds the graph. It never runs at save or validate.
 Usage:
     result = await client.doors.probe('graph', '@org', graph='rocketride')
     if not result['ok']:
-        print(next(row['message'] for row in result.get('results', []) if not row['ok']))
+        # The first failing check; a server with no doors listener answers no rows, only its message
+        failed = (row['message'] for row in result.get('results', []) if not row['ok'])
+        print(next(failed, result.get('message')))
 """
 
 from __future__ import annotations

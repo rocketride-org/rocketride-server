@@ -2913,6 +2913,25 @@ def test_an_old_scope_inside_the_default_profile_block_is_read_and_moved_to_the_
 
 
 @pytest.mark.parametrize(
+    'saved, word',
+    [
+        ({'profile': 'default', 'default': {'scope': 'team', 'target': 'team-7'}, 'target': None}, '=team/team-7'),
+        ({'profile': 'default', 'default': {'scope': 'team', 'target': 'team-7'}, 'scope': None}, '=team/team-7'),
+        ({'profile': 'default', 'default': {'scope': 'team', 'target': 'team-7'}, 'target': ''}, '@team'),
+    ],
+)
+def test_a_null_at_the_root_leaves_the_profile_blocks_value_as_the_old_merge_did(saved, word):
+    """The old merge skipped a top-level null, so the block's value was the one the node ran with; '' still wins.
+
+    Fails before this change: a top-level null target was read as the empty target, so the team the block named was
+    dropped for the caller's default team; a top-level null scope refused the pipe as an org scope with a target.
+    """
+    result, config = _door(saved)
+    assert not result.errors
+    assert config == {'scope': word}
+
+
+@pytest.mark.parametrize(
     'rule',
     [
         None,

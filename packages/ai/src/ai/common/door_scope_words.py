@@ -35,14 +35,16 @@ from typing import Any, Optional
 
 #: The scope words the server's resolver takes (ai.modules.task.door_scope.scope_word): @me, @team, @org or
 #: @<team name>, any case, a team by its id (=team/<tid>, the kind in any case), and '', which an
-#: old pipe may still store and the pipe conversion rewrites to @org. A team name never starts with @ or =, never
-#: holds / or a backslash, and is never a root word, so @spec, @public and the retired @user are refused here as
-#: the server refuses them. A team id is one segment as account.roots.check_id holds it (not empty; no /,
+#: old pipe may still store and the pipe conversion rewrites to @org. A team name is read trimmed, as
+#: account.roots.check_team_name reads it: it is not empty, . or .., never starts with @ or =, never holds /, a
+#: backslash or a control character, and is never a root word, so @spec, @public and the retired @user are refused
+#: here as the server refuses them. A team id is one segment as account.roots.check_id holds it (not empty; no /,
 #: backslash or control character; not starting with @, = or .); =user/, =org/ and every other identity are
 #: refused (C16). The same text as the setting's services.json pattern (ECMA), written without inline flags so
 #: Python reads it alike.
 SCOPE_PATTERN = (
-    r'^(|@(?!(?:[Ss][Pp][Ee][Cc]|[Pp][Uu][Bb][Ll][Ii][Cc]|[Uu][Ss][Ee][Rr])$)[^@=/\\][^/\\]*'
+    r'^(|@(?!\s*(?:[Ss][Pp][Ee][Cc]|[Pp][Uu][Bb][Ll][Ii][Cc]|[Uu][Ss][Ee][Rr])\s*$)(?!\s*\.\.?\s*$)'
+    r'\s*[^\s@=/\\\x00-\x1f][^/\\\x00-\x1f]*\s*'
     r'|=[Tt][Ee][Aa][Mm]/[^@=./\\\x00-\x1f][^/\\\x00-\x1f]*)$'
 )
 SCOPE_WORD = re.compile(SCOPE_PATTERN)
