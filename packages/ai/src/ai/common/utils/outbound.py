@@ -387,6 +387,38 @@ def with_operator_roots(verify: Any) -> Any:
     return ssl_context()
 
 
+def roots_pem(*, extra_pem: str = '', public: bool = True) -> str:
+    """
+    The PEM text of certifi's roots, the operator's certificates and a connection's own CA, for a client that
+    takes its trust as one file.
+
+    A client that reads its CA from a file (gRPC's root certificates, chromadb's ``ssl_verify``, libpq's
+    ``sslrootcert``) trusts what the file holds INSTEAD of its usual roots. A connection that names its own
+    CA is pinned to it on purpose, so it is given ``public=False``: its CA and the operator's, never the
+    public roots it did not accept before. One that names none, on a server that names a CA, is given the
+    public roots (certifi's) with the operator's CA beside them.
+
+    Args:
+        extra_pem: A connection's own CA certificates; '' for none.
+        public: Open the text with certifi's roots; False for a connection pinned to its own CA.
+
+    Returns:
+        The text, each part from a line of its own.
+    """
+    import certifi
+
+    parts = []
+    if public:
+        with open(certifi.where(), 'r', encoding='ascii') as f:
+            parts.append(f.read().strip())
+    outbound = current()
+    if outbound is not None and outbound.ca_pem:
+        parts.append(outbound.ca_pem.strip())
+    if extra_pem.strip():
+        parts.append(extra_pem.strip())
+    return '\n'.join(parts) + '\n'
+
+
 def _bundle_path() -> str:
     """
     A file holding certifi's roots and the operator's certificates, written once per process, for ``requests``.
@@ -399,13 +431,8 @@ def _bundle_path() -> str:
         return cached
     import tempfile
 
-    import certifi
-
-    outbound = current()
-    with open(certifi.where(), 'r', encoding='ascii') as f:
-        roots = f.read()
     with tempfile.NamedTemporaryFile('w', suffix='.pem', delete=False, encoding='ascii') as out:
-        out.write(roots.rstrip('\n') + '\n' + (outbound.ca_pem if outbound is not None else ''))
+        out.write(roots_pem())
     atexit.register(_remove_quietly, out.name)
     _bundle_path.cache = out.name  # type: ignore[attr-defined]
     return out.name
