@@ -520,7 +520,8 @@ const SEALED_BLOCK_KEY = 'secureParameters';
  * value for, so the form can say what the save drops. Only the block's
  * `secure` list (plain dotted setting paths) is read, never its token or any
  * value: a listed path counts as lost when the config itself (without the
- * block) holds nothing, null or an empty string there.
+ * block) holds nothing or null there. An explicit empty string is the pipe's
+ * own: only a non-empty value was ever sealed.
  *
  * @param config - The node's config as the host hands it.
  * @param dotted - Declared dotted names (see {@link dottedNames}).
@@ -538,9 +539,10 @@ export function sealedSettingsLost(config: IConfigTree, dotted?: ReadonlySet<str
 	if (paths.length === 0) return [];
 	// The values are read beside the block, never inside it
 	const plain = withoutRetiredKeys(config);
+	// An explicit empty string beside the block is the pipe's own (only a non-empty value was ever sealed)
 	const lost = paths.filter((path) => {
 		const value = getAtPath(plain, path, dotted);
-		return value === undefined || value === null || value === '';
+		return value === undefined || value === null;
 	});
 	return lost.length > 0 ? lost : null;
 }

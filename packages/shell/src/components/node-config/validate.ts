@@ -290,10 +290,13 @@ function walkStored(node: unknown, prefix: string, byPath: Map<string, ILeafEntr
 	}
 	for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
 		const path = `${prefix}${key}`;
-		// Several segments written as one flat dotted key would resolve like the
-		// nested tree, but the engine's encrypt walk descends object by object
-		// and would never find a secret beneath it - only the nested shape is
-		// accepted (a dotted key that IS a declared name is one segment)
+		// Several segments written as one flat dotted key are not what a reader
+		// addressed by path descends to: the value under a flat key is never
+		// reached, so the server's resolver refuses the flat form and only the
+		// nested shape is accepted (a dotted key that IS a declared name is one
+		// segment). The engine's sealing walk was the reader this rule was first
+		// written for, and a flat key left its secret unsealed; that walk is
+		// going, and the rule stands on the resolver.
 		if (key.includes('.') && !names.has(key)) {
 			problems.push({ path, message: `config key "${path}" must be written nested, not as one dotted key` });
 			continue;

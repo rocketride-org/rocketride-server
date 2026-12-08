@@ -125,8 +125,8 @@ test('sealedSettingsLost names the listed settings with no plain value, and read
 	assert.equal(sealedSettingsLost({ cloud: { host: 'h' } }), null);
 	// A listed setting with no plain value beside the block is lost; one with a value is not
 	assert.deepEqual(sealedSettingsLost({ cloud: { host: 'h' }, secureParameters: block(['cloud.host', 'cloud.apikey']) }), ['cloud.apikey']);
-	// Null and an empty string are no value; a repeated path is named once; a non-string entry is passed over
-	assert.deepEqual(sealedSettingsLost({ apikey: '', region: null, secureParameters: block(['apikey', 'region', 'apikey', 42]) }), ['apikey', 'region']);
+	// Null is no value, an explicit empty string is the pipe's own; a repeated path is named once; a non-string entry is passed over
+	assert.deepEqual(sealedSettingsLost({ apikey: '', region: null, zone: undefined, secureParameters: block(['apikey', 'region', 'zone', 'region', 42]) }), ['region', 'zone']);
 	// Every listed setting has a plain value: nothing was lost
 	assert.equal(sealedSettingsLost({ apikey: 'k-1', cloud: { host: 'h' }, secureParameters: block(['apikey', 'cloud.host']) }), null);
 	// An empty list names nothing, so nothing was lost
