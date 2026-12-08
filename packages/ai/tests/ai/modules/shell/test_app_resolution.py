@@ -40,6 +40,8 @@ path '/'.
 
 from __future__ import annotations
 
+import asyncio
+import io
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -51,6 +53,7 @@ import ai.account.pipe_deploy as pipe_deploy_mod
 import ai.modules.shell.shell as shell_mod
 from ai.account import account as account_singleton
 from ai.account.store import Store
+from tests.ai.account.test_app_build import _TextBlobStore
 
 
 # =============================================================================
@@ -73,7 +76,9 @@ HOME = {
 PIN = SimpleNamespace(version=4, deployment=SimpleNamespace(org_id='org-1', team_id='@public', project_id='acme.doc'))
 
 
-def _client(monkeypatch, apps=(HOME,), servable=(7,), pin=PIN, pipe_servable=(4,), files=None, capture=None):
+def _client(
+    monkeypatch, apps=(HOME,), servable=(7,), pin=PIN, pipe_servable=(4,), files=None, capture=None, store=None
+):
     """A TestClient over the shell module's artifact routes with the resolvers faked.
 
     Args:
@@ -85,6 +90,7 @@ def _client(monkeypatch, apps=(HOME,), servable=(7,), pin=PIN, pipe_servable=(4,
         pipe_servable: Pipe registry versions the caller may fetch.
         files:         {store path: bytes} the fake store serves.
         capture:       Optional list collecting the tokens resolution saw.
+        store:         A store backend to serve from in place of ``files``.
     """
 
     async def fake_apps_for_token(token: str) -> list:
@@ -109,13 +115,29 @@ def _client(monkeypatch, apps=(HOME,), servable=(7,), pin=PIN, pipe_servable=(4,
             raise FileNotFoundError(path)
         return files[path]
 
+    # The handle API over the same files: bytes as given, so both readings agree
+    async def open_read(path: str) -> dict:
+        data = await read_bytes(path)
+        return {'context': io.BytesIO(data), 'size': len(data)}
+
+    async def read_chunk(path: str, context: io.BytesIO, offset: int, length: int = 4_194_304) -> bytes:
+        context.seek(offset)
+        return context.read(length)
+
+    async def close_read(path: str, context: io.BytesIO) -> None:
+        context.close()
+
+    backend = (
+        store
+        if store is not None
+        else SimpleNamespace(read_bytes=read_bytes, open_read=open_read, read_chunk=read_chunk, close_read=close_read)
+    )
+
     monkeypatch.setattr(shell_mod, '_apps_for_token', fake_apps_for_token)
     monkeypatch.setattr(shell_mod, '_version_dirs_for', fake_version_dirs_for)
     monkeypatch.setattr(pipe_deploy_mod, 'resolve_pipe_version', fake_resolve_pipe_version)
     monkeypatch.setattr(account_singleton, 'deployments_versions', fake_versions, raising=False)
-    monkeypatch.setattr(
-        Store, 'instance', staticmethod(lambda: SimpleNamespace(_store=SimpleNamespace(read_bytes=read_bytes)))
-    )
+    monkeypatch.setattr(Store, 'instance', staticmethod(lambda: SimpleNamespace(_store=backend)))
 
     app = FastAPI()
     app.add_api_route('/artifacts/session', shell_mod.artifacts_session, methods=['POST'])
@@ -230,6 +252,51 @@ def test_versioned_miss_is_the_one_404(monkeypatch):
     assert client.get('/apps/rocketride.home/v7/missing.js').status_code == 404
     assert client.get('/apps/rocketride.home/v7/..%5Cremote.js').status_code == 404
     assert client.get('/pipelines/acme.doc/v4/docs/README.md').status_code == 404
+
+
+#: A pipe's binary store file: a PNG header, then every byte value
+PNG_BYTES = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR' + bytes(range(256))
+
+
+@pytest.mark.parametrize(
+    'payload',
+    [
+        PNG_BYTES,
+        '# Café über straße\n'.encode('utf-8'),
+        '# Doc Brain — 文档\n'.encode('utf-8'),
+    ],
+    ids=['binary', 'latin-1 range text', 'text above U+00FF'],
+)
+def test_a_pipes_store_file_is_served_as_its_writer_stored_it_on_a_text_backend(monkeypatch, payload):
+    """A pipe's store/ files have one writer, the file store's raw write: on a backend whose
+    read_file decodes UTF-8 and whose read_bytes is the Latin-1 pair (Azure's), the route reads
+    them raw and serves them byte-identical, where read_bytes would 404 or alter them.
+    """
+    backend = _TextBlobStore()
+    asyncio.run(backend.write_object('pipe/acme.doc/v4/dir/store/icon.png', payload))
+    client = _client(monkeypatch, store=backend)
+
+    resp = client.get('/pipelines/acme.doc/v4/store/icon.png')
+
+    assert resp.status_code == 200
+    assert resp.content == payload
+
+
+def test_an_apps_dist_file_is_still_read_through_read_bytes_on_a_text_backend(monkeypatch):
+    """An app's dist/ tree has one writer, write_bytes: the route keeps reading it through read_bytes,
+    so the non-ASCII bytes the build wrote come back whole, not the UTF-8 pairs the backend holds.
+    """
+    payload = 'export const title = "Café — Doc Brain";\n'.encode('utf-8')
+    backend = _TextBlobStore()
+    asyncio.run(backend.write_bytes('app/rocketride.home/v7/dir/remoteEntry.js', payload))
+    # What the backend holds is the Latin-1 pair encoding, so a raw read would not be the file
+    assert backend.blobs['app/rocketride.home/v7/dir/remoteEntry.js'] != payload
+    client = _client(monkeypatch, store=backend)
+
+    resp = client.get('/apps/rocketride.home/v7/remoteEntry.js')
+
+    assert resp.status_code == 200
+    assert resp.content == payload
 
 
 # =============================================================================
