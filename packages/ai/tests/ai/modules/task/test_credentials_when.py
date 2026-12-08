@@ -620,7 +620,7 @@ def _is_empty(value: Any) -> bool:
 
 def _saved(provider: str, config: Dict[str, Any]) -> Dict[str, Any]:
     """
-    ``config`` as the engine's encrypt stores it (``PipelineConfig::encryptSection``).
+    ``config`` as an earlier engine sealed it when the pipe was saved.
 
     Each secret setting that holds a value moves into ``secureParameters``
     (its path listed, the value in a ciphertext the server never opens); an

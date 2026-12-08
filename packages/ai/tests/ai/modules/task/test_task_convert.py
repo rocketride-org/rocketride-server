@@ -3354,15 +3354,11 @@ def test_max_attempts_takes_11_to_20_again_unclamped(provider, attempts):
 
 
 # =============================================================================
-# A dropped key the pipe holds encrypted (secureParameters, D20/D22)
+# The shipped node definitions, compiled from this tree's own services files
 #
-# The engine's encrypt moves every "secret": true value into the config's
-# secureParameters block and its decrypt restores every path the block lists
-# before the node starts, so a key dropped while a pipe held it encrypted came
-# back at the run. These run the real engine round trip: the block is written
-# by validatePipeline (the encrypt) and read back by resolveSecureParameters
-# (the decrypt a start runs), over node schemas compiled from this tree's own
-# services files, so they hold whatever catalog the engine was started with.
+# What the conversion tests below run against: every shipped services file,
+# compiled under a name of its own, so they hold whatever catalog the engine
+# was started with.
 # =============================================================================
 
 #: What the shipped definitions are compiled under: a name of their own, so a catalog that
