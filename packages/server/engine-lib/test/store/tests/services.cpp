@@ -1819,6 +1819,53 @@ TEST_CASE("store::Services::credentialBlocks") {
     }
 }
 
+//-----------------------------------------------------------------------------
+// One services file per node type: the walk never lets a second file stand in
+// for the first by walk order
+//-----------------------------------------------------------------------------
+TEST_CASE("store::Services::oneFilePerType") {
+    // A node with no connection, of the given protocol and title
+    const auto plainNode = [](const char *protocol, const char *title) {
+        return _ts(R"js({ "protocol": ")js", protocol, R"js(://", "title": ")js", title,
+                   R"js(", "properties": [] })js");
+    };
+
+    SECTION("two files defining one type stop the load, naming both, and nothing registers") {
+        const auto root = writeFixture("one-file-per-type-twice",
+                                       {{"fx_first/services.json", plainNode("fxtwice", "Fx First")},
+                                        {"fx_other/services.json", plainNode("fxtwiceother", "Fx Other")},
+                                        {"fx_second/services.json", plainNode("fxtwice", "Fx Second")}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "The node type fxtwice is defined in");
+        CHECK(refusal(ccode).contains("fx_first"));
+        CHECK(refusal(ccode).contains("fx_second"));
+        CHECK(refusal(ccode).contains("one services file defines each node type"));
+        // A refused directory registers nothing: neither claimant, nor the type beside them
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxtwice"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxtwiceother"));
+    }
+
+    SECTION("a type is one type in any letter case") {
+        const auto root = writeFixture("one-file-per-type-case",
+                                       {{"fx_lower/services.json", plainNode("fxcased", "Fx Lower")},
+                                        {"fx_upper/services.json", plainNode("FxCased", "Fx Upper")}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "is defined in");
+        CHECK(refusal(ccode).contains("fx_lower"));
+        CHECK(refusal(ccode).contains("fx_upper"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxcased"));
+    }
+
+    SECTION("one file per type loads as before") {
+        const auto root = writeFixture("one-file-per-type-once",
+                                       {{"fx_a/services.json", plainNode("fxoncea", "Fx A")},
+                                        {"fx_b/services.json", plainNode("fxonceb", "Fx B")}});
+        loadFixture(root);
+        CHECK(IServices::getServiceDefinition((Text) "fxoncea"));
+        CHECK(IServices::getServiceDefinition((Text) "fxonceb"));
+    }
+}
+
 TEST_CASE("store::Services::aliasCycles") {
     SECTION("a self-referencing alias") {
         auto schema = resolveFixture(fixture(
