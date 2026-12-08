@@ -193,19 +193,48 @@ def _probe(conn: Any, sql: str, own_db: str) -> Tuple[Optional[str], int]:
     return code, sum(1 for row in rows if any(p.search(str(row)) for p in patterns))
 
 
-def _other_database_connect(conn: Any, own_db: str) -> Optional[Tuple[bool, bool]]:
-    """
-    Whether the tenant role may CONNECT to the other tenant's database: (the query answered, CONNECT is granted).
+#: The server's refusal of a connection to a database the role holds no CONNECT on. libpq reports a refusal during
+#: connection start-up as text, not as a result, so the SQLSTATE is taken from the driver when it has one and
+#: otherwise from this phrase of the server's own message; the message itself is never shown.
+_CONNECT_REFUSED_TEXT = 'permission denied for database'
 
-    None when no other tenant's database is known (``RR_AUDIT_PG_DSN_OTHER_ORG`` unset, or naming no tenant's).
+
+def _other_database_connect_code(own_db: str) -> Optional[str]:
+    """
+    Connect as the TENANT's own role and password to the other tenant's database; the outcome's SQLSTATE.
+
+    Only the other tenant's database name is taken from ``RR_AUDIT_PG_DSN_OTHER_ORG``, never its credentials.
+    Returns '' when the connection was accepted, the SQLSTATE of the refusal ('42501' for the server's permission
+    refusal), or 'other' for any other failure; None when no other tenant's database is known.
+    """
+    import psycopg2
+    from sqlalchemy.engine import make_url
+
+    other_db = _other_tenant()[1]
+    if not other_db or other_db == own_db or other_db in _BUILT_IN:
+        return None
+    url = make_url(os.environ['RR_TEST_PG_DSN']).set(database=other_db)
+    try:
+        other = psycopg2.connect(url.render_as_string(hide_password=False), connect_timeout=5)
+    except psycopg2.Error as error:
+        if error.pgcode:
+            return error.pgcode
+        return _REFUSED if _CONNECT_REFUSED_TEXT in str(error) else 'other'
+    other.close()
+    return ''
+
+
+def _other_database_privilege(conn: Any, own_db: str) -> Optional[Tuple[Optional[str], Optional[bool]]]:
+    """
+    The privilege function's answer on the other tenant's database: (its SQLSTATE, or None when it answered; the answer).
+
+    None when no other tenant's database is known.
     """
     other_db = _other_tenant()[1]
     if not other_db or other_db == own_db or other_db in _BUILT_IN:
         return None
     code, rows = _run(conn, "SELECT pg_catalog.has_database_privilege(%s, 'CONNECT')", (other_db,))
-    if code is not None or not rows:
-        return False, False
-    return True, bool(rows[0][0])
+    return (code, None) if code is not None or not rows else (None, bool(rows[0][0]))
 
 
 @pytest.mark.parametrize('what, sql, since', REFUSED, ids=[what for what, _, _ in REFUSED])
@@ -234,11 +263,24 @@ def test_live_the_tenant_role_holds_no_monitoring_role(tenant):
 
 
 def test_live_another_tenants_database_refuses_the_tenant_connect(tenant):
-    """Another tenant's database refuses the tenant role at CONNECT (the provisioner's per-database grant)."""
+    """Another tenant's database refuses a connection made with the tenant role's own credentials (SQLSTATE 42501)."""
+    _, own_db = tenant
+    code = _other_database_connect_code(own_db)
+    if code is None:
+        pytest.skip("Set RR_AUDIT_PG_DSN_OTHER_ORG (another tenant's role on its own database) to check CONNECT")
+    accepted = code == ''
+    assert not accepted, "another tenant's database accepted a connection from the tenant role"
+    assert code == _REFUSED, f'the connection to another tenant database failed with {code}, not the 42501 refusal'
+
+
+def test_live_the_privilege_function_answers_not_granted_where_it_answers(tenant):
+    """Where the tenant may call it, the privilege function answers that CONNECT on another tenant's database is not granted."""
     conn, own_db = tenant
-    answer = _other_database_connect(conn, own_db)
+    answer = _other_database_privilege(conn, own_db)
     if answer is None:
         pytest.skip("Set RR_AUDIT_PG_DSN_OTHER_ORG (another tenant's role on its own database) to check CONNECT")
-    asked, may_connect = answer
-    assert asked, "has_database_privilege on another tenant's database failed"
-    assert may_connect is False, "another tenant's database accepts CONNECT from the tenant role"
+    code, granted = answer
+    if code == _REFUSED:
+        pytest.skip('the privilege function is refused to the tenant role here; the connection check above stands')
+    assert code is None, f'the privilege function failed with {code}'
+    assert granted is False, "the privilege function answers that CONNECT on another tenant's database is granted"
