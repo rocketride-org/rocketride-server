@@ -60,15 +60,25 @@ _unpacking = threading.Lock()
 # built from the engine's answer for this process's custom services may be kept (credential_types)
 _started = False
 
+# Why this process serves none of the index's nodes: the warning start() logged, or None. A credential
+# refusal names it: a type only a served node declares is otherwise just unknown, with no reason given
+_unavailable: Optional[str] = None
+
 
 def started() -> bool:
     """Whether this process has read the node index (start), so `custom()` is what it serves."""
     return _started
 
 
+def unavailable() -> Optional[str]:
+    """Why this process serves none of the index's nodes (the warning its start logged), or None."""
+    return _unavailable
+
+
 def start() -> None:
     """Keep what the index lists and nodes/ does not hold; an index it cannot use serves nothing."""
-    global _started
+    global _started, _unavailable
+    _unavailable = None
     try:
         _start()
     finally:
@@ -83,12 +93,19 @@ def start() -> None:
         services_catalog.invalidate()
 
 
+def _serve_nothing(message: str) -> None:
+    """Log why the index's nodes are not served, and keep it for a credential refusal to name."""
+    global _unavailable
+    _unavailable = message
+    warning(message)
+
+
 def _start() -> None:
     """The work of :func:`start`."""
     try:
         index = account.node_index()
         if index.get('contract') != CONST_NODES_CONTRACT:
-            warning(
+            _serve_nothing(
                 f'NODE_VERSION_MISMATCH: node index contract {index.get("contract")}, engine reads '
                 f'{CONST_NODES_CONTRACT}; only the nodes the server carries are available until the server is restarted'
             )
@@ -115,7 +132,7 @@ def _start() -> None:
         # A refused node's package never replaces a copy on disk: the next start would load what this one refused
         _replace_stale(index, refused)
     except Exception as e:
-        warning(
+        _serve_nothing(
             f'NODE_REGISTRY_UNAVAILABLE: the node index could not be used ({e}); only the nodes the server carries are '
             'available until the server is restarted'
         )
@@ -123,7 +140,7 @@ def _start() -> None:
     problem = _unwritable(node_release.nodes_dir()) if nodes else None
     if problem:
         # A read-only install: say so once, rather than refuse every run that names one
-        warning(
+        _serve_nothing(
             f'NODE_REGISTRY_UNAVAILABLE: {problem}; not available until the server is restarted: {", ".join(sorted(nodes))}'
         )
         return

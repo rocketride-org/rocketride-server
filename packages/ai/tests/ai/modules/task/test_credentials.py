@@ -492,6 +492,25 @@ def test_a_block_that_breaks_a_loader_rule_is_refused(service, error):
         credential_decl(service, SCHEMA)
 
 
+def test_an_unknown_type_names_why_the_node_store_serves_nothing_when_it_does(monkeypatch):
+    # A type only a served node declares is unknown while the store serves none: the refusal says why, so an
+    # operator reads the store's reason, not only a services.json that is right
+    from ai.modules.task import node_store
+
+    monkeypatch.setattr(node_store, '_unavailable', None)
+    with pytest.raises(ValueError, match='no credential type the server knows') as plain:
+        credential_decl(_breaking(type='nosuch'), SCHEMA)
+    assert 'node store' not in str(plain.value)
+
+    reason = 'NODE_VERSION_MISMATCH: node index contract 3, engine reads 2'
+    monkeypatch.setattr(node_store, '_unavailable', reason)
+    with pytest.raises(ValueError) as named:
+        credential_decl(_breaking(type='nosuch'), SCHEMA)
+    assert str(named.value).endswith(
+        f'no credential type the server knows; the node store serves no nodes in this process: {reason}'
+    )
+
+
 def _collection(path: str) -> Dict[str, Any]:
     """A collection field at ``path``."""
     return {'name': 'collection', 'path': path, 'type': 'string', 'default': 'docs'}
