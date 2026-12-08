@@ -25,96 +25,6 @@
 
 using namespace engine::store::pipeline;
 
-//-----------------------------------------------------------------------------
-// Publish-time encryption is keyed by the leaf PATH the service definition
-// registers and walks the component config itself as the root of the stored
-// tree (plan section 5.6.2): a root secret (a fixture's "apikey") sits
-// directly under config, a branch secret (the other fixture's "cloud.apikey",
-// flagged secret and referenced only in the cloud branch) under its branch
-// block. A secret under the UNSELECTED branch block is kept in the file, so
-// it is a stored secret and is lifted too.
-//
-// Both secrets are fixture services', seen by this test's calls only: the
-// shipped nodes that held one (chroma and weaviate under a branch, tool_deepl
-// at the root) move their keys to a connection as they convert (R121, R290),
-// after which no shipped node is left holding the secret to lift
-//-----------------------------------------------------------------------------
-namespace {
-const auto BRANCH_SECRET_SERVICES = R"([{
-    "title": "fixture_branch_secret",
-    "protocol": "fixture_branch_secret://",
-    "path": "nodes.fixture_branch_secret",
-    "prefix": "fixture_branch_secret",
-    "register": "filter", "node": "python", "classType": ["text"],
-    "capabilities": [], "lanes": {"text": ["text"]},
-    "icon": "data:image/svg+xml;base64,PHN2Zy8+",
-    "propertyDefinitions": {
-        "fixture_branch_secret.cloud.host": { "type": "string", "title": "Host" },
-        "fixture_branch_secret.local.host": { "type": "string", "title": "Host", "default": "localhost" },
-        "fixture_branch_secret.apikey": { "type": "string", "title": "API key", "secret": true }
-    },
-    "properties": [
-        {
-            "name": "profile",
-            "title": "Host type",
-            "type": "string",
-            "default": "local",
-            "enum": {
-                "local": { "title": "Local", "properties": ["fixture_branch_secret.local.host"] },
-                "cloud": {
-                    "title": "Cloud",
-                    "properties": ["fixture_branch_secret.cloud.host", "fixture_branch_secret.apikey"]
-                }
-            }
-        }
-    ]
-}, {
-    "title": "fixture_root_secret",
-    "protocol": "fixture_root_secret://",
-    "path": "nodes.fixture_root_secret",
-    "prefix": "fixture_root_secret",
-    "register": "filter", "node": "python", "classType": ["text"],
-    "capabilities": [], "lanes": {"text": ["text"]},
-    "icon": "data:image/svg+xml;base64,PHN2Zy8+",
-    "propertyDefinitions": {
-        "fixture_root_secret.apikey": { "type": "string", "title": "API key", "secret": true },
-        "fixture_root_secret.targetLang": { "type": "string", "title": "Target language" }
-    },
-    "properties": ["fixture_root_secret.apikey", "fixture_root_secret.targetLang"]
-}])"_json;
-
-const auto SECURE_PIPELINE = R"({
-    "pipeline": {
-        "source": "branch_1",
-        "version": 1,
-        "components": [
-            {
-                "id": "branch_1",
-                "provider": "fixture_branch_secret",
-                "config": {
-                    "profile": "cloud",
-                    "cloud": { "host": "cloud.example.com", "apikey": "k-cloud" },
-                    "local": { "host": "localhost" }
-                }
-            },
-            {
-                "id": "branch_2",
-                "provider": "fixture_branch_secret",
-                "config": {
-                    "profile": "local",
-                    "local": { "host": "localhost" },
-                    "cloud": { "host": "cloud.example.com", "apikey": "k-unsel" }
-                }
-            },
-            {
-                "id": "root_1",
-                "provider": "fixture_root_secret",
-                "config": { "apikey": "k-root", "targetLang": "DE" }
-            }
-        ]
-    }
-})"_json;
-}  // namespace
 
 TEST_CASE("PipelineConfig") {
     PipelineConfig config(R"({
@@ -598,6 +508,24 @@ TEST_CASE("PipelineConfig::secureParameters::sealedOnlyValueRefused") {
             PipelineConfig::refuseSealedOnlyValues(config, "llm_1"));
         // The block is left exactly as it was: this function judges, it does
         // not rewrite
+        REQUIRE(config.isMember("secureParameters"));
+    }
+
+    SECTION("an EMPTY secure list with a leftover token: not refused") {
+        // THE SHAPE EVERY STORED PIPELINE IN THIS REPOSITORY ACTUALLY HAS.
+        // Nine test pipelines carry a secureParameters block, and every one
+        // of them lists nothing and keeps a token: no setting is named, so
+        // nothing can be missing, and they must load exactly as before.
+        //
+        // This section is what makes that claim checkable. Without it the
+        // rule's cases covered a listed setting with and without a value
+        // and said nothing about a block that lists none - the one shape
+        // the repository's own fixtures are in
+        json::Value config =
+            R"({"secureParameters":{"secure":[],"token":"leftover"}})"_json;
+
+        REQUIRE_NO_ERROR(
+            PipelineConfig::refuseSealedOnlyValues(config, "llm_1"));
         REQUIRE(config.isMember("secureParameters"));
     }
 

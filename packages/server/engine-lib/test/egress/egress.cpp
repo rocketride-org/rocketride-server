@@ -51,6 +51,34 @@ _const TextView Sentinel = "SENTINEL-TOKEN-5f3a"_tv;
 /// An owner's env value (it can carry a key) no log line may ever show
 _const TextView EnvSentinel = "SENTINEL-ENV-VALUE-8c1d"_tv;
 
+/// A secret stored in a COMPONENT'S CONFIG, which no log line and no monitor
+/// message may show. It has its own sentinel because the engine no longer
+/// seals such a value: where these lines once carried an opaque token, they
+/// would now carry the credential itself
+_const TextView ConfigSentinel = "SENTINEL-CONFIG-VALUE-3b7e"_tv;
+
+/// A monitor that records every info() payload. The engine PRINTS its info on
+/// stdout (App::info writes a >INF line), which is why what reaches it
+/// matters: a value here lives in a task log, a test log and a CI job's
+/// output
+class CaptureMonitor : public engine::monitor::TestConsole {
+public:
+    using TestConsole::TestConsole;
+
+    /// The base's two-argument info stays reachable: declaring one overload
+    /// in a derived class hides the others
+    using TestConsole::info;
+
+    std::vector<json::Value> infos;
+
+    void info(const json::Value &said) noexcept override {
+        engine::monitor::TestConsole::info(said);
+        infos.push_back(said);
+    }
+
+    bool isAppMonitor() noexcept override { return true; }
+};
+
 /// A full control id, and its label part
 _const TextView Control = "=control/0123456789abcdef0123456789abcdef"_tv;
 _const TextView Hex = "0123456789abcdef0123456789abcdef"_tv;
@@ -225,6 +253,60 @@ TEST_CASE("egress: no log line carries the token") {
         REQUIRE(text.find("***") != Text::npos);
         REQUIRE(text.find(Sentinel) == Text::npos);
         REQUIRE(text.find(EnvSentinel) == Text::npos);
+    }
+
+    SECTION("a component's stored secret reaches no log line and no monitor") {
+        // THIS SECTION EXISTS BECAUSE THE SEALING WENT. While the engine
+        // sealed a declared secret, these paths carried an opaque token and
+        // nobody had to think about them. With nothing sealing, a stored
+        // value is the credential, and three places would have printed it:
+        // the task's own config line (task.cpp), and both monitor messages
+        // the configure task sends (ConfigureService.cpp). Each is masked
+        // through the same helper the job config's line has always used.
+        //
+        // The monitor is captured because the engine PRINTS its info: a
+        // value reaching it is a value on stdout, which outlives the process
+        // in a task log or a CI job's output
+        auto capture = new CaptureMonitor(
+            engine::monitor::Monitor::FactoryArgs{"TestConsole"});
+        ap::Ptr<engine::monitor::Monitor> mine(
+            capture, [](engine::monitor::Monitor *p) { delete p; });
+        auto saved = _mv(::engine::config::monitor());
+        ::engine::config::monitor() = _mv(mine);
+        util::Guard restore{[] {}, [&] {
+                                ::engine::config::monitor() = _mv(saved);
+                            }};
+
+        auto path = testPath() / "egress-component-secret.json";
+        write(path, _ts(R"({"paths": {"base": ")",
+                        (testPath() / "egress-run").gen(),
+                        R"("}, "nodeId": "egress-test",
+                        "taskId": "7f3a1c00-0000-4000-8000-0000000003b7",
+                        "type": "configureService",
+                        "config": {"component": {"id": "s",
+                            "provider": "webhook",
+                            "config": {"mode": "Source",
+                                       "botToken": ")",
+                        ConfigSentinel, R"("}}}})"));
+        auto text = logged([&] { (void)task::executeTaskConfigFile(path); });
+
+        // THE TASK'S OWN CONFIG LINE. It is emitted - so the assertion below
+        // is about masking and not about a line that never ran - and the
+        // key survives while the value does not
+        REQUIRE(text.find("Config:") != Text::npos);
+        REQUIRE(text.find("botToken") != Text::npos);
+        REQUIRE(text.find(ConfigSentinel) == Text::npos);
+
+        // AND THE MONITOR, which is the half a log file does not show. Every
+        // key it carries survives; no config value does
+        REQUIRE_FALSE(capture->infos.empty());
+        bool sawKey = false;
+        for (const auto &said : capture->infos) {
+            const auto shown = said.stringify(false);
+            REQUIRE(shown.find(ConfigSentinel) == Text::npos);
+            if (shown.find("botToken") != Text::npos) sawKey = true;
+        }
+        REQUIRE(sawKey);
     }
 
     SECTION("a .task manifest logged at the Job level") {

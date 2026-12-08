@@ -224,12 +224,14 @@ void validateWiring(PipelineConfig &pipeline) noexcept {
  *
  * @details This function can validate either an entire pipeline
  * or a single component configuration. Validation includes the following steps:
- * 1. Validation of the pipeline or component configuration structure.
- * 2. Decryption of secure values if present.
- * 3. If the configuration structure is valid, the source endpoint and
+ * 1. Validation of the pipeline or component configuration structure, which
+ *    includes refusing a setting that exists only as a sealed value.
+ * 2. If the configuration structure is valid, the source endpoint and
  *    the global filters are created and validated using self-implemented
  *    validateConfig methods.
- * 4. Encryption of secure values back into the configuration.
+ *
+ * Nothing is decrypted or re-encrypted: the engine no longer seals a
+ * pipeline's secrets, so a config is validated as stored and echoed as sent.
  *
  * @param root The root JSON value of the pipeline or component configuration.
  * @example Pipeline configuration
@@ -385,7 +387,8 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
     // form, only the schema checks and the encryption apply
     if (IServices::isCustomService(provider)) return root;
 
-    // This stub config is still needed to enpoint creation
+    // A stub job config, still needed to create the endpoint: validate opens
+    // one in config mode to run the node's own validateConfig
     json::Value jobConfig = R"({
         "type": "pipeline",
         "nodeId": "d24eca5f-apag-4029-aa90-75fd61fd856e",

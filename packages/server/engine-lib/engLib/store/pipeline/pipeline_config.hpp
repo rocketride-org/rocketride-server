@@ -62,9 +62,13 @@ public:
     ///		validateSecureParameters' business, and a malformed one is
     ///		refused there rather than skipped here.
     ///
-    ///		One function, two callers: the config read, where a stored
-    ///		pipeline reaches the engine, and validate, so a person sees it
-    ///		when they validate or save and not first at a run
+    ///		One function, THREE callers: the config read, where a stored
+    ///		pipeline reaches the engine; the shape gate both validate forms
+    ///		go through, so a person sees it when they validate or save and
+    ///		not first at a run; and a node's global, which is the last
+    ///		place before the node runs. Validate has no call of its own
+    ///		beyond the gate's - a second one there could never fire,
+    ///		because the gate returns on this error
     ///	@param[in]	section
     ///		A component's config object, the root of the stored tree
     ///	@param[in]	node

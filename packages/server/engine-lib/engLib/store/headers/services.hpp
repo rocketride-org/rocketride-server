@@ -395,8 +395,8 @@ private:
 
         // Set while a "credentials" block's fields expand. They are typed
         // in the Add credential form and kept in the keyring, never in
-        // the node's config: none is registered for the config's
-        // encrypt/decrypt, and none may be a parameter
+        // the node's config: none is registered as one of the config's
+        // secret leaves, and none may be a parameter
         bool credential = false;
     };
 

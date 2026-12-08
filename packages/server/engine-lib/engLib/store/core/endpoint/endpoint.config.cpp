@@ -27,8 +27,6 @@
 #include <cctype>
 
 namespace engine::store {
-namespace {
-}  // namespace
 
 //------------------------------------------------------------------
 /// @details

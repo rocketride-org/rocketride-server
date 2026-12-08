@@ -242,8 +242,9 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
  *    object (the config is path-addressed: a selector's branch block
  *    nests under the branch VALUE).
  * 5. If a component has a "config.secureParameters", it must be an object
- *    with a "secure" array and a "token" string. The config object itself
- *    is the root of the stored tree, so the encrypted section lives there.
+ *    with a "secure" array and a "token" string. Nothing writes one now;
+ *    the shape is still checked because a pipeline an older engine saved
+ *    carries one, and it sits at the config root.
  * 6. If a component has a "config.type", it must be a string. Validate and
  *    the run path both WRITE this field when it is absent (the provider's
  *    name) and read it as text thereafter, so a stored one of another type

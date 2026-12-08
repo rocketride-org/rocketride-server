@@ -653,8 +653,8 @@ static Error formsDiffer(const Text &name, const Text &difference,
 //			The connection's fields, written as any service's properties
 //			(names, {"base": ...} specifiers or inline objects; local or
 //			global definitions), expanded in a namespace of their own:
-//			none is the node's config, so none is registered for its
-//			encrypt/decrypt and none may be a parameter. A field's short
+//			none is the node's config, so none is registered as one of its
+//			secret leaves and none may be a parameter. A field's short
 //			name is what the node reads out of the fields the credential
 //			call hands it. "scopes" (in the list itself, not in a group or
 //			branch), when the form has it, is what the connection allows:
@@ -1590,13 +1590,16 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
                      context.def.definitionPath,
                      "may only be false: only \"trim\": false is meaningful");
 
-    // A "secret" or "readonly" leaf is registered by its path, so the
-    // stored config's encrypt/decrypt (endpoint.config.cpp) knows which
-    // values to protect. A hoisted leaf is expanded once, so it lands once
-    // at its hoisted path; "secret" wins when both flags are set. A leaf
-    // without a path (or an empty one) is never registered, and a secret
-    // inside an array item is a load error: the encrypt/decrypt walk has
-    // no "[]" semantics, so such a value could never be protected. A
+    // A "secret" or "readonly" leaf is registered by its path. Nothing
+    // encrypts or decrypts a stored config any more; the registration is
+    // what the editor and the connection machinery read to know which
+    // settings are secret, and what a refusal names when a setting exists
+    // only as an older engine's sealed value. A hoisted leaf is expanded
+    // once, so it lands once at its hoisted path; "secret" wins when both
+    // flags are set. A leaf without a path (or an empty one) is never
+    // registered, and a secret inside an array item is a load error: a
+    // reader addressed by path has no "[]" semantics, so such a value
+    // could never be named. A
     // credential's field is kept in the keyring, not the node's config,
     // so it is never registered
     if (field.isMember("path") && !context.credential) {

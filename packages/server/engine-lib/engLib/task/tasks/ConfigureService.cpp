@@ -45,8 +45,18 @@ Error Task::exec() noexcept {
             store::pipeline::validatePipelineOrComponent(config);
         if (!validatedConfig) return validatedConfig.ccode();
 
-        // Notify the monitor and exit
-        MONITOR(info, *validatedConfig);
+        // Notify the monitor and exit, with every config leaf MASKED.
+        //
+        // The monitor's info is printed on the engine's own stdout (App::info
+        // writes it as a >INF line), so whatever is here lives in a task log,
+        // a test log and a CI job's output. While the engine sealed a
+        // declared secret, that line carried a token; now that nothing seals
+        // one, it would carry the credential itself. egress::redacted keeps
+        // every KEY and replaces every component config leaf's value, which
+        // is the same treatment the job config's own log line has had all
+        // along (execute.cpp) - one answer rather than a second one that
+        // could drift from it
+        MONITOR(info, egress::redacted(*validatedConfig));
         return {};
     }
 
@@ -96,8 +106,14 @@ Error Task::exec() noexcept {
         json::Value resultConfig;
         if (auto ccode = endpoint->getConfig(resultConfig)) return ccode;
 
-        // Return the validated config of the service
-        monitor["service"] = resultConfig;
+        // Return the validated config of the service, MASKED: this block
+        // rides the same >INF line as the branch above, and getConfig now
+        // hands back a plain secret where it used to hand back a sealed one.
+        // Nothing on the engine side reads the monitor's info back (the
+        // stored copy has no reader; App::info prints the argument), and the
+        // server's own copy of it has no consumer either, so masking costs a
+        // display and protects a credential
+        monitor["service"] = egress::redacted(resultConfig);
 
         // End the end point, validate will open it again
         // in the modes it needs to

@@ -167,8 +167,10 @@ whatever `RR_SUBPROCESS_ENV` says:
   so does a `--trace` value that is not the engine's own trace level names
   (such as `debugOut`), separated by commas without spaces; the same holds for
   the `trace` parameter of `POST /task`
-- a secure parameter whose decrypted value holds `$ENV[`, or fills a
-  placeholder whose value does, refuses the run, like any other value
+- a stored setting whose value holds `$ENV[`, or fills a placeholder whose
+  value does, refuses the run, like any other value. Nothing is decrypted
+  first: the engine no longer seals a pipeline's secrets, so the value this
+  rule reads is the value as stored
 
 On every engine, a pipeline's own copy of an option the engine sets on a
 task's command line is not passed to the task: `--autoterm`, `--monitor`,
