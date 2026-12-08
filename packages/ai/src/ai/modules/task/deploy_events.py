@@ -55,9 +55,18 @@ care (the owning org + cross-org reviewers) via
 subscription above cannot serve the reviewer audience.
 """
 
+import asyncio
+import uuid
 from typing import Any, Dict, List, Optional
 
 from rocketlib import error
+
+from ai.account.server_bus import (
+    TOPIC_HOLDS_RELEASE_DEPLOYMENT,
+    TOPIC_HOLDS_RELEASE_ORG,
+    TOPIC_HOLDS_RELEASE_TEAM,
+    server_bus,
+)
 
 from .task_control import DeploymentRef
 
@@ -123,9 +132,47 @@ async def broadcast_deploy_changed(server: Any, org_id: str, team_id: str, proje
 #: Deployment states that end every run resolved through the deployment.
 CONST_RELEASING_STATES = frozenset({'disabled', 'removed'})
 
+#: The sender of a release published with no task server (a CLI, a process
+#: before init_account): one per process, and no subscription has it.
+_NO_SERVER_SENDER = uuid.uuid4().hex
+
+
+async def _publish_release(server: Any, topic: str, payload: Dict[str, str], what: str) -> None:
+    """Tell every other server process to release what this one just released (R388).
+
+    The local release has already run: this only carries it on the server
+    bus. ``publish`` may block for a network round trip, so it runs on a
+    worker thread, never on the event loop. A failure is logged as an error,
+    by its type only, and never raised: the command that released goes on,
+    and this process's own kill switch still refuses what it holds. The
+    other processes then keep the released runs until their idle expiry,
+    which is what the log line says.
+
+    Args:
+        server: The task server (its ``bus_sender_id`` lets its own
+            subscription skip the message), or None.
+        topic: One of the ``holds.*`` topics of ``server_bus.TOPICS``.
+        payload: Exactly the topic's fields.
+        what: What was released, for the log line.
+    """
+    # Step 1: this process's id on the bus; a server without one (a stand-in) sends under the process's
+    mint = getattr(server, 'bus_sender_id', None)
+    sender = mint() if callable(mint) else None
+    if not isinstance(sender, str) or not sender:
+        sender = _NO_SERVER_SENDER
+
+    # Step 2: off the loop; never raised
+    try:
+        await asyncio.to_thread(server_bus().publish, topic, payload, sender=sender)
+    except Exception as e:
+        error(
+            f'[DEPLOY] {what}: the server bus did not carry the release to the other server processes: '
+            f'{type(e).__name__}; their runs of it keep their holds until they idle out'
+        )
+
 
 async def release_deployment_holds(server: Any, org_id: str, team_id: str, project_id: str, action: str) -> None:
-    """Release the holds of every run resolved through a disabled or removed deployment.
+    """Release the holds of every run resolved through a disabled or removed deployment, in every server process.
 
     The publisher's kill switch (plan 7.2): each control that resolved
     through the deployment drops its hold, and an engine stops once nobody
@@ -133,6 +180,13 @@ async def release_deployment_holds(server: Any, org_id: str, team_id: str, proje
     owner's own @spec run of identical content) keeps its engine. Any other
     action releases nothing. A failure is logged and never fails the state
     change that triggered it, like every deploy event.
+
+    This process releases first; then the release is published on the
+    server bus (``TOPIC_HOLDS_RELEASE_DEPLOYMENT``, R388), so every other
+    process of the server releases the runs it holds of the deployment too,
+    each on its own time: this call does not wait for them. Published even
+    when the local release failed, since the other processes' runs are
+    theirs to release.
 
     Args:
         server: The DAP server (``release_deployment_holds`` provider).
@@ -147,6 +201,67 @@ async def release_deployment_holds(server: Any, org_id: str, team_id: str, proje
         await server.release_deployment_holds(DeploymentRef(org_id=org_id, team_id=team_id, project_id=project_id))
     except Exception as e:
         error(f'[DEPLOY] {team_id}/{project_id}: releasing the holds of the deployment failed: {e}')
+    await _publish_release(
+        server,
+        TOPIC_HOLDS_RELEASE_DEPLOYMENT,
+        {'org_id': org_id, 'team_id': team_id, 'project_id': project_id},
+        f'{team_id}/{project_id}',
+    )
+
+
+async def release_team_holds(server: Any, org_id: str, team_id: str) -> None:
+    """After a team's deletion has committed: release the holds of the team's runs, of every rung, in every server process (R388).
+
+    The SaaS account's ``delete_team`` calls it once the delete has
+    committed (never before: a rolled-back delete releases nothing), after
+    it released the team's deployments. This process releases first
+    (``TaskServer.release_team_holds``: every control whose run the team
+    owns, is billed to, furnishes the environment of, or reached through a
+    deployment to the team), stamping the team revoked so a run of it
+    registered meanwhile is refused on its next request; then the release
+    is published on the server bus (``TOPIC_HOLDS_RELEASE_TEAM``) for every
+    other process. Best-effort like every deploy event: a failure is logged
+    and never raised into the deletion.
+
+    Args:
+        server: The task server, or None in a process with none (nothing is
+            held here; the other processes are still told).
+        org_id: The deleted team's org.
+        team_id: The deleted team's id.
+    """
+    if not org_id or not team_id:
+        return
+    if server is not None:
+        try:
+            await server.release_team_holds(team_id)
+        except Exception as e:
+            error(f'[DEPLOY] team {team_id}: releasing the holds of the deleted team failed: {e}')
+    await _publish_release(server, TOPIC_HOLDS_RELEASE_TEAM, {'org_id': org_id, 'team_id': team_id}, f'team {team_id}')
+
+
+async def release_org_holds(server: Any, org_id: str) -> None:
+    """After an org's deletion has committed: release the holds of the org's runs, of every rung, in every server process (R388).
+
+    The SaaS account's ``delete_organization`` calls it once the delete has
+    committed, after it released the org's deployments. This process
+    releases first (``TaskServer.release_org_holds``: every control whose run
+    the org pays for or reached through one of its deployments), stamping
+    the org revoked as ``release_team_holds`` stamps a team; then the release
+    is published on the server bus (``TOPIC_HOLDS_RELEASE_ORG``). Best-effort
+    like every deploy event.
+
+    Args:
+        server: The task server, or None in a process with none.
+        org_id: The deleted org's id.
+    """
+    if not org_id:
+        return
+    if server is not None:
+        try:
+            await server.release_org_holds(org_id)
+        except Exception as e:
+            error(f'[DEPLOY] org {org_id}: releasing the holds of the deleted org failed: {e}')
+    await _publish_release(server, TOPIC_HOLDS_RELEASE_ORG, {'org_id': org_id}, f'org {org_id}')
 
 
 async def broadcast_app_changed(server: Any, org_id: str, app_id: str, action: str) -> None:
