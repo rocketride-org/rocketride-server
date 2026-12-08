@@ -44,7 +44,8 @@ import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Generator, List, Optional
+from typing import Any, Dict, Generator, List, Optional, Set, Tuple
+from urllib.parse import urlsplit
 
 from depends import depends  # type: ignore
 
@@ -98,6 +99,75 @@ class GitError(Exception):
 
 
 # ---------------------------------------------------------------------------
+# Where the configured credentials may go
+# ---------------------------------------------------------------------------
+
+#: The port a remote URL's scheme means when the URL names none
+_DEFAULT_PORTS = {'https': 443, 'http': 80, 'ssh': 22, 'git': 9418}
+
+#: SSH's short form as git reads it, ``[user@]host:path``: no scheme, and no slash before the colon
+_SCP_FORM = re.compile(r'^(?:[^@/\\]+@)?(?P<host>[^@/\\:\[\]\s]+):')
+
+#: A Windows drive letter, which starts a local path, not a host
+_DRIVE = re.compile(r'^[A-Za-z]:')
+
+#: An endpoint: the scheme, host and port a remote URL connects to
+_Endpoint = Tuple[str, str, int]
+
+
+def _endpoint(url: Any) -> Optional[_Endpoint]:
+    """The scheme, host and port a remote URL connects to; None for a local path, ``file://`` or what does not parse.
+
+    The SSH short form ``user@host:path`` is ``ssh`` on port 22. A user name or
+    password in the URL is no part of it, the host is compared as DNS compares
+    it (case, a trailing dot and IDNA), and a port the URL leaves out is its
+    scheme's.
+    """
+    # Step 1: a URL with a scheme; a netloc another parser could split differently
+    # (a second @, a backslash, a space) gives no endpoint
+    text = url.strip() if isinstance(url, str) else ''
+    if '://' in text:
+        try:
+            parsed = urlsplit(text)
+            port = parsed.port
+        except ValueError:
+            return None
+        scheme = parsed.scheme.lower()
+        scheme = 'ssh' if scheme in ('git+ssh', 'ssh+git') else scheme
+        if scheme not in _DEFAULT_PORTS or parsed.netloc.count('@') > 1 or re.search(r'[\\\s]', parsed.netloc):
+            return None
+        host, port = parsed.hostname or '', port or _DEFAULT_PORTS[scheme]
+
+    # Step 2: SSH's short form; a drive letter starts a local path
+    elif not _DRIVE.match(text) and (match := _SCP_FORM.match(text)):
+        scheme, host, port = 'ssh', match['host'], _DEFAULT_PORTS['ssh']
+    else:
+        return None
+
+    # Step 3: the host as DNS compares it
+    try:
+        host = host.rstrip('.').encode('idna').decode('ascii').lower()
+    except UnicodeError:
+        return None
+    return (scheme, host, port) if host else None
+
+
+def _refuse_other_host(url: str, hosts: frozenset) -> None:
+    """Raise GitError unless *url* connects to one of *hosts*: the configured credentials go nowhere else."""
+    # Step 1: the URL's scheme, host and port, which must be one the configuration names
+    endpoint = _endpoint(url)
+    if endpoint is not None and endpoint in hosts:
+        return
+
+    # Step 2: refused; the message names the endpoint only, never the URL's user name or password
+    where = f'{endpoint[0]}://{endpoint[1]}:{endpoint[2]}' if endpoint else 'a local path or an unrecognised URL'
+    raise GitError(
+        "The configured credentials are given only to the configured repository's scheme, host and port, "
+        f'not to {where}.'
+    )
+
+
+# ---------------------------------------------------------------------------
 # Auth callbacks
 # ---------------------------------------------------------------------------
 
@@ -125,13 +195,14 @@ class _Callbacks(pygit2.RemoteCallbacks):
 
 
 class _TokenCallbacks(_Callbacks):
-    """HTTPS token / username+password credentials."""
+    """HTTPS token / username+password credentials, given only to the configured hosts."""
 
-    def __init__(self, username: str, token: str) -> None:
-        """Store HTTPS credentials."""
+    def __init__(self, username: str, token: str, hosts: frozenset) -> None:
+        """Store HTTPS credentials and the endpoints they may be given to."""
         super().__init__()
         self._username = username or 'git'
         self._token = token
+        self._hosts = hosts
 
     def credentials(
         self,
@@ -139,7 +210,8 @@ class _TokenCallbacks(_Callbacks):
         username_from_url: Optional[str],
         allowed_types: int,
     ) -> pygit2.UserPass:
-        """Return a UserPass credential object for libgit2."""
+        """Return a UserPass credential object for libgit2; a URL on another host is refused."""
+        _refuse_other_host(url, self._hosts)
         if not (allowed_types & _GIT_CREDENTIAL_USERPASS_PLAINTEXT):
             raise GitError(
                 'Server does not accept token/password authentication. Set authType="ssh" and configure sshKey instead.'
@@ -148,13 +220,14 @@ class _TokenCallbacks(_Callbacks):
 
 
 class _SshCallbacks(_Callbacks):
-    """SSH key credentials — key content written to a temp file."""
+    """SSH key credentials — key content written to a temp file, given only to the configured hosts."""
 
-    def __init__(self, key_content: str, passphrase: str) -> None:
-        """Store SSH key material; temp file is created lazily in credentials()."""
+    def __init__(self, key_content: str, passphrase: str, hosts: frozenset) -> None:
+        """Store SSH key material and the endpoints it may be given to; temp file is created lazily in credentials()."""
         super().__init__()
         self._key_content = key_content
         self._passphrase = passphrase
+        self._hosts = hosts
         self._tmp_path: Optional[str] = None
 
     def credentials(
@@ -163,7 +236,8 @@ class _SshCallbacks(_Callbacks):
         username_from_url: Optional[str],
         allowed_types: int,
     ) -> pygit2.Keypair:
-        """Write the SSH key to a temp file on first call and return a Keypair."""
+        """Write the SSH key to a temp file on first call and return a Keypair; a URL on another host is refused."""
+        _refuse_other_host(url, self._hosts)
         if not (allowed_types & _GIT_CREDENTIAL_SSH_KEY):
             raise GitError(
                 'Server does not accept SSH key authentication. '
@@ -290,6 +364,10 @@ class GitRepo:
         PEM-encoded SSH private key content for SSH auth.
     ssh_passphrase:
         Passphrase for the SSH key (may be empty).
+    credential_url:
+        The configured repository's remote URL; the credentials are given only
+        to its scheme, host and port, and to the remotes of a local repository
+        the wrapper opens.
 
     The gates are each call's: the destructive operations (force-push,
     force-deleting a branch) take ``safe_mode`` per call, and the node's
@@ -305,6 +383,7 @@ class GitRepo:
         token: str = '',
         ssh_key: str = '',
         ssh_passphrase: str = '',
+        credential_url: str = '',
     ) -> None:
         """Configure the wrapper and optionally open an existing local repository.
 
@@ -317,6 +396,9 @@ class GitRepo:
             token: Personal access token or password for HTTPS authentication.
             ssh_key: PEM-encoded SSH private key content.
             ssh_passphrase: Passphrase for the SSH private key (may be empty).
+            credential_url: The configured repository's remote URL, or empty;
+                the credentials are given only to its scheme, host and port,
+                and to the remotes of a local repository the wrapper opens.
         """
         self._repo_path = repo_path
         self._auth_type = auth_type.lower()
@@ -325,9 +407,11 @@ class GitRepo:
         self._ssh_key = ssh_key
         self._ssh_passphrase = ssh_passphrase
         self._repo: Optional[pygit2.Repository] = None
+        self._credential_hosts: Set[_Endpoint] = set(filter(None, [_endpoint(credential_url)]))
 
         if repo_path:
             self._repo = self._open(repo_path)
+            self._trust_remotes(self._repo)
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -341,12 +425,26 @@ class GitRepo:
         except pygit2.GitError as exc:
             raise GitError(f'Not a git repository: {path!r} — {exc}') from exc
 
+    def _trust_remotes(self, repo: pygit2.Repository) -> None:
+        """Add the hosts of an opened local repository's remotes to those the credentials are given to.
+
+        A local repository is opened only from the configuration, and no tool
+        changes its remotes, so they are the configuration's hosts.
+        """
+        # Step 1: each remote's fetch and push URL; a local or unparsed one names no host
+        for remote in repo.remotes:
+            for url in (remote.url, getattr(remote, 'push_url', None)):
+                endpoint = _endpoint(url)
+                if endpoint is not None:
+                    self._credential_hosts.add(endpoint)
+
     def open(self, path: str) -> None:
         """Open an existing local repository at *path* and bind it to this wrapper.
 
         Validates that *path* exists and is a directory before opening, then sets
         ``self._repo`` and ``self._repo_path``. Raises GitError on any failure
-        (missing path, not a directory, or not a git repository).
+        (missing path, not a directory, or not a git repository). The
+        repository's own remotes become hosts the credentials are given to.
         """
         p = Path(path)
         if not p.exists():
@@ -355,6 +453,7 @@ class GitRepo:
             raise GitError(f'repoPath {path!r} is not a directory')
         self._repo = self._open(path)
         self._repo_path = path
+        self._trust_remotes(self._repo)
 
     @contextmanager
     def _callbacks(self) -> Generator[_Callbacks, None, None]:
@@ -362,13 +461,15 @@ class GitRepo:
 
         With no authentication the plain callbacks still note refused
         references, and their credential call passes, as no callbacks would.
+        A token or a key is given only to the hosts the configuration names.
         """
-        # Step 1: the credentials the configuration names; none still gets the push check
+        # Step 1: the credentials the configuration names, for its hosts only; none still gets the push check
         cb: _Callbacks
+        hosts = frozenset(self._credential_hosts)
         if self._auth_type == 'token':
-            cb = _TokenCallbacks(self._username, self._token)
+            cb = _TokenCallbacks(self._username, self._token, hosts)
         elif self._auth_type == 'ssh':
-            cb = _SshCallbacks(self._ssh_key, self._ssh_passphrase)
+            cb = _SshCallbacks(self._ssh_key, self._ssh_passphrase, hosts)
         else:
             cb = _Callbacks()
 

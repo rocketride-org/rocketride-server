@@ -73,8 +73,9 @@ Credentials are only needed when the selected remote requires them.
 A local path is opened in place by each request, so agent writes persist there. A URL is
 cloned by each request that needs it into the request's working area (see
 [The request's working tree](#the-requests-working-tree)) and deleted with it when the
-request ends. Leave it blank when the agent should call `clone` or `init` itself; configure
-authentication first if that runtime clone needs a private remote.
+request ends. Leave it blank when the agent should call `clone` or `init` itself; the agent
+then clones public repositories only, since the configured credentials are given to no host
+(see [Authentication](#authentication)).
 
 ### Authentication Type
 
@@ -103,6 +104,12 @@ analysis-only agents.
 For HTTPS, set **Authentication Type** to `token`, then provide **Username** and
 **Token / Password**. For SSH, select `ssh` and provide the PEM private key plus an optional
 passphrase. Secret fields are stored as secure configuration fields.
+
+The token or key is given only to the configured repository's scheme, host and port: the
+remote URL in **Repository Path**, or the remotes of a configured local repository. A
+`clone` URL from the agent on any other host, a local path or a `file://` URL gets no
+credentials: a public repository there still clones, and one that asks for credentials is
+refused. Later `fetch`, `pull` and `push` calls in such a clone get none either.
 
 ## Notes
 
