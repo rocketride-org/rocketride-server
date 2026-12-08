@@ -75,6 +75,29 @@ def _ensure_ai_common() -> None:
     sys.modules['ai'].__path__ = []
     sys.modules['ai.common'].__path__ = []
     sys.modules['ai.common.utils'].normalize_tool_input = _passthrough
+    sys.modules['ai.common.utils'].no_cookie_session = _stand_in_session
+
+
+def _stand_in_session():
+    """Build the stand-in ``requests`` session this module's tests read, with the refusing policy.
+
+    A stand-in for the helper, NOT a stand-in for what the helper promises: it cannot show what a
+    redirect carries, because that is decided inside the real library. What it keeps is this
+    module's own arrangement, where ``requests`` is a stand-in whose session records what was sent
+    through it. The redirect itself is read with the real library in
+    ``test_tool_mem0_redirect.py``, and that is the test to change if this one ever looks like
+    proof of the policy.
+
+    The session comes from the module object the NODE holds, not from ``sys.modules``: this module
+    restores ``sys.modules`` after importing the node, so the real library is the one installed by
+    the time a test runs, while the node -- and the test that patches ``Session`` on it -- is still
+    working with the stand-in.
+    """
+    from http.cookiejar import DefaultCookiePolicy
+
+    session = sys.modules['tool_mem0.IGlobal'].requests.Session()
+    session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+    return session
 
 
 def _ensure_requests() -> None:

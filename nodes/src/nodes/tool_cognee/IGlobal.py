@@ -54,6 +54,9 @@ class IGlobal(IGlobalBase):
             ConfigError: The stored config does not fit the schema (a top_k or
                 request_timeout out of range, a recall strategy not listed).
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         # The resolved config, read first and only for its check: a stored value
         # off the schema stops the node at start, as it did before the connection
         self.config
@@ -71,7 +74,9 @@ class IGlobal(IGlobalBase):
             verify.load_verify_locations(cadata=fields['caCertificate'])
 
         # The calls name /api/v1/...; each sends its own timeout (the call's request_timeout)
-        self.client = httpx.Client(trust_env=False, base_url=fields['url'], headers=headers, verify=verify)
+        self.client = httpx.Client(
+            trust_env=False, cookies=no_cookies(), base_url=fields['url'], headers=headers, verify=verify
+        )
 
     def endGlobal(self) -> None:
         """Close the control's HTTP client and let it go."""

@@ -68,9 +68,6 @@ EXEMPT: Dict[Tuple[str, str], str] = {
     # egress proxy and removes the seam with it
     ('msservices/src/msConnector/MsConnector.hpp', 'std::getenv(variable)'): 'the Graph stand-in seam, removed by T4',
 }
-# Outside this tree, and so outside this test: packages/ai's common/rocketride_db.py reads ROCKETRIDE_DB_DSNS
-# (a DSN the server hands the task) for rocketride_sql, rocketride_vector and rocketride_graph; the doors
-# replace those nodes and that read with them (Proxy's doors PR).
 
 #: The ``os`` names that read or change the environment.
 _OS_ENVIRONMENT = frozenset({'environ', 'environb', 'getenv', 'getenvb', 'putenv', 'unsetenv'})
@@ -299,10 +296,6 @@ _VALIDATOR_FORBIDDEN = ('ai.egress', 'ai.common.chat')
 
 #: Each validator allowed to load a vendor SDK (its path under ``NODES``), and why.
 EXEMPT_VALIDATORS: Dict[str, str] = {
-    # psycopg2 for the server-delivered DSN (common/rocketride_db.py); the doors replace these nodes
-    'rocketride_graph/IValidator.py': 'the doors replace this node',
-    'rocketride_sql/IValidator.py': 'the doors replace this node',
-    'rocketride_vector/IValidator.py': 'the doors replace this node',
     # requests is loaded with the URL-pattern helper (scrape_fetch); the validator sends nothing
     'scraper_beautifulsoup/IValidator.py': 'requests loads with scrape_fetch; nothing is sent',
     # Recorded for a follow-up: the validator's config check imports node_config, which imports github_client

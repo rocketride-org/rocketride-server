@@ -99,8 +99,8 @@ export interface IAgentConnectionsContext {
 /**
  * A credential type: what a connection of it is made of.
  *
- * Server: `rrext_credentials` `types`, the shared credential types as the
- * engine resolved them (`core/services.credentials.json`). A type with scopes
+ * Server: `rrext_credentials` `types`, the credential types the nodes declare,
+ * as the engine resolved them. A type with scopes
  * has a `scopes` field among them: what a connection of it allows.
  */
 export interface IConnectionType {

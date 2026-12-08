@@ -44,6 +44,9 @@ class IGlobal(IGlobalBase):
         """
         Fetch the node's Landing.ai connection, install the dependencies and build the shared parser from its key.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         debug('Landing.ai Parse Global: starting global initialization')
 
         # Asked first, so a node with no connection is refused before anything is installed
@@ -55,7 +58,7 @@ class IGlobal(IGlobalBase):
         from .parse import Parser
 
         # One httpx client, shared by every parse's ADE client
-        self._http_client = httpx.Client(trust_env=False)
+        self._http_client = httpx.Client(trust_env=False, cookies=no_cookies())
 
         bag = self.IEndpoint.endpoint.bag
         self._parser = Parser(self.config.node.provider, bag, creds.fields['apikey'], base_url, self._http_client)

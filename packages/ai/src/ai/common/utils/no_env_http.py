@@ -21,10 +21,74 @@ calls it before the driver's first client is built. Everything else about
 httpx stays httpx's own.
 """
 
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from types import ModuleType
 from typing import Any
 
-__all__ = ['clients_ignore_the_environment']
+__all__ = ['clients_ignore_the_environment', 'cookies_refused', 'no_cookie_session', 'no_cookies']
+
+
+def cookies_refused() -> DefaultCookiePolicy:
+    """
+    The policy that keeps no cookie: every domain refused, so none is stored and none is sent.
+
+    For a store a client holds already, such as a ``requests`` session's
+    (``session.cookies.set_policy(cookies_refused())``). A client built with its own store
+    takes :func:`no_cookies`.
+
+    Returns:
+        The policy.
+    """
+    return DefaultCookiePolicy(allowed_domains=[])
+
+
+def no_cookie_session() -> Any:
+    """
+    A ``requests`` session that keeps no cookie, inside a redirect chain as well as across calls.
+
+    The policy on a session's own store is not enough: ``requests`` prepares each request with a
+    cookie store of its own, built with the default policy, and a redirect's ``Set-Cookie`` is
+    extracted into THAT store and sent to the redirect's target -- the session's store stays empty,
+    so nothing is kept for a later call, but the hop carries it. Every store this session makes
+    refuses, so no hop does.
+
+    Returns:
+        The session, for a caller to hold and close as it would any other.
+    """
+    import requests
+
+    class _NoCookies(requests.Session):
+        """A session whose own store and whose every prepared request's store refuse."""
+
+        def prepare_request(self, request):
+            """Prepare as ``requests`` does, then hold the request's own store to the same policy."""
+            prepared = super().prepare_request(request)
+            jar = getattr(prepared, '_cookies', None)
+            if jar is not None:
+                # Kept by the copy a redirect makes of it (RequestsCookieJar.copy carries the policy)
+                jar.set_policy(cookies_refused())
+            return prepared
+
+    session = _NoCookies()
+    session.cookies.set_policy(cookies_refused())
+    return session
+
+
+def no_cookies() -> CookieJar:
+    """
+    A cookie store that keeps none, for a client one caller shares across its requests.
+
+    A client built once per caller sends every request on one session, so a cookie the
+    provider sets on the first request rides on all the rest of them -- and on the
+    requests of every control and every binding that shares that caller's client. Nothing
+    a node does needs a cookie: the credential goes in a header the node sets itself. So
+    the store refuses every domain, which stops one being kept and one being sent back.
+
+    Returns:
+        A jar for ``httpx.Client(cookies=...)``; a session that holds its own store takes
+        :func:`cookies_refused` instead.
+    """
+    return CookieJar(policy=cookies_refused())
 
 
 class _NoEnvHttpx:
@@ -38,17 +102,22 @@ class _NoEnvHttpx:
         return getattr(self._httpx, name)
 
     def Client(self, *args: Any, **kwargs: Any) -> Any:  # noqa: N802 - httpx's own name, which the driver calls
-        """An httpx client that follows no proxy the environment names."""
-        return self._httpx.Client(*args, **{**kwargs, 'trust_env': False})
+        """An httpx client that follows no proxy the environment names and keeps no cookies."""
+        return self._httpx.Client(*args, **{**kwargs, 'trust_env': False, 'cookies': no_cookies()})
 
     def AsyncClient(self, *args: Any, **kwargs: Any) -> Any:  # noqa: N802 - httpx's own name
         """The same for the async client, whether or not the node sends on one."""
-        return self._httpx.AsyncClient(*args, **{**kwargs, 'trust_env': False})
+        return self._httpx.AsyncClient(*args, **{**kwargs, 'trust_env': False, 'cookies': no_cookies()})
 
 
 def clients_ignore_the_environment(module: ModuleType) -> None:
     """
     Hold the httpx clients a driver builds in ``module`` to what the node gives it, never the environment.
+
+    Each client it builds afterwards carries ``trust_env=False`` and a cookie
+    store that keeps none (:func:`no_cookies`), which is what a node's own
+    client carries: the driver's client lives as long as the caller's, so a
+    cookie set on one request would ride on all the rest of them.
 
     Done once per process, and harmless to call again: a module already held
     is left as it is. The module keeps the httpx it had for everything but

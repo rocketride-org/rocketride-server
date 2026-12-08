@@ -42,7 +42,7 @@ import importlib.util
 import json
 import sys
 import types
-from http.cookiejar import CookieJar
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
 
 import pytest
@@ -152,11 +152,29 @@ def _load_client():
     so dropping the stub afterwards is safe.
     """
     fake = _FakeRequests()
+
+    def _no_cookie_session():
+        """The stand-in's session with the refusing policy on it, as the engine's helper builds one.
+
+        The helper has to stand in here too, not only ``requests``: left real it would build a
+        session from the real library, which sends through its adapters, and the adapter this node
+        mounts is built on the stand-in base above. A stand-in for the helper is NOT a stand-in for
+        what the helper promises -- what a redirect carries is decided inside the real library, and
+        that is read in ``test_tool_guild_http_session.py``.
+        """
+        session = fake.Session()
+        session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        return session
+
+    utils = types.ModuleType('ai.common.utils')
+    utils.no_cookie_session = _no_cookie_session
+
     # guild_client also imports from two submodules, which must be importable beside the stub
     stubs = {
         'requests': fake,
         'requests.status_codes': types.SimpleNamespace(codes=_Codes()),
         'requests.adapters': types.SimpleNamespace(HTTPAdapter=_FakeAdapter),
+        'ai.common.utils': utils,
     }
     saved = {name: sys.modules.get(name) for name in stubs}
     sys.modules.update(stubs)
@@ -580,6 +598,20 @@ def _build_engine_stubs():
 
     req = _FakeRequests()
 
+    def _no_cookie_session():
+        """The stand-in's session with the refusing policy on it, as the engine's helper builds one.
+
+        A stand-in for the helper, NOT for what the helper promises: what a redirect carries is
+        decided inside the real library, and this module's ``requests`` is a stand-in whose session
+        records what was sent through it -- which is what these tests read. The hop itself is read
+        with the real library in ``test_tool_guild_http_session.py``.
+        """
+        session = req.Session()
+        session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        return session
+
+    u.no_cookie_session = _no_cookie_session
+
     return {
         'rocketlib': rl,
         'depends': dep,
@@ -695,14 +727,15 @@ def _make_instance(monkeypatch, gclient, **global_over):
     g.http = gc.open_http_session('kid', 'ksec')
     g.owner = 'acme'
     g.workspace = 'ws'
+    # TLS verification is the control's setting
+    g.verify_tls = global_over.get('verify_tls', True)
     inst.IGlobal = g
-    # The agent, result mode, timeout, budget and TLS switch are this call's settings
+    # The agent, result mode, timeout and budget are this call's settings
     inst.settings = types.SimpleNamespace(
         agent=global_over.get('default_agent', 'hello-agent'),
         resultMode='wait',
         timeout=300,
         maxSessions=global_over.get('max_sessions', 10),
-        verifyTls=True,
     )
     inst._text_parts = []
     inst._documents = []
@@ -1079,9 +1112,11 @@ def test_begin_global_has_no_process_env_fallback(monkeypatch):
 
 
 def test_begin_global_unset_numerics_mean_the_defaults():
-    settings = _run_begin_global({**_FULL_CONFIG, 'agent': 'b'}).config.overlay(None)
+    g = _run_begin_global({**_FULL_CONFIG, 'agent': 'b'})
+    settings = g.config.overlay(None)
     assert (settings.timeout, settings.maxSessions, settings.resultMode) == (300, 10, 'wait')
     assert settings.verifyTls is True
+    assert g.verify_tls is True
 
 
 @pytest.mark.parametrize(
@@ -1182,6 +1217,80 @@ def test_get_session_events_tool_passes_bounded_limit(monkeypatch):
     out = inst.get_session_events({'session_id': 'sess-9', 'limit': 5})
     assert out['output'] == 'ans'
     assert captured['limit'] == 5
+
+
+# ---------------------------------------------------------------------------
+# TLS verification is the control's setting: a call cannot turn it off.
+# ---------------------------------------------------------------------------
+
+
+def test_verify_tls_is_the_controls_config():
+    """The control's config holds verifyTls (it is no longer a param it refuses), and the IGlobal reads it."""
+    from .framework.controls import control_config
+
+    assert control_config('tool_guild', {**_FULL_CONFIG, 'verifyTls': False}).verifyTls is False
+    assert _run_begin_global({**_FULL_CONFIG, 'verifyTls': False}).verify_tls is False
+
+
+def test_tls_verification_is_on_unless_the_config_turns_it_off(monkeypatch):
+    """Only an explicit false turns verification off; a config without the key, or one that gives None, verifies."""
+    assert _run_begin_global(dict(_FULL_CONFIG)).verify_tls is True
+    assert _run_begin_global({**_FULL_CONFIG, 'verifyTls': None}).verify_tls is True
+    assert _run_begin_global({**_FULL_CONFIG, 'verifyTls': False}).verify_tls is False
+
+    # A config view that hands back None, as one the schema's default never filled would
+    class _NoneTls:
+        def __init__(self, view):
+            self._view = view
+
+        def __getattr__(self, name):
+            return None if name == 'verifyTls' else getattr(self._view, name)
+
+        def __getitem__(self, key):
+            return self._view[key]
+
+    real = _gmod.IGlobal.config
+    monkeypatch.setattr(_gmod.IGlobal, 'config', property(lambda self: _NoneTls(real.fget(self))))
+    assert _run_begin_global(dict(_FULL_CONFIG)).verify_tls is True
+
+
+def test_a_call_cannot_change_tls_verification(monkeypatch):
+    """Every Guild request takes verify from the IGlobal; the call's settings saying otherwise change nothing."""
+    verify = []
+
+    class _VerifyClient(_StubClient):
+        def start_session(self, *a, **k):
+            verify.append(('start_session', k.get('verify')))
+            return super().start_session(*a, **k)
+
+        def wait_for_session(self, *a, **k):
+            verify.append(('wait_for_session', k.get('verify')))
+            return super().wait_for_session(*a, **k)
+
+        def get_session_events(self, *a, **k):
+            verify.append(('get_session_events', k.get('verify')))
+            return super().get_session_events(*a, **k)
+
+        def get_session(self, *a, **k):
+            verify.append(('get_session', k.get('verify')))
+            return {'status': 'completed'}
+
+        def session_status(self, s):
+            return 'completed'
+
+    inst = _make_instance(monkeypatch, _VerifyClient(), verify_tls=False)
+    inst.settings.verifyTls = True  # a call's settings that say otherwise
+
+    inst.run_agent({'input': 'hi', 'wait': True})
+    inst.get_session({'session_id': 'sess-9'})
+    inst.get_session_events({'session_id': 'sess-9'})
+    assert verify == [
+        ('start_session', False),
+        ('wait_for_session', False),
+        ('get_session_events', False),
+        ('get_session', False),
+        ('get_session_events', False),
+    ]
 
 
 # ---------------------------------------------------------------------------

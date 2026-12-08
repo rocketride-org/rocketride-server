@@ -27,6 +27,7 @@ from depends import depends  # type: ignore
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.utils import no_cookies, openai_ignores_the_environment
 from rocketlib import warning
 
 # Load requirements
@@ -156,11 +157,17 @@ class Chat(ChatBase):
                 def _invoke():
                     # Fresh client per attempt — avoids exhausting a shared HTTP connection pool
                     # when daemon threads from prior timed-out attempts are still running; the
-                    # thread closes it when its request ends
+                    # thread closes it (and its HTTP client, which reads nothing from the environment)
+                    # when its request ends
                     client = openai_sdk.OpenAI(
-                        api_key=self._api_key, base_url='https://api.openai.com/v1', max_retries=0
+                        api_key=self._api_key,
+                        base_url='https://api.openai.com/v1',
+                        max_retries=0,
+                        http_client=openai_sdk.DefaultHttpxClient(trust_env=False, cookies=no_cookies()),
                     )
                     try:
+                        # No organization, project or extra header from the engine's environment rides on the key
+                        openai_ignores_the_environment(client)
                         content = [
                             {
                                 'type': 'image_url',

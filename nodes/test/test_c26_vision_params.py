@@ -410,9 +410,22 @@ def _openai_sdk(sent):
         def close(self):
             pass
 
+    class DefaultHttpxClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def close(self):
+            pass
+
     errors = {'RateLimitError': type('RateLimitError', (Exception,), {})}
     errors['APIConnectionError'] = type('APIConnectionError', (Exception,), {})
-    return 'openai_vision', {'openai': _module('openai', OpenAI=OpenAI, **errors)}
+    return 'openai_vision', {
+        'openai': _module('openai', OpenAI=OpenAI, DefaultHttpxClient=DefaultHttpxClient, **errors)
+    }
+
+
+async def _aclose():
+    """The close of a stand-in client's async side, which holds nothing."""
 
 
 def _gemini_sdk(sent):
@@ -421,6 +434,7 @@ def _gemini_sdk(sent):
     class Client:
         def __init__(self, api_key, vertexai=None, http_options=None):
             self.models = self
+            self.aio = SimpleNamespace(aclose=_aclose)
 
         def __enter__(self):
             return self
@@ -455,6 +469,8 @@ def _mistral_sdk(sent):
     class Mistral:
         def __init__(self, **kwargs):
             self.chat = self
+            # The node turns the SDK's telemetry off on its configuration
+            self.sdk_configuration = type('SDKConfiguration', (), {})()
 
         def complete(self, **request):
             system = [message['content'][0]['text'] for message in request['messages'] if message['role'] == 'system']
@@ -500,12 +516,21 @@ def _ollama_sdk(sent):
         def close(self):
             pass
 
+    class DefaultAsyncHttpxClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def aclose(self):
+            pass
+
     messages = _module(
         'langchain_core.messages', HumanMessage=lambda content: content, SystemMessage=lambda content: content
     )
     return 'ollama_vision', {
         'langchain_openai': _module('langchain_openai', ChatOpenAI=ChatOpenAI),
-        'openai': _module('openai', DefaultHttpxClient=DefaultHttpxClient),
+        'openai': _module(
+            'openai', DefaultHttpxClient=DefaultHttpxClient, DefaultAsyncHttpxClient=DefaultAsyncHttpxClient
+        ),
         'langchain_core.messages': messages,
     }
 

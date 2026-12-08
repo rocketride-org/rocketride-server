@@ -14,12 +14,13 @@ options are each call's settings (``IInstance._call_options``).
 from __future__ import annotations
 
 import ssl
-from http.cookiejar import DefaultCookiePolicy
 from typing import Any
 
 import requests
 from requests.adapters import HTTPAdapter
 from rocketlib import IGlobalBase
+
+from ai.common.utils import no_cookie_session
 
 
 class _SystemTrustAdapter(HTTPAdapter):
@@ -71,10 +72,10 @@ class IGlobal(IGlobalBase):
 
         # The one HTTP session every request of this configuration goes through;
         # the engine's environment never decides where the key is sent
-        self.session = requests.Session()
+        # The session may serve several callers: it keeps no cookie, so nothing of one call reaches
+        # the next, and nothing a redirect sets reaches the host it redirects to
+        self.session = no_cookie_session()
         self.session.trust_env = False
-        # The session may serve several callers: it keeps no cookie, so nothing of one call reaches the next
-        self.session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
         # A self-hosted Mem0's certificate is checked against the system's trust store
         self.session.mount('https://', _SystemTrustAdapter())
 

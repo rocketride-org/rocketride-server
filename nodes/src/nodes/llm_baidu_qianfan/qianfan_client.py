@@ -32,8 +32,14 @@ OpenAI-compatible API.
 from typing import Any, Dict
 
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.provider_errors import first_use_error
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
 from openai import APIConnectionError, APIError, AuthenticationError, DefaultHttpxClient, RateLimitError
+from openai import DefaultAsyncHttpxClient
+
+#: Where to fix a model the region does not serve: the node's Model, or the region its connection chose.
+_MODEL_FIX = "check the node's Model, and the region of the connection chosen for this node in Agent Connections"
 
 #: The Qianfan API of each region of the ``qianfan`` type; a connection with no region is China's.
 QIANFAN_URLS = {
@@ -63,11 +69,17 @@ class Chat(ChatBase):
             apikey: The key of the node's Qianfan connection, fetched by the IGlobal.
             region: The connection's region (``QIANFAN_URLS``).
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         super().__init__(provider, connConfig, bag)
 
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client.
-        self._http_client = DefaultHttpxClient(trust_env=False)
+        self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+        # Its own async client as well, for the SDK's async calls, which reads nothing from the
+        # environment either; close() closes both clients
+        self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
 
         # One client for every call: each request binds its model and max_tokens;
         # a stream asks for its usage, so its tokens are counted
@@ -78,12 +90,16 @@ class Chat(ChatBase):
             temperature=0,
             stream_usage=True,
             http_client=self._http_client,
+            http_async_client=self._http_async_client,
             openai_proxy=None,
         )
+        # No organization, project or extra header from the engine's environment rides on the key
+        openai_ignores_the_environment(self._llm)
 
     def close(self) -> None:
-        """Close the chat's own HTTP client, and nothing another chat shares."""
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
         self._http_client.close()
+        close_async_client(self._http_async_client)
 
     def is_retryable_error(self, error):
         """
@@ -106,17 +122,25 @@ class Chat(ChatBase):
         else:
             return False
 
-    def map_exception(self, error):
+    def map_exception(self, error: Exception) -> Exception:
         """
-        Convert provider exceptions to user-facing errors.
+        Name what went wrong on a call in one sentence, and where to fix it.
+
+        The sentence is ``ai.common.provider_errors.first_use_error``'s: a
+        refused key, a model that does not exist, an unreachable / timed-out /
+        TLS-refused API, a rate limit, or any other answer named by its HTTP
+        status; every answer but a 401 adds the provider's own message,
+        sanitized; never a host, URL or key. A missing model's hint names
+        the connection's region too: each region serves its own models. It
+        is asked for only after the base's retries are spent. An error that
+        is not an answer from the API keeps the base's handling.
+
+        Args:
+            error: The exception the call raised.
+
+        Returns:
+            A ``ValueError`` with the sentence, caused by ``error``; else what
+            ``ChatBase.map_exception`` returns.
         """
-        if isinstance(error, AuthenticationError):
-            return ValueError('Baidu Qianfan API key is invalid or unauthorized.')
-        elif isinstance(error, RateLimitError):
-            return ValueError('Baidu Qianfan rate limit exceeded. Please try again later.')
-        elif isinstance(error, APIConnectionError):
-            return ValueError('Failed to connect to the Baidu Qianfan API.')
-        elif isinstance(error, APIError):
-            return ValueError('An error occurred with the Baidu Qianfan API.')
-        else:
-            return super().map_exception(error)
+        mapped = first_use_error(error, 'Baidu Qianfan', 'Baidu Qianfan', model_fix=_MODEL_FIX)
+        return mapped or super().map_exception(error)

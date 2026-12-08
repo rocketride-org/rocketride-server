@@ -108,8 +108,9 @@ export function ConnectionTestView({ typeLabel, result }: IConnectionTestViewPro
 		<div>
 			{outcome}
 			<div style={styles.rows}>
-				{result.results.map((row) => (
-					<div key={`${row.scope ?? ''}/${row.tier ?? ''}`} style={styles.row}>
+				{result.results.map((row, index) => (
+					// The row's place in the list keys it: a probe's checks share one scope and have no tier
+					<div key={`${index}:${row.scope ?? ''}/${row.tier ?? ''}`} style={styles.row}>
 						<StatusDot variant={row.ok ? 'success' : 'error'} />
 						<span>{testRowWords(row)}</span>
 					</div>

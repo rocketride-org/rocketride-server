@@ -42,8 +42,7 @@ One primitive, two backends, as the state store has:
   single-process server needs.
 - A networked backend for a multi-process deployment (Redis pub/sub in
   SaaS) installs itself with ``install_server_bus`` at startup, in
-  ``account.init_account``, before ``TaskServer.subscribe_egress_bus``
-  subscribes (``eaas.run`` calls it right after ``init_account``).
+  ``account.init_account``, before anything subscribes.
 
 THE CONTRACT a backend keeps. ``publish(topic, payload, sender=...)`` and
 ``subscribe(topic, handler, on_gap=...)`` are plain synchronous methods,
@@ -93,9 +92,9 @@ from ai.constants import (
 
 # ==== Topics =====================================================================
 
-#: A keyring row was deleted, or its secret, fields, scopes or status changed:
-#: every process's egress proxy drops what it kept from the row. Payload:
-#: ``{'row_id': <the row's id>}``.
+#: A keyring row was deleted, or its secret, fields, scopes or status changed. Payload:
+#: ``{'row_id': <the row's id>}``. Nothing publishes or subscribes to it now: it is kept as the
+#: bus's one topic, which its backends and their tests carry.
 TOPIC_EGRESS_FORGET_ROW = 'egress.forget_row'
 
 #: The closed set of topics. Each maps its payload's fields, exactly, to the
@@ -442,11 +441,9 @@ def install_server_bus(bus: Optional[ServerBus]) -> None:
     """
     Make ``bus`` the server's bus (a networked backend for a multi-process deployment).
 
-    Called once at startup, before ``TaskServer.subscribe_egress_bus``
-    (``eaas.run``, right after ``account.init_account``); None returns to
+    Called once at startup (``account.init_account``); None returns to
     the in-process backend on next use. Subscriptions made on the bus it
-    replaces stay there, which is why the egress proxy subscribes only
-    after the install and not when it starts.
+    replaces stay there, so a subscriber subscribes only after the install.
 
     Args:
         bus: The backend.

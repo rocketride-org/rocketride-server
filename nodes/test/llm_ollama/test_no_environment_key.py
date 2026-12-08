@@ -119,12 +119,16 @@ def test_the_chat_builds_one_http_client_that_end_global_closes(environment):
     http_client = chat._http_client
     assert http_client.trust_env is False
     assert chat._llm.root_client._client is http_client
+    # And the async client the SDK holds for async calls is the chat's own, built the same way
+    http_async_client = chat._http_async_client
+    assert http_async_client.trust_env is False
+    assert chat._llm.root_async_client._client is http_async_client
 
     glb = IGlobal.__new__(IGlobal)
     glb._chat = chat
     glb.endGlobal()
 
-    assert http_client.is_closed
+    assert http_client.is_closed and http_async_client.is_closed
     assert glb._chat is None
 
 
@@ -144,11 +148,12 @@ def test_the_servers_certificate_is_checked_against_the_system_trust_store(envir
     monkeypatch.setattr(ssl, 'create_default_context', recording)
     chat = _chat()
     try:
-        context = chat._http_client._transport._pool._ssl_context
+        for client in (chat._http_client, chat._http_async_client):
+            context = client._transport._pool._ssl_context
 
-        assert any(context is system for system in made)
-        assert context.verify_mode == ssl.CERT_REQUIRED
-        assert context.check_hostname is True
+            assert any(context is system for system in made)
+            assert context.verify_mode == ssl.CERT_REQUIRED
+            assert context.check_hostname is True
     finally:
         chat.close()
 
@@ -169,17 +174,20 @@ def test_a_chat_that_fails_to_build_closes_its_client(environment, monkeypatch):
     import openai
 
     opened = []
-    original = openai.DefaultHttpxClient
 
-    def opening(*args, **kwargs):
-        client = original(*args, **kwargs)
-        opened.append(client)
-        return client
+    def opening(original):
+        def build(*args, **kwargs):
+            client = original(*args, **kwargs)
+            opened.append(client)
+            return client
+
+        return build
 
     def refusing(*_args, **_kwargs):
         raise ValueError('refused')
 
-    monkeypatch.setattr(openai, 'DefaultHttpxClient', opening)
+    monkeypatch.setattr(openai, 'DefaultHttpxClient', opening(openai.DefaultHttpxClient))
+    monkeypatch.setattr(openai, 'DefaultAsyncHttpxClient', opening(openai.DefaultAsyncHttpxClient))
     spec = importlib.util.spec_from_file_location('_llm_ollama_half_built_test', _MOD_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -189,5 +197,5 @@ def test_a_chat_that_fails_to_build_closes_its_client(environment, monkeypatch):
     with pytest.raises(ValueError, match='refused'):
         module.Chat('llm_ollama', view, {})
 
-    assert len(opened) == 1 and isinstance(opened[0], httpx.Client)
-    assert opened[0].is_closed
+    assert len(opened) == 2 and isinstance(opened[0], httpx.Client) and isinstance(opened[1], httpx.AsyncClient)
+    assert opened[0].is_closed and opened[1].is_closed

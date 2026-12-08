@@ -24,9 +24,9 @@
 """
 n8n tool node - global (shared) state.
 
-Reads the n8n instance URL, API key and webhook auth (the credential set its
-selector picks) from the resolved node config. The run options (default
-workflow, result mode and timeouts, payload mode, TLS verification, read-only)
+Reads the n8n instance URL, API key, webhook auth (the credential set its
+selector picks) and TLS verification from the resolved node config. The run
+options (default workflow, result mode and timeouts, payload mode, read-only)
 are each call's settings (``IInstance._run_options``). Tool logic lives on
 IInstance via @tool_function; pipeline lane handlers live there too (dual node).
 """
@@ -49,6 +49,8 @@ class IGlobal(IGlobalBase):
     base_url: str = DEFAULT_BASE_URL
     api_key: str = ''
     webhook_auth: Optional[Dict[str, str]] = None
+    #: Whether every request verifies the server's TLS certificate (the node's setting)
+    verify_tls: bool = True
     #: The caller's one ``requests.Session``; the key and webhook auth ride each call as headers
     http: Any = None
 
@@ -70,6 +72,11 @@ class IGlobal(IGlobalBase):
             raise ValueError('tool_n8n: baseUrl must not be blank')
         self.api_key = str(cfg.apiKey or '').strip()
         self.webhook_auth = self._build_webhook_auth(cfg)
+
+        # TLS verification is the node's setting, not a param: a call cannot turn it off. Fail safe:
+        # only an explicit false turns it off; an absent or None value (a config the schema's default
+        # did not fill) verifies
+        self.verify_tls = cfg.verifyTls is not False
 
         # One HTTP session for every call this caller makes, to the API and the webhooks alike
         self.http = n8n_client.open_http_session()

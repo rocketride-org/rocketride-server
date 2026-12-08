@@ -38,7 +38,7 @@ import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from http.cookiejar import CookieJar
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -94,10 +94,19 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
     gmod = importlib.import_module('nodes.tool_n8n.IGlobal')
     imod = importlib.import_module('nodes.tool_n8n.IInstance')
 
-    # The node's HTTP client module builds its sessions from this stand-in, never a real one
+    # The node's HTTP client module builds its sessions from this stand-in, never a real one. The
+    # session comes from the engine's helper now, so that is what stands in: the refusing policy on
+    # a stand-in store is all this test needs, since what it reads is one session serving two calls
     _Session.built = []
     fake_requests = SimpleNamespace(Session=_Session, RequestException=type('RequestException', (Exception,), {}))
     monkeypatch.setattr(gmod.n8n_client, 'requests', fake_requests)
+
+    def _stand_in_session():
+        session = _Session()
+        session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        return session
+
+    monkeypatch.setattr(gmod.n8n_client, 'no_cookie_session', _stand_in_session)
 
     # Start the caller: one session, nothing read from the environment
     glb = gmod.IGlobal()
@@ -106,6 +115,7 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
     assert len(_Session.built) == 1
     http = _Session.built[0]
     assert http.trust_env is False
+    assert glb.verify_tls is True
 
     # Two requests each trigger a webhook and list workflows; every call rides the one session
     for _ in range(2):
@@ -118,7 +128,7 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
             payload_mode='simple',
             sync_timeout=30,
             async_timeout=120,
-            verify_tls=True,
+            verify_tls=glb.verify_tls,  # the control's setting, never the call's
             read_only=True,
         )
         assert inst.trigger_workflow({'workflow': 'enrich'})['success'] is True
@@ -246,7 +256,14 @@ def _real_n8n_client():
 
 
 def test_a_real_session_keeps_no_cookie_from_one_call_for_the_next():
-    """A cookie set within one call still reaches its redirect's next hop, as before; the next call carries none."""
+    """A cookie set within one call reaches neither that call's next hop nor a later call.
+
+    The redirect is the half the session's own policy never covered: ``requests`` prepares each
+    request with a store of its own under the DEFAULT policy, so a 302's ``Set-Cookie`` was
+    extracted into THAT store and sent to the host the redirect named, while the session's own
+    store stayed empty. ``no_cookie_session`` holds every store it makes to the refusing policy,
+    so the hop carries nothing either.
+    """
     n8n_client = _real_n8n_client()
     http = n8n_client.open_http_session()
     try:
@@ -255,7 +272,7 @@ def test_a_real_session_keeps_no_cookie_from_one_call_for_the_next():
             assert http.get(base + '/home', timeout=5).status_code == 200
     finally:
         http.close()
-    assert _Handler.seen == [('/login', None), ('/home', 'sid=abc'), ('/home', None)]
+    assert _Handler.seen == [('/login', None), ('/home', None), ('/home', None)]
     assert len(http.cookies) == 0
 
 

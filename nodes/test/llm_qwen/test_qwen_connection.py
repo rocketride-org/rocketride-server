@@ -67,6 +67,8 @@ def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_
     assert llm.kwargs['api_key'] == _KEY
     assert llm.kwargs['base_url'] == 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1'
     assert llm.kwargs['http_client'].is_closed, 'endGlobal closed the client'
+    async_client = llm.kwargs['http_async_client']
+    assert async_client.trust_env is False and async_client.is_closed, 'its own async client, closed with it'
 
 
 def test_a_connection_holding_the_full_endpoint_is_not_given_the_path_twice(monkeypatch):

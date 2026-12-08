@@ -26,16 +26,32 @@
 ``self.server`` for a node's own unit test, where no engine and no server are running.
 
 The node under test calls ``self.server.credentials(type)`` in ``beginGlobal``
-exactly as it would in an engine, and this answers from what the test set up::
+exactly as it would in an engine, and this answers from what the test set up.
 
-    node.server = StandInServer({'postgres': {'url': 'postgres://localhost/x'}})
+``server`` is a read-only property on the bases, so it is replaced on the
+CLASS rather than assigned on an instance - ``node.server = ...`` raises
+AttributeError, which the first version of this page showed and should not
+have::
+
+    served = StandInServer({'postgres': {'url': 'postgres://localhost/x'}})
+
+
+    class _Node(MyGlobal):  # the node's own IGlobal class
+        server = served  # a class attribute shadows the property
+
+
+    node = _Node()
     node.beginGlobal()
     assert node.pool.url == 'postgres://localhost/x'
-    assert node.server.fetches == [('postgres', ())]
+    assert served.fetches == [('postgres', ())]
+
+or, on a class a test does not own, through the fixture that undoes it::
+
+    monkeypatch.setattr(type(node), 'server', served)
 
 and the refusal path, with the code a node branches on::
 
-    node.server.refuse('postgres', 'unavailable', 'the keyring did not answer')
+    served.refuse('postgres', 'unavailable', 'the keyring did not answer')
     with pytest.raises(CredentialRefused) as raised:
         node.beginGlobal()
     assert raised.value.code == 'unavailable'

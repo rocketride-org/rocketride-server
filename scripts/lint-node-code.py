@@ -165,6 +165,43 @@ MEMO_DECORATORS = {'lru_cache', 'cache', 'cached'}
 #: Names whose value is the node's configuration (the taint sources).
 CONFIG_NAMES = {'config', 'settings', 'connConfig'}
 
+#: What a credential reaches node code through: the server's call for one, the fields it holds, the
+#: node's own list of them, and the names a node keeps them under. A memoised function called with a
+#: value from any of these holds a credential for the life of the process, keyed across controls --
+#: the same rule as the config one, and worse, because the key is the secret itself.
+CREDENTIAL_NAMES = {'credentials', 'creds', 'secrets', 'apikey', 'api_key', 'token', 'secret'}
+
+#: A name that is a credential only when it is read off one: a schema's own ``fields`` is a schema's,
+#: so ``SCHEMA.fields`` is nothing of the kind, while ``creds.fields['pat']`` is.
+CREDENTIAL_OF_A_CREDENTIAL = {'fields'}
+
+#: The HTTP clients a node builds for itself, by the name the call is written with: httpx's and
+#: httpx2's own, and the wrappers the OpenAI and Anthropic SDKs offer around them. Every one of
+#: these takes ``trust_env`` and ``cookies``, so every one of them is given both.
+HTTPX_CLIENTS = {'Client', 'AsyncClient', 'DefaultHttpxClient', 'DefaultAsyncHttpxClient'}
+
+#: The two of those that are an httpx client whoever offers them: the OpenAI and Anthropic SDKs
+#: both export the same wrapper, and neither name means anything else.
+HTTPX_WRAPPERS = {'DefaultHttpxClient', 'DefaultAsyncHttpxClient'}
+
+#: The modules whose ``Client`` and ``AsyncClient`` are HTTP clients. A ``Client`` from anywhere
+#: else (google-cloud-storage's, firestore's) is a different thing and takes neither argument.
+HTTPX_MODULES = {'httpx', 'httpx2'}
+
+#: What a cookie argument may name for the store to be one that keeps nothing: the shared helpers,
+#: and aiohttp's jar that holds nothing by construction. A jar spelled out in the node is read for
+#: its POLICY instead (see ``refusing_policy``), because ``CookieJar()`` takes the library's
+#: default, whose ``allowed_domains`` is unset and admits every domain.
+NO_COOKIE_SOURCES = {'no_cookies', 'cookies_refused', 'no_cookie_session', 'DummyCookieJar'}
+
+#: The jars a node may build itself, which answer the rule only with the refusing policy on them.
+COOKIE_JARS = {'CookieJar', 'FileCookieJar', 'MozillaCookieJar', 'LWPCookieJar'}
+
+#: A header that carries a credential and is NOT ``Authorization``, which httpx and httpx2 drop by
+#: themselves when a redirect leaves the origin. One of these on a client that follows redirects
+#: travels to whatever host the redirect names unless the node takes it off itself.
+CREDENTIAL_HEADERS = ('api-key', 'apikey', 'api_key', 'x-api', 'token', 'secret', 'x-auth', 'cookie', 'session')
+
 #: The caller's identity fields (plan 4.1 rule 7): who a call is for. Whatever a
 #: node persists by identity is keyed by the SERVER (self.state / self.files).
 IDENTITY_FIELDS = {'userId', 'teamId', 'orgId', 'address', 'controlId'}
@@ -482,6 +519,93 @@ def call_name(node: ast.AST) -> Optional[str]:
     return None
 
 
+def own_statements(body: List[ast.stmt]) -> Iterator[ast.stmt]:
+    """Every statement of ONE scope: into if / try / with / for, never into a nested def or class.
+
+    A name imported inside a function is that function's, so the statements a scope's own imports
+    can be read from are these and no others.
+    """
+    for stmt in body:
+        yield stmt
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for field in ('body', 'orelse', 'finalbody'):
+            yield from own_statements(getattr(stmt, field, None) or [])
+        for handler in getattr(stmt, 'handlers', None) or []:
+            yield from own_statements(handler.body)
+
+
+def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, str]:
+    """What each name in this scope is bound to, as far as the HTTP-client rules care.
+
+    One word can be two classes in one file -- httpx's ``Client`` in one function and a storage
+    SDK's in another -- so what a call builds is decided by the import visible where the call is
+    written, not by the file's imports as a set. A name bound to anything else is recorded too, so
+    that it shadows a binding of the same name from an enclosing scope.
+    """
+    bound = dict(inherited)
+    for stmt in own_statements(body):
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                root = alias.name.split('.')[0]
+                name = alias.asname or root
+                bound[name] = (
+                    'httpx-module' if root in HTTPX_MODULES else 'requests-module' if root == 'requests' else 'other'
+                )
+        elif isinstance(stmt, ast.ImportFrom):
+            module = (stmt.module or '').split('.')[0]
+            for alias in stmt.names:
+                name = alias.asname or alias.name
+                if alias.name in HTTPX_WRAPPERS:
+                    bound[name] = 'httpx-client'
+                elif module in HTTPX_MODULES and alias.name in HTTPX_CLIENTS:
+                    bound[name] = 'httpx-client'
+                elif module == 'requests' and alias.name == 'Session':
+                    bound[name] = 'requests-session'
+                else:
+                    bound[name] = 'other'
+    return bound
+
+
+def literal_keys(mapping: ast.Dict) -> Set[str]:
+    """The string keys of a dictionary literal, lower-cased; the others cannot be read."""
+    return {key.value.lower() for key in mapping.keys if isinstance(key, ast.Constant) and isinstance(key.value, str)}
+
+
+def header_mappings(body: List[ast.stmt], visible: Dict[str, Set[str]]) -> Dict[str, Set[str]]:
+    """The header names each name in this scope is bound to, where that can be read at all.
+
+    ``headers = {...}`` on the line above the call is the same mapping as one written inline, and
+    a rule that read only the inline form would report the shorter half of the same code. A name
+    assigned more than once is dropped instead of guessed at: this walker is not flow-sensitive,
+    so the second assignment could be anything, and a finding on a guess is worse than a miss.
+    """
+    bound: Dict[str, Set[str]] = dict(visible)
+    assigned: Dict[str, int] = {}
+    for stmt in own_statements(body):
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else []
+        if isinstance(stmt, ast.AnnAssign):
+            targets = [stmt.target]
+        for target in targets:
+            if isinstance(target, ast.Name):
+                assigned[target.id] = assigned.get(target.id, 0) + 1
+                value = getattr(stmt, 'value', None)
+                bound[target.id] = literal_keys(value) if isinstance(value, ast.Dict) else set()
+            # headers['x-api-key'] = key, which builds the same mapping a line later
+            elif (
+                isinstance(target, ast.Subscript)
+                and isinstance(target.value, ast.Name)
+                and target.value.id in bound
+                and isinstance(target.slice, ast.Constant)
+                and isinstance(target.slice.value, str)
+            ):
+                bound[target.value.id] = bound[target.value.id] | {target.slice.value.lower()}
+    for name, times in assigned.items():
+        if times > 1:
+            bound.pop(name, None)
+    return bound
+
+
 def root_name(node: ast.AST) -> Optional[str]:
     """Return the left-most Name of an attribute / subscript / call chain."""
     while True:
@@ -504,13 +628,33 @@ def is_mutable(expr: Optional[ast.AST]) -> bool:
     return call_name(expr) in MUTABLE_FACTORIES
 
 
+def mentions_names(expr: ast.AST, names: Set[str], tainted: Set[str]) -> bool:
+    """True when ``expr`` reads one of ``names``, as an attribute or a name, or a tainted name."""
+    for sub in ast.walk(expr):
+        if isinstance(sub, ast.Attribute) and sub.attr in names:
+            return True
+        if isinstance(sub, ast.Name) and (sub.id in names or sub.id in tainted):
+            return True
+    return False
+
+
 def mentions_config(expr: ast.AST, tainted: Set[str]) -> bool:
     """True when ``expr`` reads the node's configuration or a name derived from it."""
+    return mentions_names(expr, CONFIG_NAMES, tainted)
+
+
+def mentions_credential(expr: ast.AST, tainted: Set[str]) -> bool:
+    """True when ``expr`` reads a credential the node fetched, or a name derived from one.
+
+    ``fields`` counts only when it is read off a credential: a schema with its own ``fields``
+    tuple is not one, and a lint that said so would refuse code that holds no credential at all.
+    """
+    if mentions_names(expr, CREDENTIAL_NAMES, tainted):
+        return True
     for sub in ast.walk(expr):
-        if isinstance(sub, ast.Attribute) and sub.attr in CONFIG_NAMES:
-            return True
-        if isinstance(sub, ast.Name) and (sub.id in CONFIG_NAMES or sub.id in tainted):
-            return True
+        if isinstance(sub, ast.Attribute) and sub.attr in CREDENTIAL_OF_A_CREDENTIAL:
+            if mentions_names(sub.value, CREDENTIAL_NAMES, tainted):
+                return True
     return False
 
 
@@ -650,20 +794,30 @@ def function_scopes(node: ast.AST, enclosing: frozenset = frozenset()) -> Iterat
             yield from function_scopes(sub, bound)
 
 
-def function_taint(func: ast.AST) -> Set[str]:
-    """Return the names of ``func`` assigned from config, iterated until no new name is tainted."""
+def taint_from(func: ast.AST, names: Set[str]) -> Set[str]:
+    """The names of ``func`` assigned from ``names``, iterated until no new name is tainted."""
     tainted: Set[str] = set()
     while True:
         before = len(tainted)
         for sub in ast.walk(func):
             value = assigned_value(sub)
-            if value is not None and mentions_config(value, tainted):
+            if value is not None and mentions_names(value, names, tainted):
                 for t in write_targets(sub):
                     tainted.update(assigned_names(t))
-            elif isinstance(sub, (ast.For, ast.comprehension)) and mentions_config(sub.iter, tainted):
+            elif isinstance(sub, (ast.For, ast.comprehension)) and mentions_names(sub.iter, names, tainted):
                 tainted.update(assigned_names(sub.target))
         if len(tainted) == before:
             return tainted
+
+
+def function_taint(func: ast.AST) -> Set[str]:
+    """Return the names of ``func`` assigned from config, iterated until no new name is tainted."""
+    return taint_from(func, CONFIG_NAMES)
+
+
+def credential_taint(func: ast.AST) -> Set[str]:
+    """Return the names of ``func`` assigned from a credential the node fetched."""
+    return taint_from(func, CREDENTIAL_NAMES | CREDENTIAL_OF_A_CREDENTIAL)
 
 
 def is_caller_record(expr: ast.AST) -> bool:
@@ -1543,6 +1697,8 @@ class FileLint:
         self.bag_write()
         self.class_mutable()
         self.print_logging()
+        self.urllib_proxy()
+        self.http_client()
         self.global_unclosed()
         self.param_in_global()
         self.caller_write()
@@ -1639,6 +1795,7 @@ class FileLint:
         if memo:
             for func in functions(self.tree):
                 tainted = function_taint(func)
+                credentials = credential_taint(func)
                 for sub in ast.walk(func):
                     if call_name(sub) in memo:
                         args = list(sub.args) + [k.value for k in sub.keywords]
@@ -1648,6 +1805,14 @@ class FileLint:
                                 sub,
                                 f'"{call_name(sub)}" is memoised for the life of the process and called with '
                                 'config: the cache is keyed across controls',
+                            )
+                        elif any(mentions_credential(a, credentials) for a in args):
+                            self.add(
+                                'module-cache',
+                                sub,
+                                f'"{call_name(sub)}" is memoised for the life of the process and called with '
+                                "a credential: the cache is keyed across controls, by the caller's own secret; "
+                                'keep the store on the IGlobal and drop it in endGlobal',
                             )
 
     # -------------------------------------------------------------------------
@@ -1711,6 +1876,246 @@ class FileLint:
                 self.add('print-logging', sub, 'logging in node code: use rocketlib debug / warning / error')
             elif isinstance(sub, ast.ImportFrom) and (sub.module or '').split('.')[0] == 'logging' and not sub.level:
                 self.add('print-logging', sub, 'logging in node code: use rocketlib debug / warning / error')
+
+    # -------------------------------------------------------------------------
+    # http-client
+    # -------------------------------------------------------------------------
+
+    def http_client(self) -> None:
+        """Every HTTP client a node builds reads nothing from the environment and keeps no cookies.
+
+        A node's client carries its connection's credential, lives as long as the caller that
+        built it, and sends every one of that caller's requests. So it is given
+        ``trust_env=False`` -- no proxy, no .netrc and no trust roots from the engine's
+        environment -- and a cookie store that keeps none, through ``ai.common.utils``. Both were
+        swept by hand once and both came back the next time a client was added, which is why they
+        are read here instead.
+
+        A ``requests`` session is built by ``no_cookie_session()``, which holds its own store and
+        every store it makes for a redirect to the same policy.
+        """
+
+        def argument(call: ast.Call, name: str):
+            """The value of ``name`` in the call, or None."""
+            return next((k.value for k in call.keywords if k.arg == name), None)
+
+        def mentions(expr, names) -> bool:
+            """Whether the expression names one of ``names`` anywhere inside it."""
+            if expr is None:
+                return False
+            for sub in ast.walk(expr):
+                if isinstance(sub, ast.Name) and sub.id in names:
+                    return True
+                if isinstance(sub, ast.Attribute) and sub.attr in names:
+                    return True
+            return False
+
+        def builds(call: ast.Call, bound: Dict[str, str]) -> Optional[str]:
+            """What this call builds -- ``'httpx'``, ``'requests'`` or nothing -- by what is bound here.
+
+            An alias is a name for the same class, so ``from httpx import Client as HC`` and
+            ``import httpx as h`` are read through what they are bound to rather than by their
+            spelling; and a ``Client`` bound to a storage SDK's is that SDK's, not httpx's.
+            """
+            target = call.func
+            if isinstance(target, ast.Name):
+                tag = bound.get(target.id)
+                if tag == 'httpx-client':
+                    return 'httpx'
+                if tag == 'requests-session':
+                    return 'requests'
+                # A wrapper nobody imported, built from a name of its own, is still that wrapper
+                if tag is None and target.id in HTTPX_WRAPPERS:
+                    return 'httpx'
+                return None
+            if isinstance(target, ast.Attribute):
+                if target.attr in HTTPX_WRAPPERS:
+                    return 'httpx'
+                base = root_name(target.value)
+                tag = bound.get(base) if base else None
+                if tag == 'httpx-module' and target.attr in HTTPX_CLIENTS:
+                    return 'httpx'
+                if tag == 'requests-module' and target.attr == 'Session':
+                    return 'requests'
+            return None
+
+        def refusing_policy(call: ast.Call) -> bool:
+            """Whether this builds the cookie policy that admits no domain at all."""
+            if (call_name(call) or '') != 'DefaultCookiePolicy':
+                return False
+            allowed = argument(call, 'allowed_domains')
+            return isinstance(allowed, (ast.List, ast.Tuple, ast.Set)) and not allowed.elts
+
+        def refuses_cookies(expr) -> bool:
+            """Whether this cookie argument is a store that keeps nothing.
+
+            Naming a jar's class is not the promise: ``CookieJar()`` takes the library's default
+            policy, whose ``allowed_domains`` is unset, which admits every domain. A jar a node
+            spells out answers the rule only with the refusing policy ON it.
+            """
+            if expr is None:
+                return False
+            if mentions(expr, NO_COOKIE_SOURCES):
+                return True
+            if isinstance(expr, ast.Call) and (call_name(expr) or '') in COOKIE_JARS:
+                policy = argument(expr, 'policy')
+                return isinstance(policy, ast.Call) and refusing_policy(policy)
+            return False
+
+        def has_request_hook(expr) -> bool:
+            """Whether a hook configuration holds a hook that runs BEFORE a request leaves.
+
+            What takes a credential header off a redirect is a request hook, so an empty map
+            configures no protection and neither does one holding only response hooks. A
+            configuration built elsewhere cannot be read from here, and is left alone rather than
+            reported on a guess.
+            """
+            if expr is None:
+                return False
+            if not isinstance(expr, ast.Dict):
+                return True
+            for key, value in zip(expr.keys, expr.values):
+                if isinstance(key, ast.Constant) and key.value == 'request':
+                    return not (isinstance(value, (ast.List, ast.Tuple, ast.Set)) and not value.elts)
+            return False
+
+        def credential_header(expr, mappings: Dict[str, Set[str]]) -> bool:
+            """Whether a headers mapping NAMES a credential header other than ``Authorization``.
+
+            The keys are the headers; the values are whatever the node happened to call its
+            locals. Reading the whole expression would let a node clear the rule by renaming a
+            variable, and would report ``{'Authorization': token}``, which httpx takes off itself.
+
+            A mapping built just above the call and passed by name is the same mapping, so a name
+            bound once to a literal in this scope is read through -- otherwise the inline form
+            would be reported and the two-line form, which is how most of these are written,
+            would not.
+            """
+            if isinstance(expr, ast.Name):
+                headers = mappings.get(expr.id)
+            elif isinstance(expr, ast.Dict):
+                headers = literal_keys(expr)
+            else:
+                headers = None
+            if not headers:
+                return False
+            return any(
+                header != 'authorization' and any(name in header for name in CREDENTIAL_HEADERS) for header in headers
+            )
+
+        def scope(
+            body: List[ast.stmt],
+            inherited: Dict[str, str],
+            visible: Dict[str, Set[str]],
+            shares: bool = True,
+        ) -> None:
+            """Read one scope's calls with its own bindings, then each scope inside it.
+
+            A class body's imports are the class's: its methods see what the class saw, not what
+            the class body bound, which is what ``shares`` is for.
+            """
+            bound = http_bindings(body, inherited)
+            mappings = header_mappings(body, visible)
+            for stmt in own_statements(body):
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    scope(stmt.body, bound if shares else inherited, mappings if shares else visible)
+                    continue
+                if isinstance(stmt, ast.ClassDef):
+                    scope(stmt.body, bound, mappings, shares=False)
+                    continue
+                for sub in ast.walk(stmt):
+                    if isinstance(sub, ast.Call):
+                        check(sub, builds(sub, bound), mappings)
+
+        def check(sub: ast.Call, kind: Optional[str], mappings: Dict[str, Set[str]]) -> None:
+            """Read one client-building call against both rules."""
+            if kind == 'httpx':
+                trust = argument(sub, 'trust_env')
+                if not (isinstance(trust, ast.Constant) and trust.value is False):
+                    self.add(
+                        'http-client',
+                        sub,
+                        "an HTTP client built without trust_env=False: it would follow the engine's HTTP_PROXY "
+                        'and take its trust roots from SSL_CERT_FILE; what a credential is sent with and where '
+                        "it goes is the node's and its connection's",
+                    )
+                cookies = argument(sub, 'cookies')
+                if not refuses_cookies(cookies):
+                    self.add(
+                        'http-client',
+                        sub,
+                        'an HTTP client built with no cookie store that refuses: a client one caller shares '
+                        'would send a cookie the provider set on one request with every later one; pass '
+                        'cookies=no_cookies() (ai.common.utils)',
+                    )
+                follows = argument(sub, 'follow_redirects')
+                if (
+                    isinstance(follows, ast.Constant)
+                    and follows.value is True
+                    and not has_request_hook(argument(sub, 'event_hooks'))
+                    and credential_header(argument(sub, 'headers'), mappings)
+                ):
+                    self.add(
+                        'http-client',
+                        sub,
+                        'a client that follows redirects carries these headers to whatever host a redirect '
+                        'names: httpx drops Authorization by itself and nothing else, so take the rest off '
+                        'off-origin with an event hook (as tool_mcp_client does) or do not follow redirects',
+                    )
+            elif kind == 'requests':
+                self.add(
+                    'http-client',
+                    sub,
+                    'a requests session built directly: use ai.common.utils.no_cookie_session(), which keeps no '
+                    'cookie through a redirect either, and set trust_env = False on it',
+                )
+
+        scope(self.tree.body, {}, {})
+
+    # -------------------------------------------------------------------------
+    # urllib-proxy
+    # -------------------------------------------------------------------------
+
+    def urllib_proxy(self) -> None:
+        """An opener built without an empty ProxyHandler, or a bare urlopen.
+
+        urllib's default handlers include a ProxyHandler built from HTTP_PROXY, HTTPS_PROXY and
+        NO_PROXY in the engine's environment, so a variable on the host would decide where a node's
+        request goes -- and a node's requests carry a credential. Every client a converted node
+        builds reads nothing from the environment (``trust_env=False`` for httpx and requests);
+        urllib says the same with ``ProxyHandler({})`` among its handlers.
+        """
+
+        def empty_proxy_handler(call: ast.Call) -> bool:
+            """Whether one of the call's arguments is a ProxyHandler holding no proxies."""
+            for argument in call.args:
+                if not (
+                    isinstance(argument, ast.Call) and call_name(argument) in ('ProxyHandler', 'request.ProxyHandler')
+                ):
+                    continue
+                if argument.args and isinstance(argument.args[0], ast.Dict) and not argument.args[0].keys:
+                    return True
+            return False
+
+        for sub in ast.walk(self.tree):
+            if not isinstance(sub, ast.Call):
+                continue
+            name = call_name(sub)
+            if name in ('build_opener', 'request.build_opener', 'install_opener', 'request.install_opener'):
+                if not empty_proxy_handler(sub):
+                    self.add(
+                        'urllib-proxy',
+                        sub,
+                        'a urllib opener built without ProxyHandler({}): it would follow HTTP(S)_PROXY from the '
+                        "engine's environment; the address a node sends to is its connection's",
+                    )
+            elif name in ('urlopen', 'request.urlopen'):
+                self.add(
+                    'urllib-proxy',
+                    sub,
+                    "urlopen sends on urllib's default opener, which follows HTTP(S)_PROXY from the engine's "
+                    'environment: build an opener with ProxyHandler({}) and send on that',
+                )
 
     # -------------------------------------------------------------------------
     # global-unclosed

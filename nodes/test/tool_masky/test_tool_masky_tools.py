@@ -2239,14 +2239,34 @@ def pricing_requests(monkeypatch):
     def request(*a, **k):  # any other verb would be a bug in this call path
         raise AssertionError('get_video_pricing must use the session GET')
 
-    # The client sends through its session: a GET goes to get above, any other verb to request
-    req.Session = lambda: types.SimpleNamespace(
-        trust_env=True,
-        cookies=types.SimpleNamespace(set_policy=lambda policy: None),
-        get=get,
-        request=request,
-        close=lambda: None,
-    )
+    class Session:
+        """Stand-in for ``requests.Session``: a GET goes to ``get`` above, any other verb to ``request``.
+
+        A class rather than a factory, because the session the client builds is a SUBCLASS of this
+        one: ``no_cookie_session`` derives from ``requests.Session`` to hold the store of every
+        request it prepares to the refusing policy, and a stand-in that cannot be subclassed would
+        answer for a library that can.
+        """
+
+        def __init__(self):
+            self.trust_env = True
+            self.cookies = types.SimpleNamespace(set_policy=self._set_policy)
+            self.policy = None
+            self.get = get
+            self.request = request
+
+        def _set_policy(self, policy):
+            """Keep the policy the session was given, as the library's own store would."""
+            self.policy = policy
+
+        def prepare_request(self, request):
+            """Prepare as the library does, far enough for the subclass to hold its store's policy."""
+            return types.SimpleNamespace(_cookies=types.SimpleNamespace(set_policy=lambda policy: None))
+
+        def close(self):
+            """Nothing to close on a stand-in."""
+
+    req.Session = Session
     monkeypatch.setitem(sys.modules, 'requests', req)
     return state
 

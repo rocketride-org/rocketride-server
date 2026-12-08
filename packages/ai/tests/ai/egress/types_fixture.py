@@ -25,18 +25,14 @@
 The credential types the egress tests run on.
 
 ``credential_types.json`` beside this module is ``{type: resolved type}``
-exactly as the engine hands it over (``rocketlib.getCredentialTypes``, the
-shared ``services.credentials.json``): the 22 providers the proxy served
-before the types existed, ported, and the types added since (``s3``,
-``azure_blob``, ``microsoft``, and the three database login types ``postgres``,
-``mysql``, ``mariadb``). It was written by the engine, and
+exactly as the engine hands it over (``rocketlib.getCredentialTypes``): each
+type's connection form, ``{type, label, description, properties, oneOf}``.
 ``tests/rocketlib/test_credential_types.py`` checks it against the engine's
-answer, so it cannot drift from the shared file. Outside the engine, tests
-that need the engine's types patch ``load_credential_types`` to read it
-(:func:`use_fixture_types`). :func:`kind` builds a type of the same shape for
-one test, :func:`login` a login type, :func:`arangoish` one with a Basic
-placement beside a bearer one, kept apart by its ``oneOf``, and
-:func:`connecting` one whose labelled tunnels reach its ``connect`` hosts only.
+answer, so it cannot drift from the types the nodes declare. :func:`kind`
+builds a type of the same shape for one test (with members an older engine
+answered beside the form, which a type's reader ignores), :func:`login` a
+database type, and :func:`arangoish` one whose connection holds a user or a
+token, kept apart by its ``oneOf``.
 """
 
 from __future__ import annotations
@@ -45,9 +41,7 @@ import copy
 import json
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
-from urllib.parse import unquote
 
-from ai.egress import credential_types as credential_types_module
 from ai.egress.credential_types import CredentialTypes
 
 #: The fixture: ``{type: resolved type}``, as the engine resolves the shared file.
@@ -65,6 +59,10 @@ SECRET_FIELDS = frozenset(
 #: The secret fields that keep their whitespace (``"trim": false``), as the shipped
 #: database passwords declare it, which a login type's passwords must (R376).
 KEPT_FIELDS = frozenset({'password', 'readPassword'})
+
+#: The fields the tests' types hold that are many lines (``"format": "textarea"``), as the shipped
+#: types declare their PEM fields: each is kept exactly as given, never trimmed.
+MULTILINE_FIELDS = frozenset({'sslrootcert', 'sslcert', 'sslkey', 'caCertificate'})
 
 #: A login type's fields, as the shared database fields name them (its scopes field aside).
 LOGIN_FIELDS = ('host', 'port', 'user', 'password', 'readUser', 'readPassword', 'sslmode', 'sslrootcert')
@@ -86,56 +84,16 @@ def fixture_types() -> CredentialTypes:
     return CredentialTypes.from_mapping(fixture_schemas(), strict=True)
 
 
-def types_of(**schemas: Dict[str, Any]) -> CredentialTypes:
-    """A table of the given types, every one of which must parse."""
-    return CredentialTypes.from_mapping(schemas, strict=True)
-
-
 def field(name: str, kind: str = 'string') -> Dict[str, Any]:
-    """One expanded field, as the engine resolves a property definition: secret when its name is one, kept whitespace and all for a password."""
+    """One expanded field, as the engine resolves a property definition: secret when its name is one, kept exactly for a password or a PEM field."""
     expanded: Dict[str, Any] = {'name': name, 'path': name, 'type': kind, 'title': name}
     if name in SECRET_FIELDS:
         expanded['secret'] = True
     if name in KEPT_FIELDS:
         expanded['trim'] = False
+    if name in MULTILINE_FIELDS:
+        expanded['format'] = 'textarea'
     return expanded
-
-
-#: A test's header naming the raw path its request stands for (:func:`raw_paths`).
-RAW_PATH_HEADER = 'x-test-raw-path'
-
-
-def raw_paths(app: Any) -> Any:
-    """
-    An ASGI app whose request's raw path is the one :data:`RAW_PATH_HEADER` names, when it is sent.
-
-    httpx resolves a dot segment in any URL a test builds (``/b/a/../c`` is
-    sent as ``/b/c``) and an SDK's own client may not, so a test of what the
-    relay does with such a path names it in the header; the header itself is
-    taken out before the app sees the request.
-
-    Args:
-        app: The relay's app.
-
-    Returns:
-        The app, wrapped.
-    """
-    marker = RAW_PATH_HEADER.encode('ascii')
-
-    async def wrapped(scope: Dict[str, Any], receive: Any, send: Any) -> None:
-        if scope.get('type') in ('http', 'websocket'):
-            headers = list(scope.get('headers') or [])
-            raw = next((value for name, value in headers if name == marker), None)
-            if raw is not None:
-                scope = dict(
-                    scope,
-                    raw_path=raw,
-                    path=unquote(raw.decode('latin-1')),
-                    headers=[(name, value) for name, value in headers if name != marker],
-                )
-        await app(scope, receive, send)
-
-    return wrapped
 
 
 def kind(
@@ -193,55 +151,6 @@ def login(protocol: str = 'postgres', **extra: Any) -> Dict[str, Any]:
     return {key: value for key, value in schema.items() if value is not None}
 
 
-#: Two regions, the first the default, each with a base path.
-REGIONS = [
-    {'id': 'china', 'label': 'China (mainland)', 'origin': 'https://cn.example.com/v2'},
-    {'id': 'global', 'label': 'International', 'origin': 'https://api.example.com/v1'},
-]
-
-
-def region_field(regions: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """The ``region`` field the engine adds to a type with regions: their ids by label, the first the default."""
-    options = [[region.get('id'), region.get('label')] for region in regions if isinstance(region, dict)]
-    return {
-        'name': 'region',
-        'path': 'region',
-        'type': 'string',
-        'title': 'Region',
-        'enum': options,
-        'default': options[0][0] if options else '',
-    }
-
-
-def regional(regions: Any = None, **extra: Any) -> Dict[str, Any]:
-    """
-    A type with regions in place of its origin, as the engine resolves one: its key, and the region field the engine adds.
-
-    Args:
-        regions: Its regions; :data:`REGIONS` by default.
-        **extra: Its other members.
-    """
-    regions = REGIONS if regions is None else regions
-    schema = kind(BEARER, names=('apikey',), **extra)
-    del schema['origin']
-    schema['regions'] = regions
-    schema['properties'].append(region_field(regions if isinstance(regions, list) else []))
-    return schema
-
-
-def templated(origin: str = 'https://$company.example.com', **extra: Any) -> Dict[str, Any]:
-    """
-    A type whose origin is a host template over its ``company`` field (a plain string defaulting to ``api``).
-
-    Args:
-        origin: The template.
-        **extra: Its other members (``hostLabels`` ...).
-    """
-    schema = kind(BEARER, origin, names=('apikey',), **extra)
-    schema['properties'].insert(0, {**field('company'), 'default': 'api'})
-    return schema
-
-
 #: The fields of a type serving python-arango's two ways in (graph_arango's, once converted):
 #: its server, a Basic user and its password (secret), and a JWT (secret). The engine's test
 #: "a basic placement and a oneOf are checked in the proxy's words" declares the same.
@@ -271,37 +180,3 @@ def arangoish(auth: Any = None, **extra: Any) -> Dict[str, Any]:
     schema = kind(placements, names=ARANGO_FIELDS, oneOf=[['user'], ['token']])
     schema.update(extra)
     return {key: value for key, value in schema.items() if value is not None}
-
-
-#: The hosts a SharePoint-like type's labelled tunnels reach (R295): a tenant's two, by its own field.
-SHAREPOINT_HOSTS = ['$tenant.sharepoint.com', '$tenant-my.sharepoint.com']
-
-
-def connecting(connect: Any = None, **extra: Any) -> Dict[str, Any]:
-    """
-    A type whose labelled CONNECT tunnels reach its ``connect`` hosts only: its key, and a plain ``tenant`` field.
-
-    Args:
-        connect: Its ``connect``; :data:`SHAREPOINT_HOSTS` by default.
-        **extra: Its other members.
-    """
-    schema = kind(BEARER, 'https://graph.microsoft.com', names=('apikey', 'tenant'), **extra)
-    schema['connect'] = copy.deepcopy(SHAREPOINT_HOSTS if connect is None else connect)
-    return schema
-
-
-def use_fixture_types(monkeypatch: Any) -> CredentialTypes:
-    """
-    Make the engine's types the fixture's, for one test.
-
-    Args:
-        monkeypatch: The test's monkeypatch.
-
-    Returns:
-        The table ``credential_types()`` now answers.
-    """
-    schemas = fixture_schemas()
-    monkeypatch.setattr(credential_types_module, 'load_credential_types', lambda: schemas)
-    # The table is built once per process: this test's starts empty, and the one before it comes back after
-    monkeypatch.setattr(credential_types_module, '_built', None)
-    return credential_types_module.credential_types()

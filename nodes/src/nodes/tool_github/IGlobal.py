@@ -67,6 +67,9 @@ class IGlobal(IGlobalBase):
     # True when the node's token is its GitHub connection's (a PAT node with no map).
     on_connection: bool = False
 
+    # This control's compiled redaction patterns, built in beginGlobal and dropped in endGlobal.
+    redactor: github_client.Redactor | None = None
+
     def beginGlobal(self) -> None:
         """Read the auth branch and the map; on the connection, fetch its token.
 
@@ -81,6 +84,9 @@ class IGlobal(IGlobalBase):
         self.auth_type = auth['authType']
         self.credential_map = auth.get('credentialMap')
         self._credential = None
+        # This control's own redaction patterns, built from its own secrets as they appear and
+        # dropped in endGlobal: nothing of one caller's is held where another caller can reach it
+        self.redactor = github_client.Redactor()
         self.on_connection = bool(auth.get('connection'))
         if self.on_connection:
             # The connection's fields, as stored: its personal access token
@@ -107,9 +113,11 @@ class IGlobal(IGlobalBase):
         self.credential_map = None
         self._credential = None
         self.on_connection = False
-        # The compiled redaction patterns are keyed by the secret sets they were built from;
-        # a reused engine process must not keep this pipeline's credentials in that cache.
-        github_client._secret_pattern.cache_clear()
+        # The compiled patterns are keyed by the secret sets they were built from, so they go with
+        # the control they belong to: this one's, and no other caller's
+        redactor, self.redactor = self.redactor, None
+        if redactor is not None:
+            redactor.clear()
 
     # -----------------------------------------------------------------------
     # Per-call credentials. ``repo`` is the call's repository; ``owner`` is used

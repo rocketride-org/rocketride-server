@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import importlib
 import importlib.util
+import ssl
 import sys
 import types
 from pathlib import Path
@@ -37,6 +38,7 @@ class _Recorder:
 
     def __init__(self):
         self.http_clients = []
+        self.async_clients = []
         self.llms = []
         self.sent = []
 
@@ -51,6 +53,15 @@ def _stand_ins(rec: _Recorder) -> dict:
             rec.http_clients.append(self)
 
         def close(self):
+            self.closed = True
+
+    class DefaultAsyncHttpxClient:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+            self.closed = False
+            rec.async_clients.append(self)
+
+        async def aclose(self):
             self.closed = True
 
     class _Bound:
@@ -76,7 +87,9 @@ def _stand_ins(rec: _Recorder) -> dict:
 
     return {
         'depends': _module('depends', depends=lambda _requirements: None),
-        'openai': _module('openai', DefaultHttpxClient=DefaultHttpxClient),
+        'openai': _module(
+            'openai', DefaultHttpxClient=DefaultHttpxClient, DefaultAsyncHttpxClient=DefaultAsyncHttpxClient
+        ),
         'langchain_openai': _module('langchain_openai', ChatOpenAI=ChatOpenAI),
         'langchain_core.messages': _module(
             'langchain_core.messages', HumanMessage=lambda content: content, SystemMessage=lambda content: content
@@ -138,5 +151,14 @@ def test_one_client_serves_every_call_and_end_global_closes_it(monkeypatch):
         assert timeout.read <= driver.HARD_TIMEOUT
     assert not client.closed
 
+    # The async client the SDK takes for async calls is built the same way: the chat's own, reading nothing
+    # from the environment, checking the server against the system's store, with the same timeouts
+    (async_client,) = rec.async_clients
+    assert llm.kwargs['http_async_client'] is async_client
+    assert async_client.kwargs['trust_env'] is False
+    assert isinstance(async_client.kwargs['verify'], ssl.SSLContext)
+    assert async_client.kwargs['timeout'] == client.kwargs['timeout']
+    assert not async_client.closed
+
     glb.endGlobal()
-    assert client.closed and glb._chat is None
+    assert client.closed and async_client.closed and glb._chat is None

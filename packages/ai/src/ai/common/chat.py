@@ -37,6 +37,7 @@ from ai.common.schema import Answer, Question
 from ai.common.config import check_credential_resolved
 from ai.common.egress_chat import sanitize_provider_message
 from ai.common.util import EmptyResponseError, ThinkTruncatedError, parseJson
+from ai.common.utils import no_cookies
 from ai.common.validation import (
     validate_model_name,
     validate_max_tokens,
@@ -441,14 +442,23 @@ class ChatBase:
             try:
                 from openai import DefaultHttpxClient, OpenAI
 
+                from ai.common.utils import openai_ignores_the_environment
+
                 # Runs under the keyed cache lock, so the chat builds its own client once. A base
                 # URL can name the user's own server, so it is checked against the system's trust store
                 http_client = getattr(self, '_http_client', None)
                 if http_client is None:
                     if self._raw_http_client is None:
-                        self._raw_http_client = DefaultHttpxClient(trust_env=False, verify=ssl.create_default_context())
+                        # Kept until close(), so it keeps no cookies either: a cookie the provider
+                        # set on one request would ride on every later one of this chat's
+                        self._raw_http_client = DefaultHttpxClient(
+                            trust_env=False, cookies=no_cookies(), verify=ssl.create_default_context()
+                        )
                     http_client = self._raw_http_client
-                return OpenAI(api_key=api_key, base_url=str(base_url), http_client=http_client)
+                # No organization, project or extra header from the engine's environment rides on the key
+                return openai_ignores_the_environment(
+                    OpenAI(api_key=api_key, base_url=str(base_url), http_client=http_client)
+                )
             except Exception as e:  # openai SDK missing / bad client → fall back to generic stream
                 debug(f'    Native reasoning stream unavailable: {type(e).__name__}: {e}')
                 return False
@@ -697,12 +707,12 @@ class ChatBase:
 
                 if not is_retryable or attempt == max_network_retries - 1:
                     # Non-retryable error or max retries reached
-                    debug(f'Chat failed after {attempt + 1} attempts: {str(e)}')
+                    debug(f'Chat failed after {attempt + 1} attempts: {sanitize_provider_message(str(e))}')
 
                     # Surface the provider's message in the UI Errors tab before map_exception()
                     # collapses it into a vaguer ValueError, sanitized as every sentence a caller sees
                     # is: the raw text can name a host or echo the key (a 401 body masks the real one).
-                    # The raw error stays in the log through the debug line above.
+                    # The debug line above is sanitized too: a log line carries no part of a key either.
                     warning(
                         f'Chat failed for model={self.call.model} ({type(e).__name__}): '
                         f'{sanitize_provider_message(str(e))}'
@@ -715,7 +725,8 @@ class ChatBase:
                 delay = min(base_delay * (2**attempt), max_delay)
 
                 debug(
-                    f'Network/API error on attempt {attempt + 1}/{max_network_retries}: {str(e)}. Retrying in {delay:.1f} seconds...'
+                    f'Network/API error on attempt {attempt + 1}/{max_network_retries}: '
+                    f'{sanitize_provider_message(str(e))}. Retrying in {delay:.1f} seconds...'
                 )
 
                 # Wait before retrying
@@ -754,7 +765,10 @@ class ChatBase:
                 on_finish(adapter.finish_reason)
             return text
         except Exception as e:
-            warning(f'Reasoning streaming disabled for model={self.call.model} ({type(e).__name__}): {e}.')
+            warning(
+                f'Reasoning streaming disabled for model={self.call.model} ({type(e).__name__}): '
+                f'{sanitize_provider_message(str(e))}.'
+            )
             # Only retry non-streaming if nothing reached the UI; otherwise the full
             # fallback would arrive on top of the partial we already streamed.
             if emitted is None or not emitted['any']:
@@ -863,7 +877,7 @@ class ChatBase:
             except Exception as e:
                 warning(
                     f'Streaming disabled for model={self.call.model} '
-                    f'({type(e).__name__}): {e}. Falling back to non-streaming response.'
+                    f'({type(e).__name__}): {sanitize_provider_message(str(e))}. Falling back to non-streaming response.'
                 )
         if result is None:
             # If anything already reached the UI we can't restart the request
@@ -960,7 +974,7 @@ class ChatBase:
                     raise
                 warning(
                     f'Streaming disabled for model={self.call.model} '
-                    f'({type(e).__name__}): {e}. Falling back to non-streaming response.'
+                    f'({type(e).__name__}): {sanitize_provider_message(str(e))}. Falling back to non-streaming response.'
                 )
         if message is None:
 

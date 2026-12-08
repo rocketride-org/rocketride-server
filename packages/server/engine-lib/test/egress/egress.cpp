@@ -29,6 +29,14 @@
 
 #include "test.h"
 
+// std::getenv and ::unsetenv, which the roots cases read and restore the
+// environment with, and ::symlink for the links the symlink case makes.
+// Named here rather than left to whatever another header happens to pull
+#include <cstdlib>
+#if !ROCKETRIDE_PLAT_WIN
+#include <unistd.h>
+#endif
+
 namespace engine::task {
 // Internal to engLib (execute.cpp); declared here to drive the logging path
 Error executeTaskConfigFile(const file::Path &path) noexcept;
@@ -588,5 +596,213 @@ TEST_CASE("egress: no log line carries the token") {
         // Refused before egress::install: the manifest's proxy is not installed
         REQUIRE(!egress::endpoints());
         egress::uninstall();
+    }
+}
+
+TEST_CASE("egress: a roots bundle reached through a symlink is read, and a "
+          "link to anything else is not chosen") {
+    // THIS LIBRARY OPENS EVERY FILE WITH O_NOFOLLOW, so a candidate that
+    // is a LINK to a good bundle used to pass the file test and then fail
+    // to open: a connection naming a CA was refused although usable roots
+    // were right there. /etc/ssl/cert.pem is a link to the real bundle on
+    // Alpine and on macOS, so this is the ordinary case there.
+    //
+    // WHICH PLATFORM PROVES WHAT: the choice is made from paths on both,
+    // so both run the "a link to a directory is not chosen" half. The
+    // link-to-a-file half needs a symlink, which needs privilege on
+    // Windows unless developer mode is on: where it cannot be made, the
+    // case says so and skips that half rather than passing it
+    // THE PER-RUN TEST FOLDER, not the engine's cache: what one run
+    // leaves behind must not decide what the next one sees
+    const auto folder = testPath() / "egress-links";
+    if (!file::exists(folder)) REQUIRE_NO_ERROR(file::mkdir(folder));
+
+    const auto real = folder / "real-bundle.pem";
+    const auto link = folder / "linked-bundle.pem";
+    const auto toDir = folder / "linked-folder.pem";
+    const auto toNothing = folder / "linked-nowhere.pem";
+    const auto absent = folder / "no-such-file.pem";
+    // REMOVED WITHOUT FOLLOWING: file::exists uses access(), which
+    // follows a link, so a DANGLING link left by an earlier run was never
+    // seen and never removed - and the section that needs to make one
+    // then skipped, with a reason that was not the true one
+    for (const auto &path : {link, toDir, toNothing}) {
+#if ROCKETRIDE_PLAT_WIN
+        if (file::exists(path)) (void)file::remove(path);
+#else
+        (void)::unlink(path.gen().c_str());
+#endif
+    }
+    write(real, "roots\n");
+
+    const auto makeLink = [](const file::Path &target,
+                             const file::Path &at) -> bool {
+#if ROCKETRIDE_PLAT_WIN
+        (void)target;
+        (void)at;
+        return false;
+#else
+        return ::symlink(target.gen().c_str(), at.gen().c_str()) == 0;
+#endif
+    };
+
+    SECTION("a link to a readable bundle is chosen, and resolves to it") {
+        if (!makeLink(real, link))
+            SKIP("this platform will not make a symlink here, so the half "
+                 "that needs one cannot be proved");
+
+        file::Path chosen;
+        REQUIRE(egress::chooseRootsFile(absent, {link}, chosen));
+
+        // The TARGET, not the link: what is read must be openable, and
+        // this library's open refuses to follow a link
+        REQUIRE(chosen != link);
+        auto text = file::fetchString(chosen);
+        REQUIRE_NO_ERROR(text);
+        REQUIRE(text->starts_with("roots"));
+    }
+
+    SECTION("a link to a directory, and one to nothing, are not chosen") {
+        const bool linked = makeLink(folder, toDir) &&
+                            makeLink(absent, toNothing);
+        if (!linked)
+            SKIP("this platform will not make a symlink here, so the half "
+                 "that needs one cannot be proved");
+
+        file::Path chosen{"untouched"};
+        REQUIRE_FALSE(egress::chooseRootsFile(absent, {toDir, toNothing},
+                                              chosen));
+        REQUIRE(chosen == file::Path{"untouched"});
+    }
+
+    SECTION("a plain file is still chosen as itself, on every platform") {
+        // The half that needs no symlink, so it runs everywhere
+        file::Path chosen;
+        REQUIRE(egress::chooseRootsFile(absent, {real}, chosen));
+        auto text = file::fetchString(chosen);
+        REQUIRE_NO_ERROR(text);
+        // The CONTENT came from the file. Not an exact match: the helper
+        // writes in text mode, so one "\n" is two bytes on Windows
+        REQUIRE(text->starts_with("roots"));
+    }
+}
+
+TEST_CASE("egress: which roots a connection's CA is trusted beside") {
+    // THE THREE STATES OF THE RULE, each put in front of the choice as
+    // paths: no network, no container, no provider, and no dependency on
+    // what this machine happens to have in /etc. The files hold no
+    // certificate because the choice reads none - it answers which FILE
+    // the roots are read from, and the bundle reads it afterwards
+    const auto folder = testPath() / "egress-roots";
+    if (!file::exists(folder)) REQUIRE_NO_ERROR(file::mkdir(folder));
+
+    const auto engineFile = folder / "cacert.pem";
+    const auto firstSystem = folder / "system-first.crt";
+    const auto secondSystem = folder / "system-second.crt";
+    const std::vector<file::Path> systemFiles{firstSystem, secondSystem};
+
+    const auto clear = [&] {
+        for (const auto &path : {engineFile, firstSystem, secondSystem})
+            if (file::exists(path)) REQUIRE_NO_ERROR(file::remove(path));
+    };
+
+    SECTION("the engine ships a bundle: that file, even beside a system one") {
+        clear();
+        write(engineFile, "engine roots\n");
+        write(firstSystem, "system roots\n");
+
+        file::Path chosen;
+        REQUIRE(egress::chooseRootsFile(engineFile, systemFiles, chosen));
+        REQUIRE(chosen == engineFile);
+    }
+
+    SECTION("no engine bundle: the first system candidate that exists") {
+        clear();
+        write(secondSystem, "system roots\n");
+
+        // The SECOND candidate alone, so the answer cannot be "the first
+        // of the list" by accident
+        file::Path chosen;
+        REQUIRE(egress::chooseRootsFile(engineFile, systemFiles, chosen));
+        REQUIRE(chosen == secondSystem);
+
+        // Both: the order of the list decides, not the file system's
+        write(firstSystem, "system roots\n");
+        file::Path again;
+        REQUIRE(egress::chooseRootsFile(engineFile, systemFiles, again));
+        REQUIRE(again == firstSystem);
+    }
+
+    SECTION("no roots source at all: none, and the answer is left alone") {
+        clear();
+
+        // `chosen` keeps what the caller had, so a caller that reads it
+        // without looking at the answer cannot pick up a path by accident
+        file::Path chosen{"untouched"};
+        REQUIRE_FALSE(egress::chooseRootsFile(engineFile, systemFiles, chosen));
+        REQUIRE(chosen == file::Path{"untouched"});
+    }
+
+    SECTION("the candidates are the platform's own, and fixed") {
+        // The files a default libcurl build looks for, in that order -
+        // and NONE on Windows, where the system trust is a certificate
+        // store rather than a file. These are POSIX paths, and a
+        // leading-slash path on Windows is DRIVE-RELATIVE, so asking for
+        // them there asked about C:\etc\ssl\..., which an ordinary user
+        // can usually create: a file planted there would have become
+        // "the engine's roots" and been trusted beside a connection's CA.
+        //
+        // NOT from the environment either: a trust decision must not be
+        // redirectable by one, so the answer is the same with
+        // SSL_CERT_FILE and CURL_CA_BUNDLE set
+#if ROCKETRIDE_PLAT_WIN
+        const bool windows = true;
+#else
+        const bool windows = false;
+#endif
+        const std::vector<file::Path> expected =
+            windows ? std::vector<file::Path>{}
+                    : std::vector<file::Path>{
+                          file::Path{"/etc/ssl/certs/ca-certificates.crt"},
+                          file::Path{"/etc/pki/tls/certs/ca-bundle.crt"},
+                          file::Path{"/etc/ssl/ca-bundle.pem"},
+                          file::Path{"/etc/ssl/cert.pem"},
+                      };
+        REQUIRE(egress::systemRootsCandidates() == expected);
+
+        // PUT BACK WHAT WAS THERE, on the failing path too: setting them
+        // to "" afterwards is not the prior state, and a failed assertion
+        // between the two would have left the decoy in the environment
+        // for every later case in this binary
+        //  ... and the saving uses getenv, not plat::env, because
+        // plat::env answers an UNSET variable and an empty one alike with
+        // empty text: the "was it there?" branch below was dead with it
+        const auto decoy = (folder / "decoy.pem").gen();
+        const auto was = [](const char *name) {
+            const auto *value = std::getenv(name);
+            return value ? Opt<Text>{Text{value}} : Opt<Text>{};
+        };
+        const auto saved = std::vector<std::pair<Text, Opt<Text>>>{
+            {"SSL_CERT_FILE", was("SSL_CERT_FILE")},
+            {"CURL_CA_BUNDLE", was("CURL_CA_BUNDLE")}};
+        //  ... and one that was UNSET is put back unset, which an empty
+        // string is not: on Linux an empty SSL_CERT_FILE is a value, and
+        // a value is what OpenSSL would then read
+        util::Guard restore{[] {}, [&] {
+                                for (const auto &[name, was] : saved) {
+                                    if (was) {
+                                        plat::setEnv(name, *was);
+                                        continue;
+                                    }
+#if ROCKETRIDE_PLAT_WIN
+                                    ::SetEnvironmentVariableA(name.c_str(),
+                                                              nullptr);
+#else
+                                    ::unsetenv(name.c_str());
+#endif
+                                }
+                            }};
+        for (const auto &[name, was] : saved) plat::setEnv(name, decoy);
+        REQUIRE(egress::systemRootsCandidates() == expected);
     }
 }

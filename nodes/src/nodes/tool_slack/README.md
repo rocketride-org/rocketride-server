@@ -43,7 +43,7 @@ Use this mode when the agent needs channel discovery or history. The connection'
 
 ### Incoming Webhook URL
 
-Use a webhook for a fixed-channel, post-only agent. `message_post` ignores its `channel` and `thread_ts` arguments in this mode, because Slack delivers to the webhook's configured channel. The node posts to the webhook directly and uses no connection.
+Use a webhook for a fixed-channel, post-only agent. `message_post` ignores its `channel` and `thread_ts` arguments in this mode, because Slack delivers to the webhook's configured channel. The node posts to the webhook directly and uses no connection. Because the URL itself is the secret, the post goes through the node's own HTTP client: it reads no proxy setting (`HTTPS_PROXY`, `HTTP_PROXY`) or certificate setting from the engine's environment, keeps no cookie and follows no redirect.
 
 ## Authentication
 
@@ -78,7 +78,7 @@ Channel arguments may be IDs such as `C0123ABCDEF` or names such as `#general`. 
 
 ## Dependencies
 
-- `slack_sdk` `>=3.27.0,<4.0.0`
+- `httpx`
 
 ## Source
 

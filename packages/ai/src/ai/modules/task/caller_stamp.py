@@ -60,7 +60,7 @@ narrowed, 2026-11-12).
 """
 
 import copy
-from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple
 
 from .types import TaskError
 
@@ -110,6 +110,52 @@ def carries_config(subcommand: Optional[str], pipe_id: Any) -> bool:
 
 #: The ``conn_id`` prefix of a connection the server itself made.
 INTERNAL_CONN_PREFIX = 'internal:'
+
+
+# ==== The caller =================================================================
+
+
+def caller_identity(account_info: Any) -> Tuple[str, str, str]:
+    """
+    Who a data frame is from, as an open pipe compares it: the ACCOUNT, never the connection.
+
+    A pipe answers only the caller who opened it (``OpenPipe.opener``), and
+    "the same caller" is this value, read from the frame's authenticated
+    account and from nothing the client sent:
+
+    - a person: their user id and the org they act in. A person who
+      reconnects (a new socket, signed in again as the same user in the same
+      org) is the same caller, and their pipe answers the new connection; the
+      same user acting in another org is another caller;
+    - a principal with no user (the unattended identity a schedule or a
+      run-now runs under, ``task_server_facade``): the org and the team the
+      identity carries, its only fields;
+    - a server subsystem (``RequestContext.internal``): its ``internal:<name>``
+      user id, so one subsystem is never another.
+
+    A key or token is not part of it: an API key and a session of the same
+    user in the same org are the same caller, and a refreshed token is too.
+
+    Args:
+        account_info: The frame's account (the handler's session snapshot).
+
+    Returns:
+        ``(userId, orgId, team)``: the team is the account's home team for a
+        principal with no user, and ``''`` for a person (whose home team may
+        change between sign-ins without making them anyone else).
+    """
+    from ai.account.models import home_team
+
+    # Step 1: the user and the org the account acts in, each '' when absent
+    user = str(getattr(account_info, 'userId', '') or '')
+    organization = getattr(account_info, 'organization', None) or {}
+    if isinstance(organization, dict):
+        org = str(organization.get('id') or '')
+    else:
+        org = str(getattr(organization, 'id', '') or '')
+    # Step 2: a principal with no user is told apart by the team it runs for
+    team = '' if user or account_info is None else str(home_team(account_info) or '')
+    return (user, org, team)
 
 
 # ==== The stamp ==================================================================

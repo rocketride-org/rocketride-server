@@ -9,11 +9,7 @@
 	"prefix": "hotdata",
 	"icon": "hotdata.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/db_hotdata",
-	"description": [
-		"Gives each caller a scratch Hotdata database of their own, kept across their requests until shortly before its lifetime ends, or attaches to an existing one every caller shares.",
-		"Lets agents inspect its live schema and execute read-only SQL; Hotdata deletes a scratch database when its lifetime ends, and an attached one is left in place.",
-		"The API key and workspace are the node's Hotdata connection's (Agent Connections), which the node fetches when the pipeline starts."
-	],
+	"description": ["Gives each caller a scratch Hotdata database of their own, kept across their requests until shortly before its lifetime ends, or attaches to an existing one every caller shares.", "Lets agents inspect its live schema and execute read-only SQL; Hotdata deletes a scratch database when its lifetime ends, and an attached one is left in place.", "The API key and workspace are the node's Hotdata connection's (Agent Connections), which the node fetches when the pipeline starts."],
 	"tile": [],
 	"lanes": {
 		"answers": [],
@@ -32,6 +28,31 @@
 	//		(see "credentials"), never its config.
 	//
 	"propertyDefinitions": {
+		"hotdata.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
+		"hotdata.workspace": {
+			"type": "string",
+			"title": "Workspace ID",
+			"description": "The Hotdata workspace this connection works in. The node sends it with the key on every request, so the key reaches this workspace only; a key that serves two workspaces is two connections.",
+			"required": true
+		},
+		"hotdata.customEndpoint": {
+			"type": "string",
+			"title": "Custom endpoint (optional)",
+			"description": "The provider's API at another address: a self-hosted or private deployment, a regional endpoint, or an emulator, such as https://api.example.internal. Empty, the provider's usual endpoint. The connection's key is sent there.",
+			"format": "url"
+		},
+		"hotdata.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the Hotdata API's own certificate, for a Hotdata environment behind a private CA (its address set as the Custom endpoint). It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
+			"format": "textarea"
+		},
 		"hotdata.database_id": {
 			"type": "string",
 			"title": "Existing database ID",
@@ -127,19 +148,7 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": [
-		"type",
-		"hotdata.database_id",
-		"hotdata.ttl",
-		"hotdata.table",
-		"hotdata.db_description",
-		"hotdata.max_attempts",
-		"hotdata.max_execute_rows",
-		"hotdata.allow_execute",
-		"hotdata.allow_destructive_load",
-		"hotdata.job_timeout_secs",
-		"hotdata.async_after_ms"
-	],
+	"properties": ["type", "hotdata.database_id", "hotdata.ttl", "hotdata.table", "hotdata.db_description", "hotdata.max_attempts", "hotdata.max_execute_rows", "hotdata.allow_execute", "hotdata.allow_destructive_load", "hotdata.job_timeout_secs", "hotdata.async_after_ms"],
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "connection" is
@@ -164,17 +173,15 @@
 	},
 	//
 	// Optional:
-	//		The connection this node reaches Hotdata with: a keyring
-	//		connection of the shared "hotdata" type (core/services.credentials.json),
-	//		which holds the API key, the workspace and, for one of Hotdata's
-	//		alternate environments, its address (Custom endpoint) and a private
-	//		CA. The node's config names none and holds no key: each level (a
-	//		person, a team, the workspace) chooses a connection for the node,
-	//		and the node fetches its key when the pipeline starts.
-	//		The type has no scopes: every SQL statement can name any table of
-	//		the workspace, so a scope on the table would bound nothing.
+	//     The fields of this node's own hotdata connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('hotdata')
 	//
-	"credentials": { "type": "hotdata" },
+	"credentials": {
+		"type": "hotdata",
+		"label": "Hotdata",
+		"description": "The Hotdata API, with an API key and the workspace it works in.",
+		"properties": ["hotdata.apikey", "hotdata.workspace", "hotdata.customEndpoint", "hotdata.caCertificate"]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",

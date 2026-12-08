@@ -54,7 +54,7 @@ from ai.egress.credentials_file import (
     StoredAccount,
 )
 from ai.egress.keyring import ScopeEdit
-from ai.egress.rules import target_refusal
+from ai.common.scopes import target_refusal
 
 KEY = 'sk-live-0123456789-THIS-IS-THE-SECRET'  # gitleaks:allow (a fixture: the tests prove it never reaches the disk)
 

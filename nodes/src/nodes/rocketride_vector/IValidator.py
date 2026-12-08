@@ -25,116 +25,96 @@
 RocketRide cloud vector store save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), and the semantic check is the table name rule,
-the scope / target check and, inside a task, a fast read-only probe of the
-delivered tenant database. psycopg2 is imported inside the probe so this
-module stays import-light.
+resolver (``self.config``), and the semantic checks are the table name rule
+and the scope word. Nothing here connects anywhere: the node reaches its
+database only through the instance's vector door (``self.vector``), which a
+validator has no instance for, so the first door call of a run is where an
+unreachable or refused database is reported.
+
+The two rules live here, import-light, so the IGlobal and the driver share
+them with the save-time check.
 """
 
-import os
 import re
-from typing import Mapping
+from typing import Any, Mapping, Optional
 
 from rocketlib import IValidatorBase, warning
 
-from ai.common.rocketride_db import DsnNotDelivered, db_target, resolve_rocketride_dsn
+from ai.common.door_scope_words import OLD_SCOPES as _OLD_SCOPES
+from ai.common.door_scope_words import SCOPE_WORD
 
-# Valid unquoted PostgreSQL identifier: letter/underscore start, alphanumeric/underscore body, max 63 chars
+# Valid unquoted PostgreSQL identifier: letter/underscore start, alphanumeric/underscore body, max 63 chars.
+# The collection names a table in the scope's database (C10: the names it had before the doors, unchanged).
 VALID_TABLE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]{0,62}$')
 
 
-def probe_connection(config: Mapping) -> None:
+def table_problem(collection: Any) -> Optional[str]:
     """
-    Validate the RocketRide cloud vector store config with fast, read-only probes.
-
-    - Enforce a safe unquoted identifier for the table (collection).
-    - Check scope / target. Outside a task no DSN is delivered, so stop
-      there: connectivity is checked when the pipeline runs.
-    - Inside a task, connect with a short timeout, run SELECT 1 and verify
-      pgvector through a ``NULL::vector`` cast.
-
-    Reports problems with ``warning()`` and never raises: the user is still
-    editing the node.
+    Say what is wrong with a table (collection) name, or None when it is valid.
 
     Args:
-        config: The resolved node config (collection, scope, target).
+        collection: The configured or per-call collection name.
+
+    Returns:
+        The sentence to report, or None.
     """
-    try:
-        table = (config['collection'] or '').strip()
-        if not VALID_TABLE.fullmatch(table):
-            warning(
-                'Table name must be <=63 chars; start with letter/underscore; only letters, digits, underscore; '
-                'no spaces or special characters (- . / \\ \' " ` ( ) [ ] { } , ; : * + = | & # @ % ^ ! ? ~ $)'
-            )
-            return
-
-        # No host/user/password fields: read the delivered DSN.
-        try:
-            dsn = resolve_rocketride_dsn(*db_target(config))
-        except DsnNotDelivered:
-            return
-
-        from depends import depends  # type: ignore
-
-        depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
-
-        import psycopg2  # type: ignore
-
-        conn = None
-        try:
-            # Connect quickly; surface auth/host/db errors
-            conn = psycopg2.connect(dsn, connect_timeout=3)
-            with conn.cursor() as cur:
-                cur.execute('SELECT 1')
-                # Explicit type check - surfaces the provider error if pgvector is not installed
-                cur.execute('SELECT NULL::vector')
-                cur.fetchone()
-        finally:
-            try:
-                if conn is not None:
-                    conn.close()
-            except Exception:
-                pass
-    except Exception as e:
-        warning(_format_error(e))
+    table = (collection or '').strip() if isinstance(collection, str) else ''
+    if VALID_TABLE.fullmatch(table):
+        return None
+    return (
+        'Table name must be <=63 chars; start with letter/underscore; only letters, digits, underscore; '
+        'no spaces or special characters (- . / \\ \' " ` ( ) [ ] { } , ; : * + = | & # @ % ^ ! ? ~ $)'
+    )
 
 
-def _format_error(e: Exception) -> str:
-    """Concise error string for psycopg2 exceptions.
-
-    psycopg2 errors carry SQL fragment + caret context on subsequent lines
-    that are noisy in an LLM transcript, so we keep only the first line of
-    the message. Anything else (including the case where ``psycopg2`` is
-    not installed) falls back to ``str(e).strip()``.
+def scope_problem(scope: Any) -> Optional[str]:
     """
-    try:
-        from psycopg2 import OperationalError, ProgrammingError  # type: ignore
-        import socket
+    Say what is wrong with a scope value, or None when it is one of the resolver's words.
 
-        if isinstance(e, (OperationalError, ProgrammingError, socket.timeout)):
-            msg = str(e).strip()
-            return msg.splitlines()[0] if msg else msg
-    except Exception:
-        pass
-    return str(e).strip()
+    Args:
+        scope: The configured ``scope`` (None is read as the empty word).
+
+    Returns:
+        The sentence to report, naming the new spelling for an old value, or None.
+    """
+    word = '' if scope is None else scope
+    if isinstance(word, str) and SCOPE_WORD.fullmatch(word):
+        return None
+    shown = word.strip().lower() if isinstance(word, str) else ''
+    if shown in _OLD_SCOPES:
+        return (
+            f'Database {word!r} is the old spelling, from before the vector door: use {_OLD_SCOPES[shown]}. '
+            'The words are @org (the organization), @team (your default team), @me (your own), @<team name> and '
+            '=team/<team id>; an empty scope is read as @org.'
+        )
+    return (
+        'Database must be @org (the organization), @team (your default team), @me (your own), '
+        '@<team name> (a team you are a member of) or =team/<team id> (a team by its id); an empty scope is '
+        'read as @org. Another identity (=user/..., =org/...), a path, @spec, @public and @user are not '
+        'database scopes.'
+    )
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the table, scope and connectivity probe."""
+    """Schema check through the resolver, then the table name and the scope word."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, probe the tenant database.
+        Validate the stored config: the schema, the table name and the scope word.
+
+        Both semantic checks are static (nothing connects), so they run with
+        ``syntaxOnly`` too. A problem is reported with ``warning()``, never
+        raised: the user is still editing the node.
 
         Args:
-            syntaxOnly (bool): True checks the shape only; no network.
+            syntaxOnly (bool): True checks the shape only; the checks here have no network part.
 
         Raises:
             ConfigError: The stored configuration does not fit the schema.
         """
         # The stored values, parameters included: a save-time check reads what
         # the form holds (the collection a call may override is one of them)
-        config = self._resolved()
-        if syntaxOnly:
-            return
-        probe_connection(config)
+        config: Mapping = self._resolved()
+        for problem in (table_problem(config['collection']), scope_problem(config['scope'])):
+            if problem is not None:
+                warning(problem)

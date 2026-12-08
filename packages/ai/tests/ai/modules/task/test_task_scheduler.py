@@ -179,6 +179,9 @@ class TestStartRun:
         assert (attribution.rung, attribution.owner_kind, attribution.owner_id) == ('team', 'team', 'team-1')
         assert (attribution.org_id, attribution.user_id, attribution.team_id) == ('org-1', '', 'team-1')
         assert kwargs['trigger'] == 'schedule'
+        # No person's session rides it either: a credential refusal of a scheduled run is told to no one, so it
+        # names no connection (test_credentials: a run through the trusted dispatch with no caller account)
+        assert kwargs.get('caller_account') is None
         # Execution settings ride the dispatch; unset trace defaults to FULL.
         assert kwargs['trace_level'] == 'full'
         assert kwargs['debug_out'] is False

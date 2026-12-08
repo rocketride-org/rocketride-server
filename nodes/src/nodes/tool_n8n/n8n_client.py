@@ -49,13 +49,14 @@ import os
 import ssl
 import time
 from datetime import datetime, timezone
-from http.cookiejar import DefaultCookiePolicy
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
 import certifi
 import requests
 from requests.adapters import HTTPAdapter
+
+from ai.common.utils import no_cookie_session
 
 API_PREFIX = '/api/v1'
 DEFAULT_TIMEOUT = 30
@@ -118,9 +119,8 @@ def open_http_session() -> requests.Session:
     call for the next, as the per-call requests it replaces did not. The owner
     closes it when the pipeline ends.
     """
-    http = requests.Session()
+    http = no_cookie_session()
     http.trust_env = False
-    http.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
     http.mount('https://', SystemTrustAdapter())
     return http
 

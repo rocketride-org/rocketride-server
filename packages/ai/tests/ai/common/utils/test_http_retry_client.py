@@ -4,16 +4,16 @@
 # =============================================================================
 
 """
-``post_with_retry`` / ``get_with_retry`` with a ``client``: the egress proxy's httpx client.
+``post_with_retry`` / ``get_with_retry`` with a ``client``: a node's own httpx client.
 
-A node that reaches its provider through the egress proxy passes the
-``httpx.Client`` that ``ai.egress.client.http_client`` builds on its
-connection. These tests send through such a client on an
+A node passes the ``httpx.Client`` it builds on its connection (its base URL
+at the provider). These tests send through such a client on an
 ``httpx.MockTransport`` (the stand-in upstream) and check the policy the
 requests path has: four attempts, retrying 429, 5xx, timeouts and connection
 errors, giving up after the fourth with the last error, never retrying
 another 4xx; each attempt sent with the caller's timeout (httpx's
-``extensions['timeout']``); and the request carrying the proxy's hooks. One
+``extensions['timeout']``); a redirect followed only while it stays on the
+client's own origin and path, since the client holds the provider's key. One
 test pins that without a client the requests path sends exactly what it
 always sent.
 """
@@ -29,18 +29,15 @@ import pytest
 
 import ai.common.utils.http_retry as hr
 from ai.common.utils import get_with_retry, post_with_retry
-from ai.egress.client import Credential, http_client, shared_ssl_context
-from ai.egress.http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
 
-#: The connection's URL at the proxy (the type's name, no clientBase).
+#: The connection's base URL: the provider's API under a path of its own.
 _BASE = 'http://127.0.0.1:7480/h/tavily'
-
-#: The label and the engine's token the client's hooks add. Neither is a secret.
-_LABEL = '0123456789abcdef0123456789abcdef~tool_1~'
-_TOKEN = 'engine-token-for-tests'
 
 #: httpx's form of a 30-second timeout, as each attempt is sent with it.
 _THIRTY = {'connect': 30, 'read': 30, 'write': 30, 'pool': 30}
+
+#: The provider's key, as the node's client holds it: a default header on every request it builds (a dummy).
+_AUTH = 'Bearer dummy-provider-key'
 
 
 class _Upstream:
@@ -68,10 +65,9 @@ class _Upstream:
         return [request.extensions['timeout'] for request in self.requests]
 
 
-def _client(upstream: _Upstream) -> httpx.Client:
-    """The proxy's client for a connection, on the stand-in upstream."""
-    credential = Credential(url=_BASE, key=_LABEL, verify=shared_ssl_context(), token=_TOKEN)
-    return http_client(credential, transport=httpx.MockTransport(upstream))
+def _client(upstream) -> httpx.Client:
+    """A node's client for its connection, holding the provider's key, on the stand-in upstream."""
+    return httpx.Client(base_url=_BASE, headers={'authorization': _AUTH}, transport=httpx.MockTransport(upstream))
 
 
 def _post(upstream: _Upstream, **kwargs):
@@ -169,9 +165,8 @@ def _redirecting(location: str, status: int = 302):
 
 
 def _send(upstream, send: str = 'post', follow: bool = False):
-    """``/search`` through the proxy's client on ``upstream``: a JSON POST or a GET with a query."""
-    credential = Credential(url=_BASE, key=_LABEL, verify=shared_ssl_context(), token=_TOKEN)
-    with http_client(credential, transport=httpx.MockTransport(upstream)) as client:
+    """``/search`` through the client on ``upstream``: a JSON POST or a GET with a query."""
+    with _client(upstream) as client:
         client.follow_redirects = follow
         if send == 'post':
             return post_with_retry(
@@ -187,38 +182,39 @@ def _send(upstream, send: str = 'post', follow: bool = False):
 @pytest.mark.parametrize(
     'location',
     [
-        # The proxy's rewrite of a redirect on the connection's origin (an absolute URL on it)
+        # A redirect on the connection's origin, as an absolute URL on it
         f'{_BASE}/search/',
-        # Its rewrite of a path on the upstream's root
+        # A path from the origin's root, under the base URL's path
         '/h/tavily/search/',
-        # A path relative to the request, which already resolves under the type's prefix
+        # A path relative to the request, which already resolves under the base URL's path
         'search/',
     ],
-    ids=['absolute', 'proxy-path', 'relative'],
+    ids=['absolute', 'base-path', 'relative'],
 )
 @pytest.mark.parametrize('send', ['post', 'get'])
-def test_a_redirect_on_the_connections_own_path_is_followed_through_the_proxy(location, send):
+def test_a_redirect_on_the_connections_own_path_is_followed(location, send):
     upstream, seen = _redirecting(location)
     resp = _send(upstream, send)
 
     assert resp.status_code == 200 and resp.json() == {'at': '/h/tavily/search/'}
     assert [str(request.url) for request in seen][1] == f'{_BASE}/search/'
-    # The hop is the proxy's: it carries the proxy's hooks and the caller's timeout
-    assert seen[1].headers[CREDENTIAL_HEADER] == _LABEL and seen[1].headers[ENGINE_HEADER] == _TOKEN
+    # The hop carries the caller's timeout
     assert seen[1].extensions['timeout'] == _THIRTY
+    # And the client's key: the hop is built through the client, so the provider still authenticates it
+    assert [request.headers.get('authorization') for request in seen] == [_AUTH, _AUTH]
 
 
 @pytest.mark.parametrize(
     'location',
     [
-        # Another origin: following it would leave the proxy
+        # Another origin: following it would take the client's key off its connection
         'https://elsewhere.example/search',
         'http://127.0.0.1:7481/h/tavily/search/',
         'https://127.0.0.1:7480/h/tavily/search/',
         '//elsewhere.example/h/tavily/search',
-        # The proxy's origin with userinfo: another origin
+        # The connection's origin with userinfo: another origin
         'http://user@127.0.0.1:7480/h/tavily/search/',
-        # The proxy, but another connection's path, or none
+        # The connection's origin, but outside its base URL's path, or with none
         '/h/exa/search',
         'http://127.0.0.1:7480/search',
         '../exa/search',
@@ -462,7 +458,7 @@ def test_a_307_is_not_followed_when_it_would_send_a_file_part_again_that_cannot_
 @pytest.mark.parametrize('part', [lambda: b'hello', lambda: io.BytesIO(b'hello')], ids=['bytes', 'seekable'])
 @pytest.mark.parametrize('mapping', [dict, collections.UserDict], ids=['dict', 'UserDict'])
 def test_a_307_sends_a_bytes_or_seekable_file_part_again_whole(status, part, mapping):
-    # CodeRabbit #3741 round 4: any mapping of name to part replays, not only a dict
+    # Any mapping of name to part replays, not only a dict
     upstream, seen = _redirecting('/h/tavily/next', status)
     with _client(upstream) as client:
         post_with_retry('/search', files=mapping({'file': ('a.bin', part())}), base_delay=0, client=client)
@@ -491,15 +487,14 @@ def test_each_attempt_carries_the_callers_own_timeout():
     assert upstream.timeouts == [{'connect': 120, 'read': 120, 'write': 120, 'pool': 120}] * 2
 
 
-def test_the_post_goes_under_the_connections_url_with_the_proxys_hooks_and_the_callers_headers():
+def test_the_post_goes_under_the_connections_url_with_the_clients_key_and_the_callers_headers():
     upstream = _Upstream(200)
     _post(upstream, headers={'x-api-version': '2025-11-01'})
 
     (request,) = upstream.requests
     assert request.method == 'POST'
     assert str(request.url) == f'{_BASE}/search'
-    assert request.headers[CREDENTIAL_HEADER] == _LABEL
-    assert request.headers[ENGINE_HEADER] == _TOKEN
+    assert request.headers['authorization'] == _AUTH
     assert request.headers['x-api-version'] == '2025-11-01'
     assert jsonlib.loads(request.content) == {'query': 'q'}
 
@@ -536,7 +531,6 @@ def test_a_get_goes_through_the_client_with_its_query_under_the_same_policy():
     assert resp.json() == {'attempt': 3}
     assert [request.method for request in upstream.requests] == ['GET'] * 3
     assert str(upstream.requests[0].url) == f'{_BASE}/status?id=x+1'
-    assert upstream.requests[0].headers[CREDENTIAL_HEADER] == _LABEL
     assert upstream.timeouts == [_THIRTY] * 3
 
 

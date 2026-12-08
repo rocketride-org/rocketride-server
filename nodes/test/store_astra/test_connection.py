@@ -189,7 +189,11 @@ def _begun_on_real_astrapy(monkeypatch):
 
 def test_the_service_declares_an_astra_credential_scoped_by_its_collection_per_call():
     """The collection is per call: the node is granted every collection its connection lists."""
-    assert _service()['credentials'] == {'type': 'astra', 'scopes': [{'field': 'collection', 'perCall': True}]}
+    assert {k: v for k, v in _service()['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'astra',
+        'properties': ['astra.url', 'astra.applicationToken', 'astra.scopes'],
+        'scopes': [{'field': 'collection', 'perCall': True}],
+    }
 
 
 def test_the_node_holds_no_endpoint_or_token_of_its_own():
@@ -255,9 +259,14 @@ def test_the_clients_astrapy_builds_are_held_to_the_connection_before_a_handle_i
         assert when_opened['httpx'] is not own_httpx, 'the handle was opened before its client was held to anything'
         held = astrapy.utils.api_commander.httpx
         held.Client(verify='the-context')
-        assert own_httpx.Client.call_args.kwargs == {'verify': 'the-context', 'trust_env': False}
+        sent = dict(own_httpx.Client.call_args.kwargs)
+        # The store a client the caller shares keeps none with; its policy admits no domain
+        assert sent.pop('cookies')._policy.allowed_domains() == ()
+        assert sent == {'verify': 'the-context', 'trust_env': False}
         held.AsyncClient()
-        assert own_httpx.AsyncClient.call_args.kwargs == {'trust_env': False}
+        asynchronous = dict(own_httpx.AsyncClient.call_args.kwargs)
+        assert asynchronous.pop('cookies')._policy.allowed_domains() == ()
+        assert asynchronous == {'trust_env': False}
         # Everything else about httpx is httpx's own
         assert held.URL is own_httpx.URL
 

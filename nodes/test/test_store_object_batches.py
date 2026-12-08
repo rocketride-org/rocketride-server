@@ -251,8 +251,47 @@ def _postgres(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
     return store, log
 
 
+class _VectorDoor:
+    """A vector door stand-in whose ``upsert`` applies the server backend's rule and logs into a ``_Log``.
+
+    rocketride_vector sends each batch whole to one ``upsert``; the server's
+    backend replaces the objects whose chunk 0 the batch holds, in batch order,
+    and adds the rest. Logging the delete that rule implies keeps the tests below
+    the same for this node as for the drivers that send their own deletes.
+    """
+
+    def __init__(self, log: _Log) -> None:
+        """Log into ``log``.
+
+        Args:
+            log: Receives the implied deletes and the stored chunks.
+        """
+        self.log = log
+        self.upserts: list[list[dict]] = []
+
+    def upsert(self, collection: str, chunks: list[dict]) -> dict:
+        """Replace the objects whose chunk 0 the batch holds, then store every chunk.
+
+        Args:
+            collection: The collection name.
+            chunks: The door's chunk dicts.
+
+        Returns:
+            ``{'written': n}``, as the door answers.
+        """
+        self.upserts.append(chunks)
+        replaced = list(dict.fromkeys(chunk['objectId'] for chunk in chunks if chunk['chunkId'] == 0))
+        if replaced:
+            self.log.delete(replaced)
+        self.log.stored.extend((chunk['objectId'], chunk['chunkId']) for chunk in chunks)
+        return {'written': len(chunks)}
+
+
 def _rocketride_vector(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
-    """Build a rocketride_vector store whose transaction's statements are logged.
+    """Build a rocketride_vector store on a vector door whose upserts are logged.
+
+    The node has no client library to stub: its Store calls the instance's
+    vector door, stood in here.
 
     Args:
         monkeypatch: Restores ``sys.modules`` after the test.
@@ -260,22 +299,10 @@ def _rocketride_vector(monkeypatch: pytest.MonkeyPatch) -> tuple[object, _Log]:
     Returns:
         The store and its log.
     """
-    module = _load_driver(
-        monkeypatch,
-        'rocketride_vector',
-        'rocketride_vector',
-        ('psycopg2', 'pgvector', 'pgvector.psycopg2'),
-        with_iglobal=True,
-    )
+    module = _load_driver(monkeypatch, 'rocketride_vector', 'rocketride_vector', ())
     log = _Log()
-    store = module.Store.__new__(module.Store)
-    store.collection = 'test'
-
-    def transaction() -> contextlib.AbstractContextManager[_Cursor]:
-        """Open a transaction whose cursor logs into ``log``."""
-        return contextlib.nullcontext(_Cursor(log))
-
-    store._transaction = transaction
+    settings = {'collection': 'test', 'score': 0.5, 'similarity': 'cosine', 'hnsw_m': 16, 'hnsw_ef_construction': 64}
+    store = module.Store(_VectorDoor(log), settings)
     return store, log
 
 

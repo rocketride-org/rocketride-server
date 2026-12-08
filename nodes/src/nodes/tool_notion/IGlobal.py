@@ -47,9 +47,15 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self) -> None:
         """Fetch the node's Notion connection and build the control's HTTP client from its secret."""
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         creds = self.server.credentials('notion')
         self.client = httpx.Client(
-            trust_env=False, base_url=NOTION_API_URL, headers={'Authorization': f'Bearer {creds.fields["apikey"]}'}
+            trust_env=False,
+            cookies=no_cookies(),
+            base_url=NOTION_API_URL,
+            headers={'Authorization': f'Bearer {creds.fields["apikey"]}'},
         )
 
     def endGlobal(self) -> None:

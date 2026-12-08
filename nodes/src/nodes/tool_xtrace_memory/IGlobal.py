@@ -41,6 +41,9 @@ class IGlobal(IGlobalBase):
             ConfigError: The stored config does not fit the schema (an ingest
                 timeout or recall limit out of range, a recall mode not listed).
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         # The resolved config, read first and only for its check: a stored value
         # off the schema stops the node at start, as it did before the connection
         self.config
@@ -52,6 +55,7 @@ class IGlobal(IGlobalBase):
         base_url = fields.get('customEndpoint') or XTRACE_REGIONS[fields.get('region') or 'production']
         self.client = httpx.Client(
             trust_env=False,
+            cookies=no_cookies(),
             base_url=base_url.rstrip('/'),
             headers={'x-api-key': fields['apikey'], 'X-Org-Id': fields['orgId']},
         )
