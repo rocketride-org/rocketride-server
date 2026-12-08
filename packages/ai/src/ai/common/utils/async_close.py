@@ -42,7 +42,9 @@ chat's ``close()``, an ``endGlobal``), and an async client closes only with
 
 A client nothing has sent on holds no connection, and its close only marks it
 closed. A failed close (a connection opened on an event loop that has since
-closed) is logged and not raised: the node's other clients still close.
+closed) is logged and not raised: the node's other clients still close. The
+log names the error's type only, never its text, which can carry a host or a
+key.
 """
 
 import asyncio
@@ -82,7 +84,8 @@ def close_async_client(client: Any) -> None:
     try:
         loop.run_until_complete(client.aclose())
     except Exception as e:
-        warning(f'Closing an async HTTP client failed: {type(e).__name__}: {e}')
+        # The type alone: the error's text can be a provider's, naming a host or a key
+        warning(f'Closing an async HTTP client failed: {type(e).__name__}')
     finally:
         try:
             loop.run_until_complete(loop.shutdown_asyncgens())

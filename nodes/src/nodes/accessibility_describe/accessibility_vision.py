@@ -124,8 +124,9 @@ class Chat(ChatBase):
         try:
             self._client = genai.Client(api_key=apikey, vertexai=False, http_options=HTTP_OPTIONS)
         except Exception as e:
-            # The SDK's text, sanitized: it is shown to the caller and logged
-            raise ValueError(f'Failed to initialize Google AI client: {sanitize_provider_message(str(e))}') from e
+            # The SDK's text, sanitized: it is shown to the caller and logged. Not chained,
+            # so no traceback shows the SDK's raw error
+            raise ValueError(f'Failed to initialize Google AI client: {sanitize_provider_message(str(e))}') from None
 
         self._modelTotalTokens = config.modelTotalTokens
 
@@ -248,5 +249,6 @@ class Chat(ChatBase):
                     continue
                 break
 
+        # Not chained: the sanitized sentence is the whole error, and no traceback shows the SDK's raw one
         user_friendly_error = self._format_user_error(str(last_error))
-        raise AccessibilityVisionError(user_friendly_error) from last_error
+        raise AccessibilityVisionError(user_friendly_error) from None

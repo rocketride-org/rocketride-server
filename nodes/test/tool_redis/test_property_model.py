@@ -162,6 +162,40 @@ def test_a_key_prefix_the_node_refuses_fails_the_start(monkeypatch):
         control_for(monkeypatch, {'key_prefix': 'bad*:'})
 
 
+def test_an_empty_key_prefix_fails_the_start_rather_than_take_the_whole_keyspace(monkeypatch):
+    """An empty namespace is refused at start by the node's own rule, not read as the default or as every key; no pool is built."""
+    built = []
+    monkeypatch.setattr(global_module, 'create_client', lambda settings: built.append(settings))
+    control = IGlobal()
+    control.glb = SimpleNamespace(connConfig={'key_prefix': ''}, logicalType='tool_redis', id='redis_1')
+    with pytest.raises(RedisNodeError, match='key_prefix must be'):
+        control.beginGlobal()
+    assert built == [], 'a pool was built for a namespace the node refuses'
+
+
+@pytest.mark.parametrize('value', ['true', 'True', 1, 'yes'])
+def test_a_write_gate_that_is_not_a_boolean_keeps_writes_off(monkeypatch, value):
+    """Only the boolean true turns writes on: a string or a number handed back by the config leaves them off."""
+
+    class _Scope:
+        def __init__(self, view):
+            self._view = view
+
+        def __getitem__(self, key):
+            return value if key == 'allow_writes' else self._view[key]
+
+        def __contains__(self, key):
+            return key == 'allow_writes' or key in self._view
+
+        def get(self, key, default=None):
+            return value if key == 'allow_writes' else self._view.get(key, default)
+
+    real = IGlobal.config
+    monkeypatch.setattr(IGlobal, 'config', property(lambda self: _Scope(real.fget(self))))
+    control, _ = control_for(monkeypatch, {})
+    assert control.allow_writes is False
+
+
 # -- IInstance: each call's store from the control's scope and the call's limits --
 
 
