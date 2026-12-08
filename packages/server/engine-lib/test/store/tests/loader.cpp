@@ -332,6 +332,22 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
     // Nothing reached the endpoint through the attempt
     REQUIRE(jobConfig["nested"]["inner"].asString() == "second");
 
+    // AN ARRAY CHILD IS STILL AN ARRAY, and an empty one too. The first
+    // version of the snapshot built the copy through the class's Python
+    // constructors, where there is no list constructor at all: py::list
+    // converted to py::dict, so dict(list) ran in Python - it RAISED for
+    // this list of objects, and turned an empty list into an empty OBJECT.
+    // Both shapes are asserted because the two failed differently, and the
+    // empty one failed silently
+    py::object listChild = handle.attr("jobConfig").attr("__getitem__")("list");
+    REQUIRE(py::isinstance<py::list>(listChild.attr("toDict")()));
+    REQUIRE(py::len(listChild) == 1);
+
+    loader.endpoint()->config.jobConfig["empty"] = json::Value(json::arrayValue);
+    REQUIRE(py::isinstance<py::list>(handle.attr("jobConfig")
+                                         .attr("__getitem__")("empty")
+                                         .attr("toDict")()));
+
     // An item taken out of an ITERATION is a snapshot as well. __iter__ keeps
     // the value alive while the ITERATOR lives, which says nothing about an
     // item kept past the loop - so the item owns its own copy too

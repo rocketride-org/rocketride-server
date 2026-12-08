@@ -29,22 +29,29 @@ namespace py = pybind11;
 ///     Builds an owning, snapshot-marked IJson for a CHILD of a snapshot.
 ///     See the declaration in IJson.hpp for why a child needs one.
 ///
-///     Built through the class's own Python constructor from a plain Python
-///     value, which is the one constructor that owns what it holds. It is
-///     done this way rather than with py::cast of a C++ temporary because
-///     IJson's copy constructor keeps the SAME raw pointer - casting a
+///     Built by the DEFAULT constructor, which is the one that owns its
+///     value (m_pjson points at m_value), and the value is then copied into
+///     that storage directly. Not with py::cast of a C++ temporary, because
+///     IJson's copy constructor keeps the SAME raw pointer and casting a
 ///     temporary would leave the new instance pointing into the dead
-///     temporary, which is the exact fault being fixed.
+///     temporary - the exact fault being fixed.
 ///
-///     toDictRecurse is used rather than toDict so an ARRAY child comes
-///     back as a list: toDict declares py::dict and would have to convert
+///     And NOT through the class's Python constructors from a converted
+///     Python value, which was the first version of this and was wrong for
+///     an array. There is no IJson(py::list): py::init<py::list>() compiles
+///     only because py::list converts to py::dict, and that conversion runs
+///     dict(list) in Python - which raises for a list of objects and turns
+///     an empty list into an empty OBJECT. Copying the json::Value needs no
+///     conversion, so an array stays an array; as a bonus every value keeps
+///     its exact json type, where a round trip through Python turned a whole
+///     real into an integer
 //-------------------------------------------------------------
 py::object snapshotChild(const json::Value &val) noexcept(false) {
-    IJson source(val);
-    const py::object asPython = source.toDictRecurse(source.getJsonValue());
+    py::object copy = py::type::of<IJson>()();
 
-    py::object copy = py::type::of<IJson>()(asPython);
-    copy.cast<IJson &>().m_snapshot = true;
+    IJson &snapshot = copy.cast<IJson &>();
+    snapshot.m_value = val;
+    snapshot.m_snapshot = true;
     return copy;
 }
 
