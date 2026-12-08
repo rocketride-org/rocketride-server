@@ -29,6 +29,8 @@ stand-in through the real ``keyring_backend``, and another caller's row comes fr
 node's declaration is stood in except where a case reads a real service's.
 """
 
+import socket
+import threading
 import uuid
 from types import SimpleNamespace
 
@@ -97,6 +99,44 @@ def keyring(monkeypatch):
     )
     yield backend
     set_keyring_backend(None)
+
+
+class _Resolver:
+    """
+    A name lookup in ``getaddrinfo``'s shape: each name's addresses, a failure for a name it does not know.
+
+    A name answered by a ``threading.Event`` blocks until the event is set, then fails: a lookup that never answers
+    in time. ``asked`` records every ``(name, port)`` looked up.
+    """
+
+    def __init__(self, answers=None):
+        self.answers = dict(answers or {})
+        self.asked = []
+
+    def __call__(self, name, port, type=0):
+        self.asked.append((name, port))
+        answer = self.answers.get(name)
+        if isinstance(answer, threading.Event):
+            answer.wait(10)
+            answer = None
+        if answer is None:
+            raise socket.gaierror(socket.EAI_NONAME, 'not known')
+        return [
+            (socket.AF_INET6 if ':' in address else socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, 0))
+            for address in answer
+        ]
+
+
+@pytest.fixture(autouse=True)
+def resolver(monkeypatch):
+    """Every case's name lookup: a stand-in that knows no name until a case says so; no real DNS is asked."""
+    stand_in = _Resolver()
+    monkeypatch.setattr(node_credentials, '_RESOLVER', stand_in, raising=False)
+    yield stand_in
+    # A lookup left blocking by a case is let go
+    for answer in stand_in.answers.values():
+        if isinstance(answer, threading.Event):
+            answer.set()
 
 
 class _Order:
@@ -609,27 +649,20 @@ async def test_the_controls_own_caller_still_gets_the_row_its_start_chose(keyrin
 # ==== The hosted server's TLS rule for a database login ===========================================
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize('type_name', ['postgres', 'mysql', 'mariadb'])
-@pytest.mark.parametrize(
-    ('hosted', 'stored', 'expected'),
-    [
-        (True, 'disable', 'verify-full'),
-        (True, 'prefer', 'verify-full'),
-        (True, None, 'verify-full'),
-        (False, 'disable', 'disable'),
-        (False, None, None),
-    ],
-)
-async def test_a_login_on_the_hosted_server_is_served_verify_full(
-    keyring, monkeypatch, type_name, hosted, stored, expected
-):
-    """PostgreSQL and the MySQL family read one sslmode field: hosted, it is verify-full; else the row's own."""
+#: Public addresses (a public resolver's), and private ones
+PUBLIC_V4, PUBLIC_V6 = '8.8.8.8', '2001:4860:4860::8888'
+PRIVATE_V4, PRIVATE_V4_OTHER = '10.0.0.7', '192.168.1.2'
+
+
+async def _hosted_login(keyring, monkeypatch, type_name, host, stored, *, hosted=True, port=None):
+    """The ``sslmode`` a ``type_name`` row on ``host`` is served, the server hosted or not."""
     from ai.egress.keyring import AccountRef
     from ai.modules.task import task_engine
 
     monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: hosted)
-    plain = {'host': 'db.example', 'user': 'writer'}
+    plain = {'host': host, 'user': 'writer'}
+    if port is not None:
+        plain['port'] = port
     if stored is not None:
         plain['sslmode'] = stored
     sealed = '{"password": "placeholder-write-password"}'
@@ -638,8 +671,89 @@ async def test_a_login_on_the_hosted_server_is_served_verify_full(
 
     body = await _fetch(_bound(_control('row-p', type_name=type_name)), 'cid-1', type_name=type_name)
 
-    assert body['fields'].get('sslmode') == expected
     assert body['fields']['password'] == 'placeholder-write-password'
+    return body['fields'].get('sslmode')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('type_name', ['postgres', 'mysql', 'mariadb'])
+@pytest.mark.parametrize('stored', ['disable', 'prefer', None])
+async def test_a_login_to_a_public_name_on_the_hosted_server_is_served_verify_full(
+    keyring, monkeypatch, resolver, type_name, stored
+):
+    """PostgreSQL and the MySQL family read one sslmode field: a host on a public address gets verify-full."""
+    resolver.answers['db.example'] = [PUBLIC_V4]
+
+    assert await _hosted_login(keyring, monkeypatch, type_name, 'db.example', stored) == 'verify-full'
+    assert resolver.asked == [('db.example', None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('type_name', ['postgres', 'mysql', 'mariadb'])
+@pytest.mark.parametrize('stored', ['disable', None])
+async def test_a_login_off_the_hosted_server_is_served_as_stored_and_nothing_is_looked_up(
+    keyring, monkeypatch, resolver, type_name, stored
+):
+    resolver.answers['db.example'] = [PUBLIC_V4]
+
+    assert await _hosted_login(keyring, monkeypatch, type_name, 'db.example', stored, hosted=False) == stored
+    assert resolver.asked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('type_name', ['postgres', 'mysql'])
+@pytest.mark.parametrize(
+    ('host', 'answers', 'expected'),
+    [
+        # A private address, as a literal or a name answering only private ones: the connection's own mode
+        ('10.0.0.5', {}, 'disable'),
+        ('db.internal', {'db.internal': [PRIVATE_V4, PRIVATE_V4_OTHER]}, 'disable'),
+        # One public answer among private ones is enough
+        ('db.example', {'db.example': [PRIVATE_V4, PUBLIC_V4]}, 'verify-full'),
+        # A name that does not resolve: taken as public
+        ('nowhere.invalid', {}, 'verify-full'),
+        # A public IPv6 literal, bracketed as the host field writes one, or bare
+        (f'[{PUBLIC_V6}]', {}, 'verify-full'),
+        (PUBLIC_V6, {}, 'verify-full'),
+    ],
+)
+async def test_the_hosted_rule_goes_by_the_hosts_addresses(
+    keyring, monkeypatch, resolver, type_name, host, answers, expected
+):
+    resolver.answers.update(answers)
+
+    assert await _hosted_login(keyring, monkeypatch, type_name, host, 'disable') == expected
+    # A literal address is never looked up
+    if not answers and host != 'nowhere.invalid':
+        assert resolver.asked == []
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_that_does_not_answer_in_time_is_taken_as_public(keyring, monkeypatch, resolver):
+    monkeypatch.setattr(node_credentials, '_LOOKUP_TIMEOUT', 0.05)
+    resolver.answers['slow.example'] = threading.Event()
+
+    assert await _hosted_login(keyring, monkeypatch, 'postgres', 'slow.example', 'disable') == 'verify-full'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('answers', 'expected'),
+    [
+        ({'db1.internal': [PRIVATE_V4], 'db2.example': [PUBLIC_V4]}, 'verify-full'),
+        ({'db1.internal': [PRIVATE_V4], 'db2.example': [PRIVATE_V4_OTHER]}, 'require'),
+    ],
+)
+async def test_every_host_of_a_postgres_host_list_is_judged(keyring, monkeypatch, resolver, answers, expected):
+    """A host list, each with its own port or the connection's: verify-full if any host is public."""
+    resolver.answers.update(answers)
+
+    mode = await _hosted_login(
+        keyring, monkeypatch, 'postgres', 'db1.internal,db2.example:5433,[fd00::5]', 'require', port=5432
+    )
+
+    assert mode == expected
+    assert sorted(resolver.asked) == [('db1.internal', '5432'), ('db2.example', '5433')]
 
 
 @pytest.mark.asyncio

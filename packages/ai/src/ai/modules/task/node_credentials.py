@@ -43,13 +43,18 @@ Nothing in the request is trusted for identity:
    That caller's row is held to the checks the start made of the control's own: it allows every name and target
    the node needs, and lists a target for a per-call node.
 
-On the hosted server a database login type is served ``sslmode`` ``verify-full`` whatever the row says. Each
+On the hosted server a database login type whose host is on a public address, or cannot be resolved, is served
+``sslmode`` ``verify-full`` whatever the row says; one on a private address keeps the row's own mode. Each
 served fetch is logged by its ids and type, never a value. Every refusal is fixed text that quotes no value. The
 reply travels on the data channel only.
 """
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple
+import ipaddress
+import socket
+import threading
+import time
+from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from rocketlib import debug
 
@@ -67,6 +72,16 @@ COMMAND = 'credential.get'
 #: The refusal for a caller with no usable connection for the node: the same whether or not the control's own
 #: caller has one, so it says nothing about another person's rows
 _NO_CONNECTION = ('unavailable', 'the node has no connection of this type in this run')
+
+#: How long, in seconds, the hosted TLS rule waits for a login's host names to resolve: every name is looked up
+#: at once, and one with no answer by then is taken as public
+_LOOKUP_TIMEOUT = 2.0
+
+#: The name lookup, ``socket.getaddrinfo``'s shape: a stand-in in tests
+_RESOLVER = socket.getaddrinfo
+
+#: One resolved or literal address
+_Address = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
 
 
 def _refused(code: str, sentence: str) -> ChannelRefused:
@@ -203,6 +218,95 @@ async def _callers_account(
     return account
 
 
+def _literal(host: str) -> Optional[_Address]:
+    """``host`` as an address when it is one (an IPv6 zone dropped), else None: a name, to be looked up."""
+    try:
+        return ipaddress.ip_address(host.split('%', 1)[0])
+    except ValueError:
+        return None
+
+
+def _lookups(hosts: List[Tuple[str, str]], timeout: float) -> List[Optional[List[_Address]]]:
+    """
+    Every host name's addresses, looked up at once, each in a worker of its own, all within ``timeout``.
+
+    ``getaddrinfo`` takes no timeout, so a lookup still running at the deadline is left to its daemon worker and
+    counted as no answer.
+
+    Args:
+        hosts: ``(name, port)`` pairs; the port is ``''`` where the connection names none.
+        timeout: Seconds to wait for all of them together.
+
+    Returns:
+        For each host, in order, its addresses; None for one that did not resolve, in time or at all.
+    """
+    answers: List[Optional[List[_Address]]] = [None] * len(hosts)
+
+    def look_up(index: int, name: str, port: str) -> None:
+        try:
+            infos = _RESOLVER(name, port or None, type=socket.SOCK_STREAM)
+            addresses = [ipaddress.ip_address(str(info[4][0]).split('%', 1)[0]) for info in infos]
+        except (OSError, UnicodeError, ValueError):
+            return
+        if addresses:
+            answers[index] = addresses
+
+    workers = []
+    for index, (name, port) in enumerate(hosts):
+        worker = threading.Thread(target=look_up, args=(index, name, port), name='credential-get-lookup', daemon=True)
+        worker.start()
+        workers.append(worker)
+    deadline = time.monotonic() + timeout
+    for worker in workers:
+        worker.join(max(0.0, deadline - time.monotonic()))
+    # A worker still running has not answered: its slot is read as None, whatever it writes later
+    return [None if worker.is_alive() else answers[index] for index, worker in enumerate(workers)]
+
+
+def _reaches_a_public_address(fields: Mapping[str, Any]) -> bool:
+    """
+    Whether a database login's host field names a host on a public address, or one whose address is unknown.
+
+    Every host the field names is read as the database nodes read it (``libpq_hosts``: a list of up to eight,
+    each with its own port, an IPv6 address in brackets; MySQL and MariaDB name one). An address is judged by the
+    login rule's own test (``TlsPolicy.mode_for`` on the hosted server). A literal address is not looked up; a
+    name is, within :data:`_LOOKUP_TIMEOUT`. A field naming no host, or a name that does not resolve in time, is
+    taken as public: the stricter mode.
+
+    Args:
+        fields: The row's fields: ``host`` and ``port``.
+
+    Returns:
+        True when any host is, or may be, on a public address.
+    """
+    from ai.common.database.tls import libpq_hosts
+    from ai.egress.login.lane import TlsPolicy
+
+    split = libpq_hosts(str(fields.get('host') or ''), fields.get('port'))
+    names = [name for name in split['host'].split(',') if name]
+    if not names:
+        return True
+    ports = split['port'].split(',')
+    addresses: List[Optional[List[_Address]]] = [None] * len(names)
+    to_look_up = []
+    for index, name in enumerate(names):
+        literal = _literal(name)
+        if literal is not None:
+            addresses[index] = [literal]
+        else:
+            to_look_up.append(index)
+    if to_look_up:
+        answers = _lookups([(names[index], ports[index]) for index in to_look_up], _LOOKUP_TIMEOUT)
+        for index, answer in zip(to_look_up, answers):
+            addresses[index] = answer
+    for answer in addresses:
+        # No answer: taken as public. Otherwise the login rule's own test: with a mode that is never raised but
+        # by a public address (prefer, no certificate), it answers verify-full exactly when one is public
+        if answer is None or TlsPolicy.mode_for(answer, 'prefer', True) == 'verify-full':
+            return True
+    return False
+
+
 def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[Dict[str, Any]]:
     """
     A keyring row's fields and its secret fields, as stored: blocking, run off the loop.
@@ -211,7 +315,9 @@ def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[
     (``readUser``) serves only the logins of the tiers the connection is granted (read only: the read-only user,
     never the write one). A row saved before its type had a ``url`` field holds its URL in the row's origin
     instead: it is served as ``url``. On the hosted server a login type's ``sslmode`` is served as
-    ``verify-full`` whatever the row says, as the hosted server's own database logins were made.
+    ``verify-full`` whatever the row says when any host it names is on a public address, or cannot be resolved
+    (:func:`_reaches_a_public_address`), as the hosted server's own database logins were made; a database on a
+    private address keeps the row's own mode.
 
     Args:
         row_id: The keyring row.
@@ -251,10 +357,17 @@ def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[
             if tier not in row.scopes:
                 for name in names:
                     fields.pop(name, None)
-    # A database login on the hosted server is made over TLS that checks the server's certificate and name, whatever
-    # mode the connection names (PostgreSQL and the MySQL family read the same field): the node logs in with the
-    # mode it is served
-    if hosted and ctype is not None and ctype.protocol and 'sslmode' in ctype.fields:
+    # A database login on the hosted server to a public address (or one that cannot be resolved) is made over TLS
+    # that checks the server's certificate and name, whatever mode the connection names (PostgreSQL and the MySQL
+    # family read the same field); one to a private address keeps the connection's own. Off the hosted server
+    # nothing is looked up
+    if (
+        hosted
+        and ctype is not None
+        and ctype.protocol
+        and 'sslmode' in ctype.fields
+        and _reaches_a_public_address(fields)
+    ):
         fields['sslmode'] = 'verify-full'
     if ctype is not None and 'url' in ctype.fields and not fields.get('url') and row.origin:
         fields['url'] = row.origin
