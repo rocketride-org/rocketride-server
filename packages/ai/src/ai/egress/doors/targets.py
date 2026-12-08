@@ -103,6 +103,29 @@ RETIRED_REFUSAL = (
 )
 
 
+class TargetRetired(DoorRefusal):
+    """
+    The provisioner answered 409 for a target: it is retired (its team was deleted, or its user left the organization).
+
+    Refused in :data:`RETIRED_REFUSAL`'s words. The doors' listener ends every
+    handle still open on the target when it sees one (R387), so a team's
+    retirement reaches the handles already open on its database, not only
+    the next open.
+
+    Attributes:
+        key: The retired target's key (:attr:`Target.key`).
+    """
+
+    def __init__(self, key: str, kind: str) -> None:
+        """
+        Args:
+            key: The retired target's key.
+            kind: ``user``, ``team`` or ``org``, for the words.
+        """
+        super().__init__(RETIRED_REFUSAL.format(kind=kind))
+        self.key = key
+
+
 class TargetNotCreated(Exception):
     """
     ``target_for(..., create=False)``: the target is not there to reach without creating it.
@@ -374,7 +397,7 @@ class TargetResolver:
             The target.
 
         Raises:
-            DoorRefusal: The target is retired (HTTP 409), or the provisioner refused its ids.
+            DoorRefusal: The target is retired (HTTP 409: :class:`TargetRetired`), or the provisioner refused its ids.
             RuntimeError: The provisioner failed otherwise.
             TargetNotCreated: ``create`` is False and no fresh DSN is cached (``known`` False).
         """
@@ -403,7 +426,7 @@ class TargetResolver:
         except RuntimeError as error:
             if 'HTTP 409' in str(error):
                 self.forget(key)
-                raise DoorRefusal(RETIRED_REFUSAL.format(kind=kind)) from None
+                raise TargetRetired(key, kind) from None
             raise
         except (ValueError, NotImplementedError) as error:
             # The account's own sentence on the ids or the configuration: never a DSN
@@ -498,6 +521,7 @@ __all__ = [
     'NODE_DB',
     'RETIRED_REFUSAL',
     'TargetNotCreated',
+    'TargetRetired',
     'TargetResolver',
     'broker_configured',
     'forget',

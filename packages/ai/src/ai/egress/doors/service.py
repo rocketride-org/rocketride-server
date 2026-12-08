@@ -156,7 +156,10 @@ No other failure drops the DSN.
 **Closing.** A handle closes, rolling back, on the first of ``gw.close``, its
 binding's end (:func:`end_binding`; ``''`` ends the engine-level handles, as
 does a change of the engine's holds), its engine's end or revocation
-(:func:`end_engine`), and :data:`IDLE_SECONDS` with no operation (C14). One
+(:func:`end_engine`), its database's retirement, seen as the provisioner's
+409 on any open or decision on that database (its team deleted, its user
+gone from the organization: every handle open on it, R387), and
+:data:`IDLE_SECONDS` with no operation (C14). One
 closed idle with no transaction reopens on its next operation. One closed
 with a transaction open by anything but the node's own ``gw.close`` is gone,
 and its next request's ``handle_gone`` names what was rolled back. The
@@ -209,7 +212,7 @@ from .backend import (
 )
 from .charge import Charge, Reply, release_reply
 from .memory import MEMORY, REQUEST_RESERVE_FRAME_BYTES, DoorMemory, short_of
-from .targets import TargetResolver
+from .targets import TargetResolver, TargetRetired
 from ..identity import EngineRef, IdentityError
 
 if TYPE_CHECKING:
@@ -588,6 +591,9 @@ _WHY_UNREACHABLE = 'when its database could not be reached'
 
 #: Why a handle closed with a transaction open when its scope, decided again, was refused.
 _WHY_REDECIDED = 'when its scope was decided again and refused'
+
+#: Why a handle closed with a transaction open when its database was retired (R387).
+_WHY_RETIRED = 'when its database was retired (its team was deleted, or its user left the organization)'
 
 #: Seconds of use after which a handle on a scope the caller may lose (a named team, ``@team``, ``@org``) is
 #: decided again before its next operation: the same window as the allow's audit, so a
@@ -1698,7 +1704,7 @@ class DoorsService:
         self._opening += 1
         started = self._epoch
         try:
-            control_id, target = await self._on_server(self._decide(engine_id, correlation_id, door, word))
+            control_id, target = await self._decided(engine_id, correlation_id, door, word)
             # The backend counts its open transactions by the binding it works for, not by the target that the
             # whole org may share
             target = replace(target, holder=f'{engine_id}:{correlation_id}')
@@ -1734,6 +1740,28 @@ class DoorsService:
         if loop is None or loop is asyncio.get_running_loop():
             return await coro
         return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(coro, loop))
+
+    async def _decided(self, engine_id: str, correlation_id: str, door: str, word: str) -> Tuple[str, Target]:
+        """
+        :meth:`_decide` on the server's loop; a retired target ends every handle open on it first (R387).
+
+        Args:
+            engine_id: The engine.
+            correlation_id: The binding.
+            door: The door.
+            word: The scope word.
+
+        Returns:
+            ``(control id, target)``.
+
+        Raises:
+            DoorRefusal: :meth:`_decide`'s; the retired target's (:class:`TargetRetired`) after the end.
+        """
+        try:
+            return await self._on_server(self._decide(engine_id, correlation_id, door, word))
+        except TargetRetired as retired:
+            self.end_target_now(retired.key)
+            raise
 
     def _account_layer(self) -> Any:
         """The account layer: the one given, else the server's."""
@@ -2429,9 +2457,7 @@ class DoorsService:
         # A transaction the close rolls back is said in the refusal itself, not only to the next request
         rolled = '; the transaction open on this handle was rolled back' if held else ''
         try:
-            _, target = await self._on_server(
-                self._decide(handle.engine_id, handle.correlation_id, handle.door, handle.scope)
-            )
+            _, target = await self._decided(handle.engine_id, handle.correlation_id, handle.door, handle.scope)
         except DoorRefusal as refusal:
             await self._unhook(handle, _WHY_REDECIDED)
             if not held:
@@ -2553,6 +2579,27 @@ class DoorsService:
         # Step 2: its connections, so nothing more is read from them
         for writer in list(self._connections.pop(engine_id, ())):
             writer.close()
+
+    def end_target_now(self, target_key: str) -> None:
+        """
+        A database was retired (its team deleted, its user gone from the organization): every handle open on it closes, rolling back; on the core's loop.
+
+        The provisioner's 409 is the one sign of it the server gets (an open,
+        a reopen or a decision again on that database, :class:`TargetRetired`);
+        a 409 refuses only the open that met it, so without this the handles
+        already open on the database, of every engine and binding, would keep
+        their connections and transactions until their own next decision or
+        their idle close (R387). Each leaves the registry: its backend's
+        connection is closed, rolling back, and its next request is answered
+        ``handle_gone``, naming the rollback when a transaction was open.
+
+        Args:
+            target_key: The retired target's key (:attr:`Target.key`).
+        """
+        doomed = [h for h in self._handles.values() if h.target.key == target_key]
+        for handle in doomed:
+            self._unregister(handle)
+        self._shut_later(doomed, _WHY_RETIRED)
 
     async def sweep(self) -> None:
         """
