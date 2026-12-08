@@ -103,6 +103,30 @@ Text liveEndpoint() {
 
 //-------------------------------------------------------------------------
 /// @details
+///		One of the TLS harness's values, or empty when it is not set.
+///		THE NAMES ARE THE HARNESS'S OWN: a test that invents them proves
+///		nothing, so each is read as the harness exports it
+///	@param[in]	name
+///		The variable
+//-------------------------------------------------------------------------
+Text harness(const char *name) {
+    const auto *value = std::getenv(name);
+    return value ? Text{value} : Text{};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The CA the TLS harness's certificates were issued by, as PEM text
+//-------------------------------------------------------------------------
+Text harnessCertificate() {
+    const auto path = harness("RR_LIVE_S3_CA");
+    if (path.empty()) return {};
+    auto text = file::fetchString(file::Path{path});
+    return text ? _mv(*text) : Text{};
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		An entry the node can act on: a URL with the node's own scheme,
 ///		not a name alone. A target's open MAPS this url to the object it
 ///		writes and then reads a path back out of it, so an entry built
@@ -321,6 +345,136 @@ TEST_CASE("objstore-live: a bucket the node does not list never leaves") {
     REQUIRE(seen > 0);
 
     REQUIRE_NO_ERROR((*source)->putPipe(*pipe));
+}
+
+//-------------------------------------------------------------------------
+// THE CONNECTION'S OWN CA, over TLS: the one claim no other case reaches
+//-------------------------------------------------------------------------
+TEST_CASE("objstore-live: the connection's TLS settings decide what is "
+          "trusted") {
+    // WHY THIS CASE EXISTS, and why it is the only one of its kind here.
+    // A connection may name its own CA, trusted BESIDE the engine's roots,
+    // and the node applies it by pointing the SDK's caFile at a bundle it
+    // writes. Nothing else proves that for THIS node: the other two
+    // objstore live cases run against a plain-HTTP store, and the azure
+    // cases prove the bundle only for the Azure SDK.
+    //
+    // ON WINDOWS IT CANNOT BE PROVED AT ALL: this SDK build ships only the
+    // WinHTTP client, which verifies against the Windows certificate store
+    // and ignores caFile, so the node deliberately does not apply the
+    // field there. The case SKIPS rather than passing while proving
+    // nothing - a hosted or on-premises engine is Linux, and a
+    // private-CA S3-compatible store is exactly the on-premises case.
+    //
+    // IT HAS NOT RUN ANYWHERE YET as this is written: it is written to
+    // compile on both platforms and to skip on this one. Its first real
+    // run is on the Linux harness, and what it finds there is a finding
+    // about the node, not about the test, unless the test is what is
+    // wrong.
+    const bool windows = ROCKETRIDE_PLAT_WIN != 0;
+    if (windows)
+        SKIP("this SDK build's S3 client verifies against the Windows "
+             "certificate store and ignores a connection's CA file, so the "
+             "node does not apply the field here: the case proves nothing "
+             "on Windows and runs on Linux");
+
+    const auto endpoint = harness("RR_LIVE_S3");
+    if (endpoint.empty()) {
+        WARN("RR_LIVE_S3 is not set: the objstore TLS cases did nothing");
+        return;
+    }
+    const auto certificate = harnessCertificate();
+    REQUIRE_FALSE(certificate.empty());
+    const auto key = harness("RR_LIVE_S3_KEY");
+    const auto secret = harness("RR_LIVE_S3_SECRET");
+    REQUIRE_FALSE(key.empty());
+    REQUIRE_FALSE(secret.empty());
+
+    //-----------------------------------------------------------------
+    /// The connection as the server serves it, over the harness's TLS
+    /// endpoint: its keys, and the CA and switch under test
+    //-----------------------------------------------------------------
+    const auto tlsConnection = [&](TextView where, TextView ca, bool verify) {
+        json::Value fields = json::ValueType::objectValue;
+        fields["endpoint"] = Text{where};
+        fields["region"] = "us-east-1";
+        fields["accessKeyId"] = key;
+        fields["secretAccessKey"] = secret;
+        fields["verifyCertificate"] = verify;
+        if (!ca.empty()) fields["caCertificate"] = Text{ca};
+        return fields;
+    };
+
+    // What the node is asked to do each time: read the seeded object, by
+    // the path the plain-HTTP cases use. The ANSWER is what differs
+    const auto read = [&](json::Value fields) {
+        test::CredentialStandIn served{{{ConnectionType, _mv(fields)}}};
+        auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
+        if (source.hasCcode()) return source.ccode();
+        auto pipe = (*source)->getPipe();
+        if (pipe.hasCcode()) return pipe.ccode();
+
+        auto entry = liveEntry(_ts(Listed, "/", ObjectName));
+        auto there = (*pipe)->stat(entry);
+        if (there.hasCcode()) return there.ccode();
+
+        // Served, and the object is where the seeder put it: stat answers
+        // GONE, so false is "it is there"
+        REQUIRE_FALSE(there.value());
+        return Error{};
+    };
+
+    SECTION("the connection's CA, verification on: the store is reached") {
+        // THE PROOF that caFile is applied: the engine's roots alone do
+        // not know this issuer, and the handshake succeeds only because
+        // the connection's certificate was added beside them
+        REQUIRE_NO_ERROR(read(tlsConnection(endpoint, certificate, true)));
+    }
+
+    SECTION("no CA, verification on: refused, and the field is named") {
+        const auto refused = read(tlsConnection(endpoint, "", true));
+        REQUIRE(refused);
+        INFO(refused.message());
+        REQUIRE(refused.code() == Ec::RequestFailed);
+        REQUIRE(refused.message().find("could not be reached") != Text::npos);
+        REQUIRE(refused.message().find("private CA") != Text::npos);
+    }
+
+    SECTION("verification off, no CA: the store is reached") {
+        // Off is the stronger instruction: no certificate check at all, so
+        // the same endpoint answers without the connection naming its CA
+        REQUIRE_NO_ERROR(read(tlsConnection(endpoint, "", false)));
+    }
+
+    SECTION("an expired certificate is refused, CA or no CA") {
+        const auto expired = harness("RR_LIVE_S3_EXPIRED");
+        if (expired.empty()) {
+            WARN("RR_LIVE_S3_EXPIRED is not set: the expired-certificate "
+                 "case did nothing");
+            return;
+        }
+        // The CA that issued it IS trusted, and the certificate is still
+        // refused: the dates are checked too
+        const auto refused = read(tlsConnection(expired, certificate, true));
+        REQUIRE(refused);
+        INFO(refused.message());
+        REQUIRE(refused.code() == Ec::RequestFailed);
+    }
+
+    SECTION("a certificate naming another host is refused") {
+        const auto wrong = harness("RR_LIVE_S3_WRONGHOST");
+        if (wrong.empty()) {
+            WARN("RR_LIVE_S3_WRONGHOST is not set: the wrong-host case did "
+                 "nothing");
+            return;
+        }
+        // Again the issuer is trusted: what fails is the NAME, which is
+        // the check a connection's CA must not be able to turn off
+        const auto refused = read(tlsConnection(wrong, certificate, true));
+        REQUIRE(refused);
+        INFO(refused.message());
+        REQUIRE(refused.code() == Ec::RequestFailed);
+    }
 }
 
 }  // namespace engine::store::filter::objstore::test_live
