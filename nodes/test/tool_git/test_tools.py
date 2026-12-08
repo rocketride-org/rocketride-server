@@ -13,14 +13,19 @@ Only those optional smoke tests are skipped when the variable is unset.
 
 from __future__ import annotations
 
+import contextlib
+import datetime
 import importlib.util
 import os
+import socket
+import ssl
 import stat
 import runpy
 import sys
 import tempfile
 import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any, Dict, Optional
@@ -2129,3 +2134,170 @@ def test_a_configured_local_repository_still_fetches_from_its_remote_with_the_to
         _ok(_invoke(inst, 'git.fetch', {}))
     user_pass.assert_called_once_with('alice', _TOKEN)
     inst.endInstance()
+
+
+# ---------------------------------------------------------------------------
+# A redirect from the configured host to another host carries no credentials
+# ---------------------------------------------------------------------------
+
+
+def _self_signed_localhost(folder: Path) -> tuple:
+    """A certificate and key for ``localhost``, written into ``folder``; the paths of both."""
+    x509 = pytest.importorskip('cryptography.x509')
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    # Step 1: a key and a one-day certificate naming localhost
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, 'localhost')])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName('localhost')]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+
+    # Step 2: both as PEM files
+    cert_path, key_path = folder / 'localhost.pem', folder / 'localhost.key'
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    return str(cert_path), str(key_path)
+
+
+class _DualStackServer(ThreadingHTTPServer):
+    """A stand-in server on every loopback address, IPv6 and IPv4, so ``localhost`` reaches it either way."""
+
+    address_family = socket.AF_INET6
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        """Accept IPv4 on the IPv6 socket too, then bind."""
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+class _LoopbackServer(ThreadingHTTPServer):
+    """A stand-in server on 127.0.0.1."""
+
+    daemon_threads = True
+
+
+def _stand_in(name: str, seen: list, answer) -> type:
+    """A request handler that records each GET as (server, Authorization header) and answers with ``answer``."""
+
+    class Handler(BaseHTTPRequestHandler):
+        """Records the request, then sends the status and headers ``answer`` gives for it."""
+
+        def log_message(self, *_args: Any) -> None:
+            """Keep the test output quiet."""
+
+        def do_GET(self) -> None:
+            """Record the request and answer it, with no body."""
+            auth = self.headers.get('Authorization')
+            seen.append((name, auth))
+            status, headers = answer(self.path, auth)
+            self.send_response(status)
+            for header, value in headers.items():
+                self.send_header(header, value)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+    return Handler
+
+
+@contextlib.contextmanager
+def _redirect_to_another_host(folder: Path, ask_first: bool):
+    """The configured host, on http://127.0.0.1, redirecting every request to another host, https://localhost.
+
+    With ``ask_first`` the configured host asks for credentials (401) until a request carries them, and only
+    then redirects; otherwise it redirects at once and the other host asks. The other host asks for
+    credentials until a request carries them, then answers 404. Yields the configured URL, the other host's
+    URL and the list of (server, Authorization header) for every request either received.
+    """
+    seen: list = []
+    basic = {'WWW-Authenticate': 'Basic realm="git"'}
+
+    # Step 1: the other host, over TLS with a certificate of its own; IPv4 only where IPv6 is not there
+    def other_answer(_path: str, auth: Optional[str]) -> tuple:
+        return (404, {}) if auth else (401, basic)
+
+    handler = _stand_in('other', seen, other_answer)
+    try:
+        other = _DualStackServer(('::', 0), handler)
+    except OSError:
+        other = _LoopbackServer(('127.0.0.1', 0), handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*_self_signed_localhost(folder))
+    other.socket = context.wrap_socket(other.socket, server_side=True)
+    other_url = f'https://localhost:{other.server_address[1]}'
+
+    # Step 2: the configured host, redirecting to the same path on the other host
+    def configured_answer(path: str, auth: Optional[str]) -> tuple:
+        return (401, basic) if ask_first and not auth else (302, {'Location': other_url + path})
+
+    configured = _LoopbackServer(('127.0.0.1', 0), _stand_in('configured', seen, configured_answer))
+
+    # Step 3: both serve until the test ends
+    threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in (configured, other)]
+    for thread in threads:
+        thread.start()
+    try:
+        yield f'http://127.0.0.1:{configured.server_address[1]}/repo.git', other_url, seen
+    finally:
+        for server in (configured, other):
+            server.shutdown()
+            server.server_close()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('ask_first', [True, False], ids=['redirect-after-credentials', 'redirect-before-credentials'])
+@pytest.mark.parametrize('operation', ['clone', 'fetch', 'push'])
+def test_a_redirect_to_another_host_carries_no_credentials(
+    tmp_path, real_git_modules, monkeypatch, operation: str, ask_first: bool
+) -> None:
+    """A redirect from the configured host to another host is not followed with the token, by clone, fetch or push."""
+    pygit2_module, module = real_git_modules
+
+    # Step 1: the other host's certificate is taken as valid, as a public host's would be; every credential
+    # the callbacks give is recorded with the URL they gave it for
+    monkeypatch.setattr(module._Callbacks, 'certificate_check', lambda *_args: True, raising=False)
+    given: list = []
+    ask = module._TokenCallbacks.credentials
+
+    def recorded(self: Any, url: str, username_from_url: Optional[str], allowed_types: int) -> Any:
+        credential = ask(self, url, username_from_url, allowed_types)
+        given.append(url)
+        return credential
+
+    monkeypatch.setattr(module._TokenCallbacks, 'credentials', recorded)
+
+    with _redirect_to_another_host(tmp_path, ask_first) as (configured_url, other_url, seen):
+        # Step 2: the operation on the configured repository, with its token; it fails, as nothing is served
+        if operation == 'clone':
+            wrapper = module.GitRepo(
+                repo_path='', auth_type='token', username='alice', token=_TOKEN, credential_url=configured_url
+            )
+            with pytest.raises(module.GitError):
+                wrapper.clone(url=configured_url, path=str(tmp_path / 'work'))
+        else:
+            repo, _ = _temporary_repo(pygit2_module, tmp_path / 'local')
+            repo.remotes.create('origin', configured_url)
+            wrapper = module.GitRepo(
+                repo_path=str(tmp_path / 'local'), auth_type='token', username='alice', token=_TOKEN
+            )
+            with pytest.raises(module.GitError):
+                getattr(wrapper, operation)(remote='origin')
+        wrapper.close()
+
+    # Step 3: the other host received no Authorization header, and no credential was given for its URL
+    assert [auth for server, auth in seen if server == 'other' and auth] == []
+    assert all(not url.startswith(other_url) for url in given)
+    assert ('configured', None) in seen

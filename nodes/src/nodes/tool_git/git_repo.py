@@ -88,6 +88,10 @@ _GIT_RESET_HARD = _c('GIT_RESET_HARD', 3)
 _GIT_CREDENTIAL_USERPASS_PLAINTEXT = _c('GIT_CREDENTIAL_USERPASS_PLAINTEXT', _c('GIT_CREDTYPE_USERPASS_PLAINTEXT', 1))
 _GIT_CREDENTIAL_SSH_KEY = _c('GIT_CREDENTIAL_SSH_KEY', _c('GIT_CREDTYPE_SSH_KEY', 2))
 
+# libgit2's redirect setting that follows no redirect to another host. pygit2 offers no argument for it, and
+# its fetch and push options leave it 0, which libgit2 takes as following one, Authorization header and all.
+_GIT_REMOTE_REDIRECT_NONE = getattr(getattr(pygit2, 'C', None), 'GIT_REMOTE_REDIRECT_NONE', 1)
+
 
 # ---------------------------------------------------------------------------
 # Errors
@@ -179,6 +183,12 @@ class _Callbacks(pygit2.RemoteCallbacks):
     branch) only through ``push_update_reference``; ``Remote.push`` itself
     returns as if the push succeeded. Every network call gets these
     callbacks, so ``push`` can fail on a refusal whatever the authentication.
+
+    They also refuse every redirect to another host: pygit2 hands the
+    callbacks the fetch or push options it built (a clone's fetch options
+    included) just before the call, and the setters below turn redirects to
+    another host off in them. libgit2 would otherwise send the credentials it
+    already holds to the host a redirect names, without asking the callbacks.
     """
 
     def __init__(self) -> None:
@@ -186,6 +196,28 @@ class _Callbacks(pygit2.RemoteCallbacks):
         # Step 1: pygit2's own setup, then an empty list of (reference, the remote's reason)
         super().__init__()
         self.refused: List[tuple] = []
+
+    @property
+    def fetch_options(self) -> Any:
+        """The fetch options pygit2 built for this call, or None before it builds them."""
+        return getattr(self, '_fetch_options', None)
+
+    @fetch_options.setter
+    def fetch_options(self, opts: Any) -> None:
+        """Keep the fetch options, with redirects to another host refused."""
+        opts.follow_redirects = _GIT_REMOTE_REDIRECT_NONE
+        self._fetch_options = opts
+
+    @property
+    def push_options(self) -> Any:
+        """The push options pygit2 built for this call, or None before it builds them."""
+        return getattr(self, '_push_options', None)
+
+    @push_options.setter
+    def push_options(self, opts: Any) -> None:
+        """Keep the push options, with redirects to another host refused."""
+        opts.follow_redirects = _GIT_REMOTE_REDIRECT_NONE
+        self._push_options = opts
 
     def push_update_reference(self, refname: str, message: Optional[str]) -> None:
         """Note a reference the remote refused; ``message`` is None for one it accepted."""

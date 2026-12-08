@@ -109,7 +109,8 @@ The token or key is given only to the configured repository's scheme, host and p
 remote URL in **Repository Path**, or the remotes of a configured local repository. A
 `clone` URL from the agent on any other host, a local path or a `file://` URL gets no
 credentials: a public repository there still clones, and one that asks for credentials is
-refused. Later `fetch`, `pull` and `push` calls in such a clone get none either.
+refused. Later `fetch`, `pull` and `push` calls in such a clone get none either. A remote
+that redirects to another host is not followed, so the credentials never reach that host.
 
 ## Notes
 
