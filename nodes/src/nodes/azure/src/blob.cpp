@@ -156,57 +156,6 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Adds the label and the engine's token to every request, which go
-///		to the proxy's /h/azure_blob prefix only (the client's one base
-///		URL): the proxy writes x-ms-date and the Shared Key signature. The
-///		token is never logged: the SDK's log policy names only the
-///		headers it allows, and these are not among them
-//-------------------------------------------------------------------------
-class EgressHeaders final : public Azure::Core::Http::Policies::HttpPolicy {
-public:
-    EgressHeaders(Text label, Text token) noexcept
-        : m_label(_mv(label)), m_token(_mv(token)) {}
-
-    std::unique_ptr<Azure::Core::Http::RawResponse> Send(
-        Azure::Core::Http::Request &request,
-        Azure::Core::Http::Policies::NextHttpPolicy next,
-        const Azure::Core::Context &context) const override {
-        request.SetHeader(egress::CredentialHeader, m_label);
-        request.SetHeader(egress::EngineHeader, m_token);
-
-        // The binding the request is made for, read as it is sent (R396):
-        // the one current on this thread; NoBinding for engine-level work,
-        // so the request always names a binding part (it is hooked)
-        request.SetHeader(egress::BindingHeader, egress::sentBinding());
-        auto response = next.Send(request, context);
-
-        // A failure the SDK cannot read as a storage error must not become
-        // another exception: a HEAD's failure has no body to parse at all.
-        // Read as plain text, the SDK raises a StorageException with the
-        // status and headers intact, which providerNotFound and
-        // requestError classify by the status alone.
-        //
-        // It used to catch the PROXY's refusals here too - JSON of its own
-        // shape ({error, message}, which the SDK read as {error: {code}}) -
-        // and there is no proxy now, so an empty body is the whole of it
-        if (response && static_cast<int>(response->GetStatusCode()) >= 300 &&
-            response->GetBody().empty())
-            response->SetHeader("Content-Type", "text/plain");
-        return response;
-    }
-
-    std::unique_ptr<Azure::Core::Http::Policies::HttpPolicy> Clone()
-        const override {
-        return std::make_unique<EgressHeaders>(*this);
-    }
-
-private:
-    Text m_label;
-    Text m_token;
-};
-
-//-------------------------------------------------------------------------
-/// @details
 ///		Every certificate of a PEM bundle: the blocks as PEM text (the form
 ///		libcurl's CURLOPT_CAINFO_BLOB takes) and each one's base64 body (the
 ///		form WinHTTP's expected roots take). A bundle of several is normal
