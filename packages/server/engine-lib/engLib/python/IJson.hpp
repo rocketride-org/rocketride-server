@@ -227,15 +227,18 @@ public:
         // If it is a string
         if (py::isinstance<py::str>(obj)) {
             try {
-                if (const auto index = std::stoi(py::cast<py::str>(obj));
-                    index >= 0)
+                const std::string text = py::cast<py::str>(obj);
+                std::size_t used = 0;
+                if (const auto index = std::stoi(text, &used);
+                    index >= 0 && used == text.size())
                     return index;
             } catch (...) {
                 throw std::runtime_error("list indices must be an integer");
             }
         }
 
-        // Something else, or a negative index which unsigned would wrap...
+        // Something else, a negative index which unsigned would wrap, or
+        // text after the number...
         throw std::runtime_error("list indices must be an integer");
     }
 
@@ -396,6 +399,11 @@ public:
                     // If this is not it, skip it. Compare as python ints, a
                     // cast to int would truncate a wide item
                     if (getPythonValue(arrayItem).equal(item)) return true;
+
+                    // The comparison can run Python code (an int subclass
+                    // with its own __eq__) that changes the array, so
+                    // arrayItem is not used again after it
+                    continue;
                 }
 
                 // If this is a string type
@@ -462,6 +470,11 @@ public:
             // Check the index
             if (index >= m_pjson->size())
                 throw std::invalid_argument("list index out of range");
+
+            // An array is a sparse map: a slot that was never written has
+            // no key, and removeIndex does nothing for it. Create the slot
+            // so the items after it move down like any other
+            (*m_pjson)[index];
 
             // Remove it
             m_pjson->removeIndex(index);
@@ -642,8 +655,9 @@ public:
         if (!m_pjson->isArray())
             throw std::invalid_argument("Value must be an an array to insert");
 
-        // Get the index
-        unsigned insertIndex = index;
+        // Get the index. A negative one raises: converted to unsigned it
+        // wrapped to a huge index and the copy below walked up to it
+        const unsigned insertIndex = getIndex(index);
 
         // Create a value
         auto item = json::Value();
@@ -675,8 +689,8 @@ public:
     ///     Remove an item from the array at the given index
     //-------------------------------------------------------------
     void remove(py::int_ index) {
-        // Get the index
-        unsigned removeIndex = index;
+        // Get the index. A negative one raises, it does not wrap
+        const unsigned removeIndex = getIndex(index);
 
         // Create a new array
         json::Value newArray(json::arrayValue);

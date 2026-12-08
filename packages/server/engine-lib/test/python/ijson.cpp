@@ -102,6 +102,54 @@ assert holder.toDict() == {'arr': [99, 3, None, 7]}, holder.toDict()
         }));
     }
 
+    SECTION("del of a slot that was never written removes it") {
+        REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+            py::exec(R"(
+from engLib import IJson
+
+# arr[3] = 7 creates slot 3 only; slot 2 is not read before the del
+holder = IJson({'arr': [99, 3]})
+arr = holder['arr']
+arr[3] = 7
+del arr[2]
+assert len(arr) == 3, len(arr)
+assert holder.toDict() == {'arr': [99, 3, 7]}, holder.toDict()
+)");
+            return {};
+        }));
+    }
+
+    SECTION("insert and remove refuse a negative index") {
+        REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+            py::exec(R"(
+from engLib import IJson
+
+def raises(exc, fn):
+    try:
+        fn()
+    except exc:
+        return True
+    return False
+
+holder = IJson({'arr': [1, 2, 3]})
+arr = holder['arr']
+# remove first: without the fix it fails at once, where insert at -1 would
+# walk and create about 4 billion slots before it got to fail
+assert raises(RuntimeError, lambda: arr.remove(-1)), 'remove at -1 did not raise'
+assert raises(RuntimeError, lambda: arr.insert(-1, 9)), 'insert at -1 did not raise'
+assert holder.toDict() == {'arr': [1, 2, 3]}, holder.toDict()
+
+arr.insert(1, 9)
+assert holder.toDict() == {'arr': [1, 9, 2, 3]}, holder.toDict()
+arr.remove(1)
+assert holder.toDict() == {'arr': [1, 2, 3]}, holder.toDict()
+arr.insert(3, 4)
+assert holder.toDict() == {'arr': [1, 2, 3, 4]}, holder.toDict()
+)");
+            return {};
+        }));
+    }
+
     SECTION("an index that would wrap unsigned is refused, the array unchanged") {
         REQUIRE_NO_ERROR(callPython(localfcn()->Error {
             py::exec(R"(
@@ -114,8 +162,10 @@ def raises(exc, fn):
         return True
     return False
 
-# A negative index written as a string, and the largest unsigned index
-for index, exc in (('-1', RuntimeError), (4294967295, ValueError), ('-2', RuntimeError)):
+# A negative index written as a string, the largest unsigned index, and a
+# string with text after the number
+for index, exc in (('-1', RuntimeError), (4294967295, ValueError), ('-2', RuntimeError),
+                   ('1abc', RuntimeError)):
     holder = IJson({'arr': [1, 2, 3]})
     arr = holder['arr']
 
