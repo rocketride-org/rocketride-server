@@ -172,19 +172,24 @@ class CredentialsApi:
         self, credential_id: str, scopes: Optional[Sequence[str]] = None, node: Optional[str] = None
     ) -> CredentialTestResult:
         """
-        Ask for a credential's test. The server answers that testing is not available (``available`` false) for every type: a node reaches its provider itself, with its connection's fields.
+        Ask for a credential's test. The current server answers that testing is not available (``available`` false) for every type: a node reaches its provider itself, with its connection's fields.
 
         Args:
             credential_id: An active connection of one of the person's levels.
-            scopes: The targets to test (a node's own); None, the
-                connection's own. A pattern among them runs the type's
-                listing test.
-            node: The component the Test runs for (``store_postgres``): a
-                database lacking what it needs (``needs``, pgvector) fails.
+            scopes: For compatibility only; the current server ignores it.
+                An older server tested these targets (a node's own; None,
+                the connection's own), and a pattern among them ran the
+                type's listing test.
+            node: For compatibility only; the current server ignores it. An
+                older server ran the Test for this component
+                (``store_postgres``), and a database lacking what it needed
+                (``needs``, pgvector) failed.
 
         Returns:
-            Whether the provider accepted it, and why not, per target;
-            ``available`` is False when its type has no test.
+            From the current server: ``ok`` and ``available`` False and a
+            message that testing is not available, with no provider
+            verdict. An older server answered whether the provider accepted
+            it, and why not, per target.
         """
         extra = {} if scopes is None else {'scopes': list(scopes)}
         if node is not None:

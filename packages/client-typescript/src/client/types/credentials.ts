@@ -151,7 +151,11 @@ export interface CredentialTargetResult {
 	scope?: string;
 	/** Whether it passed: the provider answered one of the statuses the type expects. */
 	ok: boolean;
-	/** The HTTP status the provider answered; absent when none came back. */
+	/**
+	 * The HTTP status the provider answered, or, from an older server that
+	 * refused the request before the provider was reached, the proxy's own
+	 * HTTP status, with `refusal` set; absent when none came back.
+	 */
 	status?: number;
 	/** The provider's own error code (`ContainerNotFound`, `NoSuchBucket`, a gRPC status's name such as `NOT_FOUND`, `status_field`), or `timed_out` / `unreachable`. */
 	code?: string;
