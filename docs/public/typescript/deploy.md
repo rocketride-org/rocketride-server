@@ -12,7 +12,7 @@ Persist pipelines server-side and run them on a schedule. Accessed via
 ## Teams as environments
 
 `deploy.add` snapshots a pipeline as an **immutable, sha256-locked artifact
-version** in the org registry; `deploy.deploy` points a **team** (the environment,
+version** in the org registry; `deploy.deploy` points a **team** (the environment:
 Staging, Production, …) at a version. Promotion and rollback are the same pointer
 move. Deploy targets are always explicit; there is no default-team fallback. Every
 registry add and pointer change lands in an immutable audit history (`deploy.history`,
@@ -108,7 +108,7 @@ The review state lives on the **deployment**, not the binding: an app deploys
 `private` (internal-eligible), the developer `submit`s it for review, an admin
 approves (`ready`) or rejects (`rejected`). A `@public` binding may only point
 at a `ready` deployment; `@me`/`@team` bindings accept any internal-eligible
-(not `failed`) deployment. So there is no separate "publish-and-wait", public
+(not `failed`) deployment. So there is no separate "publish-and-wait". Public
 listing is: submit → approve → repoint the public pointer.
 
 App ids are partitioned by the caller org's **developer id**: every app is

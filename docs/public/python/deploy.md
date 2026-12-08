@@ -12,7 +12,7 @@ Persist pipelines server-side and run them on a schedule. Accessed via
 ## Teams as environments
 
 `deploy.add` snapshots a pipeline as an **immutable, sha256-locked artifact
-version** in the org registry; `deploy.deploy` points a **team** (the environment,
+version** in the org registry; `deploy.deploy` points a **team** (the environment:
 Staging, Production, …) at a version. Promotion and rollback are the same pointer
 move. Deploy targets are always explicit; there is no default-team fallback. Every
 registry add and pointer change lands in an immutable audit history

@@ -6,7 +6,7 @@ description: The RocketRide MCP server exposes 33 tools, 32 on a deployed engine
 
 # Tools
 
-The server exposes **33 tools**: 32 on a deployed engine, where `send_files`
+The server exposes **33 tools**, or 32 on a deployed engine, where `send_files`
 is not offered (see its entry). This page is the full reference; the
 [overview](/connect/mcp/http/) has the one-table summary.
 
@@ -88,7 +88,7 @@ what the node actually receives.
 
 ### list_integrations
 
-Report credential setup status for integrations; the discovery counterpart to
+Report credential setup status for integrations. This is the discovery counterpart to
 `list_components`, which hides unready ones. Only integrations with a matching
 node on the connected engine are listed.
 
@@ -115,7 +115,7 @@ node on the connected engine are listed.
   type in Settings > Agent Connections and choose it for the node, and lists
   your usable connections by `id`, `name` and `level` only.
 - **Notable:** only environment-variable **names** and connection ids, names
-  and levels are read and reported, values never transit MCP. Wiring values
+  and levels are read and reported. Values never transit MCP. Wiring values
   are emitted as `${VAR}` placeholder strings for use in a pipeline config.
 
 ## Author pipelines
@@ -267,7 +267,7 @@ Send data to a running task and return its result.
 Upload files from the engine host's local filesystem to a running task by
 address.
 
-- **Availability:** local engines only; the engine binds a loopback host
+- **Availability:** local engines only: the engine binds a loopback host
   (`localhost`, `127.0.0.1`, `::1`), so the engine host is your own machine.
   Any other bind neither lists the tool nor runs it: a call by name returns
   `Unavailable` without looking at the paths. To get files into a pipeline on
@@ -345,7 +345,7 @@ Get metadata for a store file or directory.
 
 ### store_get_url
 
-Get a time-limited signed download URL for a store file; the out-of-band
+Get a time-limited signed download URL for a store file. This is the out-of-band
 counterpart to `store_read` for large or binary files.
 
 - **Parameters:** `path` (string, required); `expires_in` (integer ≥ 1,
@@ -412,8 +412,8 @@ who deployed it when.
 
 ### deploy_versions
 
-A project's registered versions, newest first; the versions `deploy_to_team`
-can point a team at.
+A project's registered versions, newest first (the versions `deploy_to_team`
+can point a team at).
 
 - **Parameters:** `project_id` (string, required); `page`, `page_size`
   (integers, optional).

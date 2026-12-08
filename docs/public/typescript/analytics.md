@@ -70,8 +70,8 @@ them (sinks that don't simply ignore the argument):
 type SendOptions = { transport?: 'sendBeacon'; timestamp?: Date; uuid?: string };
 ```
 
-- `transport: 'sendBeacon'`; the page may be torn down a moment later (a CTA
-  that starts an OAuth redirect): ask for teardown-surviving delivery.
+- `transport: 'sendBeacon'`: use it when the page may be torn down a moment later (a CTA
+  that starts an OAuth redirect), to ask for teardown-surviving delivery.
 - `timestamp`: back-date a replayed event to when it was observed.
 - `uuid`: make the capture idempotent, so an at-least-once replay dedupes
   instead of double-counting.

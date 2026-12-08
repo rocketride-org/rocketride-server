@@ -14,7 +14,7 @@ description: Support questions opened as issues get converted to Discussions, so
 | To request a feature | The [feature request template](https://github.com/rocketride-org/rocketride-server/issues/new/choose) |
 | To report a security vulnerability | **Privately only**: [GitHub Security Advisories](https://github.com/rocketride-org/rocketride-server/security/advisories/new) or security@rocketride.ai, never as a public issue. See the [security policy](/support/security-policy). |
 
-Support questions opened as issues get converted to Discussions, starting
+Support questions opened as issues get converted to Discussions, so starting
 there is faster.
 
 ## Before you ask

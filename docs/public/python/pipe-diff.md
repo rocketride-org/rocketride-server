@@ -8,7 +8,7 @@ sidebar_position: 14
 
 A raw `git diff` of a `.pipe` file is dominated by **canvas coordinate churn**:
 nudge a node and its `ui.position` `x`/`y` move, pan or zoom and the top-level
-`viewport` shifts. None of that changes behavior, yet it buries the lines that do,
+`viewport` shifts. None of that changes behavior, yet it buries the lines that do:
 a swapped LLM provider, a re-tuned chunk size, a rewired retrieval step.
 
 `rocketride diff` computes a **semantic** diff instead. It groups changes into
@@ -238,7 +238,7 @@ The top-level `viewport` array carries the same `{"path", "kind", "old", "new"}`
 shape as a config change and is populated only under `--include-layout`;
 `summary.viewport_changes` is its length.
 
-`--markdown` emits a compact, PR-comment-friendly report, a one-line summary,
+`--markdown` emits a compact, PR-comment-friendly report: a one-line summary,
 bullet lists for nodes and edges, and a table for config changes:
 
 ```markdown

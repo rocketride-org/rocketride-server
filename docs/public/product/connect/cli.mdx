@@ -206,7 +206,7 @@ pipeline later.
 ### validate
 
 Use `validate` to check one or more `.pipe` files against the engine without
-executing them, before deploying a pipeline, or as a CI gate on every pull
+executing them, whether before deploying a pipeline or as a CI gate on every pull
 request. Glob patterns are expanded by the CLI itself, so wildcards behave the
 same on Windows shells. Files must contain a JSON object, either the pipeline
 config itself or the `{ "pipeline": { ... } }` wrapper that `.pipe` files use;
@@ -442,7 +442,7 @@ jobs:
 ```
 
 Every `uses:` runs with the job's token, so pin each one to a full commit SHA
-(the `# v4` comment keeps it readable) instead of a mutable tag or branch, a
+(the `# v4` comment keeps it readable) instead of a mutable tag or branch, because a
 retagged action changes what your job executes. Pin `@develop` to a tag or commit
 SHA the same way once the action is released. The `./`-relative
 form (`uses: ./.github/actions/pipe-diff`) works only inside the
@@ -495,7 +495,7 @@ for `--git`, then diff and post the Markdown yourself:
 
 This is the review half of the "pipelines as code" story: [`validate`](#validate)
 a `.pipe` to confirm it is well-formed before it runs, and `diff` it to review
-exactly what changed between revisions; the same lint / review loop teams
+exactly what changed between revisions. This is the same lint / review loop teams
 already run on their source, now applied to their pipelines. See the
 [side-by-side example](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/pipe-diff-example.md)
 for the full before/after contrast and the PR-comment recipe.

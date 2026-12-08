@@ -7,8 +7,8 @@ description: "The repository ships a Helm chart for clustered deployments: a dep
 # Deploy on Kubernetes
 
 The repository ships a Helm chart for clustered deployments at
-[`deploy/helm/rocketride/`](https://github.com/rocketride-org/rocketride-server/tree/develop/deploy/helm/rocketride),
-a deployment, service, config/secret handling, HPA, and ingress, linted and
+[`deploy/helm/rocketride/`](https://github.com/rocketride-org/rocketride-server/tree/develop/deploy/helm/rocketride)
+(a deployment, service, config/secret handling, HPA, and ingress), linted and
 schema-validated in CI. The chart is not published to a chart registry:
 install it from a checkout of the repository.
 

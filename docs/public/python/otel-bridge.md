@@ -106,7 +106,7 @@ rocketride otel [--endpoint URL] [--protocol http|grpc] [--service-name NAME]
 | `--include-content` | off                                           | Include pipeline payload content in spans, truncated to 8 KB per attribute. **By default no payload text reaches any span.**            |
 | `--no-metrics`      | off                                           | Export traces only; task status snapshots are not mapped to metrics.                                                                   |
 | `--insecure`        | off (`ROCKETRIDE_OTEL_ALLOW_INSECURE`)        | Allow credential-bearing OTLP headers over cleartext transport to a **non-loopback** collector. Without it the bridge exits `2` rather than putting an `Authorization` / `x-api-key` value on the wire in the clear; see [Transport security](#transport-security). |
-| `--trace-level <l>` | - | **Informational only.** The bridge cannot change the trace level of runs it did not start; this flag just prints a reminder of how to start traced runs. |
+| `--trace-level <l>` | _(none)_ | **Informational only.** The bridge cannot change the trace level of runs it did not start; this flag just prints a reminder of how to start traced runs. |
 
 Plus the standard connection arguments shared by all subcommands: `--uri`
 (`ROCKETRIDE_URI`) and `--apikey` (`ROCKETRIDE_APIKEY`). No task token is needed; the
@@ -277,7 +277,7 @@ later arrives, never tracked twice. Details worth knowing:
 - **Attaching mid-run:** events for pipes the bridge never saw begin get an implicit
   root span marked `rocketride.span.implicit=true`.
 - **Errors:** a `trace.error` on a component `leave` event sets span status `ERROR`,
-  records an `exception` span event, and sets `error.type` (`_OTHER`, the wire error
+  records an `exception` span event, and sets `error.type` (`_OTHER`, because the wire error
   is a free-form string). The error *text* is treated as payload: by default the
   status description is a generic `component error` and the exception event carries
   no message; with `--include-content` the wire error text is exported (8 KB cap).
@@ -364,7 +364,7 @@ tokens**, and is deliberately not exported as `gen_ai.usage.*`.
 
 - **Reconnects** use capped exponential backoff (1 s doubling up to 30 s). Monitor
   subscriptions are per-connection and not durable, but the SDK replays them on every
-  reconnect, and the re-seeded "running"/status snapshots are handled idempotently,
+  reconnect, and the re-seeded "running"/status snapshots are handled idempotently, so
   already-open spans are not duplicated. The seeded snapshot is also authoritative:
   tracked runs it no longer announces (their `end` was missed while disconnected) are
   closed with `rocketride.span.unclosed=true` and dropped.

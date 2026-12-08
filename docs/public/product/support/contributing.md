@@ -83,8 +83,8 @@ the step in the app (see
    `<type>/RR-<issue>-<short-description>` (e.g.
    `fix/RR-123-sql-injection-prevention`): a ruleset enforces this.
 2. Read
-   [AGENTS.md](https://github.com/rocketride-org/rocketride-server/blob/develop/AGENTS.md),
-   the repo's contributor guide, and
+   [AGENTS.md](https://github.com/rocketride-org/rocketride-server/blob/develop/AGENTS.md)
+   (the repo's contributor guide) and
    [`docs/development/`](https://github.com/rocketride-org/rocketride-server/tree/develop/docs/development)
    for setup, builder usage, and engine internals.
 3. Build and test with the builder: `./builder build`, `./builder test`.
