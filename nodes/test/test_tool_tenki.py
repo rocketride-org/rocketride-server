@@ -566,7 +566,7 @@ def logs(monkeypatch):
     return captured
 
 
-class _Rpc(SimpleNamespace):
+class _ControlPlane(SimpleNamespace):
     """The node's control-plane connection in the faked-SDK tests: the kwargs it was built with, and a close."""
 
     closed = False
@@ -584,7 +584,7 @@ def _global(monkeypatch, cfg, client=None):
     built = []
     monkeypatch.setattr(mod, 'Client', lambda **kwargs: built.append(kwargs) or client or _Client())
     # Absent from a node that builds no connection of its own, so the other tests still run against it
-    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: _Rpc(**kwargs), raising=False)
+    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: _ControlPlane(**kwargs), raising=False)
     glb = mod.IGlobal()
     # The stored config; self.config resolves it through the engine's schema for tool_tenki.
     glb.glb = SimpleNamespace(logicalType='tool_tenki', connConfig=dict(cfg))
@@ -750,7 +750,7 @@ def test_a_client_that_refuses_its_urls_closes_the_nodes_control_plane_connectio
     """The node's connection is open before the Client resolves its URLs: a refusal there closes it, and is raised."""
     rpcs = []
     glb, _ = _global(monkeypatch, {'apikey': _KEY})
-    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: rpcs.append(_Rpc(**kwargs)) or rpcs[-1])
+    monkeypatch.setattr(mod, 'control_plane_rpc', lambda **kwargs: rpcs.append(_ControlPlane(**kwargs)) or rpcs[-1])
 
     def refused(**_kwargs):
         """A Client that refuses the gateway it was given."""
