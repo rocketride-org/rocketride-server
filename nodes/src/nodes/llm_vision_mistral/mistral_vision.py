@@ -96,7 +96,9 @@ class Chat(ChatBase):
             self._close_http_clients()
             # The SDK's text, sanitized: it is shown to the caller and logged. Not chained,
             # so no traceback shows the SDK's raw error
-            raise ValueError(f'Failed to initialize Mistral AI client: {sanitize_provider_message(str(e))}') from None
+            raise ValueError(
+                f'Failed to initialize Mistral AI client ({type(e).__name__}): {sanitize_provider_message(str(e))}'
+            ) from None
 
     def close(self) -> None:
         """Close the Mistral client the chat opened, and the HTTP clients it sends through."""
@@ -197,7 +199,8 @@ class Chat(ChatBase):
             return f'Vision request timed out. The {self.call.model} model may need more time - please try again.'
         if any(phrase in error_lower for phrase in ['connection', 'network', 'unreachable']):
             return 'Network connection issue. Please check your internet connection.'
-        return f'Mistral Vision API error: {error_msg}'
+        # Any other answer: the provider's own text, as the shared sanitizer leaves it (no host, address or key)
+        return f'Mistral Vision API error: {sanitize_provider_message(error_msg)}'
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""
