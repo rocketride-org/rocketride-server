@@ -676,7 +676,7 @@ Sub-commands:
 | `create <slug>` | Scaffold a new app under `./apps/<slug>-ui`. |
 | `dev [app]` | Serve a live preview. `--open` opens it in your browser. |
 | `verify [app]` | Check the manifest, the declared assets, and the pack size. Needs no connection. `--store` adds the public store-submission checks. |
-| `deploy [app]` | Pack the source and deploy it as the next registry version. An `appManifest.include` entry or app folder that leads outside the workspace is refused; anything else that resolves outside it is left out of the pack, named by `--verbose` as it packs and listed by `app verify` either way. `--publish <target>` waits for the server build and publishes the new version. |
+| `deploy [app]` | Pack the source and deploy it as the next registry version. An `appManifest.include` entry or app folder that leads outside the workspace is refused; anything else that resolves outside it is left out of the pack, named by `--verbose` as it packs and listed by `app verify` either way — but only where the walk reaches it, since a directory the ignore rules exclude is never visited. `--publish <target>` waits for the server build and publishes the new version. |
 | `publish [app] [version]` | Publish a version to `--to @me` (the default), `@<team>` (a team by name) or `=team/<tid>`, or `@public`. The retired `@team/<name>` and `@user` are refused. |
 | `unpublish [app]`, `disable [app]` | Stop serving the audience given by `--from`. `disable` keeps it listed, switched off. |
 | `versions [app]` | List versions, newest first, with build status and audiences. |

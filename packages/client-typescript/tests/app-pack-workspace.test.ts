@@ -758,6 +758,26 @@ describe('preflightApp', () => {
 		}
 	});
 
+	it('fails an include the pack would call unusable, rather than passing it', async () => {
+		// The regression this is here to stop: normalizing separators WITHOUT the validation that
+		// travels with them. An entry of a single separator normalizes to nothing, and both of the
+		// checks below then asked about the workspace root -- which exists and is contained -- so
+		// preflight said "1 path resolves" for an entry the pack refuses as empty. Preflight now
+		// reads the entry with the same function the pack reads it with.
+		const folder = writeApp('apps/clock', { id: 'acme.clock', include: ['/'] });
+
+		const include = (await preflightApp(folder, ws)).find((c) => c.id === 'include');
+
+		expect(include?.state).toBe('fail');
+		expect(include?.note).toContain('empty entry');
+
+		// The same for the other shapes the pack rejects outright
+		const dotted = writeApp('apps/other', { id: 'acme.other', include: ['../outside'] });
+		const note = (await preflightApp(dotted, ws)).find((c) => c.id === 'include');
+		expect(note?.state).toBe('fail');
+		expect(note?.note).toContain('plain workspace-relative path');
+	});
+
 	it('requires plans for a paid listing at the store tier', async () => {
 		const folder = writeApp('apps/clock', { id: 'acme.clock', mode: 'subscription' });
 

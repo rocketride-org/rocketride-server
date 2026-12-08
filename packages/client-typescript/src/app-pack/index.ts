@@ -500,6 +500,34 @@ export function collectPackedFiles(workspaceRoot: string, packRoots: string[], l
 // =============================================================================
 
 /**
+ * One `appManifest.include` entry as the packer reads it, and what is wrong with it.
+ *
+ * Normalization and validation travel together on purpose. They were split once -- preflight
+ * repeated the normalization and left the validation behind -- and the result ACCEPTED an entry
+ * the pack refuses: an entry of a single backslash normalizes to nothing, so both of preflight's
+ * checks then asked about the workspace root itself and passed. A preflight that approves what the
+ * deploy will reject is worse than one that is merely strict.
+ *
+ * @param item - The entry exactly as the manifest spells it.
+ * @returns The normalized entry, and `problem` naming why it is unusable, or null when it is fine.
+ */
+function readIncludeEntry(item: string): { entry: string; problem: string | null } {
+	const entry = item.replace(/[\\]/g, '/').replace(/[/]+$/, '');
+	if (!entry) {
+		return { entry, problem: 'appManifest.include contains an empty entry.' };
+	}
+	// workspace-relative means RELATIVE — no absolute paths, no drive letters, and no `..` escapes
+	const parts = entry.split('/');
+	if (entry.startsWith('/') || entry.includes(':') || parts.includes('..') || parts.includes('.')) {
+		return {
+			entry,
+			problem: `appManifest.include entry "${item}" must be a plain workspace-relative path (no absolute paths, drive letters, "." or "..").`,
+		};
+	}
+	return { entry, problem: null };
+}
+
+/**
  * Reads and validates the app's `appManifest.include` list.
  *
  * Entries are WORKSPACE-RELATIVE POSIX paths (files or directories),
@@ -531,15 +559,10 @@ export function readIncludeEntries(appFolder: string, workspaceRoot: string, onP
 
 	const entries: string[] = [];
 	for (const item of raw as string[]) {
-		// step: normalize separators, strip a trailing slash
-		const entry = item.replace(/\\/g, '/').replace(/\/+$/, '');
-		if (!entry) {
-			throw new Error('appManifest.include contains an empty entry.');
-		}
-		// step: workspace-relative means RELATIVE — no absolute paths, no
-		// drive letters, and no `..` escapes
-		if (entry.startsWith('/') || entry.includes(':') || entry.split('/').includes('..') || entry.split('/').includes('.')) {
-			throw new Error(`appManifest.include entry "${item}" must be a plain workspace-relative path (no absolute paths, drive letters, "." or "..").`);
+		// step: normalized and validated by the one reader preflight uses too
+		const { entry, problem } = readIncludeEntry(item);
+		if (problem !== null) {
+			throw new Error(problem);
 		}
 		const abs = path.join(workspaceRoot, entry);
 		if (!fs.existsSync(abs)) {
@@ -857,26 +880,27 @@ export async function preflightApp(appFolder: string, workspaceRoot?: string): P
 	// pack, so it fails here first, by name.
 	const includeEntries = listing.include ?? [];
 	if (includeEntries.length > 0) {
-		// Separators are normalized the way readIncludeEntries normalizes them, BEFORE either
-		// check. That reader rewrites a backslash as a forward slash, so the pack reads a
-		// Windows-style entry as a posix path; reading the raw text here asked POSIX about a
-		// single filename with a backslash IN it, and preflight then disagreed with the pack
-		// about the same entry.
-		const asTyped = (entry: string): string[] =>
-			entry
-				.replace(/[\\]/g, '/')
-				.replace(/[/]+$/, '')
-				.split('/')
-				.filter((part) => part !== '');
-		const missing = includeEntries.filter((entry) => !workspaceRoot || !fs.existsSync(path.join(workspaceRoot, ...asTyped(entry))));
-		// An entry that EXISTS can still lead out of the workspace, and pack and verify refuse one
-		// that does. Checking only existence here had the App Builder report "2 paths resolve" for
-		// an app whose deploy then failed on the very entry it had just approved, which is the
-		// worst shape a preflight can take: confident, and wrong in the direction of go-ahead.
+		// Read by the SAME function the pack reads them with, so the two cannot drift: it
+		// normalizes separators and validates in one step. Checking only existence here had the App
+		// Builder report "2 paths resolve" for an entry that verify and pack both refuse, and
+		// repeating only the normalization made it pass an entry they reject as unusable. Confident
+		// and wrong in the direction of go-ahead is the worst shape a preflight can take.
 		const containRoot = workspaceRoot ? realRoot(workspaceRoot) : null;
-		const outside = containRoot === null ? [] : includeEntries.filter((entry) => !missing.includes(entry) && !contained(containRoot, path.join(workspaceRoot as string, ...asTyped(entry))));
-		const note = missing.length > 0 ? `Missing in the workspace: ${missing.join(', ')}` : `Leads outside the workspace: ${outside.join(', ')}`;
-		checks.push(missing.length === 0 && outside.length === 0 ? { id: 'include', state: 'pass', label: 'Include paths', note: `${includeEntries.length} path${includeEntries.length === 1 ? '' : 's'} resolve`, tier: 'package' } : { id: 'include', state: 'fail', label: 'Include paths', note, tier: 'package' });
+		const read = includeEntries.map((item) => ({ item, ...readIncludeEntry(item) }));
+		const unusable = read.filter((r) => r.problem !== null);
+		const missing = read
+			.filter((r) => r.problem === null)
+			.filter((r) => !workspaceRoot || !fs.existsSync(path.join(workspaceRoot, ...r.entry.split('/'))))
+			.map((r) => r.item);
+		const outside =
+			containRoot === null
+				? []
+				: read
+						.filter((r) => r.problem === null && !missing.includes(r.item))
+						.filter((r) => !contained(containRoot, path.join(workspaceRoot as string, ...r.entry.split('/'))))
+						.map((r) => r.item);
+		const note = unusable.length > 0 ? (unusable[0].problem as string) : missing.length > 0 ? `Missing in the workspace: ${missing.join(', ')}` : `Leads outside the workspace: ${outside.join(', ')}`;
+		checks.push(unusable.length === 0 && missing.length === 0 && outside.length === 0 ? { id: 'include', state: 'pass', label: 'Include paths', note: `${includeEntries.length} path${includeEntries.length === 1 ? '' : 's'} resolve`, tier: 'package' } : { id: 'include', state: 'fail', label: 'Include paths', note, tier: 'package' });
 	}
 	// The typecheck waiver is always VISIBLE, never silent — a deploy that
 	// skips verification should read as a choice.
