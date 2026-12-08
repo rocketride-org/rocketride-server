@@ -1,7 +1,7 @@
 ---
 title: Build your first agent
 sidebar_label: Build your first agent
-description: The smallest RocketRide program in Python, with Anthropic or OpenAI side by side, a venv and requirements.txt, and two ways to pass the model key.
+description: The smallest RocketRide program in Python, with Anthropic or OpenAI side by side, a venv and requirements.txt, and a connection for the model key.
 ---
 
 # Build your first agent
@@ -31,25 +31,26 @@ outside this environment. Activate it again, or run the script with
 ## Set the keys
 
 The client reads the engine address and your RocketRide key from the
-environment. The model key goes in a variable of its own. Set the one for the
-provider you use:
+environment:
 
 | Variable | RocketRide Cloud | Local engine |
 | --- | --- | --- |
 | `ROCKETRIDE_URI` | `wss://api.rocketride.ai` | `ws://localhost:5565` |
 | `ROCKETRIDE_APIKEY` | your `rr_` API key | the key the engine was started with |
-| `ROCKETRIDE_ANTHROPIC_KEY` (Anthropic) | your Anthropic key (`sk-ant-...`) | same |
-| `ROCKETRIDE_OPENAI_KEY` (OpenAI) | your OpenAI key (`sk-...`) | same |
 
 ```bash
 export ROCKETRIDE_URI=wss://api.rocketride.ai
 export ROCKETRIDE_APIKEY=rr_...
-export ROCKETRIDE_ANTHROPIC_KEY=sk-ant-...   # or: export ROCKETRIDE_OPENAI_KEY=sk-...
 ```
 
 The Python client also reads a `.env` file in the current folder. A variable
 exported in the shell wins over the same name in `.env`. Keep `.env` out of
 version control.
+
+The model key is not in the environment or the pipeline: it is a connection.
+Add an Anthropic or OpenAI connection in Settings > Agent Connections, where it
+is stored encrypted, and choose it for the model node (`llm` in the pipelines
+below).
 
 ## The pipeline
 
@@ -60,12 +61,13 @@ Anthropic:
 
 ```json
 {
+  "project_id": "first-agent",
   "components": [
     { "id": "in", "provider": "webhook", "config": {} },
     {
       "id": "llm",
       "provider": "llm_anthropic",
-      "config": { "profile": "claude-sonnet-4-6", "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}" },
+      "config": { "profile": "claude-sonnet-4-6" },
       "input": [{ "lane": "questions", "from": "in" }]
     },
     { "id": "out", "provider": "response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
@@ -78,12 +80,13 @@ OpenAI:
 
 ```json
 {
+  "project_id": "first-agent",
   "components": [
     { "id": "in", "provider": "webhook", "config": {} },
     {
       "id": "llm",
       "provider": "llm_openai",
-      "config": { "profile": "openai-4o-mini", "apikey": "${ROCKETRIDE_OPENAI_KEY}" },
+      "config": { "profile": "openai-4o-mini" },
       "input": [{ "lane": "questions", "from": "in" }]
     },
     { "id": "out", "provider": "response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
@@ -92,10 +95,10 @@ OpenAI:
 }
 ```
 
-The two files differ only in the model node: `provider`, `profile` and the key
-variable. `profile` picks the model; the profile names for each provider are on
-the [`llm_anthropic`](/nodes/llm_anthropic) and [`llm_openai`](/nodes/llm_openai)
-node pages. Keep `"source": "in"`: the webhook has an empty config, so the
+The two files differ only in the model node: `provider` and `profile`, and the
+connection you choose for it. `profile` picks the model; the profile names for
+each provider are on the [`llm_anthropic`](/nodes/llm_anthropic) and
+[`llm_openai`](/nodes/llm_openai) node pages. Keep `"source": "in"`: the webhook has an empty config, so the
 engine cannot work out the source by itself.
 
 ## The script
@@ -128,38 +131,7 @@ task. `chat()` sends the question to the pipeline's `questions` lane and
 returns a dict: each response node adds its results under its result key, so
 `response_answers` puts the model's replies in an `answers` list. The dict also
 carries `result_types` (result key to lane type) and, when the object has them,
-`name`, `path` and `metadata`. `terminate()` stops only the task this script
-started.
-
-## Two ways to pass the model key
-
-**1. A placeholder in the pipeline (the files above).** The pipeline holds
-`${ROCKETRIDE_ANTHROPIC_KEY}`, not the key. When `use()` starts it, the client
-sends every `ROCKETRIDE_*` variable from its environment (the shell and `.env`)
-along with the pipeline, and the engine fills in the placeholder. To pass a
-value that is not in the environment, give it to `use()` directly:
-
-```python
-task = await client.use(filepath='agent.pipe', env={'ROCKETRIDE_ANTHROPIC_KEY': my_key})
-```
-
-**2. The key written into the config in code.** Load the pipeline, set the
-model node's `apikey` from your own environment or secret store, and start it
-with `pipeline=`:
-
-```python
-import json
-import os
-
-with open('agent.pipe') as f:
-    pipeline = json.load(f)
-for component in pipeline['components']:
-    if component['id'] == 'llm':
-        component['config']['apikey'] = os.environ['ROCKETRIDE_ANTHROPIC_KEY']
-task = await client.use(pipeline=pipeline)
-```
-
-Either way, do not print the key or commit it in a `.pipe` file.
+`name`, `path` and `metadata`. `terminate()` stops the task.
 
 ## TypeScript
 
@@ -193,6 +165,7 @@ memory and tool nodes have no `input`. They attach to the agent through
 
 ```json
 {
+  "project_id": "first-agent",
   "components": [
     { "id": "in", "provider": "webhook", "config": {} },
     {
@@ -204,7 +177,7 @@ memory and tool nodes have no `input`. They attach to the agent through
     {
       "id": "llm",
       "provider": "llm_anthropic",
-      "config": { "profile": "claude-sonnet-4-6", "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}" },
+      "config": { "profile": "claude-sonnet-4-6" },
       "control": [{ "classType": "llm", "from": "agent" }]
     },
     { "id": "memory", "provider": "memory_internal", "config": { "type": "memory_internal" }, "control": [{ "classType": "memory", "from": "agent" }] },

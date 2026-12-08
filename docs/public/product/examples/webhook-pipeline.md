@@ -49,16 +49,15 @@ Save this as `chat.pipe`:
 Three nodes, one connection each. The `webhook` source receives the request, the
 `llm_openai` node answers it, and the `response_answers` target returns the result.
 
-To answer with Claude, use this `llm_1` instead and export
-`ROCKETRIDE_ANTHROPIC_KEY` in place of the OpenAI key:
+To answer with Claude, use this `llm_1` instead and choose an Anthropic
+connection for it in place of the OpenAI one:
 
 ```json
 {
   "id": "llm_1",
   "provider": "llm_anthropic",
   "config": {
-    "profile": "claude-sonnet-4-6",
-    "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
+    "profile": "claude-sonnet-4-6"
   },
   "input": [
     { "lane": "questions", "from": "source_1" }

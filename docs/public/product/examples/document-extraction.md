@@ -85,16 +85,15 @@ Save this as `extract.pipe`:
 | `llm_1` | `llm_openai` | Answers `extract_1`'s extraction prompts over the `llm` invoke channel. |
 | `target_1` | `response_answers` | Returns the extracted JSON for each file that is sent to the pipeline (the dropper page below shows it). |
 
-To extract with Claude, replace `llm_1` with an `llm_anthropic` node and export
-`ROCKETRIDE_ANTHROPIC_KEY` instead of the OpenAI key:
+To extract with Claude, replace `llm_1` with an `llm_anthropic` node and choose
+an Anthropic connection for it instead of the OpenAI one:
 
 ```json
 {
   "id": "llm_1",
   "provider": "llm_anthropic",
   "config": {
-    "profile": "claude-sonnet-4-6",
-    "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
+    "profile": "claude-sonnet-4-6"
   },
   "control": [
     { "classType": "llm", "from": "extract_1" }

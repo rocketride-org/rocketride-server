@@ -87,18 +87,19 @@ node page has the full result format.
 ## Chat with a model
 
 A pipeline that answers questions needs a model node between the source and
-the response. Save this as `chat.pipe`; the key comes from the
-`ROCKETRIDE_ANTHROPIC_KEY` variable in your environment, which the client sends
-along when it starts the pipeline:
+the response. Save this as `chat.pipe`; the model key is not in it but in an
+Anthropic connection, added in Settings > Agent Connections and chosen for the
+`llm` node:
 
 ```json
 {
+  "project_id": "chat",
   "components": [
     { "id": "in", "provider": "webhook", "config": {} },
     {
       "id": "llm",
       "provider": "llm_anthropic",
-      "config": { "profile": "claude-sonnet-4-6", "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}" },
+      "config": { "profile": "claude-sonnet-4-6" },
       "input": [{ "lane": "questions", "from": "in" }]
     },
     { "id": "out", "provider": "response_answers", "config": {}, "input": [{ "lane": "answers", "from": "llm" }] }
@@ -134,8 +135,8 @@ console.log(answer.answers?.[0]);
 await client.terminate(token);
 ```
 
-[Build your first agent](/quickstart/first-agent) has the same program with OpenAI, the
-other way to pass the model key, and a tool-using agent.
+[Build your first agent](/quickstart/first-agent) has the same program with OpenAI
+and a tool-using agent.
 
 To call a pipeline over HTTP without an SDK, see [Webhook Pipeline](/examples/webhook-pipeline): a webhook call is one request and one answer, RocketRide does not retry it, and an error inside the pipeline comes back in that answer.
 
