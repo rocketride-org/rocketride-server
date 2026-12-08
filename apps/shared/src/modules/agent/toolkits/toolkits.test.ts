@@ -736,6 +736,58 @@ test('a marker read from a NAME=value file is refused in app source and goes bac
 	assert.equal(ws.files.get('deploy/prod.ini'), `OPENAI_KEY=${key}\n`);
 });
 
+/**
+ * Asserts a write is refused because a value would land where a read would not hide it: the refusal
+ * names the marker and the key it came from, and never holds the value.
+ */
+async function refusedShown(pending: Promise<string>, marker: string, where: string, value: string): Promise<void> {
+	await assert.rejects(pending, (err: Error) => {
+		assert.equal(err.name, 'RefusedError');
+		assert.ok(err.message.includes(`${marker} (${where}) would land on `), err.message);
+		assert.match(err.message, /where a read would not hide it, so its key would show\. Keep the marker under a secret-named field, as the file holds it now\./);
+		assert.ok(!err.message.includes(value), 'the refusal holds the secret value');
+		return true;
+	});
+}
+
+test('a short secret is not un-hidden by renaming its key: write_file and edit_file that move its marker under a key a read would not hide are refused, and the file keeps the key', async () => {
+	// four characters: shorter than KNOWN_MIN_CHARS, so only its field name hides it
+	const key = 'k3y9';
+	const seed = `DEBUG=1\nAPI_KEY=${key}\n`;
+	const ws = new MemoryWorkspace({ 'deploy/prod.ini': seed });
+	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/prod.ini' }));
+
+	await refusedShown(run(ws, 'write_file', { path: 'deploy/prod.ini', content: `DEBUG=1\nNOTE=${marker}\n` }), marker, 'the value of API_KEY', key);
+	await refusedShown(run(ws, 'edit_file', { path: 'deploy/prod.ini', oldString: `API_KEY=${marker}`, newString: `NOTE=${marker}` }), marker, 'the value of API_KEY', key);
+	await refusedShown(run(ws, 'edit_file', { path: 'deploy/prod.ini', oldString: 'DEBUG=1', newString: `DEBUG=${marker}` }), marker, 'the value of API_KEY', key);
+	assert.equal(ws.files.get('deploy/prod.ini'), seed, 'a refused write changed the file');
+	assert.doesNotMatch(await run(ws, 'read_file', { path: 'deploy/prod.ini' }), new RegExp(key), 'the next read shows the key');
+});
+
+test('a word-like secret is not un-hidden by renaming its key: a YAML password moved under a plain key is refused', async () => {
+	// all letters and shorter than KNOWN_MIN_WORD_CHARS, so a read hides it only under a secret-named key
+	const password = 'postgresadmin';
+	const seed = `host: db\npassword: ${password}\n`;
+	const ws = new MemoryWorkspace({ 'deploy/db.yaml': seed });
+	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/db.yaml' }));
+
+	await refusedShown(run(ws, 'write_file', { path: 'deploy/db.yaml', content: `host: db\nuser: ${marker}\n` }), marker, 'the value of password', password);
+	await refusedShown(run(ws, 'edit_file', { path: 'deploy/db.yaml', oldString: `password: ${marker}`, newString: `user: ${marker}` }), marker, 'the value of password', password);
+	assert.equal(ws.files.get('deploy/db.yaml'), seed, 'a refused write changed the file');
+});
+
+test('a short secret whose marker stays under a secret-named key, renamed or not, still writes back with edit_file and write_file', async () => {
+	const key = 'k3y9';
+	const ws = new MemoryWorkspace({ 'deploy/prod.ini': `DEBUG=1\nAPI_KEY=${key}\n` });
+	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/prod.ini' }));
+	await run(ws, 'edit_file', { path: 'deploy/prod.ini', oldString: `API_KEY=${marker}`, newString: `SERVICE_API_KEY=${marker}` });
+	assert.equal(ws.files.get('deploy/prod.ini'), `DEBUG=1\nSERVICE_API_KEY=${key}\n`);
+
+	const again = markerIn(await run(ws, 'read_file', { path: 'deploy/prod.ini' }));
+	await run(ws, 'write_file', { path: 'deploy/prod.ini', content: `DEBUG=0\nSERVICE_API_KEY=${again}\nDB_PASSWORD=${again}\n` });
+	assert.equal(ws.files.get('deploy/prod.ini'), `DEBUG=0\nSERVICE_API_KEY=${key}\nDB_PASSWORD=${key}\n`);
+});
+
 test('no file tool reads, writes, edits, searches, moves or deletes a .env file or a credentials file (named as one), nor moves or deletes a folder holding one, and a workspace search passes over it', async () => {
 	const key = `sk-proj-canary-env-${'e'.repeat(24)}`;
 	const seed = { '.env': `OPENAI_API_KEY=${key}\n`, 'config/.env.local': 'DEBUG=1\n', 'notes.txt': 'OPENAI_API_KEY is set in the shell\n', 'home/.netrc': 'machine api.example.com password x\n', 'worker/.dev.vars': `OPENAI_API_KEY=${key}\n` };

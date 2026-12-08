@@ -31,7 +31,8 @@
  * matching. The map lives in one `SecretMarkers` per run and never leaves the page.
  * Hidden: secret-named fields in JSON, YAML and `NAME=value` files, whatever `findSecrets` finds, and any
  * value this run already hid. A marker comes first so a read never shows `[redacted]`, which a write
- * would then save over the user's key.
+ * would then save over the user's key. A write that would put a value back where a read of the new text
+ * would not hide it, such as under a key renamed to a plain one, is refused.
  * Not seen: base64 or split keys, YAML block scalars, multi-line quoted YAML values, YAML values nested
  * under a secret-named key, JSON after an unclosed quote on the same line, multi-line `NAME=value`
  * values, and TOML inline tables.
@@ -123,6 +124,18 @@ interface Found {
 	/** Where it ends (exclusive). */
 	end: number;
 	/** A JSON path or a YAML key; empty when only the line number names it. */
+	where: string;
+}
+
+/** One value a write puts back in place of its marker. */
+interface Placed {
+	/** Where the value starts in the text being written. */
+	start: number;
+	/** Where it ends (exclusive). */
+	end: number;
+	/** The marker it stood for. */
+	marker: string;
+	/** The key it sits under in the file now, as a refusal names it. */
 	where: string;
 }
 
@@ -437,21 +450,94 @@ export class SecretMarkers {
 
 	/**
 	 * Puts back the value of each marker, before a write. A marker goes back only into a file whose text
-	 * now would show it, so a key read from one file never lands in another, such as app source.
+	 * now would show it, so a key read from one file never lands in another, such as app source. A whole
+	 * file's content is also refused when a value would land where a read of that content would not hide
+	 * it: renaming `API_KEY=<marker>` to `NOTE=<marker>` would show a short key on the next read, since a
+	 * value this run hid is hidden wherever it appears only when it looks like a key (see KNOWN_MIN_CHARS).
 	 *
 	 * @param text - Content or an edit anchor from the model.
 	 * @param path - The file being written.
 	 * @param current - That file's text now; null for a new file.
 	 * @param refuse - Makes the error for a marker that cannot go back, from the reason.
+	 * @param fragment - True when `text` is part of the file (an edit's anchor or replacement): only its markers are checked, and `revealEdit` checks where the replacement lands.
 	 */
-	reveal(text: string, path: string, current: string | null, refuse: (why: string) => Error): string {
-		const held = new Set(current === null ? [] : this.spans(path, current).map((span) => this.markerFor(current.slice(span.start, span.end))));
-		return text.replace(MARKERS, (marker) => {
+	reveal(text: string, path: string, current: string | null, refuse: (why: string) => Error, fragment = false): string {
+		const { out, placed } = this.place(text, path, current, refuse);
+		if (!fragment) this.refuseShown(path, out, placed, refuse);
+		return out;
+	}
+
+	/**
+	 * Splices an edit's replacement, its markers put back, into each matched span of a file's text. The
+	 * edit is refused when a value would land where a read of the new text would not hide it (see `reveal`).
+	 *
+	 * @param path - The file being edited.
+	 * @param text - That file's text now.
+	 * @param spans - Where the anchor matched (see `anchors`), in order, none overlapping.
+	 * @param replacement - The model's replacement, markers and all.
+	 * @param refuse - Makes the error for a marker that cannot go back, from the reason.
+	 * @returns The file's new text.
+	 */
+	revealEdit(path: string, text: string, spans: Array<{ start: number; end: number }>, replacement: string, refuse: (why: string) => Error): string {
+		const { out, placed } = this.place(replacement, path, text, refuse);
+		const landed: Placed[] = [];
+		let updated = '';
+		let from = 0;
+		for (const span of spans) {
+			updated += text.slice(from, span.start);
+			for (const p of placed) landed.push({ ...p, start: updated.length + p.start, end: updated.length + p.end });
+			updated += out;
+			from = span.end;
+		}
+		updated += text.slice(from);
+		this.refuseShown(path, updated, landed, refuse);
+		return updated;
+	}
+
+	/**
+	 * Puts back the value of each marker in the model's text, when the file holds it now.
+	 * @returns The text with values in place of markers, and where each value landed in it.
+	 */
+	private place(text: string, path: string, current: string | null, refuse: (why: string) => Error): { out: string; placed: Placed[] } {
+		// step: each marker the file holds now, and the key it sits under there, for a refusal to name
+		const held = new Map<string, string>();
+		if (current !== null) {
+			for (const span of this.spans(path, current)) {
+				const marker = this.markerFor(current.slice(span.start, span.end));
+				if (!held.has(marker)) held.set(marker, span.where ? `the value of ${span.where}` : `the value on ${lineOf(current, span.start)}`);
+			}
+		}
+		const placed: Placed[] = [];
+		let out = '';
+		let from = 0;
+		for (const m of text.matchAll(MARKERS)) {
+			const marker = m[0];
 			const value = this.values.get(marker);
 			if (value === undefined) throw refuse(`${marker} is not a marker from this run. Read the file again and keep its markers as they are.`);
-			if (!held.has(marker)) throw refuse(`${marker} stands for a key from another file. A marker can only go back into a file that already holds its value. Write no key here: tell the user to add it as a connection in Agent Connections and choose it for the node that needs it.`);
-			return value;
-		});
+			const where = held.get(marker);
+			if (where === undefined) throw refuse(`${marker} stands for a key from another file. A marker can only go back into a file that already holds its value. Write no key here: tell the user to add it as a connection in Agent Connections and choose it for the node that needs it.`);
+			out += text.slice(from, m.index);
+			placed.push({ start: out.length, end: out.length + value.length, marker, where });
+			out += value;
+			from = m.index + marker.length;
+		}
+		return { out: out + text.slice(from), placed };
+	}
+
+	/**
+	 * Refuses a write that puts a value back where a read of the new text would show it, naming the
+	 * marker and the key it came from, never the value.
+	 *
+	 * @param text - The file's new text, values in place.
+	 * @param placed - Where each value put back landed in `text`.
+	 */
+	private refuseShown(path: string, text: string, placed: Placed[], refuse: (why: string) => Error): void {
+		if (placed.length === 0) return;
+		const hidden = this.spans(path, text);
+		for (const p of placed) {
+			if (hidden.some((span) => span.start <= p.start && p.end <= span.end)) continue;
+			throw refuse(`${p.marker} (${p.where}) would land on ${lineOf(text, p.start)} of ${path} where a read would not hide it, so its key would show. Keep the marker under a secret-named field, as the file holds it now. To keep the key somewhere else, tell the user to add it as a connection in Agent Connections and choose it for the node that needs it.`);
+		}
 	}
 
 	/** The marker of a value, made the first time the value is hidden. */

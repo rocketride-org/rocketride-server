@@ -45,7 +45,7 @@ import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { SaveDroppedError, type EditorControl } from '../host';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import { SUMMARY_BUDGET } from '../wave/summary';
-import { hasRefusedPathChar, listPaths, numberArg, replaceSpans, type ChoiceFn } from './common';
+import { hasRefusedPathChar, listPaths, numberArg, type ChoiceFn } from './common';
 import { HIDDEN_NOTE_LINE, SecretMarkers } from './secretMarkers';
 import { UndoRecord } from './undo';
 
@@ -1069,8 +1069,8 @@ export class FilesystemTools extends AgentToolkit {
 		const text = String(content);
 		// step: refuse a marker this file does not hold; the replacement's markers become the values they stand for
 		const refuse = (why: string): Error => refusal(`edit_file refused: ${why}`, saved);
-		this.secrets.reveal(oldString, path, text, refuse);
-		const replacement = this.secrets.reveal(newString, path, text, refuse);
+		this.secrets.reveal(oldString, path, text, refuse, true);
+		this.secrets.reveal(newString, path, text, refuse, true);
 		const stale = seen.readVersion !== version || seen.readHash !== (await sha256Hex(text));
 
 		// step: match the anchor against the file as the model sees it, markers in place, so an anchor cannot test a guess at a hidden value
@@ -1087,8 +1087,8 @@ export class FilesystemTools extends AgentToolkit {
 			throw new Error(`edit_file: oldString matches ${occurrences} places in ${path}. Extend the anchor to make it unique, or pass replaceAll: true.`);
 		}
 
-		// step: splice the replacement in as written, so '$&' and '$$' in newString stay literal
-		const updated = replaceSpans(text, replaceAll ? found : found.slice(0, 1), () => replacement);
+		// step: splice the replacement in as written, so '$&' and '$$' in newString stay literal; a value put back where a read of the new text would show it is refused
+		const updated = this.secrets.revealEdit(path, text, replaceAll ? found : found.slice(0, 1), newString, refuse);
 		const size = new TextEncoder().encode(updated).length;
 		if (size > WRITE_MAX_BYTES) {
 			throw new Error(`edit_file result exceeds the ${WRITE_MAX_BYTES}-byte file cap.`);
