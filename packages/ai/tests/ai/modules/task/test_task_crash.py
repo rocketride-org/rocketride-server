@@ -159,9 +159,11 @@ async def _connect(uri: str, on_event) -> RocketRideClient:
 
 
 async def _until_running(client, token):
-    deadline = time.monotonic() + 120
+    # The state is the progress: a start moves through its states, and a start that has stopped
+    # moving is stuck whatever the machine is doing
+    watch = _Watchdog('the task did not start')
     while (status := await client.get_task_status(token))['state'] != TASK_STATE.RUNNING.value:
-        assert time.monotonic() < deadline, f'the task did not start: {status}'
+        watch.check(status.get('state'), status)
         await asyncio.sleep(0.5)
 
 
@@ -171,6 +173,55 @@ class _Lines(list):
     def __init__(self):
         super().__init__()
         self.times = []
+
+
+#: How long nothing may change before a wait gives up, and the ceiling whatever happens.
+#:
+#: The budget is IDLE time, not elapsed time, and that is the whole of R319. A loaded machine
+#: makes every step of a run slower without making any step stuck, and an absolute budget cannot
+#: tell those apart: this file passed alone and on a quiet tip, and failed twice beside other
+#: sessions' builds with "the task did not end" -- a run that was still moving when the clock ran
+#: out. Waiting on progress instead fails a genuine stall in 45 s rather than 120, and does not
+#: fail a run that is merely slow.
+#:
+#: The ceiling is below pytest's own 600 s timeout so that a run which really never moves fails
+#: here, with this file's console and server log in the message, instead of being killed without
+#: one.
+_IDLE_BUDGET_SECONDS = 45.0
+_RUN_CEILING_SECONDS = 420.0
+
+
+class _Watchdog:
+    """Fails a wait when nothing has changed for a while, rather than because it is slow."""
+
+    def __init__(self, what: str, *, idle: float = _IDLE_BUDGET_SECONDS, ceiling: float = _RUN_CEILING_SECONDS):
+        self._what = what
+        self._idle = idle
+        self._ceiling = ceiling
+        self._started = time.monotonic()
+        self._moved = self._started
+        self._seen: object = object()  # nothing compares equal to this, so the first check counts as movement
+
+    def check(self, progress: object, detail: object) -> None:
+        """Note where the wait has reached, and assert it is still reaching somewhere.
+
+        Args:
+            progress: anything comparable that changes when the run moves -- a status, a count of
+                console lines. It is compared, not interpreted, so a caller can pass a tuple of
+                whatever it can see.
+            detail: what to put in the message when the wait fails.
+        """
+        now = time.monotonic()
+        if progress != self._seen:
+            self._seen = progress
+            self._moved = now
+        waited = now - self._started
+        assert waited < self._ceiling, f'{self._what} after {waited:.0f}s, the ceiling: {detail}'
+        idle = now - self._moved
+        assert idle < self._idle, (
+            f'{self._what}: nothing has changed for {idle:.1f}s of the {waited:.1f}s waited '
+            f'(a stall, not a slow machine); last seen {detail}'
+        )
 
 
 def _log_tail(path: Path, count: int = 60) -> str:
@@ -224,7 +275,6 @@ async def _run_once(server, text: Optional[str], restart: bool, lines: _Lines):
         token = started['token']
         await client.add_monitor({'token': token}, ['output'])
         ended = [TASK_STATE.COMPLETED.value, TASK_STATE.CANCELLED.value]
-        deadline = time.monotonic() + 120
 
         if text is None:
             await _until_running(client, token)
@@ -240,8 +290,11 @@ async def _run_once(server, text: Optional[str], restart: bool, lines: _Lines):
             await client.add_monitor({'token': token}, ['output', 'summary'])
             del statuses[:]
             await client.terminate(token)
+            # Progress is a summary event arriving or a console line: either says the run is still
+            # stopping rather than wedged
+            watch = _Watchdog('the task did not end')
             while not (statuses and statuses[-1].get('state') in ended):
-                assert time.monotonic() < deadline, f'the task did not end: {statuses[-1:]}'
+                watch.check((len(statuses), statuses[-1].get('state') if statuses else None, len(lines)), statuses[-1:])
                 await asyncio.sleep(0.5)
             return token, statuses[-1], lines
 
@@ -249,8 +302,9 @@ async def _run_once(server, text: Optional[str], restart: bool, lines: _Lines):
         with contextlib.suppress(Exception):
             await asyncio.wait_for(client.send(token, text, {}, 'text/plain'), 60)
 
+        watch = _Watchdog('the task did not end')
         while (status := await client.get_task_status(token))['state'] not in ended:
-            assert time.monotonic() < deadline, f'the task did not end: {status}'
+            watch.check((status.get('state'), len(lines)), status)
             await asyncio.sleep(0.5)
         return token, status, lines
     finally:
