@@ -29,10 +29,11 @@ import asyncio
 import dataclasses
 import ipaddress
 import ssl
+from types import SimpleNamespace
 
 import pytest
 
-from ai.egress.login.lane import LoginRefused, TlsPolicy, Upstream, host_order
+from ai.egress.login.lane import ClientCert, LoginRefused, TlsPolicy, Upstream, host_order
 
 
 # ==== The login =======================================================================
@@ -248,6 +249,132 @@ def _client_pair(password: str = ''):
     encryption = serialization.BestAvailableEncryption(password.encode()) if password else serialization.NoEncryption()
     key_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, encryption).decode()
     return cert.public_bytes(serialization.Encoding.PEM).decode(), key_pem
+
+
+@pytest.fixture
+def cert_dirs(monkeypatch):
+    """Every directory the lane makes for a client certificate, and what each file held when it was loaded."""
+    from ai.egress.login import lane as lane_module
+
+    made, seen = [], []
+    real_mkdtemp = lane_module.tempfile.mkdtemp
+
+    def mkdtemp(*args, **kwargs):
+        made.append(real_mkdtemp(*args, **kwargs))
+        return made[-1]
+
+    real_load = ssl.SSLContext.load_cert_chain
+
+    def load(context, certfile, keyfile=None, password=None):
+        import os
+        import stat
+
+        for path in (certfile, keyfile):
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+            with open(path, 'rb') as held:
+                seen.append((path, mode, held.read()))
+        return real_load(context, certfile, keyfile, password)
+
+    monkeypatch.setattr(lane_module.tempfile, 'mkdtemp', mkdtemp)
+    monkeypatch.setattr(ssl.SSLContext, 'load_cert_chain', load)
+    return SimpleNamespace(made=made, seen=seen)
+
+
+def _own_context():
+    """A context of its own, built as the save-time check builds the one it loads a client certificate into."""
+    from ai.egress.login import lane as lane_module
+    from ai.egress.trust import OperatorRoots
+
+    return lane_module._build_context('verify-full', OperatorRoots())
+
+
+def _refused(problem, cert, key):
+    """Whether a client certificate's problem is a sentence naming its fields, never what they hold."""
+    return (
+        isinstance(problem, str)
+        and 'sslcert' in problem
+        and 'sslkey' in problem
+        and 'PRIVATE KEY' not in problem
+        and key not in problem
+        and cert not in problem
+    )
+
+
+def test_a_client_certificate_is_loaded_into_the_context_it_is_given_and_its_files_removed(cert_dirs):
+    import os
+
+    from ai.egress.login.lane import load_client_cert
+
+    cert, key = _client_pair()
+    assert load_client_cert(_own_context(), ClientCert(cert, key)) is None
+
+    # Written exactly as given, owner-only where the platform has modes, then removed with its directory
+    ((cert_path, _, cert_held), (key_path, key_mode, key_held)) = cert_dirs.seen
+    assert (cert_held, key_held) == (cert.encode(), key.encode())
+    if os.name == 'posix':
+        assert key_mode == 0o600
+    (directory,) = cert_dirs.made
+    assert not os.path.exists(directory) and os.path.dirname(key_path) == directory
+
+
+def test_an_encrypted_key_stays_encrypted_on_disk_and_loads_with_its_password(cert_dirs):
+    import os
+
+    from ai.egress.login.lane import load_client_cert
+
+    cert, key = _client_pair(password='pass word')
+    assert load_client_cert(_own_context(), ClientCert(cert, key, 'pass word')) is None
+    # The file held the encrypted key as given, never a decrypted copy
+    (_, (_, _, key_held)) = cert_dirs.seen
+    assert key_held == key.encode() and b'ENCRYPTED' in key_held
+    assert not any(os.path.exists(directory) for directory in cert_dirs.made)
+
+
+@pytest.mark.parametrize('password', ['', 'wrong'], ids=['no password', 'wrong password'])
+def test_an_encrypted_key_without_its_password_is_refused_and_its_files_are_removed(cert_dirs, password):
+    import os
+
+    from ai.egress.login.lane import client_cert_problem
+
+    cert, key = _client_pair(password='right')
+    problem = client_cert_problem(cert, key, password)
+    # Never a console prompt (the password goes in as a callable), never the key's text
+    assert _refused(problem, cert, key) and 'needs its sslpassword' in problem
+    assert cert_dirs.made and not any(os.path.exists(directory) for directory in cert_dirs.made)
+
+
+@pytest.mark.parametrize('fails', ['directory', 'key file'])
+def test_temporary_storage_that_refuses_the_certificate_files_is_a_refusal_and_removes_what_was_written(
+    cert_dirs, monkeypatch, fails
+):
+    import os
+
+    from ai.egress.login import lane as lane_module
+
+    if fails == 'directory':
+
+        def mkdtemp(*args, **kwargs):
+            raise OSError(28, 'No space left on device')
+
+        monkeypatch.setattr(lane_module.tempfile, 'mkdtemp', mkdtemp)
+    else:
+        real_open = os.open
+
+        def refusing_open(path, *args, **kwargs):
+            # The certificate is written; the key's file is refused
+            if str(path).endswith('client.key'):
+                raise OSError(28, 'No space left on device')
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(lane_module.os, 'open', refusing_open)
+
+    cert, key = _client_pair()
+    problem = lane_module.client_cert_problem(cert, key)
+    # A refusal naming the fields, never an OSError out of the check, never the key's text
+    assert _refused(problem, cert, key) and 'temporary storage' in problem
+    # The certificate's file, written before the key's was refused, is gone with its directory
+    assert not any(os.path.exists(directory) for directory in cert_dirs.made)
+    assert len(cert_dirs.made) == (0 if fails == 'directory' else 1)
 
 
 def test_a_client_key_over_32_kb_or_a_chain_over_64_kb_is_refused_before_any_file_is_written(monkeypatch):
