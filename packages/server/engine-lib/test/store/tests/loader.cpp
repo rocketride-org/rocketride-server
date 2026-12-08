@@ -340,14 +340,22 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
     // this list of objects, and turned an empty list into an empty OBJECT.
     // Both shapes are asserted because the two failed differently, and the
     // empty one failed silently
+    // The shape is read through repr (the value's own stringify), NOT through
+    // toDict. toDict is DECLARED py::dict and hands its result back through
+    // that type, so an array root is converted with dict(list) and raises -
+    // which is a fault of its own, older than the snapshot and reachable
+    // through any array-valued config, and not this case's to assert. The
+    // first version of these lines went through it and failed on exactly
+    // that, with the snapshot itself perfectly correct
     py::object listChild = handle.attr("jobConfig").attr("__getitem__")("list");
-    REQUIRE(py::isinstance<py::list>(listChild.attr("toDict")()));
+    REQUIRE(py::cast<std::string>(py::str(listChild)).front() == '[');
     REQUIRE(py::len(listChild) == 1);
 
     loader.endpoint()->config.jobConfig["empty"] = json::Value(json::arrayValue);
-    REQUIRE(py::isinstance<py::list>(handle.attr("jobConfig")
-                                         .attr("__getitem__")("empty")
-                                         .attr("toDict")()));
+    py::object emptyChild =
+        handle.attr("jobConfig").attr("__getitem__")("empty");
+    REQUIRE(py::cast<std::string>(py::str(emptyChild)).front() == '[');
+    REQUIRE(py::len(emptyChild) == 0);
 
     // An item taken out of an ITERATION is a snapshot as well. __iter__ keeps
     // the value alive while the ITERATOR lives, which says nothing about an
