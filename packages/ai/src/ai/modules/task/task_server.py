@@ -5866,8 +5866,8 @@ class TaskServer(DAPBase):
         by that person only: anyone else restarts it with the pipeline it
         runs (``_canonical_pipeline`` equal), checked before anything is
         resolved for the spec, and the restart reruns the run as it was: its
-        own environment values, threads, arguments, trace level, ttl,
-        lifetime owner and declared roots, the request's ``env``,
+        own environment values, threads, arguments, trace level, ttl and
+        declared roots, the request's ``env``,
         ``threads``, ``args``, ``pipelineTraceLevel`` and ``ttl`` ignored.
         Then the new spec goes on the control by ``_apply_spec``: by its two
         keys, nothing restarts, the same engine runs the new global key, or
@@ -5983,9 +5983,9 @@ class TaskServer(DAPBase):
             # resolved for it. Such a restart reruns the run as it was: its
             # environment is the control's own values (the overrides on
             # every rung, so the rebuilt run resolves the same values), its
-            # engine's threads and arguments, its trace level, its ttl and its
-            # lifetime owner (a ``launch`` run's launching connection) are
+            # engine's threads and arguments, its trace level and its ttl are
             # kept, and its declared roots stay as its person resolved them.
+            # No connection owns a control, so the restarter becomes no owner.
             # The request's ``env``, ``threads``, ``args``,
             # ``pipelineTraceLevel`` and ``ttl`` are ignored, and the reply
             # names them (``ignored``). A run with no person (an unattended
