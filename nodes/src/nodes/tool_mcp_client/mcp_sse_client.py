@@ -168,10 +168,23 @@ class McpSseClient:
         """Before a request: a stream the server closed or that idled out is replaced by a new session."""
         with self._connect_lock:
             if self._reader_thread is not None and self._stream_closed.is_set() and not self._stop.is_set():
-                self._connect()
+                try:
+                    self._connect()
+                except Exception:
+                    # The new stream stays open after a failed initialize: closing it ends its reader, which marks
+                    # it closed, so the next request opens another session instead of using an uninitialized one
+                    self._close_stream()
+                    raise
 
     def stop(self) -> None:
         self._stop.set()
+        try:
+            self._close_stream()
+        finally:
+            self._reader_thread = None
+
+    def _close_stream(self) -> None:
+        """Close the open stream (after any read in progress returns) and wait for its reader to end."""
         try:
             resp = self._resp
             self._resp = None
@@ -182,7 +195,6 @@ class McpSseClient:
                 pass
         finally:
             t = self._reader_thread
-            self._reader_thread = None
             if t is not None:
                 t.join(timeout=1.0)
 
