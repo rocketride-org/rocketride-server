@@ -22,9 +22,7 @@ chunks of type `table` go to the `table` lane.
 
 | Field | Values | Notes |
 | ----- | ------ | ----- |
-| API Key | Your Landing.ai ADE key | When left blank, the node reads the `ROCKETRIDE_LANDING_AI_KEY` environment variable. |
 | Model | `dpt-2-latest` (DPT-2 latest) | The only model offered today. |
-| Region | `production` (US) or `eu` (eu-west-1) | Pick `eu` for the eu-west-1 data-residency endpoint. |
 
 ## Example
 

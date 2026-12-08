@@ -26,7 +26,9 @@ The content type picks the lane only when a node reads that lane. Otherwise the 
 
 A webhook that sends each incoming question to an LLM and returns the answer. The
 [Webhook Pipeline](/examples/webhook-pipeline) walkthrough runs this end to end,
-including the request you send to the endpoint.
+including the request you send to the endpoint. The OpenAI key is a connection,
+not part of the pipeline: choose an OpenAI connection for `llm_1` in Settings >
+Agent Connections.
 
 ```json
 {
@@ -37,7 +39,7 @@ including the request you send to the endpoint.
     {
       "id": "llm_1",
       "provider": "llm_openai",
-      "config": { "profile": "openai-4o-mini", "apikey": "${ROCKETRIDE_OPENAI_API_KEY}" },
+      "config": { "profile": "openai-4o-mini" },
       "input": [{ "lane": "questions", "from": "source_1" }]
     },
     {

@@ -35,7 +35,7 @@ answers it, and `response_answers` sends the answer back to the chat window.
     {
       "id": "llm_1",
       "provider": "llm_openai",
-      "config": { "profile": "openai-4o-mini", "apikey": "${ROCKETRIDE_OPENAI_API_KEY}" },
+      "config": { "profile": "openai-4o-mini" },
       "input": [{ "lane": "questions", "from": "source_1" }]
     },
     {
@@ -48,7 +48,9 @@ answers it, and `response_answers` sends the answer back to the chat window.
 }
 ```
 
-Start the pipeline, then open the chat URL that the Project Log shows. Treat that
+The OpenAI key is a connection, not part of the pipeline: choose an OpenAI
+connection for `llm_1` in Settings > Agent Connections. Start the pipeline,
+then open the chat URL that the Project Log shows. Treat that
 URL and its authorization key as credentials. The
 [Webhook Pipeline](/examples/webhook-pipeline) example covers which key to use.
 

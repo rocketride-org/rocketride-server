@@ -30,7 +30,7 @@ file to its `tags` lane, for example a parsing or OCR node.
 {
   "id": "source_1",
   "provider": "dropper",
-  "config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "dropper" }
+  "config": { "hideForm": true, "mode": "Source", "type": "dropper" }
 }
 ```
 

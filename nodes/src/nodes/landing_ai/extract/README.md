@@ -26,10 +26,8 @@ content directly. The response's `extraction` (key-value data) is written to
 
 | Field | Values | Notes |
 | ----- | ------ | ----- |
-| API Key | Your Landing.ai ADE key | When left blank, the node reads the `ROCKETRIDE_LANDING_AI_KEY` environment variable. |
-| Extraction Schema | A `.json` file | Required. Describes the fields to extract. The default profile ships a one-field schema with a `summary` string. |
+| Extraction Schema | A `.json` file | Required. Describes the fields to extract. |
 | Strict | Yes or No (default No) | Yes fails the extraction when the document does not match the schema, instead of returning partial results. |
-| Region | `production` (US) or `eu` (eu-west-1) | Pick `eu` for the eu-west-1 data-residency endpoint. |
 
 ## Example
 
