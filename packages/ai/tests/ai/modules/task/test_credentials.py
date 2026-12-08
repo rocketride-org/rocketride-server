@@ -2615,6 +2615,54 @@ def test_a_connection_admits_a_target_by_its_name_or_a_pattern_it_lists():
     assert needs_beyond(ctype, ['docs'], NodeScopes((), ('logs-a', 'docs'))) == ['logs-a']
 
 
+def _acting_user_scopes(user):
+    """What a Microsoft 365 node in app mode asks of its users connection: its acting user."""
+    decl = CredentialDecl('microsoft_users', (ScopeField('userPrincipalName'),), None, False)
+    return node_scopes(decl, {'userPrincipalName': user}, 'excel_1')
+
+
+def test_a_microsoft_users_connection_listing_a_pattern_admits_the_acting_users_it_matches():
+    from ...egress.types_fixture import fixture_types
+
+    users = fixture_types().get('microsoft_users')
+    # A users connection's list is read with the one rule, as every type's: *@contoso.com admits
+    # an acting user of that domain and no other, and a listed name admits that user alone
+    assert needs_beyond(users, ['*@contoso.com'], _acting_user_scopes('alice@contoso.com')) == []
+    assert needs_beyond(users, ['*@contoso.com'], _acting_user_scopes('bob@fabrikam.com')) == ['bob@fabrikam.com']
+    assert needs_beyond(users, ['alice@contoso.com'], _acting_user_scopes('alice@contoso.com')) == []
+    assert needs_beyond(users, ['alice@contoso.com'], _acting_user_scopes('eve@contoso.com')) == ['eve@contoso.com']
+
+
+@pytest.fixture
+def acting_user(stores, keyring, monkeypatch):
+    """STORE as a Microsoft 365 node in app mode, on a users connection listing ``*@contoso.com``."""
+    block = {'type': 'microsoft_users', 'scopes': [{'field': 'userPrincipalName'}]}
+    monkeypatch.setitem(SERVICE, 'credentials', block)
+    monkeypatch.setitem(
+        SCHEMA, 'properties', [{'name': 'userPrincipalName', 'path': 'userPrincipalName', 'type': 'string'}]
+    )
+    monkeypatch.setitem(SCHEMA, 'params', [])
+    monkeypatch.setitem(sharing.DEFAULTS, STORE, {'userPrincipalName': ''})
+    fields = {'tenantId': 'contoso.onmicrosoft.com', 'clientId': 'app-1'}
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'microsoft_users', 'contoso', '', fields, ('*@contoso.com',))
+
+
+@pytest.mark.asyncio
+async def test_a_run_starts_a_node_whose_acting_user_its_users_connections_pattern_matches(acting_user):
+    check = await _bindings([_node('store_1', userPrincipalName='alice@contoso.com')])
+
+    assert check.errors == []
+    assert [entry['status'] for entry in check.bindings] == ['bound']
+
+
+@pytest.mark.asyncio
+async def test_a_run_refuses_a_node_whose_acting_user_its_users_connections_pattern_does_not_match(acting_user):
+    check = await _bindings([_node('store_1', userPrincipalName='bob@fabrikam.com')])
+
+    [error] = check.errors
+    assert 'needs additional access' in error['message'] and 'bob@fabrikam.com' in error['message']
+
+
 # ==== What a node needs of its database ("needs", postgres item 14) ==================
 
 
