@@ -172,8 +172,8 @@ SCHEMAS = {
     ),
     'tool_python': (['timeout', 'allowedModules'], ['timeout', 'allowedModules'], {}),
     'tool_guild': (
-        ['agent', 'resultMode', 'timeout', 'maxSessions', 'verifyTls'],
-        ['maxSessions', 'verifyTls'],
+        ['agent', 'resultMode', 'timeout', 'maxSessions'],
+        ['maxSessions'],
         {'apiKeyId': 'k1', 'apiKeySecret': 'k2', 'owner': 'acme', 'workspace': 'ws'},
     ),
     'authoritative-overlay': (['regulator_type', 'cik'], ['regulator_type', 'cik'], {}),
@@ -292,8 +292,8 @@ SCHEMAS = {
         {'api_key': 'k1'},
     ),
     'tool_n8n': (
-        ['workflow', 'payloadMode', 'mode', 'sync.syncTimeout', 'async.asyncTimeout', 'verifyTls', 'readOnly'],
-        ['payloadMode', 'mode', 'sync.syncTimeout', 'async.asyncTimeout', 'verifyTls', 'readOnly'],
+        ['workflow', 'payloadMode', 'mode', 'sync.syncTimeout', 'async.asyncTimeout', 'readOnly'],
+        ['payloadMode', 'mode', 'sync.syncTimeout', 'async.asyncTimeout', 'readOnly'],
         {},
     ),
     'tool_xtrace_memory': (
