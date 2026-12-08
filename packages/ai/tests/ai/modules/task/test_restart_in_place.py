@@ -70,6 +70,7 @@ from ai.modules.task.commands.cmd_task import TaskCommands
 from ai.modules.task.task_control import DeploymentRef
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState, TaskError
+from tests.loop_sleep import break_after, patch_module_sleep
 
 from . import test_global_key as global_key_tests
 from . import test_task_engine_sharing as sharing
@@ -588,12 +589,9 @@ async def test_the_cleanup_pass_lets_go_of_a_drained_engine_an_operator_stopped(
     await ts.stop_engine(old.engine_key)
     assert control.finishing_on(old)
 
-    async def one_pass(_delay):
-        """The wait between passes, ending the loop after the first."""
-        raise _OnePass
-
-    # One cleanup pass
-    monkeypatch.setattr(task_server_module.asyncio, 'sleep', one_pass)
+    # One cleanup pass: the body runs once and its trailing wait raises. The fake belongs to
+    # task_server alone, so nothing else sleeping in this event loop can take the raise instead.
+    patch_module_sleep(monkeypatch, task_server_module, break_after(0, _OnePass))
     with pytest.raises(_OnePass):
         await ts._cleanup_tasks()
 
@@ -1668,6 +1666,250 @@ async def test_a_control_terminated_while_its_restart_settles_the_drains_is_refu
 
     # Gone, and its barrier is down
     assert control.key not in ts._task_control and control.restarting is None
+
+
+def _held_stop(monkeypatch) -> SimpleNamespace:
+    """
+    Hold every engine stop at a gate, the way a slow process exit holds a real one.
+
+    A stop marks its engine stopping, says it is under way (``entered``),
+    waits for ``gate``, then ends the engine; each engine's teardown ends
+    with its own stop. Every engine a caller waits on for its teardown is
+    recorded in ``waited``, every stop in ``stopped``.
+
+    Args:
+        monkeypatch: The test's monkeypatch, over the ``engines`` fixture's stop.
+
+    Returns:
+        A namespace of ``entered``, ``gate``, ``stopped`` and ``waited``.
+    """
+    # Step 1: the events the test drives, and what happened
+    held = SimpleNamespace(entered=asyncio.Event(), gate=asyncio.Event(), stopped=[], waited=[])
+    torn_down: Dict[int, asyncio.Event] = {}
+
+    def teardown_of(engine) -> asyncio.Event:
+        """The event set once ``engine``'s own stop has finished."""
+        return torn_down.setdefault(id(engine), asyncio.Event())
+
+    async def stop(self, reason='user'):
+        """A stop held at the gate: the engine reads stopping until the test releases it."""
+        held.stopped.append((self, reason))
+        self.state = EngineState.STOPPING
+        held.entered.set()
+        await held.gate.wait()
+        self._stop_reason = reason
+        self.state = EngineState.STOPPED
+        self._status.state = 6  # CANCELLED
+        teardown_of(self).set()
+
+    async def terminated(self):
+        """The wait for this engine's teardown, recorded by engine."""
+        held.waited.append(self)
+        await teardown_of(self).wait()
+
+    # Step 2: every engine stop and teardown wait goes through them
+    monkeypatch.setattr(TaskEngine, 'stop_task', stop)
+    monkeypatch.setattr(TaskEngine, 'wait_terminated', terminated)
+    return held
+
+
+@pytest.mark.asyncio
+async def test_a_restart_while_a_terminate_stops_the_engine_is_refused_and_the_stop_waits_on_that_engine(
+    catalog, engines, monkeypatch
+):
+    """The terminate ends the engine it stopped: a restart meanwhile is refused, and no new engine keeps the task up."""
+    # A running control whose engine stop the test holds
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    held = _held_stop(monkeypatch)
+
+    # The terminate is under way, held inside the engine's stop
+    stop = asyncio.ensure_future(ts.stop_task(control.key))
+    await asyncio.wait_for(held.entered.wait(), 5)
+
+    # A restart now is refused: it would move the control onto an engine the stop never stops. A request through
+    # the control then finds no new engine to start either
+    with pytest.raises(TaskError) as err:
+        await _restart(ts, control, _pipeline())
+    assert err.value.code == TaskError.STOPPED and not control.moved
+    assert await ts.ensure_engine(control) is engine
+
+    # Released, the stop ends at once (never the 30 s teardown bound), having waited on the engine it stopped
+    held.gate.set()
+    assert await asyncio.wait_for(stop, 5) is True
+    assert held.waited == [engine] and held.stopped == [(engine, 'user')]
+    assert control.key not in ts._task_control and dict(ts._engines) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_restart_while_an_idle_expiry_stops_the_engine_is_refused_and_the_control_goes(
+    catalog, engines, clock, monkeypatch
+):
+    """The idle expiry stops through the same path: a restart meanwhile cannot keep the expired task alive."""
+    # A control with a 60 s ttl whose engine stop the test holds
+    ts = _server()
+    control = await _start(ts, _pipeline(), ttl=60)
+    engine = control.task
+    held = _held_stop(monkeypatch)
+
+    # Its ttl passes: the pass releases it, held inside the engine's stop
+    clock.advance(60)
+    cycle = asyncio.ensure_future(ts._ttl_cycle())
+    await asyncio.wait_for(held.entered.wait(), 5)
+
+    # A restart now is refused
+    with pytest.raises(TaskError) as err:
+        await _restart(ts, control, _pipeline())
+    assert err.value.code == TaskError.STOPPED and not control.moved
+
+    # Released, the pass ends at once, the control removed and its engine the only one stopped or waited on
+    held.gate.set()
+    await asyncio.wait_for(cycle, 5)
+    assert held.stopped == [(engine, 'ttl')] and held.waited == [engine]
+    assert control.key not in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_a_terminate_whose_engine_does_not_finish_stopping_says_so_and_keeps_refusing_restarts(
+    catalog, engines, monkeypatch
+):
+    """A teardown past its bound is no success: the control stays for the cleanup pass, still refusing a restart."""
+    # A running control whose engine's teardown never finishes, under a short bound
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+
+    async def never_torn_down(self):
+        """A teardown that never finishes."""
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(TaskEngine, 'wait_terminated', never_torn_down)
+    monkeypatch.setattr(task_server_module, 'CONST_TEARDOWN_WAIT_TIMEOUT', 0.05)
+
+    # The stop says it did not finish, and leaves the control registered and marked
+    assert await asyncio.wait_for(ts.stop_task(control.key), 5) is False
+    assert ts._task_control.get(control.key) is control and control.stopping == 1
+    assert engines == [(engine, 'user')]
+
+    # A restart afterwards is still refused: the control is ending
+    with pytest.raises(TaskError) as err:
+        await _restart(ts, control, _pipeline())
+    assert err.value.code == TaskError.STOPPED and not control.moved
+
+
+def _removals(ts) -> list:
+    """Record the id of every control the server announces removed (its ``task_removed`` dashboard event)."""
+    removed: list = []
+    broadcast = ts.broadcast_server_event
+
+    async def recording(event_type, body, **kwargs):
+        """Note a removal, then broadcast as before."""
+        if body.get('body', {}).get('action') == 'task_removed':
+            removed.append(body['body']['taskId'])
+        return await broadcast(event_type, body, **kwargs)
+
+    ts.broadcast_server_event = recording
+    return removed
+
+
+@pytest.mark.asyncio
+async def test_a_release_while_a_terminate_stops_the_engine_removes_the_control_once(catalog, engines, monkeypatch):
+    """A team release landing while a terminate's engine stop is held: one removal, one stop, nothing comes back."""
+    # A running control whose engine stop the test holds, its terminate under way
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    held = _held_stop(monkeypatch)
+    removed = _removals(ts)
+    stop = asyncio.ensure_future(ts.stop_task(control.key))
+    await asyncio.wait_for(held.entered.wait(), 5)
+
+    # The team's release (another process's deletion, heard on the bus) comes in meanwhile
+    release = asyncio.ensure_future(ts.release_team_holds('org-1', 'team-1'))
+    await asyncio.sleep(0)
+
+    # Released, both end: the release removed the control, the stop finds it gone and removes nothing more
+    held.gate.set()
+    assert await asyncio.wait_for(release, 5) == 1
+    assert await asyncio.wait_for(stop, 5) is True
+    assert removed == [control.id]
+    assert held.stopped == [(engine, 'user')]
+    assert control.key not in ts._task_control and dict(ts._engines) == {}
+
+    # Nothing brings it back: a restart is refused, and so is the next request through it
+    with pytest.raises((TaskError, PermissionError)):
+        await _restart(ts, control, _pipeline())
+    assert control.key not in ts._task_control
+
+
+@pytest.mark.asyncio
+async def test_a_release_racing_a_terminate_to_remove_the_control_is_no_failure(catalog, engines, monkeypatch):
+    """A stop and a release both removing one control: one removal, and the release reports no failed hold."""
+    # Two controls sharing an engine (the terminate only removes its own), the end of a run held at a gate
+    ts = _server()
+    first = await _start(ts, _pipeline(), user='user-a')
+    second = await _start(ts, sharing._copy(), user='user-a')
+    assert first.task is second.task
+    removed = _removals(ts)
+    entered, gate = asyncio.Event(), asyncio.Event()
+    announce = ts._announce_ended
+
+    async def held_announce(control, reason):
+        """The run's end, told to its listeners, held until the test releases it."""
+        entered.set()
+        await gate.wait()
+        return await announce(control, reason)
+
+    monkeypatch.setattr(ts, '_announce_ended', held_announce)
+
+    # The terminate of the first is under way, and the team's release reaches the same control meanwhile
+    stop = asyncio.ensure_future(ts.stop_task(first.key))
+    await asyncio.wait_for(entered.wait(), 5)
+    release = asyncio.ensure_future(ts.release_team_holds('org-1', 'team-1'))
+    await asyncio.sleep(0)
+
+    # Released: the stop removes the first, the release finds it gone (no failure) and removes the second
+    gate.set()
+    assert await asyncio.wait_for(stop, 5) is True
+    assert await asyncio.wait_for(release, 5) == 1
+    assert sorted(removed) == sorted([first.id, second.id])
+    assert dict(ts._task_control) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_submit_waiting_to_apply_its_values_when_a_terminate_begins_is_refused(
+    catalog, engines, deployments, monkeypatch
+):
+    """A submit's values would move the control as a restart does: refused while the terminate ends it."""
+    # A control running the toned spec with dry, its barrier held as a request telling its begin would hold it
+    ts = _server()
+    control = await _start_toned(ts)
+    engine = control.task
+    held = _held_stop(monkeypatch)
+    gate, (waiting, _) = _barrier_held(control)
+
+    # A submit of the running spec with warm waits on the barrier; a terminate begins meanwhile
+    submit = asyncio.ensure_future(_submit_toned(ts, 'warm'))
+    stop = None
+    finished = None
+    try:
+        await asyncio.wait_for(waiting.wait(), 5)
+        stop = asyncio.ensure_future(ts.stop_task(control.key))
+        await asyncio.wait_for(held.entered.wait(), 5)
+    finally:
+        # The barrier lifts as its holder lifts it, the submit is joined, then the stop is released and joined
+        gate.set()
+        control.restarting = None
+        (refused,) = await asyncio.wait_for(asyncio.gather(submit, return_exceptions=True), 5)
+        held.gate.set()
+        if stop is not None:
+            finished = await asyncio.wait_for(stop, 5)
+
+    # Refused with none of the submitted values on the control; the stop ended the engine it stopped
+    assert isinstance(refused, TaskError) and refused.code == TaskError.STOPPED
+    assert control.env == {TONE: 'dry'} and not control.moved
+    assert finished is True and held.waited == [engine] and control.key not in ts._task_control
 
 
 @pytest.mark.asyncio

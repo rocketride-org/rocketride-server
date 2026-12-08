@@ -132,6 +132,14 @@ from rocketride import (
 )
 from .dbg_stdio import DbgStdio
 from .launcher import Launch, Launcher, LaunchSpec
+from .task_home import (
+    CONST_TASK_HOME_NAMES,
+    CONST_TASK_HOME_PREFIXES,
+    make_task_home,
+    model_cache_env,
+    remove_task_home,
+    task_home_env,
+)
 from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAUNCH_LINE_FLAG
 from .launcher.base import LAUNCH_LINE_VERSION, LaunchLine, check_launch_line, is_secret_egress_key
 from .engine_key import (
@@ -319,6 +327,16 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         'PROCESSOR_IDENTIFIER',
         'PROCESSOR_LEVEL',
         'PROCESSOR_REVISION',
+        # The model caches no prefix below admits: EasyOCR's and DocTR's
+        # download folders (the others, HF_HOME, TORCH_HOME, NLTK_DATA,
+        # UV_CACHE_DIR and PIP_CACHE_DIR, pass by their prefixes). Downloaded
+        # models and wheels, not credentials; a hosted launch always carries
+        # all seven, at the
+        # operator's folders when the engine sets none
+        # (task_home.CONST_MODEL_CACHE_NAMES). Not EasyOCR's generic
+        # MODULE_PATH fallback, which EASYOCR_MODULE_PATH comes before
+        'EASYOCR_MODULE_PATH',
+        'DOCTR_CACHE_DIR',
         # The RocketRide service the child reaches itself: its own web
         # server's CORS policy. The OAuth broker (RR_OAUTH_BROKER_URL) and the
         # media toolkit's FFmpeg (RR_MEDIA_FFMPEG, RR_MEDIA_FFMPEG_TIMEOUT) are
@@ -368,7 +386,10 @@ CONST_SUBPROCESS_ENV_PREFIXES = (
     'UV_',
     'PIP_',
     'VIRTUAL_ENV',
-    # Locale and XDG base dirs
+    # Locale and XDG base dirs. On a hosted engine no operator's
+    # XDG_* value passes, nor HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA or
+    # LOCALAPPDATA (task_home.CONST_TASK_HOME_NAMES): the launch gets a home of
+    # its own instead (TaskEngine._build_subprocess_env)
     'LC_',
     'XDG_',
     # No 'AWS_': boto3's environment chain (static keys, or the web-identity
@@ -708,7 +729,11 @@ def filter_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host: 
 
     On a hosted or shared-host engine, whatever the opt-in: no name under
     CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES and none in
-    CONST_SUBPROCESS_ENV_HOSTED_NEVER passes; a name admitted only by a prefix
+    CONST_SUBPROCESS_ENV_HOSTED_NEVER passes; none of the operator's home
+    names passes either (HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA,
+    LOCALAPPDATA and every XDG_* name: ``task_home.CONST_TASK_HOME_NAMES``,
+    ``CONST_TASK_HOME_PREFIXES``), for the launch's own home takes their
+    place (``TaskEngine._build_subprocess_env``); a name admitted only by a prefix
     does not pass when it looks like a secret (``_looks_like_a_secret``); and
     the start is refused while an opt-in prefix would have to be narrowed, or
     a variable the task would get (or a URL-valued name,
@@ -769,6 +794,9 @@ def _passing_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host
         if key in never:
             continue
         if hosted_or_shared_host and key.startswith(CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES):
+            continue
+        # The operator's home, by name or opt-in, never: the launch's own takes its place
+        if hosted_or_shared_host and (key in CONST_TASK_HOME_NAMES or key.startswith(CONST_TASK_HOME_PREFIXES)):
             continue
         if key in CONST_SUBPROCESS_ENV_HF_TOKENS:
             # By the operator's own opt-in only, never through the default HF_/HUGGINGFACE_ prefixes
@@ -1761,7 +1789,12 @@ class TaskEngine(DAPBase):
         _status_update_task (Optional[Task]): Background status broadcasting
         _is_terminating (bool): Termination state flag
         _termination_lock (asyncio.Lock): Atomic termination operations
+        _task_home (Optional[str]): This launch's own home folder on a hosted engine
     """
+
+    # None until a hosted launch makes its home (_build_subprocess_env), and again once its end
+    # removed it (_terminated); on the class too, so an end that finds none set removes nothing
+    _task_home: Optional[str] = None
 
     class TaskDbgStdio(DbgStdio):
         """DAP client for stdio communication with subprocess."""
@@ -2082,6 +2115,10 @@ class TaskEngine(DAPBase):
         # Guard against _terminated() being called more than once
         self._terminated_called = False
 
+        # This launch's own home folder on a hosted engine
+        # which _build_subprocess_env makes and _terminated() removes
+        self._task_home = None
+
         # Set when _terminated() has finished its teardown: the final status,
         # the terminal events and the run-log close have all gone out
         self._teardown_done = asyncio.Event()
@@ -2332,6 +2369,39 @@ class TaskEngine(DAPBase):
         the server (plan 5.7). A SHARED engine starts under the platform
         identity (plan 7.2): its child gets this baseline and nothing of a
         user's, and its task file carries no environment.
+
+        On a hosted engine the operator's home does not reach the child
+        either. The condition is the one just below,
+        ``_is_saas_engine() or self._shares_host()``, and ``_shares_host()``
+        answers ``_is_saas_engine()`` today, so this is ONLY a hosted server's
+        task; a self-hosted server's never takes this path. The filter passes none of
+        HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA, LOCALAPPDATA or any
+        XDG_* name, and this makes a fresh, empty home folder for the launch
+        (``task_home.make_task_home``) and points HOME, USERPROFILE and the XDG
+        config, data, cache and state folders at it, and on Windows APPDATA,
+        LOCALAPPDATA, HOMEDRIVE and HOMEPATH (``task_home.task_home_env``). The
+        folder is the engine process's, one per launch: every caller the engine
+        serves (several controls of one shape may hold it) shares it for as
+        long as that process runs, and the launch's end removes it
+        (``_terminated``). A self-hosted engine's task keeps the operator's home.
+
+        The model caches stay where they are today (``task_home.model_cache_env``):
+        EASYOCR_MODULE_PATH, DOCTR_CACHE_DIR, NLTK_DATA, HF_HOME, TORCH_HOME,
+        and uv's and pip's UV_CACHE_DIR and PIP_CACHE_DIR, pass as the engine
+        sets them, and each one it leaves unset is set to its tool's default
+        under the OPERATOR's home, so a launch reads and fills the models and
+        wheels earlier launches downloaded instead of downloading them again
+        into its fresh home. They are folders of downloaded models and wheels,
+        not credentials.
+
+        Returns:
+            The child's environment.
+
+        Raises:
+            ValueError: On a hosted engine, for an opt-in it
+                would have to narrow or a credentialed URL
+                (``filter_subprocess_env``).
+            OSError: If the launch's home folder cannot be made.
         """
         # The engine's cloud identity, its tokens and anything else that looks
         # like a secret never reach a task of a hosted engine or one on the
@@ -2340,6 +2410,24 @@ class TaskEngine(DAPBase):
         # credentialed index or proxy, raises here, and the start fails naming it
         hosted_or_shared_host = _is_saas_engine() or self._shares_host()
         subprocess_env = filter_subprocess_env(os.environ, hosted_or_shared_host=hosted_or_shared_host)
+
+        # Nor does the operator's home: such a launch gets a fresh home
+        # folder of its own, which its end removes (_terminated). One still
+        # recorded from an earlier launch goes first, so no engine holds two.
+        # Made in this thread (a few mkdir calls), so no cancel can land
+        # between the folder's making and its recording here
+        if hosted_or_shared_host:
+            await self._remove_task_home()
+            self._task_home = make_task_home(self.id)
+            subprocess_env.update(task_home_env(self._task_home))
+            # But the model caches keep their folders, read from this process's
+            # own environment: a variable it sets passed the filter above as it
+            # is (a leading ~ that its tool would expand is expanded against the
+            # operator's home here), and each it leaves unset or empty names its
+            # library's default under the operator's home, not the launch's
+            # (downloaded models, shared by the launches of one container as before);
+            # an opted-in MODULE_PATH that passed stands in for an unset EASYOCR_MODULE_PATH
+            subprocess_env.update(model_cache_env(os.environ, passed=subprocess_env))
 
         # No library in the child reads a .env into it (CONST_DOTENV_DISABLED_ENV):
         # its environment is the allowlist and what is added below, whatever
@@ -2369,6 +2457,19 @@ class TaskEngine(DAPBase):
             True for a task of a hosted engine.
         """
         return _is_saas_engine()
+
+    async def _remove_task_home(self) -> None:
+        """
+        Remove this launch's own home folder, if it has one; never raises but for a cancel.
+
+        The record is cleared first, so a second call removes nothing. The
+        removal runs off the event loop (a task may have filled its home's
+        cache); a failure is logged by ``task_home.remove_task_home`` and the
+        folder left.
+        """
+        home, self._task_home = self._task_home, None
+        if home:
+            await asyncio.to_thread(remove_task_home, home)
 
     def _check_pipeline(self, pipeline: Dict[str, Any]) -> None:
         """
@@ -3415,7 +3516,9 @@ class TaskEngine(DAPBase):
 
         Manages subprocess termination, resource cleanup, connection management,
         and final status updates. The run's channel token is dropped here, and
-        the egress service revokes the launch's token.
+        the egress service revokes the launch's token. The launch's own home
+        folder is removed once the teardown is through, the process
+        waited for, whether the teardown completed or raised.
 
         Idempotent: safe to call multiple times (only the first call performs
         cleanup; subsequent calls return immediately).
@@ -3433,12 +3536,17 @@ class TaskEngine(DAPBase):
         # registered would outlive the engine it proves
         self._server.egress_revoke(self)
 
-        # Run the teardown, then signal anyone waiting in wait_terminated(),
-        # even when a teardown step raised
+        # Run the teardown, then remove the launch's home (after the
+        # teardown waited for the process, so nothing is writing to it), then
+        # signal anyone waiting in wait_terminated(), even when a teardown step
+        # raised: every end of a run comes through here
         try:
             await self._teardown()
         finally:
-            self._teardown_done.set()
+            try:
+                await self._remove_task_home()
+            finally:
+                self._teardown_done.set()
 
     async def _teardown(self) -> None:
         """

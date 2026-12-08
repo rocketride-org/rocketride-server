@@ -12,11 +12,11 @@ The node has no data lanes and registers one real-time search function. It sends
 
 ## As a tool
 
-The prefix defaults to `tavily`, so the registered function is `tavily.tavily`.
+The node registers one function, `tavily`. Pipeline agents call it as `<node id>.tavily`, where the node id is this node's id in the pipeline (for example `tool_tavily_1.tavily` for a node with id `tool_tavily_1`).
 
 | Function | Description |
 |---|---|
-| `tavily.tavily` | Search the web with a required natural-language `query`. |
+| `tavily` | Search the web with a required natural-language `query`. |
 
 Optional arguments are `max_results` (1–20), `search_depth` (`basic` or `advanced`), `topic` (`general`, `news`, or `finance`), `time_range` (`day`, `week`, `month`, or `year`), and `include_domains` / `exclude_domains`. A successful response includes `success`, the query, `num_results`, and `results`; a failed request returns `success: false` with an `error` string.
 

@@ -153,6 +153,25 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
     return t
 
 
+@pytest.fixture(autouse=True)
+def _launch_homes_in_tmp_path(monkeypatch, tmp_path):
+    """
+    A hosted or shared-host environment built here makes its launch home under the test's own folder.
+
+    Most tests build the environment without ending the launch, so the home is never removed by an end;
+    under ``tmp_path`` it goes with the test's folder instead of staying in the system temp folder. Nor does
+    such a build make the NLTK_DATA folder it defaults to under the real home of whoever runs the tests
+    (``task_home.model_cache_env``); test_task_home.py covers that folder under a home of its own.
+    """
+    import ai.modules.task.task_home as task_home
+
+    root = tmp_path / 'launch-homes'
+    root.mkdir()
+    monkeypatch.setattr(task_home, 'task_home_root', lambda: str(root))
+    monkeypatch.setattr(task_home, '_make_cache_folder', lambda path: None)
+    return root
+
+
 async def _reach_or_join(reached: asyncio.Event, call: asyncio.Future) -> None:
     """
     Wait for a held start's checkpoint; when it is not reached, join ``call`` before the test fails.
@@ -2186,7 +2205,8 @@ def test_a_hosted_engine_drops_a_prefixed_name_that_looks_like_a_secret():
 
     env = filter_subprocess_env(environ, hosted_or_shared_host=True)
 
-    assert set(env) == set(_NOT_SECRETS) | {'GH_HOST', 'SLACK_BOT_TOKEN'}
+    # XDG_SESSION_TYPE is no secret, but no operator's XDG_* name passes there: the launch gets a home of its own
+    assert set(env) == set(_NOT_SECRETS) - {'XDG_SESSION_TYPE'} | {'GH_HOST', 'SLACK_BOT_TOKEN'}
 
     # A self-hosted engine passes them all, as before
     assert set(filter_subprocess_env(environ, hosted_or_shared_host=False)) == set(environ) - {'RR_SUBPROCESS_ENV'}

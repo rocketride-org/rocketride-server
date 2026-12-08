@@ -266,10 +266,12 @@ function makeStageFilesAction() {
 			// no server is reachable. Synced BEFORE the early return — it
 			// changes when the vendored shell is refreshed, which the
 			// vscode source hash cannot see.
-			// pack-shell writes it to .rocketride/shell/shell.tgz; the old
-			// top-level .rocketride/shell.tgz is written by no build step,
-			// so a fresh checkout had none and vsce failed on the missing file
-			const shellTgzSrc = path.join(PROJECT_ROOT, '.rocketride', 'shell', 'shell.tgz');
+			// pack-shell writes it to <invoking root>/.rocketride/shell/shell.tgz,
+			// where the invoking root is path.dirname(DIST_ROOT): this repo in
+			// its own build, the overlay's root (the saas repo) in an overlay
+			// build. Reading PROJECT_ROOT instead found nothing in an overlay
+			// build, staged no shell.tgz, and vsce refused the `files` entry
+			const shellTgzSrc = path.join(path.dirname(DIST_ROOT), '.rocketride', 'shell', 'shell.tgz');
 			if (await exists(shellTgzSrc)) {
 				await mkdir(BUILD_DIR);
 				await copyFile(shellTgzSrc, path.join(BUILD_DIR, 'shell.tgz'));

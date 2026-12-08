@@ -60,6 +60,7 @@ from ai.account.base import AccountBase
 from ai.account.roots import KIND_ME, KIND_TEAM, format_root
 from ai.modules.task.address import build_address
 from ai.account.models import home_team, resolve_run_permissions
+from ai.constants import CONST_TEARDOWN_WAIT_TIMEOUT
 from ..address import in_endpoint_scope, validate_app_id
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe, with_loaded_pipeline
 from ..engine_key import key_owner
@@ -348,6 +349,8 @@ class TaskCommands(DAPConn):
 
         Raises:
             Exception: If task termination or cleanup fails
+            RuntimeError: The engine was told to stop but did not finish
+                stopping within ``CONST_TEARDOWN_WAIT_TIMEOUT``
         """
         # Bound before the try so the failure log below can reference it even
         # when get_token_slot itself raises — otherwise the UnboundLocalError
@@ -363,8 +366,13 @@ class TaskCommands(DAPConn):
             # Log the termination request
             self.debug_message('Terminating task and cleaning up resources')
 
-            # Stop the task and perform resource cleanup
-            await self._server.stop_task(control.key)
+            # Stop the task and perform resource cleanup. A stop whose engine did
+            # not finish stopping in time is not reported as a success
+            if not await self._server.stop_task(control.key):
+                raise RuntimeError(
+                    f'Task "{control.id}" was told to stop, but its engine did not finish stopping within '
+                    f'{CONST_TEARDOWN_WAIT_TIMEOUT:g}s; it is removed once it has'
+                )
 
             # Acknowledge successful termination
             return self.build_response(request)

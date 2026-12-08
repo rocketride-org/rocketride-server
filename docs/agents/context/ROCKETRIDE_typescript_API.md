@@ -476,7 +476,7 @@ await client.submit({ filepath: './docBrain.pipe', data: '...' });
 
 ### `terminate(token: string): Promise<void>`
 
-Terminate a running pipeline. `token` is the control id; the control is removed at once and its id is dead afterwards.
+Terminate a running pipeline. `token` is the control id; the control is removed at once and its id is dead afterwards. Termination is immediate and final. When no other control holds the pipeline's engine, the server stops the engine at once: it signals the engine process to stop and kills it if it has not exited within 5 seconds. Nothing waits for items in flight, and an object still open on the control (an upload, for example) can no longer be written or closed. When other controls hold the same engine, only this control goes and the engine keeps serving them. Start a new pipeline for further processing.
 
 ### `getTaskStatus(token: string, options?: { timeout?: number | false }): Promise<TASK_STATUS>`
 
@@ -1445,8 +1445,9 @@ interface TASK_STATUS {
 	serviceUp: boolean;        // ready to process requests
 	exitCode: number;          // 0 = success (exitMessage carries detail)
 	pipeflow: { totalPipes: number; byPipe: Record<number, string[]> };
-	metrics: TASK_METRICS;     // cpu_percent, cpu_memory_mb, gpu_memory_mb + peaks/averages
-	tokens: TASK_TOKENS;       // cumulative billing tokens (cpu/memory/gpu/custom/total)
+	metrics: TASK_METRICS;     // cpu_percent, cpu_memory_mb, gpu_memory_mb + peaks (the avg_* fields read 0)
+	tokens: TASK_TOKENS;       // cumulative billing tokens: cpu_utilization, gpu_inference, gpu_memory, custom, total (cpu_memory reads 0)
+	advisoryUsage?: Record<string, number>; // counts measured and not charged: LLM tokens by llm.<kind>:<provider>:<model>
 	awaitingRequestAfterRestart?: boolean; // true only on a control a restart moved off its engine
 	// plus size counters, run analytics (componentStats, slowestDocs, ...) when tracing is on
 }

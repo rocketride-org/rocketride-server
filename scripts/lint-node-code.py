@@ -102,6 +102,14 @@ directory and never imports it. One check per rule of the contract:
                    defined in a node's ``close`` or a method it calls through
                    ``self.<m>()``: the rules above do not follow them, so each
                    is refused instead of modelled.
+  outbound-client  a ``trust_env=`` or ``verify=`` keyword, or a call to
+                   ``certifi.where``, ``ssl.create_default_context`` or
+                   ``ssl.SSLContext``, in node code: a client's environment,
+                   trust roots and verification come from
+                   ``ai.common.utils.outbound``, so the operator's outbound
+                   proxy and CA bundle apply. WARNS only (printed as
+                   ``warning:``, not counted in the exit) until every node
+                   takes them from there.
 
 The checks are best-effort static analysis: they refuse the patterns, they do
 not prove their absence. The runtime half is the two-replica test (plan 4.3).
@@ -386,6 +394,21 @@ FLUSH_RELEASE_OK = '# flush-release-ok:'
 #: to write instead: each is refused as unsupported-construct (``TryStar`` is ``except*``, Python 3.11+).
 UNSUPPORTED_STATEMENTS = {'Match': 'match statements; use if/elif', 'TryStar': 'except*; use except'}
 
+#: Calls that pick a client's trust roots, and client keywords or attributes that pick its environment or
+#: verification: node code takes them from ai.common.utils.outbound, so the operator's proxy and CA apply.
+OUTBOUND_ROOT_CALLS = {'certifi.where', 'ssl.create_default_context', 'ssl.SSLContext'}
+OUTBOUND_KEYWORDS = {'trust_env', 'verify'}
+OUTBOUND_ADVICE = (
+    "take a client's settings from ai.common.utils.outbound (httpx_kwargs, requests_kwargs, ssl_context), "
+    "so the operator's outbound proxy and CA bundle apply"
+)
+
+#: The module whose httpx_kwargs a client may be given (**httpx_kwargs(...)) in place of trust_env=False.
+OUTBOUND_MODULE = 'ai.common.utils.outbound'
+
+#: Rules whose findings are printed and not yet counted: a run with only these exits 0.
+WARN_RULES = frozenset({'outbound-client'})
+
 
 # =============================================================================
 # Findings
@@ -537,6 +560,16 @@ def call_name(node: ast.AST) -> Optional[str]:
         return func.id
     if isinstance(func, ast.Attribute):
         return func.attr
+    return None
+
+
+def dotted_name(node: ast.AST) -> Optional[str]:
+    """The name an expression spells, dots included (``certifi.where`` for ``certifi.where``); None for any other."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = dotted_name(node.value)
+        return f'{base}.{node.attr}' if base else None
     return None
 
 
@@ -1870,10 +1903,13 @@ class FileLint:
         self.params = params
         self.providers = providers
         self.findings: List[Finding] = []
+        # Findings of a rule that only warns (WARN_RULES): kept apart, so a caller counting findings sees none
+        self.warnings: List[Finding] = []
 
     def add(self, rule: str, node: ast.AST, message: str) -> None:
-        """Record one finding at ``node``'s line."""
-        self.findings.append(Finding(rule, self.rel, getattr(node, 'lineno', 0), message))
+        """Record one finding at ``node``'s line; one of a rule that only warns, among the warnings."""
+        found = Finding(rule, self.rel, getattr(node, 'lineno', 0), message)
+        (self.warnings if rule in WARN_RULES else self.findings).append(found)
 
     def run(self) -> List[Finding]:
         """Run every rule; return the findings in line order."""
@@ -1896,7 +1932,31 @@ class FileLint:
         self.model_load()
         self.other_node_import()
         self.unsupported_construct()
+        self.outbound_client()
         return sorted(self.findings, key=lambda f: (f.line, f.rule))
+
+    # -------------------------------------------------------------------------
+    # outbound-client (warns until every node takes ai.common.utils.outbound)
+    # -------------------------------------------------------------------------
+
+    def outbound_client(self) -> None:
+        """A client's environment, trust roots or verification written in node code, not taken from outbound."""
+        for node in ast.walk(self.tree):
+            if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    if isinstance(target, ast.Attribute) and target.attr in OUTBOUND_KEYWORDS:
+                        self.add('outbound-client', target, f'.{target.attr} = in node code: {OUTBOUND_ADVICE}')
+                continue
+            if not isinstance(node, ast.Call):
+                continue
+            name = dotted_name(node.func)
+            if name in OUTBOUND_ROOT_CALLS:
+                self.add('outbound-client', node, f'{name}() in node code: {OUTBOUND_ADVICE}')
+                continue
+            for keyword in node.keywords:
+                if keyword.arg in OUTBOUND_KEYWORDS:
+                    self.add('outbound-client', keyword.value, f'{keyword.arg}= in node code: {OUTBOUND_ADVICE}')
 
     # -------------------------------------------------------------------------
     # module-cache
@@ -2083,6 +2143,35 @@ class FileLint:
             """The value of ``name`` in the call, or None."""
             return next((k.value for k in call.keywords if k.arg == name), None)
 
+        # The names under which this file reaches ai.common.utils.outbound's httpx_kwargs: imported from the
+        # module itself, or the module imported (from ai.common.utils, or by its dotted path). A node's own
+        # function of that name is not it
+        outbound_helpers: Set[str] = set()
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 0:
+                for alias in node.names:
+                    if node.module == OUTBOUND_MODULE and alias.name == 'httpx_kwargs':
+                        outbound_helpers.add(alias.asname or alias.name)
+                    elif node.module == OUTBOUND_MODULE.rsplit('.', 1)[0] and alias.name == 'outbound':
+                        outbound_helpers.add(f'{alias.asname or alias.name}.httpx_kwargs')
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == OUTBOUND_MODULE:
+                        outbound_helpers.add(f'{alias.asname or alias.name}.httpx_kwargs')
+
+        def takes_outbound(call: ast.Call) -> bool:
+            """
+            Whether the call is given ``**httpx_kwargs(...)`` (ai.common.utils.outbound).
+
+            That helper always answers ``trust_env=False``, with the operator's
+            proxy and roots when set, so a client built with it reads nothing
+            from the environment.
+            """
+            return any(
+                k.arg is None and isinstance(k.value, ast.Call) and dotted_name(k.value.func) in outbound_helpers
+                for k in call.keywords
+            )
+
         def mentions(expr, names) -> bool:
             """Whether the expression names one of ``names`` anywhere inside it."""
             if expr is None:
@@ -2251,7 +2340,7 @@ class FileLint:
             """Read one client-building call against both rules."""
             if kind == 'httpx':
                 trust = argument(sub, 'trust_env')
-                if not (isinstance(trust, ast.Constant) and trust.value is False):
+                if not (isinstance(trust, ast.Constant) and trust.value is False) and not takes_outbound(sub):
                     self.add(
                         'http-client',
                         sub,
@@ -2873,8 +2962,13 @@ def node_sources(node_dir: Path) -> Iterable[Path]:
             yield path
 
 
-def lint_node(node_dir: Path) -> List[Finding]:
-    """Lint every Python source of one node package."""
+def lint_node(node_dir: Path, warnings: Optional[List[Finding]] = None) -> List[Finding]:
+    """
+    Lint every Python source of one node package.
+
+    The findings of a rule that only warns (``WARN_RULES``) are not among those returned; a caller that
+    passes ``warnings`` gets them appended there.
+    """
     # Step 1: what the node's definitions declare: its param leaves and its providers
     node_dir = Path(node_dir)
     params = param_names(node_dir)
@@ -2897,6 +2991,8 @@ def lint_node(node_dir: Path) -> List[Finding]:
         lint = FileLint(path, rel, tree, params, providers)
         try:
             findings.extend(lint.run())
+            if warnings is not None:
+                warnings.extend(sorted(lint.warnings, key=lambda f: (f.line, f.rule)))
         except Exception as e:  # noqa: BLE001 - one file must not take every other folder down
             # A rule that raises is this file's finding, and the run carries on. A lint that dies
             # on one file loses every other file's findings, which is the one failure a lint must
@@ -2931,13 +3027,18 @@ def main() -> None:
         sys.exit(2)
     dirs = node_dirs(Path(args[1])) if args[0] == '--all' else [Path(a) for a in args]
 
-    total = 0
+    total = warned = 0
     for d in dirs:
-        findings = lint_node(d)
+        warnings: List[Finding] = []
+        findings = lint_node(d, warnings)
         total += len(findings)
+        warned += len(warnings)
         for f in findings:
             print(f)
-    print(f'\n{len(dirs)} node(s), {total} finding(s)')
+        # A rule that only warns is shown and not counted: the run's exit says the rest
+        for f in warnings:
+            print(f'warning: {f}')
+    print(f'\n{len(dirs)} node(s), {total} finding(s), {warned} warning(s)')
     sys.exit(1 if total else 0)
 
 
