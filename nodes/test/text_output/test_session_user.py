@@ -59,6 +59,12 @@ class _Writable:
         self.text += s
 
 
+class _Calls(list):
+    """The recorded (name, args, kwargs) calls, with the fake smbclient module beside them."""
+
+    module = None
+
+
 @pytest.fixture
 def smb_calls():
     """Replace smbclient with a recorder of (name, args, kwargs) for every call.
@@ -66,7 +72,7 @@ def smb_calls():
     Any smbclient function the node calls is recorded, including ones these tests
     do not name, so a new call that forgets the user is caught too.
     """
-    calls = []
+    calls = _Calls()
 
     def record(name, result=None):
         def call(*args, **kwargs):
@@ -86,6 +92,7 @@ def smb_calls():
     smbclient_mod.makedirs = record('makedirs')
     smbclient_mod.open_file = record('open_file', _Writable())
     smbclient_mod.__getattr__ = lambda name: record(name)
+    calls.module = smbclient_mod
 
     with patch.dict(
         sys.modules,
@@ -166,8 +173,29 @@ def write_one_object(endpoint, monkeypatch):
     instance.close()
 
 
+RESET = 'reset_connection_cache'
+
+
+def session_calls(calls):
+    """The calls that open or reuse a session: every call except closing a cache."""
+    return [call for call in calls if call[0] != RESET]
+
+
+def caches_used(calls):
+    """The connection_cache objects the session calls passed, by identity."""
+    return {
+        id(kwargs.get('connection_cache')): kwargs.get('connection_cache') for _n, _a, kwargs in session_calls(calls)
+    }
+
+
+def reset_caches(calls):
+    """The connection_cache objects passed to reset_connection_cache."""
+    return [kwargs.get('connection_cache') for name, _a, kwargs in calls if name == RESET]
+
+
 def assert_every_call_names(calls, user):
     username, password = user
+    calls = session_calls(calls)
     assert calls, 'no smbclient call was made'
     for name, _args, kwargs in calls:
         assert kwargs.get('username') == username, f'smbclient.{name} did not name the configured user'
@@ -180,7 +208,7 @@ def assert_every_call_names(calls, user):
 
 
 def test_connect_names_the_configured_user_on_every_call(smb_calls, recorded):
-    make_endpoint().connect()
+    make_endpoint().beginEndpoint()
 
     names = [name for name, _a, _k in smb_calls]
     assert 'register_session' in names
@@ -189,7 +217,7 @@ def test_connect_names_the_configured_user_on_every_call(smb_calls, recorded):
 
 
 def test_writing_an_object_names_the_configured_user_on_every_call(smb_calls, recorded, monkeypatch):
-    write_one_object(make_endpoint(), monkeypatch)
+    run_endpoint(make_endpoint(), monkeypatch)
 
     names = {name for name, _a, _k in smb_calls}
     assert {'stat', 'makedirs', 'open_file'} <= names
@@ -199,13 +227,13 @@ def test_writing_an_object_names_the_configured_user_on_every_call(smb_calls, re
 def test_two_endpoints_on_one_server_each_name_their_own_user(smb_calls, recorded, monkeypatch):
     """A second configuration naming the same server never runs on the first one's user."""
     first = make_endpoint(USER_A)
-    first.connect()
+    first.beginEndpoint()
     write_one_object(first, monkeypatch)
     first_calls = list(smb_calls)
     smb_calls.clear()
 
     second = make_endpoint(USER_B)
-    second.connect()
+    second.beginEndpoint()
     write_one_object(second, monkeypatch)
 
     assert_every_call_names(first_calls, USER_A)
@@ -271,3 +299,98 @@ def test_configured_credentials_start_and_connect(smb_calls, recorded):
 
     assert smb_calls
     assert_every_call_names(smb_calls, USER_A)
+
+
+# -----------------------------------------------------------------------------
+# Each endpoint keeps its sessions in a cache of its own
+# -----------------------------------------------------------------------------
+
+
+def run_endpoint(endpoint, monkeypatch):
+    """Start the endpoint and write one object, as an action run does."""
+    endpoint.beginEndpoint()
+    write_one_object(endpoint, monkeypatch)
+
+
+def test_same_user_with_different_passwords_never_shares_a_session_cache(smb_calls, recorded, monkeypatch):
+    """A second configuration naming the same server and user never reaches the first one's session."""
+    first = make_endpoint(('DOMAIN\\alice', 'first-password'))
+    run_endpoint(first, monkeypatch)
+    first_caches = caches_used(smb_calls)
+    smb_calls.clear()
+
+    second = make_endpoint(('DOMAIN\\alice', 'second-password'))
+    run_endpoint(second, monkeypatch)
+    second_caches = caches_used(smb_calls)
+
+    assert len(first_caches) == 1, 'one endpoint uses one cache on every call'
+    assert len(second_caches) == 1, 'one endpoint uses one cache on every call'
+    first_cache = next(iter(first_caches.values()))
+    second_cache = next(iter(second_caches.values()))
+    assert first_cache is not None and second_cache is not None, 'every call names its cache'
+    assert first_cache is not second_cache, 'two endpoints must never share a session cache'
+
+
+def test_end_closes_the_endpoints_own_cache(smb_calls, recorded, monkeypatch):
+    endpoint = make_endpoint()
+    run_endpoint(endpoint, monkeypatch)
+    (cache,) = caches_used(smb_calls).values()
+    smb_calls.clear()
+
+    endpoint.endEndpoint()
+
+    resets = reset_caches(smb_calls)
+    assert resets and all(reset is cache for reset in resets), 'end must close this endpoint cache, and only it'
+    assert session_calls(smb_calls) == []
+
+
+def test_end_closes_only_its_own_cache(smb_calls, recorded, monkeypatch):
+    first = make_endpoint(USER_A)
+    run_endpoint(first, monkeypatch)
+    (first_cache,) = caches_used(smb_calls).values()
+    smb_calls.clear()
+    second = make_endpoint(USER_B)
+    run_endpoint(second, monkeypatch)
+    smb_calls.clear()
+
+    second.endEndpoint()
+
+    resets = reset_caches(smb_calls)
+    assert resets, 'end must close a cache'
+    assert all(reset is not first_cache and reset is not None for reset in resets)
+
+
+def test_validation_probe_closes_its_cache_on_success(smb_calls, recorded):
+    make_endpoint(task_type='config').validateConfig(syntaxOnly=False)
+
+    caches = caches_used(smb_calls)
+    assert len(caches) == 1, 'the probe uses one cache on every call'
+    (cache,) = caches.values()
+    assert cache is not None, 'the probe must not use the process-wide pool'
+    assert reset_caches(smb_calls) and all(reset is cache for reset in reset_caches(smb_calls))
+    assert smb_calls[-1][0] == RESET, 'the probe closes its cache after its last call'
+    assert not recorded['error']
+
+
+@pytest.mark.parametrize(
+    'failure',
+    [
+        pytest.param(ConnectionRefusedError(111, 'refused'), id='unreachable'),
+        pytest.param(_SMBOSError(2, 'not found'), id='smb-error'),
+    ],
+)
+def test_validation_probe_closes_its_cache_on_failure(smb_calls, recorded, failure):
+    def failing_stat(*args, **kwargs):
+        smb_calls.append(('stat', args, kwargs))
+        raise failure
+
+    smb_calls.module.stat = failing_stat
+
+    make_endpoint(task_type='config').validateConfig(syntaxOnly=False)
+
+    caches = caches_used(smb_calls)
+    assert len(caches) == 1
+    (cache,) = caches.values()
+    assert cache is not None, 'the probe must not use the process-wide pool'
+    assert reset_caches(smb_calls) and all(reset is cache for reset in reset_caches(smb_calls))
+    assert smb_calls[-1][0] == RESET, 'the probe closes its cache even when it fails'

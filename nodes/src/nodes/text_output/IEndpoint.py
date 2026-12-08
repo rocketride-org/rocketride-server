@@ -45,6 +45,10 @@ class IEndpoint:
 
     def beginEndpoint(self):
         """Call from engLib, Endpoint initialization."""
+        # This endpoint's own SMB connections and sessions, never smbclient's
+        # process-wide pool, so no other configuration can reach them
+        self.smb_connection_cache = {}
+
         # Connect and open key-value storage only when action is running
         if self.task_type == 'action':
             self.smb_credentials()
@@ -52,7 +56,9 @@ class IEndpoint:
 
     def endEndpoint(self):
         """Call from engLib, Endpoint cleanup."""
-        pass
+        # Close this endpoint's SMB connections and sessions
+        cache, self.smb_connection_cache = self.smb_connection_cache, None
+        IEndpoint.close_connection_cache(cache)
 
     def validateConfig(self, syntaxOnly: bool):
         """Call from engLib, Endpoint configuration validation.
@@ -79,7 +85,13 @@ class IEndpoint:
             )
 
             if not syntaxOnly:
-                self.connect()
+                # The probe keeps its session in a cache of its own and closes it,
+                # so validation never leaves a session in the process
+                probe_cache = {}
+                try:
+                    self.connect(connection_cache=probe_cache)
+                finally:
+                    IEndpoint.close_connection_cache(probe_cache)
 
         except ValueError as e:
             engLib.error(e)
@@ -165,10 +177,14 @@ class IEndpoint:
         expected = {getattr(NtStatus, name) for name in IEndpoint._CONFIG_ERROR_STATUS_NAMES if hasattr(NtStatus, name)}
         return ntstatus in expected
 
-    def connect(self):
+    def connect(self, connection_cache: dict = None):
         """Authenticate and test connection to the target share.
 
         according to the configuration parameters.
+
+        Args:
+            connection_cache (dict): the cache to hold the session in; this
+                endpoint's own cache when not given.
 
         Raise:
             An exception if connection failed.
@@ -176,13 +192,13 @@ class IEndpoint:
         import smbclient
         from smbprotocol.exceptions import SMBOSError
 
-        credentials = self.smb_credentials()
+        session_args = self.smb_session_args(connection_cache)
 
         # Register the credential against this server only. ClientConfig is a
         # process-wide singleton, so using it here would let one endpoint's
         # validation overwrite the credential another endpoint is already
         # connected with, in any process that runs both.
-        smbclient.register_session(self.smb_server, **credentials)
+        smbclient.register_session(self.smb_server, **session_args)
 
         # Build paths to check
         share = next(iter(re.split(r'[\\/]', self.store_path)), None)
@@ -190,11 +206,11 @@ class IEndpoint:
         server_store_path = f'//{self.smb_server}/{self.store_path}'
 
         # Server path should be available
-        smbclient.stat(server_path, **credentials)
+        smbclient.stat(server_path, **session_args)
 
         try:
             # Check full store path for existence
-            smbclient.stat(server_store_path, **credentials)
+            smbclient.stat(server_store_path, **session_args)
         except SMBOSError as e:
             # Re-raise if it is not 'File not found'
             if e.errno != errno.ENOENT:
@@ -219,6 +235,46 @@ class IEndpoint:
         if not self.username or not self.password:
             raise ValueError(IEndpoint.CREDENTIALS_REQUIRED)
         return {'username': self.username, 'password': self.password}
+
+    def smb_session_args(self, connection_cache: dict = None) -> dict:
+        """The keyword arguments for every smbclient call: the configured user and a cache of this endpoint's own.
+
+        smbclient matches a pooled session by user name only, never by password,
+        so a shared pool would let another configuration naming the same user
+        reach this endpoint's session. Each endpoint therefore keeps its sessions
+        in a cache of its own, opened in beginEndpoint and closed in endEndpoint.
+
+        Args:
+            connection_cache (dict): a cache to use instead of the endpoint's own
+                (the validation probe's).
+
+        Returns:
+            The ``username``, ``password`` and ``connection_cache`` keyword arguments.
+
+        Raises:
+            ValueError: when the user name or password is empty.
+            RuntimeError: when the endpoint's cache is not open, rather than fall
+                back to smbclient's process-wide pool.
+        """
+        args = self.smb_credentials()
+        cache = connection_cache if connection_cache is not None else self.smb_connection_cache
+        if cache is None:
+            raise RuntimeError('SMB connection cache is not open')
+        args['connection_cache'] = cache
+        return args
+
+    @staticmethod
+    def close_connection_cache(cache: dict):
+        """Close every SMB connection and session held in the given cache.
+
+        Args:
+            cache (dict): the cache to close; nothing is done when it is None.
+        """
+        if cache is None:
+            return
+        import smbclient
+
+        smbclient.reset_connection_cache(fail_on_error=False, connection_cache=cache)
 
     @staticmethod
     def validate_param(
@@ -337,3 +393,5 @@ class IEndpoint:
     """
     settings_changed_value: bool = None
     settings_changed_lock = Lock()
+    smb_connection_cache: dict = None
+    """This endpoint's own SMB connections and sessions, open between beginEndpoint and endEndpoint."""

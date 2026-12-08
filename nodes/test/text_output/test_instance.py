@@ -92,7 +92,7 @@ def _make_instance(target_object_path, server='fileserver'):
     inst.IEndpoint = _Stub(
         smb_server=server,
         settings_changed=False,
-        smb_credentials=lambda: {'username': 'DOMAIN\\user', 'password': 'secret'},
+        smb_session_args=lambda: {'username': 'DOMAIN\\user', 'password': 'secret'},
     )
     inst.TRANFORM_KEY_TAG_NAME = f'text-output://{server}/status'
     inst.target_dir_path = None
