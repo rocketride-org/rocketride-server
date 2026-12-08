@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 23f476ccfb25a5bd2fd0e24f6cb9358f47260334
+// Source commit: 171560ebc9d6dc413d135ba2a9bd2e9a822f1808
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1793,7 +1793,11 @@ export interface CredentialTargetResult {
     scope?: string;
     /** Whether it passed: the provider answered one of the statuses the type expects. */
     ok: boolean;
-    /** The HTTP status the provider answered; absent when none came back. */
+    /**
+     * The HTTP status the provider answered, or, from an older server that
+     * refused the request before the provider was reached, the proxy's own
+     * HTTP status, with `refusal` set; absent when none came back.
+     */
     status?: number;
     /** The provider's own error code (`ContainerNotFound`, `NoSuchBucket`, a gRPC status's name such as `NOT_FOUND`, `status_field`), or `timed_out` / `unreachable`. */
     code?: string;
@@ -5606,14 +5610,14 @@ declare class CredentialsApi {
      */
     allow(credentialId: string, scopes: string[]): Promise<CredentialRecord>;
     /**
-     * Asks for a credential's test. The server answers that testing is not
-     * available (`available` false) for every type: a node reaches its
+     * Asks for a credential's test. The current server answers that testing is
+     * not available (`available` false) for every type: a node reaches its
      * provider itself, with its connection's fields.
      *
      * @param credentialId - An active connection of one of the person's levels.
-     * @param scopes - The targets to test (a node's own); omitted, the connection's own. A pattern among them runs the type's listing test.
-     * @param node - The component the Test runs for (`store_postgres`): a database lacking what it needs (`needs`, pgvector) fails.
-     * @returns Whether the provider accepted it, and why not, per target; `available: false` when its type has no test.
+     * @param scopes - For compatibility only; the current server ignores it. An older server tested these targets (a node's own; omitted, the connection's own), and a pattern among them ran the type's listing test.
+     * @param node - For compatibility only; the current server ignores it. An older server ran the Test for this component (`store_postgres`), and a database lacking what it needed (`needs`, pgvector) failed.
+     * @returns From the current server: `ok` and `available` false and a message that testing is not available, with no provider verdict. An older server answered whether the provider accepted it, and why not, per target.
      */
     test(credentialId: string, scopes?: string[], node?: string): Promise<CredentialTestResult>;
     /**
