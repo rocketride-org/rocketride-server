@@ -712,6 +712,90 @@ def test_render_refuses_a_page_that_does_not_move_forward(gateway):
         NodeVector('cid').render('docs', 'a')
 
 
+def _changed():
+    """The vector door's refusal of a page whose object changed since the first page: its kind, as the wire names it."""
+    refused = DoorRefused('render: the object changed while it was being read; read it again from its first page')
+    refused.kind = 'document_changed'
+    return refused
+
+
+def _render_requests(gateway):
+    """Each render request's offset and the version it carried (None: it carried none)."""
+    return [
+        (arguments['offset'], arguments.get('version', None), 'version' in arguments)
+        for command, arguments in gateway.requests
+        if command == 'gw.vec.render'
+    ]
+
+
+def test_render_sends_the_first_pages_version_with_every_later_page(gateway):
+    gateway.answer(
+        'gw.vec.render',
+        {'text': 'abc', 'offset': 0, 'total': 8, 'next': 3, 'version': '17.3'},
+        {'text': 'def', 'offset': 3, 'total': 8, 'next': 6, 'version': '17.3'},
+        {'text': 'gh', 'offset': 6, 'total': 8, 'next': None, 'version': '17.3'},
+    )
+    assert NodeVector('cid').render('docs', 'a') == 'abcdefgh'
+    # The first page asks with no version at all (not a null): a server that knows none reads it as before
+    assert _render_requests(gateway) == [(0, None, False), (3, '17.3', True), (6, '17.3', True)]
+
+
+def test_render_reads_again_from_the_first_page_when_the_object_changed(gateway):
+    gateway.answer(
+        'gw.vec.render',
+        {'text': 'abc', 'offset': 0, 'total': 6, 'next': 3, 'version': '17.3'},
+        _changed(),
+        {'text': 'XYZ', 'offset': 0, 'total': 9, 'next': 3, 'version': '20.3'},
+        {'text': 'def', 'offset': 3, 'total': 9, 'next': 6, 'version': '20.3'},
+        {'text': 'ghi', 'offset': 6, 'total': 9, 'next': None, 'version': '20.3'},
+    )
+    # The new document whole, never the old one's first page joined to it
+    assert NodeVector('cid').render('docs', 'a') == 'XYZdefghi'
+    assert _render_requests(gateway) == [
+        (0, None, False),
+        (3, '17.3', True),
+        (0, None, False),
+        (3, '20.3', True),
+        (6, '20.3', True),
+    ]
+
+
+def test_render_gives_up_after_three_reads_that_each_saw_the_object_change(gateway):
+    for version in ('1.1', '2.1', '3.1'):
+        gateway.answer('gw.vec.render', {'text': 'abc', 'offset': 0, 'total': 6, 'next': 3, 'version': version})
+        gateway.answer('gw.vec.render', _changed())
+    # A fourth read would have succeeded: it is never asked for
+    gateway.answer('gw.vec.render', {'text': 'abcdef', 'offset': 0, 'total': 6, 'next': None, 'version': '4.1'})
+    with pytest.raises(DoorRefused) as refused:
+        NodeVector('cid').render('docs', 'obj-7')
+    words = str(refused.value)
+    assert "'obj-7'" in words and "'docs'" in words and '3 times' in words and 'read it again later' in words
+    assert refused.value.kind == 'document_changed'
+    assert [offset for offset, _, _ in _render_requests(gateway)] == [0, 3] * 3
+
+
+def test_render_raises_any_other_refusal_of_a_later_page_at_once(gateway):
+    # The mutation pair: only the changed kind reads again
+    gateway.answer(
+        'gw.vec.render',
+        {'text': 'abc', 'offset': 0, 'total': 6, 'next': 3, 'version': '1.1'},
+        DoorRefused('render: version must be two whole numbers joined by a dot'),
+    )
+    with pytest.raises(DoorRefused, match='whole numbers'):
+        NodeVector('cid').render('docs', 'a')
+    assert len(_render_requests(gateway)) == 2
+
+
+def test_render_from_a_server_that_answers_no_version_reads_as_before(gateway):
+    gateway.answer(
+        'gw.vec.render',
+        {'text': 'abé', 'offset': 0, 'total': 5, 'next': 3},
+        {'text': '😀z', 'offset': 3, 'total': 5, 'next': None},
+    )
+    assert NodeVector('cid').render('docs', 'a') == 'abé😀z'
+    assert _render_requests(gateway) == [(0, None, False), (3, None, False)]
+
+
 def test_keyword_pages_with_an_offset(gateway):
     NodeVector('cid').keyword('docs', 'x', limit=100, offset=200)
     sent = [arguments for command, arguments in gateway.requests if command == 'gw.vec.keyword'][0]
@@ -1619,6 +1703,42 @@ def test_loopback_vector_every_method_on_the_real_backend(loopback):
     assert vec.info('docs')['exists'] is False
     vec.close()
     assert loopback.handles == {}
+
+
+def test_loopback_render_never_joins_two_versions_of_an_object(loopback, monkeypatch):
+    # The real backend, pages of three characters: another writer replaces the object after the first page is read.
+    # Failing first: the second and third pages came from the new rows, joined to the old first page ('abcXYZrst')
+    from ai.egress.doors import vector
+
+    monkeypatch.setattr(vector, 'RENDER_PAGE_CHARS', 3)
+    vec, writer = NodeVector('cid'), NodeVector('cid')
+    vec.ensure('docs', dims=3)
+    vec.upsert('docs', [_chunk('a', i, text, [1.0, 0.0, 0.0], '/p') for i, text in enumerate(['abc', 'def', 'ghi'])])
+    real = loopback.door_request
+    pages = []
+
+    def door_request(command, arguments, data=None):
+        if command == 'gw.vec.render':
+            # Recorded as asked: a refused page raises out of the real request
+            pages.append((arguments['offset'], arguments.get('version')))
+        answer = real(command, arguments, data)
+        if command == 'gw.vec.render' and len(pages) == 1:
+            writer.delete('docs', ['a'])
+            writer.upsert(
+                'docs',
+                [_chunk('a', i, text, [1.0, 0.0, 0.0], '/p') for i, text in enumerate(['uvw', 'XYZ', 'rst'])],
+            )
+        return answer
+
+    monkeypatch.setattr(loopback, 'door_request', door_request)
+    assert vec.render('docs', 'a') == 'uvwXYZrst'
+    # The first read: its first page, then its second refused; the second read: three pages of the new version
+    old, new = pages[1][1], pages[3][1]
+    assert [offset for offset, _ in pages] == [0, 3, 0, 3, 6]
+    assert pages[0][1] is None and pages[2][1] is None and old is not None and new is not None and old != new
+    assert pages[4][1] == new
+    writer.close()
+    vec.close()
 
 
 def test_loopback_vector_transaction_spans_a_sliced_upsert(loopback):
