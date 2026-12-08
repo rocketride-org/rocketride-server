@@ -165,7 +165,7 @@ from typing import (
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from .keyring import AccountRef, ScopeEdit, connection_id_from, secret_fields
+from .keyring import AccountRef, RowCheck, ScopeEdit, connection_id_from, secret_fields
 from ai.common.scopes import target_refusal, usable_target
 
 if TYPE_CHECKING:
@@ -1639,6 +1639,7 @@ class FileKeyringBackend:
         status: Optional[str] = None,
         scope_edit: Optional[ScopeEdit] = None,
         key_guard: Optional[KeyGuard] = None,
+        row_check: Optional[RowCheck] = None,
     ) -> StoredAccount:
         """
         Change an account. Each argument left as None keeps its value.
@@ -1671,6 +1672,12 @@ class FileKeyringBackend:
                 still replaces a secret that does not open. Never given with
                 ``origin``: the guard reads where the key goes with the
                 origin the account was saved with.
+            row_check: A check of the account as this write will keep it
+                (keyring.RowCheck): called inside this write, under the file's
+                lock, once the change is applied and the secret sealed, with
+                the account and a reader of the secret fields it would hold.
+                What it raises is raised as it came, and the file is not
+                written.
 
         Returns:
             The account as it is now, without its secret.
@@ -1743,6 +1750,12 @@ class FileKeyringBackend:
             if secret is not None or renamed:
                 key = self._master_key(doc, create=False)
                 _seal(key, row, secret if secret is not None else self._open(key, old))
+            if row_check is not None:
+                # The account as this write would keep it, and its secret fields opened only if asked:
+                # a rotation's new ones, else those it keeps
+                row_check(
+                    _stored(row), lambda: secret_fields(self._open(self._master_key(doc, create=False), row)) or {}
+                )
             accounts = [row if account['id'] == row_id else account for account in doc.accounts]
             return _Doc(doc.key_id, accounts, doc.choices, doc.requirements), _stored(row)
 
