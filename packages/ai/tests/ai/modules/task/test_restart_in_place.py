@@ -2389,9 +2389,9 @@ def _person(user: str, *, org: str = 'org-1', org_admin: bool = False, sys_admin
     )
 
 
-async def _restart_as(ts, control, pipeline, account: AccountInfo, **arguments) -> Dict[str, Any]:
-    """Restart ``control`` with ``pipeline`` under ``account``, the way on_restart does; the reply body."""
-    conn = MagicMock()
+async def _restart_as(ts, control, pipeline, account: AccountInfo, *, conn=None, **arguments) -> Dict[str, Any]:
+    """Restart ``control`` with ``pipeline`` as ``account`` through ``conn`` (a new one when None); the reply body."""
+    conn = conn if conn is not None else MagicMock()
     conn._account_info = account
     request = {'arguments': {'token': control.control_id, 'pipeline': copy.deepcopy(pipeline), **arguments}}
     return await ts.restart_task(request, conn=conn)
@@ -2501,10 +2501,10 @@ async def test_another_person_restarting_with_the_same_pipeline_reordered_is_acc
     ]
     reordered = {key: reordered[key] for key in reversed(list(reordered))}
 
-    result = await _restart_as(ts, control, reordered, _person('user-b'), ttl=60)
+    result = await _restart_as(ts, control, reordered, _person('user-b'))
 
     assert result['token'] == control.control_id and ts._task_control[control.key] is control
-    assert _by_component_id(control.pipeline) == _by_component_id(stored) and control.ttl == 60
+    assert _by_component_id(control.pipeline) == _by_component_id(stored)
 
 
 @pytest.mark.asyncio
@@ -2714,3 +2714,16 @@ async def test_another_persons_restart_names_the_request_fields_it_ignored(catal
     logged = [str(call.args[0]) for call in ts.debug_message.call_args_list if 'kept its own' in str(call.args[0])]
     assert len(logged) == 1 and 'pipelineTraceLevel' in logged[0]
     assert not any(value in logged[0] for value in ('loud', '--beta', 'full'))
+
+
+@pytest.mark.asyncio
+async def test_another_persons_restart_keeps_the_runs_ttl_and_names_it(catalog, engines):
+    """A teammate's restart asking for another ttl leaves user-a's run on its own, and says so."""
+    ts = _server()
+    control = await _team_run(ts, _pipeline())
+    ttl = control.ttl
+    assert ttl != 5
+
+    result = await _restart_as(ts, control, _pipeline(), _person('user-b'), ttl=5)
+
+    assert control.ttl == ttl and result['ignored'] == ['ttl']

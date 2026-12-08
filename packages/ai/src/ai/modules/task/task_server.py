@@ -223,8 +223,8 @@ CONST_RESTART_OTHERS_CHANGED = (
 )
 
 #: The restart request fields a restart by another person ignores, the run keeping its own: its
-#: environment values, its engine's threads and arguments and its trace level
-CONST_RESTART_KEPT_FIELDS = ('env', 'threads', 'args', 'pipelineTraceLevel')
+#: environment values, its engine's threads and arguments, its trace level and its ttl
+CONST_RESTART_KEPT_FIELDS = ('env', 'threads', 'args', 'pipelineTraceLevel', 'ttl')
 
 
 def _canonical_pipeline(pipeline: Mapping[str, Any]) -> str:
@@ -4998,7 +4998,12 @@ class TaskServer(DAPBase):
                 control.restarting = None
 
     def _set_caller_settings(
-        self, control: TaskControl, *, ttl: int, trace_level: Optional[str], conn: Optional[TaskConn]
+        self,
+        control: TaskControl,
+        *,
+        ttl: int,
+        trace_level: Optional[str],
+        conn: Optional[TaskConn],
     ) -> None:
         """
         Take a restart's caller-side settings: what belongs to the control and to neither key.
@@ -5861,9 +5866,9 @@ class TaskServer(DAPBase):
         by that person only: anyone else restarts it with the pipeline it
         runs (``_canonical_pipeline`` equal), checked before anything is
         resolved for the spec, and the restart reruns the run as it was: its
-        own environment values, threads, arguments, trace level and declared
-        roots, the request's ``env``, ``threads``, ``args`` and
-        ``pipelineTraceLevel`` ignored.
+        own environment values, threads, arguments, trace level, ttl,
+        lifetime owner and declared roots, the request's ``env``,
+        ``threads``, ``args``, ``pipelineTraceLevel`` and ``ttl`` ignored.
         Then the new spec goes on the control by ``_apply_spec``: by its two
         keys, nothing restarts, the same engine runs the new global key, or
         the next request starts or joins the engine of the new key. Nothing
@@ -5978,12 +5983,13 @@ class TaskServer(DAPBase):
             # resolved for it. Such a restart reruns the run as it was: its
             # environment is the control's own values (the overrides on
             # every rung, so the rebuilt run resolves the same values), its
-            # engine's threads and arguments and its trace level are kept,
-            # and its declared roots stay as its person resolved them. The
-            # request's ``env``, ``threads``, ``args`` and
-            # ``pipelineTraceLevel`` are ignored, and the reply names them
-            # (``ignored``). A run with no person (an unattended team, org or
-            # public run) has no personal layer to keep
+            # engine's threads and arguments, its trace level, its ttl and its
+            # lifetime owner (a ``launch`` run's launching connection) are
+            # kept, and its declared roots stay as its person resolved them.
+            # The request's ``env``, ``threads``, ``args``,
+            # ``pipelineTraceLevel`` and ``ttl`` are ignored, and the reply
+            # names them (``ignored``). A run with no person (an unattended
+            # team, org or public run) has no personal layer to keep
             launch_args = args
             overrides = caller_env if control.rung == 'spec' else {}
             kept_roots = None
@@ -6001,8 +6007,10 @@ class TaskServer(DAPBase):
             # owner's session, as at the control's start: the restarting one
             # (verified above) for a run with a caller, none for an unattended
             # run; another person's restart keeps them as the person resolved
-            # them. A ttl sent is checked now; what is omitted is read at step 6
-            if 'ttl' in args:
+            # them. A ttl sent is checked now; what is omitted (or ignored, on
+            # another person's restart) is read at step 6
+            takes_ttl = 'ttl' in args and ignored is None
+            if takes_ttl:
                 candidate.ttl = CONST_DEFAULT_TTL if args['ttl'] is None else int(args['ttl'])
             shape = await self._build_spec(
                 candidate,
@@ -6061,7 +6069,7 @@ class TaskServer(DAPBase):
                 # while the apply settled its drains; an omitted setting keeps the control's value as it is now
                 if self._task_control.get(control.key) is not control:
                     raise PermissionError('Access denied: not your control, or it no longer exists')
-                ttl = candidate.ttl if 'ttl' in args else control.ttl
+                ttl = candidate.ttl if takes_ttl else control.ttl
                 trace_level = (
                     control.trace_level if ignored is not None else args.get('pipelineTraceLevel', control.trace_level)
                 )
