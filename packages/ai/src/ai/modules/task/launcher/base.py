@@ -122,7 +122,7 @@ class LaunchLine:
     object carries nothing of them.
     """
 
-    # The task's egress section as the proxy gave it, token included; None without a proxy
+    # The task's egress section as the egress service gave it, token included; None without the service
     egress: Optional[Dict[str, Any]] = field(default=None, repr=False)
     # The engine's default environment (config.env); empty on a shared engine
     env: Dict[str, str] = field(default_factory=dict, repr=False)

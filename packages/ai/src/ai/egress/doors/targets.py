@@ -289,7 +289,7 @@ class TargetResolver:
     The owner-to-target map, and the DSN cache of the broker's targets.
 
     Its cache is read on the server's loop (``target_for``) and dropped from
-    the proxy's (``forget``), so it takes a lock.
+    the egress core's (``forget``), so it takes a lock.
     """
 
     def __init__(

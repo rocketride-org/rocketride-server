@@ -298,7 +298,7 @@ def _context(
     custom_root = bool(rootcert) and mode in ('verify-ca', 'verify-full')
     # Without a root certificate or a client certificate of its own, a login
     # shares the mode's one context, built once (loading the system's roots
-    # costs milliseconds on the proxy's loop); one with either gets a context
+    # costs milliseconds); one with either gets a context
     # of its own, never shared: a client key must never serve another login
     if not custom_root and client is None:
         # Keyed by the certificates the roots hold too: OperatorRoots compares its paths only, and two
@@ -390,8 +390,8 @@ def load_client_certs(contexts: Sequence[ssl.SSLContext], client: ClientCert) ->
     refuses the files (no space, no permission) is a refusal too, never an
     error escaping the login: whatever was written is still removed.
 
-    This blocks (files, and the key's decryption): a login calls it off the
-    proxy's loop (:meth:`LoginLane.upstream_for`, :func:`_client_contexts`).
+    This blocks (files, and the key's decryption): call it off any event
+    loop.
 
     Args:
         contexts: The login's own contexts (never a shared one).
@@ -495,7 +495,7 @@ class Upstream:
         host: The connection's host, as written.
         port: The connection's port.
         addresses: The addresses the destination check let through, in order.
-        user: The database user the proxy logs in as: the connection's, or its read-only one.
+        user: The database user the gate logs in as: the connection's, or its read-only one.
         password: That user's password. Never printed.
         database: The database the driver named.
         tls: The TLS policy for the hop.

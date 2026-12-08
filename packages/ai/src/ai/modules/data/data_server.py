@@ -127,8 +127,9 @@ class DataServer(DAPBase):
         # decides whose state and files those are (plan 5.7)
         setNodeChannel(node_request, CONST_CHANNEL_CHUNK)
 
-        # A node's self.server builds its clients from the egress section of
-        # the task file (egress proxy plan §2); without one every call raises
+        # A node's door calls reach the doors with the egress section of the
+        # launch line, or of the task file for an engine started without one;
+        # with neither, every door call raises
         setNodeGateway(_node_gateway())
 
         # Only the token's hash is known here; None fails closed
@@ -403,7 +404,7 @@ def task_file_path(argv: Sequence[str]) -> Optional[str]:
 
 def _node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway']:
     """
-    This engine's egress proxy, from the ``egress`` section of its launch line, else of its task file (egress proxy plan §2).
+    This engine's doors gateway, from the ``egress`` section of its launch line, else of its task file.
 
     The server's launch puts the section, this launch's token included, on
     the launch line the engine read from its stdin at start-up (R294), and
@@ -416,19 +417,20 @@ def _node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway
     Only the section is kept; the rest of the file is dropped at return.
 
     The engine's alone (R389): the gateway it builds carries the engine's
-    token and aims at the real proxy, so it is built once, for the engine's
-    one ``setNodeGateway`` call, never handed to node code.
+    token and aims at the server's doors listener, so it is built once, for
+    the engine's one ``setNodeGateway`` call, never handed to node code.
 
     Args:
         argv: The command line; ``sys.argv`` when None.
 
     Returns:
         The gateway, or None when there is no launch line's section and no
-        readable task file, the file names no proxy (the proxy is off, or this
-        runtime is not wired to it yet), the file says a launch line is due
-        (its section is the line's alone), or the section is not usable
-        (warned). Without one, ``self.server`` raises ``GatewayError``: a
-        node fails closed, never around the proxy.
+        readable task file, the file has no egress section (the egress
+        service is off, or this runtime is not wired to it yet), the file says
+        a launch line is due (its section is the line's alone), or the section
+        is not usable (warned). Without one, a node's door call
+        (``self.database``, ``self.vector``, ``self.graph``) raises
+        ``DoorError``: it fails closed, never around the doors.
     """
     # Step 1: the launch line's section, held by the engine in memory
     section = engLib.launchEgress()
@@ -454,8 +456,8 @@ def _node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway
             debug('egress: the task file expects a launch line this engine does not hold; no proxy')
             return None
 
-    # Step 3: the gateway; imported only now, so an engine with no proxy never
-    # loads the egress client and its dependencies
+    # Step 3: the gateway; imported only now, so an engine with no egress
+    # section never loads the egress client and its dependencies
     from ai.egress.client import EgressConfigError, NodeGateway, set_binding_source
 
     try:
