@@ -462,37 +462,52 @@ const fileLinkCase = FILE_SYMLINK_AVAILABLE
 			why: ' [SKIPPED: creating a file symlink needs SeCreateSymbolicLinkPrivilege, which this process does not hold]',
 		};
 
+/**
+ * Points `where` at `target`, or FAILS the case.
+ *
+ * Never a silent `return false`: the first version of these cases did `if (!link(...)) return;`,
+ * so a case that could not create its link finished immediately and was counted as **passed**
+ * -- worse than a skip, which at least appears in the summary. A case that cannot set up its
+ * own subject must say so.
+ *
+ * A directory is linked with a JUNCTION, which needs no privilege; a file symlink does, and
+ * whether this process holds it is settled once, at collection time, by FILE_SYMLINK_AVAILABLE
+ * below -- so the only way to reach this throw is a link that was expected to work.
+ */
+const link = (target: string, where: string): void => {
+	const kind = fs.statSync(target).isDirectory() ? 'junction' : 'file';
+	try {
+		fs.symlinkSync(target, where, kind);
+	} catch (err) {
+		throw new Error(`the case could not create its ${kind} at ${where}: ${err instanceof Error ? err.message : String(err)}`);
+	}
+};
+
 describe('packAppSource containment', () => {
 	const SECRET = 'ssh-rsa AAAA-not-yours';
 
-	/** A file next to the workspace, standing in for anything the workspace must not carry. */
+	/**
+	 * A folder of this case's own, outside the workspace, holding a stand-in secret.
+	 *
+	 * Its own folder, created fresh and removed afterwards. The first version wrote the secret
+	 * into `<tmpdir>/outside`, one path shared by every jest worker, every other checkout on the
+	 * machine and every run -- so parallel cases fought over it and a private key look-alike was
+	 * left lying in the system temp directory when they were done.
+	 */
+	const outsideDirs: string[] = [];
 	const secretOutside = (): string => {
-		const outside = path.join(path.dirname(ws), 'outside');
-		fs.mkdirSync(outside, { recursive: true });
+		const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-app-outside-'));
+		outsideDirs.push(outside);
 		fs.writeFileSync(path.join(outside, 'id_rsa'), SECRET);
 		return outside;
 	};
 
-	/**
-	 * Points `where` at `target`, or FAILS the case.
-	 *
-	 * Never a silent `return false`: the first version of these cases did `if (!link(...)) return;`,
-	 * so a case that could not create its link finished immediately and was counted as **passed**
-	 * -- worse than a skip, which at least appears in the summary. A case that cannot set up its
-	 * own subject must say so.
-	 *
-	 * A directory is linked with a JUNCTION, which needs no privilege; a file symlink does, and
-	 * whether this process holds it is settled once, at collection time, by FILE_SYMLINK_AVAILABLE
-	 * below -- so the only way to reach this throw is a link that was expected to work.
-	 */
-	const link = (target: string, where: string): void => {
-		const kind = fs.statSync(target).isDirectory() ? 'junction' : 'file';
-		try {
-			fs.symlinkSync(target, where, kind);
-		} catch (err) {
-			throw new Error(`the case could not create its ${kind} at ${where}: ${err instanceof Error ? err.message : String(err)}`);
+	afterEach(() => {
+		// Removed whatever the case did, so a failure cannot leave the stand-in secret behind
+		for (const dir of outsideDirs.splice(0)) {
+			fs.rmSync(dir, { recursive: true, force: true });
 		}
-	};
+	});
 
 	/**
 	 * Every entry's DECOMPRESSED content, joined.
@@ -556,6 +571,9 @@ describe('packAppSource containment', () => {
 		// Refused by name: a root that leads outside is an error, not an empty folder
 		expect(() => packAppSource(ws, 'apps/clock')).toThrow(/leads outside the workspace/);
 
+		// And verify must not call it ready to deploy -- "verify said ready" was the defect
+		expect(verifyAppSource(ws, 'apps/clock').ok).toBe(false);
+
 		// The control. A refusal packs nothing, and so does a pack that has stopped working:
 		// without this, the case would pass if packAppSource threw for any reason at all.
 		writeApp('apps/real', { id: 'real', name: 'Real' });
@@ -575,6 +593,37 @@ describe('packAppSource containment', () => {
 		// The control, as above
 		fs.writeFileSync(path.join(ws, 'apps', 'clock', 'carried.txt'), SECRET);
 		expect(packedText(packAppSource(ws, 'apps/clock'))).toContain(SECRET);
+	});
+
+	it('says which paths it left out, and still packs', () => {
+		// Leaving them out silently is the part that bites: on Windows an app with a junction to a
+		// shared folder used to pack it and now ships without it, with verify still saying ready,
+		// so the first sign is a server build failing on files nobody mentioned.
+		const outside = secretOutside();
+		writeApp('apps/clock', { id: 'clock', name: 'Clock' });
+		link(outside, path.join(ws, 'apps', 'clock', 'shared'));
+
+		const progress: string[] = [];
+		const packed = packAppSource(ws, 'apps/clock', (line) => progress.push(line));
+
+		// The pack SUCCEEDS -- this is a report, not a refusal
+		expect(packed.fileCount).toBeGreaterThan(0);
+		expect(progress).toContain('left out "apps/clock/shared" - it resolves outside the workspace');
+
+		// ...and verify says so too, without failing the app
+		const report = verifyAppSource(ws, 'apps/clock');
+		const note = report.checks.find((check) => check.id === 'left-out');
+		expect(note).toBeDefined();
+		expect(note?.ok).toBe(true);
+		expect(note?.note).toContain('apps/clock/shared');
+		expect(report.ok).toBe(true);
+
+		// The control: an app with nothing left out gets no such line and no such check
+		writeApp('apps/plain', { id: 'plain', name: 'Plain' });
+		const quiet: string[] = [];
+		packAppSource(ws, 'apps/plain', (line) => quiet.push(line));
+		expect(quiet.filter((line) => line.startsWith('left out'))).toEqual([]);
+		expect(verifyAppSource(ws, 'apps/plain').checks.find((check) => check.id === 'left-out')).toBeUndefined();
 	});
 });
 describe('scanAppMarkers', () => {
@@ -663,6 +712,31 @@ describe('preflightApp', () => {
 		const include = (await preflightApp(folder)).find((c) => c.id === 'include');
 
 		expect(include?.state).toBe('fail');
+	});
+
+	it('fails an include that exists but leads outside the workspace', async () => {
+		// Checking only existence had this say "1 path resolves" for an entry that verify and pack
+		// both refuse, so the App Builder gave a go-ahead for a deploy that could not succeed.
+		// Confident and wrong in the direction of go-ahead is the worst shape a preflight can take.
+		const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-preflight-outside-'));
+		try {
+			fs.writeFileSync(path.join(outside, 'id_rsa'), 'ssh-rsa AAAA-not-yours');
+			const folder = writeApp('apps/clock', { id: 'acme.clock', include: ['shared'] });
+			link(outside, path.join(ws, 'shared'));
+
+			const include = (await preflightApp(folder, ws)).find((c) => c.id === 'include');
+
+			expect(include?.state).toBe('fail');
+			expect(include?.note).toContain('Leads outside the workspace');
+
+			// The control: an include that really is inside still passes, or "fail" would mean nothing
+			fs.mkdirSync(path.join(ws, 'inside'), { recursive: true });
+			fs.writeFileSync(path.join(ws, 'inside', 'a.txt'), 'a');
+			const ok = writeApp('apps/other', { id: 'acme.other', include: ['inside'] });
+			expect((await preflightApp(ok, ws)).find((c) => c.id === 'include')?.state).toBe('pass');
+		} finally {
+			fs.rmSync(outside, { recursive: true, force: true });
+		}
 	});
 
 	it('requires plans for a paid listing at the store tier', async () => {

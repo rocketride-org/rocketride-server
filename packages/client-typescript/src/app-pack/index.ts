@@ -330,7 +330,7 @@ function realRoot(workspaceRoot: string): string {
  * @param visited - Real paths of directories already walked (cycle guard).
  * @param out - Collected files, keyed by zipPath for cross-root dedup.
  */
-function walkDir(absDir: string, relDir: string, containRoot: string, matchers: ScopedMatcher[], visited: Set<string>, out: Map<string, PackedFile>): void {
+function walkDir(absDir: string, relDir: string, containRoot: string, matchers: ScopedMatcher[], visited: Set<string>, out: Map<string, PackedFile>, leftOut: string[]): void {
 	// step: cycle guard — a symlink loop must not walk forever
 	let real: string;
 	try {
@@ -373,7 +373,10 @@ function walkDir(absDir: string, relDir: string, containRoot: string, matchers: 
 			} catch {
 				continue; // broken link — skip, as git does
 			}
-			if (!isWithin(containRoot, realTarget)) continue;
+			if (!isWithin(containRoot, realTarget)) {
+				leftOut.push(rel);
+				continue;
+			}
 			try {
 				const stat = fs.statSync(abs);
 				isDir = stat.isDirectory();
@@ -385,14 +388,17 @@ function walkDir(absDir: string, relDir: string, containRoot: string, matchers: 
 
 		if (isDir) {
 			if (isIgnored(rel, true, active)) continue;
-			walkDir(abs, rel, containRoot, active, visited, out);
+			walkDir(abs, rel, containRoot, active, visited, out, leftOut);
 		} else if (isFile) {
 			// step: .rrapp markers are deploy provenance — always packed
 			if (!entry.name.endsWith('.rrapp') && isIgnored(rel, false, active)) continue;
 			// step: containment (SECURITY) — of every file about to be packed, and of its real
 			// path, so nothing whose bytes live outside the workspace is carried however
 			// it was reached
-			if (!contained(containRoot, abs)) continue;
+			if (!contained(containRoot, abs)) {
+				leftOut.push(rel);
+				continue;
+			}
 			if (!out.has(rel)) out.set(rel, { zipPath: rel, absPath: abs });
 		}
 	}
@@ -414,7 +420,7 @@ function walkDir(absDir: string, relDir: string, containRoot: string, matchers: 
  * @returns The selected files, sorted by zipPath for deterministic zips.
  * @throws Error when a pack root does not exist.
  */
-export function collectPackedFiles(workspaceRoot: string, packRoots: string[]): PackedFile[] {
+export function collectPackedFiles(workspaceRoot: string, packRoots: string[], leftOut: string[] = []): PackedFile[] {
 	const out = new Map<string, PackedFile>();
 	const baseline: ScopedMatcher = { baseRel: '', matcher: ignore().add(BASELINE_PATTERNS), hard: true };
 
@@ -471,7 +477,7 @@ export function collectPackedFiles(workspaceRoot: string, packRoots: string[]): 
 			// path via `out`, not by real path — so each top-level root gets a
 			// fresh visited set.
 			const visited = new Set<string>();
-			walkDir(abs, rootRel, containRoot, active, visited, out);
+			walkDir(abs, rootRel, containRoot, active, visited, out, leftOut);
 		} else if (stat.isFile()) {
 			if (!out.has(rootRel)) out.set(rootRel, { zipPath: rootRel, absPath: abs });
 		}
@@ -544,7 +550,8 @@ export function readIncludeEntries(appFolder: string, workspaceRoot: string, onP
 		// Python client refuses the same entry with the same words.
 		if (!contained(realRoot(workspaceRoot), abs)) {
 			onProgress?.(`check include "${entry}" — FAILED: leads outside the workspace`);
-			throw new Error(`appManifest.include entry "${entry}" leads outside the workspace.`);
+			// Word for word what the Python client raises: one file, two clients, one answer
+			throw new Error(`appManifest.include entry "${entry}" leads outside the workspace. An include may only carry files that live in the workspace, and this one resolves elsewhere.`);
 		}
 		onProgress?.(`check include "${entry}" — OK (${fs.statSync(abs).isDirectory() ? 'directory' : 'file'})`);
 		entries.push(entry);
@@ -588,7 +595,15 @@ export function packAppSource(workspaceRoot: string, appRoot: string, onProgress
 
 	// step: select the files — the app folder plus its declared includes
 	const includes = readIncludeEntries(appAbs, wsAbs, onProgress);
-	const files = collectPackedFiles(wsAbs, [appRootRel, ...includes]);
+	const leftOut: string[] = [];
+	const files = collectPackedFiles(wsAbs, [appRootRel, ...includes], leftOut);
+	// A path that resolves outside the workspace is not packed, and the pack still succeeds -- so
+	// it is SAID, once per path. Silence here means an app that used to carry a linked folder now
+	// ships without it, verify says ready, and the first sign is a server build failing on files
+	// nobody mentioned. The same words as the Python client's progress line.
+	for (const rel of leftOut) {
+		onProgress?.(`left out "${rel}" - it resolves outside the workspace`);
+	}
 	if (files.length === 0) {
 		throw new Error(`Nothing to pack under "${appRootRel}" — is the folder empty or fully ignored?`);
 	}
@@ -743,7 +758,14 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 	let fileCount = 0;
 	let uncompressedBytes = 0;
 	try {
-		const files = collectPackedFiles(wsAbs, [appRootRel, ...includes]);
+		const leftOut: string[] = [];
+		const files = collectPackedFiles(wsAbs, [appRootRel, ...includes], leftOut);
+		// Reported, and NOT a failure: the app is still deployable, it just carries less than the
+		// folder suggests. A verify check is pass-or-fail in both SDKs, so a passing check carries
+		// the note -- failing it would refuse an app that deploys. Same words as the Python client.
+		if (leftOut.length > 0) {
+			add('left-out', true, `${leftOut.length} path(s) left out because they resolve outside the workspace: ${leftOut.join(', ')}`);
+		}
 		fileCount = files.length;
 		for (const file of files) {
 			uncompressedBytes += fs.statSync(file.absPath).size;
@@ -830,7 +852,14 @@ export async function preflightApp(appFolder: string, workspaceRoot?: string): P
 	const includeEntries = listing.include ?? [];
 	if (includeEntries.length > 0) {
 		const missing = includeEntries.filter((entry) => !workspaceRoot || !fs.existsSync(path.join(workspaceRoot, ...entry.split('/'))));
-		checks.push(missing.length === 0 ? { id: 'include', state: 'pass', label: 'Include paths', note: `${includeEntries.length} path${includeEntries.length === 1 ? '' : 's'} resolve`, tier: 'package' } : { id: 'include', state: 'fail', label: 'Include paths', note: `Missing in the workspace: ${missing.join(', ')}`, tier: 'package' });
+		// An entry that EXISTS can still lead out of the workspace, and pack and verify refuse one
+		// that does. Checking only existence here had the App Builder report "2 paths resolve" for
+		// an app whose deploy then failed on the very entry it had just approved, which is the
+		// worst shape a preflight can take: confident, and wrong in the direction of go-ahead.
+		const containRoot = workspaceRoot ? realRoot(workspaceRoot) : null;
+		const outside = containRoot === null ? [] : includeEntries.filter((entry) => !missing.includes(entry) && !contained(containRoot, path.join(workspaceRoot as string, ...entry.split('/'))));
+		const note = missing.length > 0 ? `Missing in the workspace: ${missing.join(', ')}` : `Leads outside the workspace: ${outside.join(', ')}`;
+		checks.push(missing.length === 0 && outside.length === 0 ? { id: 'include', state: 'pass', label: 'Include paths', note: `${includeEntries.length} path${includeEntries.length === 1 ? '' : 's'} resolve`, tier: 'package' } : { id: 'include', state: 'fail', label: 'Include paths', note, tier: 'package' });
 	}
 	// The typecheck waiver is always VISIBLE, never silent — a deploy that
 	// skips verification should read as a choice.

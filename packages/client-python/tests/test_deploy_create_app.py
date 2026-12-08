@@ -409,20 +409,23 @@ def _link(target, where):
     is-this-a-link check never saw a junction at all, while realpath resolves straight
     through it. It is exactly the reparse point a containment check has to be asked of rather
     than inferred.
+
+    Branching on the PLATFORM first, and not on whether ``cmd`` happened to work: the first version
+    ran ``cmd /c mklink`` before looking at ``os.name``, and on Linux and macOS there is no ``cmd``
+    at all, so ``subprocess.run`` raised FileNotFoundError out of the helper and the three cases
+    using it ERRORED rather than reaching the os.symlink path written for them.
     """
     target, where = str(target), str(where)
-    if os.path.isdir(target):
+    is_dir = os.path.isdir(target)
+    if is_dir and os.name == 'nt':
         made = subprocess.run(['cmd', '/c', 'mklink', '/J', where, target], capture_output=True, text=True, check=False)
         if made.returncode == 0:
             return
-        if os.name != 'nt':
-            os.symlink(target, where)
-            return
-        pytest.skip(f'neither a junction nor a symlink could be made: {made.stderr.strip()}')
+        pytest.skip(f'a junction could not be made: {made.stderr.strip() or made.stdout.strip()}')
     try:
-        os.symlink(target, where)
+        os.symlink(target, where, target_is_directory=is_dir)
     except (OSError, NotImplementedError, AttributeError):
-        pytest.skip('a file symlink is not available to this process')
+        pytest.skip(f'a {"directory" if is_dir else "file"} symlink is not available to this process')
 
 
 def _zip_bytes(packed):
@@ -493,6 +496,44 @@ def test_a_directory_link_inside_the_app_carries_nothing_from_outside(tmp_path):
     assert _SECRET.encode() in control, 'the byte search finds nothing even when the bytes are there'
 
 
+def test_pack_and_verify_say_which_paths_were_left_out(tmp_path):
+    """Not packing them is right; not SAYING so is what bites.
+
+    On Windows an app with a junction to a shared folder used to pack it, and now ships without
+    it while verify still reports ready -- so the first sign is a server build failing on files
+    nobody mentioned. The pack still succeeds: this is a report, not a refusal.
+    """
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    outside, _ = _secret_outside(tmp_path)
+    folder = _write_app(str(workspace), {'id': 'clock', 'name': 'Clock'})
+    _link(outside, Path(folder) / 'src' / 'shared')
+
+    progress: list = []
+    packed = _app_pack.pack_app_source(str(workspace), 'apps/clock', on_progress=progress.append)
+
+    assert packed.file_count > 0, 'the pack should still succeed -- leaving a path out is not a refusal'
+    assert 'left out "apps/clock/src/shared" - it resolves outside the workspace' in progress
+
+    report = _app_pack.verify_app_source(str(workspace), 'apps/clock')
+    note = next((c for c in report.checks if c.id == 'left-out'), None)
+    assert note is not None, 'verify said nothing about the path it left out'
+    assert 'apps/clock/src/shared' in note.note
+    assert report.ok is True, 'a path left out is a warning, not a failure'
+
+    # The control: an app with nothing left out gets no such line and no such check
+    plain = tmp_path / 'plain'
+    plain.mkdir()
+    _write_app(str(plain), {'id': 'clock', 'name': 'Clock'})
+    quiet: list = []
+    _app_pack.pack_app_source(str(plain), 'apps/clock', on_progress=quiet.append)
+    assert [line for line in quiet if line.startswith('left out')] == []
+    assert (
+        next((c for c in _app_pack.verify_app_source(str(plain), 'apps/clock').checks if c.id == 'left-out'), None)
+        is None
+    )
+
+
 def test_an_app_folder_that_is_itself_a_link_out_of_the_workspace_is_refused(tmp_path):
     """The one escape the walk's own link handling cannot see: the link IS the root it starts at.
 
@@ -520,6 +561,9 @@ def test_an_app_folder_that_is_itself_a_link_out_of_the_workspace_is_refused(tmp
 
     with pytest.raises(ValueError, match='leads outside the workspace'):
         _app_pack.pack_app_source(str(workspace), 'apps/clock')
+
+    # And verify must not call it ready to deploy -- 'verify said ready' was the defect
+    assert _app_pack.verify_app_source(str(workspace), 'apps/clock').ok is False
 
     # The control: a refusal packs nothing, and so does a pack that has stopped working. Without
     # this the case would pass for a pack that raised for any reason at all. In a workspace of its
