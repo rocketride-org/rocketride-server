@@ -315,6 +315,10 @@ def config_hash(content: EngineContent) -> str:
     return hashlib.sha256(serialized.encode('utf-8')).hexdigest()
 
 
+#: How many callers' fingerprints one control keeps computed (``TaskControl.global_key_for``); the oldest goes first
+CONST_CALLER_KEYS_KEPT = 64
+
+
 def global_key_of(resolved_config: List[Dict[str, Any]]) -> str:
     """
     The key the engine shares IGlobals by: one per resolved configuration, for the whole pipeline.
@@ -1084,6 +1088,10 @@ class TaskControl:
     # ``refresh_global_key`` whenever ``env`` or ``config`` changes. Empty
     # until the start computes it
     global_key: str = ''
+    # A caller's own fingerprint by (the control's key, their values), computed once (``global_key_for``)
+    _caller_keys: Dict[Tuple[str, Tuple[Tuple[str, str], ...]], str] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     # Caller-side run settings: never part of the engine key
     parameters: Dict[str, Any] = field(default_factory=dict)
@@ -1348,7 +1356,7 @@ class TaskControl:
             if isinstance(component, dict)
         }
 
-    def resolved_caller_config(self) -> List[Dict[str, Any]]:
+    def resolved_caller_config(self, env: Optional[Mapping[str, str]] = None) -> List[Dict[str, Any]]:
         """
         What the global key hashes: each component's config as its node RESOLVES it, filled for THIS control.
 
@@ -1365,6 +1373,11 @@ class TaskControl:
         parameters map's cache. An entry that is not a config object keys as
         the open carries it. What an open carries is still ``caller_config()``.
 
+        Args:
+            env: The values to fill the placeholders from instead of the
+                control's own (a caller other than the run's person, see
+                ``global_key_for``); None fills in ``env``.
+
         Returns:
             A new list, one entry per component in stack order.
 
@@ -1373,13 +1386,14 @@ class TaskControl:
             ConfigError: A component's config does not resolve (a start
                 refuses such a spec before it computes any key).
         """
-        # Step 1: the components in stack order, beside the stored configs
+        # Step 1: the components in stack order, beside the stored configs, and the values to fill
         components = self.index_map.order((self.pipeline or {}).get('components', []) or [])
+        values_env = self.env if env is None else env
         resolved: List[Dict[str, Any]] = []
         for index, stored in enumerate(self.config):
             # Step 2: an entry that is not a config object keys as carried
             if not isinstance(stored, dict):
-                resolved.append(resolve_pipeline_env({'config': stored}, self.env)['config'])
+                resolved.append(resolve_pipeline_env({'config': stored}, values_env)['config'])
                 continue
 
             # Step 3: the node's view of this very config
@@ -1389,7 +1403,7 @@ class TaskControl:
             # Step 4: the resolved values with this control's env filled in,
             # each whole-placeholder leaf given its declared type
             values = view.to_dict()
-            filled = resolve_pipeline_env({'config': values}, self.env)['config']
+            filled = resolve_pipeline_env({'config': values}, values_env)['config']
             for key, raw in values.items():
                 if isinstance(raw, str) and WHOLE_PLACEHOLDER.fullmatch(raw):
                     filled[key] = _typed_leaf(raw, filled.get(key), view.descriptor_of(key), view.path_of(key))
@@ -1472,6 +1486,47 @@ class TaskControl:
         # the engine shares IGlobals by
         self.global_key = global_key_of(self.resolved_caller_config())
         return self.global_key
+
+    def global_key_for(self, env: Optional[Mapping[str, str]]) -> str:
+        """
+        The fingerprint a request's frames carry: the control's own key, or one of a caller's own values.
+
+        The engine keys an IGlobal by control, org, user and this fingerprint,
+        and builds it from the configuration the frame that opened it carried.
+        A caller other than the run's person carries their own
+        ``ROCKETRIDE_*`` values (``TaskServer.binding_env``), so their slot is
+        keyed by the hash of the configuration resolved with THOSE values: a
+        change of their values makes a new slot instead of reusing one built
+        from the old ones. None (the run's person, a run with no caller) is
+        the control's own ``global_key``, exactly as before; so are values
+        equal to the control's own.
+
+        A caller's old slot stays on the engine until it is idle past the
+        engine's sweep, evicted by its per-control cap, or released with the
+        control (a release names the control, and frees every caller's slot
+        of it, whatever its fingerprint).
+
+        Args:
+            env: The caller's own values, or None for the control's own.
+
+        Returns:
+            The fingerprint, 64 lowercase hex characters.
+
+        Raises:
+            CallerConfigError: A value does not fit its typed leaf.
+            ConfigError: A component's config does not resolve.
+        """
+        if env is None or dict(env) == dict(self.env):
+            return self.global_key
+        # The same values give the same key for the control's current configuration: computed once
+        cache_key = (self.global_key, tuple(sorted(env.items())))
+        cached = self._caller_keys.get(cache_key)
+        if cached is None:
+            cached = global_key_of(self.resolved_caller_config(env))
+            if len(self._caller_keys) >= CONST_CALLER_KEYS_KEPT:
+                self._caller_keys.pop(next(iter(self._caller_keys)))
+            self._caller_keys[cache_key] = cached
+        return cached
 
     # ==== The spec and the engines it runs on ======================================
 

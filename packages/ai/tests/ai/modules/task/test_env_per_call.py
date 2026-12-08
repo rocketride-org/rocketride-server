@@ -454,6 +454,46 @@ async def test_a_teammate_calling_a_persons_team_run_by_id_gets_their_own_value(
 
 
 @pytest.mark.asyncio
+async def test_the_runs_person_stamps_the_controls_own_key_and_another_caller_a_key_of_their_values(
+    catalog, engines, deployments, frames, chains
+):
+    """The engine keys an IGlobal by what built it: the run's person stamps the control's key byte for byte; a
+    teammate stamps the fingerprint of the configuration resolved with their own values, which changes with them.
+    """
+    from ai.modules.task.task_control import global_key_of
+
+    ts = _server()
+    person = _person('user-x', 'team-x', 'team-1')
+    control = await _team_run(ts, deployments, person)
+
+    own = await _open(ts, person, control, frames)
+    teammate = await _open(ts, _person('user-y', 'team-y', 'team-1'), control, frames)
+
+    assert own['globalKey'] == control.global_key
+    expected = global_key_of(control.resolved_caller_config({'ROCKETRIDE_K': 'user-y/org-1/team-y'}))
+    assert teammate['globalKey'] == expected != control.global_key
+    # The same values again: the same fingerprint (one slot); their values changed: another one
+    again = await _open(ts, _person('user-y', 'team-y', 'team-1'), control, frames)
+    assert again['globalKey'] == teammate['globalKey']
+    moved = await _open(ts, _person('user-y', 'team-z', 'team-1'), control, frames)
+    assert moved['env'] == {'ROCKETRIDE_K': 'user-y/org-1/team-z'}
+    assert moved['globalKey'] not in (teammate['globalKey'], control.global_key)
+
+
+def test_a_callers_fingerprint_is_the_controls_own_for_none_or_its_own_values():
+    """``global_key_for``: None and the control's own values are the control's key, unchanged."""
+    from ai.modules.task.task_control import TaskControl
+
+    control = TaskControl.__new__(TaskControl)
+    control.global_key = 'k' * 64
+    control.env = {'ROCKETRIDE_K': 'mine'}
+    control._caller_keys = {}
+
+    assert control.global_key_for(None) == 'k' * 64
+    assert control.global_key_for({'ROCKETRIDE_K': 'mine'}) == 'k' * 64
+
+
+@pytest.mark.asyncio
 async def test_an_org_admin_calling_a_persons_team_run_gets_their_own_value(catalog, engines, deployments, frames):
     """An org admin reaches every team's runs; the values are still the admin's own."""
     ts = _server()

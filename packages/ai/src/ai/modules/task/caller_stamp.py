@@ -284,12 +284,14 @@ def mint(
     stamp: Dict[str, Any] = {
         # Through which control: its handle
         'controlId': control.control_id,
-        # The FINGERPRINT of the control's resolved configuration. The engine
-        # keys an IGlobal by control, org, user and this, so a request always
-        # runs on one built from its own frame's configuration: a slot still
-        # held when the configuration changed cannot serve the new one, and a
-        # pipe opened before the change finishes on the old one
-        'globalKey': control.global_key,
+        # The FINGERPRINT of the resolved configuration this request's frames
+        # carry: the control's own, or, for a caller who brings their own
+        # values, the configuration resolved with THOSE (TaskControl.global_key_for).
+        # The engine keys an IGlobal by control, org, user and this, so a request
+        # always runs on one built from its own frame's configuration: a slot
+        # still held when the configuration or the caller's values changed cannot
+        # serve the new one, and a pipe opened before the change finishes on the old one
+        'globalKey': control.global_key_for(env),
         # Who: the authenticated account, never a client field
         'userId': getattr(account_info, 'userId', '') or '',
         # The team whose environment applies (the caller's home team; a run
