@@ -954,9 +954,10 @@ def test_off_checks_nothing(tmp_path, mode):
 
 
 def test_a_package_another_fixture_first_imported_does_not_vouch_for_a_child_this_one_added(tmp_path):
-    # One fixture first-imports a real package; another adds a stand-in under it shaped like a package-built child
-    # (named for its key, set as the parent's attribute). Both end in the same test: the stand-in is no first import
-    # of the fixture that added it
+    # One fixture first-imports a real package (file-backed, written here); another adds a stand-in under it shaped
+    # like a package-built child (named for its key, set as the parent's attribute). Both end in the same test: the
+    # stand-in is no first import of the fixture that added it
+    _package_dir(tmp_path)
     code, out = _run(
         tmp_path,
         {
@@ -964,19 +965,19 @@ def test_a_package_another_fixture_first_imported_does_not_vouch_for_a_child_thi
                 import sys, types
                 import pytest
 
-                assert 'truststore' not in sys.modules
+                assert 'gliner' not in sys.modules
 
                 @pytest.fixture(scope='module')
                 def real_package():
-                    import truststore
+                    import gliner
 
-                    yield truststore
+                    yield gliner
 
                 @pytest.fixture(scope='module')
                 def child_stand_in(real_package):
-                    stub = types.ModuleType('truststore.probe')
+                    stub = types.ModuleType('gliner.probe')
                     real_package.probe = stub
-                    sys.modules['truststore.probe'] = stub
+                    sys.modules['gliner.probe'] = stub
                     yield stub
 
                 def test_uses_them(child_stand_in):
@@ -985,4 +986,4 @@ def test_a_package_another_fixture_first_imported_does_not_vouch_for_a_child_thi
         },
     )
     assert code == 1, out
-    assert 'truststore.probe: not put back by the wider fixture that stood it in' in out
+    assert 'gliner.probe: not put back by the wider fixture that stood it in' in out
