@@ -1423,14 +1423,15 @@ class _TransactionDoor(_HandleDoor):
         """Whether a transaction is open: the door's own record of ``begin``, ended by ``commit``, ``rollback`` or ``close``."""
         return self._in_transaction
 
-    def _call(self, op: str, *, acts_as: Optional[str] = None, **arguments: Any) -> Any:
+    def _call(self, op: str, *, acts_as: Optional[Callable[[], Optional[str]]] = None, **arguments: Any) -> Any:
         """
         One operation, keeping the door's record of the transaction from the reply (``inTransaction``) or the failure.
 
         Args:
             op: The operation sent.
-            acts_as: The operation the server runs it as (``begin``, ``commit`` or ``rollback`` for an ``execute``
-                of a bare transaction statement), which the record follows; ``op`` when None.
+            acts_as: What reads the operation the server runs it as (``begin``, ``commit`` or ``rollback`` for an
+                ``execute`` of a bare transaction statement), which the record follows; ``op`` when None or when it
+                reads None. It is read after the request, when the handle's open has answered the dialect.
             **arguments: Its arguments, camelCase, as the wire names them.
 
         Raises:
@@ -1444,17 +1445,18 @@ class _TransactionDoor(_HandleDoor):
             if self._handle is not None and self._opened_for != self._binding:
                 self._forget()
             held = self._in_transaction
-            effect = acts_as or op
             try:
                 body = super()._call(op, **arguments)
             except DoorQueryError as e:
                 # Step 2: the database's answer: a commit or rollback that ran ends the transaction whatever it
                 # answers; a request that never ran (busy) leaves the record and the handle exactly as they were
+                effect = (acts_as and acts_as()) or op
                 if e.kind not in self._NEVER_RAN and (effect in self._ENDING_OPS or e.kind in self._ENDS_TRANSACTION):
                     self._in_transaction = False
                 raise
             except DoorError as e:
                 # Step 3: no answer came: on begin, or with a transaction open, the handle goes
+                effect = (acts_as and acts_as()) or op
                 if not _transport_failure(e) or not (effect == 'begin' or held):
                     raise
                 self.close()
@@ -1674,8 +1676,17 @@ class DatabaseCursor:
             pass
 
 
-#: SQL comments, which a bare transaction statement may carry around its words.
-_SQL_COMMENT = re.compile(r'--[^\n]*|/\*.*?\*/', re.DOTALL)
+#: Whitespace as the server's statement scanner reads it.
+_SQL_SPACE = re.compile('[ \t\n\r\f\v]+')
+#: A word of a statement: up to whitespace, a ``;`` or the start of a comment.
+_SQL_WORD = re.compile('(?:[^ \t\n\r\f\v;/-]|/(?!\\*)|-(?!-))+')
+#: The newline that ends a ``--`` comment on PostgreSQL (SQLite ends one at LF only).
+_SQL_NEWLINE = re.compile('[\n\r]')
+#: The next opening or closing mark inside a nesting block comment.
+_SQL_COMMENT_MARK = re.compile('/\\*|\\*/')
+
+#: The first words a transaction-control statement can start with.
+_TRANSACTION_WORDS = frozenset(('begin', 'start', 'commit', 'end', 'rollback', 'abort'))
 
 #: The words that end a transaction when a bare statement is one of them, by the operation it stands for.
 _ENDING_WORDS = {'commit': 'commit', 'end': 'commit', 'rollback': 'rollback', 'abort': 'rollback'}
@@ -1713,18 +1724,90 @@ def transaction_statement(words: Sequence[str], count: int) -> Optional[Tuple[st
     return (operation, at) if at == count else None
 
 
-def _transaction_statement(sql: str) -> Optional[str]:
+def _skip_sql_gap(sql: str, i: int, nested: bool) -> int:
+    """
+    Skip whitespace and comments from ``i``, as the server's statement scanner does.
+
+    Args:
+        sql: The text.
+        i: Where to start.
+        nested: Whether block comments nest (PostgreSQL) or end at the first ``*/`` (SQLite).
+
+    Returns:
+        Where the next token starts (the text's length at its end); -1 when a block comment never closes.
+    """
+    n = len(sql)
+    while i < n:
+        if sql[i] in ' \t\n\r\f\v':
+            i = _SQL_SPACE.match(sql, i).end()
+        elif sql.startswith('--', i):
+            # A -- comment runs to LF or CR on PostgreSQL, to LF only on SQLite (or to the text's end)
+            if nested:
+                newline = _SQL_NEWLINE.search(sql, i)
+                i = newline.start() if newline is not None else n
+            else:
+                newline_at = sql.find('\n', i)
+                i = newline_at if newline_at >= 0 else n
+        elif sql.startswith('/*', i):
+            if not nested:
+                close = sql.find('*/', i + 2)
+                if close < 0:
+                    return -1
+                i = close + 2
+                continue
+            # A nesting comment ends at the */ that brings its depth back to 0; each mark is searched for once
+            depth, i = 1, i + 2
+            while depth:
+                mark = _SQL_COMMENT_MARK.search(sql, i)
+                if mark is None:
+                    return -1
+                depth += 1 if mark.group() == '/*' else -1
+                i = mark.end()
+        else:
+            break
+    return i
+
+
+def _transaction_statement(sql: str, dialect: str = '') -> Optional[str]:
     """
     The door operation the server runs a statement sent through ``execute`` as: ``begin``, ``commit`` or ``rollback``.
 
-    The text's words, its comments and a closing semicolon left out, read by :func:`transaction_statement`.
+    One pass from the start of the text, its comments read as the dialect reads them: the first words, read by
+    :func:`transaction_statement`, and for a commit or rollback, that nothing but comments and ``;`` follows them.
+    A statement whose first word starts no transaction statement is answered at that word, without reading on.
+
+    Args:
+        sql: The statement.
+        dialect: The scope's dialect; block comments nest on any but ``'sqlite'``.
 
     Returns:
         The operation, or None for any other statement.
     """
     if not isinstance(sql, str):
         return None
-    words = _SQL_COMMENT.sub(' ', sql).strip().rstrip(';').lower().split()
+    nested = dialect != 'sqlite'
+    n = len(sql)
+    words: List[str] = []
+
+    # Step 1: the first three words (all the reading needs), stopping at a first word no transaction starts with
+    i = _skip_sql_gap(sql, 0, nested)
+    while 0 <= i < n and len(words) < 3 and sql[i] != ';':
+        word = _SQL_WORD.match(sql, i)
+        words.append(word.group().lower())
+        if words[0] not in _TRANSACTION_WORDS:
+            return None
+        i = _skip_sql_gap(sql, word.end(), nested)
+    if i < 0:
+        return None
+
+    # Step 2: after fewer than three words, the statement must end: only ; and comments to the text's end (three
+    # words already run past where any bare commit or rollback ends, and a begin's modes are the server's to read)
+    while len(words) < 3 and 0 <= i < n:
+        if sql[i] != ';':
+            return None
+        i = _skip_sql_gap(sql, i + 1, nested)
+    if i < 0:
+        return None
     found = transaction_statement(words, len(words))
     return found[0] if found is not None else None
 
@@ -1847,7 +1930,7 @@ class NodeDatabase(_TransactionDoor):
         """
         body = self._call(
             'execute',
-            acts_as=_transaction_statement(sql),
+            acts_as=lambda: _transaction_statement(sql, self._dialect),
             sql=sql,
             params=self._params(params),
             rowMode=row_mode,

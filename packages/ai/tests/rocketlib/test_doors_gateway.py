@@ -40,6 +40,7 @@ import datetime as dt
 import json
 import pickle
 import struct
+import time
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -965,6 +966,53 @@ def test_a_statement_that_is_no_bare_end_keeps_the_record_on_a_query_error(gatew
     with pytest.raises(DoorQueryError):
         db.execute(sql)
     assert db.in_transaction is True
+
+
+@pytest.mark.parametrize('head', ['SELECT', 'COMMIT', 'BEGIN WORK'])
+def test_a_statement_full_of_unclosed_comment_marks_is_read_in_linear_time(gateway, head):
+    # The node reads every execute's statement before sending it, with no database timeout around the reading: a
+    # literal holding thousands of /* with no */ is read at once, not once per mark (a refused statement is read)
+    sql = f"{head} '{'/*a' * 12000}'"
+    gateway.answer('gw.db.execute', DoorQueryError('syntax error', 'query'))
+    db = NodeDatabase('cid')
+    started = time.perf_counter()
+    with pytest.raises(DoorQueryError):
+        db.execute(sql)
+    assert time.perf_counter() - started < 0.25
+    assert db.in_transaction is False
+
+
+@pytest.mark.parametrize('dialect, ends', [('postgresql', True), ('sqlite', False)])
+def test_a_commit_around_a_nested_comment_is_read_as_the_dialect_reads_it(gateway, dialect, ends):
+    # PostgreSQL's block comments nest, so the server runs this as a bare COMMIT there, ending the transaction even
+    # when the commit is refused; SQLite's end at the first */, leaving "a */" after the COMMIT: no bare commit
+    from ai.common.database.statements import parse_statement, transaction_verb
+
+    sql = 'COMMIT /* a /* b */ a */'
+    assert (transaction_verb(parse_statement(sql, dialect)) == 'commit') is ends
+    gateway.answer('gw.open', {'handle': 'h1', 'dialect': dialect})
+    gateway.answer('gw.db.begin', {'inTransaction': True})
+    gateway.answer('gw.db.execute', DoorQueryError('deferred constraint violated', 'query'))
+    db = NodeDatabase('cid')
+    db.begin()
+    with pytest.raises(DoorQueryError):
+        db.execute(sql)
+    assert db.in_transaction is not ends
+
+
+def test_a_first_statement_is_read_in_the_dialect_its_open_answered(gateway):
+    # The door's first operation opens the handle, so the statement is read after the open has named the dialect:
+    # on SQLite this is a bare BEGIN (its comment ends at the first */), and a lost answer closes the handle
+    from ai.common.database.statements import parse_statement, transaction_verb
+
+    sql = 'BEGIN /* a /* b */'
+    assert transaction_verb(parse_statement(sql, 'sqlite')) == 'begin'
+    gateway.answer('gw.open', {'handle': 'h1', 'dialect': 'sqlite'})
+    gateway.answer('gw.db.execute', ConnectionError('connection reset'))
+    db = NodeDatabase('cid')
+    with pytest.raises(DoorError, match='no transaction is open'):
+        db.execute(sql)
+    assert gateway.commands() == [('gw.open', None), ('gw.db.execute', 'h1'), ('gw.close', 'h1')]
 
 
 @pytest.mark.parametrize('cls, prefix, work, command', TRANSACTION_DOORS)
