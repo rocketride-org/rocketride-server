@@ -624,6 +624,100 @@ def test_a_home_replaced_by_a_link_is_removed_as_the_link(tmp_path, homes_root):
     assert (target / 'keep.txt').read_text() == 'keep'
 
 
+_POSIX_ONLY = pytest.mark.skipif(os.name == 'nt', reason='POSIX permission bits and symlinks')
+
+
+@_POSIX_ONLY
+def test_a_link_in_a_locked_folder_to_a_file_outside_leaves_that_files_mode_alone(tmp_path, homes_root):
+    """
+    The task's ``mkdir ~/d; ln -s <a file the server's account owns> ~/d/l; chmod 500 ~/d``: the home goes, the
+    link with it, and the file it names keeps its mode and its content (nothing is chmodded through a link).
+    """
+    outside = tmp_path / 'outside.txt'
+    outside.write_text('the server account owns this')
+    os.chmod(outside, 0o640)
+    home = make_task_home('task-x')
+    locked = os.path.join(home, 'd')
+    os.mkdir(locked)
+    os.symlink(str(outside), os.path.join(locked, 'l'))
+    os.chmod(locked, 0o500)
+
+    assert remove_task_home(home) is True
+    assert not os.path.lexists(home)
+    assert stat.S_IMODE(os.stat(outside).st_mode) == 0o640
+    assert outside.read_text() == 'the server account owns this'
+
+
+@_POSIX_ONLY
+def test_the_retry_opens_up_the_parent_and_never_chmods_through_the_link(tmp_path):
+    """
+    The error handler itself, on an unlink a locked folder refused: it opens up the PARENT folder and retries;
+    the file the link names keeps its mode.
+    """
+    outside = tmp_path / 'outside.txt'
+    outside.write_text('x')
+    os.chmod(outside, 0o640)
+    folder = tmp_path / 'home' / 'd'
+    folder.mkdir(parents=True)
+    link = folder / 'l'
+    os.symlink(str(outside), str(link))
+    os.chmod(folder, 0o500)
+
+    task_home._retry_removal(os.unlink, str(link), PermissionError(13, 'Permission denied'))
+
+    assert not os.path.lexists(link)
+    assert stat.S_IMODE(os.stat(folder).st_mode) == 0o700
+    assert stat.S_IMODE(os.stat(outside).st_mode) == 0o640
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize('mode', [0o500, 0o000, 0o300])
+def test_a_locked_folder_with_a_file_in_it_is_removed(homes_root, mode):
+    """A folder the task made read-only, unreadable or unlistable, with a file and a folder in it: all removed."""
+    home = make_task_home('task-x')
+    locked = os.path.join(home, '.cache', 'locked')
+    os.makedirs(os.path.join(locked, 'inner'))
+    with open(os.path.join(locked, 'inner', 'file.bin'), 'wb') as handle:
+        handle.write(b'x')
+    os.chmod(os.path.join(locked, 'inner'), mode)
+    os.chmod(locked, mode)
+
+    assert remove_task_home(home) is True
+    assert not os.path.lexists(home)
+
+
+def test_the_retry_raises_what_it_does_not_retry_and_ignores_what_is_gone(tmp_path):
+    """Only a refused unlink or rmdir is retried: any other failure is raised as it was; an entry gone is fine."""
+    path = str(tmp_path / 'entry')
+
+    with pytest.raises(OSError, match='disk'):
+        task_home._retry_removal(os.unlink, path, OSError(5, 'disk'))
+    with pytest.raises(PermissionError):
+        task_home._retry_removal(os.scandir, path, PermissionError(13, 'Permission denied'))
+    task_home._retry_removal(os.unlink, path, FileNotFoundError(2, 'gone'))
+    # As onerror hands it before Python 3.12: sys.exc_info()
+    task_home._retry_removal(os.unlink, path, (FileNotFoundError, FileNotFoundError(2, 'gone'), None))
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='a Windows junction')
+def test_a_junction_inside_the_home_is_removed_as_the_link_and_its_target_is_untouched(tmp_path, homes_root):
+    """A junction (which needs no privilege to make) to a folder outside: it goes as the link, the folder stays."""
+    import _winapi
+
+    target = tmp_path / 'elsewhere'
+    target.mkdir()
+    (target / 'keep.txt').write_text('keep')
+    os.chmod(target / 'keep.txt', stat.S_IREAD)
+    home = make_task_home('task-x')
+    _winapi.CreateJunction(str(target), os.path.join(home, '.cache', 'junction'))
+
+    assert remove_task_home(home) is True
+    assert not os.path.lexists(home)
+    assert (target / 'keep.txt').read_text() == 'keep'
+    # Its read-only attribute was not cleared through the junction
+    assert not os.access(target / 'keep.txt', os.W_OK)
+
+
 def test_a_failed_removal_is_logged_and_never_raises(monkeypatch, homes_root):
     """The removal never raises: a failure is logged, naming the folder, and the folder is left."""
     home = make_task_home('task-x')

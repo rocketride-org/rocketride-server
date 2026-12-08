@@ -319,19 +319,114 @@ def model_cache_env(environ: Optional[Mapping[str, str]] = None, *, windows: Opt
     return unset
 
 
-def _clear_read_only(function: Callable[..., Any], path: str, _error: Any) -> None:
+def _is_link_status(status: os.stat_result) -> bool:
     """
-    ``shutil.rmtree``'s error handler: clear a read-only bit (Windows refuses to delete such a file) and retry once.
+    Whether an ``lstat`` result is a link: a symlink, or on Windows any reparse point (a junction among them).
+
+    Args:
+        status: The entry's ``os.lstat`` (or ``DirEntry.stat(follow_symlinks=False)``) result.
+
+    Returns:
+        True for a link, which is removed as itself and never followed, chmodded through or descended into.
+    """
+    reparse = getattr(status, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+    return stat.S_ISLNK(status.st_mode) or bool(reparse)
+
+
+def _is_link(path: str) -> bool:
+    """
+    Whether ``path`` is a link now (``_is_link_status``); a path that cannot be read counts as one, so it is left alone.
+
+    Args:
+        path: The entry.
+
+    Returns:
+        True for a link or an entry that cannot be read.
+    """
+    try:
+        return _is_link_status(os.lstat(path))
+    except OSError:
+        return True
+
+
+def _open_up(folder: str) -> None:
+    """
+    Give the owner read, write and search on a real folder, never through a link.
+
+    The task may have taken them away (``chmod 500`` on a folder in its
+    home), which would leave the folder's entries undeletable. The folder is
+    checked to be no link immediately before; a link is left as it is.
+
+    Args:
+        folder: A folder inside a launch's home.
+    """
+    if not _is_link(folder):
+        os.chmod(folder, stat.S_IRWXU)
+
+
+def _open_up_tree(home: str) -> None:
+    """
+    Open up every real folder under ``home`` (``_open_up``) before it is removed, never descending through a link.
+
+    A folder the task made unreadable or unwritable (``chmod 000`` or ``500``)
+    could otherwise not be listed or emptied. The walk is its own, on
+    ``lstat`` results, so a symlink or a junction inside the home is never
+    entered, whatever the Python version's ``os.walk`` does with junctions.
+    Best effort: a folder that cannot be opened up is left to the removal,
+    which reports what it cannot remove.
+
+    Args:
+        home: The launch's home, already known to be a real folder.
+    """
+    pending = [home]
+    while pending:
+        folder = pending.pop()
+        try:
+            _open_up(folder)
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    try:
+                        status = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISDIR(status.st_mode) and not _is_link_status(status):
+                        pending.append(entry.path)
+        except OSError:
+            continue
+
+
+def _retry_removal(function: Callable[..., Any], path: str, error: Any) -> None:
+    """
+    ``shutil.rmtree``'s error handler: retry a removal the entry's permissions refused, once, without following a link.
+
+    Only an ``unlink`` or ``rmdir`` that failed for permission (EACCES or
+    EPERM) is retried. Deleting an entry takes write and search on the folder
+    that holds it, so that PARENT folder is opened up (``_open_up``: never
+    through a link); on Windows the entry's own read-only attribute is cleared
+    too (``FILE_ATTRIBUTE_READONLY`` sits on the entry itself there), on a
+    link only where ``os.lchmod`` can do it without following it. Nothing is
+    ever chmodded on POSIX but a real folder of the home, so a link the task
+    planted to a file outside never has that file's mode changed.
 
     Args:
         function: The call that failed (``os.unlink``, ``os.rmdir``, ...).
         path: The path it failed on.
-        _error: The failure, unused.
+        error: The failure: the exception (``onexc``) or ``sys.exc_info()`` (``onerror``).
 
     Raises:
-        OSError: If the retry fails too.
+        OSError: The failure itself when it is not one to retry, or the retry's own.
     """
-    os.chmod(path, stat.S_IWRITE)
+    failure = error[1] if isinstance(error, tuple) else error
+    if isinstance(failure, FileNotFoundError):
+        return
+    if function not in (os.unlink, os.remove, os.rmdir) or not isinstance(failure, PermissionError):
+        raise failure
+    _open_up(os.path.dirname(path))
+    if os.name == 'nt':
+        if not _is_link(path):
+            os.chmod(path, stat.S_IWRITE)
+        elif hasattr(os, 'lchmod'):
+            os.lchmod(path, stat.S_IWRITE)
     function(path)
 
 
@@ -344,9 +439,13 @@ def remove_task_home(home: str) -> bool:
     Remove a launch's home folder and everything in it; never raises.
 
     A home the task replaced with a link (a symlink, or a junction on Windows)
-    is removed as the link, never by following it; links inside the folder are
-    removed as links by ``shutil.rmtree`` itself. A folder that is already
-    gone counts as removed. A failure is logged, naming the folder, and left.
+    is removed as the link, never by following it. Inside the folder, links
+    are removed as links by ``shutil.rmtree`` itself (it treats a junction as
+    one too), every real folder is first opened up to its owner without
+    descending through a link (``_open_up_tree``), and a removal a permission
+    still refuses is retried once (``_retry_removal``); no chmod ever goes
+    through a link. A folder that is already gone counts as removed. A
+    failure is logged, naming the folder, and the folder left.
 
     Args:
         home: The folder ``make_task_home`` made.
@@ -360,21 +459,19 @@ def remove_task_home(home: str) -> bool:
             status = os.lstat(home)
         except FileNotFoundError:
             return True
-        reparse = os.name == 'nt' and bool(
-            getattr(status, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
-        )
 
         # Step 2: a link is removed as the link (unlink takes a symlink, and on Windows a directory link or
         # junction too; rmdir is the fallback for a directory reparse point it does not take)
-        if stat.S_ISLNK(status.st_mode) or reparse:
+        if _is_link_status(status):
             try:
                 os.unlink(home)
             except OSError:
                 os.rmdir(home)
             return True
 
-        # Step 3: the folder and everything in it
-        shutil.rmtree(home, **{_RMTREE_HANDLER: _clear_read_only})
+        # Step 3: every real folder opened up to its owner, then the folder and everything in it
+        _open_up_tree(home)
+        shutil.rmtree(home, **{_RMTREE_HANDLER: _retry_removal})
         return True
     except Exception as error:
         warning(f'The launch home {home} could not be removed ({type(error).__name__}: {error}); it is left behind')
