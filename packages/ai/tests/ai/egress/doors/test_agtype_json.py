@@ -672,6 +672,7 @@ _LONG_KEYS = {
     'a long ASCII key, then a short key': '{"' + 'k' * (4 * MIB) + '": 1, "b": 2}',
     'a short key, then a long CJK key': '{"a": 1, "' + '中' * MIB + '": 2}',
     'one long CJK key': '{"' + '中' * MIB + '": [1]}',
+    'a long ASCII key with an escape': '{"' + 'k' * (4 * MIB) + '\\"": 1}',
 }
 
 
@@ -680,9 +681,15 @@ def test_a_long_key_in_a_map_holds_no_more_than_was_reserved(shape):
     # A pair run's text, its pieces and their join were reserved (three times its text), while the run's long key was
     # also kept by its map and its UTF-8 too: {"a": 1, "<8 MiB key>": 2} held 40 MiB on 24 reserved. A key past
     # _PAIR_KEY is now written as a token of its own, and a key's UTF-8 is reserved beside its text and its kept value
-    # (a CJK key held 7 bytes a character on 6 reserved)
+    # (a CJK key held 7 bytes a character on 6 reserved). A long key with an escape held five copies of itself on three
+    # reserved (its text, its kept value, its UTF-8, a second value and that written again): it now takes the old path
     text = _LONG_KEYS[shape]
-    reserved, held, row = _reserved_and_held(['c'], [text])
+    try:
+        reserved, held, row = _reserved_and_held(['c'], [text])
+    except agtype_json.Fallback:
+        assert '\\' in text, shape
+        assert _door(['c'], [text]) == _old(['c'], [text])
+        return
     assert held <= reserved + 64 * 1024, (shape, reserved, held)
     assert _old(['c'], [text]) == ('reply', bytes(row))
 
@@ -838,16 +845,19 @@ def test_a_wait_that_runs_out_for_the_writers_larger_reservation_leaves_the_row_
     assert decoded == 1
 
 
-def test_the_writer_never_asks_the_pool_for_more_than_the_old_paths_bound(monkeypatch):
+@pytest.mark.parametrize('at_once', [True, False], ids=['granted at once', 'not granted at once'])
+def test_the_writer_never_waits_for_more_than_the_old_paths_bound(monkeypatch, at_once):
     # The writer charges an ASCII text with one emoji escaped more than the old path's bound. It asked the pool for its
     # larger reservation and waited for it to the operation's deadline, spending time the old path's bound did not
-    # need: a row the old path answered at once could then be refused. Past the old path's bound it now asks for
-    # nothing more: the old path asks for its own, as it did before the writer
+    # need: a row the old path answered at once could then be refused. It now waits only within the old path's bound;
+    # a step past it is asked of the pool at once (shaping_now), never waited for. Granted, the writer writes the
+    # row; not granted, the old path asks for its own bound, as it did before the writer
     text = '"' + 'a' * MIB + '\\ud83d\\ude00"'
     old_bound = graph._shaping_bound([text])
     reserved, _, _ = _reserved_and_held(['c'], [text])
     assert reserved > old_bound
-    asked: List[Tuple[int, int]] = []
+    waited: List[Tuple[int, int]] = []
+    now: List[int] = []
     decoded: List[int] = []
     real = graph.decode_row
     monkeypatch.setattr(graph, 'decode_row', lambda *a, **k: decoded.append(1) or real(*a, **k))
@@ -857,13 +867,24 @@ def test_the_writer_never_asks_the_pool_for_more_than_the_old_paths_bound(monkey
         taken, fed[:] = fed[:count], fed[count:]
         return taken
 
-    rows, _ = graph._collect_rows(fetch, _plan(['c']), 10, raw=True, shaping=lambda b, k, c: asked.append((b, c)))
-    # The writer's steps, the settle that gives them back, then the old path's bound
-    settled = [index for index, (_, cost) in enumerate(asked) if cost == 1]
-    assert settled, asked
-    assert sum(bound for bound, _ in asked[: settled[0]]) <= old_bound, asked
-    assert asked[settled[0] + 1] == (old_bound, 0), asked
-    assert decoded == [1] and ('reply', bytes(rows[0])) == _old(['c'], [text])
+    def shaping_now(bound: int, kept: int) -> bool:
+        now.append(bound)
+        return at_once
+
+    rows, _ = graph._collect_rows(
+        fetch, _plan(['c']), 10, raw=True, shaping=lambda b, k, c: waited.append((b, c)), shaping_now=shaping_now
+    )
+    assert now and ('reply', bytes(rows[0])) == _old(['c'], [text])
+    # What was waited for before the row was written or given back stays within the old path's bound
+    asks = [bound for bound, cost in waited if not cost]
+    if at_once:
+        assert decoded == [] and sum(asks) + sum(now) == reserved and sum(asks) <= old_bound, (waited, now)
+        return
+    # The writer's steps, the settle that gives them all back, then the old path's bound
+    settled = [index for index, (_, cost) in enumerate(waited) if cost == 1]
+    assert settled and sum(bound for bound, _ in waited[: settled[0]]) <= old_bound, waited
+    assert waited[settled[0] + 1] == (old_bound, 0), waited
+    assert decoded == [1]
 
 
 def test_a_row_the_old_path_bound_fits_exactly_is_answered_once_the_writer_gives_back_all_it_held(monkeypatch):

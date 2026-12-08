@@ -943,6 +943,39 @@ def test_a_shaping_step_past_the_partys_cap_is_refused_before_writing_however_th
     assert str(info.value) == graph.SHAPE_TOO_LARGE.format(held_by=short_of(LIMIT_OVERSIZE, 'graph'))
 
 
+class _AtOnceGate(PoolGate):
+    """A pool-backed gate that can also ask without waiting, as pg_gate.Gate.try_reserve does."""
+
+    def try_reserve(self, size):
+        return self.pool.try_reserve(self.holder, size)
+
+
+@pytest.mark.parametrize('gate_class', [_AtOnceGate, PoolGate], ids=['asks at once', 'cannot ask without waiting'])
+def test_a_row_the_writer_charges_past_the_old_bound_is_written_when_the_pool_grants_it_at_once(
+    monkeypatch, gate_class
+):
+    # An ASCII text with one emoji escaped: the writer charges it more than the old path's bound. Past that bound the
+    # door asks the pool only at once (never waiting longer than the old path would): granted, the writer writes the
+    # row; a gate that cannot ask without waiting leaves it to the old path. Both answer the same row
+    text = '"' + 'a' * (256 * 1024) + '\\ud83d\\ude00"'
+    assert agtype_json._widths(text) == agtype_json._ASTRAL
+    pool = DoorMemory(256 * 1024 * 1024, 1.0)
+    monkeypatch.setattr(graph, '_open_gate', lambda dsn, **kwargs: gate_class(pool, dsn, **kwargs))
+    monkeypatch.setattr(
+        graph,
+        '_driver_connect',
+        lambda dsn, **kwargs: FakeConnection([('cypher(', [(text,)]), ('extversion', [(AGE_VERSION,)])], dsn, kwargs),
+    )
+    decoded: List[int] = []
+    real = graph.decode_row
+    monkeypatch.setattr(graph, 'decode_row', lambda *a, **k: decoded.append(1) or real(*a, **k))
+    body, _ = GraphBackend(TARGET).call('query', _READ, None)
+    assert _rows(body) == [{'name': 'a' * (256 * 1024) + '\U0001f600'}]
+    assert decoded == ([] if gate_class is _AtOnceGate else [1])
+    release_reply(body)
+    assert pool.used == 0
+
+
 def test_a_value_that_falls_back_keeps_the_old_bound_and_its_refusal_at_the_floor_pool(monkeypatch):
     # The refusal stays only for what truly cannot fit: a value the writer is not sure of (here a large map out of
     # AGE's order with a repeated key) takes the old path, whose shaping bound passes one operation's largest

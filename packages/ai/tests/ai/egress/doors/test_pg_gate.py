@@ -1397,6 +1397,25 @@ def test_a_dead_loop_closes_its_listener_and_every_connection_still_being_read()
         stranger.close()
 
 
+def test_try_reserve_takes_what_fits_at_once_and_never_waits_for_the_rest():
+    # The graph door asks for a text writer's step past the old path's bound this way: held only when the pool grants
+    # it at once, a refusal answered without a wait and with nothing held
+    memory = DoorMemory(1000, 1.0)
+    config = pg_gate.read_config('postgresql://u@127.0.0.1:1/db?sslmode=disable', 5)
+    gate = pg_gate.Gate(config, 'org-a', memory, pg_gate._runner())
+    try:
+        assert gate.try_reserve(0) and gate.try_reserve(600) and gate.held == 600
+        started = time.monotonic()
+        assert not gate.try_reserve(500)
+        assert time.monotonic() - started < 0.5
+        assert gate.held == memory.used == 600
+        # The mutation pair: what fits is taken
+        assert gate.try_reserve(400) and gate.held == memory.used == 1000
+    finally:
+        gate.release()
+    assert memory.used == 0
+
+
 def test_dns_and_pbkdf2_run_on_the_gates_own_daemon_threads(monkeypatch):
     # The loop's default executor is joined at the interpreter's exit
     seen: List[threading.Thread] = []

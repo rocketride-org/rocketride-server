@@ -528,6 +528,10 @@ def _plain(text: str, out: _Out, check: Optional[Callable[[], None]], limit: int
             continue
         if expect in (2, 3):
             if kind == 's':
+                if len(token) > _PAIR_KEY + 2 and '\\' in token:
+                    # A long key with an escape holds its text, its value (kept by its map), its UTF-8, a second
+                    # value and that written again at once, past what was reserved: the old path's bound decides
+                    raise Fallback('a long key with an escape')
                 frame = stack[-1]
                 key = _string_value(token)
                 _unique(frame, key)

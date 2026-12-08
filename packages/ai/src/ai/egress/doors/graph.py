@@ -1111,6 +1111,7 @@ def _collect_rows(
     check: Optional[Callable[[], None]] = None,
     kept: Optional[Callable[[int], None]] = None,
     shaping: Optional[Callable[[int, int, int], None]] = None,
+    shaping_now: Optional[Callable[[int, int], bool]] = None,
     raw: bool = False,
     on_received: Optional[Callable[[int], None]] = None,
 ) -> Tuple[List[Any], bool]:
@@ -1149,8 +1150,12 @@ def _collect_rows(
         shaping: Called around each row's shaping as ``shaping(bound, kept, 0)`` before it is decoded, ``bound``
             the most its shaping holds (:func:`_shaping_bound`), which the gate reserves first, and
             ``shaping(bound, kept, cost)`` once it is kept as ``cost`` bytes, the rest given back; ``kept`` is
-            what the rows kept before it cost. The text writer's steps never pass the old path's bound for the row:
-            past it the row is shaped the old way.
+            what the rows kept before it cost. The text writer waits for its steps only within the old path's bound
+            for the row; past it a step is asked of ``shaping_now``.
+        shaping_now: Called as ``shaping_now(bound, kept)`` for a text writer's step past the old path's bound:
+            reserves it only when the pool grants it at once (True), never waiting, so the writer never waits
+            longer than the old path would; False, or None, shapes the row the old way, which waits for its own
+            bound as it always did.
         raw: Keep each row as its reply bytes (:func:`_raw_row`, a reply's rows); False keeps the objects (a
             reflection's own sample, read here and never answered).
         on_received: Called with each row's wire size (:func:`~.backend.wire_length`) as it arrives, before
@@ -1208,19 +1213,24 @@ def _collect_rows(
                 def grow_writer(
                     more: int,
                     grow: Callable[[int], None] = grow,
+                    before: int = before,
                     reserved: List[int] = reserved,
                     legacy: List[int] = legacy,
                 ) -> None:
-                    if shaping is not None and more > 0 and reserved[0] + more > legacy[0]:
-                        if not legacy[1]:
-                            # The row's values as this step reads them (called only while the row is written)
-                            legacy[1] = _shaping_bound(values)
-                        if reserved[0] + more > legacy[1]:
-                            # Never more than the old path asks for: a wait for the writer's larger reservation would
-                            # spend the operation's time (and its one wait budget) that the old path's bound does not
-                            # need, so the old path asks for its own, waiting as it always did
-                            raise OverBound('the writer would ask the pool for more than the old path')
                     try:
+                        if shaping is not None and more > 0 and reserved[0] + more > legacy[0]:
+                            if not legacy[1]:
+                                # The row's values as this step reads them (called only while the row is written)
+                                legacy[1] = _shaping_bound(values)
+                            if reserved[0] + more > legacy[1]:
+                                # Past the old path's bound only what the pool grants at once: a wait for the
+                                # writer's larger reservation would spend the operation's time (and its one wait
+                                # budget) that the old path's bound does not need, so the old path asks for its own,
+                                # waiting as it always did
+                                if shaping_now is None or not shaping_now(more, before):
+                                    raise OverBound('the pool did not grant the writer at once past the old bound')
+                                reserved[0] += more
+                                return
                         grow(more)
                     except PoolWaitFailure:
                         # The wait for the writer's step ran out: the old path's bound is asked for in turn, on what
@@ -1748,6 +1758,30 @@ class GraphBackend:
         if held is not None:
             gate.settle(max(0, int(held) - bound + cost))
 
+    def _shape_row_now(self, bound: int, kept: int) -> bool:
+        """
+        Hold a text writer's step past the old path's bound only when the pool grants it at once; never waits.
+
+        Args:
+            bound: The step's bytes.
+            kept: What the rows kept before the row cost (unused: nothing waits, so nothing is told as moved).
+
+        Returns:
+            True when held (or nothing to hold: no gate); False when the pool did not grant it at once, or the gate
+            cannot ask without waiting: the row is shaped the old way.
+
+        Raises:
+            DoorMemoryFailure: ``overflow``: what the operation holds and the step pass one operation's largest
+                reservation (:func:`_too_large_to_shape`).
+        """
+        gate = self._gate
+        if getattr(gate, 'reserve', None) is None or bound <= 0:
+            return True
+        if int(getattr(gate, 'held', 0) or 0) + bound > OPERATION_CEILING:
+            raise _too_large_to_shape()
+        try_reserve = getattr(gate, 'try_reserve', None)
+        return try_reserve is not None and bool(try_reserve(bound))
+
     def _hand_reply(self) -> Optional[Charge]:
         """
         Move what the operation's rows cost from its gate's reservation to its reply, counted until its frame is written.
@@ -2102,6 +2136,7 @@ class GraphBackend:
                                     check=self._op.check,
                                     kept=note,
                                     shaping=self._shape_row,
+                                    shaping_now=self._shape_row_now,
                                     raw=raw,
                                     on_received=self._note_received,
                                 )
@@ -2124,6 +2159,7 @@ class GraphBackend:
                                 check=self._op.check,
                                 kept=lambda cost: self._settle_gate(base + cost),
                                 shaping=self._shape_row,
+                                shaping_now=self._shape_row_now,
                                 raw=raw,
                                 on_received=self._note_received,
                             )
