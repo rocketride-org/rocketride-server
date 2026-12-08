@@ -641,6 +641,44 @@ def test_a_call_cannot_turn_execute_on():
     assert driver.calls == [] and driver.tx_events == [] and written == []
 
 
+def test_the_base_execute_path_refuses_when_the_control_says_off_whatever_the_call_sends(monkeypatch):
+    """The shared graph base's own check (``allow_execute(self.settings)``) refuses, before any hook runs.
+
+    The control's config says off and the call's params say on. The engine's overlay refuses the
+    call's value (the gate is no param), so the call's settings are the control's and the base
+    refuses through its own path: ``_run_query_raw`` (which holds the node's second check) is a
+    recorder here and is never reached.
+    """
+    from rocketlib.config import ConfigError
+
+    from .framework.controls import resolved_config
+
+    control = resolved_config('graph_neo4j', {'allow_execute': False})
+    with pytest.raises(ConfigError):
+        control.overlay({'allow_execute': True})
+
+    raw = []
+    glb = _FakeGlobal(_FakeDriver(_FakeResult()), allow_execute=False)
+    glb._run_query_raw = lambda query, **kw: raw.append(query) or {'rows': [], 'affected_rows': 0}
+    inst = mod.IInstance()
+    inst.IGlobal = glb
+    # The call's settings as the engine serves them: the control's config with no param of the call
+    inst._settings = control.overlay({})
+
+    # The execute tool: the base's check at the top of execute()
+    with pytest.raises(ValueError, match='execute tool is disabled'):
+        inst.execute({'query': 'CREATE (n:Item)'})
+
+    # The QuestionType.EXECUTE lane: the base's check at the top of _answerExecute()
+    warnings = []
+    monkeypatch.setitem(mod.IInstance._answerExecute.__globals__, 'warning', warnings.append)
+    inst.instance = types.SimpleNamespace(writeText=raw.append, writeTable=raw.append)
+    inst._answerExecute('MATCH (n) DETACH DELETE n', ['text', 'table'])
+
+    assert raw == []
+    assert len(warnings) == 1 and 'QuestionType.EXECUTE is disabled' in warnings[0]
+
+
 def test_allow_execute_is_the_controls_config(monkeypatch):
     """The control's config holds allow_execute (it is no longer a param), a call cannot send it, and beginGlobal reads it."""
     from rocketlib.config import ConfigError
