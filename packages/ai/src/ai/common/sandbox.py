@@ -37,7 +37,8 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
    else raises ``ImportError``.
 
    A default module hands out only the names on its list in ``_MODULE_NAMES``
-   (attribute and ``from ... import``), and only its listed submodules import.
+   (attribute and ``from ... import``), and only its listed submodules import;
+   a name withheld in ``_WITHHELD`` is refused with what to use instead.
    No attribute, item or import hands the script a module it may not import
    itself, or the builtins module or dict.
 
@@ -122,19 +123,9 @@ def _names(text: str) -> FrozenSet[str]:
 # ── Names a script may read from each default module ───────────────────────
 # An allow-list per module (and per listed submodule): a name not listed here
 # is refused, so a module, helper or name a module gains in a later Python is
-# out until it is added. Left out on purpose:
-# - names that are other modules, internal helpers and main()/test entry points;
-# - names that evaluate text as code or build code from given names
-#   (typing.get_type_hints, typing.ForwardRef, dataclasses.dataclass: class
-#   annotations do not compile in the sandbox, make_dataclass is the way);
-# - names that read attributes or items without the sandbox's guards, or copy
-#   one object's attributes onto another (operator.attrgetter,
-#   operator.methodcaller, operator.setitem, operator.delitem,
-#   string.Formatter, functools.wraps, functools.update_wrapper);
-# - names that change state every caller in the process shares
-#   (copy.dispatch_table, csv dialect registration and field_size_limit,
-#   calendar.setfirstweekday, the locale calendars, enum.global_*,
-#   typing.clear_overloads).
+# out until it is added. Left out on purpose: names that are other modules,
+# internal helpers and main()/test entry points, and the public names in
+# _WITHHELD below, each refused with what to use instead.
 _MODULE_NAMES: Dict[str, FrozenSet[str]] = {
     'math': _names(
         'acos acosh asin asinh atan atan2 atanh cbrt ceil comb copysign cos cosh degrees dist e erf erfc exp exp2 '
@@ -200,8 +191,7 @@ _MODULE_NAMES: Dict[str, FrozenSet[str]] = {
     ),
     'copy': _names('Error copy deepcopy error replace'),
     'dataclasses': _names(
-        'Field FrozenInstanceError InitVar KW_ONLY MISSING asdict astuple field fields is_dataclass '
-        'make_dataclass replace'
+        'Field FrozenInstanceError InitVar KW_ONLY MISSING asdict astuple field fields is_dataclass replace'
     ),
     'enum': _names(
         'CONFORM CONTINUOUS EJECT Enum EnumCheck EnumDict EnumMeta EnumType Flag FlagBoundary IntEnum IntFlag KEEP '
@@ -256,6 +246,75 @@ _MODULE_NAMES: Dict[str, FrozenSet[str]] = {
         'mirrored name normalize numeric ucd_3_2_0 unidata_version'
     ),
 }
+
+# ── Public names withheld from the lists above ─────────────────────────────
+# Each refusal says what the name is and what to use instead, so a script
+# (often written by an agent) gets an answer it can act on. The names build
+# code from given names or evaluate text as code, read or write attributes and
+# items for the script, copy one object's attributes onto another, or change
+# state shared by every caller in the process.
+_SHARED_STATE = ('it changes state shared by the whole process', None)
+_WITHHELD: Dict[str, tuple] = {
+    'operator.attrgetter': ('an attribute getter', 'use a lambda instead, such as lambda x: x.name'),
+    'operator.methodcaller': ('a method caller', 'use a lambda instead, such as lambda x: x.lower()'),
+    'operator.setitem': ('item assignment as a function', 'write obj[key] = value instead'),
+    'operator.delitem': ('item deletion as a function', 'write del obj[key] instead'),
+    'functools.wraps': ('a wrapper-attribute copier', 'define the wrapper function plainly instead'),
+    'functools.update_wrapper': ('a wrapper-attribute copier', 'define the wrapper function plainly instead'),
+    'dataclasses.dataclass': (
+        'a class generator',
+        'use collections.namedtuple, typing.NamedTuple or a dict instead',
+    ),
+    'dataclasses.make_dataclass': (
+        'a class generator',
+        'use collections.namedtuple, typing.NamedTuple or a dict instead',
+    ),
+    'string.Formatter': ('a custom string formatter', 'use an f-string or the format() builtin instead'),
+    'typing.get_type_hints': (
+        'type-hint evaluation',
+        'use typing.get_origin and typing.get_args on the type itself instead',
+    ),
+    'typing.ForwardRef': ('a forward reference by name', 'refer to the type itself instead'),
+    'typing.clear_overloads': _SHARED_STATE,
+    'copy.dispatch_table': _SHARED_STATE,
+    'csv.register_dialect': (
+        'it changes state shared by the whole process',
+        'pass the dialect options to csv.reader or csv.writer instead',
+    ),
+    'csv.unregister_dialect': (
+        'it changes state shared by the whole process',
+        'pass the dialect options to csv.reader or csv.writer instead',
+    ),
+    'csv.field_size_limit': _SHARED_STATE,
+    'calendar.setfirstweekday': (
+        'it changes state shared by the whole process',
+        'pass firstweekday to calendar.Calendar or calendar.TextCalendar instead',
+    ),
+    'calendar.LocaleTextCalendar': (
+        'it changes state shared by the whole process',
+        'use calendar.TextCalendar instead',
+    ),
+    'calendar.LocaleHTMLCalendar': (
+        'it changes state shared by the whole process',
+        'use calendar.HTMLCalendar instead',
+    ),
+    'enum.global_enum': _SHARED_STATE,
+    'enum.global_enum_repr': _SHARED_STATE,
+    'enum.global_flag_repr': _SHARED_STATE,
+    'enum.global_str': _SHARED_STATE,
+}
+
+
+def _not_available(full_name: str) -> str:
+    """The one-sentence refusal for a module name the sandbox does not offer."""
+    what, instead = _WITHHELD.get(full_name, (None, None))
+    text = f"'{full_name}' is not available in the sandbox"
+    if what:
+        text += f' ({what})'
+    if instead:
+        text += f'; {instead}'
+    return text + '.'
+
 
 _BUILTINS_DICT = vars(builtins)
 
@@ -343,7 +402,7 @@ def _guarded_getattr(obj: Any, name: str, default: Any = None, *, granted: Froze
     if isinstance(obj, ModuleType):
         allowed = _MODULE_NAMES.get(getattr(obj, '__name__', None))
         if allowed is not None and name not in allowed:
-            raise AttributeError(f"'{obj.__name__}.{name}' is not available in the sandbox")
+            raise AttributeError(_not_available(f'{obj.__name__}.{name}'))
         return _checked(safer_getattr(obj, name, default), granted, AttributeError, obj, name)
     return _checked(safer_getattr(obj, name, default), granted, AttributeError)
 
@@ -445,7 +504,7 @@ def execute_sandboxed(
         listed = _MODULE_NAMES.get(name)
         for item in fromlist or ():
             if listed is not None and item not in listed and f'{name}.{item}' not in _MODULE_NAMES:
-                raise ImportError(f"'{item}' cannot be imported from '{name}' in the sandbox")
+                raise ImportError(_not_available(f'{name}.{item}'))
         try:
             module = original_import(name, globals_, locals_, fromlist, level)
         except ModuleNotFoundError:

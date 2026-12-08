@@ -38,6 +38,23 @@ Each configured module name is added to the sandbox's import allowlist. Keep thi
 
 The node uses RestrictedPython's restricted compiler and safe builtins. A tool call requires a JSON object; a missing, blank, or non-string `code` value raises a validation error before execution.
 
+### Names the sandbox does not offer
+
+Each default module offers only the names a script needs, and no module object the script could not import itself. Reading a name a default module does not offer raises an error that says what to use instead; such a read used to return `None`. Only `collections.abc` and `json.decoder` import among the default modules' submodules. These public names are withheld, and a script that used them now fails:
+
+| Name | Use instead |
+|---|---|
+| `operator.attrgetter`, `operator.methodcaller` | a lambda, such as `lambda x: x.name` |
+| `operator.setitem`, `operator.delitem` | `obj[key] = value`, `del obj[key]` |
+| `functools.wraps`, `functools.update_wrapper` | define the wrapper function plainly |
+| `dataclasses.dataclass`, `dataclasses.make_dataclass` | `collections.namedtuple`, `typing.NamedTuple` or a dict |
+| `string.Formatter` | an f-string or the `format()` builtin (`str.format` is refused by RestrictedPython itself) |
+| `typing.get_type_hints`, `typing.ForwardRef` | `typing.get_origin` / `typing.get_args` on the type itself |
+| `csv.register_dialect`, `csv.unregister_dialect` | dialect options passed to `csv.reader` or `csv.writer` |
+| `calendar.setfirstweekday` | `firstweekday` passed to `calendar.Calendar` or `calendar.TextCalendar` |
+| `calendar.LocaleTextCalendar`, `calendar.LocaleHTMLCalendar` | `calendar.TextCalendar`, `calendar.HTMLCalendar` |
+| `copy.dispatch_table`, `csv.field_size_limit`, `enum.global_enum`, `enum.global_enum_repr`, `enum.global_flag_repr`, `enum.global_str`, `typing.clear_overloads` | not available: each changes state shared by the whole process |
+
 ## Upstream docs
 
 - [RestrictedPython documentation](https://restrictedpython.readthedocs.io/)

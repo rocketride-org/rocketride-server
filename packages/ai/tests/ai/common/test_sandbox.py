@@ -311,22 +311,107 @@ def test_builtins_module_is_refused_even_when_listed(monkeypatch):
     assert _refused(execute_sandboxed("import sys\nresult = repr(sys.modules['builtins'])", allowed_modules={'sys'}))
 
 
+# Each name withheld from a default module's list, and what its refusal tells the script to use instead
+_SHARED = 'shared by the whole process'
+_WITHHELD_NAMES = {
+    'operator.attrgetter': 'use a lambda',
+    'operator.methodcaller': 'use a lambda',
+    'operator.setitem': 'obj[key] = value',
+    'operator.delitem': 'del obj[key]',
+    'functools.wraps': 'define the wrapper function plainly',
+    'functools.update_wrapper': 'define the wrapper function plainly',
+    'dataclasses.dataclass': 'collections.namedtuple',
+    'dataclasses.make_dataclass': 'collections.namedtuple',
+    'string.Formatter': 'f-string',
+    'typing.get_type_hints': 'typing.get_args',
+    'typing.ForwardRef': 'the type itself',
+    'typing.clear_overloads': _SHARED,
+    'copy.dispatch_table': _SHARED,
+    'csv.register_dialect': 'csv.reader',
+    'csv.unregister_dialect': 'csv.reader',
+    'csv.field_size_limit': _SHARED,
+    'calendar.setfirstweekday': 'calendar.Calendar',
+    'calendar.LocaleTextCalendar': 'calendar.TextCalendar',
+    'calendar.LocaleHTMLCalendar': 'calendar.HTMLCalendar',
+    'enum.global_enum': _SHARED,
+    'enum.global_enum_repr': _SHARED,
+    'enum.global_flag_repr': _SHARED,
+    'enum.global_str': _SHARED,
+}
+
+
+@pytest.mark.parametrize('full, hint', sorted(_WITHHELD_NAMES.items()))
+def test_withheld_name_is_refused_with_what_to_use_instead(full, hint):
+    """A withheld name is refused, and the refusal says what it is and what to use instead."""
+    module, name = full.rsplit('.', 1)
+    out = execute_sandboxed(f'import {module}\nresult = repr({module}.{name})')
+    assert _refused(out)
+    assert f"'{full}' is not available in the sandbox" in out['stderr']
+    assert hint in out['stderr']
+
+
+def test_withheld_name_is_refused_by_from_import_with_what_to_use_instead():
+    """``from <module> import <withheld name>`` gets the same refusal."""
+    out = execute_sandboxed('from string import Formatter\nresult = 1')
+    assert _refused(out)
+    assert "'string.Formatter' is not available in the sandbox" in out['stderr']
+    assert 'f-string' in out['stderr']
+
+
+def test_every_withheld_name_is_off_its_list_and_tested():
+    """The sandbox's withheld names are exactly the ones tested here, and none is on its module's list."""
+    import ai.common.sandbox as sandbox
+
+    withheld = getattr(sandbox, '_WITHHELD', {})
+    assert set(withheld) == set(_WITHHELD_NAMES)
+    for full in withheld:
+        module, name = full.rsplit('.', 1)
+        assert name not in sandbox._MODULE_NAMES[module]
+
+
 @pytest.mark.parametrize(
-    'code',
+    'code, expected',
     [
-        'import typing\nresult = repr(typing.get_type_hints)',
-        'import typing\nresult = repr(typing.ForwardRef)',
-        'import operator\nresult = repr(operator.attrgetter)',
-        'import operator\nresult = repr(operator.methodcaller)',
-        'from string import Formatter\nresult = repr(Formatter)',
-        'import dataclasses\nresult = repr(dataclasses.dataclass)',
-        'import functools\nresult = repr(functools.update_wrapper)',
-        'from copy import dispatch_table\nresult = 1',
+        # a lambda in place of operator.attrgetter / methodcaller
+        (
+            'from collections import namedtuple\nP = namedtuple("P", "name")\n'
+            'result = max([P("a"), P("b")], key=lambda p: p.name).name',
+            'b',
+        ),
+        ('result = list(map(lambda s: s.lower(), ["A", "B"]))', ['a', 'b']),
+        # item assignment and deletion in place of operator.setitem / delitem
+        ('d = {"a": 1}\nd["b"] = 2\ndel d["a"]\nresult = d', {'b': 2}),
+        # a plain wrapper function in place of functools.wraps / update_wrapper
+        (
+            'def deco(f):\n    def inner(x):\n        return f(x) + 1\n    return inner\n'
+            '@deco\ndef g(x):\n    return x\nresult = g(1)',
+            2,
+        ),
+        # collections.namedtuple / typing.NamedTuple in place of dataclasses.dataclass / make_dataclass
+        ('from collections import namedtuple\nP = namedtuple("P", "x y")\nresult = P(1, 2).y', 2),
+        ('from typing import NamedTuple\nP = NamedTuple("P", [("x", int)])\nresult = P(4).x', 4),
+        # an f-string or format() in place of string.Formatter
+        ('x = 5\nresult = f"v={x:03d}"', 'v=005'),
+        ('result = format(3.14159, ".2f")', '3.14'),
+        # typing.get_origin / get_args in place of typing.get_type_hints
+        (
+            'import typing\nresult = [typing.get_origin(typing.List[int]) is list, '
+            'list(typing.get_args(typing.Dict[str, int])) == [str, int]]',
+            [True, True],
+        ),
+        # dialect options passed to csv.reader in place of csv.register_dialect
+        ('import csv\nresult = list(csv.reader(["a;b"], delimiter=";"))', [['a', 'b']]),
+        # firstweekday passed to a calendar in place of calendar.setfirstweekday
+        ('import calendar\nresult = list(calendar.Calendar(firstweekday=6).iterweekdays())[0]', 6),
+        # calendar.TextCalendar in place of calendar.LocaleTextCalendar
+        ('import calendar\nresult = "January" in calendar.TextCalendar().formatmonth(2026, 1)', True),
     ],
 )
-def test_name_left_off_a_default_module_list_is_refused(code):
-    """A default module hands out only the names on its list."""
-    assert _refused(execute_sandboxed(code))
+def test_what_to_use_instead_still_runs(code, expected):
+    """Each alternative a refusal names works in the sandbox."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
 
 
 def test_module_held_by_an_extra_module_is_refused(monkeypatch):
@@ -353,11 +438,7 @@ def test_module_held_by_an_extra_module_is_refused(monkeypatch):
             'from decimal import Decimal, ROUND_HALF_UP\nresult = str(Decimal("1.25").quantize(Decimal("0.1"), ROUND_HALF_UP))',
             '1.3',
         ),
-        (
-            'import dataclasses\nP = dataclasses.make_dataclass("P", [("x", int)])\nresult = dataclasses.asdict(P(3))',
-            {'x': 3},
-        ),
-        ('import operator\nresult = sorted([(2, "b"), (1, "a")], key=operator.itemgetter(0))', [(1, 'a'), (2, 'b')]),
+        ('import operator\nresult = list(map(operator.itemgetter(0), [(2, "b"), (1, "a")]))', [2, 1]),
         ('import functools\nresult = functools.reduce(lambda a, b: a + b, [1, 2, 3])', 6),
         ('import hashlib\nresult = hashlib.sha256(b"x").hexdigest()[:8]', '2d711642'),
         ('import string\nresult = string.Template("$a!").substitute(a="hi")', 'hi!'),
@@ -390,13 +471,14 @@ _KEY_LIMIT = 100
 _CHECK = """
 MT = type(m)
 MISSING = object()
+TUPLE = type(())  # the sandbox has no tuple builtin
 found = []
 def check(v, where):
     if type(v) is MT:
         found.append(where + " " + repr(v))
     elif type(v) is dict and "exec" in v and "open" in v:
         found.append(where + " builtins dict")
-    elif type(v) in (list, tuple, set, frozenset, dict):
+    elif type(v) in (list, TUPLE, set, frozenset, dict):
         for x in (list(v.values()) if type(v) is dict else list(v))[:200]:
             if type(x) is MT:
                 found.append(where + " holds " + repr(x))

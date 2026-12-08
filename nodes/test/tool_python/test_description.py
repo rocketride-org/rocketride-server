@@ -1,0 +1,36 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""tool_python tells the model which names the sandbox withholds.
+
+The sandbox withholds some names of its default modules (see
+``ai.common.sandbox._WITHHELD``); the tool description the model reads lists
+them and says that a name a default module does not offer raises an error
+naming what to use instead.
+"""
+
+import sys
+from types import SimpleNamespace
+
+from ai.common.sandbox import _WITHHELD
+from nodes.tool_python.IInstance import IInstance
+
+
+def _description(monkeypatch) -> str:
+    """The tool description for a call with no settings, off the engine's shared host."""
+    monkeypatch.setattr(sys, 'argv', [a for a in sys.argv if a not in ('--hosted', '--shared-host')])
+    describe = IInstance.execute.__tool_meta__['description']
+    return describe(SimpleNamespace(settings={}))
+
+
+def test_description_lists_every_withheld_name(monkeypatch):
+    text = _description(monkeypatch)
+    missing = [name for name in _WITHHELD if name not in text]
+    assert missing == []
+
+
+def test_description_says_an_unoffered_name_raises(monkeypatch):
+    text = _description(monkeypatch)
+    assert 'raises an error that says what to use instead' in text

@@ -31,7 +31,7 @@ restricted in-process sandbox.
 from __future__ import annotations
 
 from rocketlib import IInstanceBase, tool_function
-from ai.common.sandbox import execute_sandboxed, _TIMEOUT, _DEFAULT_ALLOWED_MODULES
+from ai.common.sandbox import execute_sandboxed, _TIMEOUT, _DEFAULT_ALLOWED_MODULES, _WITHHELD
 
 from .IGlobal import IGlobal, sandbox_limits
 
@@ -70,6 +70,9 @@ class IInstance(IInstanceBase):
             f'Timeout: {sandbox_limits(self.settings)[1] or _TIMEOUT}s. '
             f'Allowed imports: {", ".join(sorted(_DEFAULT_ALLOWED_MODULES | (sandbox_limits(self.settings)[0] or set())))}. '
             f'All other imports will raise ImportError. '
+            f'Not available even from the allowed modules: {", ".join(sorted(_WITHHELD))}. '
+            f'Reading a name a default module does not offer, these included, raises an error that says '
+            f'what to use instead. '
             f'The sandbox has no network, filesystem or subprocess access beyond what the allowed imports provide. '
             f'For web requests use the HTTP request tool (tool_http_request node) if it is connected. '
             f'For code that needs network access or extra packages use the Daytona tool (tool_daytona node) if it is connected.'
