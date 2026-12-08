@@ -402,7 +402,7 @@ def _openai_sdk(sent):
         def __init__(self, **kwargs):
             self.chat = SimpleNamespace(completions=self)
 
-        def create(self, model, messages, max_completion_tokens=None):
+        def create(self, model, messages, max_completion_tokens=None, timeout=None):
             system = [message['content'] for message in messages if message['role'] == 'system']
             sent.append({'model': model, 'system': system[0] if system else '', 'max_tokens': max_completion_tokens})
             return _reply('seen')

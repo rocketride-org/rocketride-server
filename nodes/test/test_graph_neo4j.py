@@ -713,9 +713,117 @@ def test_execute_is_off_unless_the_config_turns_it_on(monkeypatch):
     assert _begin({}).allow_execute is False
 
 
-def _begin(stored):
-    """The Neo4J IGlobal started on ``stored`` (the pipe's config), resolved by the engine's schema."""
+def _unstarted(stored):
+    """The Neo4J IGlobal on ``stored`` (the pipe's config), resolved by the engine's schema, not yet started."""
     glb = _glb_mod.IGlobal()
     glb.glb = types.SimpleNamespace(logicalType='graph_neo4j', connConfig=stored)
+    return glb
+
+
+def _begin(stored):
+    """The Neo4J IGlobal started on ``stored`` (the pipe's config), resolved by the engine's schema."""
+    glb = _unstarted(stored)
     glb.beginGlobal()
     return glb
+
+
+# ---------------------------------------------------------------------------
+# A failed start closes the driver it opened: the engine calls no endGlobal
+# ---------------------------------------------------------------------------
+
+
+class _Cancelled(BaseException):
+    """A cancellation, which ``except Exception`` does not catch (as asyncio's CancelledError is not)."""
+
+
+class _StartSession(_FakeSession):
+    """A session whose probe (``RETURN 1``) and schema reflection each fail as the driver says."""
+
+    def run(self, query, params=None):
+        failure = self._driver.probe_error if str(query) == 'RETURN 1' else self._driver.reflect_error
+        if failure is not None:
+            raise failure
+        return _FakeResult()
+
+
+class _StartDriver:
+    """A Bolt driver for beginGlobal: any step of the start can be made to fail, and its close is recorded."""
+
+    def __init__(self, *, verify_error=None, probe_error=None, reflect_error=None, close_error=None):
+        self.verify_error = verify_error
+        self.probe_error = probe_error
+        self.reflect_error = reflect_error
+        self.close_error = close_error
+        self.closed = False
+
+    def verify_connectivity(self):
+        if self.verify_error is not None:
+            raise self.verify_error
+
+    def session(self, **kwargs):
+        return _StartSession(self)
+
+    def close(self):
+        self.closed = True
+        if self.close_error is not None:
+            raise self.close_error
+
+
+def _failed_start(monkeypatch, driver, raised):
+    """Start the real Neo4J IGlobal with ``neo4j`` handing out ``driver``; the start must raise ``raised``."""
+    monkeypatch.setattr(_glb_mod.neo4j, 'GraphDatabase', types.SimpleNamespace(driver=lambda *a, **kw: driver))
+    glb = _unstarted({})
+    with pytest.raises(raised):
+        glb.beginGlobal()
+    return glb
+
+
+def test_a_failed_connectivity_check_closes_the_driver(monkeypatch):
+    """The DBMS is unreachable: the driver built for it is closed and the error still reaches the engine."""
+    driver = _StartDriver(verify_error=_StubServiceUnavailable('connection refused'))
+    glb = _failed_start(monkeypatch, driver, _StubServiceUnavailable)
+
+    assert driver.closed is True
+    assert glb.driver is None
+
+
+def test_a_failed_probe_of_the_database_closes_the_driver(monkeypatch):
+    """The DBMS answers but the configured database does not: the driver is closed and the error goes up."""
+    driver = _StartDriver(probe_error=_StubNeo4jError('Database does not exist'))
+    glb = _failed_start(monkeypatch, driver, _StubNeo4jError)
+
+    assert driver.closed is True
+    assert glb.driver is None
+
+
+def test_a_failure_in_the_schema_reflection_closes_the_driver(monkeypatch):
+    """The driver opened and verified, then the start is cancelled while reflecting the schema: the driver is closed.
+
+    The reflection swallows an ordinary exception (the schema is a convenience), so what reaches
+    beginGlobal from it is what ``except Exception`` lets through, a cancellation.
+    """
+    driver = _StartDriver(reflect_error=_Cancelled())
+    glb = _failed_start(monkeypatch, driver, _Cancelled)
+
+    assert driver.closed is True
+    assert glb.driver is None
+
+
+def test_a_failure_that_is_no_neo4j_error_closes_the_driver(monkeypatch):
+    """An exception the driver raises that is not one of neo4j's own: the driver is closed all the same."""
+    driver = _StartDriver(verify_error=RuntimeError('event loop is closed'))
+    glb = _failed_start(monkeypatch, driver, RuntimeError)
+
+    assert driver.closed is True
+    assert glb.driver is None
+
+
+def test_a_close_that_fails_after_a_failed_start_keeps_the_starts_error(monkeypatch):
+    """Closing the driver raises too: the global still lets go of it, and the engine sees why the start failed."""
+    driver = _StartDriver(
+        verify_error=_StubServiceUnavailable('connection refused'), close_error=RuntimeError('pool already closed')
+    )
+    glb = _failed_start(monkeypatch, driver, _StubServiceUnavailable)
+
+    assert driver.closed is True
+    assert glb.driver is None

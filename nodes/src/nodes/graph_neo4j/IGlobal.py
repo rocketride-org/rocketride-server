@@ -90,9 +90,18 @@ class IGlobal(GraphGlobalBase):
         The gate is the node's setting, not a param: a call cannot turn it on.
         Fail safe: only an explicit true turns it on; an absent or None value
         (a config the schema's default did not fill) keeps raw Cypher off.
+
+        A start that fails at any step closes the driver it opened before the
+        error goes up: the driver's connection pool holds the credentials, and
+        the engine calls no endGlobal after a failed beginGlobal.
         """
         self.allow_execute = self.config.get('allow_execute') is True
-        super().beginGlobal()
+        try:
+            super().beginGlobal()
+        except BaseException:
+            # The engine calls no endGlobal after a failed start: close the driver and its pool here
+            self.endGlobal()
+            raise
 
     # ------------------------------------------------------------------
     # Driver hooks
@@ -115,6 +124,7 @@ class IGlobal(GraphGlobalBase):
             raise
 
     def _close_driver(self) -> None:
+        """Close the driver if one is open; ``driver`` is None afterwards even when the close raises."""
         if self.driver is not None:
             try:
                 self.driver.close()

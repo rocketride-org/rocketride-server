@@ -42,6 +42,7 @@ depends(requirements)
 from typing import Any, Dict, Tuple
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from rocketlib import warning
 from ai.common.egress_chat import sanitize_provider_message
 from ai.common.utils import close_async_client, no_cookies
 from ai.common.llm_adapter import report_llm_tokens
@@ -117,19 +118,31 @@ class Chat(ChatBase):
             self._close_http_clients()
             # The SDK's text, sanitized: it is shown to the caller and logged. Not chained,
             # so no traceback shows the SDK's raw error
-            raise ValueError(f'Failed to initialize Mistral AI client: {sanitize_provider_message(str(e))}') from None
+            raise ValueError(
+                f'Failed to initialize Mistral AI client ({type(e).__name__}): {sanitize_provider_message(str(e))}'
+            ) from None
 
     def close(self) -> None:
-        """Close the Mistral client the chat opened, and the HTTP clients it sends through."""
+        """Close the Mistral client the chat opened, and the HTTP clients it sends through; never raises."""
+        # A client close that fails is logged by its type alone and the HTTP clients are still closed, as in
+        # the other chats: the error that ended a failed start is the one that goes up
         try:
-            self._client.__exit__(None, None, None)
+            client = getattr(self, '_client', None)
+            if client is not None:
+                client.__exit__(None, None, None)
+        except Exception as e:
+            warning(f'Closing the Mistral client failed: {type(e).__name__}')
         finally:
             self._close_http_clients()
 
     def _close_http_clients(self) -> None:
-        """Close the chat's own sync and async HTTP clients."""
+        """Close the chat's own sync and async HTTP clients; never raises."""
+        # A sync close that fails is logged by its type alone and the async client is still
+        # closed: the error that ended a failed start is the one that goes up
         try:
             self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
         finally:
             close_async_client(self._http_async_client)
 
@@ -257,7 +270,8 @@ class Chat(ChatBase):
             return 'Network connection issue. Please check your internet connection.'
 
         # Generic fallback
-        return f'Mistral AI API error: {error_msg}'
+        # Any other answer: the provider's own text, as the shared sanitizer leaves it (no host, address or key)
+        return f'Mistral AI API error: {sanitize_provider_message(error_msg)}'
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""
