@@ -101,8 +101,16 @@ error context, plus `code`, `hint` and `names`:
   missing. `credentialId` is absent when the connection chosen for the node is
   not one the person can view (their credentials `list` does not show it, or
   the run is another person's). `scopes` is then everything the node needs,
-  read from the pipeline. `pipelineKey` names the agent and `authUrl` the page
-  where its connections are chosen.
+  read from the pipeline. `text` is the node's sentence, as the refusal's
+  message words it (absent from an older server). A per-call node's `scopes`
+  can hold `/per-call`: a marker for any target its connection lists, never a
+  name to allow (the credentials `allow` command refuses it). For a connection
+  the person can view that lists no target, it is the whole of `scopes`: the
+  connection must list a target, or another be chosen. `pipelineKey` names the
+  agent and `authUrl` the page where its connections are chosen. `authUrl` is
+  `None` on a server with no public web address (`RR_APP_URL` unset), where a
+  client opens its own connection settings instead; `pipelineKey` is `None`
+  when the refusal names no agent, and `authUrl` then opens the Agents page.
 
 ```python
 except PipeException as e:

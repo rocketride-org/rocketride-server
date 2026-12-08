@@ -2909,26 +2909,14 @@ def test_the_monitor_label_names_a_pinned_runs_version():
     assert label('p.deploy.team-1.docBrain.*', names, sources) == 'Doc brain.*'
 
 
-def test_a_dev_team_connection_the_callers_list_cannot_show_is_named_by_its_level_alone():
-    # R357: a scoped key not pinned to one team has no home team, so its ladder reads the dev team's
-    # choices; rrext_credentials list reaches only the home team, so no id or name of that team's row
-    bound = {'id': 'llm_1', 'status': 'bound', 'level': 'team', 'connection': {'id': 'row-7', 'name': 'team-llm'}}
-    own = {'id': 'llm_2', 'status': 'bound', 'level': 'user', 'connection': {'id': 'row-1', 'name': 'mine'}}
-    unbound = {'id': 'llm_3', 'status': 'unbound', 'reason': 'none_chosen', 'message': 'no connection chosen'}
+def test_a_scoped_keys_ladder_reads_its_dev_team_which_its_own_list_does_not_show():
+    # R357: a scoped key not pinned to one team has no team in its order, so its ladder reads the dev team's
+    # choices while its rrext_credentials list reaches no team at all; the validation's bindings are judged by
+    # that list's reach (levels_seen), shown end to end in the test below
     scoped = SimpleNamespace(
         endpoints=['api'], devTeam='team-1', organization={'teams': [{'id': 'team-1'}, {'id': 'team-2'}]}
     )
-    ladder = cmd_misc._ladder_team(scoped)
-
-    assert ladder == 'team-1' and cmd_misc.home_team(scoped) == ''
-    assert cmd_misc._listable_bindings([bound, own, unbound], scoped, ladder) == [
-        {'id': 'llm_1', 'status': 'bound', 'level': 'team'},
-        own,
-        unbound,
-    ]
-    # A session whose ladder reads its home team sees the connection by name, as its list does
-    member = SimpleNamespace(devTeam='team-1', organization={'teams': [{'id': 'team-1'}]})
-    assert cmd_misc._listable_bindings([bound], member, cmd_misc._ladder_team(member)) == [bound]
+    assert cmd_misc._ladder_team(scoped) == 'team-1' and cmd_misc.home_team(scoped) == ''
 
 
 @pytest.mark.asyncio

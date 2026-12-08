@@ -1677,7 +1677,9 @@ async def levels_seen(told: Any) -> FrozenSet[Tuple[str, str]]:
     The ``list`` command's own reach, never a second rule: its caller and its reach are read from the
     person's session by ``CredentialsCommands`` (``_credentials_caller``, ``_credentials_reach``), and
     ``list`` shows exactly the rows of ``_Reach.layers()``: their own, their home team's, each team they
-    administer, and their org's. A person with no org, or a reach that cannot be read, sees none.
+    administer, and their org's. A person with no org, or a reach that cannot be read, sees none, and so
+    does a key whose endpoints scope may not send ``rrext_credentials`` at all (``task_conn``'s command
+    gate, ``scoped_key_commands``): it can list nothing.
 
     Args:
         told: The person's session (``AccountInfo``), or None for none.
@@ -1687,9 +1689,19 @@ async def levels_seen(told: Any) -> FrozenSet[Tuple[str, str]]:
     """
     if told is None:
         return frozenset()
-    # Imported here: cmd_credentials imports this module
+    # Imported here: cmd_credentials (and task_conn through it) imports this module
     from .commands.cmd_credentials import CredentialsCommands
+    from .task_conn import scoped_key_commands
 
+    # A key whose endpoints scope may not send rrext_credentials cannot list anything: the dispatch's own
+    # command gate, so a refusal names no connection to it, however its session would reach
+    allowed = scoped_key_commands(told)
+    if allowed is not None and 'rrext_credentials' not in allowed:
+        return frozenset()
+
+    # A stand-in holding the session is enough: account.credential_scope_refusal reads only the connection's
+    # _account_info on every account implementation (the open-source base and the hosted one), so it answers
+    # this exactly as it answers the person's own credentials list
     class _Session:
         """The person's session as ``rrext_credentials`` reads a connection's, with its own methods."""
 
@@ -1710,28 +1722,6 @@ async def levels_seen(told: Any) -> FrozenSet[Tuple[str, str]]:
         # The type only; the refusal then names no connection, which is the safe side
         warning(f'The connections a refusal may name were not read: {type(exc).__name__}')
         return frozenset()
-    return frozenset((kind, owner) for kind, owner in reach.layers() if owner)
-
-
-def own_levels(org_id: str, user_id: str, team_id: str) -> FrozenSet[Tuple[str, str]]:
-    """
-    The levels every person's credentials ``list`` shows them: their own, their home team's and their org's.
-
-    ``_Reach.layers()`` of the reach ``CredentialsCommands._credentials_reach`` gives any session, the
-    least it gives: for a validation whose caller passes no session, whose ladder is the person's own.
-
-    Args:
-        org_id: Their org.
-        user_id: The person.
-        team_id: Their home team ('' for none).
-
-    Returns:
-        The levels.
-    """
-    from .commands.cmd_credentials import _Caller, _Reach
-
-    caller = _Caller(org_id=org_id, user_id=user_id, team_id=team_id, user_name='', org_name='')
-    reach = _Reach(caller, (team_id,) if team_id else ())
     return frozenset((kind, owner) for kind, owner in reach.layers() if owner)
 
 
@@ -2207,8 +2197,9 @@ class CredentialCheck:
             status}``, ``status`` one of ``bound``, ``unbound``,
             ``insufficient`` or ``unchecked``. A bound or insufficient one
             adds ``level`` (``user``, ``team``, ``org``) and ``connection``
-            ``{id, name}``, and an insufficient one ``missing``, the scopes
-            it needs beyond the connection's; an unbound or unchecked one
+            ``{id, name}`` when the caller may see it, and an insufficient one
+            ``missing``, what the node still needs (what the connection lacks
+            when ``connection`` is named, else everything the node needs); an unbound or unchecked one
             adds ``reason``, a code of :data:`BINDING_REASONS`, and
             ``message``, a sentence. Only what the caller may already list:
             ``connection`` only for a row their own credentials ``list``
@@ -2276,8 +2267,8 @@ async def check_credentials(
             (:func:`levels_seen`: a team reached as their dev team, which
             they neither have as home nor administer) is named by its level
             alone, its entry with no ``connection`` and ``missing`` the
-            node's whole needs. None: the levels every person sees
-            (:func:`own_levels`, ``team_id`` taken as their home team).
+            node's whole needs. None: no person, so no connection is named
+            (fail closed); a validation always passes the validating session.
 
     Returns:
         The errors, the warnings, whether a scope field is set from the
@@ -2399,7 +2390,7 @@ async def check_credentials(
     looked: Dict[int, Dict[str, Any]] = {}
     silent = False
     # The levels the validating person's own list shows: a connection of any other is named by its level alone
-    seen = await levels_seen(told) if told is not None else own_levels(org_id, user_id, team_id)
+    seen = await levels_seen(told)
     owners = {'user': user_id, 'team': team_id, 'org': org_id}
     for index, (node_id, decl, scopes, stored, _entry) in enumerate(readable):
         # Each lookup awaits the keyring, so the session may be replaced
@@ -2442,8 +2433,11 @@ async def check_credentials(
             looked[index] = {'status': 'unbound', **chosen, 'reason': 'connection_mismatch', 'message': mismatch}
             continue
         # A per-call node whose connection lists no target of its own: unbound for that
-        # reason (the start's refusal), never "insufficient", since it has no targets to miss
-        if ctype is not None and lists_no_target(ctype, account.scopes, scopes):
+        # reason (the start's refusal), never "insufficient", since it has no targets to miss.
+        # Only for a row the person can view: for one they cannot, whether it lists a target is
+        # the row's to keep, so it is answered as any hidden row short of the node's needs below
+        nothing = ctype is not None and lists_no_target(ctype, account.scopes, scopes)
+        if shown and nothing:
             entry = CredentialMissing(node_id, decl.type, REASON_LISTS_NOTHING, scopes=[PER_CALL_SCOPE]).entry
             detail = missing_detail(decl, scopes, (), account.scope, shown=shown)
             message = f'The pipeline needs a credential for {missing_text(entry, detail)}'
@@ -2456,7 +2450,8 @@ async def check_credentials(
             }
             continue
         beyond = needs_beyond(ctype, account.scopes, scopes) if ctype is not None else []
-        if beyond:
+        # A hidden row that lists no target joins here too (``nothing``), told as one short of the node's needs
+        if beyond or nothing:
             entry = CredentialMissing(node_id, decl.type, REASON_NEEDS_ACCESS, scopes=beyond).entry
             detail = missing_detail(decl, scopes, beyond, account.scope, shown=shown)
             found.append(
@@ -2856,13 +2851,14 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
                 # Another person's ladder, or a person's own row no one may view: the one entry
                 missing.append(unavailable(node_id, decl, scopes))
                 continue
-            reason = REASON_LISTS_NOTHING if nothing else REASON_NEEDS_ACCESS
             if shown:
+                reason = REASON_LISTS_NOTHING if nothing else REASON_NEEDS_ACCESS
                 lacks = [PER_CALL_SCOPE] if nothing else beyond
                 entry = CredentialMissing(node_id, decl.type, reason, scopes=lacks, credential_id=account.row_id).entry
             else:
-                # The level alone: no connection, and the node's whole needs from the .pipe, nothing of the row
-                entry = CredentialMissing(node_id, decl.type, reason).asking(scopes)
+                # The level alone: no connection, the node's whole needs from the .pipe, and the general reason,
+                # so not even whether the row lists a target is told: nothing of the row
+                entry = CredentialMissing(node_id, decl.type, REASON_NEEDS_ACCESS).asking(scopes)
             details[len(missing)] = missing_detail(decl, scopes, beyond, account.scope, shown=shown)
             missing.append(entry)
             continue
@@ -2871,7 +2867,11 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
     # Step 7: one refusal naming every node that cannot run, so a client asks
     # for them together; the agent's key lets it open that agent's choices
     if missing:
-        nodes = ', '.join(missing_text(entry, details.get(index)) for index, entry in enumerate(missing))
+        # Each entry carries its own sentence (``text``), the very words the message joins, built from the same
+        # entry, so a client shows it per node and a collapsed entry's text holds nothing the entry does not
+        for index, entry in enumerate(missing):
+            entry['text'] = missing_text(entry, details.get(index))
+        nodes = ', '.join(entry['text'] for entry in missing)
         raise TaskError(
             TaskError.AUTH_REQUIRED,
             f'The pipeline needs a credential for {nodes}',

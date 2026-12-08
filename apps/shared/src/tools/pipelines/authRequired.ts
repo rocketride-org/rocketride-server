@@ -9,8 +9,9 @@
  * A Play (or a validation) of a pipeline whose nodes have no connection they
  * may use is refused by the server with the code `TASK_AUTH_REQUIRED`, and
  * the refusal lists every such node in `missing` (`{node, type, reason,
- * scopes}`, and `credentialId` when the server names the connection to this
- * person: the SDK exception's field), names the agent in `pipelineKey` and, on the
+ * scopes}`, `credentialId` when the server names the connection to this
+ * person, and `text`, the node's sentence as the message words it, from a
+ * current server: the SDK exception's field), names the agent in `pipelineKey` and, on the
  * cloud, the page where its connections are chosen in `authUrl`. Instead of
  * an error alone, every host offers one action, "Choose connections", which
  * opens Settings at that agent's Agent Connections page: Rocket Builder in
@@ -59,6 +60,11 @@ export interface IMissingNode {
 	scopes?: string[];
 	/** The connection the server names, only to a person whose own list shows it. */
 	credentialId?: string;
+	/**
+	 * The node's whole sentence, as the refusal's message words it (its id,
+	 * its type and what it lacks). Absent from an older server.
+	 */
+	text?: string;
 }
 
 /** The mark the server lists for a per-call node's "any target its connection lists": never a name to show. */
@@ -112,7 +118,8 @@ export function isAuthRequiredRefusal(err: unknown): boolean {
  *
  * @param value - The value an error carries where its nodes belong.
  * @returns The entries with a string node, type and reason, in order, each
- *   with its scopes (the strings of a list) and connection id when it carries them.
+ *   with its scopes (the strings of a list), connection id and sentence when
+ *   it carries them.
  */
 function nodesIn(value: unknown): IMissingNode[] {
 	// Only a list lists nodes; an entry without its three strings is no node
@@ -120,11 +127,12 @@ function nodesIn(value: unknown): IMissingNode[] {
 	const nodes: IMissingNode[] = [];
 	for (const raw of value) {
 		if (typeof raw !== 'object' || raw === null) continue;
-		const { node, type, reason, scopes, credentialId } = raw as Record<string, unknown>;
+		const { node, type, reason, scopes, credentialId, text } = raw as Record<string, unknown>;
 		if (typeof node !== 'string' || !node || typeof type !== 'string' || typeof reason !== 'string') continue;
 		const entry: IMissingNode = { node, type, reason };
 		if (Array.isArray(scopes)) entry.scopes = scopes.filter((scope): scope is string => typeof scope === 'string');
 		if (typeof credentialId === 'string' && credentialId) entry.credentialId = credentialId;
+		if (typeof text === 'string' && text) entry.text = text;
 		nodes.push(entry);
 	}
 	return nodes;
@@ -227,15 +235,20 @@ export function authOfferText(offer: IAuthOffer): string {
 }
 
 /**
- * One node as a line: its id, its credential type and why, then what its
- * connection lacks when the server named the connection (`credentialId`).
- * An entry without one lists the node's whole needs, which say nothing of a
- * connection, so they are not shown as if they were what it lacks.
+ * One node as a line. The server's sentence (`text`) when it sent one: that
+ * already names the node and its type and says what is lacking, so it is the
+ * whole line. Without it (an older server): its id, its credential type and
+ * why, then what its connection lacks when the server named the connection
+ * (`credentialId`). An entry without one lists the node's whole needs, which
+ * say nothing of a connection, so they are not shown as if they were what it
+ * lacks.
  *
  * @param node - The node.
- * @returns `<node> (<type>): <reason>`, and `: <scopes>` for a named connection.
+ * @returns The server's `text`; else `<node> (<type>): <reason>`, and
+ *   `: <scopes>` for a named connection.
  */
 export function nodeLine(node: IMissingNode): string {
+	if (node.text) return node.text;
 	const line = `${node.node} (${node.type}): ${node.reason}`;
 	const lacks = node.credentialId ? (node.scopes ?? []).filter((scope) => scope !== PER_CALL_SCOPE) : [];
 	return lacks.length > 0 ? `${line}: ${lacks.join(', ')}` : line;

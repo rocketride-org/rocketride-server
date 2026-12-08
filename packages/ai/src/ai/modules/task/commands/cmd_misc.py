@@ -142,33 +142,6 @@ def _ladder_team(info: Any) -> str:
     return (home_team(info) or getattr(info, 'devTeam', '') or '') if info else ''
 
 
-def _listable_bindings(bindings: List[Dict[str, Any]], info: Any, ladder_team: str) -> List[Dict[str, Any]]:
-    """
-    A validation's bindings as the caller may see them: a team connection only where their own list shows it.
-
-    The ladder reads the dev team's choices when the session has no home
-    team (a scoped key not pinned to one team, :func:`_ladder_team`), but
-    ``rrext_credentials`` ``list`` reaches only the home team. A connection
-    chosen at that team is then named by its level alone: no id, no name
-    the caller's own list could not show them (R357).
-
-    Args:
-        bindings: The ``credentials`` entries, as ``check_credentials`` gave them.
-        info: The session's ``_account_info``.
-        ladder_team: The team the ladder read (:func:`_ladder_team`).
-
-    Returns:
-        The entries, a team-level entry without its ``connection`` when the
-        ladder's team is not the caller's home team.
-    """
-    if not ladder_team or ladder_team == (home_team(info) if info else ''):
-        return bindings
-    return [
-        {key: value for key, value in entry.items() if key != 'connection'} if entry.get('level') == 'team' else entry
-        for entry in bindings
-    ]
-
-
 def _template_message(substituted: Dict[str, str], kind: str) -> str:
     """Describe validation using submitted references, independent of value formatting."""
     references = ', '.join('${' + name + '}' for name in sorted(substituted))
@@ -759,10 +732,13 @@ class MiscCommands(DAPConn):
             # scopes, or not looked up (and why). A keyring lookup only, the
             # one above, which a start makes too; no secret is opened (R344
             # group 4a). Beside the errors, which are what they were; a
-            # pipeline with no credentialed node is answered as it always was
+            # pipeline with no credentialed node is answered as it always was.
+            # A connection is named in them only where the caller's own list
+            # shows it: check_credentials judges that by levels_seen, the list's
+            # own reach (a dev team the caller administers included), the one rule
             if credentials.bindings:
                 data = dict(data)
-                data['credentials'] = _listable_bindings(credentials.bindings, info, ladder_team)
+                data['credentials'] = credentials.bindings
 
             # An app's own pipe (R252) goes back only to the session it was
             # loaded for: one replaced during any await since the load (the

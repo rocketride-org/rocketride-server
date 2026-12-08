@@ -36,7 +36,11 @@ export interface MissingCredential {
 	/**
 	 * The scope names and targets the node needs. Beside `credentialId`: what
 	 * that connection is missing. Without it: everything the node needs, read
-	 * from the pipeline, never anything of a connection.
+	 * from the pipeline, never anything of a connection. A per-call node's can
+	 * hold `/per-call`: a marker for any target its connection lists, never a
+	 * name to allow (`allow` refuses it); for a connection the person can view
+	 * that lists no target it is the whole list, and the connection must list
+	 * a target, or another be chosen.
 	 */
 	scopes?: string[];
 	/**
@@ -46,6 +50,12 @@ export interface MissingCredential {
 	 * another person's), and on every other reason.
 	 */
 	credentialId?: string;
+	/**
+	 * The node's sentence, as the refusal's message words it (the node id, its
+	 * type and what it lacks, such as `"db_1" (postgres: ...)`). Absent from an
+	 * older server.
+	 */
+	text?: string;
 }
 
 /**
@@ -63,11 +73,12 @@ function missingIn(value: unknown): MissingCredential[] {
 	const entries: MissingCredential[] = [];
 	for (const raw of value) {
 		if (typeof raw !== 'object' || raw === null) continue;
-		const { node, type, reason, scopes, credentialId } = raw as Record<string, unknown>;
+		const { node, type, reason, scopes, credentialId, text } = raw as Record<string, unknown>;
 		if (typeof node !== 'string' || typeof type !== 'string' || typeof reason !== 'string') continue;
 		const entry: MissingCredential = { node, type, reason };
 		if (Array.isArray(scopes)) entry.scopes = scopes.filter((scope): scope is string => typeof scope === 'string');
 		if (typeof credentialId === 'string') entry.credentialId = credentialId;
+		if (typeof text === 'string') entry.text = text;
 		entries.push(entry);
 	}
 	return entries;

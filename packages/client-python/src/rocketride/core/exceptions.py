@@ -92,12 +92,19 @@ class MissingCredential(TypedDict):
         scopes: The scope names and targets the node needs. Beside
             ``credentialId``: what that connection is missing. Without it:
             everything the node needs, read from the pipeline, never
-            anything of a connection.
+            anything of a connection. A per-call node's can hold
+            ``/per-call``: a marker for any target its connection lists,
+            never a name to allow (``allow`` refuses it); for a connection
+            the person can view that lists no target it is the whole list,
+            and the connection must list a target, or another be chosen.
         credentialId: For a connection that does not allow enough: that
             connection's id. Absent when the connection chosen for the node
             is not one the person can view (their credentials ``list`` does
             not show it, or the run is another person's), and on every
             other reason.
+        text: The node's sentence, as the refusal's message words it (the
+            node id, its type and what it lacks, such as
+            ``"db_1" (postgres: ...)``). Absent from an older server.
     """
 
     node: str
@@ -105,6 +112,7 @@ class MissingCredential(TypedDict):
     reason: str
     scopes: NotRequired[List[str]]
     credentialId: NotRequired[str]
+    text: NotRequired[str]
 
 
 def _missing_in(value: Any) -> Tuple[MissingCredential, ...]:
@@ -137,6 +145,9 @@ def _missing_in(value: Any) -> Tuple[MissingCredential, ...]:
         credential_id = raw.get('credentialId')
         if isinstance(credential_id, str):
             entry['credentialId'] = credential_id
+        text = raw.get('text')
+        if isinstance(text, str):
+            entry['text'] = text
         entries.append(entry)
     return tuple(entries)
 

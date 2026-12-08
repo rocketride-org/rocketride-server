@@ -74,7 +74,11 @@ export interface MissingCredential {
     /**
      * The scope names and targets the node needs. Beside `credentialId`: what
      * that connection is missing. Without it: everything the node needs, read
-     * from the pipeline, never anything of a connection.
+     * from the pipeline, never anything of a connection. A per-call node's can
+     * hold `/per-call`: a marker for any target its connection lists, never a
+     * name to allow (`allow` refuses it); for a connection the person can view
+     * that lists no target it is the whole list, and the connection must list
+     * a target, or another be chosen.
      */
     scopes?: string[];
     /**
@@ -84,6 +88,12 @@ export interface MissingCredential {
      * another person's), and on every other reason.
      */
     credentialId?: string;
+    /**
+     * The node's sentence, as the refusal's message words it (the node id, its
+     * type and what it lacks, such as `"db_1" (postgres: ...)`). Absent from an
+     * older server.
+     */
+    text?: string;
 }
 /**
  * The Settings section of the Agent Connections group's landing: where a
@@ -4169,7 +4179,7 @@ export interface CredentialBinding {
         id: string;
         name: string;
     };
-    /** The scopes the node needs beyond the connection's: present when insufficient. */
+    /** What the node still needs: what its connection lacks when the connection is named (`connection` present), otherwise everything the node needs. Present when insufficient. */
     missing?: string[];
     /** Why: present when unbound or unchecked. */
     reason?: CredentialBindingReason;

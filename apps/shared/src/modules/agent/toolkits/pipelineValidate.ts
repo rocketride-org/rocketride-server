@@ -62,16 +62,17 @@ function entryText(entry: { message: string; id?: string }): string {
 
 /**
  * A node validate found with no connection it may use, as an error line: unbound (none chosen or none
- * usable) or insufficient (the chosen one lacks scopes the node needs). Null for a node that is bound or
- * was not looked up.
+ * usable) or insufficient (the chosen one does not allow what the node needs). Null for a node that is
+ * bound or was not looked up. The binding's `missing` is what the connection lacks only when it names the
+ * connection; without `connection` it is everything the node needs, so the line says "needs", never "lacks".
  */
 function credentialText(binding: CredentialBinding): string | null {
 	const node = `${binding.id} (${binding.provider})`;
 	if (binding.status === 'unbound') return `${node}: no connection it may use${binding.message ? ` (${binding.message})` : ''}; choose a connection in Agent Connections`;
 	if (binding.status === 'insufficient') {
-		const chosen = binding.connection ? `its connection ${binding.connection.name}` : 'its connection';
-		const missing = binding.missing?.length ? binding.missing.join(', ') : 'what it needs';
-		return `${node}: ${chosen} lacks ${missing}; choose a connection in Agent Connections`;
+		const scopes = binding.missing?.length ? binding.missing.join(', ') : '';
+		if (binding.connection) return `${node}: its connection ${binding.connection.name} lacks ${scopes || 'what it needs'}; choose a connection in Agent Connections`;
+		return `${node}: its connection does not allow everything it needs${scopes ? ` (it needs ${scopes})` : ''}; choose a connection in Agent Connections`;
 	}
 	return null;
 }
