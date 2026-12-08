@@ -98,7 +98,7 @@ class IValidator(IValidatorBase):
 
         Raises:
             ConfigError: The stored configuration does not fit the schema, or maps a lane to a reserved key:
-                every call would fail on it.
+                a call that keeps it would fail on it.
         """
         self.config
         if syntaxOnly:
