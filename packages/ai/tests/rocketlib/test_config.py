@@ -36,6 +36,7 @@ from tests.rocketlib.schemas import (
     DEPTH_ESTIMATE,
     DETECTOR,
     GOOGLE_WORKSPACE,
+    PATTERNED,
     QDRANT,
 )
 
@@ -704,3 +705,46 @@ class TestNodeGroup:
             resolveConfig(schema, {})
         with pytest.raises(ConfigError, match=r'reserved'):
             resolveConfig(schema, {'node': 'x'}, node=self.NODE)
+
+
+# ==== A schema that names the form of a value =================================
+
+
+class TestPattern:
+    """``pattern`` is enforced, so a setting its own schema refuses no longer resolves."""
+
+    def test_a_value_the_pattern_refuses_is_refused(self):
+        with pytest.raises(ConfigError, match=r'"prefix" must have the form') as refused:
+            resolveConfig(PATTERNED, {'prefix': 'no-colon-at-the-end'})
+        # The pattern is named, the value never: it is the schema's and safe to print, while a
+        # secret pasted into the wrong field must not be -- the rule the bounds already follow
+        assert 'no-colon-at-the-end' not in str(refused.value)
+
+    def test_a_value_the_pattern_accepts_resolves(self):
+        assert resolveConfig(PATTERNED, {'prefix': 'tenant:'})['prefix'] == 'tenant:'
+
+    def test_the_default_is_held_to_it_too(self):
+        # Nothing stored: the default resolves, and it matches its own pattern
+        assert resolveConfig(PATTERNED, {})['prefix'] == 'rr:'
+
+    def test_an_empty_value_is_not_a_form_problem(self):
+        # Empty means absent, and absence is what `required` is about, not the form
+        assert resolveConfig(PATTERNED, {'note': ''})['note'] == ''
+
+    def test_a_placeholder_is_checked_once_it_is_expanded_not_before(self):
+        # A ${...} value is typed only when expanded, so the form cannot be read here either
+        view = resolveConfig(PATTERNED, {'prefix': '${ROCKETRIDE_PREFIX}'})
+        assert view['prefix'] == '${ROCKETRIDE_PREFIX}'
+
+    def test_a_pattern_that_does_not_compile_refuses_nothing(self):
+        # The schema's defect, not the value's. Refusing every save over it would be worse than
+        # checking nothing; a test over every shipped schema is what catches it, where it can be
+        # fixed. `label`'s pattern has unbalanced parentheses on purpose.
+        assert resolveConfig(PATTERNED, {'label': 'anything at all'})['label'] == 'anything at all'
+
+    def test_the_form_and_the_length_are_both_reported(self):
+        with pytest.raises(ConfigError) as refused:
+            resolveConfig(PATTERNED, {'account': 'A'})
+        problems = str(refused.value)
+        assert 'at least 3 characters' in problems, problems
+        assert 'must have the form' in problems, problems
