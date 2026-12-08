@@ -235,3 +235,100 @@ def test_a_word_the_stderr_bound_cuts_is_dropped_whole():
     message = _exited_with('HEAD ' + token + ' ' + rest)
     assert token[-20:] not in message
     assert 'step failed' in message
+
+
+# ---------------------------------------------------------------------------
+# A library's error text, which can name the endpoint, reaches the log sanitized
+# ---------------------------------------------------------------------------
+
+
+def _leaky():
+    """A real httpx error whose text holds the endpoint, its key included."""
+    import httpx
+
+    return httpx.ConnectError(f'could not reach {_ENDPOINT}')
+
+
+class _UnreachableHttp(_RefusingHttp):
+    """An ``httpx.Client`` stand-in whose every request fails as a real httpx client does, naming the endpoint."""
+
+    @contextlib.contextmanager
+    def stream(self, method, url, *, content, headers, timeout):
+        """A request that cannot reach the server."""
+        raise _leaky()
+        yield  # pragma: no cover
+
+
+def test_a_failed_start_on_a_real_httpx_error_logs_no_endpoint(monkeypatch):
+    """A start that fails on the HTTP library's own error writes the log line without the endpoint or its key."""
+    iglobal = _module('IGlobal')
+    monkeypatch.setattr(iglobal, 'httpx', SimpleNamespace(Client=_UnreachableHttp, Limits=lambda **kw: kw))
+    seen = []
+    monkeypatch.setattr(iglobal, 'warning', lambda msg: seen.append(str(msg)))
+
+    glb = type('IGlobalUnderTest', (iglobal.IGlobal,), {'config': None, 'process': None})()
+    glb.config = _Config(transport='streamable-http', endpoint=_ENDPOINT, sessionKeepMinutes=0)
+    with pytest.raises(Exception):
+        glb.beginGlobal()
+    assert seen, 'the failed start logged nothing'
+    for line in seen:
+        _assert_clean(line)
+
+
+def _instance(monkeypatch, *, keeps=False, state=None):
+    """An IInstance whose warnings are recorded, on a stand-in control (keeping sessions or not) and state."""
+    module = _module('IInstance')
+    seen = []
+    monkeypatch.setattr(module, 'warning', lambda msg: seen.append(str(msg)))
+    inst = module.IInstance()
+    inst.IGlobal = SimpleNamespace(keeps_sessions=keeps, session_keep_minutes=5, control_key='c')
+    monkeypatch.setattr(module.IInstance, 'state', property(lambda self: state), raising=False)
+    monkeypatch.setattr(module.IInstance, '_state_key', lambda self: 'mcp-session', raising=False)
+    return module, inst, seen
+
+
+class _FailingState:
+    """A caller's state whose every operation fails with a library's text that names the endpoint."""
+
+    def lock(self, key):
+        """A lock that cannot be taken."""
+        raise _leaky()
+
+    def get(self, key):
+        """A read that fails."""
+        raise _leaky()
+
+
+def test_the_instances_warnings_log_a_librarys_error_sanitized(monkeypatch):
+    """Ending, keeping, claiming and stopping a session each log a failure without the endpoint or its key."""
+    failing_client = SimpleNamespace(stop=lambda: (_ for _ in ()).throw(_leaky()), session_id='s1')
+
+    module, inst, seen = _instance(monkeypatch)
+    inst._client = failing_client
+    inst.endInstance()
+
+    module, inst, more = _instance(monkeypatch, keeps=True, state=_FailingState())
+    inst._keep('s1')
+    inst._stop_unclaimed(failing_client, 's1')
+    module.IInstance._stop(failing_client, 'a session')
+
+    lines = seen + more
+    assert len(lines) == 4, lines
+    for line in lines:
+        _assert_clean(line)
+
+
+def test_a_header_value_with_a_control_character_is_refused_by_name_never_quoted():
+    """A configured header (or the bearer) holding a line break is refused naming the header, never its value."""
+    iglobal = _module('IGlobal')
+    with pytest.raises(Exception) as raised:
+        iglobal._headers({'headers': {'Authorization': f'Bearer {_SECRET}\r\nX-Injected: 1'}}, '')
+    assert "'Authorization'" in str(raised.value)
+    assert _SECRET not in str(raised.value)
+    with pytest.raises(Exception) as raised:
+        iglobal._headers({'headers': {}}, f'{_SECRET}\n')
+    assert 'Authorization' in str(raised.value) and _SECRET not in str(raised.value)
+    assert iglobal._headers({'headers': {'X-Tenant': 'acme'}}, 'tok') == {
+        'X-Tenant': 'acme',
+        'Authorization': 'Bearer tok',
+    }

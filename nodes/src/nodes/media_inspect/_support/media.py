@@ -32,33 +32,11 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from hosting import media_ffmpeg, media_ffmpeg_timeout
+from hosting import bundled_ffmpeg, media_ffmpeg, media_ffmpeg_timeout
 
 SLICE_RATE = 48000  # a delivery slice keeps the band
 
 SAR_EPSILON = 1e-6  # below this a pixel aspect ratio is square
-
-
-def _bundled_ffmpeg() -> str | None:
-    """
-    Return imageio-ffmpeg's own bundled binary, found without reading the environment or starting a process.
-
-    ``imageio_ffmpeg.get_ffmpeg_exe()`` returns ``IMAGEIO_FFMPEG_EXE`` first, unchecked, so the engine's
-    environment would choose the binary; its env-free detection starts ``ffmpeg -version`` to validate
-    each candidate. The bundled path is built from the package's own platform table instead. Both names
-    are private to imageio-ffmpeg; a test pins them.
-
-    Returns:
-        str | None: The bundled executable's path, or None when imageio-ffmpeg or its binary is absent.
-    """
-    try:
-        from imageio_ffmpeg._definitions import FNAME_PER_PLATFORM, get_platform
-        from imageio_ffmpeg._utils import _get_bin_dir
-    except Exception:  # noqa: BLE001 - no imageio-ffmpeg: no bundled binary
-        return None
-    name = FNAME_PER_PLATFORM.get(get_platform(), '')
-    exe = os.path.join(_get_bin_dir(), name) if name else ''
-    return exe if exe and os.path.isfile(exe) else None
 
 
 def ffmpeg_exe() -> str:
@@ -68,7 +46,7 @@ def ffmpeg_exe() -> str:
     ``IMAGEIO_FFMPEG_EXE`` is never read: only the server's own setting chooses another binary. With no
     bundled binary the bare name is resolved on PATH when the process starts, as before.
     """
-    return media_ffmpeg() or _bundled_ffmpeg() or 'ffmpeg'
+    return media_ffmpeg() or bundled_ffmpeg() or 'ffmpeg'
 
 
 def ffmpeg_timeout() -> float:

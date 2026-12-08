@@ -101,3 +101,17 @@ def test_with_no_bundled_binary_the_encoder_is_the_bare_name(monkeypatch, tmp_pa
     monkeypatch.setattr(imageio_utils, '_get_bin_dir', lambda: str(tmp_path))
     monkeypatch.setattr(subprocess, 'run', lambda *a, **k: pytest.fail('the lookup started a process'))
     assert _encoder_started(monkeypatch) == 'ffmpeg'
+
+
+def test_with_no_binaries_package_the_encoder_is_the_bare_name(monkeypatch):
+    """imageio-ffmpeg without its binaries package: the bare name, as before, not an error."""
+    import imageio_ffmpeg._utils as imageio_utils
+
+    module = importlib.import_module('nodes.video_composer.IInstance')
+    monkeypatch.setattr(module, 'media_ffmpeg', lambda: None, raising=False)
+
+    def no_binaries():
+        raise ModuleNotFoundError("No module named 'imageio_ffmpeg.binaries'")
+
+    monkeypatch.setattr(imageio_utils, '_get_bin_dir', no_binaries)
+    assert _encoder_started(monkeypatch) == 'ffmpeg'

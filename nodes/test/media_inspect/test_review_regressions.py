@@ -255,3 +255,17 @@ def test_a_fraction_resolves_as_written():
     schema = rocketlib.getServiceSchema(NODE)
     assert schema is not None, f'{NODE} is not registered with the engine'
     assert resolveConfig(schema, {'silence_db': -32.5})['silence_db'] == -32.5
+
+
+def test_ffmpeg_exe_with_no_binaries_package_is_the_bare_name(monkeypatch):
+    """imageio-ffmpeg without its binaries package: the bare name, as before, not an error."""
+    import imageio_ffmpeg._utils as imageio_utils
+
+    module = importlib.import_module(NODE + '._support.media')
+    monkeypatch.setattr(module, 'media_ffmpeg', lambda: None)
+
+    def no_binaries():
+        raise ModuleNotFoundError("No module named 'imageio_ffmpeg.binaries'")
+
+    monkeypatch.setattr(imageio_utils, '_get_bin_dir', no_binaries)
+    assert module.ffmpeg_exe() == 'ffmpeg'

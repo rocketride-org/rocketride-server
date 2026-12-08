@@ -150,3 +150,34 @@ def test_the_node_imports_nothing_of_the_egress_proxy():
         assert 'ai.egress' not in source, path.name
         named = [line.strip() for line in source.splitlines() if 'egress_chat' in line]
         assert all(line == 'from ai.common.egress_chat import sanitize_provider_message' for line in named), path.name
+
+
+def test_a_failed_start_whose_sync_close_also_fails_raises_the_starts_own_error(monkeypatch):
+    """The client cannot be built and the sync HTTP client's close fails too: the start's sanitized error goes up."""
+    import httpx2
+
+    glb = _iglobal(monkeypatch, StandInServer({'mistral': {'apikey': KEY}}))
+    package = type(glb).__module__.rpartition('.')[0]
+    module = importlib.import_module(f'{package}.mistral_vision')
+    built = {}
+
+    def refuse_to_build(**kwargs):
+        """The Mistral SDK refusing to build, after it was handed the chat's clients."""
+        built.update(kwargs)
+        raise RuntimeError('Could not build a client')
+
+    def failing_close(self):
+        """A sync close that fails with a provider-like text."""
+        raise OSError(f'reset by https://api.mistral.ai/?token={TOKEN}')
+
+    warned = []
+    monkeypatch.setattr(module, 'Mistral', refuse_to_build)
+    monkeypatch.setattr(module, 'warning', lambda message, *a, **kw: warned.append(str(message)), raising=False)
+    monkeypatch.setattr(httpx2.Client, 'close', failing_close)
+
+    with pytest.raises(ValueError) as raised:
+        glb.beginGlobal()
+
+    assert str(raised.value).startswith('Failed to initialize Mistral AI client (RuntimeError): '), raised.value
+    assert built['async_client'].is_closed, 'a failing sync close left the async client open'
+    assert warned == ['Closing an HTTP client failed: OSError']

@@ -106,7 +106,21 @@ def _headers(cfg, bearer: str) -> Optional[Dict[str, str]]:
     if bearer:
         headers = dict(headers or {})
         set_header(headers, 'Authorization', f'Bearer {bearer}')
+    # A control character in a value makes the HTTP library refuse the request with the whole
+    # value in its message, which may be a key: refused here, naming the header, never its value
+    for name, value in (headers or {}).items():
+        if _has_control_character(value) or _has_control_character(name):
+            raise Exception(
+                f'mcp_client header {name!r} holds a control character (a line break or similar); remove it'
+                if not _has_control_character(name)
+                else 'mcp_client: a header name holds a control character (a line break or similar); remove it'
+            )
     return headers
+
+
+def _has_control_character(text: str) -> bool:
+    """Whether ``text`` holds a character an HTTP header may not carry (an ASCII control other than tab, or DEL)."""
+    return any((ord(c) < 32 and c != '\t') or ord(c) == 127 for c in text)
 
 
 #: Headers the node itself adds to a request, beside the configured ones: never sent off the endpoint's origin

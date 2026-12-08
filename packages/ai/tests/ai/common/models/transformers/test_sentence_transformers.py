@@ -475,3 +475,11 @@ def test_take_lock_wait_resets_between_calls(fake_torch):
     first = SentenceTransformerLoader.take_lock_wait()
     assert first >= 0.0
     assert SentenceTransformerLoader.take_lock_wait() == 0.0
+
+
+def test_disconnect_on_a_facade_that_never_connected_is_harmless():
+    """A facade whose construction stopped before any connection disconnects without error and holds nothing."""
+    facade = sentence_transformers_module.SentenceTransformer.__new__(sentence_transformers_module.SentenceTransformer)
+    facade.disconnect()
+    facade.disconnect()
+    assert facade._client is None and facade._shared is None

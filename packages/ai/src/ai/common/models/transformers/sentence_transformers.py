@@ -352,6 +352,8 @@ class SentenceTransformer:
     # Its use of the shared local weights, and their inference lock (none under a model server)
     _shared: Optional[SharedModel] = None
     lock: Any = NO_LOCK
+    # Its model-server connection (none in local mode, nor before one is made), so disconnect is safe at any point
+    _client: Any = None
 
     def __init__(
         self,

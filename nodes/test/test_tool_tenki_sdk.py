@@ -218,6 +218,17 @@ def test_a_client_given_the_nodes_control_plane_builds_no_channel_of_its_own_and
     assert built[-1][0] == 'closed'
 
 
+def test_a_key_the_sdk_refuses_opens_no_control_plane_channel(monkeypatch):
+    """The SDK's own key check runs before the node's connection is built: a refused key opens nothing."""
+    built = []
+    for name in ('secure_channel', 'insecure_channel'):
+        monkeypatch.setattr(grpc, name, lambda *args, _name=name, **kwargs: built.append(_name) or _Channel([]))
+
+    with pytest.raises(Exception):
+        shims.control_plane_rpc(auth_token='not-a-tenki-key', base_url='https://api.luxor.example', timeout=60)
+    assert built == [], 'a channel was opened for a key the SDK refuses'
+
+
 def test_create_accepts_every_option_the_node_sends_and_none_it_must_not():
     parameters = _parameters(tenki.Client.create)
     sent = {'cpu_cores', 'memory_mb', 'disk_size_gb', 'max_duration', 'pause_retention', 'allow_inbound'}

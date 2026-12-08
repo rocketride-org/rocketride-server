@@ -82,7 +82,10 @@ def control_plane_rpc(*, auth_token: str, base_url: str, timeout: float) -> Grpc
     """
     # Step 1: imported here rather than at module scope, so the node's tests that fake the SDK can still load this
     # module; GrpcSandboxRPC is the class Client itself builds the connection with
-    from tenki_sandbox._transport import CHANNEL_OPTIONS, GrpcConfig, GrpcSandboxRPC
+    from tenki_sandbox._transport import CHANNEL_OPTIONS, GrpcConfig, GrpcSandboxRPC, auth_metadata
+
+    # The key is checked by the SDK's own rule before anything is opened: a refused key opens no channel
+    auth_metadata(auth_token)
 
     # Step 2: the SDK's own options (keepalive, user agent, reply size) kept, with the environment's proxy turned
     # off: gRPC otherwise sends this channel, and the key it carries, through whatever proxy the engine host's

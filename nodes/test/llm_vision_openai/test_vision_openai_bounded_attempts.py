@@ -279,3 +279,124 @@ def test_no_thread_of_the_node_is_alive_after_end_global_when_closing_cannot_wak
         assert not asker.is_alive() and 'timed out' in str(outcome.error).lower(), outcome.error
     finally:
         record.release.set()
+
+
+def test_the_request_keeps_the_sdks_connect_bound_and_reads_for_the_attempt_bound(monkeypatch):
+    """Opening the connection keeps the SDK's own 5 s bound; reading waits for the attempt's whole bound."""
+
+    def answered(record):
+        """A transport the API answers on at once, recording each request."""
+
+        def answer(request):
+            record.requests.append(request)
+            return httpx.Response(200, headers={'content-type': 'application/json'}, content=json.dumps(REPLY).encode())
+
+        return httpx.MockTransport(answer)
+
+    glb, record = _node(monkeypatch, answered, {'HARD_TIMEOUT': 30.0})
+    try:
+        asker, outcome = _ask(glb._chat)
+        asker.join(PATIENCE)
+        assert outcome.error is None, outcome.error
+    finally:
+        glb.endGlobal()
+
+    (request,) = record.requests
+    timeout = request.extensions['timeout']
+    assert (timeout['connect'], timeout['read']) == (5.0, 30.0), timeout
+
+
+def _reply(text):
+    """A chat completion whose answer is ``text``."""
+    body = json.loads(json.dumps(REPLY))
+    body['choices'][0]['message']['content'] = text
+    return httpx.Response(200, headers={'content-type': 'application/json'}, content=json.dumps(body).encode())
+
+
+class _Late(httpx.BaseTransport):
+    """The first attempt's connection: it answers only once the second attempt has started, long after its bound."""
+
+    def __init__(self, record):
+        """Keep the test's record."""
+        self._record = record
+
+    def handle_request(self, request):
+        """Wait for the second attempt, then answer late."""
+        self._record.second_started.wait(PATIENCE)
+        return _reply('late')
+
+
+class _Fresh(httpx.BaseTransport):
+    """The second attempt's connection: it answers after the first one's late answer, unless it is closed first."""
+
+    def __init__(self, record):
+        """Keep the test's record."""
+        self._record = record
+        self.closed = threading.Event()
+
+    def handle_request(self, request):
+        """Let the first attempt finish, then answer, failing if this connection was closed meanwhile."""
+        self._record.second_started.set()
+        # Long enough for the first attempt's late answer and its thread's end, well inside the bound
+        deadline = time.monotonic() + 0.25
+        while time.monotonic() < deadline:
+            if self.closed.is_set():
+                raise httpx.ReadError('connection closed', request=request)
+            time.sleep(0.01)
+        return _reply('fresh')
+
+    def close(self):
+        """Close the connection: a request waiting on it fails."""
+        self.closed.set()
+
+
+def test_an_abandoned_attempt_that_ends_late_leaves_the_next_attempt_alone(monkeypatch):
+    """The first attempt answers after it was given up on: it closes only its own client, and the second's answer comes back."""
+    built = []
+
+    def transport(record):
+        """The first client gets the late connection, the second the fresh one."""
+        if not hasattr(record, 'second_started'):
+            record.second_started = threading.Event()
+        built.append((_Late if not built else _Fresh)(record))
+        return built[-1]
+
+    glb, record = _node(monkeypatch, transport, {'HARD_TIMEOUT': 0.6})
+    try:
+        asker, outcome = _ask(glb._chat)
+        asker.join(PATIENCE)
+        assert not asker.is_alive(), 'the chat did not finish'
+    finally:
+        glb.endGlobal()
+
+    assert outcome.error is None, f'the late first attempt reached the second: {outcome.error}'
+    assert outcome.answer.getText() == 'fresh'
+
+
+def test_a_client_whose_close_fails_still_leaves_the_chat_and_the_timeout_is_what_goes_up(monkeypatch):
+    """Every close fails: the attempt is still let go, the TimeoutError is still raised, and the log names a type only."""
+
+    def failing_close(self):
+        """A close that fails with a provider-like text."""
+        raise RuntimeError('close failed for https://api.openai.com/v1?key=sk-SENTINEL0123')  # gitleaks:allow
+
+    monkeypatch.setattr(openai.OpenAI, 'close', failing_close)
+    glb, record = _node(
+        monkeypatch, lambda record: _Stalled(record, wakes_on_close=False, keeps_time=False), {'HARD_TIMEOUT': 0.3}
+    )
+    chat = glb._chat
+    try:
+        asker, outcome = _ask(chat)
+        asker.join(PATIENCE)
+        assert not asker.is_alive(), 'the chat did not give up at its bound'
+        assert 'timed out' in str(outcome.error).lower(), outcome.error
+    finally:
+        record.release.set()
+        deadline = time.monotonic() + PATIENCE
+        while chat._attempts and time.monotonic() < deadline:
+            time.sleep(0.01)
+        glb.endGlobal()
+
+    assert chat._attempts == {}, 'an attempt whose close failed was never let go'
+    assert 'OpenAI Vision: closing a client failed: RuntimeError' in record.warned
+    assert not [line for line in record.warned if 'SENTINEL' in line or 'api.openai.com' in line], record.warned
