@@ -374,6 +374,63 @@ async def test_a_proxy_whose_listeners_cannot_bind_stops_the_boot(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# The service's start and stop with the server, and the settings that no longer apply
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('config', 'host', 'ports'),
+    [
+        ({}, '127.0.0.1', None),
+        ({'egress': {'enabled': True, 'host': '0.0.0.0', 'ports': {'http': 7480}}}, '0.0.0.0', {'http': 7480}),
+    ],
+)
+async def test_the_egress_service_starts_with_the_server_and_stops_on_shutdown(monkeypatch, config, host, ports):
+    """Started from the config's egress section (defaults: loopback, ports the system picks) and stopped on shutdown."""
+    built = MagicMock()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', built)
+    ts = _server(config=config)
+
+    ts.start_egress()
+
+    built.assert_called_once()
+    assert built.call_args.kwargs['host'] == host and built.call_args.kwargs['ports'] == ports
+    service = built.return_value
+    service.start.assert_called_once_with()
+    assert ts._egress is service
+
+    ts._egress_engines['1'] = MagicMock()
+    await ts.shutdown()
+    service.stop.assert_called_once_with()
+    assert ts._egress is None and ts._egress_engines == {}
+
+
+@pytest.mark.parametrize(
+    ('settings', 'named'),
+    [
+        ({'allow_private': True}, ['allow_private']),
+        ({'refused_ranges': ['10.0.0.0/8']}, ['refused_ranges']),
+        ({'allow_private': False, 'refused_ranges': []}, ['allow_private', 'refused_ranges']),
+        ({}, []),
+    ],
+)
+async def test_a_setting_of_the_removed_proxy_is_warned_of_by_name_at_start(monkeypatch, file_keyring, settings, named):
+    """An operator's old setting is said to no longer apply, never silently ignored; with none set, nothing is said."""
+    monkeypatch.setattr(ai.egress.service, 'EgressService', MagicMock())
+    warned: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.warning', warned.append)
+    ts = _server(config={'egress': settings})
+
+    ts.start_egress()
+
+    no_longer = [message for message in warned if 'no longer applies' in message]
+    assert len(no_longer) == len(named)
+    for setting, message in zip(named, no_longer):
+        assert f'"egress.{setting}"' in message
+    await ts.shutdown()
+
+
+# ---------------------------------------------------------------------------
 # The keyring: the OSS file unless one is registered
 # ---------------------------------------------------------------------------
 
