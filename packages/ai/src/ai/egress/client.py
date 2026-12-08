@@ -61,21 +61,12 @@ from .doors import MAX_FRAME, MAX_HELLO_FRAME, FrameError, decode_message, encod
 
 RUNTIMES = ('spawn', 'docker', 'k8s')
 
-#: The listeners an engine may reach (plan §2).
-LISTENERS = (
-    'http',
-    'doors',
-    'connect',
-    'grpc',
-    'postgres',
-    'mysql',
-    'mariadb',
-    'redis',
-    'bolt',
-    'mongo',
-    'clickhouse',
-    'iggy',
-)
+#: The listeners an engine may reach. ``doors`` is the only one: the other
+#: eleven were the removed proxy's, and the service has never written any of
+#: them (``service.LISTENERS``). The engine's C++ mirror of this list is gone
+#: with that proxy, so this list is read in one place only — the check below,
+#: that a task file's ``egress`` section names a listener the gateway knows.
+LISTENERS = ('doors',)
 
 
 class EgressConfigError(ValueError):
@@ -90,7 +81,9 @@ class EgressConfigError(ValueError):
 # (a node global being built, a listener's own loop, a scan) names the
 # explicit none, NO_BINDING.
 
-#: The binding part that names no request: engine-level work (the C++ twin is ``egress::NoBinding``).
+#: The binding part that names no request: engine-level work. A door's call
+#: must name a part, so none is spelled explicitly; the engine's credential
+#: fetch has no such constraint and LEAVES THE FIELD OUT instead.
 NO_BINDING = '-'
 
 

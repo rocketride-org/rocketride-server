@@ -35,40 +35,6 @@
 #include <mutex>
 
 namespace engine::store::filter::baseObjectStore {
-//-----------------------------------------------------------------
-/// @details
-///		Prepares a request for the proxy: the node's label and the
-///		engine's token in the proxy's headers, and the body's payload
-///		hash as the proxy takes it. Anything a signer would have
-///		written is removed, so no signature, session token or signing
-///		date leaves the node: the proxy writes them all
-///	@param[in]	request
-///		The request, as the SDK built it
-///	@returns
-///		true
-//-----------------------------------------------------------------
-bool ProxySigner::SignRequest(Aws::Http::HttpRequest &request) const {
-    request.DeleteHeader(Aws::Http::AUTHORIZATION_HEADER);
-    request.DeleteHeader(Aws::Http::AWS_SECURITY_TOKEN);
-    request.DeleteHeader(Aws::Http::AWS_DATE_HEADER);
-    request.SetHeaderValue(egress::CredentialHeader, m_label);
-    request.SetHeaderValue(egress::EngineHeader, m_token);
-
-    // The binding the request is made for, read as it is sent (R396): the
-    // one current on this thread, or the one a task carried from where it
-    // was submitted (BindingExecutor); NoBinding for engine-level work, so
-    // the request always names a binding part (it is hooked)
-    request.SetHeaderValue(egress::BindingHeader, egress::sentBinding());
-
-    // An aws-chunked body with a trailing checksum names its trailer; any
-    // other body is sent unhashed
-    request.SetHeaderValue(
-        "x-amz-content-sha256",
-        Text{request.HasHeader(Aws::Http::AWS_TRAILER_HEADER) ? UnsignedTrailer
-                                                              : UnsignedPayload});
-    return true;
-}
-
 
 
 //-----------------------------------------------------------------
