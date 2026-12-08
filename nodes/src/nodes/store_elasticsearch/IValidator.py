@@ -96,11 +96,12 @@ def check_elasticsearch(config: Mapping, on_connection: bool = False) -> None:
     cluster's URL is the connection's. Its index name must also start with a
     letter or a digit, and the warning gives the reason for each prefix it
     can be: Elasticsearch refuses a name starting with ``_`` or ``-``
-    outright, and a leading ``.`` is where it keeps its own hidden and system
-    indices and is deprecated for any other, so such a name may collide with
-    one or stop being accepted. This warning is where that is said: the node
-    sends to the index its config names, and nothing between it and the
-    cluster filters one.
+    outright, and reserves a leading ``.`` for its own hidden and system
+    indices, where a pipeline's documents have no business. What Elasticsearch
+    does with another dotted name has changed between versions, so the
+    warning says what the dot is for and leaves it there. This warning is
+    where that is said: the node sends to the index its config names, and
+    nothing between it and the cluster filters one.
 
     Args:
         config: The resolved node config (index; port on the self-managed branch).
@@ -114,8 +115,8 @@ def check_elasticsearch(config: Mapping, on_connection: bool = False) -> None:
     elif on_connection and not index.strip()[0].isalnum():
         warning(
             'Index name must start with a lowercase letter or a digit on Elastic Cloud: '
-            "Elasticsearch refuses a name starting with '_' or '-', and a leading '.' is where it "
-            'keeps its own indices and is deprecated for any other'
+            "Elasticsearch refuses a name starting with '_' or '-', and reserves a leading '.' for "
+            'its own hidden and system indices'
         )
     if on_connection:
         return
