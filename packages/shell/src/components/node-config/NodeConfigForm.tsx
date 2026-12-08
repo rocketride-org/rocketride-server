@@ -498,7 +498,7 @@ export default NodeConfigForm;
  * @returns The notice text.
  */
 function sealedNotice(lost: readonly string[]): string {
-	const sentence = 'This node had sealed settings from an earlier version; they are no longer read: set them in its credentials.';
+	const sentence = 'This node had sealed settings from an earlier version; they are no longer read: enter them again in the node, or choose a connection that holds them.';
 	return lost.length > 0 ? `${sentence} Settings: ${lost.join(', ')}.` : sentence;
 }
 

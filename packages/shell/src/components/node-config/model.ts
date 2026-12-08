@@ -523,6 +523,14 @@ const SEALED_BLOCK_KEY = 'secureParameters';
  * block) holds nothing or null there. An explicit empty string is the pipe's
  * own: only a non-empty value was ever sealed.
  *
+ * Only the ROOT block is read, where the server also reads the selected
+ * profile's block and a C++ node's `parameters` group. That is enough here:
+ * those two were written by the older encrypt into an older config shape,
+ * which the editor converts on open (its key under a profile or `parameters`
+ * is an unknown key, so the server's conversion runs and its notice, naming
+ * those settings, is shown then). Only a current-shape config reaches this
+ * form with a block, and in that shape the block sits at the root.
+ *
  * @param config - The node's config as the host hands it.
  * @param dotted - Declared dotted names (see {@link dottedNames}).
  * @returns null when nothing was lost (no block, or every listed setting has

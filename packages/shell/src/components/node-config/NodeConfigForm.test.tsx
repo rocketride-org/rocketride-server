@@ -179,7 +179,7 @@ test('a sealed block whose listed setting has no plain value shows a notice nami
 	const notice = sealedNoticeOf(form);
 	assert.ok(notice, 'no notice');
 	assert.equal(notice.variant, 'warning');
-	assert.match(notice.text, /had sealed settings from an earlier version; they are no longer read: set them in its credentials/);
+	assert.match(notice.text, /had sealed settings from an earlier version; they are no longer read: enter them again in the node, or choose a connection that holds them/);
 	assert.match(notice.text, /apikey/);
 	assert.doesNotMatch(notice.text, /host/);
 	assert.doesNotMatch(notice.text, /db\.acme\.io/);
