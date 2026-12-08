@@ -202,6 +202,16 @@ COOKIE_JARS = {'CookieJar', 'FileCookieJar', 'MozillaCookieJar', 'LWPCookieJar'}
 #: travels to whatever host the redirect names unless the node takes it off itself.
 CREDENTIAL_HEADERS = ('api-key', 'apikey', 'api_key', 'x-api', 'token', 'secret', 'x-auth', 'cookie', 'session')
 
+#: The ways ``requests`` sends without a session. Each builds a session for the one call, with the
+#: environment read and the default cookie policy, and throws it away -- so a node that reaches for
+#: one gets neither of the two rules a node's client follows, and gets no session to set them on.
+REQUESTS_VERBS = {'get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'request'}
+
+#: How a ``requests`` session is built. ``requests.session()`` is the lower-case factory the
+#: library still exports, and it returns the same class as ``requests.Session()`` -- so a rule that
+#: read only the capital would be answered by six characters.
+REQUESTS_SESSIONS = {'Session', 'session'}
+
 #: The caller's identity fields (plan 4.1 rule 7): who a call is for. Whatever a
 #: node persists by identity is keyed by the SERVER (self.state / self.files).
 IDENTITY_FIELDS = {'userId', 'teamId', 'orgId', 'address', 'controlId'}
@@ -560,10 +570,66 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
                     bound[name] = 'httpx-client'
                 elif module in HTTPX_MODULES and alias.name in HTTPX_CLIENTS:
                     bound[name] = 'httpx-client'
-                elif module == 'requests' and alias.name == 'Session':
+                elif module == 'requests' and alias.name in REQUESTS_SESSIONS:
                     bound[name] = 'requests-session'
+                elif module == 'requests' and alias.name in REQUESTS_VERBS:
+                    bound[name] = 'requests-verb'
                 else:
                     bound[name] = 'other'
+        elif isinstance(stmt, ast.ClassDef):
+            # class Ours(requests.Session) builds a session as surely as requests.Session does, and
+            # a rule that read only the library's own name would be answered by a subclass.
+            #
+            # The bases are resolved BEFORE the class's own name is bound, because a class may be
+            # named after what it extends: `class Session(Session)` is a subclass of the imported
+            # one, and binding the word first made the base resolve to the class being defined.
+            tag = 'other'
+            for base in stmt.bases:
+                if isinstance(base, ast.Name) and bound.get(base.id) == 'requests-session':
+                    tag = 'requests-session'
+                elif (
+                    isinstance(base, ast.Attribute)
+                    and base.attr in REQUESTS_SESSIONS
+                    # the same receiver test the call check uses, so the two cannot disagree
+                    and bound.get(module_receiver(base.value) or '') == 'requests-module'
+                ):
+                    tag = 'requests-session'
+            bound[stmt.name] = tag
+        else:
+            # Anything else that binds a name SHADOWS an import of that name, and the shadow is
+            # what the call site means: `from requests import get` beside a `def get(...)`, or a
+            # local assignment, is the node's own `get` -- reporting it would fail valid code.
+            shadowed = []
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                shadowed.append(stmt.name)
+            for target in write_targets(stmt):
+                shadowed.extend(assigned_names(target))
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                shadowed.extend(assigned_names(stmt.target))
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    if item.optional_vars is not None:
+                        shadowed.extend(assigned_names(item.optional_vars))
+            value = getattr(stmt, 'value', None)
+            for name in shadowed:
+                # The MODULE's own name survives any later binding of it, because the binding that
+                # matters is almost always an import guard:
+                #
+                #     try:
+                #         import requests
+                #     except ImportError:
+                #         requests = None
+                #
+                # These bindings are read last-wins in source order, and a handler's body comes
+                # last, so that one line used to say "this file's `requests` is not the library"
+                # and every call in the file went unreported.
+                if bound.get(name) in ('requests-module', 'httpx-module'):
+                    continue
+                # Nor does a binding shadow the name its own value reads: `session = session()`
+                # calls the imported one and then rebinds the word to what it returned.
+                if value is not None and any(isinstance(sub, ast.Name) and sub.id == name for sub in ast.walk(value)):
+                    continue
+                bound[name] = 'other'
     return bound
 
 
@@ -696,6 +762,42 @@ def assigned_value(stmt: ast.AST) -> Optional[ast.AST]:
     if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
         return stmt.value
     return None
+
+
+def module_receiver(expr: ast.AST) -> Optional[str]:
+    """The module name a receiver chain is rooted at, when the chain is nothing but names.
+
+    ``requests.get``, ``requests.api.get`` and ``requests.sessions.Session`` all name something the
+    library exports, so each is read as the module's. Anything else in the chain means the receiver
+    is no longer the module:
+
+    * a call -- ``requests.Session().get(...)`` is a method on a session the node BUILT, which is
+      the right thing to do and is already answered by the finding on the constructor;
+    * a subscript, which is a lookup in something the module happens to hold;
+    * ``__dict__``, which is the module's mapping rather than its API: ``requests.__dict__.get``
+      is a dictionary read, not a request.
+
+    Returns:
+        The root name, or None when the chain is not a plain one rooted at a name.
+    """
+    while isinstance(expr, ast.Attribute):
+        if expr.attr == '__dict__':
+            return None
+        expr = expr.value
+    return expr.id if isinstance(expr, ast.Name) else None
+
+
+def own_expressions(stmt: ast.stmt) -> Iterator[ast.AST]:
+    """Yield the expression nodes that belong to ``stmt`` itself, not to statements inside it.
+
+    Iterative, and stopping at each nested statement, so walking a chain of several hundred
+    ``elif``s costs what its own tests cost rather than the square of the chain.
+    """
+    todo = [sub for sub in ast.iter_child_nodes(stmt) if not isinstance(sub, (ast.stmt, ast.excepthandler))]
+    while todo:
+        current = todo.pop()
+        yield current
+        todo.extend(sub for sub in ast.iter_child_nodes(current) if not isinstance(sub, (ast.stmt, ast.excepthandler)))
 
 
 def own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
@@ -1924,6 +2026,8 @@ class FileLint:
                     return 'httpx'
                 if tag == 'requests-session':
                     return 'requests'
+                if tag == 'requests-verb':
+                    return 'sessionless'
                 # A wrapper nobody imported, built from a name of its own, is still that wrapper
                 if tag is None and target.id in HTTPX_WRAPPERS:
                     return 'httpx'
@@ -1931,12 +2035,20 @@ class FileLint:
             if isinstance(target, ast.Attribute):
                 if target.attr in HTTPX_WRAPPERS:
                     return 'httpx'
-                base = root_name(target.value)
+                # The receiver must be the module's own API: a chain of names rooted at it, and
+                # nothing else. Reading the left-most name instead made
+                # `requests.__dict__.get('Session')` a network call and gave
+                # `requests.Session().get(...)` a sessionless finding on top of the constructor's;
+                # requiring a bare name went too far the other way and dropped
+                # `requests.api.get(...)` and `requests.sessions.Session()`.
+                base = module_receiver(target.value)
                 tag = bound.get(base) if base else None
                 if tag == 'httpx-module' and target.attr in HTTPX_CLIENTS:
                     return 'httpx'
-                if tag == 'requests-module' and target.attr == 'Session':
+                if tag == 'requests-module' and target.attr in REQUESTS_SESSIONS:
                     return 'requests'
+                if tag == 'requests-module' and target.attr in REQUESTS_VERBS:
+                    return 'sessionless'
             return None
 
         def refusing_policy(call: ast.Call) -> bool:
@@ -2017,13 +2129,39 @@ class FileLint:
             bound = http_bindings(body, inherited)
             mappings = header_mappings(body, visible)
             for stmt in own_statements(body):
-                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    scope(stmt.body, bound if shares else inherited, mappings if shares else visible)
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    # A definition's own header runs where the definition stands: a decorator, a
+                    # default, an annotation, a base. A client built in one of those belongs to
+                    # this scope, and recursing straight into the body walked past it. One inside
+                    # an if or a try was read only by accident of the wide walk below, which
+                    # narrowing that walk takes away, so it is read deliberately here.
+                    for sub in own_expressions(stmt):
+                        if isinstance(sub, ast.Call):
+                            check(sub, builds(sub, bound), mappings)
+                    if isinstance(stmt, ast.ClassDef):
+                        scope(stmt.body, bound, mappings, shares=False)
+                    else:
+                        # A parameter shadows an import for the whole body: `def fetch(get, url)`
+                        # beside `from requests import get` means the caller's callback
+                        args = stmt.args
+                        taken = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+                        taken += [a for a in (args.vararg, args.kwarg) if a is not None]
+                        inner = {**(bound if shares else inherited), **{a.arg: 'other' for a in taken}}
+                        scope(stmt.body, inner, mappings if shares else visible)
                     continue
-                if isinstance(stmt, ast.ClassDef):
-                    scope(stmt.body, bound, mappings, shares=False)
-                    continue
-                for sub in ast.walk(stmt):
+                # The statement's OWN expressions. own_statements already yields the statements
+                # inside an if / try / with / for, so walking the whole subtree here reached a
+                # call in one of those twice and reported it twice
+                own = list(own_expressions(stmt))
+                # A handler's type belongs to the handler, not to the Try and not to its body, so
+                # nothing else reaches it: `except errors.get(httpx.Client()):` built a client
+                # that no pass over this file would have looked at
+                for handler in getattr(stmt, 'handlers', None) or []:
+                    # own_expressions yields the handler's type and what is under it, and stops at
+                    # its body, so this adds each node once -- appending the type as well would
+                    # bring back the double report this helper is here to prevent
+                    own.extend(own_expressions(handler))
+                for sub in own:
                     if isinstance(sub, ast.Call):
                         check(sub, builds(sub, bound), mappings)
 
@@ -2067,7 +2205,16 @@ class FileLint:
                     'http-client',
                     sub,
                     'a requests session built directly: use ai.common.utils.no_cookie_session(), which keeps no '
-                    'cookie through a redirect either, and set trust_env = False on it',
+                    'cookie through a redirect either and reads nothing from the environment',
+                )
+            elif kind == 'sessionless':
+                self.add(
+                    'http-client',
+                    sub,
+                    'a requests call with no session: requests builds one for this call alone, reading the '
+                    "engine's proxy and netrc and keeping a cookie through a redirect, and throws it away, so "
+                    'neither rule can be set on it; send through the session the control already holds '
+                    '(ai.common.utils.no_cookie_session)',
                 )
 
         scope(self.tree.body, {}, {})
@@ -2660,7 +2807,27 @@ def lint_node(node_dir: Path) -> List[Finding]:
         except SyntaxError as e:
             findings.append(Finding('syntax', rel, e.lineno or 0, f'cannot parse: {e.msg}'))
             continue
-        findings.extend(FileLint(path, rel, tree, params, providers).run())
+        except Exception as e:  # noqa: BLE001 - one file, not the run; see below
+            # Not only SyntaxError: an undecodable byte, a file that went away between the listing
+            # and the read, a parser that gives up on deeply nested source.
+            findings.append(Finding('unreadable', rel, 0, f'lint could not read this file: {type(e).__name__}'))
+            continue
+        lint = FileLint(path, rel, tree, params, providers)
+        try:
+            findings.extend(lint.run())
+        except Exception as e:  # noqa: BLE001 - one file must not take every other folder down
+            # A rule that raises is this file's finding, and the run carries on. A lint that dies
+            # on one file loses every other file's findings, which is the one failure a lint must
+            # not have: a chain of several hundred elifs raises RecursionError out of a rule that
+            # has nothing to do with it, and took the whole run with it.
+            #
+            # What the rules found BEFORE the failure is kept: those findings are as true as they
+            # were, and dropping them would let one rule's accident hide the other rules' work on
+            # the same file. Nothing is hidden either way -- the finding names the exception's
+            # type, and a run with any finding exits non-zero, so a mistake in a rule still fails
+            # a gate rather than going quiet.
+            findings.extend(lint.findings)
+            findings.append(Finding('unreadable', rel, 0, f'lint could not read this file: {type(e).__name__}'))
     return findings
 
 

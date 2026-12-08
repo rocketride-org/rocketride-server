@@ -72,18 +72,31 @@ def real_no_cookie_session() -> Callable[[], Any]:
 class _Handler(BaseHTTPRequestHandler):
     """``/login`` sets a cookie and redirects to ``/home``; every request's Cookie header is kept."""
 
-    seen: List[Tuple[str, Optional[str]]] = []
+    seen: List[Tuple] = []
+
+    #: Where ``/login`` sends the client. None keeps it on this server, by a relative Location;
+    #: a host name sends it to the same machine under a different name, which is what a redirect
+    #: across origins looks like from a cookie's and a credential's point of view.
+    target_host: Optional[str] = None
+    port: int = 0
+
+    #: Whether each record carries the Authorization header as a third element.
+    with_auth: bool = False
 
     def log_message(self, *args):
         """Keep the server's own logging out of the test output."""
 
     def do_GET(self):
         """Record what this request carried, then redirect or answer."""
-        type(self).seen.append((self.path, self.headers.get('Cookie')))
+        record = (self.path, self.headers.get('Cookie'))
+        if type(self).with_auth:
+            record += (self.headers.get('Authorization'),)
+        type(self).seen.append(record)
         if self.path == '/login':
             self.send_response(302)
             self.send_header('Set-Cookie', f'{COOKIE}; Path=/')
-            self.send_header('Location', '/home')
+            host = type(self).target_host
+            self.send_header('Location', f'http://{host}:{type(self).port}/home' if host else '/home')
         else:
             self.send_response(200)
         self.send_header('Content-Length', '0')
@@ -100,18 +113,31 @@ class _Server(ThreadingHTTPServer):
 
 
 @contextmanager
-def redirect_server() -> Iterator[Tuple[str, List[Tuple[str, Optional[str]]]]]:
+def redirect_server(target_host: Optional[str] = None, with_auth: bool = False) -> Iterator[Tuple[str, List[Tuple]]]:
     """Serve the redirect on 127.0.0.1; yield its base URL and the list of requests it was sent.
+
+    Args:
+        target_host: Where ``/login`` sends the client. The default keeps it on this server by a
+            relative ``Location``. A host name -- ``localhost`` for the same machine under another
+            name -- makes the hop cross origins, which is what a cookie and an ``Authorization``
+            header are actually scoped by.
+        with_auth: Whether each record carries the ``Authorization`` header as a third element.
+            Off by default, so a test reading only cookies keeps the shorter record.
 
     Yields:
         The base URL (``http://127.0.0.1:<port>``) and the record, which is appended to as the
-        server answers: one ``(path, cookie header or None)`` per request, in order.
+        server answers: one ``(path, cookie header or None)`` per request, in order, plus the
+        authorization header when ``with_auth`` is set.
     """
     _Handler.seen = []
+    _Handler.target_host = target_host
+    _Handler.with_auth = with_auth
     server = _Server(('127.0.0.1', 0), _Handler)
+    _Handler.port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield f'http://127.0.0.1:{server.server_address[1]}', _Handler.seen
     finally:
         server.shutdown()
         server.server_close()
+        _Handler.target_host, _Handler.with_auth = None, False

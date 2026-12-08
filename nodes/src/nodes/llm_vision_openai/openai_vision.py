@@ -238,5 +238,6 @@ class Chat(ChatBase):
                     continue
                 break
 
+        # Not chained: the sanitized sentence is the whole error, and no traceback shows the SDK's raw one
         user_friendly_error = self._format_user_error(str(last_error))
-        raise Exception(user_friendly_error) from last_error
+        raise Exception(user_friendly_error) from None

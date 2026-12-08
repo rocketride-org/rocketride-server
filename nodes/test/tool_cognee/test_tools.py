@@ -1129,11 +1129,16 @@ def test_the_dataset_override_is_off_unless_the_config_turns_it_on(connection, s
     glb.endGlobal()
 
 
-@pytest.mark.parametrize(
-    ('tool_name', 'args'),
-    [('remember', {'text': 'memory'}), ('recall', {'query': 'question'}), ('memory_status', {})],
-)
-def test_a_config_view_that_gives_none_widens_nothing(connection, monkeypatch, tool_name, args):
+@pytest.mark.parametrize('dataset', ['   ', '\t \n'])
+def test_a_dataset_blank_once_trimmed_fails_the_start(connection, dataset):
+    """Whitespace passes the schema's minLength but is no dataset: the node does not start, and builds no client."""
+    glb = _configured_global({'dataset': dataset})
+    with pytest.raises(ValueError, match='tool_cognee: dataset is required'):
+        glb.beginGlobal()
+    assert glb.client is None, 'a client was built for a node that did not start'
+
+
+def test_a_config_view_that_gives_none_widens_nothing(connection, monkeypatch):
     """A view that hands back None, as one the schema's default never filled would: no override, and no dataset at all."""
 
     class _NoneScope:
@@ -1152,16 +1157,12 @@ def test_a_config_view_that_gives_none_widens_nothing(connection, monkeypatch, t
     real = IGlobal.config
     monkeypatch.setattr(IGlobal, 'config', property(lambda self: _NoneScope(real.fget(self))))
     glb = _configured_global({'dataset': 'team', 'allow_dataset_override': True})
-    glb.beginGlobal()
-    assert (glb.dataset, glb.allow_dataset_override) == ('', False)
 
-    # No configured dataset: every call is refused rather than widened to the server's default
-    inst = IInstance()
-    inst.IGlobal = glb
-    inst._settings = types.SimpleNamespace(**_CALL_DEFAULTS)
+    # No configured dataset: the node does not start rather than widen every call to the server's default
     with pytest.raises(ValueError, match='tool_cognee: dataset is required'):
-        getattr(inst, tool_name)(args)
-    glb.endGlobal()
+        glb.beginGlobal()
+    assert (glb.dataset, glb.allow_dataset_override) == ('', False)
+    assert glb.client is None
 
 
 def test_ending_the_control_closes_its_client(connection):

@@ -74,17 +74,20 @@ class Chat(ChatBase):
         # async client the SDK takes for async calls is built the same way, and closed with it
         from ai.common.utils import no_cookies
 
-        self._http_client = DefaultHttpxClient(
-            trust_env=False, cookies=no_cookies(), verify=ssl.create_default_context()
-        )
-        self._http_async_client = DefaultAsyncHttpxClient(
-            trust_env=False, cookies=no_cookies(), verify=ssl.create_default_context()
-        )
-
-        # Get the llm: one for every call, each request binds its model,
-        # max_tokens, temperature and reasoning effort. A chat that fails to
-        # build closes its clients: the engine calls no endGlobal after a failed start
+        # Every client is built inside the try: a chat that fails to build closes the
+        # clients it built, as the engine calls no endGlobal after a failed start
+        self._http_client = None
+        self._http_async_client = None
         try:
+            self._http_client = DefaultHttpxClient(
+                trust_env=False, cookies=no_cookies(), verify=ssl.create_default_context()
+            )
+            self._http_async_client = DefaultAsyncHttpxClient(
+                trust_env=False, cookies=no_cookies(), verify=ssl.create_default_context()
+            )
+
+            # Get the llm: one for every call, each request binds its model,
+            # max_tokens, temperature and reasoning effort
             self._llm = ChatOpenAI(
                 model=UNBOUND_MODEL,
                 base_url=serverbase,
@@ -101,7 +104,9 @@ class Chat(ChatBase):
 
     def close(self) -> None:
         """Close the chat's own HTTP clients, and nothing another chat shares."""
-        self._http_client.close()
+        # A start that failed may have built neither client
+        if self._http_client is not None:
+            self._http_client.close()
         close_async_client(self._http_async_client)
 
     def call_kwargs(self) -> Dict[str, Any]:

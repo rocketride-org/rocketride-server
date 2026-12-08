@@ -199,3 +199,33 @@ def test_a_chat_that_fails_to_build_closes_its_client(environment, monkeypatch):
 
     assert len(opened) == 2 and isinstance(opened[0], httpx.Client) and isinstance(opened[1], httpx.AsyncClient)
     assert opened[0].is_closed and opened[1].is_closed
+
+
+def test_a_chat_whose_async_client_fails_to_build_closes_its_sync_client(environment, monkeypatch):
+    """The async client fails after the sync one exists: no endGlobal follows, so the chat closes the sync client."""
+    import httpx
+    import openai
+
+    opened = []
+    real = openai.DefaultHttpxClient
+
+    def opening(*args, **kwargs):
+        client = real(*args, **kwargs)
+        opened.append(client)
+        return client
+
+    def refusing(*_args, **_kwargs):
+        raise ValueError('the async client could not be built')
+
+    monkeypatch.setattr(openai, 'DefaultHttpxClient', opening)
+    monkeypatch.setattr(openai, 'DefaultAsyncHttpxClient', refusing)
+    spec = importlib.util.spec_from_file_location('_llm_ollama_half_built_async_test', _MOD_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    view = resolveConfig(rocketlib.getServiceSchema('llm_ollama'), {})
+
+    with pytest.raises(ValueError, match='async client could not be built'):
+        module.Chat('llm_ollama', view, {})
+
+    assert len(opened) == 1 and isinstance(opened[0], httpx.Client)
+    assert opened[0].is_closed, 'the failed start left its client open'

@@ -92,7 +92,24 @@ def test_a_failed_close_is_logged_not_raised(monkeypatch):
 
     close_async_client(_Failing())
 
-    assert logged == ['Closing an async HTTP client failed: RuntimeError: Event loop is closed']
+    assert logged == ['Closing an async HTTP client failed: RuntimeError']
+
+
+def test_a_failed_close_logs_the_errors_type_and_none_of_its_text(monkeypatch):
+    """The error's text can be a provider's: the log names its type, and no host, URL, key or token of it."""
+    logged = []
+    monkeypatch.setattr(async_close, 'warning', logged.append)
+
+    class _Failing:
+        async def aclose(self):
+            raise ConnectionError(
+                'closing https://api.example.com/v1?token=tok3nVALUE9 failed for key sk-abc***xyz'  # gitleaks:allow
+            )
+
+    close_async_client(_Failing())
+
+    assert logged == ['Closing an async HTTP client failed: ConnectionError']
+    assert not [part for part in ('api.example.com', 'tok3nVALUE9', 'abc***xyz') if part in logged[0]], logged[0]
 
 
 def test_none_is_nothing_to_close():

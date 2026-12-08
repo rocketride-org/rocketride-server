@@ -33,6 +33,7 @@ and response normalisation. All tool methods in IInstance call through here.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from typing import Any, Callable
 from email.utils import parsedate_to_datetime
@@ -48,6 +49,8 @@ import time
 import jwt
 import requests
 from tenacity import RetryCallState, Retrying, retry_if_exception_type, stop_after_attempt, wait_exponential
+
+from ai.common.utils import no_cookie_session
 
 from .graphql_guard import mutation_refusal
 
@@ -213,9 +216,20 @@ def _auth_headers(token: str) -> dict:
     return {'Authorization': f'Bearer {token}', **_API_HEADERS}
 
 
-def _send(token: str, method: str, path: str, **kwargs) -> requests.Response:
-    """Send one request to GitHub with ``token`` as its bearer."""
-    return requests.request(method, BASE_URL + path, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
+def _send(token: str, method: str, path: str, session=None, **kwargs) -> requests.Response:
+    """Send one request to GitHub with ``token`` as its bearer, through ``session``.
+
+    A call with no session went through ``requests.request``, which builds a session for that one
+    request with the environment read and the default cookie policy, and throws it away -- so the
+    engine's proxy decided where a token went, and a redirect's cookie travelled with it. There is
+    nowhere to set either rule on a session that exists for one call, so the caller's own session
+    is passed in; where there is no caller (reading a connection's config, say) one is built for
+    the call by the shared helper, which holds both rules, and closed again.
+    """
+    if session is not None:
+        return session.request(method, BASE_URL + path, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
+    with closing(no_cookie_session()) as own:
+        return own.request(method, BASE_URL + path, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
 
 
 def load_app_private_key(pem_text: str):
@@ -241,20 +255,23 @@ def sign_app_jwt(app_id: str, private_key_pem: str) -> str:
     return jwt.encode(claims, key, algorithm='RS256')
 
 
-def mint_installation_token(app_id: str, private_key_pem: str, installation_id: str) -> tuple[str, float]:
+def mint_installation_token(app_id: str, private_key_pem: str, installation_id: str, session=None) -> tuple[str, float]:
     """Mint a short-lived GitHub App installation token.
 
     POSTs to ``/app/installations/{installation_id}/access_tokens`` authenticated
     with a freshly-signed App JWT. Returns ``(token, expiry_epoch_seconds)``.
+
+    The App JWT this sends is a credential, so it goes through ``session``: the caller's own where
+    there is a caller, and one the shared helper builds for this call where there is not.
     """
     jwt_token = sign_app_jwt(app_id, private_key_pem)
-    headers = _auth_headers(jwt_token)
     try:
-        resp = requests.request(
+        # _send builds the same bearer headers this used to build for itself
+        resp = _send(
+            jwt_token,
             'POST',
-            f'{BASE_URL}/app/installations/{installation_id}/access_tokens',
-            headers=headers,
-            auth=_Bearer(jwt_token),
+            f'/app/installations/{installation_id}/access_tokens',
+            session,
             timeout=DEFAULT_TIMEOUT,
         )
     except requests.RequestException as exc:
@@ -290,21 +307,23 @@ def mint_installation_token(app_id: str, private_key_pem: str, installation_id: 
     return token, expiry
 
 
-def find_repo_installation(app_id: str, private_key_pem: str, repo: str) -> str:
+def find_repo_installation(app_id: str, private_key_pem: str, repo: str, session=None) -> str:
     """Return the ID of the App's installation on ``repo`` (``GET /repos/{repo}/installation``, App JWT).
 
     ``repo`` must already be a valid ``owner/repo``. Raises ``CredentialError`` naming the
     repository when the App is not installed there (404), GitHub refuses the JWT, the
     answer is not an installation, or GitHub cannot be reached. The message never holds the
     JWT or the response text.
+
+    The App JWT goes through ``session``, as every credential this node sends does.
     """
     jwt_token = sign_app_jwt(app_id, private_key_pem)
     try:
-        resp = requests.request(
+        resp = _send(
+            jwt_token,
             'GET',
-            BASE_URL + _checked_path(f'/repos/{repo}/installation'),
-            headers=_auth_headers(jwt_token),
-            auth=_Bearer(jwt_token),
+            _checked_path(f'/repos/{repo}/installation'),
+            session,
             timeout=DEFAULT_TIMEOUT,
         )
     except requests.RequestException:
@@ -342,13 +361,15 @@ def call(
     *,
     params: dict | None = None,
     body: dict | None = None,
+    session=None,
 ) -> Any:
     """Make an authenticated GitHub API call and return the parsed JSON body.
 
     Raises ``ValueError`` with a human-readable message on HTTP errors.
-    Returns an empty dict for 204 No Content responses.
+    Returns an empty dict for 204 No Content responses. ``session`` is the caller's own, which
+    reads nothing from the environment and keeps no cookie through a redirect.
     """
-    resp = _exchange(token, method, path, params=params, body=body)
+    resp = _exchange(token, method, path, params=params, body=body, session=session)
     if resp.status_code == 204:
         return {}
     try:
@@ -368,6 +389,7 @@ def _exchange(
     *,
     params: dict | None = None,
     body: dict | None = None,
+    session=None,
 ) -> requests.Response:
     """Send one authenticated request with the node's retry policy and return a 2xx response.
 
@@ -383,6 +405,7 @@ def _exchange(
                 token,
                 method.upper(),
                 checked,
+                session,
                 params={k: v for k, v in (params or {}).items() if v is not None},
                 json=body,
                 timeout=DEFAULT_TIMEOUT,
@@ -781,13 +804,16 @@ class Handed:
 
     It also carries the caller's ``redactor``, since this is the object every client
     function is already given: the compiled patterns then belong to one control and are
-    dropped with it, rather than living in module scope for the process.
+    dropped with it, rather than living in module scope for the process. The caller's
+    ``session`` rides here for the same reason -- it is the one object every request already
+    has in hand, so no signature between here and the send has to grow one.
     """
 
-    def __init__(self, credential: Credential, redactor: Redactor | None = None) -> None:
+    def __init__(self, credential: Credential, redactor: Redactor | None = None, session=None) -> None:
         self._credential = credential
         self.tokens: list[str] = []
         self.redactor = redactor
+        self.session = session
 
     @classmethod
     def of(cls, credential: Credential | Handed) -> Handed:
@@ -844,7 +870,7 @@ def request_with_backoff(
     while True:
         token = credential() if callable(credential) else credential
         try:
-            resp = _send(token, method.upper(), path, **kwargs)
+            resp = _send(token, method.upper(), path, getattr(credential, 'session', None), **kwargs)
             content = _read_body(resp, max_bytes)
         except requests.RequestException:
             raise ValueError('GitHub request failed') from None

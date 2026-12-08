@@ -44,13 +44,20 @@ def cookies_refused() -> DefaultCookiePolicy:
 
 def no_cookie_session() -> Any:
     """
-    A ``requests`` session that keeps no cookie, inside a redirect chain as well as across calls.
+    A ``requests`` session that keeps no cookie and reads nothing from the environment.
 
     The policy on a session's own store is not enough: ``requests`` prepares each request with a
     cookie store of its own, built with the default policy, and a redirect's ``Set-Cookie`` is
     extracted into THAT store and sent to the redirect's target -- the session's store stays empty,
     so nothing is kept for a later call, but the hop carries it. Every store this session makes
     refuses, so no hop does.
+
+    It also sets ``trust_env = False``, rather than leaving that to each caller. Both halves are
+    this module's subject, and its httpx side has always forced both: every client
+    :func:`clients_ignore_the_environment` hands back carries ``trust_env=False`` and a refusing
+    cookie store. A helper that quietly did one of the two was the shape that produced this defect
+    twice -- seven sessions set the environment half by hand and none of them covered the redirect.
+    A caller may still set it again; setting it to False twice is setting it once.
 
     Returns:
         The session, for a caller to hold and close as it would any other.
@@ -71,6 +78,7 @@ def no_cookie_session() -> Any:
 
     session = _NoCookies()
     session.cookies.set_policy(cookies_refused())
+    session.trust_env = False
     return session
 
 
