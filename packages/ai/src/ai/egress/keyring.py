@@ -69,6 +69,7 @@ from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
+    Callable,
     Dict,
     Iterable,
     List,
@@ -464,6 +465,14 @@ class StoredRow(CreatedRow, Protocol):
         ...
 
 
+#: A check an update is held to inside the keyring's own write (``rrext_credentials`` ``update``): called with the
+#: row as it will be stored (its fields, scopes and status after the change, the scopes after a scope edit) and a
+#: reader of the secret fields it will hold (a rotation's new ones, else those it keeps), which opens the secret only
+#: when the check asks. It raises to refuse the update, and the store then writes nothing. What a form saw when it
+#: loaded may be stale by the time it saves; this sees what the write is about to keep.
+RowCheck = Callable[[StoredRow, Callable[[], Dict[str, str]]], None]
+
+
 @runtime_checkable
 class KeyringAdmin(Protocol):
     """
@@ -546,6 +555,7 @@ class KeyringAdmin(Protocol):
         status: Optional[str] = None,
         scope_edit: Optional[ScopeEdit] = None,
         key_guard: Optional[KeyGuard] = None,
+        row_check: Optional[RowCheck] = None,
     ) -> StoredRow:
         """
         Change a row. Each argument left as None keeps its value.
@@ -578,6 +588,12 @@ class KeyringAdmin(Protocol):
                 written. Never given with ``origin``: the guard reads where
                 the key goes with the origin the row was saved with, so a
                 store refuses the two together (``ValueError``).
+            row_check: A check of the row as this write will store it
+                (:data:`RowCheck`), called inside this same write after the
+                change is applied (fields, scopes, a scope edit, a new
+                secret) and before anything is written: the row it would
+                keep, and a reader of the secret fields it would hold. What
+                it raises is raised as it came, and nothing is written.
 
         Returns:
             The row as it is now.
