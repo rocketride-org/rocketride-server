@@ -33,6 +33,7 @@
 
 import type { CredentialBinding, RocketRideClient, ServiceSummary, ValidationResult } from 'rocketride';
 
+import { PER_CALL_SCOPE } from '../../../tools/pipelines/authRequired';
 import { getSourceComponents, type PipelineComponent } from '../../../tools/pipelines/utils/parse';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { ERRORS_MAX_CHARS, SAVE_CLIP_HINT } from './appCheck';
@@ -62,16 +63,18 @@ function entryText(entry: { message: string; id?: string }): string {
 
 /**
  * A node validate found with no connection it may use, as an error line: unbound (none chosen or none
- * usable) or insufficient (the chosen one lacks scopes the node needs). Null for a node that is bound or
- * was not looked up.
+ * usable) or insufficient (the chosen one does not allow what the node needs). Null for a node that is
+ * bound or was not looked up. The binding's `missing` is what the connection lacks only when it names the
+ * connection; without `connection` it is everything the node needs, so the line says "needs", never "lacks".
  */
 function credentialText(binding: CredentialBinding): string | null {
 	const node = `${binding.id} (${binding.provider})`;
 	if (binding.status === 'unbound') return `${node}: no connection it may use${binding.message ? ` (${binding.message})` : ''}; choose a connection in Agent Connections`;
 	if (binding.status === 'insufficient') {
-		const chosen = binding.connection ? `its connection ${binding.connection.name}` : 'its connection';
-		const missing = binding.missing?.length ? binding.missing.join(', ') : 'what it needs';
-		return `${node}: ${chosen} lacks ${missing}; choose a connection in Agent Connections`;
+		// The per-call mark is no name to show (any target its connection lists), as nodeLine leaves it out
+		const scopes = (binding.missing ?? []).filter((scope) => scope !== PER_CALL_SCOPE).join(', ');
+		if (binding.connection) return `${node}: its connection ${binding.connection.name} lacks ${scopes || 'what it needs'}; choose a connection in Agent Connections`;
+		return `${node}: its connection does not allow everything it needs${scopes ? ` (it needs ${scopes})` : ''}; choose a connection in Agent Connections`;
 	}
 	return null;
 }

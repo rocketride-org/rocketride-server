@@ -71,10 +71,29 @@ export interface MissingCredential {
     type: string;
     /** Why it cannot run, in words a person reads (no connection chosen, needs additional access, ...). */
     reason: string;
-    /** For a connection that does not allow enough: the scope names and targets it is missing. */
+    /**
+     * The scope names and targets the node needs. Beside `credentialId`: what
+     * that connection is missing. Without it: everything the node needs, read
+     * from the pipeline, never anything of a connection. A per-call node's can
+     * hold `/per-call`: a marker for any target its connection lists, never a
+     * name to allow (`allow` refuses it); for a connection the person can view
+     * that lists no target it is the whole list, and the connection must list
+     * a target, or another be chosen.
+     */
     scopes?: string[];
-    /** For a connection that does not allow enough: that connection's id. */
+    /**
+     * For a connection that does not allow enough: that connection's id.
+     * Absent when the connection chosen for the node is not one the person
+     * can view (their credentials `list` does not show it, or the run is
+     * another person's), and on every other reason.
+     */
     credentialId?: string;
+    /**
+     * The node's sentence, as the refusal's message words it (the node id, its
+     * type and what it lacks, such as `"db_1" (postgres: ...)`). Absent from an
+     * older server.
+     */
+    text?: string;
 }
 /**
  * The Settings section of the Agent Connections group's landing: where a
@@ -4209,8 +4228,11 @@ export interface CredentialBinding {
     type: string;
     /**
      * `bound`: a connection is chosen and allows what the node asks for.
-     * `insufficient`: one is chosen but lacks `missing`. `unbound`: none is
-     * usable (`reason`). `unchecked`: not looked up (`reason`).
+     * `insufficient`: one is chosen but does not allow all the node needs
+     * (`missing`); a connection the caller cannot view that lists no target
+     * for a per-call node is reported so too. `unbound`: none is usable
+     * (`reason`; `lists_no_target` only for a connection the caller can
+     * view). `unchecked`: not looked up (`reason`).
      */
     status: "bound" | "unbound" | "insufficient" | "unchecked";
     /** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
@@ -4220,7 +4242,7 @@ export interface CredentialBinding {
         id: string;
         name: string;
     };
-    /** The scopes the node needs beyond the connection's: present when insufficient. */
+    /** What the node still needs: what its connection lacks when the connection is named (`connection` present), otherwise everything the node needs. Present when insufficient. */
     missing?: string[];
     /** Why: present when unbound or unchecked. */
     reason?: CredentialBindingReason;
@@ -8109,7 +8131,7 @@ export declare class RocketRideClient extends DAPClient {
      *   unconditionally.
      * @throws CommandException if the file does not exist or the delete fails;
      *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
-     *   or gone (this request deleted nothing)
+     *   or gone (the refused attempt deleted nothing)
      */
     fsDelete(path: string, options?: {
         ifVersion?: string;
@@ -8460,8 +8482,9 @@ export declare class RocketRideClient extends DAPClient {
      * @param options - `ifVersion`: see {@link fsWriteJsonVersioned}
      * @throws CommandException when the write fails; `code` is
      *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
-     *   (this request wrote nothing; an earlier request whose answer was lost
-     *   may already have written the file)
+     *   (the refused attempt wrote nothing; an earlier request whose answer
+     *   was lost, or on S3 an earlier attempt of the same call, may already
+     *   have stored the bytes, and another writer may since have replaced them)
      */
     fsWriteJson(path: string, obj: any, options?: {
         ifVersion?: string | null;
@@ -8489,8 +8512,9 @@ export declare class RocketRideClient extends DAPClient {
      *     conditional; a caller that must not overwrite reads before writing.
      * @throws CommandException when the write fails; `code` is
      *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
-     *   (this request wrote nothing; an earlier request whose answer was lost
-     *   may already have written the file)
+     *   (the refused attempt wrote nothing; an earlier request whose answer
+     *   was lost, or on S3 an earlier attempt of the same call, may already
+     *   have stored the bytes, and another writer may since have replaced them)
      */
     fsWriteJsonVersioned(path: string, obj: any, options?: {
         ifVersion?: string | null;
