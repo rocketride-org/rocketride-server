@@ -3767,3 +3767,139 @@ def test_every_catalog_node_is_clean(node):
         + SESSIONS_WITH_THEIR_OWN_POLICY.get(node.name, [])
     )
     assert [f'{f.path}: {f.rule}' for f in findings] == expected, '\n'.join(str(f) for f in findings)
+
+
+# =============================================================================
+# outbound-client: warns, never counted, until every node takes ai.common.utils.outbound
+# =============================================================================
+
+_OWN_CLIENT_SETTINGS = """
+import ssl
+
+import certifi
+import httpx
+
+from ai.common.utils import no_cookies
+
+
+class IGlobal:
+    def beginGlobal(self):
+        self.client = httpx.Client(
+            trust_env=False, verify=ssl.create_default_context(cafile=certifi.where()), cookies=no_cookies()
+        )
+
+    def endGlobal(self):
+        self.client.close()
+"""
+
+
+def test_a_clients_own_environment_and_roots_warn_and_are_not_counted(tmp_path):
+    node = write_node(tmp_path, {'IGlobal.py': _OWN_CLIENT_SETTINGS})
+    warnings = []
+    # Not among the findings a caller counts
+    assert 'outbound-client' not in rules(node)
+    LINT.lint_node(node, warnings)
+    assert sorted((f.rule, f.line, f.message.split(' in node code')[0]) for f in warnings) == [
+        ('outbound-client', 13, 'certifi.where()'),
+        ('outbound-client', 13, 'ssl.create_default_context()'),
+        ('outbound-client', 13, 'trust_env='),
+        ('outbound-client', 13, 'verify='),
+    ]
+    assert all('ai.common.utils.outbound' in f.message for f in warnings)
+
+
+def test_a_run_with_only_warnings_passes_and_says_them(tmp_path, monkeypatch, capsys):
+    node = write_node(tmp_path, {'IGlobal.py': _OWN_CLIENT_SETTINGS})
+    monkeypatch.setattr(LINT.sys, 'argv', ['lint-node-code.py', str(node)])
+    with pytest.raises(SystemExit) as ended:
+        LINT.main()
+    out = capsys.readouterr().out
+    assert ended.value.code == 0
+    assert out.count('warning: ') == 4 and '0 finding(s), 4 warning(s)' in out
+
+
+def test_a_client_given_the_outbound_helpers_settings_reads_no_environment(tmp_path):
+    """httpx_kwargs() always carries trust_env=False: a client built with it passes http-client and warns of nothing."""
+    source = """
+import httpx
+
+from ai.common.utils import no_cookies
+from ai.common.utils.outbound import httpx_kwargs
+
+
+class IGlobal:
+    def beginGlobal(self):
+        self.client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
+        self.other = httpx.AsyncClient(**httpx_kwargs(system_store=True), cookies=no_cookies())
+
+    def endGlobal(self):
+        self.client.close()
+        self.other = None
+"""
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    warnings = []
+    assert LINT.lint_node(node, warnings) == [] and warnings == []
+
+
+def test_a_client_given_some_other_mapping_still_needs_trust_env_false(tmp_path):
+    source = """
+import httpx
+
+from ai.common.utils import no_cookies
+
+
+class IGlobal:
+    def beginGlobal(self):
+        self.client = httpx.Client(**self.settings(), cookies=no_cookies())
+
+    def endGlobal(self):
+        self.client.close()
+"""
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    assert rules(node) == ['http-client']
+
+
+def test_a_nodes_own_function_named_like_the_helper_does_not_satisfy_http_client(tmp_path):
+    """Only ai.common.utils.outbound's httpx_kwargs carries trust_env=False; a local function of that name is not it."""
+    source = """
+import httpx
+
+from ai.common.utils import no_cookies
+
+
+def httpx_kwargs():
+    return {}
+
+
+class IGlobal:
+    def beginGlobal(self):
+        self.client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
+
+    def endGlobal(self):
+        self.client.close()
+"""
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    assert rules(node) == ['http-client']
+
+
+def test_a_clients_verify_or_trust_env_set_as_an_attribute_warns(tmp_path):
+    source = """
+import requests
+
+
+class IGlobal:
+    def beginGlobal(self):
+        self.session = requests.Session()
+        self.session.trust_env = False
+        self.session.verify = '/etc/ssl/corp.pem'
+
+    def endGlobal(self):
+        self.session.close()
+"""
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    warnings = []
+    LINT.lint_node(node, warnings)
+    assert sorted((f.rule, f.message.split(' in node code')[0]) for f in warnings) == [
+        ('outbound-client', '.trust_env ='),
+        ('outbound-client', '.verify ='),
+    ]
