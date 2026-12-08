@@ -107,17 +107,38 @@ def _headers(cfg, bearer: str) -> Optional[Dict[str, str]]:
     return headers
 
 
-def _open_http() -> httpx.Client:
+#: Headers the node itself adds to a request, beside the configured ones: never sent off the endpoint's origin
+_SESSION_HEADERS = ('Authorization', 'Mcp-Session-Id')
+
+#: A URL's origin (scheme, host, port), as the SSE transport compares its message URL with its stream's
+_origin = McpSseClient._origin
+
+
+def _open_http(endpoint: str, headers: Optional[Dict[str, str]]) -> httpx.Client:
     """The pooled HTTP client every MCP session of one caller uses over HTTP, built once and closed by endGlobal.
 
     It behaves as the urllib requests it replaces did, except that it reuses
-    connections: it reads nothing from the environment (no proxy), trusts what
-    the platform's default TLS context trusts, follows redirects, asks for no
-    compression (an SSE stream arrives as it is sent), keeps no cookie from
-    one request for the next, and sets no connection limit, so an open SSE
-    stream never makes another request wait for a connection. Each request
-    still carries its own headers and timeout.
+    connections: it reads nothing from the environment (no proxy, no
+    ``.netrc``), verifies TLS against the system's certificate store (so a
+    self-hosted server behind a private CA keeps working), follows redirects,
+    asks for no compression (an SSE stream arrives as it is sent), keeps no
+    cookie from one request for the next, and sets no connection limit, so an
+    open SSE stream never makes another request wait for a connection. Each
+    request still carries its own headers and timeout.
+
+    The node sends only to ``endpoint``'s origin (an SSE message URL on another
+    is refused), so a request to any other origin is a redirect's: it leaves
+    without the configured headers, the bearer token and the session id.
     """
+    origin = _origin(endpoint)
+    private = (*(headers or {}), *_SESSION_HEADERS)
+
+    def keep_private_headers_home(request: httpx.Request) -> None:
+        """Take the node's own headers off a request bound for another origin."""
+        if _origin(str(request.url)) != origin:
+            for name in private:
+                request.headers.pop(name, None)
+
     return httpx.Client(
         trust_env=False,
         verify=ssl.create_default_context(),
@@ -125,6 +146,7 @@ def _open_http() -> httpx.Client:
         headers={'Accept-Encoding': 'identity'},
         cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
         limits=httpx.Limits(max_connections=None, max_keepalive_connections=20),
+        event_hooks={'request': [keep_private_headers_home]},
     )
 
 
@@ -165,7 +187,7 @@ class IGlobal(IGlobalBase):
                 self._client_args = {key: endpoint, 'headers': headers}
 
                 # The one pooled HTTP client every session of this caller borrows
-                self._http = _open_http()
+                self._http = _open_http(endpoint, headers)
 
             # Step 3: how long a remote session stays its caller's, and the name it
             # is kept under in the caller's state: the endpoint and every header,
