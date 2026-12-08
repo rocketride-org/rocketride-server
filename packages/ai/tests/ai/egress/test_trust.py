@@ -33,6 +33,7 @@ every one of those names, and add them beside their own roots.
 
 import asyncio
 import datetime
+import hashlib
 import logging
 import os
 import re
@@ -65,6 +66,7 @@ DOCUMENTED_LEGACY = (
     'AWS_CA_BUNDLE',
     'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
 )
+EVERY_NAME = ('RR_EGRESS_CA_BUNDLE', *DOCUMENTED_LEGACY)
 
 
 def test_the_loader_reads_every_documented_name():
@@ -263,6 +265,91 @@ def test_a_directory_with_no_certificate_is_refused_as_a_file_is(tmp_path, caplo
 
 
 # ==== What each relay trusts ==========================================================
+
+
+def test_without_a_bundle_the_verified_context_trusts_no_private_ca(pki):
+    _, leaf = pki
+    assert not _verifies(verified_context(OperatorRoots()), leaf)
+
+
+@pytest.mark.parametrize('name', EVERY_NAME)
+def test_a_bundle_never_removes_a_root(pki, name):
+    # Every root trusted without the variable is trusted with it: the bundle is only added
+    # by each certificate's DER, never its subject: two CAs may share one, and a lost one would hide behind
+    # the other
+    ca, _ = pki
+    roots = operator_roots({name: str(ca)})
+    before = _ders(verified_context(OperatorRoots()))
+    after = _ders(verified_context(roots))
+    assert before <= after and after - before == {_der(ca)}
+
+
+def _subject_hash(pem_path: Path) -> str:
+    """
+    OpenSSL's subject hash of a certificate (``openssl x509 -hash``): the name a ``capath`` directory files it under.
+
+    SHA-1 of the canonical subject (each value in lower case, its spaces
+    collapsed, as a UTF8String; the RDN sets without the outer SEQUENCE), its
+    first four bytes read little-endian.
+    """
+    subject = x509.load_pem_x509_certificate(pem_path.read_bytes()).subject
+    canonical = x509.Name([x509.NameAttribute(a.oid, ' '.join(str(a.value).lower().split())) for a in subject])
+    der = canonical.public_bytes()
+    body = der[2:] if der[1] < 0x80 else der[2 + (der[1] & 0x7F) :]
+    return '%08x' % int.from_bytes(hashlib.sha1(body).digest()[:4], 'little')
+
+
+def test_a_bundle_never_removes_a_system_root_held_only_in_a_capath(pki, tmp_path, monkeypatch):
+    """
+    A root in the system's CA directory is not listed until a handshake uses it.
+
+    So the DER sets above cannot see one go missing. Here the system's
+    ``capath`` holds a root under its subject hash alone, and a leaf it signed
+    verifies by handshake, without a bundle and with the operator's.
+    """
+    ca, _ = pki
+    system_ca, system_leaf = _pki(tmp_path, 'system')
+    capath = tmp_path / 'system-capath'
+    capath.mkdir()
+    (capath / f'{_subject_hash(system_ca)}.0').write_bytes(system_ca.read_bytes())
+    paths = ssl.get_default_verify_paths()
+    monkeypatch.setattr(
+        ssl, 'get_default_verify_paths', lambda: paths._replace(openssl_cafile='', openssl_capath=str(capath))
+    )
+    # the premise: a capath root is not listed before it is used
+    assert _der(system_ca) not in _ders(verified_context(OperatorRoots()))
+    roots = operator_roots({OPERATOR_BUNDLE: str(ca)})
+    assert _verifies(verified_context(OperatorRoots()), system_leaf), 'no bundle'
+    assert _verifies(verified_context(roots), system_leaf), 'the operator bundle beside it'
+
+
+def test_the_system_contexts_verify_with_the_runtimes_default_flags(monkeypatch):
+    """
+    A context built from a bare SSLContext would miss the default's flags.
+
+    Python 3.13's ssl.create_default_context sets VERIFY_X509_STRICT and
+    VERIFY_X509_PARTIAL_CHAIN, which a bare context lacks. The verified
+    context (the doors' and the login lane's) takes whatever flags the factory gives; a factory
+    setting VERIFY_X509_STRICT here stands in for 3.13 on any version.
+    """
+    from ai.egress import trust
+
+    real = ssl.create_default_context
+
+    def strict_factory(*args, **kwargs):
+        context = real(*args, **kwargs)
+        context.verify_flags |= ssl.VERIFY_X509_STRICT
+        return context
+
+    trust.default_verify_flags.cache_clear()
+    monkeypatch.setattr(trust.ssl, 'create_default_context', strict_factory)
+    try:
+        assert verified_context(OperatorRoots()).verify_flags & ssl.VERIFY_X509_STRICT
+    finally:
+        trust.default_verify_flags.cache_clear()
+    # and on the Python running this, exactly the default's flags
+    monkeypatch.undo()
+    assert verified_context(OperatorRoots()).verify_flags == ssl.create_default_context().verify_flags
 
 
 def test_the_environment_never_replaces_the_system_roots(pki, monkeypatch):
