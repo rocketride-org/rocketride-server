@@ -129,13 +129,13 @@ Error MsNode::requestToken() noexcept {
                 // gone (stat): a credential failure answered NotFound was
                 // read as an empty SharePoint rather than a failure, and the
                 // scan then succeeded with nothing. The request never
-                // reaching Graph is a failed request (R428)
+                // reaching Graph is a failed request
                 if (ccode.hasCcode()) {
                     // The sign-in counts its OWN tries: an overload makes one
-                    // attempt now (R395), so a sign-in that cannot reach
-                    // Graph is retried here rather than failing on the first
-                    // refused connection, as it did when the overload
-                    // retried underneath it
+                    // attempt now, so a sign-in that cannot reach Graph is
+                    // retried here rather than failing on the first refused
+                    // connection, as it did when the overload retried
+                    // underneath it
                     if (++retries > MS_MAX_TOKEN_RETRIES)
                         return APERR(Ec::RequestFailed,
                                      "Credential failed, please check:",
@@ -155,7 +155,7 @@ Error MsNode::requestToken() noexcept {
                         // decides. A tenant that refuses these credentials
                         // (401, 403) is a permission failure the operator can
                         // act on; anything else is a failed request. Never
-                        // NotFound, which the scan reads as absence (R428)
+                        // NotFound, which the scan reads as absence
                         return APERR(
                             response.status_code() ==
                                         status_codes::Unauthorized ||
@@ -184,7 +184,7 @@ Error MsNode::requestToken() noexcept {
                 !value.has_string_field(U_STRING_T("token_type"))) {
                 // An answer of the wrong shape is a malformed sign-in, not an
                 // absence: InvalidFormat so the scan cannot read it as an
-                // empty SharePoint (R428)
+                // empty SharePoint
                 return APERR(Ec::InvalidFormat,
                              "Credential failed, please check");
             }
@@ -280,7 +280,7 @@ ErrorOr<const http_response> MsNode::request(
 
     // ONE ATTEMPT. The tries, the waits and the throttle are
     // requestWithCallBack's, the one level that knows which status codes this
-    // caller accepts; retrying here as well multiplied the two (R395)
+    // caller accepts; retrying here as well multiplied the two
     return request(req);
 }
 
@@ -315,7 +315,7 @@ ErrorOr<const http_response> MsNode::request(
     }
     req.set_body(body);
 
-    // One attempt; the tries are requestWithCallBack's (R395)
+    // One attempt; the tries are requestWithCallBack's
     return request(req);
 }
 
@@ -337,7 +337,7 @@ ErrorOr<const http_response> MsNode::request(
     http_request req(mtd);
     req.headers() = header;
 
-    // One attempt; the tries are requestWithCallBack's (R395)
+    // One attempt; the tries are requestWithCallBack's
     int attempt = 0;
     return requestAndCheck(client, req, attempt);
 }
@@ -363,7 +363,7 @@ ErrorOr<const http_response> MsNode::request(
     req.headers() = header;
     req.set_body(body);
 
-    // One attempt; the tries are requestWithCallBack's (R395)
+    // One attempt; the tries are requestWithCallBack's
     int attempt = 0;
     return requestAndCheck(client, req, attempt);
 }
@@ -389,7 +389,7 @@ ErrorOr<const http_response> MsNode::requestWithCallBack(
     // failure took about 25 minutes to report with no answer and about 90
     // minutes throttled without a Retry-After, as the node's README stated.
     // The tries are counted HERE now, where the accepted status codes and the
-    // throttle rule are known, and an overload makes one attempt (R395)
+    // throttle rule are known, and an overload makes one attempt
     http_response response;
     unsigned int retries = 0;
     for (;;) {
@@ -418,7 +418,7 @@ ErrorOr<const http_response> MsNode::requestWithCallBack(
         // THROTTLED: Graph's own Retry-After decides the wait, which is why
         // the throttle is handled at this level now that an overload makes
         // one attempt - a flat wait here would ignore the header the service
-        // sent. Every other status waits the fixed time, as before (R395)
+        // sent. Every other status waits the fixed time, as before
         if (response.status_code() == status_codes::TooManyRequests)
             waitBeforeNextRequestThrottled(response);
         else
@@ -648,7 +648,7 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
     // inserted when it is followed, because this page is never followed -
     // without the seed a link back to page 1 passed the check, was fetched,
     // and only its SECOND appearance ended the listing, handing page 1 out
-    // twice (R501)
+    // twice
     std::set<utility::string_t> fetchedLinks{U_STRING_T(url)};
     size_t pages = 1;
     while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {

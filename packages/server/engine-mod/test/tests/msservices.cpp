@@ -923,9 +923,12 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "sharepoint: a next link naming the page just read ends the listing "
-    "without handing that page out twice",
-    "[R501]") {
+    "sharepoint: a next link naming the FIRST page ends the listing without "
+    "handing that page out twice") {
+    // The case below covers a link naming a page that was FOLLOWED (page two
+    // naming page two): such a link is in the followed set, so it was always
+    // caught. This one is the first page, which nothing followed and which
+    // therefore was never in the set.
     // The followed-links set was built EMPTY, so the FIRST page's own URL was
     // not in it: a next link naming that same URL passed the duplicate check,
     // was fetched, and page one's files were handed out a second time before
@@ -984,8 +987,7 @@ TEST_CASE(
 
 TEST_CASE(
     "msservices: a request is tried in ONE place, ten times, and a "
-    "Retry-After is waited as Graph sent it",
-    "[R395]") {
+    "Retry-After is waited as Graph sent it") {
     // Each request overload retried MS_MAX_RETRIES times itself AND the call
     // above it retried MS_MAX_RETRIES times, so a lasting failure cost ten
     // tries of ten - about 25 minutes with no answer, about 90 throttled, as
