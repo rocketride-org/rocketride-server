@@ -67,11 +67,14 @@ shapes not seen in that one run, not guesses about the confirmed facts above.
 from __future__ import annotations
 
 import re
+import ssl
 import time
 from http.cookiejar import DefaultCookiePolicy
 from typing import Any, Dict, List, Optional
 
+import certifi
 import requests
+from requests.adapters import HTTPAdapter
 from requests.status_codes import codes as status_codes
 
 # Allowlist for identifiers that become URL path segments (agent, session_id,
@@ -185,18 +188,52 @@ def _error_message(resp: requests.Response) -> str:
     return resp.reason or 'request failed'
 
 
+class SystemTrustAdapter(HTTPAdapter):
+    """HTTPS transport that verifies against the system's certificate store as well as certifi's bundle.
+
+    requests alone verifies against certifi's bundle. Guild can be self-hosted,
+    and a self-hosted server behind a private CA is trusted through the
+    system's store, so every verifying connection uses one context holding
+    both. A call that turns verification off gets requests' own unverified
+    pool and never touches that context.
+    """
+
+    def __init__(self) -> None:
+        """Build the verifying context once: the system's store, then certifi's bundle."""
+        self._context = ssl.create_default_context()
+        self._context.load_verify_locations(certifi.where())
+        super().__init__()
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):  # noqa: ANN001, ANN201
+        """The pool key requests builds, with the shared context for a verifying call."""
+        host_params, pool_kwargs = super().build_connection_pool_key_attributes(request, verify, cert)
+        if verify is True:
+            pool_kwargs['ssl_context'] = self._context
+        return host_params, pool_kwargs
+
+    def cert_verify(self, conn, url, verify, cert) -> None:  # noqa: ANN001
+        """The check requests makes, without loading a bundle per connection: the context already holds the trust."""
+        super().cert_verify(conn, url, verify, cert)
+        if verify is True:
+            conn.ca_certs = None
+            conn.ca_cert_dir = None
+
+
 def open_http_session(key_id: str, key_secret: str) -> requests.Session:
     """Build the one HTTP session a caller's Guild calls share.
 
     The session carries the trigger API key as HTTP Basic auth (the key id is
     the username, the key secret the password) and reads nothing from the
-    process environment: no proxy, CA bundle or netrc settings leak in. It
-    keeps no cookie from one call for the next, as the per-call requests it
-    replaces did not. The owner closes it when the pipeline ends.
+    process environment: no proxy, ``.netrc``, ``REQUESTS_CA_BUNDLE`` or
+    ``CURL_CA_BUNDLE``. HTTPS is verified against the system's certificate
+    store and certifi's bundle (``SystemTrustAdapter``). It keeps no cookie
+    from one call for the next, as the per-call requests it replaces did not.
+    The owner closes it when the pipeline ends.
     """
     http = requests.Session()
     http.trust_env = False
     http.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+    http.mount('https://', SystemTrustAdapter())
     http.auth = (key_id, key_secret)
     return http
 

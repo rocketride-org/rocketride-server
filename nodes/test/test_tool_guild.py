@@ -101,8 +101,15 @@ class _FakeSession:
     def request(self, method, url, **kwargs):
         return self._owner.request(method, url, auth=self.auth, **kwargs)
 
+    def mount(self, prefix, adapter):
+        self.adapters = {prefix: adapter}
+
     def close(self):
         self.closed = True
+
+
+class _FakeAdapter:
+    """The `requests.adapters.HTTPAdapter` base the node's TLS adapter extends; nothing is sent through it here."""
 
 
 class _FakeRequests(types.ModuleType):
@@ -145,27 +152,24 @@ def _load_client():
     so dropping the stub afterwards is safe.
     """
     fake = _FakeRequests()
-    added = 'requests' not in sys.modules
-    saved = sys.modules.get('requests')
-    saved_sc = sys.modules.get('requests.status_codes')
-    added_sc = 'requests.status_codes' not in sys.modules
-    sys.modules['requests'] = fake
-    # guild_client does `from requests.status_codes import codes`, which needs the
-    # submodule importable — register it alongside the stub.
-    sys.modules['requests.status_codes'] = types.SimpleNamespace(codes=_Codes())
+    # guild_client also imports from two submodules, which must be importable beside the stub
+    stubs = {
+        'requests': fake,
+        'requests.status_codes': types.SimpleNamespace(codes=_Codes()),
+        'requests.adapters': types.SimpleNamespace(HTTPAdapter=_FakeAdapter),
+    }
+    saved = {name: sys.modules.get(name) for name in stubs}
+    sys.modules.update(stubs)
     try:
         spec = importlib.util.spec_from_file_location('tool_guild_client_under_test', _CLIENT_PATH)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     finally:
-        if added:
-            sys.modules.pop('requests', None)
-        elif saved is not None:
-            sys.modules['requests'] = saved
-        if added_sc:
-            sys.modules.pop('requests.status_codes', None)
-        elif saved_sc is not None:
-            sys.modules['requests.status_codes'] = saved_sc
+        for name, value in saved.items():
+            if value is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = value
     # The module holds a reference to the stub; hand it back for assertions.
     module._fake_requests = fake  # type: ignore[attr-defined]
     return module
@@ -585,6 +589,7 @@ def _build_engine_stubs():
         'ai.common.schema': sch,
         'requests': req,
         'requests.status_codes': types.SimpleNamespace(codes=_Codes()),
+        'requests.adapters': types.SimpleNamespace(HTTPAdapter=_FakeAdapter),
     }, rl
 
 
