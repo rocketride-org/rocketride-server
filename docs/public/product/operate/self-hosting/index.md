@@ -105,8 +105,6 @@ these as well (the engine container image adds the same set):
 ```bash
 # Debian / Ubuntu
 sudo apt-get install -y libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxcb1
-# Fedora / RHEL
-sudo dnf install -y mesa-libGL glib2 libSM libXext libXrender libxcb
 ```
 
 From inside the runtime directory, start the engine. This binds to `127.0.0.1`
