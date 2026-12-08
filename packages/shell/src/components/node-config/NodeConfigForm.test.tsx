@@ -75,6 +75,7 @@ function holdForm(schema: ServiceProperty[], initial: IConfigTree, heldSecrets?:
 	const changes: IConfigTree[] = [];
 	const submitted: IConfigTree[] = [];
 	const failures: IConfigProblem[][] = [];
+	const heldChanges: Array<readonly string[]> = [];
 	let config = initial;
 	const props: INodeConfigFormProps = {
 		schema: { properties: schema },
@@ -87,6 +88,7 @@ function holdForm(schema: ServiceProperty[], initial: IConfigTree, heldSecrets?:
 		},
 		onSubmit: (values) => submitted.push(values),
 		onError: (problems) => failures.push(problems),
+		onHeldSecretsChange: (held) => heldChanges.push(held),
 	};
 	const form = shallow((given: INodeConfigFormProps) => renderForm(given, handle), props);
 
@@ -120,7 +122,7 @@ function holdForm(schema: ServiceProperty[], initial: IConfigTree, heldSecrets?:
 		return handle.current.submit();
 	};
 
-	return { draw, widget, oauth, submit, changes, submitted, failures };
+	return { draw, widget, oauth, submit, changes, submitted, failures, heldChanges };
 }
 
 // =============================================================================
@@ -242,6 +244,20 @@ test('the connection form masks a held secret; Replace keeps it held until typed
 	assert.deepEqual(form.submitted.at(-1), { url: 'https://qdrant.acme.io:6333', apikey: 'new-key-0001', serviceKey: '{"type":"service_account"}' });
 	// No secureParameters in anything the form handed back
 	assert.equal([...form.changes, ...form.submitted].some((config) => 'secureParameters' in config), false);
+});
+
+test('removing a held upload secret reports the held list without it; Replace on a held key and an untouched form report nothing', () => {
+	const form = holdForm(CONNECTION_FIELDS, { url: 'https://qdrant.acme.io:6333' }, ['apikey', 'serviceKey']);
+	form.draw();
+	assert.deepEqual(form.heldChanges, []);
+
+	// Replace on the key clears its value but keeps it held: the held list did not change
+	form.widget(TextWidget, 'apikey').onChange(undefined);
+	assert.equal(form.heldChanges.length, 0);
+
+	// The held file removed: the form reports the list without it
+	form.widget(UploadWidget, 'serviceKey').onChange(undefined);
+	assert.deepEqual(form.heldChanges, [['apikey']]);
 });
 
 test('a sign-in the connection holds shows as signed in, and Disconnect takes it off the held list', () => {

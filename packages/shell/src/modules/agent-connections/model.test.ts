@@ -372,6 +372,19 @@ test('the form is dirty on a name or field change, not on opening', () => {
 	assert.equal(connectionDraftDirty('prod-vectors', { ...config, url: 'https://other:6333' }, 'prod-vectors', config), true);
 });
 
+test('removing a held secret makes the form dirty, and restoring it makes it clean again', () => {
+	const connection = BY_ID.get('c3')!;
+	const config = configOfConnection(connection, QDRANT.fields);
+	const initial = connection.secretsSet;
+	// Nothing reported, or the list as it opened: clean
+	assert.equal(connectionDraftDirty('prod-vectors', config, 'prod-vectors', config, undefined, initial), false);
+	assert.equal(connectionDraftDirty('prod-vectors', config, 'prod-vectors', config, [...initial], initial), false);
+	// The held secret removed: the config is the same, the form is dirty
+	assert.equal(connectionDraftDirty('prod-vectors', config, 'prod-vectors', config, [], initial), true);
+	// Restored (in any order): clean again
+	assert.equal(connectionDraftDirty('prod-vectors', config, 'prod-vectors', config, [...initial].reverse(), initial), false);
+});
+
 test('a test verdict shows only while the form is the one it ran against', () => {
 	const config = { url: 'https://qdrant.acme.io:6333' };
 	const baseline = { name: 'prod-vectors', config, connection: BY_ID.get('c3') };

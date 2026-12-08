@@ -31,6 +31,7 @@ import type { NewPipelineIdentity } from './components/NewPipelineForm';
 import { INITIAL_CONVERT_STATE, applyConvertResult, currentBanner, documentSig, gearMessages, markAttempted, shouldConvert } from './convertOnOpen';
 import type { IConvertOnOpenState, IConversionBanner } from './convertOnOpen';
 import { catalogGate } from './catalogGate';
+import type { IPublishOutcome } from '../../ops/pipelineOps';
 import type { CataloguePayload } from '../../utils/catalogueDiagnostic';
 
 import type { IProject } from 'shell';
@@ -121,8 +122,9 @@ export interface IPipelineEditorHost {
 	 *  waited its turn rejects with SaveDroppedError: the publish stops, and
 	 *  the panel shows no failure for it. */
 	saveDocument(): Promise<void>;
-	/** Publishes the SAVED document to the registry. */
-	publish(comment: string, deployTo?: string): Promise<void>;
+	/** Publishes the SAVED document to the registry; may answer the server's
+	 *  conversion notices for the deploy panel to show. */
+	publish(comment: string, deployTo?: string): Promise<IPublishOutcome | void>;
 	/** Launches/stops a run — the host resolves settings (trace level, TTL,
 	 *  task args) and its own dirty-save choreography. A `run` resolves whether
 	 *  a run was started: false when a prompt was declined, a save was
