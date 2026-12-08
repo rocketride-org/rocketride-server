@@ -73,6 +73,7 @@ Central orchestration server managing:
 """
 
 import itertools
+import json
 import time
 import errno
 import heapq
@@ -165,7 +166,7 @@ from .task_engine import (
     secure_parameter_nodes,
 )
 from .launcher import Launcher, create_launcher
-from .types import LAUNCH_TYPE, EngineState, TaskError
+from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
 from .task_credentials import resolve_credentials
 from .pipeline import MultipleSourcesError, resolve_implied_source
 from .commands.cmd_monitor import owner_key
@@ -213,6 +214,56 @@ def _apply_source_defaults(pipeline: Dict[str, Any], source: str) -> Dict[str, A
                 component['config'] = {}
             return pipeline
     raise ValueError(f'Pipeline source component "{source}" not found in components list')
+
+
+#: The refusal of a restart that changes the pipeline of a run that belongs to another person
+CONST_RESTART_OTHERS_CHANGED = (
+    'Only the person this run belongs to can restart it with a changed pipeline: '
+    'restart it with its pipeline unchanged, or start a run of your own to run a changed one'
+)
+
+
+def _canonical_pipeline(pipeline: Mapping[str, Any]) -> str:
+    """
+    The canonical text of a normalised pipeline, for comparing two of them as the engine would run them.
+
+    What is compared is the WHOLE pipeline, every field of it: no field is
+    dropped, so nothing a node can read at run time (an unknown key in a
+    component's config, an input lane, a component's provider, the source
+    component's provider and config, the parameters map, the roots, the
+    top-level fields) escapes the comparison. Two kinds of order are taken
+    out, and only these two, because they carry no meaning to the engine:
+
+    - the order of the keys of every object (``sort_keys``);
+    - the order of the top-level ``components`` list: the engine walks the
+      components in its own stack order, never in the order the spec lists
+      them (``engine_content``), so the list is sorted by component id (and
+      by the component's own canonical text, so duplicate ids still order
+      one way).
+
+    Every other list keeps its order (a lane list, a list-valued config
+    setting): an order there may mean something to a node, so two bodies
+    apart only in such an order read as different. Values keep their JSON
+    type (``True`` is not ``1``, ``1.0`` is not ``1``).
+
+    Args:
+        pipeline: The pipeline as ``_admit_spec`` left it (source defaults
+            stamped, conversion applied).
+
+    Returns:
+        The sort-keyed JSON text.
+    """
+    body = dict(pipeline)
+    components = body.get('components')
+    if isinstance(components, list):
+        body['components'] = sorted(
+            components,
+            key=lambda component: (
+                str(component.get('id', '')) if isinstance(component, dict) else '',
+                json.dumps(component, sort_keys=True),
+            ),
+        )
+    return json.dumps(body, sort_keys=True)
 
 
 class EgressStartError(RuntimeError):
@@ -5725,6 +5776,37 @@ class TaskServer(DAPBase):
             if control.restarting is joining:
                 control.restarting = None
 
+    @staticmethod
+    def _restarts_as_own_person(control: TaskControl, account_info: Optional[AccountInfo]) -> bool:
+        """
+        Whether a restart may change the pipeline of ``control``: the run has no person, or the caller is that person.
+
+        A run's person is ``control.userId`` in ``control.orgId``: the one
+        whose connection choices and environment the run resolves on. The
+        caller is that person when the request's account is that user acting
+        in that org. A sys.admin or an org admin is no exception: the
+        account must be the person's own. A run with no ``userId`` (an
+        unattended team, org or public run) resolves on no person's layer,
+        so any caller the control's permission check admitted may change it.
+
+        Args:
+            control: The control being restarted.
+            account_info: The restart request's account.
+
+        Returns:
+            True when the restart may carry a changed pipeline and its own
+            ``env`` values.
+        """
+        if not control.userId:
+            return True
+        if account_info is None:
+            return False
+        organization = getattr(account_info, 'organization', None) or {}
+        return (
+            str(getattr(account_info, 'userId', '') or '') == control.userId
+            and str(organization.get('id') or '') == control.orgId
+        )
+
     async def restart_task(self, request: Dict[str, Any], conn: TaskConn = None) -> Dict[str, Any]:
         """
         Restart a control on a new pipeline IN PLACE: the control, its id and its registry entry stay.
@@ -5738,6 +5820,10 @@ class TaskServer(DAPBase):
         shape, the stored config and its identity, the typed values, the
         global key, the hosted policy and a dev run's start credit. A failure
         raises and leaves the control exactly as it was.
+        A run that belongs to a person is restarted with a changed pipeline
+        by that person only: anyone else restarts it with the pipeline it
+        runs (``_canonical_pipeline`` equal), and their ``env`` values are
+        dropped, all before anything is resolved for the spec.
         Then the new spec goes on the control by ``_apply_spec``: by its two
         keys, nothing restarts, the same engine runs the new global key, or
         the next request starts or joins the engine of the new key. Nothing
@@ -5766,8 +5852,9 @@ class TaskServer(DAPBase):
             ValueError: A missing control id or pipeline, or a source or
                 project_id change.
             PermissionError: The control is not the caller's, it was
-                removed while the checks ran, or a scoped key restarts a
-                control of a publication that is not free.
+                removed while the checks ran, a scoped key restarts a
+                control of a publication that is not free, or a caller other
+                than the run's person sends a changed pipeline.
             SubscriptionRequiredError: The control serves a paid publication
                 the caller's org holds no subscription to.
             TaskError: The spec cannot be keyed (engine_start_failed), breaks
@@ -5836,6 +5923,23 @@ class TaskServer(DAPBase):
                     f"The project_id is part of the task's identity and cannot change on a restart "
                     f'({control.project_id!r} -> {candidate.project_id!r})'
                 )
+
+            # Step 2a: a run that belongs to a person runs on that person's
+            # connection choices and environment, whoever restarts it, so
+            # only that person restarts it with a changed pipeline. Anyone
+            # else (a teammate, an org admin, sys.admin) restarts it with
+            # the pipeline it runs: the restart's body, normalised above as
+            # the control's own was at its start, must equal the control's
+            # stored pipeline in its canonical text (``_canonical_pipeline``:
+            # every field, keys and the component list in a fixed order,
+            # the source component's provider included), or nothing is
+            # resolved for it. Their ``env`` values are dropped: the run keeps
+            # its person's environment. A run with no person (an unattended
+            # team, org or public run) has no personal layer to keep
+            if not self._restarts_as_own_person(control, account_info):
+                if _canonical_pipeline(candidate.pipeline) != _canonical_pipeline(control.pipeline):
+                    raise TaskPermissionDenied(CONST_RESTART_OTHERS_CHANGED)
+                caller_env = {}
 
             # Step 3: everything a start resolves for it, the new engine key
             # and global key included. The declared roots resolve through the

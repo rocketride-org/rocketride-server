@@ -39,6 +39,11 @@ A spec call whose live control runs with other ``${ROCKETRIDE_*}`` values is
 never served with the old ones in silence: a submit applies them in place,
 ``useExisting`` attaches and lists ``env`` in ``ignored``, anything else is
 ``TASK_ENV_CHANGED`` naming the variables.
+
+A run that belongs to a person is restarted with a changed pipeline by that
+person only: a teammate, an org admin or sys.admin restarts it with the
+pipeline it runs, and their ``env`` values are dropped. A run with no person
+is restarted with changes by anyone its permission check admits.
 """
 
 from __future__ import annotations
@@ -54,6 +59,7 @@ import pytest
 from rocketride import EVENT_TYPE
 from rocketride.types.task import TASK_STATE
 
+from ai.account.models import AccountInfo
 from ai.constants import CONST_ENGINE_IDLE_TTL
 from ai.modules.task import task_engine as task_engine_module
 from ai.modules.task import task_server as task_server_module
@@ -61,6 +67,7 @@ from ai.modules.task.commands import cmd_submit
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_monitor import MonitorCommands
 from ai.modules.task.commands.cmd_task import TaskCommands
+from ai.modules.task.task_control import DeploymentRef
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState, TaskError
 
@@ -2346,3 +2353,270 @@ async def test_a_flow_event_from_the_drained_engine_names_components_as_its_requ
     assert from_old['component'] == 'prompt_1'
     own = control.author_flow({'op': 'enter', 'component': str(index)})
     assert own['component'] == control.index_map.to_id(index)
+
+
+# =============================================================================
+# A RESTART BY ANOTHER PERSON KEEPS THE PIPELINE
+# =============================================================================
+
+
+def _person(user: str, *, org: str = 'org-1', org_admin: bool = False, sys_admin: bool = False) -> AccountInfo:
+    """
+    A session of ``user`` in ``org``: a member of team-1 with task.control there.
+
+    Args:
+        user: The user id.
+        org: The active org.
+        org_admin: The session holds org.admin in that org (and no team permission of its own).
+        sys_admin: The session holds sys.admin.
+
+    Returns:
+        The account.
+    """
+    team_permissions = [] if org_admin else ['task.control', 'task.data', 'task.monitor']
+    return AccountInfo(
+        auth='rr_key',
+        userId=user,
+        devTeam='team-1',
+        sysPermissions=['sys.admin'] if sys_admin else [],
+        organization={
+            'id': org,
+            'name': '',
+            'permissions': ['org.admin'] if org_admin else [],
+            'teams': [{'id': 'team-1', 'name': '', 'permissions': team_permissions}],
+            'developerId': 'acme',
+        },
+    )
+
+
+async def _restart_as(ts, control, pipeline, account: AccountInfo, **arguments) -> Dict[str, Any]:
+    """Restart ``control`` with ``pipeline`` under ``account``, the way on_restart does; the reply body."""
+    conn = MagicMock()
+    conn._account_info = account
+    request = {'arguments': {'token': control.control_id, 'pipeline': copy.deepcopy(pipeline), **arguments}}
+    return await ts.restart_task(request, conn=conn)
+
+
+async def _team_run(ts, pipeline, *, person: str = 'user-a'):
+    """
+    A team-1 publication's run on the team rung: ``person``'s own control of it, or an unattended one.
+
+    Args:
+        ts: The server.
+        pipeline: The published pipeline.
+        person: The caller the control runs for; '' for an unattended run
+            (a run-now or a schedule), which has no person.
+
+    Returns:
+        The control.
+    """
+    request = {'command': 'execute', 'arguments': {'pipeline': copy.deepcopy(pipeline)}}
+    result = await ts.start_task(
+        request,
+        MagicMock(),
+        client_id=person,
+        user_id=person,
+        team_id='team-1',
+        org_id='org-1',
+        run_kind='deploy',
+        owner_kind='team',
+        rung='team',
+        developer_id='acme',
+        deployment=DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id=pipeline['project_id']),
+        caller_id=person,
+        env_team='team-1',
+    )
+    return ts._task_control[result['token']]
+
+
+def _by_component_id(pipeline: Dict[str, Any]) -> Dict[str, Any]:
+    """The pipeline with its components listed by id: the order the engine gives them no meaning."""
+    return {**pipeline, 'components': sorted(pipeline['components'], key=lambda component: component['id'])}
+
+
+def _one_more_node() -> Dict[str, Any]:
+    """The pipeline with one more node wired to the webhook."""
+    return _pipeline(
+        extra={
+            'id': 'prompt_2',
+            'provider': 'prompt',
+            'config': {},
+            'input': [{'lane': 'questions', 'from': 'webhook_1'}],
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_another_person_restarting_a_persons_team_run_with_another_node_is_refused(catalog, engines):
+    """A teammate with task.control restarts user-a's team run with one more node: refused, the run as it was."""
+    ts = _server()
+    control = await _team_run(ts, _pipeline())
+    before = _snapshot(control)
+
+    with pytest.raises(PermissionError) as err:
+        await _restart_as(ts, control, _one_more_node(), _person('user-b'))
+
+    assert 'Only the person this run belongs to' in str(err.value)
+    assert getattr(err.value, 'code', None) == TaskError.PERMISSION_DENIED
+    assert _snapshot(control) == before and engines == []
+
+
+@pytest.mark.asyncio
+async def test_another_person_restarting_with_a_changed_config_value_is_refused(catalog, engines):
+    """One config value apart is a changed pipeline: refused for a teammate."""
+    ts = _server()
+    control = await _team_run(ts, _pipeline(instructions=['Be brief.']))
+    before = _snapshot(control)
+
+    with pytest.raises(PermissionError):
+        await _restart_as(ts, control, _pipeline(instructions=['Be thorough.']), _person('user-b'))
+
+    assert _snapshot(control) == before
+
+
+@pytest.mark.asyncio
+async def test_another_person_restarting_with_another_source_provider_is_refused(catalog, engines):
+    """The source id held, its provider changed: a changed pipeline, refused for a teammate."""
+    ts = _server()
+    control = await _team_run(ts, _pipeline())
+    before = _snapshot(control)
+    swapped = _pipeline()
+    swapped['components'][0]['provider'] = 'tool_pipe'
+
+    with pytest.raises(PermissionError):
+        await _restart_as(ts, control, swapped, _person('user-b'))
+
+    assert _snapshot(control) == before and control.provider == 'webhook'
+
+
+@pytest.mark.asyncio
+async def test_another_person_restarting_with_the_same_pipeline_reordered_is_accepted(catalog, engines):
+    """The components listed in another order, every object's keys in another order: the same pipeline."""
+    ts = _server()
+    control = await _team_run(ts, _pipeline(instructions=['Be brief.']))
+    stored = copy.deepcopy(control.pipeline)
+    reordered = _pipeline(instructions=['Be brief.'])
+    reordered['components'] = [
+        {key: component[key] for key in reversed(list(component))} for component in reversed(reordered['components'])
+    ]
+    reordered = {key: reordered[key] for key in reversed(list(reordered))}
+
+    result = await _restart_as(ts, control, reordered, _person('user-b'), ttl=60)
+
+    assert result['token'] == control.control_id and ts._task_control[control.key] is control
+    assert _by_component_id(control.pipeline) == _by_component_id(stored) and control.ttl == 60
+
+
+@pytest.mark.asyncio
+async def test_another_person_restarting_unchanged_runs_on_the_persons_environment_not_their_values(
+    catalog, engines, deployments, monkeypatch
+):
+    """sys.admin restarts user-a's @spec run unchanged with values of their own: user-a's chain fills it."""
+    chains = []
+
+    async def merged(user_id, org_id, team_id):
+        chains.append(user_id)
+        return {TONE: f'from {user_id}'}
+
+    monkeypatch.setattr(deployments, 'get_merged_env', merged)
+    ts = _server()
+    control = await _start_toned(ts)
+    assert control.env == {TONE: 'dry'}
+    chains.clear()
+
+    result = await _restart_as(ts, control, _toned(), _person('user-z', sys_admin=True), env={TONE: 'loud'})
+
+    # The restart is accepted; the values the build saw are user-a's chain, with no value of the restarter's
+    assert result['token'] == control.control_id
+    assert control.env == {TONE: 'from user-a'} and chains == ['user-a']
+
+
+@pytest.mark.asyncio
+async def test_sys_admin_restarting_a_persons_run_with_a_change_is_refused(catalog, engines):
+    """sys.admin reaches every run, and is no exception: user-a's @spec run is not changed by them."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a')
+    before = _snapshot(control)
+
+    with pytest.raises(PermissionError):
+        await _restart_as(ts, control, _rewired(), _person('user-z', sys_admin=True))
+
+    assert _snapshot(control) == before and engines == []
+
+
+@pytest.mark.asyncio
+async def test_an_org_admin_restarting_a_persons_team_run_with_a_change_is_refused(catalog, engines):
+    """An org admin holds task.control on every team run of the org, and still restarts user-a's run unchanged only."""
+    ts = _server()
+    control = await _team_run(ts, _pipeline())
+    before = _snapshot(control)
+
+    with pytest.raises(PermissionError):
+        await _restart_as(ts, control, _rewired(), _person('user-c', org_admin=True))
+
+    assert _snapshot(control) == before
+
+
+@pytest.mark.asyncio
+async def test_the_runs_own_person_restarts_it_with_a_change(catalog, engines):
+    """user-a restarts their own team run with another node: accepted, as before."""
+    ts = _server()
+    control = await _team_run(ts, _pipeline())
+
+    result = await _restart_as(ts, control, _one_more_node(), _person('user-a'))
+
+    assert result['token'] == control.control_id
+    assert [component['id'] for component in control.pipeline['components']] == ['webhook_1', 'prompt_1', 'prompt_2']
+
+
+@pytest.mark.asyncio
+async def test_the_runs_own_person_in_another_org_restarts_it_unchanged_only(catalog, engines):
+    """The person is the user in the run's org: user-a acting in another org restarts their @spec run unchanged only."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a')
+    before = _snapshot(control)
+
+    with pytest.raises(PermissionError):
+        await _restart_as(ts, control, _rewired(), _person('user-a', org='org-2'))
+
+    assert _snapshot(control) == before
+
+
+@pytest.mark.asyncio
+async def test_a_run_with_no_person_is_restarted_with_a_change_by_a_teammate(catalog, engines):
+    """An unattended team run walks no personal layer: a teammate with task.control changes it."""
+    ts = _server()
+    control = await _team_run(ts, _pipeline(), person='')
+    assert control.userId == '' and control.caller_id == ''
+
+    result = await _restart_as(ts, control, _one_more_node(), _person('user-b'))
+
+    assert result['token'] == control.control_id
+    assert [component['id'] for component in control.pipeline['components']] == ['webhook_1', 'prompt_1', 'prompt_2']
+
+
+@pytest.mark.asyncio
+async def test_a_refused_restart_writes_no_requirement_and_names_no_connection(catalog, engines, monkeypatch):
+    """Refused before anything resolves: the person's requirements are not written and no connection id goes out."""
+    written = []
+
+    async def resolve(control):
+        # What the credential step does for a node of the person's: it writes
+        # the pipeline's nodes as the person's requirements, then refuses
+        # naming the person's connection
+        written.append((control.userId, [component['id'] for component in control.pipeline['components']]))
+        raise TaskError(
+            TaskError.AUTH_REQUIRED,
+            'The pipeline needs a credential for prompt_2',
+            missing=[{'node': 'prompt_2', 'credentialId': 'row-of-user-a'}],
+        )
+
+    ts = _server()
+    control = await _team_run(ts, _pipeline())
+    monkeypatch.setattr(task_server_module, 'resolve_credentials', resolve)
+
+    with pytest.raises(PermissionError) as err:
+        await _restart_as(ts, control, _one_more_node(), _person('user-b'))
+
+    assert written == []
+    assert getattr(err.value, 'missing', None) is None and 'row-of-user-a' not in str(err.value)
