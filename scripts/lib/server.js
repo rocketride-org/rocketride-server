@@ -18,6 +18,7 @@
  */
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const net = require('net');
 const { spawn } = require('child_process');
 const { exists } = require('./fs');
@@ -53,6 +54,148 @@ const LOG_FILE_TRACE = ['debugOut'];
 // dies mid-test-run its final output was previously lost. Bounded so a chatty
 // server can't grow this without limit over a long run.
 const OUTPUT_TAIL_LINES = 200;
+
+// ---------------------------------------------------------------------------
+// Task port windows
+//
+// Every test server gets its own 200-port window inside 20000-47999, claimed
+// machine-wide, so no two test servers on one machine share a port and none
+// comes near 5565.
+//
+// An engine hands out task ports by probing a port free and passing the number
+// to a child that binds it later. Two engines probing the same range can both
+// find a port free before either child binds, so one port goes to two tasks.
+// Disjoint windows make that impossible. A window is claimed by creating its
+// slot directory (mkdir fails when the slot is taken), which holds the claiming
+// process's pid so a slot left behind by a process that died can be reclaimed.
+// The range stays below the dynamic ports Windows hands out (49152 and up).
+// ---------------------------------------------------------------------------
+
+const PORT_SLOT_DIR = path.join(os.tmpdir(), 'rocketride-test-port-slots');
+const PORT_SLOT_FIRST = 20000;
+const PORT_SLOT_SIZE = 200;
+const PORT_SLOT_COUNT = 140;
+
+// A slot with no pid file is a claim between its mkdir and its pid write, or
+// one whose owner died in that gap; past this age it is the second.
+const PORT_SLOT_ORPHAN_MS = 10 * 60 * 1000;
+
+/** Slot directories this process holds, released on exit. */
+const heldPortSlots = new Set();
+
+process.on('exit', () => {
+	for (const slotDir of heldPortSlots) {
+		try {
+			fs.rmSync(slotDir, { recursive: true, force: true });
+		} catch {
+			// Best effort: a slot left behind is reclaimed once this pid is gone
+		}
+	}
+});
+
+/**
+ * Whether a process with this pid is running.
+ *
+ * @param {number} pid - Process id to check
+ * @returns {boolean} False only when the process is known to be gone
+ */
+function isProcessAlive(pid) {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (err) {
+		// EPERM: it exists but belongs to someone else
+		return err.code !== 'ESRCH';
+	}
+}
+
+/**
+ * Remove slot directories whose owner is gone.
+ *
+ * A slot is stale when its recorded pid is no longer running, or when it has no
+ * pid file and is older than PORT_SLOT_ORPHAN_MS.
+ *
+ * @param {string} dir - The slot directory root
+ * @returns {void}
+ */
+function reclaimStalePortSlots(dir) {
+	let entries;
+	try {
+		entries = fs.readdirSync(dir);
+	} catch {
+		return;
+	}
+
+	for (const name of entries) {
+		if (!/^slot-\d+$/.test(name)) continue;
+		const slotDir = path.join(dir, name);
+		let stale;
+		try {
+			const pid = parseInt(fs.readFileSync(path.join(slotDir, 'pid'), 'utf8').trim(), 10);
+			stale = Number.isInteger(pid) && pid > 0 ? !isProcessAlive(pid) : true;
+		} catch {
+			try {
+				stale = Date.now() - fs.statSync(slotDir).mtimeMs > PORT_SLOT_ORPHAN_MS;
+			} catch {
+				stale = false;
+			}
+		}
+		if (stale) {
+			try {
+				fs.rmSync(slotDir, { recursive: true, force: true });
+			} catch {
+				// Another process may be reclaiming it too
+			}
+		}
+	}
+}
+
+/**
+ * Claim a free task port window, machine-wide.
+ *
+ * @param {string} [dir] - The slot directory root (tests pass their own)
+ * @returns {{basePort: number, window: number, slotDir: string}} The claimed window;
+ *   pass it to releasePortWindow when the server it was claimed for stops
+ * @throws {Error} When every slot is taken
+ */
+function claimPortWindow(dir = PORT_SLOT_DIR) {
+	fs.mkdirSync(dir, { recursive: true });
+	reclaimStalePortSlots(dir);
+
+	for (let k = 0; k < PORT_SLOT_COUNT; k++) {
+		const slotDir = path.join(dir, `slot-${k}`);
+		try {
+			fs.mkdirSync(slotDir);
+		} catch (err) {
+			if (err.code === 'EEXIST') continue;
+			throw err;
+		}
+		heldPortSlots.add(slotDir);
+		fs.writeFileSync(path.join(slotDir, 'pid'), String(process.pid));
+		return { basePort: PORT_SLOT_FIRST + PORT_SLOT_SIZE * k, window: PORT_SLOT_SIZE, slotDir };
+	}
+
+	throw new Error(
+		`No free test port window: all ${PORT_SLOT_COUNT} slots in ${dir} are held by running processes. ` +
+			'Stop some test servers, or remove slot directories whose owner is gone.'
+	);
+}
+
+/**
+ * Release a window claimed by claimPortWindow. Safe to call more than once.
+ *
+ * @param {{slotDir: string}|null|undefined} claim - The claim to release
+ * @returns {void}
+ */
+function releasePortWindow(claim) {
+	if (!claim || !heldPortSlots.has(claim.slotDir)) return;
+	heldPortSlots.delete(claim.slotDir);
+	try {
+		fs.rmSync(claim.slotDir, { recursive: true, force: true });
+	} catch {
+		// Best effort: a slot left behind is reclaimed once this pid is gone
+	}
+}
 
 /**
  * Snapshot whatever the OS will cheaply tell us about resource pressure.
@@ -213,7 +356,9 @@ function openServerLog(logName, diagnostics) {
  * @param {Function} [options.onOutput] - Callback for server output (for logging)
  * @param {string[]} [options.trace] - Trace categories to enable (passed as --trace=a,b,c);
  *   debugOut when omitted and the server log is written (see options.logName)
- * @param {number} [options.basePort] - Base port for task allocation
+ * @param {number} [options.basePort] - When set, the server gets a task port window of its
+ *   own, claimed machine-wide (see claimPortWindow). Only its presence counts: the value
+ *   itself is no longer used as the window's base
  * @param {string[]} [options.args] - Additional arguments to pass to the script
  * @param {string} [options.logName] - Suite name. With options.verbose or in CI (process.env.CI),
  *   all of the server's stdout and stderr until it exits goes to
@@ -263,9 +408,6 @@ async function startServer(options) {
 	// same IP, so the tests dial exactly the socket that listens.
 	const scriptArgs = script.split(/\s+/);
 	const serverArgs = ['--autoterm', ...scriptArgs, `--host=${LOOPBACK_HOST}`, '--port=0', ...args];
-	if (basePort) {
-		serverArgs.push(`--base_port=${basePort}`);
-	}
 	// A server writing a log traces debugOut unless told otherwise: the output
 	// goes only to that file, and debugOut shows task and data-channel events.
 	const traceLevels = trace?.length ? trace : writeLog ? LOG_FILE_TRACE : [];
@@ -295,12 +437,26 @@ async function startServer(options) {
 	// Returned with the result: a test that checks the disk must look where the server writes
 	const storeUrl = serverEnv.RR_STORE_URL;
 
+	// Claimed last, so nothing above can fail while the slot is held
+	const portWindow = basePort ? claimPortWindow() : null;
+	if (portWindow) {
+		serverArgs.push(`--base_port=${portWindow.basePort}`, `--port_window=${portWindow.window}`);
+	}
+
 	return new Promise((resolve, reject) => {
-		const serverProcess = spawn(serverExe, serverArgs, {
-			cwd: SERVER_DIR,
-			stdio: ['pipe', 'pipe', 'pipe'],
-			env: serverEnv,
-		});
+		let serverProcess;
+		try {
+			serverProcess = spawn(serverExe, serverArgs, {
+				cwd: SERVER_DIR,
+				stdio: ['pipe', 'pipe', 'pipe'],
+				env: serverEnv,
+			});
+		} catch (err) {
+			releasePortWindow(portWindow);
+			reject(err);
+			return;
+		}
+		serverProcess.rocketridePortWindow = portWindow;
 
 		let resolved = false;
 		let outputBuffer = '';
@@ -418,6 +574,7 @@ async function startServer(options) {
 			logStream?.end();
 			if (!resolved) {
 				resolved = true;
+				releasePortWindow(portWindow);
 				reject(err);
 			}
 		});
@@ -429,6 +586,7 @@ async function startServer(options) {
 
 			if (!resolved) {
 				resolved = true;
+				releasePortWindow(portWindow);
 				reject(new Error(`Server exited unexpectedly with ${describeExit(code, signal)}. Script: ${script}`));
 				return;
 			}
@@ -511,6 +669,7 @@ async function stopServer(serverObj, timeout = 5000) {
 					`${describeExit(diagnostics.code, diagnostics.signal)}`
 			);
 		}
+		releasePortWindow(serverProcess.rocketridePortWindow);
 		await logWritten();
 		return;
 	}
@@ -558,6 +717,8 @@ async function stopServer(serverObj, timeout = 5000) {
 		}, timeout);
 	});
 
+	// Only once the server is gone, so no task of it still holds a port in the window
+	releasePortWindow(serverProcess.rocketridePortWindow);
 	await logWritten();
 }
 
@@ -598,4 +759,6 @@ module.exports = {
 	startServer,
 	stopServer,
 	parseServerAddress,
+	claimPortWindow,
+	releasePortWindow,
 };
