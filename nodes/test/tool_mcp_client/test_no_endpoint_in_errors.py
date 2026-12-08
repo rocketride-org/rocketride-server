@@ -1,0 +1,237 @@
+# =============================================================================
+# RocketRide Engine
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""tool_mcp_client's errors and logs name the kind of failure and the HTTP status, never the endpoint or a body.
+
+The endpoint URL can carry a key in its path or query, and a server's body or a stdio server's stderr can echo one;
+an error's text is logged and shown to the caller. Engine-free at the top level, as the neighbouring tests are: the
+node's real modules are imported inside the tests, and only the HTTP client and the child process are stand-ins.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib
+import io
+from types import SimpleNamespace
+
+import pytest
+
+#: A key-shaped secret, in the endpoint's path and query and in what the server says
+_SECRET = 'sk-live-0123456789abcdefABCDEF'  # gitleaks:allow
+
+#: The endpoint as a configuration may give it: the key in its path and its query
+_ENDPOINT = f'https://mcp.example.com/t/{_SECRET}/mcp?api_key={_SECRET}'
+
+#: The body of a refused request: the server's own words, the key and the endpoint echoed
+_BODY = f'{{"error": "denied", "echo": "BODY-MARKER {_ENDPOINT}"}}'.encode()
+
+
+def _module(name):
+    """One of the node's real modules."""
+    return importlib.import_module(f'nodes.tool_mcp_client.{name}')
+
+
+def _assert_clean(text):
+    """``text`` names neither the endpoint (its host, its key) nor the body."""
+    assert _SECRET not in text
+    assert 'mcp.example.com' not in text
+    assert 'BODY-MARKER' not in text
+
+
+class _RefusingHttp:
+    """An ``httpx.Client`` stand-in that refuses every request with one status and the body :data:`_BODY`."""
+
+    def __init__(self, status=401, **_kwargs):
+        """Refuse with ``status``; the keyword arguments the node builds a real client with are ignored."""
+        self.status = status
+
+    @contextlib.contextmanager
+    def stream(self, method, url, *, content, headers, timeout):
+        """A refused JSON-RPC request."""
+        yield SimpleNamespace(status_code=self.status, headers={}, read=lambda: _BODY)
+
+    def post(self, url, *, content, headers, timeout):
+        """A refused notification or legacy SSE message."""
+        return SimpleNamespace(status_code=self.status, content=_BODY)
+
+    def request(self, method, url, *, headers, timeout):
+        """A session's end, accepted."""
+        return SimpleNamespace(status_code=200, content=b'')
+
+    def close(self):
+        """Nothing to close."""
+
+
+class _Config(dict):
+    """A control's resolved config as the node reads it: item and attribute access."""
+
+    def __getattr__(self, name):
+        """The value under ``name``."""
+        try:
+            return self[name]
+        except KeyError as e:
+            raise AttributeError(name) from e
+
+
+# ---------------------------------------------------------------------------
+# HTTP status failures: the status, never the URL or the body
+# ---------------------------------------------------------------------------
+
+
+def test_a_refused_streamable_request_names_the_status_not_the_endpoint_or_body():
+    """A JSON-RPC request refused with 401: the error says 401, and neither the URL nor the body."""
+    streamable = _module('mcp_streamable_http_client')
+    client = streamable.McpStreamableHttpClient(endpoint=_ENDPOINT, http_client=_RefusingHttp(401))
+    with pytest.raises(streamable.McpHttpStatusError) as raised:
+        client.start()
+    _assert_clean(str(raised.value))
+    _assert_clean(repr(raised.value))
+    assert '401' in str(raised.value) and raised.value.status == 401
+
+
+def test_a_refused_streamable_notification_names_the_status_not_the_endpoint_or_body():
+    """A notification refused with 403: the error says 403, and neither the URL nor the body."""
+    streamable = _module('mcp_streamable_http_client')
+    client = streamable.McpStreamableHttpClient(endpoint=_ENDPOINT, http_client=_RefusingHttp(403))
+    client.attach('s-1')
+    with pytest.raises(streamable.McpHttpStatusError) as raised:
+        client._notify('notifications/initialized', None)
+    _assert_clean(str(raised.value))
+    _assert_clean(repr(raised.value))
+    assert '403' in str(raised.value) and raised.value.status == 403
+
+
+def test_a_refused_sse_message_post_names_the_status_not_the_endpoint_or_body():
+    """A legacy SSE message POST refused with 500: the error says 500, and neither the message URL nor the body."""
+    sse = _module('mcp_sse_client')
+    client = sse.McpSseClient(process=None, sse_endpoint=_ENDPOINT, http_client=_RefusingHttp(500))
+    # The message URL the server's endpoint event gave: the stream's origin, the key in its query
+    client._endpoint_url = f'https://mcp.example.com/messages?session=1&api_key={_SECRET}'
+    with pytest.raises(RuntimeError) as raised:
+        client._post_json({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
+    _assert_clean(str(raised.value))
+    _assert_clean(repr(raised.value))
+    assert '500' in str(raised.value) and raised.value.status == 500
+
+
+def test_a_body_that_is_not_json_is_not_quoted():
+    """An accepted request whose body is not JSON: the error says so without quoting the body."""
+    streamable = _module('mcp_streamable_http_client')
+    with pytest.raises(streamable.McpProtocolError) as raised:
+        streamable._parse_jsonrpc_response_body(body=_BODY[1:], req_id='1')
+    _assert_clean(str(raised.value))
+
+
+def test_a_rejected_sse_redirect_names_neither_origin():
+    """A message URL on another origin is refused without naming either host or the stream's user and password."""
+    sse = _module('mcp_sse_client')
+    client = sse.McpSseClient(process=None, sse_endpoint='https://user:pw-1234@legit-server.com/sse', http_client=None)
+    with pytest.raises(sse.McpProtocolError, match='redirect rejected') as raised:
+        client._handle_sse_event(event='endpoint', data='https://evil.example.com/steal')
+    message = str(raised.value)
+    assert 'legit-server.com' not in message and 'pw-1234' not in message
+    assert 'evil.example.com' not in message
+
+
+# ---------------------------------------------------------------------------
+# IGlobal: what a failed connection logs and raises
+# ---------------------------------------------------------------------------
+
+
+def test_a_failed_start_logs_and_raises_no_endpoint(monkeypatch):
+    """The node's beginGlobal against an endpoint that refuses: the warning and the raised error name the status, not the URL."""
+    iglobal = _module('IGlobal')
+    monkeypatch.setattr(iglobal, 'httpx', SimpleNamespace(Client=_RefusingHttp, Limits=lambda **kw: kw))
+    seen = []
+    monkeypatch.setattr(iglobal, 'warning', lambda msg: seen.append(str(msg)))
+
+    # The startup catalog read is refused: the pipeline stops, and the log and the error say why without the URL
+    glb = type('IGlobalUnderTest', (iglobal.IGlobal,), {'config': None, 'process': None})()
+    glb.config = _Config(transport='streamable-http', endpoint=_ENDPOINT, sessionKeepMinutes=0)
+    with pytest.raises(RuntimeError) as raised:
+        glb.beginGlobal()
+    assert seen and all('401' in line for line in seen)
+    for text in (*seen, str(raised.value)):
+        _assert_clean(text)
+
+
+def test_a_failed_refresh_logs_no_endpoint_from_a_librarys_error(monkeypatch):
+    """A refresh whose session fails with a library's error naming the URL logs the failure with the URL masked."""
+    iglobal = _module('IGlobal')
+    seen = []
+    monkeypatch.setattr(iglobal, 'warning', lambda msg: seen.append(str(msg)))
+    glb = iglobal.IGlobal.__new__(iglobal.IGlobal)
+    glb._cache_tools([])
+
+    def session():
+        """A session that cannot be had: a library's error naming the URL it could not reach."""
+        raise RuntimeError(f'could not connect to {_ENDPOINT}')
+
+    assert glb.refresh_tools(session, reason='test') is False
+    [line] = seen
+    assert 'refresh (test) failed' in line and 'could not connect' in line
+    _assert_clean(line)
+
+
+# ---------------------------------------------------------------------------
+# A stdio server's stderr: its end, bounded and sanitized
+# ---------------------------------------------------------------------------
+
+
+def _exited_with(stderr):
+    """The error a stdio client raises when its server exits with ``stderr`` before answering."""
+    stdio = _module('mcp_stdio_client')
+    client = stdio.McpStdioClient(process=None, command='server', args=[])
+    client._proc = SimpleNamespace(stdout=io.StringIO(''), stderr=io.StringIO(stderr))
+    with pytest.raises(RuntimeError) as raised:
+        client._recv_response(req_id=1)
+    return str(raised.value)
+
+
+def test_a_long_stderr_is_cut_to_its_end_and_its_key_masked():
+    """A stdio server that wrote far more than the bound: the error quotes its end only, the key there masked."""
+    stdio = _module('mcp_stdio_client')
+    stderr = 'HEAD-MARKER started\n' + 'loading plugin\n' * 400 + f'RuntimeError: bad config api_key={_SECRET}\n'
+    message = _exited_with(stderr)
+
+    # Only the end is quoted, where the server says why; the key in it is masked
+    assert 'HEAD-MARKER' not in message
+    assert 'bad config' in message
+    assert _SECRET not in message and 'sk-live' not in message
+    quoted = message.split('stderr: ', 1)[1]
+    assert len(quoted) <= stdio.STDERR_LIMIT
+
+
+def test_a_word_the_stderr_bound_cuts_is_dropped_whole():
+    """A token the bound cuts in two is not quoted in part, where the sanitizer could no longer recognise it."""
+    stdio = _module('mcp_stdio_client')
+    # A 40-character token with no telling prefix: whole, the sanitizer masks it; its last 20 characters alone it
+    # would not. The bound falls 20 characters before the token's end.
+    token = 'Zq9X' * 10
+    rest = ('step failed; ' * 30)[: stdio.STDERR_LIMIT - 21]
+    message = _exited_with('HEAD ' + token + ' ' + rest)
+    assert token[-20:] not in message
+    assert 'step failed' in message

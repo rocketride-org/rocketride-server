@@ -72,6 +72,46 @@ def test_ffmpeg_exe_takes_the_server_setting_and_ignores_the_environment(monkeyp
     assert module.ffmpeg_exe() != '/from/the/environment/ffmpeg'
 
 
+def _bundled_path():
+    """The bundled binary imageio-ffmpeg ships, from the private names the lookup relies on (pinned here)."""
+    import os
+
+    from imageio_ffmpeg._definitions import FNAME_PER_PLATFORM, get_platform
+    from imageio_ffmpeg._utils import _get_bin_dir
+
+    path = os.path.join(_get_bin_dir(), FNAME_PER_PLATFORM[get_platform()])
+    assert os.path.isfile(path), 'the engine ships imageio-ffmpeg with its bundled binary'
+    return path
+
+
+def test_ffmpeg_exe_never_lets_imageio_ffmpeg_exe_choose_the_binary(monkeypatch):
+    """IMAGEIO_FFMPEG_EXE is not read: with no server setting the bundled binary is used, never the variable's."""
+    module = importlib.import_module(NODE + '._support.media')
+    monkeypatch.setattr(module, 'media_ffmpeg', lambda: None)
+    monkeypatch.setenv('IMAGEIO_FFMPEG_EXE', '/from/the/environment/ffmpeg')
+    assert module.ffmpeg_exe() == _bundled_path()
+
+
+def test_ffmpeg_exe_takes_the_server_setting_over_the_bundled_binary(monkeypatch):
+    """The server's RR_MEDIA_FFMPEG wins, whatever IMAGEIO_FFMPEG_EXE says."""
+    module = importlib.import_module(NODE + '._support.media')
+    monkeypatch.setattr(module, 'media_ffmpeg', lambda: '/opt/ffmpeg/bin/ffmpeg')
+    monkeypatch.setenv('IMAGEIO_FFMPEG_EXE', '/from/the/environment/ffmpeg')
+    assert module.ffmpeg_exe() == '/opt/ffmpeg/bin/ffmpeg'
+
+
+def test_ffmpeg_exe_with_no_bundled_binary_is_the_bare_name(monkeypatch, tmp_path):
+    """No bundled binary: the bare name, resolved on PATH when the process starts; no probe is started to find one."""
+    import imageio_ffmpeg._utils as imageio_utils
+
+    module = importlib.import_module(NODE + '._support.media')
+    monkeypatch.setattr(module, 'media_ffmpeg', lambda: None)
+    monkeypatch.setattr(imageio_utils, '_get_bin_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(subprocess, 'run', lambda *a, **k: pytest.fail('the lookup started a process'))
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **k: pytest.fail('the lookup started a process'))
+    assert module.ffmpeg_exe() == 'ffmpeg'
+
+
 @pytest.mark.parametrize('quality, expected', [(-1, 2), (1, 2), (1000, 31), (0, 2)])
 def test_still_quality_is_bounded(media, monkeypatch, quality, expected):
     """Keep caller-supplied JPEG quantization inside the encoder's valid range."""

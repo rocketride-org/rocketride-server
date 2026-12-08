@@ -384,7 +384,13 @@ class SentenceTransformer:
             self._client = ModelClient(server_addr)
             self._model = None
             self._metadata = {}
-            self._init_proxy()
+            # The caller never receives a facade whose load was refused, so it
+            # cannot close the connection the load opened: close it here.
+            try:
+                self._init_proxy()
+            except Exception:
+                self.disconnect()
+                raise
         else:
             # === LOCAL MODE ===
             self._proxy_mode = False
@@ -569,3 +575,27 @@ class SentenceTransformer:
     def metadata(self) -> Dict:
         """Get model metadata."""
         return self._metadata
+
+    def disconnect(self) -> None:
+        """Release the shared local weights, or close the model-server connection.
+
+        Safe to call more than once, and on a facade that never connected: each
+        resource is dropped the first time and skipped after.
+
+        Returns:
+            None.
+        """
+        # This facade no longer uses the shared local weights
+        if self._shared is not None:
+            self._shared.release()
+            self._shared = None
+            # Nor does it keep them alive itself, if its owner holds on to it
+            self._model = None
+        if self._client is not None:
+            # A close that fails leaves nothing more to do, and must not mask
+            # the error that led a failed load here
+            try:
+                self._client.disconnect()
+            except Exception:
+                pass
+            self._client = None

@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ai.common.child_environment import child_environment
+from ai.common.egress_chat import sanitize_provider_message
 from hosting import is_shared_host
 
 if TYPE_CHECKING:
@@ -57,8 +58,45 @@ except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
     from mcp_tools_list import fetch_all_tool_entries
 
 
+#: Characters of a stdio server's stderr an error quotes: its end, where a failed server says why. The sanitizer
+#: shows no more than this of any text either, so a longer tail would only be cut again.
+STDERR_LIMIT = 300
+
+
 class McpProtocolError(RuntimeError):
     pass
+
+
+def _stderr_tail(stream: Any) -> str:  # noqa: ANN401
+    """The last :data:`STDERR_LIMIT` characters of a stdio server's stderr, made safe to quote in an error.
+
+    The stream is read to its end in pieces of the limit, keeping only the
+    tail, so a server that wrote megabytes costs no more memory than the
+    limit. A word the cut splits is dropped whole, so a key cut short of
+    what the sanitizer recognises cannot show its end. What is left goes
+    through the shared provider-message sanitizer, which removes the URLs,
+    hosts and credential patterns it recognises (a server's stderr can echo
+    its configuration, keys and endpoints included).
+    """
+    # Step 1: the tail, whatever was read when the stream fails
+    tail, split = '', False
+    try:
+        while chunk := stream.read(STDERR_LIMIT):
+            joined = tail + chunk
+            if len(joined) > STDERR_LIMIT:
+                split = not joined[-STDERR_LIMIT - 1].isspace() and not joined[-STDERR_LIMIT].isspace()
+                joined = joined[-STDERR_LIMIT:]
+            tail = joined
+    except Exception:
+        pass
+
+    # Step 2: a word the cut split is dropped whole
+    if split:
+        parts = tail.split(None, 1)
+        tail = parts[1] if len(parts) > 1 else ''
+
+    # Step 3: the server's words made safe to log and show
+    return sanitize_provider_message(tail)
 
 
 @dataclass(frozen=True)
@@ -261,14 +299,9 @@ class McpStdioClient:
 
             line = proc.stdout.readline()
             if not line:
-                # Process ended or stdout closed. Include stderr tail if available.
-                err = ''
-                try:
-                    if proc.stderr:
-                        err = proc.stderr.read() or ''
-                except Exception:
-                    err = ''
-                raise RuntimeError(f'MCP server exited while waiting for response (id={req_id}). stderr={err!r}')
+                # Process ended or stdout closed: the end of its stderr says why, bounded and sanitized
+                err = _stderr_tail(proc.stderr) if proc.stderr else ''
+                raise RuntimeError(f'MCP server exited while waiting for response (id={req_id}). stderr: {err}')
 
             line = line.strip()
             if not line:

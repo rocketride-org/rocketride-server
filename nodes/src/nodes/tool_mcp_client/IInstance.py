@@ -42,6 +42,7 @@ from __future__ import annotations
 import threading
 from typing import Any, Callable, Dict, Optional
 
+from ai.common.egress_chat import sanitize_provider_message
 from rocketlib import IInstanceBase, warning
 
 from .IGlobal import IGlobal, parse_allowed_tools
@@ -82,7 +83,7 @@ class IInstance(IInstanceBase):
         try:
             client.stop()
         except Exception as e:
-            warning(f'mcp_client: could not end the MCP session: {e}')
+            warning(f'mcp_client: could not end the MCP session: {sanitize_provider_message(str(e))}')
 
     def _keep(self, session_id: Optional[str]) -> Optional[str]:
         """Restart the keep time of ``session_id`` while the caller's state still names it; return the id it names.
@@ -112,7 +113,7 @@ class IInstance(IInstanceBase):
                     return saved
                 self.state.put(key, session_id, ttl=self.IGlobal.session_keep_minutes * 60)
         except Exception as e:
-            warning(f'mcp_client: could not keep the MCP session for the caller: {e}')
+            warning(f'mcp_client: could not keep the MCP session for the caller: {sanitize_provider_message(str(e))}')
         return session_id
 
     def _state_key(self) -> str:
@@ -220,7 +221,7 @@ class IInstance(IInstanceBase):
         except Exception as e:
             warning(
                 'mcp_client: a session was started but could not be saved for the caller, and whether it was '
-                f'cannot be read ({e}); the server ends it by its own policy'
+                f'cannot be read ({sanitize_provider_message(str(e))}); the server ends it by its own policy'
             )
             return
 
@@ -235,7 +236,7 @@ class IInstance(IInstanceBase):
         try:
             client.stop()
         except Exception as e:
-            warning(f'mcp_client: could not stop {what}: {e}')
+            warning(f'mcp_client: could not stop {what}: {sanitize_provider_message(str(e))}')
 
     def _replacement_for(self, failed: Any) -> Any:  # noqa: ANN401
         """The client to call again on after ``failed`` answered 404, or None when the 404 is the call's own.

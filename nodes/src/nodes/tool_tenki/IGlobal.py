@@ -75,7 +75,7 @@ from luxor_ai import (
 
 # The Tenki-era names and their warnings live with the validator, which the editor loads without the SDK
 from .IValidator import _effective_base_url, _gateway_problem, _retired_names
-from .sdk_shims import bound_file_calls, calls_until, reset_data_plane, stop_keeping_output
+from .sdk_shims import bound_file_calls, calls_until, control_plane_rpc, reset_data_plane, stop_keeping_output
 
 # The deadline of every control-plane and file call; git clones share it, so it never drops below the exec timeout.
 _MIN_RPC_TIMEOUT_SECS = 60
@@ -531,13 +531,23 @@ class IGlobal(IGlobalBase):
             warning(f'tool_tenki: {problem}')
 
         # Step 5: the client, and the name a caller's session of this configuration is kept under, hashed so
-        # no key appears in the caller's state
-        self.client = Client(
-            auth_token=apikey,
-            base_url=base_url,
-            gateway_url=gateway_url or derived_gateway,
-            timeout=self.rpc_timeout_secs,
-        )
+        # no key appears in the caller's state. The control-plane connection, which carries the key, is built by
+        # the node so it can follow no proxy from the engine host's environment; the SDK's data-plane channel
+        # cannot be configured, and is not covered (see control_plane_rpc).
+        rpc = control_plane_rpc(auth_token=apikey, base_url=base_url, timeout=self.rpc_timeout_secs)
+        try:
+            self.client = Client(
+                auth_token=apikey,
+                base_url=base_url,
+                gateway_url=gateway_url or derived_gateway,
+                timeout=self.rpc_timeout_secs,
+                rpc=rpc,
+            )
+        except BaseException:
+            # The client refused its URLs after the channel was opened: the engine calls no endGlobal after a
+            # failed start, so the channel, which carries the key, is closed here
+            rpc.close()
+            raise
         # The gateway is left out of the digest: it changes where a session is reached, not which sessions the
         # account holds (they live behind base_url and the key), so changing it must not strand a caller's session
         shape = [apikey, base_url, self.create_kwargs()]

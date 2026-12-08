@@ -60,6 +60,8 @@ import httpx
 
 from rocketlib import IGlobalBase, warning
 
+from ai.common.egress_chat import sanitize_provider_message
+
 from .mcp_stdio_client import McpStdioClient, McpToolDef
 from .mcp_sse_client import McpSseClient
 from .mcp_streamable_http_client import McpStreamableHttpClient, set_header
@@ -207,7 +209,9 @@ class IGlobal(IGlobalBase):
             finally:
                 probe.stop()
         except Exception as e:
-            warning(str(e))
+            # The node's own errors name no URL; a library's (an httpx error naming the host it could not parse)
+            # may, so the log holds the text as the shared sanitizer leaves it
+            warning(sanitize_provider_message(str(e)))
             self._close_http()
             raise
 
@@ -286,7 +290,9 @@ class IGlobal(IGlobalBase):
             try:
                 tools = session().list_tools()
             except Exception as e:
-                warning(f"mcp_client '{label}': tool catalog refresh ({reason}) failed: {e}")
+                # As at start: the failure's text as the shared sanitizer leaves it, so no URL or key reaches the log
+                why = sanitize_provider_message(str(e))
+                warning(f"mcp_client '{label}': tool catalog refresh ({reason}) failed: {why}")
                 return False
 
             # Step 3: swap the cache and say what changed, so a changed catalog is visible in the run

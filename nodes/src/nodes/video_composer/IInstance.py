@@ -26,12 +26,47 @@
 # For larger workloads, revisit with PyAV (Option 2) or object store (Option 3).
 
 import base64
+import os
 import subprocess
 from typing import ClassVar
 
+from hosting import media_ffmpeg
 from rocketlib import IInstanceBase, AVI_ACTION, Entry, debug, warning
 
 from .IGlobal import IGlobal
+
+
+def _bundled_ffmpeg() -> str | None:
+    """
+    Return imageio-ffmpeg's own bundled binary, found without reading the environment or starting a process.
+
+    ``imageio_ffmpeg.get_ffmpeg_exe()`` returns ``IMAGEIO_FFMPEG_EXE`` first, unchecked, so the engine's
+    environment would choose the binary; its env-free detection starts ``ffmpeg -version`` to validate
+    each candidate. The bundled path is built from the package's own platform table instead. Both names
+    are private to imageio-ffmpeg; a test pins them.
+
+    Returns:
+        str | None: The bundled executable's path, or None when imageio-ffmpeg or its binary is absent.
+    """
+    try:
+        from imageio_ffmpeg._definitions import FNAME_PER_PLATFORM, get_platform
+        from imageio_ffmpeg._utils import _get_bin_dir
+    except Exception:  # noqa: BLE001 - no imageio-ffmpeg: no bundled binary
+        return None
+    name = FNAME_PER_PLATFORM.get(get_platform(), '')
+    exe = os.path.join(_get_bin_dir(), name) if name else ''
+    return exe if exe and os.path.isfile(exe) else None
+
+
+def _ffmpeg_exe() -> str:
+    """
+    Return the FFmpeg executable: the server's RR_MEDIA_FFMPEG (``--media-ffmpeg``), else the bundled one, else ``ffmpeg``.
+
+    ``IMAGEIO_FFMPEG_EXE`` is never read: only the server's own setting chooses another binary. With no
+    bundled binary the bare name is resolved on PATH when the process starts.
+    """
+    return media_ffmpeg() or _bundled_ffmpeg() or 'ffmpeg'
+
 
 # Maps MIME type to the FFmpeg image2pipe input codec name
 _MIME_CODEC: dict[str, str] = {
@@ -184,16 +219,8 @@ class IInstance(IInstanceBase):
             debug(f'video_composer _encode_video: fps={self._fps} out of valid range (0, 240]')
             return None
 
-        # The bundled ffmpeg when imageio_ffmpeg provides one, else the one on PATH
-        try:
-            import imageio_ffmpeg as iff
-        except ImportError:
-            ffmpeg = 'ffmpeg'
-        else:
-            try:
-                ffmpeg = iff.get_ffmpeg_exe()
-            except AttributeError:
-                ffmpeg = 'ffmpeg'
+        # The server's RR_MEDIA_FFMPEG, else the bundled ffmpeg, else the one on PATH
+        ffmpeg = _ffmpeg_exe()
 
         # Frames go in on stdin in their own image codec; MP4 comes out on stdout
         input_codec = _MIME_CODEC.get(self._image_mime, 'png')
