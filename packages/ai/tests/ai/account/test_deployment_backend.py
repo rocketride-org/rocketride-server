@@ -248,7 +248,7 @@ class TestPublishOfASealedBlock:
         assert entry['conversion'] == [
             {
                 'id': 'graph_1',
-                'message': task_convert.SEALED_UNPUBLISHED.format(component='Graph', settings='token.token'),
+                'message': task_convert.SEALED_UNPUBLISHED.format(component='Graph', settings='required: token.token'),
             }
         ]
         assert (
@@ -323,7 +323,10 @@ class TestPublishOfASealedBlock:
         entry = await backend.publish('org-1', 'acme.notes', pipe, ACTOR)
 
         assert entry['conversion'] == [
-            {'id': 'notion_1', 'message': task_convert.SEALED_UNPUBLISHED.format(component='Notion', settings='apikey')}
+            {
+                'id': 'notion_1',
+                'message': task_convert.SEALED_UNPUBLISHED.format(component='Notion', settings='optional: apikey'),
+            }
         ]
         artifact = await backend.artifact('org-1', 'acme.notes', entry['version'])
         started = _require_converted(artifact)
@@ -362,7 +365,8 @@ class TestPublishOfASealedBlock:
 
         message = str(refused.value)
         assert '"cloud.apikey" is required' in message
-        assert 'had sealed settings from an earlier version (apikey)' in message
+        assert 'had sealed settings from an earlier version (required: cloud.apikey)' in message
+        assert 'enter them again in the node' in message
         assert 'c2VhbGVk' not in message
 
 

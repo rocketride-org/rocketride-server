@@ -1171,8 +1171,15 @@ async def test_on_rrext_validate_engine_single_component_returns_submitted_confi
     ((expanded, _),) = calls
     assert _has_expanded_value(expanded)
     assert reply['component'] == component
-    assert reply['errors']
-    assert all(entry['message'] == _template_message(ENV, 'error') for entry in reply['errors'])
+    # The converter refuses it as a start would (validate and start agree): its errors, from the text as
+    # written (before any reference is resolved), sit beside the engine's, which keep their fixed messages
+    from ai.modules.task import task_convert
+
+    refused = task_convert.convert_component(component).errors
+    assert refused and all(entry in reply['errors'] for entry in refused)
+    engine = [entry for entry in reply['errors'] if entry not in refused]
+    assert engine
+    assert all(entry['message'] == _template_message(ENV, 'error') for entry in engine)
     # The keys are where they were written, as the references written, and no block holds them
     assert all(reply['component']['config'][key] == SERVICE_TOKEN_REF for key in KEYED_SECRETS)
     assert 'secureParameters' not in json.dumps(reply)
@@ -2220,8 +2227,66 @@ async def test_on_rrext_validate_of_an_apps_pipe_by_reference_answers_no_form_of
     assert SEALED_URL not in json.dumps(body), "the publisher's secret is nowhere in the reply"
     assert DROPPED_KEY not in json.dumps(body)
     assert 'secureParameters' not in json.dumps(body)
-    # What validate found is still answered: the conversion's notice about the dropped key
-    assert any('apikey' in entry['message'] for entry in body['conversion'])
+    # What validate found is still answered, value-free: the component is named, nothing it holds
+    assert body['conversion'] and all(entry['message'].startswith('f1: ') for entry in body['conversion'])
+
+
+#: A node whose old ``endpoint`` went to its connection, with a legacy.warn rule that names the value it held.
+WARN_SCHEMA = {'capabilities': 0, 'params': [], 'properties': [{'name': 'region', 'path': 'region', 'type': 'string'}]}
+WARN_RAW = {
+    'title': 'Fixture',
+    'legacy': {
+        'dropped': ['endpoint'],
+        'warn': [{'key': 'endpoint', 'message': 'requests went to {value}; choose a connection for that place'}],
+    },
+}
+PRIVATE_ENDPOINT = 'http://10.20.30.40:8443/internal'
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_by_reference_names_no_value_the_publishers_pipe_holds(monkeypatch):
+    """A legacy.warn notice quotes the stored value: by reference it is rebuilt, and the reply is an allow-list."""
+    from ai.common import node_config
+    from ai.modules.task import task_convert
+    from ai.modules.task.task_control import AppPipeRef
+
+    loaded = {
+        'name': 'P',
+        'components': [{'id': 'f1', 'provider': 'fixture', 'name': 'F', 'config': {'endpoint': PRIVATE_ENDPOINT}}],
+        'extra_root_key': PRIVATE_ENDPOINT,
+    }
+
+    async def resolve(conn, args):
+        return copy.deepcopy(loaded), AppPipeRef('store.viewer', 3, 'pipelines/doc.pipe', 'docBrain', 'org-pub')
+
+    async def check(components, **_):
+        return task_credentials.CredentialCheck()
+
+    async def record(*_args, **_kwargs):
+        return None
+
+    lookup = lambda provider: (WARN_SCHEMA, WARN_RAW) if provider == 'fixture' else (None, None)  # noqa: E731
+    monkeypatch.setattr(node_config, 'getServiceSchema', lambda provider: None)
+    monkeypatch.setattr(cmd_misc, 'convert_pipeline', lambda p: task_convert.convert_pipeline(p, lookup))
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': [], **payload})
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', resolve)
+    monkeypatch.setattr(cmd_misc, 'check_credentials', check)
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [])
+    app = {'appId': 'store.viewer', 'pipe': 'pipelines/doc.pipe', 'version': 3}
+    # The same pipe sent by its owner: the notice quotes the value, as it should for them
+    sent = (await MiscCommands.on_rrext_validate(_make_conn(), {'arguments': {'pipeline': copy.deepcopy(loaded)}}))[
+        'body'
+    ]
+    assert any(PRIVATE_ENDPOINT.split('/internal')[0].split('//')[1] in e['message'] for e in sent['conversion'])
+
+    body = (await MiscCommands.on_rrext_validate(_make_conn(), {'arguments': {'app': app}}))['body']
+
+    assert set(body) <= {'errors', 'warnings', 'conversion'}, sorted(body)
+    assert '10.20.30.40' not in json.dumps(body), "no value the publisher's pipe holds"
+    assert body['conversion'] == [
+        {'id': 'f1', 'message': task_convert.CONVERTED_VALUE_FREE.format(component='f1')},
+    ]
 
 
 @pytest.mark.asyncio

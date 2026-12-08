@@ -2759,7 +2759,7 @@ def test_a_sealed_block_notice_and_a_pin_note_both_come_through_the_pin_note_las
     converted = config_of(result)
     assert 'secureParameters' not in converted and 'stateKey' not in converted
     messages = [w['message'] for w in result.warnings if w['id'] == 'chunker_1']
-    sealed = messages.index(task_convert.SEALED_REMOVED.format(component='Chunker', settings='apikey'))
+    sealed = messages.index(task_convert.SEALED_REMOVED.format(component='Chunker', settings='optional: apikey'))
     pin = next(i for i, m in enumerate(messages) if 'parameters.url' in m and 'scans its store in full once' in m)
     assert sealed < pin
     assert pin == len(messages) - 1
@@ -2783,26 +2783,26 @@ def _sealed_notices(result) -> list:
     ('provider', 'stored', 'lost', 'refused'),
     [
         # v3's encrypt: the block at the config root, on a current config (an optional setting: it converts)
-        ('tool_notion', {'secureParameters': _sealed_block('apikey')}, 'apikey', None),
+        ('tool_notion', {'secureParameters': _sealed_block('apikey')}, 'optional: apikey', None),
         # develop's encrypt: the parameters group a C++ node reads (discord's parameters form; required)
         (
             'discord',
             {'type': 'discord', 'parameters': {'guildIds': ['g1'], 'secureParameters': _sealed_block('botToken')}},
-            'botToken',
+            'required: parameters.botToken',
             '"parameters.botToken" is required',
         ),
         # develop's encrypt: the selected profile's block (weaviate's cloud; its apikey is required there)
         (
             'weaviate',
             {'profile': 'cloud', 'cloud': {'host': 'w.example.com', 'secureParameters': _sealed_block('apikey')}},
-            'apikey',
+            'required: cloud.apikey',
             '"cloud.apikey" is required',
         ),
         # A node with no legacy block (the SharePoint C++ connector), which nothing else converts
         (
             'ms-sharepointcpp',
             {'parameters': {'tenant': 't', 'clientId': 'c', 'secureParameters': _sealed_block('clientSecret')}},
-            'clientSecret',
+            'required: parameters.clientSecret',
             None,
         ),
     ],
@@ -2862,6 +2862,28 @@ def test_a_component_whose_conversion_fails_still_loses_its_block():
     assert len(_sealed_notices(result)) == 1
 
 
+def test_an_unknown_nodes_sealed_block_goes_too_with_its_notice():
+    """Nothing else of an unknown node converts, but its block never survives into a start or a published artifact."""
+    stored = {'host': 'h', 'secureParameters': _sealed_block('apikey')}
+
+    result = convert_pipeline(pipe(stored, provider='no_such_node'), lambda provider: (None, None))
+
+    assert config_of(result) == {'host': 'h'}
+    assert [w['message'] for w in _sealed_notices(result)] == [
+        task_convert.SEALED_REMOVED.format(component='Chunker', settings='apikey')
+    ]
+
+
+def test_a_profile_named_like_the_block_is_not_read_as_a_block_holder():
+    """The root block is the root's: a profile that names it adds nothing, and the block goes once."""
+    block = _sealed_block('apikey')
+
+    assert task_convert._drop_sealed({'profile': 'secureParameters', 'secureParameters': block}) == (
+        {'profile': 'secureParameters'},
+        ['apikey'],
+    )
+
+
 def test_an_explicit_empty_value_beside_the_block_is_kept_not_lost():
     """Only a non-empty value was ever sealed: an empty one beside the block is the pipe's own; None is no value."""
     block = _sealed_block('apikey', 'region')
@@ -2889,10 +2911,10 @@ def test_the_drop_reads_only_the_places_a_version_wrote_a_block():
     block = _sealed_block('apikey')
 
     assert task_convert._drop_sealed({'secureParameters': block, 'host': 'h'}) == ({'host': 'h'}, ['apikey'])
-    assert task_convert._drop_sealed({'parameters': {'secureParameters': block}}) == ({}, ['apikey'])
+    assert task_convert._drop_sealed({'parameters': {'secureParameters': block}}) == ({}, ['parameters.apikey'])
     assert task_convert._drop_sealed({'cloud': {'secureParameters': block, 'host': 'h'}}, 'profile', 'cloud') == (
         {'cloud': {'host': 'h'}},
-        ['apikey'],
+        ['cloud.apikey'],
     )
     inactive = {'profile': 'local', 'cloud': {'secureParameters': block}}
     assert task_convert._drop_sealed(inactive) == (inactive, [])
@@ -2927,7 +2949,7 @@ def test_a_mixed_block_names_only_the_settings_with_no_plain_value_beside_it():
 
     assert result.errors == []
     assert [w['message'] for w in _sealed_notices(result)] == [
-        task_convert.SEALED_REMOVED.format(component='Chunker', settings='timeout')
+        task_convert.SEALED_REMOVED.format(component='Chunker', settings='optional: cloud.timeout')
     ]
     assert 'k-plain' not in json.dumps(result.warnings) and 'w.example.com' not in json.dumps(result.warnings)
 
@@ -2954,13 +2976,18 @@ def test_a_publish_says_the_sealed_notice_in_its_own_words():
 
     sealed = [w for w in published if 'sealed settings from an earlier version' in w['message']]
     assert sealed == [
-        {'id': 'chunker_1', 'message': task_convert.SEALED_UNPUBLISHED.format(component='Chunker', settings='apikey')}
+        {
+            'id': 'chunker_1',
+            'message': task_convert.SEALED_UNPUBLISHED.format(component='Chunker', settings='required: cloud.apikey'),
+        }
     ]
     assert 'Enter them again in the node, or choose a connection that holds them' in sealed[0]['message']
     # Every other warning is the conversion's own, in its place; the conversion's list is unchanged
     assert len(published) == len(result.warnings)
     assert [w for w in published if w not in sealed] == [w for w in result.warnings if w not in _sealed_notices(result)]
-    assert _sealed_notices(result)[0]['message'].endswith('set them in its credentials')
+    assert _sealed_notices(result)[0]['message'].endswith(
+        'enter them again in the node, or choose a connection that holds them'
+    )
 
 
 @pytest.mark.parametrize('node', ['db_firestore', 'tool_gcs'])
@@ -2983,7 +3010,7 @@ def test_a_config_whose_only_content_was_a_sealed_auth_type_is_not_refused_as_ad
     assert result.errors == []
     assert config == {}
     assert [w['message'] for w in _sealed_notices(result)] == [
-        task_convert.SEALED_REMOVED.format(component='Chunker', settings='authType')
+        task_convert.SEALED_REMOVED.format(component='Chunker', settings='optional: authType')
     ]
 
 
@@ -4396,6 +4423,17 @@ def test_an_old_auto_profile_keeps_the_model_name_it_ran_with_when_its_window_mo
     assert result.errors == []
     view = _runs_on('context_optimizer', config)
     assert (view['mode'], view['model_name'], view['max_context_tokens']) == ('manual', 'gpt-5', 32000)
+
+
+def test_an_old_context_window_wins_over_a_stale_manual_block_even_at_the_default():
+    """The old node ran on the root window under auto; a manual block saved earlier was never read, so it loses."""
+    stored = {'profile': 'auto', 'max_context_tokens': 128000, 'manual': {'max_context_tokens': 32000}}
+
+    result, config = _converted('context_optimizer', stored)
+
+    assert result.errors == []
+    view = _runs_on('context_optimizer', config)
+    assert (view['mode'], view['max_context_tokens']) == ('manual', 128000)
 
 
 def test_an_old_context_window_equal_to_the_auto_profiles_stays_auto():

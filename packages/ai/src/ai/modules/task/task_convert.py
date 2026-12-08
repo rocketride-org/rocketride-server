@@ -224,9 +224,9 @@ class ConvertResult:
     warnings: List[Dict[str, Any]] = field(default_factory=list)
     errors: List[Dict[str, Any]] = field(default_factory=list)
     touched: bool = False
-    # Each sealed-block notice among the warnings: (its entry, the component's label, the settings
-    # lost or None when the block listed none readably), so a publish can say it in its own words
-    sealed: List[Tuple[Dict[str, Any], str, Optional[List[str]]]] = field(default_factory=list)
+    # Each sealed-block notice among the warnings: (its entry, the component's label, the settings lost as
+    # the notice lists them, or None when the block listed none readably), so a publish can say it in its own words
+    sealed: List[Tuple[Dict[str, Any], str, Optional[str]]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -433,12 +433,13 @@ def _get_path(tree: Mapping[str, Any], path: str) -> Any:
 #: from the block's own ``secure`` list), never a value.
 SEALED_REMOVED = (
     '{component} had sealed settings from an earlier version ({settings}); they are no longer read: '
-    'set them in its credentials'
+    'enter them again in the node, or choose a connection that holds them'
 )
 
 #: The same, for a block whose ``secure`` list is not a list of names: the component alone is named.
 SEALED_REMOVED_UNLISTED = (
-    '{component} had sealed settings from an earlier version; they are no longer read: set them in its credentials'
+    '{component} had sealed settings from an earlier version; they are no longer read: enter them again in the '
+    'node, or choose a connection that holds them'
 )
 
 #: What a publish says of the same block: what the published version does without the settings, and what to do.
@@ -485,6 +486,64 @@ CONST_SEALED_PATH_CHARS = 120
 CONST_SEALED_PATHS_NAMED = 20
 
 
+def _named_text(text: str) -> str:
+    """
+    A stored name as a notice or a log line names it: control characters out, cut to ``CONST_SEALED_PATH_CHARS``.
+
+    Args:
+        text: A name read from a stored pipe (a listed path, a component's label).
+
+    Returns:
+        The name, trimmed, with an ellipsis when it was cut.
+    """
+    text = _CONTROL_CHARACTERS.sub('', text).strip()
+    return text[:CONST_SEALED_PATH_CHARS] + '…' if len(text) > CONST_SEALED_PATH_CHARS else text
+
+
+def _settings_text(lost: List[str], required: Optional[Set[str]]) -> str:
+    """
+    The lost settings as a notice lists them, each marked required or optional when the schema says.
+
+    Args:
+        lost: The named paths (``_named_paths``).
+        required: The node's required setting paths, or None when the schema is not known.
+
+    Returns:
+        ``required: a; optional: b`` (a group only when it has a setting); the
+        plain list when the schema is not known.
+    """
+    if required is None:
+        return ', '.join(lost)
+    groups = [
+        (word, [path for path in lost if (path in required) == is_required])
+        for word, is_required in (('required', True), ('optional', False))
+    ]
+    return '; '.join(f'{word}: {", ".join(paths)}' for word, paths in groups if paths)
+
+
+def _required_paths(schema: Any) -> Optional[Set[str]]:
+    """
+    The setting paths a node's schema marks required, across every branch, or None when there is no schema.
+
+    Args:
+        schema: The node's resolved schema, or None.
+
+    Returns:
+        The required leaf paths; None when the schema cannot be read.
+    """
+    if not isinstance(schema, Mapping):
+        return None
+    try:
+        plan = _index_schema(schema)
+    except Exception:  # noqa: BLE001 - a schema the index cannot read gives no marks, never a failure
+        return None
+    leaves = list(plan.root_leaves.values())
+    for selector in plan.selectors:
+        for members in selector.branches.values():
+            leaves.extend(members.values())
+    return {leaf.path for leaf in leaves if leaf.descriptor.get('required')}
+
+
 def _named_paths(paths: List[str]) -> List[str]:
     """
     The lost paths as a notice (and the publish's log line) names them: control characters out, each and the list bounded.
@@ -501,11 +560,11 @@ def _named_paths(paths: List[str]) -> List[str]:
         of them, a last entry ``and N more``.
     """
     named: List[str] = []
+    seen: Set[str] = set()
     for path in paths:
-        text = _CONTROL_CHARACTERS.sub('', path).strip()
-        if len(text) > CONST_SEALED_PATH_CHARS:
-            text = text[:CONST_SEALED_PATH_CHARS] + '…'
-        if text and text not in named:
+        text = _named_text(path)
+        if text and text not in seen:
+            seen.add(text)
             named.append(text)
     if len(named) > CONST_SEALED_PATHS_NAMED:
         named = named[:CONST_SEALED_PATHS_NAMED] + [f'and {len(named) - CONST_SEALED_PATHS_NAMED} more']
@@ -549,21 +608,25 @@ def _drop_sealed(
     nested = [
         name
         for name in dict.fromkeys(([profile] if isinstance(profile, str) else []) + ['parameters'])
-        if isinstance(config.get(name), Mapping) and 'secureParameters' in config[name]
+        if name != 'secureParameters' and isinstance(config.get(name), Mapping) and 'secureParameters' in config[name]
     ]
     if 'secureParameters' not in config and not nested:
         return dict(config), []
     lost: Optional[List[str]] = []
-    holders = ([config] if 'secureParameters' in config else []) + [config[name] for name in nested]
-    for holder in holders:
+    seen: Set[str] = set()
+    # Each holder with the prefix that makes its listed paths full setting paths ('apikey' in the cloud
+    # profile's block is the setting cloud.apikey, as the resolver names it)
+    holders = ([(config, '')] if 'secureParameters' in config else []) + [(config[name], f'{name}.') for name in nested]
+    for holder, prefix in holders:
         block = holder['secureParameters']
         listed = block.get('secure') if isinstance(block, Mapping) else None
         if not isinstance(listed, list) or not all(isinstance(path, str) for path in listed):
             lost = None
         elif lost is not None:
             for path in listed:
-                if path not in lost and not _held_beside(holder, path):
-                    lost.append(path)
+                if prefix + path not in seen and not _held_beside(holder, path):
+                    seen.add(prefix + path)
+                    lost.append(prefix + path)
     out = copy.deepcopy(dict(config))
     out.pop('secureParameters', None)
     for name in nested:
@@ -592,7 +655,7 @@ def published_notices(result: ConvertResult) -> List[Dict[str, Any]]:
         if lost is None:
             message = SEALED_UNPUBLISHED_UNLISTED.format(component=label)
         else:
-            message = SEALED_UNPUBLISHED.format(component=label, settings=', '.join(lost))
+            message = SEALED_UNPUBLISHED.format(component=label, settings=lost)
         reworded[id(entry)] = {**entry, 'message': message}
     return [reworded.get(id(entry), entry) for entry in result.warnings]
 
@@ -1426,6 +1489,8 @@ class _Component:
         self.schema = schema
         self.legacy = legacy
         self.plan = _index_schema(schema)
+        # The stored key whose own value chose the primary branch through legacy.selectedBy, if one did
+        self.lifted_key: Optional[str] = None
         self.warnings: List[str] = []
         self.errors: List[str] = []
         self.profiles: Dict[str, Dict[str, Any]] = {
@@ -2510,6 +2575,7 @@ class _Component:
                     continue
                 if value is None or value == '' or value == values.get(name):
                     continue
+                self.lifted_key = key
                 return branch
         return None
 
@@ -2700,6 +2766,7 @@ class _Component:
         named = (rule.get('field'), rule.get('from')) if isinstance(rule, dict) else ()
         scope_arrays = {name for name in named if isinstance(name, str)}
         scope_written: Dict[str, Any] = {}
+        lifted_paths: Set[str] = set()
         # The scope word legacy.doorScope wrote (an old empty scope is '@org') is written out even when it equals
         # the default: the pipe names the database it reached, never leaving it to a default that may change
         door_rule = self.legacy.get('doorScope')
@@ -2815,6 +2882,15 @@ class _Component:
             value, note = _coerce(value, leaf.descriptor)
             if note:
                 self.warnings.append(f'{leaf.name}: {note}')
+            # The value that chose the branch (legacy.selectedBy) is what the old node ran on: it is
+            # written even at the new default, and no other stored key (a block the old profile
+            # never read) overwrites it
+            if leaf.path in lifted_paths:
+                continue
+            if key == self.lifted_key:
+                lifted_paths.add(leaf.path)
+                _set_path(out, leaf.path, value)
+                continue
             if _is_default(value, leaf.descriptor) and leaf.path not in scope_arrays and leaf.path not in door_words:
                 continue
             if leaf.path in scope_arrays and leaf.path in scope_written and scope_written[leaf.path] != value:
@@ -3191,6 +3267,123 @@ def pipeline_name_for(name_hint: Any, project_id: Any) -> str:
     return DEFAULT_PIPELINE_NAME
 
 
+#: What a value-free conversion notice says of a component the conversion changed, and of one it refused
+#: (``value_free_entries``): the component is named, nothing it holds is quoted.
+CONVERTED_VALUE_FREE = '{component}: its configuration was saved in an older format and was converted'
+REFUSED_VALUE_FREE = '{component}: its configuration does not convert to the current format'
+PIPELINE_CONVERTED_VALUE_FREE = 'the pipeline was saved in an older format and was converted'
+
+
+def value_free_entries(result: ConvertResult) -> Tuple[Dict[int, Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    The conversion's warnings and errors rebuilt to name components and settings only, never a stored value.
+
+    For a reply to a caller who never held the pipe (validate by app
+    reference): a converter message may quote what the pipe holds (a
+    legacy.warn rule's value, a clamped number, a profile's custom model id,
+    a scope path, the resolver's own text), so no message text is reused.
+    Each entry is built from structure alone: a sealed block's notice names
+    its component and the settings lost (paths from the block's own list,
+    which hold no value), every other warning says its component was
+    converted, and every error says its component does not convert.
+
+    Args:
+        result: The conversion.
+
+    Returns:
+        ``(errors, warnings)``: ``id(original error entry) -> its value-free
+        entry``, to replace each in a reply that already carries it; and the
+        warnings, value-free, in their order.
+    """
+    sealed = {id(entry): (label, settings) for entry, label, settings in result.sealed}
+
+    def rebuilt(entry: Dict[str, Any], kind: str) -> Dict[str, Any]:
+        component = entry.get('id')
+        if kind == 'warning' and id(entry) in sealed:
+            label, settings = sealed[id(entry)]
+            if settings is None:
+                message = SEALED_REMOVED_UNLISTED.format(component=label)
+            else:
+                message = SEALED_REMOVED.format(component=label, settings=settings)
+        elif component is None:
+            message = PIPELINE_CONVERTED_VALUE_FREE
+        else:
+            template = CONVERTED_VALUE_FREE if kind == 'warning' else REFUSED_VALUE_FREE
+            message = template.format(component=_named_text(str(component)))
+        return {**({'id': component} if component is not None else {}), 'message': message}
+
+    errors = {id(entry): rebuilt(entry, 'error') for entry in result.errors}
+    # Several notices of one component rebuild to one sentence: it is said once
+    warnings: List[Dict[str, Any]] = []
+    for entry in result.warnings:
+        said = rebuilt(entry, 'warning')
+        if said not in warnings:
+            warnings.append(said)
+    return errors, warnings
+
+
+def _drop_component_sealed(
+    result: ConvertResult, component: Dict[str, Any], component_id: str, raw: Any, schema: Any
+) -> None:
+    """
+    Remove a component's sealed blocks, unopened, and say what was lost: by its legacy selector when known.
+
+    Named by the settings lost, never a value; a block whose every listed setting has its plain value
+    beside it loses nothing, so it goes without a notice. The label is the stored name, cleaned as the
+    paths are (it reaches a log line too). With no definition (an unknown node) the default selector
+    key is read and no setting is marked required or optional.
+
+    Args:
+        result: The conversion, whose warnings, ``sealed`` and ``touched`` this updates.
+        component: The component, whose config is replaced when a block went.
+        component_id: Its id.
+        raw: Its raw definition (with its ``legacy`` block), or None.
+        schema: Its resolved schema, or None.
+    """
+    config = component.get('config')
+    if not isinstance(config, dict):
+        return
+    legacy = raw.get('legacy') if isinstance(raw, dict) else None
+    selector_key = (legacy.get('selector') if isinstance(legacy, dict) else None) or 'profile'
+    default_profile = legacy.get('default') if isinstance(legacy, dict) else None
+    unsealed, lost = _drop_sealed(config, selector_key, default_profile)
+    if unsealed == config:
+        return
+    label = _named_text(component.get('name') if isinstance(component.get('name'), str) else str(component_id))
+    if lost is None:
+        notice = _note(result.warnings, component_id, SEALED_REMOVED_UNLISTED.format(component=label))
+        result.sealed.append((notice, label, None))
+    elif lost:
+        settings = _settings_text(lost, _required_paths(schema))
+        message = SEALED_REMOVED.format(component=label, settings=settings)
+        result.sealed.append((_note(result.warnings, component_id, message), label, settings))
+    component['config'] = unsealed
+    result.touched = True
+
+
+#: The name a single component is converted under (``convert_component``): the conversion never says a
+#: pipeline that was never sent had no name.
+SINGLE_COMPONENT_PIPELINE = 'Component'
+
+
+def convert_component(component: Mapping[str, Any]) -> ConvertResult:
+    """
+    Convert one component as a start would convert it inside a pipeline (the single-component validate form).
+
+    It is converted inside a one-component pipeline that has a name, so the
+    result's warnings are the component's own and never a pipeline-level
+    "had no name" notice for a pipeline the caller never sent.
+
+    Args:
+        component: The component as sent (``id``, ``provider``, ``config``, ...).
+
+    Returns:
+        The conversion of that one-component pipeline: its only component is
+        ``result.pipeline['components'][0]``.
+    """
+    return convert_pipeline({'name': SINGLE_COMPONENT_PIPELINE, 'components': [component]})
+
+
 def convert_pipeline(
     pipeline: Mapping[str, Any], schema_for: Optional[SchemaLookup] = None, *, name_hint: Optional[str] = None
 ) -> ConvertResult:
@@ -3251,6 +3444,9 @@ def convert_pipeline(
             )
             continue
         schema, raw = lookup(provider)
+        # A sealed block an earlier version wrote goes, unopened, from every component before anything
+        # reads its config, an unknown node's too (nothing else of it converts), so none survives
+        _drop_component_sealed(result, component, component_id, raw, schema)
         if schema is None:
             continue  # the engine's structural validation names an unknown node; nothing to convert
         if not isinstance(component.get('name'), str) or not component['name'].strip():
@@ -3263,23 +3459,6 @@ def convert_pipeline(
         if not isinstance(config, dict):
             continue
 
-        # A sealed block an earlier version wrote goes, unopened, from every component before anything
-        # reads its config: one with no legacy block, or whose conversion fails, too, so none survives
-        selector_key = (legacy.get('selector') if isinstance(legacy, dict) else None) or 'profile'
-        default_profile = legacy.get('default') if isinstance(legacy, dict) else None
-        unsealed, lost = _drop_sealed(config, selector_key, default_profile)
-        if unsealed != config:
-            # Named by the settings lost, never a value; a block whose every listed setting has its
-            # plain value beside it loses nothing, so it goes without a notice
-            label = component.get('name') if isinstance(component.get('name'), str) else component_id
-            if lost is None:
-                notice = _note(result.warnings, component_id, SEALED_REMOVED_UNLISTED.format(component=label))
-                result.sealed.append((notice, label, None))
-            elif lost:
-                message = SEALED_REMOVED.format(component=label, settings=', '.join(lost))
-                result.sealed.append((_note(result.warnings, component_id, message), label, lost))
-            component['config'] = config = unsealed
-            result.touched = True
         if not isinstance(legacy, dict):
             continue
         worker = _Component(component_id, provider, schema, legacy)

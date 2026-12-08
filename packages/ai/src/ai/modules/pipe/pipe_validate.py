@@ -30,7 +30,7 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         ResultBase: A standardized response indicating success or failure.
     """
     from ai.modules.task import node_store
-    from ai.modules.task.task_convert import convert_pipeline
+    from ai.modules.task.task_convert import convert_component, convert_pipeline
 
     try:
         # Single-component form (node config panel / IComponentValidatePayload).
@@ -40,12 +40,13 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
             sent = pipeline['component']
             conversion = None
             if isinstance(sent, dict) and sent.get('provider'):
-                conversion = convert_pipeline({'components': [sent]})
+                conversion = convert_component(sent)
                 if conversion.touched:
                     pipeline = {**pipeline, 'component': conversion.pipeline['components'][0]}
-                else:
-                    # A current-shape component the conversion leaves as it is: the reply is as before,
-                    # the engine's own findings only
+                elif not conversion.errors:
+                    # A current-shape component the conversion leaves as it is, and does not refuse: the
+                    # reply is as before, the engine's own findings only. One it refuses keeps its errors,
+                    # as the full form does, since a start would refuse it the same way
                     conversion = None
             data = validatePipeline(pipeline, node_store.custom())
             if isinstance(data, dict) and 'component' in data:

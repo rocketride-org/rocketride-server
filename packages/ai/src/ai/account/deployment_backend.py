@@ -490,9 +490,10 @@ class FileDeploymentBackend:
                 raise ValueError('conversion: ' + '; '.join([*(e['message'] for e in conversion.errors), *sealed]))
             if conversion.touched:
                 pipeline = conversion.pipeline
-            # What the conversion said goes back to the publisher, never refusing the publish: a sealed
-            # block's settings are secrets, which no published artifact carries (they are the node's
-            # credentials'), so the version is frozen without them and its notice says what to do
+            # A conversion that resolves is published: what it said goes back to the publisher. A sealed
+            # block's settings are secrets, which no published artifact carries, so the version is frozen
+            # without them and its notice says what that version does and what to do (one the converted
+            # config cannot resolve without was refused above, with the same notice beside the error)
             notices = published_notices(conversion)
             # The parameters map is frozen into the artifact: it must be valid
             # against the nodes it names (plan 5.4 item 4)

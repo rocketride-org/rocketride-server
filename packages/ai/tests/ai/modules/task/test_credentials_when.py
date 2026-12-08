@@ -552,7 +552,7 @@ async def test_every_per_node_reader_goes_through_node_credential(catalog, engin
 
 
 # =============================================================================
-# H1: SAVED PIPES WITH A SEALED secureParameters BLOCK: THE BLOCK COUNTS FOR NOTHING
+# SAVED PIPES WITH A SEALED secureParameters BLOCK: THE BLOCK COUNTS FOR NOTHING
 # =============================================================================
 
 #: tool_slack's shape: a secret webhook URL; with one the node posts to it, with none it needs a connection.
@@ -703,7 +703,7 @@ NEEDING = [node_id for node_id, _provider, _config, needs in SAVED_CASES if need
 
 
 def test_a_sealed_pipes_requirements_read_its_sealed_secrets_as_empty(saved):
-    """H1: a pipe saved with its secrets sealed requires what the pipe requires with those secrets empty."""
+    """A pipe saved with its secrets sealed requires what the pipe requires with those secrets empty."""
     pipeline = _stored(*(_component(*case[:3]) for case in SAVED_CASES))
     assert [row['node_id'] for row in pipeline_requirements(pipeline)] == NEEDING
 

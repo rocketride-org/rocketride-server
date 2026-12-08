@@ -104,9 +104,41 @@ async def test_pipe_validate_answers_what_was_sent_never_the_engines_sealed_echo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('form', ['pipeline', 'component'])
+async def test_pipe_validate_keeps_the_errors_of_a_component_the_converter_refuses_unchanged(monkeypatch, form):
+    """Nothing changed, but the converter refuses it, as a start would: the reply says so, on both forms."""
+    import json
+
+    from ai.common import node_config
+
+    if node_config.node_schema('weaviate') is None:
+        pytest.skip('weaviate service definition is not loaded')
+    monkeypatch.setattr(
+        pipe_validate_mod, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': [], **payload}
+    )
+    # An old-shape profile the node never had: the conversion refuses it and changes nothing
+    component = {
+        'id': 'w1',
+        'provider': 'weaviate',
+        'name': 'W',
+        'config': {'profile': 'no-such-profile', 'cloud': {'host': 'h'}},
+    }
+    pipeline = (
+        {'name': 'P', 'components': [component]} if form == 'pipeline' else {'version': 1, 'component': component}
+    )
+
+    body = json.loads((await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)).body.decode())['data']
+
+    assert [e['id'] for e in body['errors']] == ['w1'], body['errors']
+    assert 'no-such-profile' in body['errors'][0]['message']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('form', ['pipeline', 'component'])
 async def test_pipe_validate_converts_as_a_start_does_and_says_what_a_sealed_block_lost(monkeypatch, form):
     """A stale sealed block is removed before validation, as at start: the notice names it; the component stays as sent."""
     import json
+
+    from ai.modules.task import task_convert
 
     _fixture_conversion(monkeypatch)
     seen = []
@@ -128,8 +160,10 @@ async def test_pipe_validate_converts_as_a_start_does_and_says_what_a_sealed_blo
     assert 'secureParameters' not in json.dumps(seen)
     converted = body['converted'] if form == 'component' else body['converted']['components'][0]
     assert converted['config'] == {'region': 'eu'}
-    assert [entry['id'] for entry in body['conversion'] if 'sealed settings' in entry['message']] == ['f1']
-    assert any('(apikey)' in entry['message'] for entry in body['conversion'])
+    # Exactly the sealed notice: no pipeline-level notice for a pipeline the single form never sent
+    assert body['conversion'] == [
+        {'id': 'f1', 'message': task_convert.SEALED_REMOVED.format(component='F', settings='optional: apikey')}
+    ]
     if form == 'component':
         # The drawer's own form values are never swapped under it
         assert body['component'] == component

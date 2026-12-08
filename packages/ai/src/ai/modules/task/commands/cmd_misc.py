@@ -63,7 +63,7 @@ from ..task_credentials import (
     pipeline_requirements,
     record_requirements,
 )
-from ..task_convert import convert_pipeline
+from ..task_convert import convert_component, convert_pipeline, value_free_entries
 from ..types import SessionChanged, session_standing, standing_holds
 from ..pipeline import (
     MultipleSourcesError,
@@ -85,8 +85,32 @@ if TYPE_CHECKING:
 # Root keys where the validator writes its own diagnostics
 _DIAGNOSTICS = ('errors', 'warnings')
 
-# The reply keys that carry the pipe itself: never answered for a pipe named by app reference
-_PIPE_ECHO_KEYS = ('pipeline', 'component', 'converted')
+# The only reply keys a pipe named by app reference is answered with: what validate found, never the pipe
+_DIAGNOSTICS_ONLY = ('errors', 'warnings', 'conversion')
+
+
+def _diagnostics_only(data: Dict[str, Any], conversion: Any) -> Dict[str, Any]:
+    """
+    A by-reference reply: the diagnostics only, each conversion entry value-free.
+
+    Args:
+        data: The reply as built.
+        conversion: The conversion's result, or None.
+
+    Returns:
+        Only errors, warnings and conversion of data; a
+        conversion notice and every converter error among the errors
+        rebuilt by task_convert.value_free_entries.
+    """
+    kept = {key: data[key] for key in _DIAGNOSTICS_ONLY if key in data}
+    if conversion is not None:
+        errors, warnings = value_free_entries(conversion)
+        if 'conversion' in kept:
+            kept['conversion'] = warnings
+        if 'errors' in kept:
+            kept['errors'] = [errors.get(id(entry), entry) for entry in kept['errors']]
+    return kept
+
 
 # Added when no source resolves, the case where start refuses the pipeline
 _NO_SOURCE_WARNING = 'Pipeline has no source component: add "source": "<component id>" at the top level, or pass a source when starting; without one it will not start.'
@@ -423,8 +447,9 @@ class MiscCommands(DAPConn):
         The reply returns the config as submitted (the conversion's when one
         ran), never the engine's echo of it, which carries the secrets sealed
         in a block a start removes unread. A pipe named by app reference was
-        not sent by the caller, so its reply carries the diagnostics only: no
-        ``pipeline``, ``component`` or ``converted``. When anything was substituted,
+        not sent by the caller, so its reply carries the diagnostics only
+        (``errors``, ``warnings``, ``conversion``), and its conversion notices
+        and converter errors name components and settings, never a value. When anything was substituted,
         diagnostics use fixed messages listing the submitted references, with
         numeric codes and submitted component ids retained. For a whole
         pipeline, a message a second pass over the caller's own config gives
@@ -532,12 +557,13 @@ class MiscCommands(DAPConn):
                     conversion = None
             elif isinstance(pipeline.get('component'), dict) and pipeline['component'].get('provider'):
                 sent_component = pipeline['component']
-                conversion = convert_pipeline({'components': [sent_component]})
+                conversion = convert_component(sent_component)
                 if conversion.touched:
                     pipeline = {**pipeline, 'component': conversion.pipeline['components'][0]}
-                else:
-                    # A current-shape component the conversion leaves as it is: the reply is as before,
-                    # the engine's own findings only
+                elif not conversion.errors:
+                    # A current-shape component the conversion leaves as it is, and does not refuse: the
+                    # reply is as before, the engine's own findings only. One it refuses keeps its errors,
+                    # as the full form does, since a start would refuse it the same way
                     conversion = None
 
             # Build merged environment for variable resolution (same as
@@ -739,13 +765,6 @@ class MiscCommands(DAPConn):
                 if conversion.errors:
                     data['errors'] = list(data.get('errors') or []) + list(conversion.errors)
 
-            # A pipe named by app reference is the publisher's, loaded here
-            # from the app's version: the caller never sent it, so no form of
-            # it is answered back (its plain secrets are the publisher's), only
-            # what validate found about it
-            if by_reference:
-                data = {key: value for key, value in data.items() if key not in _PIPE_ECHO_KEYS}
-
             # What the pipeline's credentialed nodes need, recorded for the
             # Agent Connections screens under the key its dev run reads its
             # choices under; the single-component form names no pipeline. A
@@ -785,6 +804,15 @@ class MiscCommands(DAPConn):
             # after the last await, so the reply never carries the pipe to it
             if app_key and not self._validating_still(identity, ladder_team, standing):
                 raise SessionChanged("The session changed while the app's pipe was validated: validate it again")
+
+            # A pipe named by app reference is the publisher's, loaded here
+            # from the app's version: the caller never held it, so the reply
+            # is an allow-list (errors, warnings, conversion; nothing else from
+            # the root), and every conversion notice and converter error in it
+            # is rebuilt to name components and settings only, never a value the
+            # pipe holds (task_convert.value_free_entries)
+            if by_reference:
+                data = _diagnostics_only(data, conversion)
 
             # Return the results
             return self.build_response(request, body=data)
