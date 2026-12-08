@@ -233,11 +233,9 @@ ErrorOr<ServiceEndpoint> endpointOf(json::Value node, OPEN_MODE mode) {
 // THE OPERATIONS: read, write, list, stat, delete, each against the store
 //-------------------------------------------------------------------------
 TEST_CASE("objstore-live: the direct client reads, writes, lists and deletes") {
-    if (liveEndpoint().empty()) {
-        WARN("RR_LIVE_OBJSTORE is not set: the live objstore cases did "
-             "nothing");
-        return;
-    }
+    if (liveEndpoint().empty())
+        SKIP("RR_LIVE_OBJSTORE is not set: this case needs a real store, "
+             "and a pass without one would mean nothing");
 
     test::CredentialStandIn served{{{ConnectionType, connection()}}};
 
@@ -302,11 +300,9 @@ TEST_CASE("objstore-live: the direct client reads, writes, lists and deletes") {
 // THE RESTRICTION: a bucket that EXISTS and is not listed
 //-------------------------------------------------------------------------
 TEST_CASE("objstore-live: a bucket the node does not list never leaves") {
-    if (liveEndpoint().empty()) {
-        WARN("RR_LIVE_OBJSTORE is not set: the live restriction case did "
-             "nothing");
-        return;
-    }
+    if (liveEndpoint().empty())
+        SKIP("RR_LIVE_OBJSTORE is not set: this case needs a real store, "
+             "and a pass without one would mean nothing");
 
     // beta EXISTS in the store - the seeder makes it - so this is not the
     // store saying no. The node refuses it before any request leaves, which
@@ -371,7 +367,11 @@ TEST_CASE("objstore-live: the connection's TLS settings decide what is "
     // run is on the Linux harness, and what it finds there is a finding
     // about the node, not about the test, unless the test is what is
     // wrong.
-    const bool windows = ROCKETRIDE_PLAT_WIN != 0;
+#if ROCKETRIDE_PLAT_WIN
+    const bool windows = true;
+#else
+    const bool windows = false;
+#endif
     if (windows)
         SKIP("this SDK build's S3 client verifies against the Windows "
              "certificate store and ignores a connection's CA file, so the "
@@ -379,10 +379,9 @@ TEST_CASE("objstore-live: the connection's TLS settings decide what is "
              "on Windows and runs on Linux");
 
     const auto endpoint = harness("RR_LIVE_S3");
-    if (endpoint.empty()) {
-        WARN("RR_LIVE_S3 is not set: the objstore TLS cases did nothing");
-        return;
-    }
+    if (endpoint.empty())
+        SKIP("RR_LIVE_S3 is not set: this case needs the TLS harness's own "
+             "store, and a pass without it would mean nothing");
     const auto certificate = harnessCertificate();
     REQUIRE_FALSE(certificate.empty());
     const auto key = harness("RR_LIVE_S3_KEY");
@@ -448,32 +447,43 @@ TEST_CASE("objstore-live: the connection's TLS settings decide what is "
 
     SECTION("an expired certificate is refused, CA or no CA") {
         const auto expired = harness("RR_LIVE_S3_EXPIRED");
-        if (expired.empty()) {
-            WARN("RR_LIVE_S3_EXPIRED is not set: the expired-certificate "
-                 "case did nothing");
-            return;
-        }
+        if (expired.empty())
+            SKIP("RR_LIVE_S3_EXPIRED is not set: without that endpoint "
+                 "there is nothing to refuse");
+
         // The CA that issued it IS trusted, and the certificate is still
         // refused: the dates are checked too
         const auto refused = read(tlsConnection(expired, certificate, true));
         REQUIRE(refused);
         INFO(refused.message());
         REQUIRE(refused.code() == Ec::RequestFailed);
+
+        // THE CONTROL, in the same section, because a transport failure
+        // reads the same whether the certificate was refused or the port
+        // was dead: the SAME endpoint with verification OFF connects. The
+        // SDK's certificate-error text is not available portably here -
+        // what comes back is "could not be reached" either way - so the
+        // pair is what tells them apart
+        REQUIRE_NO_ERROR(read(tlsConnection(expired, "", false)));
     }
 
     SECTION("a certificate naming another host is refused") {
         const auto wrong = harness("RR_LIVE_S3_WRONGHOST");
-        if (wrong.empty()) {
-            WARN("RR_LIVE_S3_WRONGHOST is not set: the wrong-host case did "
-                 "nothing");
-            return;
-        }
+        if (wrong.empty())
+            SKIP("RR_LIVE_S3_WRONGHOST is not set: without that endpoint "
+                 "there is nothing to refuse");
+
         // Again the issuer is trusted: what fails is the NAME, which is
         // the check a connection's CA must not be able to turn off
         const auto refused = read(tlsConnection(wrong, certificate, true));
         REQUIRE(refused);
         INFO(refused.message());
         REQUIRE(refused.code() == Ec::RequestFailed);
+
+        // THE SAME CONTROL: with verification off the same endpoint
+        // connects, so the refusal above was the certificate's name and
+        // not a dead port
+        REQUIRE_NO_ERROR(read(tlsConnection(wrong, "", false)));
     }
 }
 

@@ -9,10 +9,12 @@ them into the pipeline on the `tags` lane, and can export, download or delete
 blobs as a target. It is marked internal, so it is not offered on the canvas and
 is reached through task or pipeline configuration only.
 
-The node holds no account key and no endpoint of its own. It asks the server
-for a **connection** (see Authentication below) when it opens, builds its Blob
-client from that connection's own key and endpoint, and talks to the storage
-account directly.
+The node's saved configuration holds no account key and no endpoint: what it
+keeps is an account label, the containers it may read, and which connection to
+ask for. When it opens, it asks the server for that **connection** (see
+Authentication below), builds its Blob client from the connection's own key and
+endpoint, and talks to the storage account directly. The key lives in that
+client for as long as the client does, and nowhere else.
 
 ## Lanes
 

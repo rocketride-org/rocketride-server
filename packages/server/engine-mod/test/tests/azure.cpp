@@ -575,6 +575,45 @@ TEST_CASE(
     REQUIRE(rig.provider.requests().empty());
 }
 
+TEST_CASE("azure: the credential request names the binding when one is "
+          "current, and is refused without one") {
+    // THE OTHER HALF OF THE CREDENTIAL CALL, in the ordinary suite rather
+    // than only in the live file: it needs no store, because the fetch
+    // happens when the endpoint OPENS, before any request. A shared
+    // engine's server cannot resolve a control from a fetch that names no
+    // binding and answers no_binding; the stand-in behaves that way, so
+    // what is proved here is the engine's half - that the node sends the
+    // binding current on its thread, and the exact id
+    Rig rig;
+    rig.served->requireBinding(true);
+
+    SECTION("with a binding current, the fetch is served and carries it") {
+        // As a run makes it current around a pipe's work
+        engine::egress::BindingScope request{Text{"cid-azure-1"}};
+
+        auto endpoint = rig.source();
+        REQUIRE_NO_ERROR(endpoint);
+
+        REQUIRE(rig.served->asked().size() == 1);
+        REQUIRE(rig.served->asked()[0].hasBinding);
+        REQUIRE(rig.served->asked()[0].binding == "cid-azure-1");
+        REQUIRE(rig.served->asked()[0].node == "azure_1");
+        REQUIRE(rig.served->asked()[0].type == "azure_blob");
+        REQUIRE(rig.provider.requests().empty());
+    }
+
+    SECTION("with none, the open is refused and nothing leaves") {
+        auto endpoint = rig.source();
+        REQUIRE(endpoint.hasCcode());
+        INFO(endpoint.ccode().message());
+        REQUIRE(endpoint.ccode().message().find("no_binding") != Text::npos);
+
+        REQUIRE(rig.served->asked().size() == 1);
+        REQUIRE_FALSE(rig.served->asked()[0].hasBinding);
+        REQUIRE(rig.provider.requests().empty());
+    }
+}
+
 TEST_CASE("azure: a credential the node cannot use fails the open, and "
           "nothing leaves") {
     // THE NODE FAILS CLOSED on every answer it cannot build a client
@@ -946,7 +985,11 @@ TEST_CASE(
     auto bundle = egress::TrustBundle::make(certificate);
 
     // The platform rule, each side asserted rather than skipped
-    const bool windows = ROCKETRIDE_PLAT_WIN != 0;
+#if ROCKETRIDE_PLAT_WIN
+    const bool windows = true;
+#else
+    const bool windows = false;
+#endif
     if (!haveRoots && !windows) {
         REQUIRE(bundle.hasCcode());
         INFO(bundle.ccode().message());

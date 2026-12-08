@@ -923,9 +923,29 @@ TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
     engine::store::Path path{"photos/2024"};
     const auto noObject = [](Entry &) -> Error { return {}; };
 
-    SECTION("an endpoint that is only a scheme, or only space") {
-        for (const auto *where : {"http://", "https://", "HTTP://", "   ",
-                                  "http:// ", "https://   "}) {
+    SECTION("every endpoint that names no host, whatever follows") {
+        // EACH OF THESE USED TO BE SOMETHING. "http://" and its kin left
+        // the SDK an EMPTY override, which is its "use the default
+        // endpoint" - Amazon's own, in clear for http, with this
+        // connection's keys and session token. The rest are the shapes a
+        // person actually mistypes
+        const std::vector<std::pair<const char *, const char *>> refusals{
+            {"http://", "names no host"},
+            {"https://", "names no host"},
+            {"HTTP://", "names no host"},
+            {"http:///", "names no host"},
+            {"http://?x=1", "names no host"},
+            {"http://#f", "names no host"},
+            {"http://:9000", "only a port"},
+            {"https://http://host", "more than one scheme"},
+            {"http://user@host", "names a user"},
+            {"http://[::1", "does not close it"},
+            {"   ", "names no scheme"},
+            {"host:9000", "names no scheme"},
+            {"//host", "names no scheme"},
+            {"host/a?b=x://y", "names no scheme"},
+        };
+        for (const auto &[where, says] : refusals) {
             INFO(where);
             provider.clear();
             test::CredentialStandIn served{
@@ -938,23 +958,44 @@ TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
             const auto refused = (*endpoint)->scanObjects(path, noObject);
             REQUIRE(refused);
             INFO(refused.message());
-            REQUIRE(refused.message().find("names no host") != Text::npos);
+            REQUIRE(refused.message().find(says) != Text::npos);
             REQUIRE(provider.requests().empty());
         }
     }
 
-    SECTION("a scheme and a slash, which names no host either") {
-        // "http:///" leaves "/" - not empty, but no host: the SDK is left
-        // to refuse it, and nothing may reach the stand-in
-        test::CredentialStandIn served{
-            {{ConnectionType, s3Connection("http:///")}}};
-        auto job = jobFor(objstoreService("source"));
-        auto endpoint = sourceEndpoint(job);
-        REQUIRE_NO_ERROR(endpoint);
-        const auto refused = (*endpoint)->scanObjects(path, noObject);
-        REQUIRE(refused);
-        INFO(refused.message());
-        REQUIRE(provider.requests().empty());
+    SECTION("the shapes that are hosts, and reach the store") {
+        // THE CONTROL for the list above: a leading space is trimmed
+        // before the scheme is read, and a bracketed address with a port
+        // is a host, not a name with a strange port. The stand-in is on
+        // 127.0.0.1, so its own address with a space in front must still
+        // reach it; the bracketed one only has to get past the parse,
+        // which a refusal would not
+        const Text plain = provider.url();
+        provider.clear();
+        {
+            test::CredentialStandIn served{
+                {{ConnectionType, s3Connection(_ts("  ", plain))}}};
+            auto job = jobFor(objstoreService("source"));
+            auto endpoint = sourceEndpoint(job);
+            REQUIRE_NO_ERROR(endpoint);
+            REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, noObject));
+            REQUIRE_FALSE(provider.requests().empty());
+        }
+        {
+            // An IPv6 literal with a port: nothing listens there, so the
+            // scan fails - but it must fail at the STORE, not at the parse
+            test::CredentialStandIn served{
+                {{ConnectionType, s3Connection("http://[::1]:9")}}};
+            auto job = jobFor(objstoreService("source"));
+            auto endpoint = sourceEndpoint(job);
+            REQUIRE_NO_ERROR(endpoint);
+            const auto failed = (*endpoint)->scanObjects(path, noObject);
+            REQUIRE(failed);
+            INFO(failed.message());
+            REQUIRE(failed.message().find("names no") == Text::npos);
+            REQUIRE(failed.message().find("could not be reached") !=
+                    Text::npos);
+        }
     }
 
     SECTION("a path with no bucket, on every operation that takes one") {

@@ -138,13 +138,34 @@ bool chooseRootsFile(const file::Path &engineFile,
     // a DIRECTORY satisfies too: a directory at the engine's own path was
     // chosen and then failed to be read, which both lost the system
     // bundle that would have worked and said something confusing about it
-    if (file::isFile(engineFile)) {
-        chosen = engineFile;
+    // A SYMLINK IS RESOLVED FIRST, because this library opens every file
+    // with O_NOFOLLOW (apLib/file/stream/unx/File.hpp): a candidate that
+    // is a link to a perfectly good bundle passes the file test and then
+    // cannot be READ, so a connection naming a CA failed although usable
+    // roots were right there. /etc/ssl/cert.pem is a link to the real
+    // bundle on Alpine and on macOS, which is exactly where this would
+    // have bitten
+    const auto resolved = [](const file::Path &path) {
+        if (!file::isFile(path)) return file::Path{};
+#if ROCKETRIDE_PLAT_WIN
+        return path;
+#else
+        char buffer[PATH_MAX]{};
+        if (!::realpath(path.gen().c_str(), buffer)) return path;
+        file::Path target{Text{buffer}};
+        // The target must be a file too; a link to a directory is not a
+        // bundle, and a link that resolves to nothing readable is not one
+        return file::isFile(target) ? target : file::Path{};
+#endif
+    };
+
+    if (const auto target = resolved(engineFile); target) {
+        chosen = target;
         return true;
     }
     for (const auto &candidate : systemFiles)
-        if (file::isFile(candidate)) {
-            chosen = candidate;
+        if (const auto target = resolved(candidate); target) {
+            chosen = target;
             return true;
         }
     return false;

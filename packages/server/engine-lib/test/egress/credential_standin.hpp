@@ -93,8 +93,15 @@ public:
     }
 
     ~EnvironmentProxy() {
-        for (const auto &[name, value] : m_saved)
-            set(name.c_str(), value ? value->c_str() : nullptr);
+        // IN REVERSE, because Windows reads a variable's name without
+        // case: HTTPS_PROXY and https_proxy are ONE variable there, so
+        // the second save recorded the trap this object had just set as
+        // that name's "original". Restoring forward then put the trap
+        // back and left it for every later case in the binary; restoring
+        // in reverse ends with the value saved FIRST, which is the real one
+        for (auto it = m_saved.rbegin(); it != m_saved.rend(); ++it)
+            set(it->first.c_str(),
+                it->second ? it->second->c_str() : nullptr);
     }
 
     EnvironmentProxy(const EnvironmentProxy &) = delete;

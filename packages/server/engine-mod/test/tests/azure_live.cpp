@@ -218,10 +218,9 @@ ErrorOr<ServiceEndpoint> endpointOf(json::Value node, OPEN_MODE mode) {
 //-------------------------------------------------------------------------
 TEST_CASE("azure-live: the direct client writes, lists, reads and deletes") {
     const auto where = liveEndpoint();
-    if (where.empty()) {
-        WARN("RR_LIVE_AZURITE is not set: the live azure cases did nothing");
-        return;
-    }
+    if (where.empty())
+
+        SKIP("RR_LIVE_AZURITE is not set: the live azure cases did nothing");
     const auto certificate = liveCertificate();
     REQUIRE_FALSE(certificate.empty());
 
@@ -341,10 +340,9 @@ TEST_CASE("azure-live: the direct client writes, lists, reads and deletes") {
 //-------------------------------------------------------------------------
 TEST_CASE("azure-live: a credential fetch names the binding when one is current") {
     const auto where = liveEndpoint();
-    if (where.empty()) {
-        WARN("RR_LIVE_AZURITE is not set: the binding cases did nothing");
-        return;
-    }
+    if (where.empty())
+
+        SKIP("RR_LIVE_AZURITE is not set: the binding cases did nothing");
     const auto certificate = liveCertificate();
     REQUIRE_FALSE(certificate.empty());
     REQUIRE_FALSE(liveKey().empty());
@@ -391,10 +389,9 @@ TEST_CASE("azure-live: a credential fetch names the binding when one is current"
 //-------------------------------------------------------------------------
 TEST_CASE("azure-live: the connection's TLS settings decide what is trusted") {
     const auto where = liveEndpoint();
-    if (where.empty()) {
-        WARN("RR_LIVE_AZURITE is not set: the live TLS cases did nothing");
-        return;
-    }
+    if (where.empty())
+
+        SKIP("RR_LIVE_AZURITE is not set: the live TLS cases did nothing");
     const auto certificate = liveCertificate();
     REQUIRE_FALSE(certificate.empty());
     REQUIRE_FALSE(liveKey().empty());
