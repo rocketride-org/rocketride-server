@@ -1101,8 +1101,8 @@ TEST_CASE("store::Services::credentialTypes") {
             {{"fx_n/services.json",
               formNode("fxnumber", "Fx N", R"js({ "type": "fxnumber", "properties": [5] })js")}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
-        REQUIRE_ERROR(ccode, Ec::InvalidParam, "The credential type fxnumber");
-        CHECK(refusal(ccode).contains("fx_n"));
+        // Refused as the file is parsed, naming the node by its protocol
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "The credentials block of fxnumber://");
         CHECK(refusal(ccode).contains("neither a field name nor an object"));
     }
 
