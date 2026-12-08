@@ -2638,12 +2638,12 @@ ErrorOr<IServices::CredentialTypes> IServices::settleCallTypes(
             if (const auto change =
                     formChange(registered->second.schema, type.schema);
                 !change.empty()) {
-                std::vector<Text> services;
+                std::vector<Text> declaring;
                 for (const auto &[logicalType, form] : own)
-                    services.push_back(_ts(logicalType));
+                    declaring.push_back(_ts(logicalType));
                 return APERR(Ec::InvalidParam, "The credential type", name,
                              "would take", change, "from",
-                             joinNames(services),
+                             joinNames(declaring),
                              "which the nodes the engine carries do not "
                              "declare - every node of a type declares the "
                              "same form");
