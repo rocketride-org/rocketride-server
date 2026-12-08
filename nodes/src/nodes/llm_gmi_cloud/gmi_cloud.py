@@ -31,9 +31,17 @@ dedicated deployment's own host under ``gmi-serving.com``.
 """
 
 from typing import Any, Dict
-from openai import AuthenticationError, APIError, RateLimitError, APIConnectionError, DefaultHttpxClient
+from openai import RateLimitError, APIConnectionError, DefaultHttpxClient
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.provider_errors import first_use_error
 from langchain_openai import ChatOpenAI
+
+
+#: Where to fix a model the endpoint does not serve: the node's Model, or the host its connection chose.
+_MODEL_FIX = (
+    "check the node's Model, and that the endpoint host of the connection chosen for this node "
+    'in Agent Connections serves it'
+)
 
 
 def gmi_url(deployment: str) -> str:
@@ -105,15 +113,26 @@ class Chat(ChatBase):
         else:
             return False
 
-    def map_exception(self, error):
-        """Convert GMI Cloud API exceptions to friendlier messages."""
-        if isinstance(error, AuthenticationError):
-            return ValueError('Invalid API key.')
-        elif isinstance(error, RateLimitError):
-            return ValueError(f'GMI Cloud rate limit: {error}')
-        elif isinstance(error, APIConnectionError):
-            return ValueError('Failed to connect to the GMI Cloud API.')
-        elif isinstance(error, APIError):
-            return ValueError(f'GMI Cloud API error: {error}')
-        else:
-            return super().map_exception(error)
+    def map_exception(self, error: Exception) -> Exception:
+        """
+        Name what went wrong on a call in one sentence, and where to fix it.
+
+        The sentence is ``ai.common.provider_errors.first_use_error``'s: a
+        refused key, a model that does not exist, an unreachable / timed-out /
+        TLS-refused API, a rate limit, or any other answer named by its HTTP
+        status; every answer but a 401 adds the provider's own message,
+        sanitized; never a host, URL or key. A missing model's hint names
+        the connection's endpoint host too: a dedicated deployment serves
+        only its own models. It is asked for only after the base's retries
+        are spent. An error that is not an answer from the API keeps the
+        base's handling.
+
+        Args:
+            error: The exception the call raised.
+
+        Returns:
+            A ``ValueError`` with the sentence, caused by ``error``; else what
+            ``ChatBase.map_exception`` returns.
+        """
+        mapped = first_use_error(error, 'GMI Cloud', 'GMI Cloud', model_fix=_MODEL_FIX)
+        return mapped or super().map_exception(error)

@@ -40,6 +40,7 @@ from rocketlib import debug
 from typing import List, Dict, Any
 
 from langchain_openai import OpenAIEmbeddings
+from openai import DefaultHttpxClient
 from ai.common.schema import Doc, Question
 
 #: The OpenAI API, named here so the engine's environment (OPENAI_BASE_URL, OPENAI_API_BASE) cannot send the key elsewhere
@@ -111,7 +112,15 @@ class OpenAIEmbeddingWrapper:
             with self._lock:
                 entry = self._models.get(model)
             if entry is None:
-                embedding = OpenAIEmbeddings(openai_api_key=self._apikey, base_url=OPENAI_API, model=model)
+                # Its own HTTP client, which reads no proxy, CA or .netrc from the environment, and no
+                # OPENAI_PROXY either (LangChain reads it when none is given); _close closes the client
+                embedding = OpenAIEmbeddings(
+                    openai_api_key=self._apikey,
+                    base_url=OPENAI_API,
+                    model=model,
+                    http_client=DefaultHttpxClient(trust_env=False),
+                    openai_proxy=None,
+                )
                 try:
                     entry = {
                         'embedding': embedding,

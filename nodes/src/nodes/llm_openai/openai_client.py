@@ -88,10 +88,17 @@ class Chat(ChatBase):
         self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
 
         # Raw client for the Responses API path (reasoning models), and the
-        # LangChain object every other request binds its values onto
+        # LangChain object every other request binds its values onto. stream_usage is on:
+        # LangChain turns it on by itself only when given no client and no base URL, and a
+        # stream reports its token usage only when it is on.
         self._raw_client = OpenAI(api_key=apikey, base_url=OPENAI_API, http_client=self._http_client)
         self._llm = ChatOpenAI(
-            model=UNBOUND_MODEL, api_key=apikey, base_url=OPENAI_API, http_client=self._http_client, openai_proxy=None
+            model=UNBOUND_MODEL,
+            api_key=apikey,
+            base_url=OPENAI_API,
+            stream_usage=True,
+            http_client=self._http_client,
+            openai_proxy=None,
         )
 
     def close(self) -> None:
@@ -131,6 +138,7 @@ class Chat(ChatBase):
                 model=UNBOUND_MODEL,
                 api_key=self._llm.openai_api_key,
                 base_url=OPENAI_API,
+                stream_usage=True,
                 use_responses_api=True,
                 reasoning={'summary': 'auto'},
                 include=['reasoning.encrypted_content'],

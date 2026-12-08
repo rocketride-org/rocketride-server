@@ -410,9 +410,18 @@ def _openai_sdk(sent):
         def close(self):
             pass
 
+    class DefaultHttpxClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def close(self):
+            pass
+
     errors = {'RateLimitError': type('RateLimitError', (Exception,), {})}
     errors['APIConnectionError'] = type('APIConnectionError', (Exception,), {})
-    return 'openai_vision', {'openai': _module('openai', OpenAI=OpenAI, **errors)}
+    return 'openai_vision', {
+        'openai': _module('openai', OpenAI=OpenAI, DefaultHttpxClient=DefaultHttpxClient, **errors)
+    }
 
 
 def _gemini_sdk(sent):

@@ -32,8 +32,12 @@ OpenAI-compatible API.
 from typing import Any, Dict
 
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.provider_errors import first_use_error
 from langchain_openai import ChatOpenAI
 from openai import APIConnectionError, APIError, AuthenticationError, DefaultHttpxClient, RateLimitError
+
+#: Where to fix a model the region does not serve: the node's Model, or the region its connection chose.
+_MODEL_FIX = "check the node's Model, and the region of the connection chosen for this node in Agent Connections"
 
 #: The Qianfan API of each region of the ``qianfan`` type; a connection with no region is China's.
 QIANFAN_URLS = {
@@ -109,17 +113,25 @@ class Chat(ChatBase):
         else:
             return False
 
-    def map_exception(self, error):
+    def map_exception(self, error: Exception) -> Exception:
         """
-        Convert provider exceptions to user-facing errors.
+        Name what went wrong on a call in one sentence, and where to fix it.
+
+        The sentence is ``ai.common.provider_errors.first_use_error``'s: a
+        refused key, a model that does not exist, an unreachable / timed-out /
+        TLS-refused API, a rate limit, or any other answer named by its HTTP
+        status; every answer but a 401 adds the provider's own message,
+        sanitized; never a host, URL or key. A missing model's hint names
+        the connection's region too: each region serves its own models. It
+        is asked for only after the base's retries are spent. An error that
+        is not an answer from the API keeps the base's handling.
+
+        Args:
+            error: The exception the call raised.
+
+        Returns:
+            A ``ValueError`` with the sentence, caused by ``error``; else what
+            ``ChatBase.map_exception`` returns.
         """
-        if isinstance(error, AuthenticationError):
-            return ValueError('Baidu Qianfan API key is invalid or unauthorized.')
-        elif isinstance(error, RateLimitError):
-            return ValueError('Baidu Qianfan rate limit exceeded. Please try again later.')
-        elif isinstance(error, APIConnectionError):
-            return ValueError('Failed to connect to the Baidu Qianfan API.')
-        elif isinstance(error, APIError):
-            return ValueError('An error occurred with the Baidu Qianfan API.')
-        else:
-            return super().map_exception(error)
+        mapped = first_use_error(error, 'Baidu Qianfan', 'Baidu Qianfan', model_fix=_MODEL_FIX)
+        return mapped or super().map_exception(error)
