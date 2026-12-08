@@ -609,8 +609,9 @@ static Error mergeForm(json::Value &into, const json::Value &form,
 //	-----------------------------------
 //	A property definition file does not define a service itself (it names
 //	no protocol); it contributes propertyDefinitions available to every
-//	service, and, until every node declares its own form, the shared
-//	credential types (services.credentials.json):
+//	service. One such file, core/services.credentials.json, may also hold
+//	shared credential types; every node now declares its own form, so the
+//	file is gone, and the engine reads it only if it is present:
 //
 //		{
 //			"propertyDefinitions": {
@@ -662,11 +663,11 @@ static Error mergeForm(json::Value &into, const json::Value &form,
 //	naming both files. A block with none of the form's members references
 //	a type another node declares.
 //
-//	Transition: core/services.credentials.json still declares a shared
-//	type for every type a node does not yet declare itself. Its "label",
-//	"description", "properties" and "oneOf" are read as a node's are, and
-//	its other members are ignored. A node's form replaces the shared one.
-//	The file is removed once every node declares its own form.
+//	Transition: when core/services.credentials.json is present, a type
+//	it declares that no node declares is read from it: its "label",
+//	"description", "properties" and "oneOf" as a node's are, its other
+//	members ignored. A node's form replaces the shared one. No node relies
+//	on it: the file is removed, and an absent file is simply not read.
 //
 //	A type's name is 1 to 64 lowercase letters, digits or "_". A call's
 //	custom services may declare a type of a name no registered node or

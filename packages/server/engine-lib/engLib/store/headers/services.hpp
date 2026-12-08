@@ -313,13 +313,13 @@ private:
     ///	@details
     ///		What one directory walk found, registered only once the
     ///		credential types are settled: the global property
-    ///		definitions, the shared file's credential types (read, in
-    ///		transition, for a type no node declares; every file that
-    ///		declares a name, so a second one is named in the error) and
-    ///		the service definitions, whose own forms settle the types.
+    ///		definitions, the shared file's credential types when that
+    ///		file is present (read for a type no node declares; every file
+    ///		that declares a name, so a second one is named in the error)
+    ///		and the service definitions, whose own forms settle the types.
     ///		root is the directory the walk starts at, which the shared
-    ///		credentials file (core/services.credentials.json) is found
-    ///		under
+    ///		credentials file (core/services.credentials.json), if any, is
+    ///		found under
     //-----------------------------------------------------------------
     struct Scan {
         Path root;
