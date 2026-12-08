@@ -852,6 +852,16 @@ test('write_file of whole content that renames a secret key to a plain one, or t
 	}
 });
 
+test('write_file reports the bytes of the content as the model wrote it, markers in place, so the count does not give away a secret value length', async () => {
+	const key = `sk-proj-canary-env-${'e'.repeat(24)}`;
+	const ws = new MemoryWorkspace({ 'deploy/prod.ini': `OPENAI_API_KEY=${key}\n` });
+	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/prod.ini' }));
+	const content = `DEBUG=1\nOPENAI_API_KEY=${marker}\n`;
+	const result = await run(ws, 'write_file', { path: 'deploy/prod.ini', content });
+	assert.equal(ws.files.get('deploy/prod.ini'), `DEBUG=1\nOPENAI_API_KEY=${key}\n`);
+	assert.ok(result.startsWith(`Wrote ${new TextEncoder().encode(content).length} bytes to deploy/prod.ini.`), result);
+});
+
 test('an edit_file elsewhere in the file, or one that renames a secret key to another secret-named key, is accepted and the key stays hidden', async () => {
 	const key = 'k3y9';
 	const ws = new MemoryWorkspace({ 'deploy/prod.ini': `DEBUG=1\nAPI_KEY=${key}\n` });

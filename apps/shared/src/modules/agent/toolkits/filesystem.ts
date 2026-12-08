@@ -1034,14 +1034,15 @@ export class FilesystemTools extends AgentToolkit {
 			expect = current.version;
 			before = this.undoText(current.content);
 		}
-		// step: the model writes markers; the file gets the values they stand for
+		// step: the model writes markers; the file gets the values they stand for. What the model is told counts
+		// the content as it wrote it, markers in place: a count of the saved bytes would give away each value's length
+		const written = new TextEncoder().encode(content).length;
 		content = this.secrets.reveal(content, path, text, (why) => refusal(`write_file refused: ${why}`, saved));
-		const size = new TextEncoder().encode(content).length;
-		if (size > WRITE_MAX_BYTES) {
-			throw new Error(`write_file caps at ${WRITE_MAX_BYTES} bytes per file (got ${size}).`);
+		if (new TextEncoder().encode(content).length > WRITE_MAX_BYTES) {
+			throw new Error(`write_file caps at ${WRITE_MAX_BYTES} bytes per file, and this content is over it.`);
 		}
 		await this.writeAt(path, content, expect, before, 'write_file', existed, saved);
-		return `Wrote ${size} bytes to ${path}.${await this.noteAfterSave(path)}`;
+		return `Wrote ${written} bytes to ${path}.${await this.noteAfterSave(path)}`;
 	}
 
 	/**
