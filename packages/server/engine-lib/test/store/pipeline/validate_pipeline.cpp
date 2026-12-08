@@ -472,6 +472,33 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
         REQUIRE(reported(*json::parseData(pipelineWith(R"("")"_tv))).empty());
     }
 
+    SECTION("config.type is NULL: accepted, and written as the provider") {
+        // A null is not a string, so the rule above would refuse it - and
+        // that would refuse pipelines that START TODAY. This is not a
+        // hypothetical: until the validate fix this rule ships beside,
+        // validate READ config["type"] with an accessor that inserts what it
+        // does not find, and wrote `"type": null` into the converted pipeline
+        // the documentation tells a caller to save. Measured on an engine
+        // without this rule: such a component validates with no error and
+        // its null comes back untouched, and a null resolves wherever `type`
+        // is a schema leaf - so those pipelines run.
+        //
+        // So a null counts as ABSENT and is given the provider's name, which
+        // is what an absent type has always been given. Both halves are
+        // asserted: no error, AND the null replaced - leaving it in place
+        // would hand the node nothing where it reads a type, which is the
+        // silent version of the fault this rule exists to make loud
+        auto answer =
+            validatePipelineOrComponent(*json::parseData(pipelineWith(R"(null)"_tv)));
+        REQUIRE_NO_ERROR(answer);
+        REQUIRE(reported(*json::parseData(pipelineWith(R"(null)"_tv))).empty());
+
+        const auto &config =
+            (*answer)["pipeline"]["components"][json::ArrayIndex(0)]["config"];
+        REQUIRE(config["type"].isString());
+        REQUIRE(config["type"].asString() == "webhook");
+    }
+
     SECTION("config.type is an array, single-component form") {
         json::Value root(json::objectValue);
         root["component"] =

@@ -214,9 +214,13 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
 
     if (!hasSource()) return {};
 
-    // Sometimes these are missing if the user didn't configure the source
+    // Sometimes these are missing if the user didn't configure the source.
+    // A NULL counts as missing: validate itself used to write one (it read
+    // the field with an accessor that inserts), so stored pipelines carry
+    // them, and leaving a null in place would hand the node nothing where it
+    // reads a type
     if (!sourceConfig().isMember("mode")) sourceConfig()["mode"] = "Source";
-    if (!sourceConfig().isMember("type"))
+    if (!sourceConfig().isMember("type") || sourceConfig()["type"].isNull())
         sourceConfig()["type"] = source()["provider"];
 
     return {};
@@ -301,13 +305,24 @@ Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
     // and then quietly does the wrong thing, which is worse than one
     // refused where the person editing it can see why.
     //
-    // An EMPTY string is deliberately still accepted. Only a wrong TYPE is
-    // refused here, because a stored "" is a value some pipeline may
-    // already carry, and refusing it would stop a pipeline that loads today
-    // over a field nothing has complained about; the profile rule above
-    // refuses its own empty string because a profile names a block that
-    // must exist, and an empty name cannot
-    if (config.isMember("type") && !config["type"].isString())
+    // AN EMPTY STRING, AND A NULL, are deliberately still accepted. Only a
+    // wrong TYPE is refused here, because either of those is a value some
+    // stored pipeline already carries, and refusing one would stop a
+    // pipeline that loads today over a field nothing has complained about.
+    // The profile rule above refuses its own empty string because a profile
+    // names a block that must exist, and an empty name cannot.
+    //
+    // The NULL is not hypothetical, which is why it is named rather than
+    // left to the isString() test. Until the validate fix that landed with
+    // this rule's sibling, validate READ config["type"] with an accessor
+    // that inserts what it does not find, so it wrote `"type": null` into
+    // the converted pipeline that the documentation tells a caller to save.
+    // Stored pipelines holding a null type therefore exist, and they start:
+    // a null resolves wherever `type` is a schema leaf. A null is treated as
+    // ABSENT below, and written as the provider's name, which is what an
+    // absent one has always been given
+    if (config.isMember("type") && !config["type"].isNull()
+        && !config["type"].isString())
         return APERR(Ec::InvalidParam, "Component", id,
                      "config 'type' must be a string");
 

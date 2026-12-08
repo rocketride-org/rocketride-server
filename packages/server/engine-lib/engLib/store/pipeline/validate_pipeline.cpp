@@ -406,9 +406,13 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
     // Check if the component is a source endpoint
     if (config.lookup<Text>("mode").lowerCase() == "source" ||
         def.classType.isArray() && _anyOf(def.classType, "source")) {
-        // Sometimes these are missing if the user didn't configure the source
+        // Sometimes these are missing if the user didn't configure the
+        // source. A NULL counts as missing here too: validate used to write
+        // one itself, so stored pipelines carry them (see the type rule in
+        // pipeline_config.cpp)
         if (!config.isMember("mode")) config["mode"] = "Source";
-        if (!config.isMember("type")) config["type"] = provider;
+        if (!config.isMember("type") || config["type"].isNull())
+            config["type"] = provider;
 
         // Create and open in the config mode the source endpoint
         auto endpoint = IServiceEndpoint::getSourceEndpoint(
