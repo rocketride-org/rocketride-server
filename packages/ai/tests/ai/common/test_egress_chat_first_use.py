@@ -4,22 +4,12 @@
 # =============================================================================
 
 """
-An egress chat names a failed OpenAI-SDK call in one fixed sentence (``EgressChat.first_use_error``).
+A provider's own words, made safe to show (``ai.common.egress_chat``).
 
-The save-time probe that used to report a refused key or an unreachable API
-is gone (R418), so the first call says it instead. Every converted
-OpenAI-compatible LLM node (Kimi, MiniMax, GLM, GMI Cloud, Baidu Qianfan)
-shows these sentences through its ``map_exception``. Each names the node,
-the service and the fix by a fixed classification: the egress proxy's own
-refusal, a refused key, a model that does not exist, a service that could
-not be reached (timed out, TLS refused, unreachable), a rate limit, or any
-other answer named by its HTTP status. Every answer but a 401 carries the
-provider's own message, sanitized by ``sanitize_provider_message`` (no URL,
-no key, whole or masked, one line of at most 300 characters), so a caller
-learns why. None carries a host, a URL or a key; the
-provider's error rides as the sentence's ``__cause__``, so the log keeps it.
-An error that is not an answer from the API (no status, or not the SDK's) is
-None: the node's base handles it.
+``sanitize_provider_message`` takes a provider's error text apart from every
+key, token, URL, host and long run it may echo (one line of at most 300
+characters), so a caller learns why a call failed without a host, a URL or a
+key; ``CONNECTION_FIX`` is the fix a failed call names: the node's connection.
 
 The sanitizer is held to every probe of the 341 review, keeps model ids and
 parameter names readable, cuts its own input to its scan limit before any

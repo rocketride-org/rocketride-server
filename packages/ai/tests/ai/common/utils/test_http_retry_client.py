@@ -6,9 +6,7 @@
 """
 ``post_with_retry`` / ``get_with_retry`` with a ``client``: the egress proxy's httpx client.
 
-A node that reaches its provider through the egress proxy passes the
-``httpx.Client`` that ``ai.egress.client.http_client`` builds on its
-connection. These tests send through such a client on an
+A node passes the ``httpx.Client`` it builds on its connection. These tests send through such a client on an
 ``httpx.MockTransport`` (the stand-in upstream) and check the policy the
 requests path has: four attempts, retrying 429, 5xx, timeouts and connection
 errors, giving up after the fourth with the last error, never retrying

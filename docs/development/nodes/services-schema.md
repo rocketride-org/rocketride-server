@@ -356,9 +356,9 @@ bad one where any bad `credentials` block is refused.
 When the declaration does not apply, the node is exactly a node whose service
 declares no credential: no connection is asked, nothing is refused at
 validate or start, it is not in the run's requirements or in Settings ›
-Agent Connections, and a call to `self.server.credential()` is refused in
-words ("this node has no connection: its service declares none, or its
-configuration selects a mode that uses none; name the one to use"). One
+Agent Connections, and its `self.server.credentials(type)` call is refused
+(`credential.get: not_declared: the node does not declare this credential
+type`). One
 function decides (`task_credentials.node_credential`); the shell asks the
 server, never the services file.
 

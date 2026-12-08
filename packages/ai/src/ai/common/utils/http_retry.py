@@ -4,12 +4,11 @@ Tool nodes that POST to third-party APIs (tool_tavily, and — via the next
 dedup PR — tool_exa_search / tool_xtrace_memory) should use this instead of a
 hand-rolled retry loop. ``tenacity`` is the repo's standard retry mechanism.
 
-Each helper sends with ``requests`` by default. A node that reaches its
-provider through the egress proxy passes ``client``: the ``httpx.Client``
-``ai.egress.client.http_client`` builds on its connection (base URL at the
-proxy, the proxy's hooks, no environment proxy, the hop's TLS). The request
-then goes through that client under the same policy, with httpx's error
-types in place of requests' (see :func:`post_with_retry`).
+Each helper sends with ``requests`` by default. A node that keeps its own
+``httpx.Client`` for its provider (its base URL at the provider) passes it
+as ``client``. The request then goes through that client under the same
+policy, with httpx's error types in place of requests' (see
+:func:`post_with_retry`).
 """
 
 from __future__ import annotations
@@ -81,12 +80,10 @@ def _redirect_target(client: httpx.Client, response: httpx.Response) -> Optional
     Where a redirect sends the request, when that is the client's own connection; None for anything else.
 
     Only a target on the client's base URL is followed: the same scheme, host
-    and port, under the same path (through the egress proxy, the connection's
-    own ``/h/<type>/`` path, where the proxy rewrites a redirect on the
-    connection's origin, or a path relative to it). A target on any other
-    origin, or outside that path, or with userinfo or a dot segment, is never
-    followed: a request there would leave the proxy, or reach another
-    connection's path. A client with no base URL follows nothing.
+    and port, under the same path (or a path relative to it). A target on any
+    other origin, or outside that path, or with userinfo or a dot segment, is
+    never followed: a request there would leave the client's connection. A
+    client with no base URL follows nothing.
 
     Args:
         client: The client the request went through.
@@ -239,7 +236,7 @@ def _send_httpx(
     the client was built with, and its 3xx raises at once.
 
     Args:
-        client: The client to send through (``ai.egress.client.http_client``).
+        client: The ``httpx.Client`` to send through.
         method: ``POST`` or ``GET``.
         url: A path under the client's base URL, or an absolute URL.
         timeout: Each attempt's timeout, in seconds.
@@ -328,8 +325,7 @@ def post_with_retry(
     final 429/5xx, ``Timeout`` / ``ConnectionError`` for transport failures).
     4xx responses other than 429 are raised immediately without retry.
 
-    With ``client`` (an ``httpx.Client``, as ``ai.egress.client.http_client``
-    builds), the POST goes through that client instead, ``url`` being a path
+    With ``client`` (an ``httpx.Client``), the POST goes through that client instead, ``url`` being a path
     under its base URL (or an absolute URL), with the same attempts, waits and
     per-attempt ``timeout``. What differs is httpx's:
 
@@ -342,8 +338,7 @@ def post_with_retry(
       ``httpx.TimeoutException``, ``httpx.NetworkError`` (``ConnectError``
       among them), ``httpx.RemoteProtocolError`` or ``httpx.ProxyError``;
     - a redirect is followed, as requests followed it, only while it stays
-      on the client's own connection (its base URL's origin, under its path:
-      through the proxy, the connection's ``/h/<type>/`` path), up to
+      on the client's own connection (its base URL's origin, under its path), up to
       :data:`MAX_REDIRECTS`, with requests' methods (a 303 or a 302 becomes a
       GET, a 301 to a POST too, without the body; a 307 or a 308 keeps both);
       one anywhere else is never followed and its 3xx raises
