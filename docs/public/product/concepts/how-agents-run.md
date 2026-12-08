@@ -49,7 +49,7 @@ a second call in wave 2, and then answers.
 
 | Setting | What it does |
 | --- | --- |
-| `max_waves` | Caps the number of waves (default 10, from 1 to 50). When the cap is reached, the agent writes a best-effort answer from what it has, and the run stops with the reason `max_waves`. |
+| `max_waves` | Caps the number of waves (default 10, from 1 to 50). When the cap is reached, the agent writes a best-effort answer from what it has, and the run stops with the reason `max_waves`. A tool call that ran past its time limit still holds the run until it returns, so a tool that never returns keeps the answer from reaching the caller. |
 | `verify_tool` | Names a connected tool that checks the work, such as a test runner. The agent must call it after its last change, and it cannot finish with the reason `done` until that check has run without failing. A check fails when the call errors or its result reports a failure the agent recognizes, such as `ok: false`, a non-zero `exit_code` or, for `tool_python`, a failed `assert`; a field such as `valid: false` is only data for the agent to read. If the check tool can also change things, such as a command runner, set `verify_args` to the check's exact arguments; otherwise every call to that tool counts as a check. A run that calls only the check may finish with `done` after a failing check. If `max_waves` is reached first, it still answers, with the reason `max_waves`, so check the stop reason. |
 | `require_tool_call` | Refuses an answer unless the agent called at least one real tool, so an answer cannot come from the model alone. |
 | `instructions` | Rules added to every planning step. |
@@ -114,7 +114,7 @@ What the agent remembers depends on where the memory lives:
 | --- | --- |
 | Keep tool results while answering one question | The agent's memory node (`memory_internal`) does this. The run deletes what it stored there when the answer is sent. |
 | Continue a conversation | Send the earlier messages with each question as history (below). The engine does not keep the conversation between messages. |
-| Chat in the chat page (the chat source in VS Code or a browser) | The page sends the last six messages as history with each question. |
+| Chat in the chat page (the chat source in VS Code or a browser) | The page sends the current question and up to five earlier messages as history with each question. |
 | Remember across separate chats or after a restart | Keep the history in your application and send it with each question, or let the agent keep notes with a tool (below). The engine has no built-in conversation store yet. |
 
 Send history from the Python SDK:
@@ -204,6 +204,8 @@ A pipeline does not have to be a `.pipe` file. Pass the same structure as a
 Python dict (or a TypeScript object) to `use()`:
 
 ```python
+import asyncio
+
 from rocketride import RocketRideClient
 from rocketride.schema import Question
 
@@ -235,18 +237,27 @@ pipeline = {
     ],
 }
 
-async with RocketRideClient() as client:
-    task = await client.use(pipeline=pipeline)
-    question = Question()
-    question.addQuestion('Compute 2**64 with the Python tool, then add 1 in a second step.')
-    response = await client.chat(token=task['token'], question=question)
-    print(response['answers'][0])
-    await client.terminate(task['token'])
+
+async def main():
+    async with RocketRideClient() as client:
+        task = await client.use(pipeline=pipeline)
+        question = Question()
+        question.addQuestion('Compute 2**64 with the Python tool, then add 1 in a second step.')
+        response = await client.chat(token=task['token'], question=question)
+        print(response['answers'][0])
+        await client.terminate(task['token'])
+
+
+asyncio.run(main())
 ```
 
 The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment.
-The model key is not part of the pipeline: add an Anthropic connection in
-Settings > Agent Connections and choose it for the `llm_1` node.
+The model key is not part of the pipeline. Validate the pipeline before the
+first run, for example with `await client.validate(pipeline=pipeline)`.
+Validating records which connection each node needs, so `agent-example` then
+appears in Settings > Agent Connections. Add an Anthropic connection there,
+choose it for the `llm_1` node, then run the script. A run whose model node has
+no connection chosen is refused (`TASK_AUTH_REQUIRED`).
 
 `tool_python` runs code the agent writes in a sandbox: a default list of standard
 modules with no network or file access. On a self-hosted engine you can allow

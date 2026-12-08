@@ -912,10 +912,10 @@ Three distinct mechanisms — choose deliberately:
 
 Conversation memory: `memory_internal` lasts for one question and the engine keeps nothing
 between messages. To continue a conversation, send the earlier messages with each question
-(`Question.addHistory(...)`); the chat page sends the last six. Across separate chats there
-is no built-in store yet: keep the history in the application. Do not wire one
-`memory_persistent` node on both sides of an LLM or agent: the engine refuses the pipeline
-with "Cycle detected in the pipeline connections".
+(`Question.addHistory(...)`); the chat page sends the current question and up to five
+earlier messages. Across separate chats there is no built-in store yet: keep the history in
+the application. Do not wire one `memory_persistent` node on both sides of an LLM or agent:
+the engine refuses the pipeline with "Cycle detected in the pipeline connections".
 
 > **Pitfall 10 — treating every "memory" as the same port.** `memory_internal` is
 > control-wired and only `agent_rocketride` accepts it; `memory_persistent` is lane-wired (it

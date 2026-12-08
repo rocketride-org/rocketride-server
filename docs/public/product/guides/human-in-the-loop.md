@@ -64,12 +64,12 @@ async def main():
         answer = Answer(expectJson=True)
         answer.setAnswer(result['answers'][0])
         proposal = answer.getJson()
+        await client.terminate(task['token'])
 
         if ask_reviewer(proposal):
             issue_refund(proposal['order_id'], proposal['amount_usd'])
         else:
             print('Rejected. Nothing ran.')
-        await client.terminate(task['token'])
 
 
 asyncio.run(main())
@@ -88,8 +88,10 @@ Approve? [y/N] Rejected. Nothing ran.
 The model key is not part of the pipeline: add an Anthropic connection in
 Settings > Agent Connections and choose it for the `llm_1` node.
 
-Keep the pipeline running while the person decides. A pipeline started with
-`use()` stops after its `ttl`, so size `ttl` for the wait.
+The example stops the pipeline before it asks the person, because the decision
+does not need it. A pipeline started with `use()` stops by itself after its idle
+`ttl`, so one left running through a slow decision could be gone when you call
+`terminate()`.
 
 ## 2. Approve each tool call
 
