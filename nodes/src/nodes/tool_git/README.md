@@ -134,7 +134,7 @@ lifetime: it is always one request.
 ### Write boundaries
 
 `write_file` and `stage` reject traversal and `.git` paths, `.git` in any letter case
-(`.GIT/config`, `.Git/HEAD`) included, but a local configured
+(`.GIT/config`, `.Git/HEAD`) included, on every platform and filesystem, case-sensitive ones too, but a local configured
 repository is otherwise writable once read-only mode is disabled. Use a temporary clone or a
 sandboxed working copy when an agent should not alter the original checkout.
 
