@@ -56,7 +56,7 @@ import json
 import time
 from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
 
-from rocketlib import error
+from rocketlib import error, warning
 
 from ai.common.list_rows import paginate_rows
 
@@ -452,7 +452,11 @@ class FileDeploymentBackend:
                         registers pre-approved platform artifacts as 'ready'.
 
         Returns:
-            The new registry entry (version, sha256, publishedBy, ...).
+            The new registry entry (version, sha256, publishedBy, ...). When
+            the conversion of a pipe said anything, the entry returned (never
+            the one stored) also carries ``conversion``: its warnings, each
+            ``{id, message}``, a sealed block's notice in the publish's own
+            words (``task_convert.published_notices``).
         """
         _safe_id(org_id, 'org_id')
         _safe_id(project_id, 'project_id')
@@ -467,10 +471,11 @@ class FileDeploymentBackend:
         # ``developerId.pipelineId.source`` unambiguous. (Deferred import:
         # ai.modules.task's package init pulls the task server, which imports
         # this account layer.)
+        notices: List[Dict[str, Any]] = []
         if str(pipeline.get('kind') or 'pipe') == 'pipe':
             from ai.common.parameters import validate_parameters
             from ai.modules.task.address import validate_component_ids, validate_pipe_name
-            from ai.modules.task.task_convert import convert_pipeline
+            from ai.modules.task.task_convert import convert_pipeline, published_notices
 
             name = validate_pipe_name(project_id, 'project_id')
             _assert_file_id_matches(pipeline, name.pipe_id)
@@ -479,9 +484,17 @@ class FileDeploymentBackend:
             # artifact (plan 5.6.8), so no old-shape artifact is created again
             conversion = convert_pipeline(pipeline)
             if conversion.errors:
-                raise ValueError('conversion: ' + '; '.join(e['message'] for e in conversion.errors))
+                # A required setting a sealed block held refuses the publish with the node's own "is required";
+                # the block's notice rides beside it, so the publisher learns which settings to enter again
+                sealed = [entry['message'] for entry, _label, _lost in conversion.sealed]
+                raise ValueError('conversion: ' + '; '.join([*(e['message'] for e in conversion.errors), *sealed]))
             if conversion.touched:
                 pipeline = conversion.pipeline
+            # A conversion that resolves is published: what it said goes back to the publisher. A sealed
+            # block's settings are secrets, which no published artifact carries, so the version is frozen
+            # without them and its notice says what that version does and what to do (one the converted
+            # config cannot resolve without was refused above, with the same notice beside the error)
+            notices = published_notices(conversion)
             # The parameters map is frozen into the artifact: it must be valid
             # against the nodes it names (plan 5.4 item 4)
             parameter_errors = validate_parameters(pipeline)
@@ -551,7 +564,14 @@ class FileDeploymentBackend:
             meta['history'].append(history_row)
             return entry
 
-        return await self._mutate_meta(org_id, project_id, mutate)
+        entry = await self._mutate_meta(org_id, project_id, mutate)
+        if not notices:
+            return entry
+        warning(
+            f'deployments.publish: {project_id} v{entry["version"]} was converted on publish: '
+            + '; '.join(notice['message'] for notice in notices)
+        )
+        return {**entry, 'conversion': notices}
 
     # =========================================================================
     # DELETE — remove one version's storage while nothing points at it

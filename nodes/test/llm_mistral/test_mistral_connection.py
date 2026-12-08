@@ -114,9 +114,58 @@ def test_a_client_that_fails_to_build_is_named_sanitized_and_unchained(monkeypat
     said = str(error)
     rendered = ''.join(traceback.format_exception(type(error), error, error.__traceback__))
     shown = [part for part in (MASKED, TOKEN, 'console.mistral.ai') if part in said or part in rendered]
-    assert said.startswith('Failed to initialize Mistral AI client: ') and 'Could not build a client' in said, said
+    assert (
+        said.startswith('Failed to initialize Mistral AI client (RuntimeError): ')
+        and 'Could not build a client' in said
+    ), said
     assert error.__cause__ is None and error.__suppress_context__ is True
     assert shown == [], rendered
+
+
+#: A provider's answer to a call that matches none of the node's own sentences: a key fragment and a tokened address.
+_CALL_ERROR = f'Unexpected answer for key sk-{MASKED} from https://api.mistral.ai/v1/chat?token={TOKEN}'
+
+
+def test_a_call_error_the_node_does_not_word_is_sanitized(monkeypatch):
+    """A call that fails with no sentence of the node's own shows the provider's text with no key, address or token."""
+    import rocketlib
+    from rocketlib.config import resolveConfig
+
+    from ai.common.schema import Question
+
+    glb = _iglobal(monkeypatch, StandInServer({'mistral': {'apikey': KEY}}))
+    glb.beginGlobal()
+    chat = glb._chat
+
+    def refuse(**_kwargs):
+        """The SDK's call failing with the provider's text."""
+        raise RuntimeError(_CALL_ERROR)
+
+    chat._client.chat = SimpleNamespace(complete=refuse)
+    question = Question()
+    question.addQuestion('Say hello.')
+    try:
+        with chat.calling(chat.resolve_call(resolveConfig(rocketlib.getServiceSchema('llm_mistral'), {}))):
+            with pytest.raises(Exception) as raised:
+                chat.chat(question)
+    finally:
+        glb.endGlobal()
+
+    said = str(raised.value)
+    assert said.startswith('Mistral AI API error: '), said
+    assert [part for part in (MASKED, TOKEN, 'api.mistral.ai') if part in said] == [], said
+
+
+def test_the_fallback_sentence_is_sanitized(monkeypatch):
+    """The node's own fallback for an answer it has no sentence for keeps no key, address or token."""
+    glb = _iglobal(monkeypatch, StandInServer({'mistral': {'apikey': KEY}}))
+    glb.beginGlobal()
+    try:
+        said = glb._chat._format_user_error(_CALL_ERROR)
+    finally:
+        glb.endGlobal()
+    assert said.startswith('Mistral AI API error: '), said
+    assert [part for part in (MASKED, TOKEN, 'api.mistral.ai') if part in said] == [], said
 
 
 def test_the_node_imports_nothing_of_the_egress_proxy():
@@ -126,3 +175,34 @@ def test_the_node_imports_nothing_of_the_egress_proxy():
         assert 'ai.egress' not in source, path.name
         named = [line.strip() for line in source.splitlines() if 'egress_chat' in line]
         assert all(line == 'from ai.common.egress_chat import sanitize_provider_message' for line in named), path.name
+
+
+def test_a_failed_start_whose_sync_close_also_fails_raises_the_starts_own_error(monkeypatch):
+    """The client cannot be built and the sync HTTP client's close fails too: the start's sanitized error goes up."""
+    import httpx2
+
+    glb = _iglobal(monkeypatch, StandInServer({'mistral': {'apikey': KEY}}))
+    package = type(glb).__module__.rpartition('.')[0]
+    module = importlib.import_module(f'{package}.mistral')
+    built = {}
+
+    def refuse_to_build(**kwargs):
+        """The Mistral SDK refusing to build, after it was handed the chat's clients."""
+        built.update(kwargs)
+        raise RuntimeError('Could not build a client')
+
+    def failing_close(self):
+        """A sync close that fails with a provider-like text."""
+        raise OSError(f'reset by https://api.mistral.ai/?token={TOKEN}')
+
+    warned = []
+    monkeypatch.setattr(module, 'Mistral', refuse_to_build)
+    monkeypatch.setattr(module, 'warning', lambda message, *a, **kw: warned.append(str(message)), raising=False)
+    monkeypatch.setattr(httpx2.Client, 'close', failing_close)
+
+    with pytest.raises(ValueError) as raised:
+        glb.beginGlobal()
+
+    assert str(raised.value).startswith('Failed to initialize Mistral AI client (RuntimeError): '), raised.value
+    assert built['async_client'].is_closed, 'a failing sync close left the async client open'
+    assert warned == ['Closing an HTTP client failed: OSError']

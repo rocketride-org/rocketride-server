@@ -48,6 +48,7 @@ _GRAPH_PKG = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'graph'
 _UTILS_DIR = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils'
 _CONFIG_UTILS = _UTILS_DIR / 'config_utils.py'
 _TOOL_ARGS = _UTILS_DIR / 'tool_args.py'
+_EGRESS_CHAT = _REPO / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'egress_chat.py'
 _NODE_DIR = _REPO / 'nodes' / 'src' / 'nodes' / 'graph_neo4j'
 
 
@@ -154,6 +155,10 @@ def _install_stubs() -> None:
     tool_args = _load_from_path('ai.common.tool_args', _TOOL_ARGS)
     for _fn in ('normalize_tool_input', 'require_str', 'require_dict', 'require_int', 'optional_int', 'optional_str'):
         setattr(utils, _fn, getattr(tool_args, _fn))
+
+    # The real provider-message sanitizer: the node passes driver error text through it, and
+    # it needs nothing beyond the standard library, so it loads from disk under the stub package.
+    _load_from_path('ai.common.egress_chat', _EGRESS_CHAT)
 
 
 @contextmanager
@@ -713,9 +718,221 @@ def test_execute_is_off_unless_the_config_turns_it_on(monkeypatch):
     assert _begin({}).allow_execute is False
 
 
-def _begin(stored):
-    """The Neo4J IGlobal started on ``stored`` (the pipe's config), resolved by the engine's schema."""
+def _unstarted(stored):
+    """The Neo4J IGlobal on ``stored`` (the pipe's config), resolved by the engine's schema, not yet started."""
     glb = _glb_mod.IGlobal()
     glb.glb = types.SimpleNamespace(logicalType='graph_neo4j', connConfig=stored)
+    return glb
+
+
+def _begin(stored):
+    """The Neo4J IGlobal started on ``stored`` (the pipe's config), resolved by the engine's schema."""
+    glb = _unstarted(stored)
     glb.beginGlobal()
     return glb
+
+
+# ---------------------------------------------------------------------------
+# A failed start closes the driver it opened: the engine calls no endGlobal
+# ---------------------------------------------------------------------------
+
+
+class _Cancelled(BaseException):
+    """A cancellation, which ``except Exception`` does not catch (as asyncio's CancelledError is not)."""
+
+
+class _StartSession(_FakeSession):
+    """A session whose probe (``RETURN 1``) and schema reflection each fail as the driver says."""
+
+    def run(self, query, params=None):
+        failure = self._driver.probe_error if str(query) == 'RETURN 1' else self._driver.reflect_error
+        if failure is not None:
+            raise failure
+        return _FakeResult()
+
+
+class _StartDriver:
+    """A Bolt driver for beginGlobal: any step of the start can be made to fail, and its close is recorded."""
+
+    def __init__(self, *, verify_error=None, probe_error=None, reflect_error=None, close_error=None):
+        self.verify_error = verify_error
+        self.probe_error = probe_error
+        self.reflect_error = reflect_error
+        self.close_error = close_error
+        self.closed = False
+
+    def verify_connectivity(self):
+        if self.verify_error is not None:
+            raise self.verify_error
+
+    def session(self, **kwargs):
+        return _StartSession(self)
+
+    def close(self):
+        self.closed = True
+        if self.close_error is not None:
+            raise self.close_error
+
+
+def _failed_start(monkeypatch, driver, raised):
+    """Start the real Neo4J IGlobal with ``neo4j`` handing out ``driver``; the start must raise ``raised``."""
+    monkeypatch.setattr(_glb_mod.neo4j, 'GraphDatabase', types.SimpleNamespace(driver=lambda *a, **kw: driver))
+    glb = _unstarted({})
+    with pytest.raises(raised):
+        glb.beginGlobal()
+    return glb
+
+
+def test_a_failed_connectivity_check_closes_the_driver(monkeypatch):
+    """The DBMS is unreachable: the driver built for it is closed and the error still reaches the engine."""
+    driver = _StartDriver(verify_error=_StubServiceUnavailable('connection refused'))
+    glb = _failed_start(monkeypatch, driver, _StubServiceUnavailable)
+
+    assert driver.closed is True
+    assert glb.driver is None
+
+
+def test_a_failed_probe_of_the_database_closes_the_driver(monkeypatch):
+    """The DBMS answers but the configured database does not: the driver is closed and the error goes up."""
+    driver = _StartDriver(probe_error=_StubNeo4jError('Database does not exist'))
+    glb = _failed_start(monkeypatch, driver, _StubNeo4jError)
+
+    assert driver.closed is True
+    assert glb.driver is None
+
+
+def test_a_failure_in_the_schema_reflection_closes_the_driver(monkeypatch):
+    """The driver opened and verified, then the start is cancelled while reflecting the schema: the driver is closed.
+
+    The reflection swallows an ordinary exception (the schema is a convenience), so what reaches
+    beginGlobal from it is what ``except Exception`` lets through, a cancellation.
+    """
+    driver = _StartDriver(reflect_error=_Cancelled())
+    glb = _failed_start(monkeypatch, driver, _Cancelled)
+
+    assert driver.closed is True
+    assert glb.driver is None
+
+
+def test_a_failure_that_is_no_neo4j_error_closes_the_driver(monkeypatch):
+    """An exception the driver raises that is not one of neo4j's own: the driver is closed all the same."""
+    driver = _StartDriver(verify_error=RuntimeError('event loop is closed'))
+    glb = _failed_start(monkeypatch, driver, RuntimeError)
+
+    assert driver.closed is True
+    assert glb.driver is None
+
+
+def test_a_close_that_fails_after_a_failed_start_keeps_the_starts_error(monkeypatch):
+    """Closing the driver raises too: the global still lets go of it, and the engine sees why the start failed."""
+    driver = _StartDriver(
+        verify_error=_StubServiceUnavailable('connection refused'), close_error=RuntimeError('pool already closed')
+    )
+    glb = _failed_start(monkeypatch, driver, _StubServiceUnavailable)
+
+    assert driver.closed is True
+    assert glb.driver is None
+
+
+# ---------------------------------------------------------------------------
+# Driver error text: the engine log gets the type, a warning the sanitized text
+# ---------------------------------------------------------------------------
+
+# A driver error that repeats the server's address, a token from its query string
+# and a password. None of these may reach the engine log.
+_NEO_HOST = 'graph.example.com'
+_NEO_TOKEN = 'Tq7ZsecretVal'  # gitleaks:allow
+_NEO_PASSWORD = 'Hunter2Secret'  # gitleaks:allow
+_NEO_TEXT = (
+    f'Unable to retrieve routing information from https://{_NEO_HOST}:7473/db/neo4j?token={_NEO_TOKEN}; '
+    f'password={_NEO_PASSWORD}'
+)
+_NEO_SECRETS = (_NEO_HOST, _NEO_TOKEN, _NEO_PASSWORD)
+
+
+def _leaks(line):
+    """The secrets of ``_NEO_TEXT`` that appear in ``line``."""
+    return [secret for secret in _NEO_SECRETS if secret in line]
+
+
+def _logged(monkeypatch, name):
+    """Record every line the node's IGlobal sends to ``rocketlib.<name>``."""
+    lines = []
+    monkeypatch.setattr(_glb_mod, name, lambda msg, *a, **kw: lines.append(str(msg)))
+    return lines
+
+
+class _UnreachableDriver(_FakeDriver):
+    """A Bolt driver whose connectivity check raises ``failure``."""
+
+    def __init__(self, failure):
+        super().__init__()
+        self.failure = failure
+
+    def verify_connectivity(self):
+        raise self.failure
+
+
+def test_a_failed_connection_logs_the_error_type_only(monkeypatch):
+    """The connection error line used to carry the driver's text whole: the server's URL, a token and a password."""
+    errors = _logged(monkeypatch, 'error')
+    failure = _StubServiceUnavailable(_NEO_TEXT)
+    monkeypatch.setattr(_glb_mod.neo4j.GraphDatabase, 'driver', lambda uri, **kw: _UnreachableDriver(failure))
+
+    with pytest.raises(_StubServiceUnavailable):
+        _FakeGlobal(None)._open_driver({'uri': 'bolt://localhost:7687', 'password': _NEO_PASSWORD})
+
+    assert errors == [f'Neo4J connection failed: {_StubServiceUnavailable.__name__}']
+
+
+@pytest.mark.parametrize(
+    'failure, opening',
+    [
+        (_StubServiceUnavailable(_NEO_TEXT), "Could not connect to Neo4J at the node's URI: "),
+        (_StubAuthError(_NEO_TEXT), 'Authentication failed: '),
+    ],
+    ids=['unreachable', 'refused-credentials'],
+)
+def test_the_save_time_probe_warns_with_sanitized_text(monkeypatch, failure, opening):
+    """The probe's warning is shown to the person saving the node, so it keeps the driver's words but not its secrets."""
+    warnings = _logged(monkeypatch, 'warning')
+    monkeypatch.setattr(_glb_mod.neo4j.GraphDatabase, 'driver', lambda uri, **kw: _UnreachableDriver(failure))
+
+    _FakeGlobal(None)._probe_connection({'uri': 'bolt://localhost:7687', 'password': _NEO_PASSWORD})
+
+    assert len(warnings) == 1
+    assert warnings[0].startswith(opening)
+    assert 'Unable to retrieve routing information' in warnings[0]
+    assert _leaks(warnings[0]) == []
+
+
+def test_a_failed_schema_reflection_logs_the_error_type_only(monkeypatch):
+    """The reflection warning used to carry the driver's text whole; the schema still comes back empty."""
+    warnings = _logged(monkeypatch, 'warning')
+
+    class _NoSessionDriver(_FakeDriver):
+        def session(self, **kwargs):
+            raise _StubServiceUnavailable(_NEO_TEXT)
+
+    schema = _FakeGlobal(_NoSessionDriver())._reflect_schema()
+
+    assert schema == {'nodes': {}, 'relationships': []}
+    assert warnings == [f'Neo4J schema reflection failed: {_StubServiceUnavailable.__name__}']
+
+
+def test_a_failed_schema_reflection_logs_neo4js_status_code(monkeypatch):
+    """A Neo4j error carries its status code: the warning names it beside the type, never the driver's text."""
+    warnings = _logged(monkeypatch, 'warning')
+    failure = _StubNeo4jError(_NEO_TEXT)
+    failure.code = 'Neo.ClientError.Security.Forbidden'
+
+    class _ForbiddenDriver(_FakeDriver):
+        def session(self, **kwargs):
+            raise failure
+
+    _FakeGlobal(_ForbiddenDriver())._reflect_schema()
+
+    assert warnings == [
+        f'Neo4J schema reflection failed: {_StubNeo4jError.__name__} (Neo.ClientError.Security.Forbidden)'
+    ]
+    assert _leaks(warnings[0]) == []

@@ -30,6 +30,8 @@ import httpx
 import pytest
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
+from ._operator_ca import built_contexts, certifi_names, common_names, no_operator_ca, operator_ca
+
 # ---------------------------------------------------------------------------
 # Stubs
 # ---------------------------------------------------------------------------
@@ -1067,38 +1069,28 @@ def _private_ca() -> str:
 
 
 def test_a_connections_ca_is_trusted_beside_the_usual_roots_never_instead_of_them(monkeypatch):
-    import ssl
-
-    import certifi
-
-    # The contexts the start builds, as real ones
-    built = []
-
-    def create_default_context(*args, **kwargs):
-        context = ssl.create_default_context(*args, **kwargs)
-        built.append(context)
-        return context
-
-    monkeypatch.setattr(iglobal_mod, 'ssl', SimpleNamespace(create_default_context=create_default_context))
-    usual = ssl.create_default_context(cafile=certifi.where()).get_ca_certs()
+    # The usual roots, the server's outbound CA and the connection's own, one context for the API client
+    operator_ca(monkeypatch, 'Hotdata test operator CA')
+    built = built_contexts(monkeypatch)
 
     g = _begun(server=_server(customEndpoint='https://hd.internal.example/', caCertificate=_private_ca()))
     try:
         [context] = built
-        trusted = context.get_ca_certs()
-        subjects = [dict(part[0] for part in cert['subject']).get('commonName') for cert in trusted]
-        assert 'Hotdata test private CA' in subjects, 'the connection CA is trusted'
-        assert len(trusted) == len(usual) + 1, 'the usual roots are kept beside it'
+        assert common_names(context) == [*certifi_names(), 'Hotdata test operator CA', 'Hotdata test private CA']
     finally:
         g.endGlobal()
 
 
 def test_no_ca_keeps_the_clients_default_trust(monkeypatch):
-    def create_default_context(*_args, **_kwargs):
-        raise AssertionError('no context is built without a CA')
-
-    monkeypatch.setattr(iglobal_mod, 'ssl', SimpleNamespace(create_default_context=create_default_context))
-    _begun().endGlobal()
+    # With no CA on the connection and none on the server, the API client trusts certifi's roots, as httpx's default
+    no_operator_ca(monkeypatch)
+    built = built_contexts(monkeypatch)
+    g = _begun()
+    try:
+        [context] = built
+        assert common_names(context) == certifi_names()
+    finally:
+        g.endGlobal()
 
 
 def test_a_refused_fetch_fails_the_start_with_its_code():

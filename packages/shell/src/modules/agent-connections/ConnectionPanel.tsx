@@ -73,7 +73,7 @@ import { commonStyles } from '../../themes/styles';
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_NAME_HINT, credentialNamePlaceholder, credentialNameProblem, errorMessage, signInRequired } from './connectionForm';
 import type { ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
-import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, destinationRefusal, everyScopeHelp, everyScopeLabel, footerVerbs, formFieldsFor, keptScopes, keyAgainNotes, keyAgainRefusal, levelHeading, levelObject, pointsToWords, scopeChoiceOf, scopeWordsOf, shownVerdict, testVerb, withoutTypedSecrets, withScopeChoice } from './model';
+import { buildConnectionCreate, buildConnectionUpdate, configOfConnection, connectionDraftDirty, connectionPanelTitle, deleteConfirmMessage, destinationRefusal, everyScopeHelp, everyScopeLabel, footerVerbs, formFieldsFor, keptScopes, keyAgainNotes, keyAgainRefusal, levelHeading, levelObject, pointsToWords, savedWithWarnings, scopeChoiceOf, scopeWordsOf, shownVerdict, testVerb, withoutTypedSecrets, withScopeChoice } from './model';
 import type { IKeyAgainRefusal, ITestRun, ScopeChoice } from './model';
 import { TypeTile } from './TypeTile';
 
@@ -238,6 +238,11 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	const [refused, setRefused] = useState<IKeyAgainRefusal | null>(null);
 	// After a refused destination and the reload: where the connection sends its key now, in words
 	const [pointsTo, setPointsTo] = useState('');
+	// What the last save's answer said its fields ask for that its node will not do (the save stood)
+	const [warnings, setWarnings] = useState<readonly string[]>([]);
+	// A connection just added with warnings: the panel stays to show them, its fields locked, until Done hands it back
+	const [added, setAdded] = useState<IConnection | null>(null);
+	const locked = busy !== null || added !== null;
 
 	// A storage type's reach, an on/off control: off, the buckets it names; on, every one in the
 	// account ("*"), which stands in the bucket list's place; the named ones are kept while it is on,
@@ -315,23 +320,33 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	 * @param submitted - The fields' config, validated by the form.
 	 */
 	const persist = async (submitted: IConfigTree): Promise<void> => {
-		// The name by the keyring's rule; no new sign-in connection; nothing twice
-		if (credentialNameProblem(name) !== null || busy || needsSignIn) return;
+		// The name by the keyring's rule; no new sign-in connection; nothing twice, and nothing once the
+		// connection is added and shown with its warnings (its fields are locked, and Done hands it on)
+		if (credentialNameProblem(name) !== null || busy || needsSignIn || added) return;
 		// Every bucket is "*", whatever the form (which no longer draws the list) hands back
 		const values = scopeChoice === 'every' ? withScopeChoice(submitted, 'every', []) : submitted;
 		setBusy('saving');
 		setError(null);
+		setWarnings([]);
 		try {
 			if (!current) {
-				// Step 1 (add): create, then hand it back; the opener closes this panel
+				// Step 1 (add): create, then hand it back; the opener closes this panel. One added with
+				// warnings stays open to show them first, and Done hands it back
 				if (!fields || !type) return;
 				const created = await actions.create(buildConnectionCreate(type.type, level, name, fields, values));
+				if (created.warnings?.length) {
+					setAdded(created);
+					setWarnings(created.warnings);
+					return;
+				}
 				onCreated?.(created);
 				return;
 			}
 			// Step 1 (edit): only what changed, the key with a move of where it goes; nothing changed is already saved
 			const changes = buildConnectionUpdate(current, name, fields, values, sending);
 			const saved = changes ? await actions.update(current.id, changes) : current;
+			// What this save's answer says (none when nothing was sent)
+			setWarnings(changes ? (saved.warnings ?? []) : []);
 			// Step 2: the saved state is the new baseline, so the form is clean and stays open
 			const savedConfig = configOfConnection(saved, fields);
 			// The named ones kept aside follow the save: while every bucket is on, any the server added meanwhile join them
@@ -377,7 +392,9 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 		setTested(null);
 		const against = { config, baseline };
 		try {
-			const target: ConnectionTestTarget = current ? { connectionId: current.id } : { input: buildConnectionCreate(type.type, level, name, fields ?? [], config) };
+			// The saved connection: the one open for editing, or the one just added and shown with its warnings
+			const saved = current ?? added;
+			const target: ConnectionTestTarget = saved ? { connectionId: saved.id } : { input: buildConnectionCreate(type.type, level, name, fields ?? [], config) };
 			setTested({ result: await actions.test(target), ...against });
 		} catch (caught) {
 			// A test that could not run reads as a failed one, in the same words
@@ -437,8 +454,18 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 		else onClose();
 	};
 
-	// --- Footer: [Delete] left · [Save]/[Add connection] on change · [Cancel] ---
-	const footer = (
+	/** Closes a panel whose connection was just added with warnings: the opener takes it, as an add without them does. */
+	const handleDone = (): void => {
+		if (added && onCreated) onCreated(added);
+		else onClose();
+	};
+
+	// --- Footer: [Delete] left · [Save]/[Add connection] on change · [Cancel]; [Done] alone once added with warnings ---
+	const footer = added ? (
+		<Button variant="primary" small onClick={handleDone}>
+			Done
+		</Button>
+	) : (
 		<>
 			{verbs.del && (
 				<span style={styles.footerLeft}>
@@ -463,12 +490,12 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 			<DetailPanel
 				open
 				contained
-				onClose={onClose}
+				onClose={added ? handleDone : onClose}
 				avatar={<TypeTile label={type?.label ?? NEW_CONNECTION_LABEL} size={28} />}
 				title={type ? connectionPanelTitle(type.label, current) : 'New connection'}
 				subtitle={type ? `${type.label} · for ${levelHeading(level, ctx)}` : `for ${levelHeading(level, ctx)}`}
 				width={RECORD_PANEL_WIDTH}
-				dirty={dirty}
+				dirty={dirty && !added}
 				busy={busy !== null}
 				footer={footer}
 			>
@@ -496,23 +523,23 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				{/* Adding from the landing: the service first; its fields follow once picked */}
 				{services && (
 					<PropertyField id={SERVICE_ID} title="Service" required>
-						<EnumWidget id={SERVICE_ID} options={serviceOptions(services)} value={picked || undefined} required disabled={busy !== null} onChange={(value) => handlePick(String(value))} />
+						<EnumWidget id={SERVICE_ID} options={serviceOptions(services)} value={picked || undefined} required disabled={locked} onChange={(value) => handlePick(String(value))} />
 					</PropertyField>
 				)}
 
 				<PropertyField id={NAME_ID} title="Name" description={CREDENTIAL_NAME_HINT} required error={nameProblem}>
-					<InputField id={NAME_ID} value={name} placeholder={credentialNamePlaceholder(type?.type ?? 'connection')} disabled={busy !== null} aria-invalid={nameProblem ? true : undefined} aria-describedby={nameProblem ? `${NAME_ID}-error ${NAME_ID}-help` : `${NAME_ID}-help`} data-rr-autofocus={(!editing && !services) || undefined} onChange={(event) => setName(event.target.value)} />
+					<InputField id={NAME_ID} value={name} placeholder={credentialNamePlaceholder(type?.type ?? 'connection')} disabled={locked} aria-invalid={nameProblem ? true : undefined} aria-describedby={nameProblem ? `${NAME_ID}-error ${NAME_ID}-help` : `${NAME_ID}-help`} data-rr-autofocus={(!editing && !services) || undefined} onChange={(event) => setName(event.target.value)} />
 				</PropertyField>
 
 				{/* The type's own fields, generated from its property definitions (a picked service's anew) */}
 				{type &&
 					(fields ? (
 						<OAuthEnvProvider value={NO_OAUTH}>
-							<NodeConfigForm key={type.type} ref={formRef} schema={schema} config={config} onChange={handleFormChange} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={busy !== null} notes={notes} />
+							<NodeConfigForm key={type.type} ref={formRef} schema={schema} config={config} onChange={handleFormChange} onSubmit={(values) => void persist(values)} nodeId={`connection-${type.type}`} disabled={locked} notes={notes} heldSecrets={current?.secretsSet} />
 							{/* A storage type's reach, under its bucket list (its last field): off, the named buckets; on, every one in the account */}
 							{scopeChoice && scopeWords && (
 								<PropertyField id={EVERY_SCOPE_ID} title={everyScopeLabel(scopeWords)} description={everyScopeHelp(scopeWords)}>
-									<BooleanWidget id={EVERY_SCOPE_ID} value={scopeChoice === 'every'} onChange={handleEveryScope} disabled={busy !== null} describedBy={`${EVERY_SCOPE_ID}-help`} />
+									<BooleanWidget id={EVERY_SCOPE_ID} value={scopeChoice === 'every'} onChange={handleEveryScope} disabled={locked} describedBy={`${EVERY_SCOPE_ID}-help`} />
 								</PropertyField>
 							)}
 						</OAuthEnvProvider>
@@ -542,6 +569,13 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 				{error && (
 					<div style={styles.bannerGap}>
 						<Banner variant="error">{error}</Banner>
+					</div>
+				)}
+
+				{/* Saved, with what its fields ask for that its node will not do, in the server's words */}
+				{warnings.length > 0 && (
+					<div style={styles.bannerGap}>
+						<Banner variant="warning">{savedWithWarnings(added !== null, warnings)}</Banner>
 					</div>
 				)}
 			</DetailPanel>

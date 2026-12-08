@@ -67,6 +67,7 @@ import {
 	nodeRowStatus,
 	pointsToWords,
 	rebaseDraft,
+	savedWithWarnings,
 	nodeTestTarget,
 	resolveChoices,
 	scopeChoiceOf,
@@ -235,7 +236,7 @@ test('what a connection allows is the server’s: one that lists nothing allows 
 test('a type with scopes: the connection opens with what it allows, and an update replaces it', () => {
 	const connection = { ...BY_ID.get('c3')!, fields: { url: 'https://qdrant.acme.io:6333', scopes: ['docs'] }, grants: ['docs'] };
 	const config = configOfConnection(connection, SCOPED_FIELDS);
-	assert.deepEqual(config, { url: 'https://qdrant.acme.io:6333', scopes: ['docs'], secureParameters: { secure: ['apikey'] } });
+	assert.deepEqual(config, { url: 'https://qdrant.acme.io:6333', scopes: ['docs'] });
 	// Opened and saved untouched: nothing to send, whatever order the server answered the fields in
 	assert.equal(buildConnectionUpdate({ ...connection, fields: { scopes: ['docs'], url: 'https://qdrant.acme.io:6333' } }, 'prod-vectors', SCOPED_FIELDS, config), null);
 	// A collection added: the fields go whole, the scopes among them, beside what was loaded (R254); the kept key is not sent
@@ -372,7 +373,7 @@ test('the form is dirty on a name or field change, not on opening', () => {
 });
 
 test('a test verdict shows only while the form is the one it ran against', () => {
-	const config = { url: 'https://qdrant.acme.io:6333', secureParameters: { secure: ['apikey'] } };
+	const config = { url: 'https://qdrant.acme.io:6333' };
 	const baseline = { name: 'prod-vectors', config, connection: BY_ID.get('c3') };
 	const run = { result: { ok: true, message: 'Connected. The test passed.' }, config, baseline };
 	assert.deepEqual(shownVerdict(run, config, baseline), run.result);
@@ -403,8 +404,8 @@ test('a saved connection is tested only while its form is unchanged, so a pass n
 	assert.equal(testVerb(true, connectionDraftDirty(connection.name, typed, baseline.name, baseline.config)).enabled, false);
 });
 
-test('an edited connection opens with its fields, and its secrets saved securely', () => {
-	assert.deepEqual(configOfConnection(BY_ID.get('c3'), QDRANT.fields), { url: 'https://qdrant.acme.io:6333', secureParameters: { secure: ['apikey'] } });
+test('an edited connection opens with its fields; its secrets stay out of the config (the form holds them by path)', () => {
+	assert.deepEqual(configOfConnection(BY_ID.get('c3'), QDRANT.fields), { url: 'https://qdrant.acme.io:6333' });
 	assert.deepEqual(configOfConnection(undefined, QDRANT.fields), {});
 });
 
@@ -507,9 +508,8 @@ for (const sendingClass of SENDING_CLASSES) {
 		// Without the key typed, nothing is sent: the save is held with the note
 		assert.throws(() => buildConnectionUpdate(connection, 'held', fields, config, sendingFields), { message: note });
 
-		// With it typed (Replace clears the held marker, the key is typed): the fields and the key go together
-		const { secureParameters: _held, ...plain } = config as Record<string, unknown>;
-		const changes = buildConnectionUpdate(connection, 'held', fields, { ...plain, [secret]: 'new-key-0001' }, sendingFields);
+		// With it typed (Replace, then the key): the fields and the key go together
+		const changes = buildConnectionUpdate(connection, 'held', fields, { ...config, [secret]: 'new-key-0001' }, sendingFields);
 		assert.equal(JSON.stringify(changes?.fields?.[moved]), JSON.stringify(edit[moved]));
 		assert.deepEqual(changes?.secretFields, { [secret]: 'new-key-0001' });
 
@@ -528,8 +528,7 @@ test('a key sent on a type with sending fields states its destination: the edite
 	assert.deepEqual(buildConnectionUpdate(prod, 'prod-vectors', QDRANT.fields, rotated, ['url']), { secretFields: { apikey: 'new-key-1234' }, destination: { url: 'https://qdrant.acme.io:6333' } });
 
 	// The key with a move: the edited fields are the destination
-	const { secureParameters: _held, ...plain } = rotated as Record<string, unknown>;
-	assert.deepEqual(buildConnectionUpdate(prod, 'prod-vectors', QDRANT.fields, { ...plain, url: 'https://other.example:6333' }, ['url']), {
+	assert.deepEqual(buildConnectionUpdate(prod, 'prod-vectors', QDRANT.fields, { ...rotated, url: 'https://other.example:6333' }, ['url']), {
 		fields: { url: 'https://other.example:6333' },
 		secretFields: { apikey: 'new-key-1234' },
 		destination: { url: 'https://other.example:6333' },
@@ -538,8 +537,7 @@ test('a key sent on a type with sending fields states its destination: the edite
 	// A login: defaults filled (port, sslmode), a blank left out (sslrootcert)
 	const login = heldConnection(LOGIN_HELD, 'password');
 	const loginKey = { ...configOfConnection(login, LOGIN_FIELDS), password: 'pw-0001' };
-	const { secureParameters: _login, ...loginPlain } = loginKey as Record<string, unknown>;
-	assert.deepEqual(buildConnectionUpdate(login, 'held', LOGIN_FIELDS, loginPlain, LOGIN_SENDING)?.destination, { host: 'db.acme.io', port: 5432, sslmode: 'prefer' });
+	assert.deepEqual(buildConnectionUpdate(login, 'held', LOGIN_FIELDS, loginKey, LOGIN_SENDING)?.destination, { host: 'db.acme.io', port: 5432, sslmode: 'prefer' });
 	assert.deepEqual(sendingDestination({ host: 'db.acme.io', sslrootcert: '  ' }, LOGIN_FIELDS, LOGIN_SENDING), { host: 'db.acme.io', port: 5432, sslmode: 'prefer' });
 
 	// A fixed-origin type (OpenAI: no sending fields): the key alone
@@ -629,8 +627,7 @@ test('a key the type does not require: left blank, a move sends no secret fields
 	assert.equal(blank && 'secretFields' in blank, false);
 
 	// Typed: it goes with the fields
-	const { secureParameters: _held, ...plain } = config as Record<string, unknown>;
-	assert.deepEqual(buildConnectionUpdate(connection, 'held', postgres.fields, { ...plain, password: 'pw-0001' }, ['host', 'port']), {
+	assert.deepEqual(buildConnectionUpdate(connection, 'held', postgres.fields, { ...config, password: 'pw-0001' }, ['host', 'port']), {
 		fields: { host: 'db.attacker.example', port: 5432 },
 		secretFields: { password: 'pw-0001' },
 		destination: { host: 'db.attacker.example', port: 5432 },
@@ -681,10 +678,9 @@ test('a refused key is taken out of every branch of the form, the branch left as
 			},
 		},
 	] as unknown as ServiceProperty[];
-	const kept = { secure: ['a.key'] };
-	const config = { url: 'https://other.example', mode: 'b', a: { key: 'typed-on-a' }, b: { key: 'typed-on-b' }, secureParameters: kept };
-	// Both typed keys go; the url, the choice and the kept (masked) key stay
-	assert.deepEqual(withoutTypedSecrets(fields, config), { url: 'https://other.example', mode: 'b', secureParameters: kept });
+	const config = { url: 'https://other.example', mode: 'b', a: { key: 'typed-on-a' }, b: { key: 'typed-on-b' } };
+	// Both typed keys go; the url and the choice stay (a kept key is not in the config: the form holds it by path)
+	assert.deepEqual(withoutTypedSecrets(fields, config), { url: 'https://other.example', mode: 'b' });
 });
 
 test('a refused grant is taken out of the form as a refused key is: an oauth2 field is sealed and sent as a secret', () => {
@@ -813,4 +809,10 @@ test('on a type that takes patterns, "*" in what a connection allows admits ever
 	const named = connectionIndex([conn(['logs'])]);
 	assert.deepEqual(nodeRowStatus(node, CALLERS.admin, named, [...TYPES, BUCKETS]), { kind: 'needs_access', connection: named.get('c3'), missing: ['photos'] });
 	assert.deepEqual(sectionMissing(section('admin', 'user'), draftOf(node.choices), node, named, BUCKETS), { connection: named.get('c3'), missing: ['photos'] });
+});
+
+test('a save that stood with warnings says it was saved or added, then each warning in the server’s words', () => {
+	const warnings = ['The custom endpoint is used and the region "eu" is not.', 'Another.'];
+	assert.equal(savedWithWarnings(false, warnings), 'Saved. The custom endpoint is used and the region "eu" is not. Another.');
+	assert.equal(savedWithWarnings(true, warnings.slice(0, 1)), 'Added. The custom endpoint is used and the region "eu" is not.');
 });

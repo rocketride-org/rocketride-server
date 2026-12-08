@@ -62,7 +62,7 @@ Context manager: `async with RocketRideClient(...) as client:` — entering call
 | --- | --- | --- | --- |
 | `get_services` | `async def get_services(self, *, definitions: bool = False) -> SERVICES_RESPONSE` | `SERVICES_RESPONSE` | Lightweight **summaries** of every service, plus a deduplicated `icons` table and the server `version`. With `definitions=True`, every entry is the service's **full** definition (resolved `properties` and `params` included) and there is no `icons` table; each definition carries its own `icon`. One service's full definition comes from `get_service`. |
 | `get_service` | `async def get_service(self, service: str) -> dict` | `dict` | One service's full definition (config schema included). **Raises** `ValueError` (empty name) or `RuntimeError` (unknown service); never returns `None`. |
-| `validate` | `async def validate(self, pipeline: PipelineConfig = None, *, source: str = None, app: AppPipeRef = None) -> dict` | `dict` | Validates a pipeline configuration without starting it; returns errors and warnings. Exactly one of `pipeline` or `app` (an app's own pipe by reference, loaded as `use()` loads it). |
+| `validate` | `async def validate(self, pipeline: PipelineConfig = None, *, source: str = None, app: AppPipeRef = None) -> dict` | `dict` | Validates a pipeline configuration without starting it; returns errors and warnings. Exactly one of `pipeline` or `app` (an app's own pipe by reference, loaded as `use()` loads it). A by-reference validate answers its diagnostics only: no `pipeline`, `component` or `converted` (the pipe is the publisher's; its text is the app's own file, `pipe`, in the app's source). |
 | `convert` | `async def convert(self, pipeline: PipelineConfig, name_hint: Optional[str] = None) -> dict` | `dict` | Rewrites a pipeline from the old node-config format; returns the converted pipeline, warnings, errors and whether anything changed. `name_hint` names a nameless pipeline the conversion fills in (pass the file name; never a GUID). |
 | `ping` | `async def ping(self) -> None` | - | Liveness check; raises on failure. (A legacy `token` argument is accepted but not sent.) |
 
@@ -158,6 +158,25 @@ See [Deployments](/clients/python/deploy) for the model.
 | `deploy.run` | `async def run(self, project_id, source_id, team_id) -> dict` | `{token, version}` |
 | `deploy.artifact` | `async def artifact(self, project_id, version) -> PipelineConfig` | `PipelineConfig` |
 | `deploy.preview` | `async def preview(self, schedule, count=None) -> SchedulePreview` | `SchedulePreview` |
+
+The `PublishResult` from `add`/`add_pipe` carries `conversion`, the notices from converting a pipeline saved in an older format (for example a sealed block's settings the published version is frozen without); it is absent when nothing was converted. `rocketride deploy add --json` returns the same list under `conversion`.
+
+### Credentials (`client.credentials`)
+
+See [Connections](/clients/python/credentials) for the model. No method returns a secret.
+
+| Method | Signature | Returns |
+| --- | --- | --- |
+| `credentials.context` | `async def context(self) -> ConnectionsContext` | `{user, homeTeam, teamsAdministered, workspace, workspaceAdmin}` |
+| `credentials.types` | `async def types(self) -> list[CredentialTypeInfo]` | The credential types, by label |
+| `credentials.agents` | `async def agents(self) -> list[AgentConnections]` | The agents with a node that needs a connection |
+| `credentials.choose` | `async def choose(self, agent_key, node_id, changes) -> NodeChoices` | The node's choices now |
+| `credentials.allow` | `async def allow(self, credential_id, scopes) -> CredentialRecord` | The connection now |
+| `credentials.test` | `async def test(self, credential_id, scopes=None, node=None) -> CredentialTestResult` | The current server answers `available: False` for every type; `scopes` and `node` are for compatibility only |
+| `credentials.create` | `async def create(self, *, type, scope, name, secret_fields, fields=None, team_id=None) -> CredentialSummary` | The new connection's summary |
+| `credentials.list` | `async def list(self, *, type=None, scope=None, status=None) -> list[CredentialRecord]` | Every connection you can see |
+| `credentials.update` | `async def update(self, credential_id, *, name=None, fields=None, secret_fields=None, destination=None, status=None, scopes_loaded=None) -> CredentialRecord` | The connection now; `sendingTo` when it carried a key |
+| `credentials.delete` | `async def delete(self, credential_id) -> None` | `None` |
 
 ### App publish ladder
 
@@ -319,6 +338,7 @@ From `rocketride.schema`. Parses chat response content — see
 - **QuestionExample**: `{ 'given': str, 'result': str }`.
 - **QuestionType** / **QuestionText**: question kind enum and text wrapper from `rocketride.schema`.
 - **Deploy types**: `DeployArtifact`, `Deployment`, `DeploymentSchedule`, `DeployActor`, `DeployHistoryEntry`, `PublishResult`, `DeployListResult`, `DeployVersionsResult`, `DeployHistoryResult`, `SchedulePreview`, `AppVerifyReport`, `AppVerifyCheck` (from `rocketride.types`).
+- **Credential types**: `ConnectionsContext`, `ConnectionsTeam`, `CredentialTypeInfo`, `AgentConnections`, `AgentNode`, `NodeChoices`, `NodeChoiceChange`, `ConnectionLevel`, `CredentialSummary`, `CredentialRecord`, `CredentialScope`, `CredentialStatus`, `CredentialTestResult`, `CredentialTargetResult` (from `rocketride.types`); see [Connections](/clients/python/credentials).
 
 ### Additional client surface
 

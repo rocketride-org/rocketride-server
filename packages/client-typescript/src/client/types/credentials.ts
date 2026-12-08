@@ -61,6 +61,8 @@ export interface CredentialSummary {
 	origin: string;
 	/** Whether it can be used now. */
 	status: CredentialStatus;
+	/** On a create or update answer, what the saved fields ask for that its node will not do, one sentence each (a region a custom endpoint replaces); absent when there is none. The save stands. */
+	warnings?: string[];
 }
 
 /** What adding a credential sends: non-secret fields and secret fields apart. Its origin is its type's: none is sent. */

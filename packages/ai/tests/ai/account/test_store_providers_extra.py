@@ -378,6 +378,32 @@ async def test_s3_read_chunk_returns_empty_at_eof(s3_store, s3_mock):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('offset', [0, 4], ids=['first chunk', 'later chunk'])
+async def test_s3_read_chunk_retries_a_transient_failure_as_read_bytes_does(s3_store, s3_mock, monkeypatch, offset):
+    """A response body that times out is read again, at the same range, never surfaced as the store's error."""
+    from tenacity import wait_none
+
+    monkeypatch.setattr(S3Store.read_chunk.retry, 'wait', wait_none())
+    body = Mock(read=Mock(side_effect=[TimeoutError('read timed out'), b'abcd']))
+    s3_mock.get_object.return_value = {'Body': body}
+
+    result = await s3_store.read_chunk('f.bin', {'key': 'p/f.bin'}, offset=offset, length=4)
+
+    assert result == b'abcd'
+    assert s3_mock.get_object.call_count == 2
+    assert {c.kwargs['Range'] for c in s3_mock.get_object.call_args_list} == {f'bytes={offset}-{offset + 3}'}
+
+
+@pytest.mark.asyncio
+async def test_s3_read_chunk_still_fails_at_once_on_an_error_that_is_not_transient(s3_store, s3_mock):
+    """Only a transient failure is retried: anything else is the store's error on the first attempt."""
+    s3_mock.get_object.side_effect = Exception('AccessDenied')
+    with pytest.raises(StorageError, match='Failed to read chunk'):
+        await s3_store.read_chunk('f.bin', {'key': 'p/f.bin'}, offset=0, length=4)
+    assert s3_mock.get_object.call_count == 1
+
+
+@pytest.mark.asyncio
 async def test_s3_close_read_is_noop(s3_store):
     """close_read on S3 is intentionally a no-op (returns None)."""
     assert await s3_store.close_read('f.txt', {'key': 'p/f.txt'}) is None
@@ -647,6 +673,13 @@ _RETRIED = [
     ('write_object', 'blob', 'upload_blob', None, ('a.bin', b'x')),
     ('write_file', 'blob', 'upload_blob', None, ('a.txt', 'x')),
     ('read_file', 'blob', 'download_blob', SimpleNamespace(readall=lambda: b'x'), ('a.txt',)),
+    (
+        'read_chunk',
+        'blob',
+        'download_blob',
+        SimpleNamespace(readall=lambda: b'x'),
+        ('a.bin', {'blob_name': 'p/a.bin'}, 4, 4),
+    ),
     (
         'read_file_with_metadata',
         'blob',

@@ -46,6 +46,8 @@ def server(tmp_path, monkeypatch):
     monkeypatch.setattr(node_store, '_schemas', {})
     # start() marks the process as having read its index: restored after each test, so no other test sees it
     monkeypatch.setattr(node_store, '_started', False)
+    # raising=False: absent on a store older than the reason it keeps, so only the tests of the reason fail there
+    monkeypatch.setattr(node_store, '_unavailable', None, raising=False)
     monkeypatch.setattr(node_store, 'getServiceDefinition', lambda p: {'on': 'disk'} if p == 'webhook' else None)
     # The second argument asks the engine for its internal services too (see the schema tests below)
     monkeypatch.setattr(node_store, 'getServiceDefinitions', lambda custom, internal: calls['parsed'].append(custom))
@@ -176,6 +178,15 @@ def test_an_index_the_store_cannot_use_is_final_until_a_restart_and_both_caches_
     (said,) = server['warnings']
     prefix = 'NODE_VERSION_MISMATCH: ' if broken == 'contract' else 'NODE_REGISTRY_UNAVAILABLE: '
     assert said.startswith(prefix) and 'until the server is restarted' in said
+    # A caller is told the case's fixed sentence, never the logged text
+    assert (
+        node_store.unavailable()
+        == {
+            'contract': node_store.VERSION_MISMATCH,
+            'unavailable': node_store.INDEX_UNREADABLE,
+            'unwritable': node_store.NODES_READ_ONLY,
+        }[broken]
+    )
 
 
 @pytest.mark.parametrize('index', ['usable', 'unusable'])
@@ -189,6 +200,8 @@ def test_the_store_says_it_has_read_its_index_once_start_has_run_whatever_the_in
     node_store.start()
 
     assert node_store.started() is True
+    # Only an index the store cannot use leaves a reason; a usable one leaves none
+    assert (node_store.unavailable() is None) == (index == 'usable')
 
 
 def test_a_node_the_engine_refuses_is_left_out_named_and_the_others_are_served(server, monkeypatch):
@@ -369,6 +382,23 @@ def test_a_read_only_install_serves_nothing_and_says_so_once(server, monkeypatch
     assert node_store.custom() == [] and node_store.place({'components': [{'provider': 'provider_x'}]}) == []
     assert len(server['warnings']) == 1
     assert 'not writable' in server['warnings'][0] and 'llm_x' in server['warnings'][0]
+    assert node_store.unavailable() == node_store.NODES_READ_ONLY
+
+
+def test_what_a_caller_is_told_holds_no_server_detail_the_log_keeps(server, monkeypatch):
+    # The exception's text can name a store URL, a path or a bucket: the log keeps it, the caller's sentence does not
+    leaky = 'GET https://store.internal.example/bucket-7/nodes/index.json failed reading C:/srv/rocketride/nodes'
+
+    def unreadable():
+        raise OSError(leaky)
+
+    monkeypatch.setattr(node_store.account, 'node_index', unreadable)
+    node_store.start()
+
+    (logged,) = server['warnings']
+    assert leaky in logged
+    said = node_store.unavailable()
+    assert said == node_store.INDEX_UNREADABLE and 'store.internal.example' not in said and 'C:/srv' not in said
 
 
 def _unpacked_before(server, name, digest):
@@ -685,6 +715,8 @@ def real_store(tmp_path, monkeypatch):
     for state in ('_nodes', '_providers', '_definitions', '_schemas'):
         monkeypatch.setattr(node_store, state, {})
     monkeypatch.setattr(node_store, '_started', False)
+    # raising=False: absent on a store older than the reason it keeps, so only the tests of the reason fail there
+    monkeypatch.setattr(node_store, '_unavailable', None, raising=False)
     monkeypatch.setattr(node_store, 'warning', warnings.append)
     monkeypatch.setattr(node_store.node_release, 'nodes_dir', lambda: str(tmp_path))
     monkeypatch.setattr(types_module, '_answer', None)

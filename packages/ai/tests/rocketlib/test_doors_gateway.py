@@ -458,6 +458,19 @@ def test_a_chunk_without_an_embedding_is_sent_as_it_is(gateway):
     assert gateway.requests[-1][1]['chunks'] == [{'objectId': 'a', 'content': 'x'}]
 
 
+def test_an_upsert_sends_its_model_only_when_given(gateway):
+    """The server checks a named model against the collection's, so the door must be able to send it.
+
+    Fails before this change: upsert took no model, and none could be sent.
+    """
+    vec = NodeVector('cid')
+    vec.upsert('docs', [{'objectId': 'a', 'content': 'x'}], model='test-model')
+    vec.upsert('docs', [{'objectId': 'b', 'content': 'y'}])
+    sent = [arguments for command, arguments in gateway.requests if command == 'gw.vec.upsert']
+    assert sent[0]['model'] == 'test-model'
+    assert 'model' not in sent[1]
+
+
 # ==== A lost handle ==============================================================
 
 

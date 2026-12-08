@@ -32,7 +32,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from hosting import media_ffmpeg, media_ffmpeg_timeout
+from hosting import bundled_ffmpeg, media_ffmpeg, media_ffmpeg_timeout
 
 SLICE_RATE = 48000  # a delivery slice keeps the band
 
@@ -40,16 +40,13 @@ SAR_EPSILON = 1e-6  # below this a pixel aspect ratio is square
 
 
 def ffmpeg_exe() -> str:
-    """Return the server's RR_MEDIA_FFMPEG (``--media-ffmpeg``) or the bundled FFmpeg executable."""
-    exe = media_ffmpeg()
-    if exe:
-        return exe
-    try:
-        import imageio_ffmpeg
+    """
+    Return the FFmpeg executable: the server's RR_MEDIA_FFMPEG (``--media-ffmpeg``), else the bundled one, else ``ffmpeg``.
 
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception:  # noqa: BLE001
-        return 'ffmpeg'
+    ``IMAGEIO_FFMPEG_EXE`` is never read: only the server's own setting chooses another binary. With no
+    bundled binary the bare name is resolved on PATH when the process starts, as before.
+    """
+    return media_ffmpeg() or bundled_ffmpeg() or 'ffmpeg'
 
 
 def ffmpeg_timeout() -> float:

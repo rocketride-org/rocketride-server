@@ -752,6 +752,18 @@ export function connectionPanelTitle(typeLabel: string, connection?: IConnection
 }
 
 /**
+ * What the panel says once a save stood with warnings: that it was saved (or
+ * added), then each warning in the server's words.
+ *
+ * @param added - Whether the save added the connection.
+ * @param warnings - The save answer's warnings.
+ * @returns The sentence.
+ */
+export function savedWithWarnings(added: boolean, warnings: readonly string[]): string {
+	return [added ? 'Added.' : 'Saved.', ...warnings].join(' ');
+}
+
+/**
  * The connection panel's footer: Delete left when editing, the primary verb
  * only once something changed, beside a stationary Cancel.
  *
@@ -764,8 +776,9 @@ export function footerVerbs(editing: boolean, dirty: boolean): IFooterVerbs {
 }
 
 /**
- * The form config for a connection: its non-secret fields at their paths,
- * and its secret fields marked as held securely (masked, with Replace).
+ * The form config for a connection: its non-secret fields at their paths.
+ * The secrets it holds are not in the config: the panel hands their paths
+ * (`secretsSet`) to the form as `heldSecrets`, which masks them (with Replace).
  *
  * @param connection - The connection, or undefined for a new one.
  * @param fields - The type's fields.
@@ -773,13 +786,10 @@ export function footerVerbs(editing: boolean, dirty: boolean): IFooterVerbs {
  */
 export function configOfConnection(connection: IConnection | undefined, fields: ServiceProperty[] | null): IConfigTree {
 	if (!connection) return {};
-	// Step 1: each non-secret field at its path (a dotted name stays one key)
+	// Each non-secret field at its path (a dotted name stays one key)
 	const dotted = dottedNames(fields ?? []);
 	let config: IConfigTree = {};
 	for (const [path, value] of Object.entries(connection.fields)) config = setAtPath(config, path, value, dotted);
-
-	// Step 2: the secrets it holds, as the form's "saved securely" marker
-	if (connection.secretsSet.length > 0) config = { ...config, secureParameters: { secure: [...connection.secretsSet] } };
 	return config;
 }
 

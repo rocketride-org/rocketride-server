@@ -30,7 +30,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { clearSecure, constantMarkers, deleteAtPath, dottedNames, effectiveValue, flattenLeaves, getAtPath, hasConfigurableSchema, isReachable, setAtPath } from './model';
+import { clearSecure, constantMarkers, deleteAtPath, dottedNames, effectiveValue, flattenLeaves, getAtPath, hasConfigurableSchema, isReachable, isStoredSecurely, sealedSettingsLost, setAtPath, withoutRetiredKeys } from './model';
 import type { ILeafEntry } from './model';
 
 // =============================================================================
@@ -97,15 +97,50 @@ test('a declared name holding a dot is one key, as the server stores it', () => 
 	assert.deepEqual(setAtPath({}, 'gpt-5.2.temperature', 0.7), { 'gpt-5': { '2': { temperature: 0.7 } } });
 });
 
-test('clearSecure removes an encrypted value the engine would otherwise restore', () => {
-	const two = { cloud: { host: 'h' }, secureParameters: { secure: ['cloud.apikey', 'user.userAuth'], readonly: [], token: 't' } };
-	// Another secret remains: the path is written empty so the engine keeps it empty
-	assert.deepEqual(clearSecure(two, 'user.userAuth'), { cloud: { host: 'h' }, user: { userAuth: '' }, secureParameters: { secure: ['cloud.apikey'], readonly: [], token: 't' } });
-	// The last secret: the section goes, no marker needed
-	const one = { cloud: { host: 'h' }, secureParameters: { secure: ['cloud.apikey'], readonly: [], token: 't' } };
-	assert.deepEqual(clearSecure(one, 'cloud.apikey'), { cloud: { host: 'h' } });
-	// Not secured: a plain delete
-	assert.deepEqual(clearSecure({ cloud: { host: 'h', apikey: 'k' } }, 'cloud.apikey'), { cloud: { host: 'h' } });
+test('clearSecure drops a held path from the held list and deletes it from the config', () => {
+	const held = ['cloud.apikey', 'user.userAuth'];
+	// A held path: deleted from the config, dropped from the list; the input list is untouched
+	assert.deepEqual(clearSecure({ cloud: { host: 'h' } }, held, 'user.userAuth'), { config: { cloud: { host: 'h' } }, held: ['cloud.apikey'] });
+	assert.deepEqual(held, ['cloud.apikey', 'user.userAuth']);
+	// Not held: a plain delete, the list as it was
+	assert.deepEqual(clearSecure({ cloud: { host: 'h', apikey: 'k' } }, [], 'cloud.apikey'), { config: { cloud: { host: 'h' } }, held: [] });
+	assert.deepEqual(clearSecure({ cloud: { host: 'h', apikey: 'k' } }, undefined, 'cloud.apikey'), { config: { cloud: { host: 'h' } }, held: [] });
+});
+
+test('only the held list says a value is saved securely; a retired root key says nothing and is dropped', () => {
+	// A stale secureParameters block from an old pipe marks nothing as held
+	const stale = { cloud: { host: 'h' }, secureParameters: { secure: ['cloud.apikey'], token: 't' } };
+	assert.equal(isStoredSecurely(undefined, 'cloud.apikey'), false);
+	assert.equal(isStoredSecurely([], 'cloud.apikey'), false);
+	assert.equal(isStoredSecurely(['cloud.apikey'], 'cloud.apikey'), true);
+	// The form's working config leaves it out; a config without one is returned as is
+	assert.deepEqual(withoutRetiredKeys(stale), { cloud: { host: 'h' } });
+	const plain = { cloud: { host: 'h' } };
+	assert.equal(withoutRetiredKeys(plain), plain);
+});
+
+test('sealedSettingsLost names the listed settings with no plain value, and reads no value or token', () => {
+	const block = (secure: unknown) => ({ secure, token: 'tok-9f3a' });
+	// No block: nothing to say
+	assert.equal(sealedSettingsLost({ cloud: { host: 'h' } }), null);
+	// A listed setting with no plain value beside the block is lost; one with a value is not
+	assert.deepEqual(sealedSettingsLost({ cloud: { host: 'h' }, secureParameters: block(['cloud.host', 'cloud.apikey']) }), ['cloud.apikey']);
+	// Null is no value, an explicit empty string is the pipe's own; a repeated path is named once; a non-string entry is passed over
+	assert.deepEqual(sealedSettingsLost({ apikey: '', region: null, zone: undefined, secureParameters: block(['apikey', 'region', 'zone', 'region', 42]) }), ['region', 'zone']);
+	// Every listed setting has a plain value: nothing was lost
+	assert.equal(sealedSettingsLost({ apikey: 'k-1', cloud: { host: 'h' }, secureParameters: block(['apikey', 'cloud.host']) }), null);
+	// An empty list names nothing, so nothing was lost
+	assert.equal(sealedSettingsLost({ secureParameters: block([]) }), null);
+	// No usable list (missing, not an array, no string in it, or a block that is not an object): a block, naming nothing
+	assert.deepEqual(sealedSettingsLost({ secureParameters: { token: 'tok-9f3a' } }), []);
+	assert.deepEqual(sealedSettingsLost({ secureParameters: block('apikey') }), []);
+	assert.deepEqual(sealedSettingsLost({ secureParameters: block([42]) }), []);
+	assert.deepEqual(sealedSettingsLost({ secureParameters: 'tok-9f3a' }), []);
+	// A value is read beside the block, never from inside it
+	assert.deepEqual(sealedSettingsLost({ secureParameters: block(['secureParameters.token']) }), ['secureParameters.token']);
+	// A declared dotted name is one key, as the form reads it
+	const dotted = new Set(['gpt-5.2']);
+	assert.equal(sealedSettingsLost({ 'gpt-5.2': { apikey: 'k-1' }, secureParameters: block(['gpt-5.2.apikey']) }, dotted), null);
 });
 
 // =============================================================================

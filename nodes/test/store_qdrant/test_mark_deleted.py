@@ -66,15 +66,20 @@ try:
 except ImportError:
     pass
 
-for name, mock in {
-    'qdrant_client': MagicMock(),
-    'qdrant_client.models': MagicMock(),
-    'qdrant_client.http': MagicMock(),
-    'qdrant_client.http.models': MagicMock(),
-    'qdrant_client.conversions': MagicMock(),
-    'qdrant_client.conversions.common_types': MagicMock(),
-}.items():
-    sys.modules.setdefault(name, mock)
+# A stand-in only under a name nothing loaded: the names this file adds, removed again below
+_STAND_INS = {
+    name: MagicMock()
+    for name in (
+        'qdrant_client',
+        'qdrant_client.models',
+        'qdrant_client.http',
+        'qdrant_client.http.models',
+        'qdrant_client.conversions',
+        'qdrant_client.conversions.common_types',
+    )
+    if name not in sys.modules
+}
+sys.modules.update(_STAND_INS)
 
 
 # ---------------------------------------------------------------------------
@@ -84,9 +89,33 @@ for name, mock in {
 _qdrant_path = NODES_SRC / 'store_qdrant' / 'qdrant.py'
 _spec = importlib.util.spec_from_file_location('_qdrant_store', str(_qdrant_path))
 _qdrant_mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_qdrant_mod)
+try:
+    _spec.loader.exec_module(_qdrant_mod)
+finally:
+    # The driver keeps what it imported in its own globals; the stand-ins leave sys.modules at once, so no
+    # later test (or the real client, imported later) finds one under a qdrant_client name
+    for _name, _stand_in in _STAND_INS.items():
+        if sys.modules.get(_name) is _stand_in:
+            del sys.modules[_name]
 
 Store = _qdrant_mod.Store
+
+#: Whether the driver was loaded over the real qdrant-client. When the client was not importable as this file
+#: was collected, the driver holds the stand-ins (its ``models`` among them) for good, so a test against the
+#: real client's backend cannot use it, even after the real client becomes importable
+_DRIVER_ON_REAL_CLIENT = 'qdrant_client' not in _STAND_INS
+
+
+def _require_real_qdrant():
+    """Skip unless the real qdrant-client is importable and the driver was loaded over it."""
+    import pytest
+
+    if not _DRIVER_ON_REAL_CLIENT:
+        pytest.skip('the driver was loaded over stand-ins: the real qdrant-client was not importable')
+    from qdrant_client import QdrantClient
+
+    if QdrantClient.__module__ != 'qdrant_client.qdrant_client':
+        pytest.skip('requires the real qdrant-client, not the protocol mock')
 
 
 # ---------------------------------------------------------------------------
@@ -161,11 +190,9 @@ def test_trash_round_trip_preserves_metadata_with_real_qdrant():
     from copy import deepcopy
     from types import SimpleNamespace
 
-    import pytest
+    _require_real_qdrant()
     from qdrant_client import QdrantClient, models
 
-    if QdrantClient.__module__ != 'qdrant_client.qdrant_client':
-        pytest.skip('requires the real qdrant-client, not the protocol mock')
     client = QdrantClient(':memory:')
     try:
         client.create_collection(
@@ -221,11 +248,9 @@ def _chunk(object_id: str, chunk_id: int = 0, parent: str | None = None, **flag)
 
 def _in_process_store(payloads: dict):
     """A store over the real client's in-process backend holding ``payloads`` (point ID to payload)."""
-    import pytest
+    _require_real_qdrant()
     from qdrant_client import QdrantClient, models
 
-    if QdrantClient.__module__ != 'qdrant_client.qdrant_client':
-        pytest.skip('requires the real qdrant-client, not the protocol mock')
     client = QdrantClient(':memory:')
     client.create_collection(
         'test-collection', vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE)
