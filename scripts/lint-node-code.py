@@ -392,8 +392,10 @@ FLUSH_RELEASE_OK = '# flush-release-ok:'
 
 #: Statements the rules that follow statements in order never look inside, by AST class name, with what
 #: to write instead: each is refused as unsupported-construct (``TryStar`` is ``except*``, Python 3.11+).
-#: Calls that pick a client's trust roots, and client keywords that pick its environment or verification:
-#: node code takes them from ai.common.utils.outbound, so the operator's proxy and CA bundle apply.
+UNSUPPORTED_STATEMENTS = {'Match': 'match statements; use if/elif', 'TryStar': 'except*; use except'}
+
+#: Calls that pick a client's trust roots, and client keywords or attributes that pick its environment or
+#: verification: node code takes them from ai.common.utils.outbound, so the operator's proxy and CA apply.
 OUTBOUND_ROOT_CALLS = {'certifi.where', 'ssl.create_default_context', 'ssl.SSLContext'}
 OUTBOUND_KEYWORDS = {'trust_env', 'verify'}
 OUTBOUND_ADVICE = (
@@ -401,13 +403,11 @@ OUTBOUND_ADVICE = (
     "so the operator's outbound proxy and CA bundle apply"
 )
 
-#: The helper whose answer a client is given as ``**httpx_kwargs(...)``: it always carries trust_env=False.
-OUTBOUND_HELPERS = {'httpx_kwargs', 'outbound.httpx_kwargs'}
+#: The module whose httpx_kwargs a client may be given (**httpx_kwargs(...)) in place of trust_env=False.
+OUTBOUND_MODULE = 'ai.common.utils.outbound'
 
 #: Rules whose findings are printed and not yet counted: a run with only these exits 0.
 WARN_RULES = frozenset({'outbound-client'})
-
-UNSUPPORTED_STATEMENTS = {'Match': 'match statements; use if/elif', 'TryStar': 'except*; use except'}
 
 
 # =============================================================================
@@ -1942,6 +1942,12 @@ class FileLint:
     def outbound_client(self) -> None:
         """A client's environment, trust roots or verification written in node code, not taken from outbound."""
         for node in ast.walk(self.tree):
+            if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    if isinstance(target, ast.Attribute) and target.attr in OUTBOUND_KEYWORDS:
+                        self.add('outbound-client', target, f'.{target.attr} = in node code: {OUTBOUND_ADVICE}')
+                continue
             if not isinstance(node, ast.Call):
                 continue
             name = dotted_name(node.func)
@@ -2137,6 +2143,22 @@ class FileLint:
             """The value of ``name`` in the call, or None."""
             return next((k.value for k in call.keywords if k.arg == name), None)
 
+        # The names under which this file reaches ai.common.utils.outbound's httpx_kwargs: imported from the
+        # module itself, or the module imported (from ai.common.utils, or by its dotted path). A node's own
+        # function of that name is not it
+        outbound_helpers: Set[str] = set()
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 0:
+                for alias in node.names:
+                    if node.module == OUTBOUND_MODULE and alias.name == 'httpx_kwargs':
+                        outbound_helpers.add(alias.asname or alias.name)
+                    elif node.module == OUTBOUND_MODULE.rsplit('.', 1)[0] and alias.name == 'outbound':
+                        outbound_helpers.add(f'{alias.asname or alias.name}.httpx_kwargs')
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == OUTBOUND_MODULE:
+                        outbound_helpers.add(f'{alias.asname or alias.name}.httpx_kwargs')
+
         def takes_outbound(call: ast.Call) -> bool:
             """
             Whether the call is given ``**httpx_kwargs(...)`` (ai.common.utils.outbound).
@@ -2146,7 +2168,7 @@ class FileLint:
             from the environment.
             """
             return any(
-                k.arg is None and isinstance(k.value, ast.Call) and dotted_name(k.value.func) in OUTBOUND_HELPERS
+                k.arg is None and isinstance(k.value, ast.Call) and dotted_name(k.value.func) in outbound_helpers
                 for k in call.keywords
             )
 

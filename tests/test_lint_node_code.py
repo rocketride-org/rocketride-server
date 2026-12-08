@@ -3857,3 +3857,49 @@ class IGlobal:
 """
     node = write_node(tmp_path, {'IGlobal.py': source})
     assert rules(node) == ['http-client']
+
+
+def test_a_nodes_own_function_named_like_the_helper_does_not_satisfy_http_client(tmp_path):
+    """Only ai.common.utils.outbound's httpx_kwargs carries trust_env=False; a local function of that name is not it."""
+    source = """
+import httpx
+
+from ai.common.utils import no_cookies
+
+
+def httpx_kwargs():
+    return {}
+
+
+class IGlobal:
+    def beginGlobal(self):
+        self.client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
+
+    def endGlobal(self):
+        self.client.close()
+"""
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    assert rules(node) == ['http-client']
+
+
+def test_a_clients_verify_or_trust_env_set_as_an_attribute_warns(tmp_path):
+    source = """
+import requests
+
+
+class IGlobal:
+    def beginGlobal(self):
+        self.session = requests.Session()
+        self.session.trust_env = False
+        self.session.verify = '/etc/ssl/corp.pem'
+
+    def endGlobal(self):
+        self.session.close()
+"""
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    warnings = []
+    LINT.lint_node(node, warnings)
+    assert sorted((f.rule, f.message.split(' in node code')[0]) for f in warnings) == [
+        ('outbound-client', '.trust_env ='),
+        ('outbound-client', '.verify ='),
+    ]

@@ -33,6 +33,7 @@ from ai.common.utils.outbound import (
     read_settings,
     requests_kwargs,
     set_current,
+    with_operator_roots,
 )
 from ai.modules.task.launcher.base import is_secret_egress_key
 
@@ -82,19 +83,23 @@ def test_a_proxy_url_is_kept_apart_from_its_credentials():
 @pytest.mark.parametrize(
     'value, why',
     [
-        ('socks5://ops:pr0xy-S3cret%21@proxy.corp.example:1080', 'scheme'),
-        ('http://ops:pr0xy-S3cret%21@:3128', 'host'),
-        ('http://ops:pr0xy-S3cret%21@proxy.corp.example', 'port'),
-        ('http://ops:pr0xy-S3cret%21@proxy.corp.example:99999', 'port'),
-        ('http://ops:pr0xy-S3cret%21@proxy.corp.example:3128/path?q=1', 'path'),
+        ('socks5://ops:pr0xy-S3cret%21@proxy.corp.example:1080', 'its scheme is not http or https'),
+        ('http://ops:pr0xy-S3cret%21@:3128', 'it names no host'),
+        ('http://ops:pr0xy-S3cret%21@proxy.corp.example', 'it names no port'),
+        (
+            'http://ops:pr0xy-S3cret%21@proxy.corp.example:99999',
+            'it does not parse, or its port is not a number from 1 to 65535',
+        ),
+        ('http://ops:pr0xy-S3cret%21@proxy.corp.example:0', 'its port is not a number from 1 to 65535'),
+        ('http://ops:pr0xy-S3cret%21@proxy.corp.example:3128/path?q=1', 'it has a path, a query or a fragment'),
     ],
-    ids=['scheme', 'no-host', 'no-port', 'bad-port', 'path'],
+    ids=['scheme', 'no-host', 'no-port', 'bad-port', 'port-0', 'path'],
 )
 def test_a_proxy_url_that_cannot_be_used_is_refused_naming_the_variable_never_the_value(value, why):
     with pytest.raises(OutboundSettingError) as refused:
         read_settings({PROXY_VARIABLE: value})
     message = str(refused.value)
-    assert message.startswith(f'{PROXY_VARIABLE} is not a usable proxy URL') and why in message
+    assert message.startswith(f'{PROXY_VARIABLE} is not a usable proxy URL') and message.endswith(f': {why}')
     assert 'S3cret' not in message and 'ops' not in message and 'proxy.corp' not in message
 
 
@@ -103,6 +108,29 @@ def test_a_ca_file_is_read_as_pem_text_that_loads(ca, tmp_path):
     path = tmp_path / 'operator.pem'
     path.write_text(pem, encoding='ascii')
     assert read_settings({CA_FILE_VARIABLE: str(path)}).ca_pem == pem
+
+
+def test_only_the_certificate_blocks_are_carried_and_a_private_key_is_refused(ca, tmp_path):
+    """A comment or header beside the certificates stays behind; a file holding a key was named by mistake."""
+    cert, key, pem = ca
+    commented = tmp_path / 'commented.pem'
+    commented.write_text('# the gateway CA\nIssuer: corp\n' + pem + 'trailing words\n', encoding='ascii')
+    assert read_settings({CA_FILE_VARIABLE: str(commented)}).ca_pem == pem
+
+    with_key = tmp_path / 'with_key.pem'
+    with_key.write_text(pem + Path(key).read_text(encoding='ascii'), encoding='ascii')
+    with pytest.raises(OutboundSettingError, match='holds a private key') as refused:
+        read_settings({CA_FILE_VARIABLE: str(with_key)})
+    assert 'BEGIN' not in str(refused.value)
+
+
+def test_a_bundle_larger_than_a_launch_carries_is_refused_at_start_naming_the_limit(ca, tmp_path, monkeypatch):
+    _cert, _key, pem = ca
+    monkeypatch.setattr(outbound, 'MAX_CA_BYTES', len(pem) - 1)
+    path = tmp_path / 'big.pem'
+    path.write_text(pem, encoding='ascii')
+    with pytest.raises(OutboundSettingError, match=f'the most a launch carries is {len(pem) - 1} bytes'):
+        read_settings({CA_FILE_VARIABLE: str(path)})
 
 
 def test_a_ca_file_that_cannot_be_used_stops_the_start(tmp_path):
@@ -177,6 +205,35 @@ def test_set_the_proxy_and_roots_ride_every_client(ca):
         'http': 'http://ops:pw@proxy.corp.example:3128',
     }
     assert pem.strip() in Path(session['verify']).read_text(encoding='ascii')
+
+
+def test_an_https_proxy_hop_trusts_the_operators_ca(ca):
+    """The hop to an https proxy is verified with the proxy's own context, so it is given the operator's roots."""
+    _cert, _key, pem = ca
+    set_current(Outbound(proxy='https://proxy.corp.example:8443', proxy_auth='ops:pw', ca_pem=pem))
+    proxy = httpx_kwargs()['proxy']
+    assert isinstance(proxy, httpx.Proxy) and isinstance(proxy.ssl_context, ssl.SSLContext)
+    assert str(proxy.url) == 'https://proxy.corp.example:8443' and proxy.raw_auth is not None
+    # An http proxy, or an https one with no operator CA, is its URL as before
+    set_current(Outbound(proxy='http://proxy.corp.example:3128', ca_pem=pem))
+    assert httpx_kwargs()['proxy'] == 'http://proxy.corp.example:3128'
+    set_current(Outbound(proxy='https://proxy.corp.example:8443'))
+    assert httpx_kwargs()['proxy'] == 'https://proxy.corp.example:8443'
+
+
+def test_a_clients_own_verify_keeps_its_choice_with_the_operators_roots_beside_it(ca, tmp_path):
+    cert, _key, pem = ca
+    # Unset: whatever the client chose, unchanged
+    assert with_operator_roots(False) is False and with_operator_roots(True) is True
+    assert with_operator_roots(cert) == cert
+    set_current(Outbound(ca_pem=pem))
+    # Off stays off; True, a path or a context gains the operator's roots
+    assert with_operator_roots(False) is False
+    assert isinstance(with_operator_roots(True), ssl.SSLContext)
+    assert isinstance(with_operator_roots(cert), ssl.SSLContext)
+    own = ssl.create_default_context(cafile=cert)
+    before = len(own.get_ca_certs())
+    assert with_operator_roots(own) is own and len(own.get_ca_certs()) >= before
 
 
 def test_a_server_signed_by_the_operators_ca_is_reached_only_when_the_setting_names_it(ca):

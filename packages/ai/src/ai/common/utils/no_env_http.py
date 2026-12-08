@@ -25,7 +25,7 @@ from http.cookiejar import CookieJar, DefaultCookiePolicy
 from types import ModuleType
 from typing import Any, Dict
 
-from .outbound import httpx_kwargs, requests_kwargs
+from .outbound import httpx_kwargs, requests_kwargs, with_operator_roots
 
 __all__ = ['clients_ignore_the_environment', 'cookies_refused', 'no_cookie_session', 'no_cookies']
 
@@ -130,14 +130,17 @@ def _held(kwargs: Dict[str, Any]) -> Dict[str, Any]:
     """
     A driver's client arguments, held to the node: no environment, no cookies, the operator's proxy and roots.
 
-    The operator's proxy always applies; its roots only where the driver chose none of its own (a driver that
-    passes verify decided what it trusts). Unset, this adds exactly trust_env and cookies, as before.
+    The operator's proxy always applies. A driver that passes its own verify keeps its choice, with the
+    operator's certificates trusted beside it (off stays off); one that passes none gets the operator's roots.
+    Unset, this adds exactly trust_env and cookies, as before.
     """
     outbound = httpx_kwargs()
     held = {**kwargs, 'trust_env': False, 'cookies': no_cookies()}
     if 'proxy' in outbound:
         held['proxy'] = outbound['proxy']
-    if 'verify' in outbound and 'verify' not in kwargs:
+    if 'verify' in kwargs:
+        held['verify'] = with_operator_roots(kwargs['verify'])
+    elif 'verify' in outbound:
         held['verify'] = outbound['verify']
     return held
 

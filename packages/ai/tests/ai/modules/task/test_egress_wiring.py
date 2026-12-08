@@ -497,6 +497,43 @@ async def test_unset_the_launch_block_is_what_it_was(monkeypatch):
     assert set(_line_egress(spec)) == {'runtime', 'host', 'ports', 'token'}
 
 
+def _operator_pem(directory) -> str:
+    """A self-signed certificate's PEM text, made by the TLS test helper (loaded by path: it imports no engine)."""
+    import importlib.util
+    from pathlib import Path
+
+    helper = Path(__file__).parents[2] / 'common' / 'utils' / 'tls_test_server.py'
+    spec = importlib.util.spec_from_file_location('egress_wiring_tls_test_server', helper)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    cert, _key = module.make_cert(Path(directory))
+    return Path(cert).read_text(encoding='ascii')
+
+
+async def test_a_valid_outbound_setting_read_at_start_reaches_every_launch(monkeypatch, file_keyring, tmp_path):
+    """The variables the server starts with are the ones its launches carry: read once by start_egress."""
+    cert = tmp_path / 'operator.pem'
+    cert.write_text(_operator_pem(tmp_path), encoding='ascii')
+    monkeypatch.setenv('RR_OUTBOUND_PROXY', 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128')
+    monkeypatch.setenv('RR_OUTBOUND_CA_FILE', str(cert))
+    started = _Service()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', lambda **kwargs: started)
+    ts = _server()
+    started.start = lambda: None
+
+    ts.start_egress()
+    t, launches = _launchable(ts)
+    with pytest.raises(_LaunchStop):
+        await TaskEngine.start_task(t)
+
+    (spec,) = launches
+    block = _line_egress(spec)
+    assert block['outboundProxy'] == 'http://proxy.corp.example:3128'
+    assert block['outboundProxyToken'] == 'ops:pr0xy-S3cret%21'
+    assert block['outboundCaPem'] == cert.read_text(encoding='ascii')
+    assert b'S3cret' not in spec.task_file
+
+
 async def test_a_launch_carries_the_outbound_setting_its_password_on_the_launch_line_alone():
     ts = _server(_Service())
     ts._outbound = Outbound(

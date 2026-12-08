@@ -34,7 +34,9 @@ database provisioner, model downloads), the C++ nodes (azure, objstore), and
 SDKs that build a transport with no proxy hook.
 """
 
+import atexit
 import os
+import re
 import ssl
 from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional
@@ -52,6 +54,7 @@ __all__ = [
     'read_settings',
     'requests_kwargs',
     'set_current',
+    'with_operator_roots',
     'ssl_context',
 ]
 
@@ -69,6 +72,14 @@ CA_MEMBER = 'outboundCaPem'
 
 _PROXY_FORM = 'http(s)://[user:password@]host:port'
 _PEM_BEGIN = '-----BEGIN CERTIFICATE-----'
+
+#: One PEM certificate block: the only text of the CA file that is carried to engines.
+_CERTIFICATE = re.compile(r'-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----', re.DOTALL)
+
+#: The most certificate text the setting carries. It rides every launch line, which the engine caps at
+#: 1 MiB (launch.hpp), beside the launch's other secrets; a larger bundle would start the server and then
+#: have every launch refused, so it is refused at start instead.
+MAX_CA_BYTES = 256 * 1024
 
 
 class OutboundSettingError(ValueError):
@@ -125,6 +136,8 @@ def _proxy_parts(text: str) -> Outbound:
         raise refuse('it names no host')
     if port is None:
         raise refuse('it names no port')
+    if not 1 <= port <= 65535:
+        raise refuse('its port is not a number from 1 to 65535')
     if parts.path not in ('', '/') or parts.query or parts.fragment:
         raise refuse('it has a path, a query or a fragment')
     host = f'[{parts.hostname}]' if ':' in parts.hostname else parts.hostname
@@ -139,10 +152,17 @@ def _proxy_parts(text: str) -> Outbound:
 
 def _ca_pem(path: str) -> str:
     """
-    The PEM text of the operator's CA file, once it is known to load.
+    The operator's certificates, as PEM text of their CERTIFICATE blocks alone, once they are known to load.
+
+    Only the certificate blocks are kept: the text rides every launch line and
+    a temporary bundle, and anything else in the file (a comment, an
+    explanatory header) is left behind. A file that also holds a private key
+    is refused rather than trimmed: it was named by mistake, and its key must
+    never be carried anywhere.
 
     Raises:
-        OutboundSettingError: The file cannot be read, holds no certificate, or one does not load.
+        OutboundSettingError: The file cannot be read, holds a private key, holds no certificate, holds more
+            than MAX_CA_BYTES of certificates, or one does not load.
     """
     try:
         with open(path, 'r', encoding='ascii') as f:
@@ -151,15 +171,26 @@ def _ca_pem(path: str) -> str:
         raise OutboundSettingError(
             f'{CA_FILE_VARIABLE} names a file that cannot be read as PEM text ({type(e).__name__})'
         ) from None
-    if _PEM_BEGIN not in text:
+    if 'PRIVATE KEY-----' in text:
+        raise OutboundSettingError(
+            f'{CA_FILE_VARIABLE} names a file that holds a private key: name a file of CA certificates only'
+        )
+    blocks = _CERTIFICATE.findall(text)
+    if not blocks:
         raise OutboundSettingError(f'{CA_FILE_VARIABLE} names a file that holds no PEM certificate')
+    pem = '\n'.join(block.replace('\r\n', '\n') for block in blocks) + '\n'
+    if len(pem) > MAX_CA_BYTES:
+        raise OutboundSettingError(
+            f'{CA_FILE_VARIABLE} names {len(pem)} bytes of certificates; the most a launch carries is '
+            f'{MAX_CA_BYTES} bytes (keep only the CAs the outbound traffic needs)'
+        )
     try:
-        ssl.create_default_context().load_verify_locations(cadata=text)
+        ssl.create_default_context().load_verify_locations(cadata=pem)
     except (ssl.SSLError, ValueError) as e:
         raise OutboundSettingError(
             f'{CA_FILE_VARIABLE} names a file whose certificates do not load ({type(e).__name__})'
         ) from None
-    return text
+    return pem
 
 
 def read_settings(environ: Mapping[str, str] = os.environ) -> Optional[Outbound]:
@@ -300,7 +331,7 @@ def httpx_kwargs(*, system_store: bool = False, extra_pem: str = '', verify: Opt
     kwargs: Dict[str, Any] = {'trust_env': False}
     outbound = current()
     if outbound is not None and outbound.proxy:
-        kwargs['proxy'] = outbound.proxy_url()
+        kwargs['proxy'] = _httpx_proxy(outbound)
     if verify is False:
         kwargs['verify'] = False
     elif system_store or extra_pem or (outbound is not None and outbound.ca_pem):
@@ -310,11 +341,58 @@ def httpx_kwargs(*, system_store: bool = False, extra_pem: str = '', verify: Opt
     return kwargs
 
 
+def _httpx_proxy(outbound: Outbound) -> Any:
+    """
+    The proxy an httpx client is given: its URL, or, for an https proxy with the operator's CA, an httpx.Proxy.
+
+    httpx verifies the hop to an https proxy with the proxy's own TLS context,
+    not the client's ``verify``; given only a URL it uses its default roots,
+    so a proxy whose certificate the operator's CA signs would be refused. An
+    https proxy is therefore given certifi's roots plus the operator's.
+    """
+    url = outbound.proxy_url()
+    if not (outbound.proxy.startswith('https://') and outbound.ca_pem):
+        return url
+    import httpx
+
+    return httpx.Proxy(url, ssl_context=ssl_context())
+
+
+def with_operator_roots(verify: Any) -> Any:
+    """
+    A client's own ``verify``, with the operator's certificates trusted beside whatever it names.
+
+    For a driver or a session that chose its own trust: False stays False (its
+    owner turned verification off); a context has the operator's certificates
+    added to it; a CA file or bundle path becomes a context of that file plus
+    the operator's; True becomes certifi's roots plus the operator's. Unset, or
+    with no operator CA, it is returned unchanged.
+
+    Args:
+        verify: What the client was given (True, False, a path, or an SSLContext).
+
+    Returns:
+        What to give it instead.
+    """
+    outbound = current()
+    if outbound is None or not outbound.ca_pem or verify is False:
+        return verify
+    if isinstance(verify, ssl.SSLContext):
+        verify.load_verify_locations(cadata=outbound.ca_pem)
+        return verify
+    if isinstance(verify, str) and verify:
+        context = ssl.create_default_context(cafile=verify)
+        context.load_verify_locations(cadata=outbound.ca_pem)
+        return context
+    return ssl_context()
+
+
 def _bundle_path() -> str:
     """
     A file holding certifi's roots and the operator's certificates, written once per process, for ``requests``.
 
-    ``requests`` takes a path, not a context; the file is the engine's own and holds no secret.
+    ``requests`` takes a path, not a context; the file is the engine's own,
+    holds no secret, and is removed when the process exits.
     """
     cached = getattr(_bundle_path, 'cache', None)
     if cached:
@@ -328,8 +406,17 @@ def _bundle_path() -> str:
         roots = f.read()
     with tempfile.NamedTemporaryFile('w', suffix='.pem', delete=False, encoding='ascii') as out:
         out.write(roots.rstrip('\n') + '\n' + (outbound.ca_pem if outbound is not None else ''))
+    atexit.register(_remove_quietly, out.name)
     _bundle_path.cache = out.name  # type: ignore[attr-defined]
     return out.name
+
+
+def _remove_quietly(path: str) -> None:
+    """Remove a file this process wrote, if it is still there."""
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def requests_kwargs() -> Dict[str, Any]:
