@@ -41,23 +41,13 @@ class KokoroLoader(BaseLoader):
 
     @classmethod
     def _ensure_language(cls, lang: str) -> None:
-        """Install the misaki extra of a Japanese or Mandarin pipeline, and the unidic dictionary Japanese reads."""
+        """Install the misaki extra of a Japanese or Mandarin pipeline."""
         name = cls._LANG_REQUIREMENTS.get(lang)
         if not name:
             return
         from depends import depends
 
         depends(os.path.join(os.path.dirname(__file__), name))
-        if lang != 'j':
-            return
-        import unidic
-
-        # The unidic wheel ships without its dictionary; misaki's Japanese tagger fails without it
-        if not os.path.exists(os.path.join(unidic.DICDIR, 'mecabrc')):
-            import subprocess
-            import sys
-
-            subprocess.run([sys.executable, '-m', 'unidic', 'download'], check=True)
 
     @classmethod
     def _ensure_dependencies(cls) -> None:

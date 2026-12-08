@@ -41,8 +41,8 @@ for the language you need. The default `af_heart` starts with `a`; change it
 when the desired voice or its language-code prefix differs.
 
 The first Japanese (`j`) or Mandarin (`z`) voice that loads installs that
-language's text-to-phoneme packages; a Japanese one also downloads the unidic
-dictionary (about 770 MB), so that first start takes longer.
+language's text-to-phoneme packages (Japanese includes a dictionary of about
+250 MB installed), so that first start takes longer.
 
 ## Notes
 
