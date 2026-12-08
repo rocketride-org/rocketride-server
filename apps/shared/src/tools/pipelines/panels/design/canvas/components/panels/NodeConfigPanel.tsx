@@ -76,7 +76,7 @@ import { useFlowPreferences } from '../../context/FlowPreferencesContext';
 import { getComponentFromNode } from '../../util/graph';
 
 import { applyGrantToConfig, buildGoogleGrant, nodeIdFromState, useOAuthCallbacks } from './useOAuthCallbacks';
-import { probeTarget } from './probeTarget';
+import { probeDisabled, probeTarget } from './probeTarget';
 import { Banner, Button, ConfirmDialog, ConnectionTestView, DetailPanel, NodeConfigForm, OAuthEnvProvider, PIPELINE_SCHEMA_VERSION, commonStyles, constantMarkers, credentialsDeclOf, dottedNames, effectiveValue, flattenLeaves, getAtPath, hasConfigurableSchema, useClient, validateConfig, withoutCredentialFields, withoutStaleCredentialValues, validationProblemFromResponse } from 'shell';
 import type { IConfigProblem, IConfigTree, IConnectionTestResult, INodeConfigExposure, INodeConfigFormHandle, INodeSchema } from 'shell';
 
@@ -580,7 +580,7 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 						{/* [Test] for a node that declares a door probe: on demand, never at save. It waits for the
 						    full definition, whose defaults (the graph's name) the Test sends for an unset field. */}
 						{probe && (
-							<Button variant="secondary" small disabled={!client || isProbing || isSubmitting || schemaPending} onClick={() => { void handleProbeClick(); }}>
+							<Button variant="secondary" small disabled={probeDisabled({ connected: Boolean(client), probing: isProbing, submitting: isSubmitting, definitionPending: schemaPending })} onClick={() => { void handleProbeClick(); }}>
 								{isProbing ? 'Testing…' : 'Test'}
 							</Button>
 						)}

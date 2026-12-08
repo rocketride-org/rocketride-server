@@ -11,7 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { probeTarget } from './probeTarget';
+import { probeDisabled, probeTarget } from './probeTarget';
 
 test('the root scope words read as the database they reach, in any case', () => {
 	assert.equal(probeTarget('@me'), 'your own database');
@@ -46,4 +46,14 @@ test('a word that is no scope word reads as the scope it is, not as a team', () 
 	assert.equal(probeTarget('@spec'), 'the scope "@spec"');
 	assert.equal(probeTarget('@Public'), 'the scope "@Public"');
 	assert.equal(probeTarget('@user'), 'the scope "@user"');
+});
+
+test('the Test waits for the full definition, a connection and the end of a save or another Test', () => {
+	const ready = { connected: true, probing: false, submitting: false, definitionPending: false };
+	assert.equal(probeDisabled(ready), false);
+	// Run before the definition loads, a Test would leave out a default such as the graph's name
+	assert.equal(probeDisabled({ ...ready, definitionPending: true }), true);
+	assert.equal(probeDisabled({ ...ready, connected: false }), true);
+	assert.equal(probeDisabled({ ...ready, probing: true }), true);
+	assert.equal(probeDisabled({ ...ready, submitting: true }), true);
 });

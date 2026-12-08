@@ -50,3 +50,29 @@ export function probeTarget(word: string): string {
 	if (scope.startsWith('@') && TEAM_NAME.test(scope.slice(1))) return `the ${scope.slice(1)} team's database`;
 	return `the scope ${JSON.stringify(word)}`;
 }
+
+/** What the panel knows when it draws the Test button. */
+export interface IProbeButtonState {
+	/** A client is connected (null while disconnected). */
+	connected: boolean;
+	/** A Test is already running. */
+	probing: boolean;
+	/** The form is being saved. */
+	submitting: boolean;
+	/** The node's full definition is still loading: its defaults (the graph's name) are not known yet. */
+	definitionPending: boolean;
+}
+
+/**
+ * Whether the Test button is disabled.
+ *
+ * A Test sends the form's values with the definition's defaults for an unset
+ * field, so it waits for the full definition: run before it loads, it would
+ * leave out a default such as the graph's name and test less than a run reads.
+ *
+ * @param state - What the panel knows when it draws the button.
+ * @returns True when the Test cannot run now.
+ */
+export function probeDisabled(state: IProbeButtonState): boolean {
+	return !state.connected || state.probing || state.submitting || state.definitionPending;
+}
