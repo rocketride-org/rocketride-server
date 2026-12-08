@@ -379,18 +379,81 @@ def test_a_constant_marker_is_kept_and_a_stale_override_is_dropped_with_a_warnin
     assert 'type' not in config_of(stale) and any('fixed by the node' in w['message'] for w in stale.warnings)
 
 
-def test_an_empty_string_is_kept_where_the_default_is_not_empty():
+def _keeping_empty(*names):
+    """The chunker's lookup with ``legacy.keepEmpty`` naming ``names``."""
+    raw = {**RAW, 'legacy': {**LEGACY, 'keepEmpty': list(names)}}
+
+    def lookup_keeping(provider):
+        return (SCHEMA, raw) if provider == 'chunker' else lookup(provider)
+
+    return lookup_keeping
+
+
+def test_an_empty_string_is_kept_where_keep_empty_names_the_setting_and_the_default_is_not_empty():
     """The old node ran on the empty string (the old merge kept it): omitted, the node would run the default."""
-    result = convert({'profile': 'token', 'token': {'encoding_name': ''}})
+    result = convert_pipeline(
+        pipe({'profile': 'token', 'token': {'encoding_name': ''}}), _keeping_empty('encoding_name')
+    )
     assert not result.errors
     assert config_of(result) == {'strategy': 'token', 'token': {'encoding_name': ''}}
 
 
+def test_an_empty_string_on_a_setting_keep_empty_does_not_name_is_omitted():
+    """A free-text setting with a non-empty default, not vouched for by the node: the empty string goes, as before."""
+    for stored in ({'profile': 'token', 'token': {'encoding_name': ''}}, {'profile': 'token', 'label': ''}):
+        result = convert(stored)
+        assert not result.errors
+        assert config_of(result) == {'strategy': 'token'}
+    # Naming another setting keeps only that one
+    kept = convert_pipeline(pipe({'profile': 'token', 'label': '', 'encoding_name': ''}), _keeping_empty('label'))
+    assert config_of(kept) == {'strategy': 'token', 'label': ''}
+
+
 def test_an_empty_string_of_a_branch_the_pipe_does_not_select_is_omitted():
-    """Nothing ran on it, so it goes as before."""
-    result = convert({'profile': 'sentence', 'encoding_name': ''})
+    """Nothing ran on it, so it goes as before, named by keepEmpty or not."""
+    result = convert_pipeline(pipe({'profile': 'sentence', 'encoding_name': ''}), _keeping_empty('encoding_name'))
     assert not result.errors
     assert config_of(result) == {}
+
+
+def test_a_keep_empty_rule_must_name_settings_that_take_an_empty_string():
+    plan = task_convert._index_schema(SCHEMA)
+
+    assert task_convert.keep_empty_rule_problems(['encoding_name', 'label'], plan) == []
+    assert task_convert.keep_empty_rule_problems({'encoding_name': True}, plan) == [
+        'not a non-empty list of setting names'
+    ]
+    assert task_convert.keep_empty_rule_problems([], plan) == ['not a non-empty list of setting names']
+    assert task_convert.keep_empty_rule_problems([7], plan) == ['7 is not a setting name']
+    assert len(task_convert.keep_empty_rule_problems(['nope'], plan)) == 1
+    # Not a free-text string with a non-empty default: a number, a constant, a selector, a list
+    for name in ('limit', 'type', 'strategy', 'tags', 'chunk_size'):
+        assert len(task_convert.keep_empty_rule_problems([name], plan)) == 1, name
+
+
+def test_the_well_formed_check_reads_a_keep_empty_rule_against_the_schema(tmp_path):
+    """The shipped check runs keep_empty_rule_problems on every services file that declares the rule."""
+    for node, rule in (('kept_good', ['encoding_name']), ('kept_number', ['limit']), ('kept_shape', 'label')):
+        _services(tmp_path, node, {'protocol': f'{node}://', 'legacy': {'keepEmpty': rule}})
+
+    report = _refuse_rule_problems(tmp_path, lambda provider: SCHEMA)
+
+    assert [line.split(' legacy.keepEmpty: ')[0] for line in report] == [
+        'nodes/src/nodes/kept_number/services.json',
+        'nodes/src/nodes/kept_shape/services.json',
+    ]
+    assert report[1].endswith('not a non-empty list of setting names')
+
+
+def test_a_malformed_keep_empty_rule_keeps_nothing():
+    """The converter skips what the CI check refuses: an entry that takes no empty string, or a rule not a list."""
+    for rule in ('encoding_name', {'encoding_name': True}, [['encoding_name']]):
+        raw = {**RAW, 'legacy': {**LEGACY, 'keepEmpty': rule}}
+        result = convert_pipeline(
+            pipe({'profile': 'token', 'token': {'encoding_name': ''}}),
+            lambda provider, raw=raw: (SCHEMA, raw) if provider == 'chunker' else lookup(provider),
+        )
+        assert config_of(result) == {'strategy': 'token'}, rule
 
 
 def test_values_are_clamped_with_a_warning_and_whole_floats_become_integers():
@@ -1650,6 +1713,31 @@ def _selected_by_rule_problems(where: str, legacy: dict, service: dict, schema_o
     ]
 
 
+def _keep_empty_rule_problems(where: str, legacy: dict, service: dict, schema_of) -> list:
+    """
+    A malformed ``legacy.keepEmpty`` rule, read against the node's schema as the converter reads it.
+
+    Args:
+        where: The file, as the problems name it.
+        legacy: Its ``legacy`` block.
+        service: The whole services file (its ``protocol`` names the node).
+        schema_of: ``provider -> resolved schema or None``.
+
+    Returns:
+        The problems, one line each.
+    """
+    if 'keepEmpty' not in legacy:
+        return []
+    schema = _schema_for_service(service, schema_of)
+    if schema is None:
+        return [f'{where}: no schema for {service.get("protocol")!r} to check legacy.keepEmpty against']
+    plan = task_convert._index_schema(schema)
+    return [
+        f'{where} legacy.keepEmpty: {problem}'
+        for problem in task_convert.keep_empty_rule_problems(legacy['keepEmpty'], plan)
+    ]
+
+
 def _dropped_entry_problems(where: str, legacy: dict, service: dict, schema_of) -> list:
     """
     A malformed conditional ``legacy.dropped`` entry, read against the node's schema as the converter reads it (D15).
@@ -1750,6 +1838,7 @@ def _refuse_rule_problems(root: Path, schema_of=_engine_schema) -> list:
         problems.extend(_door_scope_rule_problems(where, legacy, service, schema_of))
         problems.extend(_clamped_rule_problems(where, legacy, service, schema_of))
         problems.extend(_selected_by_rule_problems(where, legacy, service, schema_of))
+        problems.extend(_keep_empty_rule_problems(where, legacy, service, schema_of))
         problems.extend(_dropped_entry_problems(where, legacy, service, schema_of))
         if 'refuse' not in legacy:
             continue

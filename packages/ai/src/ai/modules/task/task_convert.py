@@ -75,11 +75,12 @@ Per component, in order:
        profile metadata go silently; so do the old editor's stamps and the
        deleted combo sub-blocks (with a warning); a constant keeps its marker
        value and loses a stale override with a warning; a value equal to the
-       new default is omitted, and so is an empty string, except on a free-text
-       setting of a branch that takes effect whose default is not empty: there
-       the old node ran on the empty string (the old merge kept it over the
-       default), so it is written out (``_empty_is_a_value``); a whole float becomes an
-       integer and an out-of-range number is clamped, with a warning.
+       new default is omitted, and so is an empty string, except on a setting
+       the node's ``legacy.keepEmpty`` names, in a branch that takes effect,
+       whose default is not empty: there the old node ran on the empty string
+       (the old merge kept it over the default), so it is written out
+       (``_Component._keeps_empty``); a whole float becomes an integer and an
+       out-of-range number is clamped, with a warning.
     6. REFUSE, NEVER GUESS. A user key that is none of the above is an error
        naming the component, the key and the candidates. The converted config
        must resolve; a resolver error is reported as the component's error.
@@ -584,16 +585,18 @@ def _is_default(value: Any, descriptor: Mapping[str, Any]) -> bool:
 
 def _empty_is_a_value(descriptor: Mapping[str, Any]) -> bool:
     """
-    Whether a stored empty string must be written out on this leaf, rather than omitted.
+    Whether a stored empty string can be written out on this leaf, rather than omitted.
 
     The old merge kept an empty string over the default, so the old node ran
     on it: the langchain splitter's empty ``separator`` meant LangChain's own
     default, where the new default is ``"\\n"``. Omitting it is the same only
-    where the new default is empty or absent. Elsewhere it is written (the
+    where the new default is empty or absent. Elsewhere it can be written (the
     resolver keeps a stored empty string over the default), on a free-text
     string leaf only: never on one with choices, a pattern, a minimum length
     or a required value, whose declared values hold no empty string (the
-    resolver refuses it on a required one), so there it stays omitted, as before.
+    resolver refuses it on a required one). It is written only on a leaf the
+    node's ``legacy.keepEmpty`` names too (``_Component._keeps_empty``): what
+    an empty string meant to the old node is verified by hand, node by node.
 
     Args:
         descriptor: The leaf's schema entry.
@@ -1311,6 +1314,60 @@ def selected_by_rule_problems(rule: Any, plan: _Plan) -> List[str]:
         readers = sorted(other for other, leaves in primary.branches.items() if name in leaves)
         if name in plan.root_leaves or readers != [branch]:
             problems.append(f'{name!r} is no setting that branch {branch!r} alone reads (read by {readers})')
+    return problems
+
+
+def _named_leaves(plan: _Plan, name: str) -> List[_Leaf]:
+    """
+    Every leaf of the schema by its short name: the root's and those of every branch of every selector.
+
+    Args:
+        plan: The node's schema, indexed (``_index_schema``).
+        name: The setting's short name.
+
+    Returns:
+        The leaves of that name; empty when the schema has none.
+    """
+    found = [plan.root_leaves[name]] if name in plan.root_leaves else []
+    for selector in plan.selectors:
+        found.extend(leaves[name] for leaves in selector.branches.values() if name in leaves)
+    return found
+
+
+def keep_empty_rule_problems(rule: Any, plan: _Plan) -> List[str]:
+    """
+    What is wrong with a ``legacy.keepEmpty`` rule, read against the node's schema.
+
+    A well-formed rule is a non-empty list of setting short names, each a leaf
+    of the schema on which an empty string differs from the default and is
+    taken (``_empty_is_a_value``, wherever the schema declares that name). The
+    converter skips an entry that is not (``_Component._keeps_empty``); CI
+    runs this check over every shipped services file.
+
+    Args:
+        rule: The rule as the services file holds it.
+        plan: The node's schema, indexed (``_index_schema``).
+
+    Returns:
+        The problems, one line each; empty when the rule is well formed.
+    """
+    if not isinstance(rule, list) or not rule:
+        return ['not a non-empty list of setting names']
+    problems: List[str] = []
+    for name in rule:
+        if not isinstance(name, str):
+            problems.append(f'{name!r} is not a setting name')
+            continue
+        leaves = _named_leaves(plan, name)
+        if not leaves:
+            problems.append(f'{name!r} is no setting of the schema')
+            continue
+        refused = sorted(leaf.path for leaf in leaves if not _empty_is_a_value(leaf.descriptor))
+        if refused:
+            problems.append(
+                f'{name!r} takes no empty string over its default at {refused} '
+                '(a free-text string with a non-empty default, no choices, pattern, minimum length or requirement)'
+            )
     return problems
 
 
@@ -2498,6 +2555,28 @@ class _Component:
 
     # ---- place --------------------------------------------------------------
 
+    def _keeps_empty(self, leaf: _Leaf) -> bool:
+        """
+        Whether a stored empty string is written out on ``leaf``, rather than omitted.
+
+        Only on a leaf the node's ``legacy.keepEmpty`` names, by its short name,
+        and that still takes an empty string over its default
+        (``_empty_is_a_value``): what an empty string meant to the old node
+        (the langchain splitter's ``separator``: LangChain's own default) is
+        verified by hand. A malformed rule keeps nothing
+        (``keep_empty_rule_problems``, which CI runs).
+
+        Args:
+            leaf: The leaf the stored empty string would be written on.
+
+        Returns:
+            True when the empty string is kept.
+        """
+        rule = self.legacy.get('keepEmpty')
+        if not isinstance(rule, list) or not any(name == leaf.name for name in rule if isinstance(name, str)):
+            return False
+        return _empty_is_a_value(leaf.descriptor)
+
     def _is_dropped(self, key: str, profile: Optional[str], names: Optional[Set[str]] = None) -> bool:
         dropped = self.dropped if names is None else names
         short = key.split('.')[-1]
@@ -2683,10 +2762,10 @@ class _Component:
                 continue
             if value is None:
                 continue
-            # An empty string the old node ran on is kept where omitting it would run the new
-            # default instead (the splitter's empty separator); one in a branch the pipe does
-            # not select, or on a leaf whose default is empty, goes as before
-            if value == '' and not (takes_effect and _empty_is_a_value(leaf.descriptor)):
+            # An empty string the old node ran on is kept where the node's legacy.keepEmpty
+            # names the leaf and omitting it would run the new default instead (the splitter's
+            # empty separator); anywhere else, or in a branch the pipe does not select, it goes
+            if value == '' and not (takes_effect and self._keeps_empty(leaf)):
                 continue
             if leaf.open_group:
                 if value:  # an empty group is the editor's stub, not a value
