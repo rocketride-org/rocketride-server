@@ -417,12 +417,13 @@ class MiscCommands(DAPConn):
         Before validation, ``${ROCKETRIDE_*}`` environment variable references
         are resolved using the same merged environment as pipeline execution,
         so that fields containing variable references validate correctly.
-        The reply returns the config as submitted: when anything was
-        substituted, its config comes from a second pass over the caller's
-        own config when its structural types permit it. Diagnostics use fixed
-        messages listing the submitted references, with numeric codes and
-        submitted component ids retained. For a whole pipeline, a message the
-        second pass gives too keeps its text.
+        The reply returns the config as submitted (the conversion's when one
+        ran), never the engine's echo of it, which carries the secrets sealed
+        in a block a start removes unread. When anything was substituted,
+        diagnostics use fixed messages listing the submitted references, with
+        numeric codes and submitted component ids retained. For a whole
+        pipeline, a message a second pass over the caller's own config gives
+        too keeps its text.
 
         Source resolution follows the same logic as execute:
         1. Explicit ``source`` argument (if provided)
@@ -557,21 +558,26 @@ class MiscCommands(DAPConn):
                 )
                 components = [pipeline['component']]
                 submitted_components = [submitted['component']]
+                # The reply's component is the one the caller sent, never the
+                # engine's echo of it: the engine moves every secret it finds
+                # into a sealed secureParameters block, which the conversion
+                # removes unread at the next start, so a caller that stored the
+                # echo would lose those values. The caller sent them, so
+                # answering them back repeats nothing it did not already hold.
+                if isinstance(data, dict) and 'component' in data:
+                    data = {**data, 'component': submitted['component']}
                 # When anything was substituted, the reply is rebuilt from the
-                # caller's own input so it returns the config as submitted: the
-                # echoed component comes from a second pass over it (the
-                # full-pipeline form is structural and runs no node code), and
+                # caller's own input so it returns the config as submitted:
                 # only the errors and warnings come from the resolved pass,
                 # with fixed messages listing the submitted references.
                 if substituted:
-                    original = submitted['component']
-                    echo = {'version': submitted.get('version', 1), 'components': [original]}
-                    echoed = original
-                    if _can_validate_echo(echo):
-                        echoed = validatePipeline({'pipeline': echo}, node_store.custom())['pipeline']['components'][0]
                     ids = _submitted_ids(components, submitted_components)
                     root = {k: v for k, v in submitted.items() if k not in _DIAGNOSTICS}
-                    data = {**root, 'component': echoed, **_restored_diagnostics(data, substituted, ids)}
+                    data = {
+                        **root,
+                        'component': submitted['component'],
+                        **_restored_diagnostics(data, substituted, ids),
+                    }
             else:
                 # Resolve source: explicit arg > pipeline field > implied from components
                 source = args.get('source', None) or pipeline.get('source', None)
@@ -594,9 +600,18 @@ class MiscCommands(DAPConn):
                 data = validatePipeline({'pipeline': inner}, node_store.custom())
                 components = pipeline.get('components') or []
                 submitted_components = submitted.get('components')
+                # The reply's pipeline is the one handed to the engine, as the
+                # caller wrote it (the conversion's when one ran), never the
+                # engine's echo, for the reason the single-component form gives
+                if isinstance(data, dict) and 'pipeline' in data:
+                    sent = {**submitted, 'version': submitted.get('version', 1)}
+                    if source:
+                        sent['source'] = source
+                    data = {**data, 'pipeline': sent}
                 # Rebuilt from the caller's own input, as above. A message the
                 # second pass gives too keeps its text, so the wiring errors
-                # still name the ids, providers and lanes that are wrong.
+                # still name the ids, providers and lanes that are wrong; the
+                # second pass's echo is not answered either
                 if substituted:
                     echo = {**submitted, 'version': submitted.get('version', 1)}
                     echo_source = args.get('source', None) or submitted.get('source', None)
@@ -610,7 +625,7 @@ class MiscCommands(DAPConn):
                         else {'pipeline': echo}
                     )
                     ids = _submitted_ids(components, submitted_components)
-                    data = {'pipeline': second['pipeline'], **_restored_diagnostics(data, substituted, ids, second)}
+                    data = {'pipeline': echo, **_restored_diagnostics(data, substituted, ids, second)}
 
                 # Start refuses a pipeline with no resolvable source. This is a
                 # warning, not an error: validate also runs on partial pipelines
@@ -688,12 +703,15 @@ class MiscCommands(DAPConn):
 
             if conversion is not None:
                 data = dict(data)
-                # The converted text is the engine's echo of what it validated
-                # (secrets already moved into secureParameters), never the raw
-                # conversion, so a stored secret is not repeated in plaintext
-                echoed = data.get('pipeline')
-                clean = conversion.touched and not conversion.errors
-                data['converted'] = echoed if isinstance(echoed, dict) and clean else conversion.pipeline
+                # The converted text is the conversion's own pipeline, the one
+                # handed to the engine, never the engine's echo of it: the
+                # echo's sealed block is removed unread at the next start, so
+                # a caller that stored it would lose every value it held. The
+                # caller sent these values, so nothing is repeated that it did
+                # not already hold; a value the conversion dropped (a legacy
+                # key) is not in the conversion's pipeline, so it is never
+                # answered back
+                data['converted'] = conversion.pipeline
                 data['conversion'] = list(conversion.warnings)
                 if conversion.errors:
                     data['errors'] = list(data.get('errors') or []) + list(conversion.errors)
