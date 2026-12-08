@@ -425,6 +425,39 @@ def test_a_word_that_ends_at_the_scan_limit_is_kept():
     assert _scan_window(text).endswith('word')
 
 
+def test_keep_end_cuts_to_the_limit_from_the_start_and_never_leaves_half_a_placeholder():
+    """keep_end (a process's stderr): the text's end is kept, the ellipsis first, a placeholder the cut split dropped."""
+    # Sanitized, the text is 302 characters ("<redacted> ", 137 "b ", the last 17), so the cut 299 characters from
+    # the end falls 3 characters into "<redacted>": its tail half ("dacted>") is dropped, never shown as text
+    text = 'sk-0123456789 ' + 'b ' * 137 + 'the server exited'
+    sanitized = sanitize_provider_message(text, keep_end=True)
+
+    assert len(sanitized) <= PROVIDER_MESSAGE_LIMIT
+    assert sanitized.startswith('…b ')
+    assert sanitized.endswith('the server exited')
+    assert '>' not in sanitized
+
+
+def test_keep_end_redacts_a_value_on_the_line_after_its_label():
+    """A label at one line's end and its value at the next line's start are read together, whatever is kept."""
+    text = 'loading\n' * 50 + 'password:\nhunter2\n' + 'the server exited'
+
+    sanitized = sanitize_provider_message(text, keep_end=True)
+
+    assert 'hunter2' not in sanitized
+    assert sanitized.endswith('the server exited')
+
+
+def test_keep_end_scans_the_texts_end_and_drops_the_word_the_cut_split():
+    """Past the scan limit keep_end keeps the last characters; a key the cut splits never shows its tail."""
+    tail = ' w' * ((_RAW_SCAN_LIMIT - 10) // 2)
+    # The cut falls ten characters before the key's end, which would be short of the 24-character rule
+    text = 'head 0123456789abcdefghijABCDEFGHIJ' + tail
+
+    assert _scan_window(text, keep_end=True) == tail
+    assert 'ABCDEFGHIJ' not in sanitize_provider_message(text, keep_end=True)
+
+
 def test_a_megabyte_of_error_page_sanitizes_at_once():
     """Every caller is covered by the sanitizer's own cap: a megabyte costs milliseconds, not seconds."""
     text = ('Incorrect API key sk-' + 'A' * 50 + ' at https://api.x.com/v1 ') * 12000
