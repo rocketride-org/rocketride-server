@@ -326,7 +326,7 @@ def test_a_not_required_member_is_optional_on_every_supported_python():
 
     assert CredentialTargetResult.__optional_keys__ == {'scope', 'status', 'code', 'refusal', 'tier', 'pgvector'}
     assert CredentialTargetResult.__required_keys__ == {'ok', 'message'}
-    assert CredentialRecord.__optional_keys__ == {'usedBy', 'problem', 'sendingTo'}
+    assert CredentialRecord.__optional_keys__ == {'usedBy', 'problem', 'sendingTo', 'warnings'}
     assert CredentialRecord.__required_keys__ == {
         'id',
         'scope',
