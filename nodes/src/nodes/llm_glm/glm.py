@@ -77,6 +77,16 @@ class Chat(ChatBase):
         # Init the base
         super().__init__(provider, connConfig, bag)
 
+        # The region's API, looked up before any client is built, so an unknown region
+        # leaves nothing open
+        base_url = GLM_URLS.get(region)
+        if base_url is None:
+            raise ValueError(
+                f'GLM (Z.ai): the connection names the region {region!r}, which is none of '
+                f'{", ".join(repr(name) for name in GLM_URLS)}: '
+                'check the connection chosen for this node in Agent Connections'
+            )
+
         # Every client is built inside the try: a chat that fails to build closes the
         # clients it built, as the engine calls no endGlobal after a failed start
         self._http_client = None
@@ -94,7 +104,7 @@ class Chat(ChatBase):
             # usage, so its tokens are counted
             self._llm = ChatOpenAI(
                 model=UNBOUND_MODEL,
-                base_url=GLM_URLS[region],
+                base_url=base_url,
                 api_key=apikey,
                 temperature=0,
                 stream_usage=True,

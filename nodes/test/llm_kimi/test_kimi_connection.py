@@ -102,6 +102,32 @@ def test_a_failed_start_closes_both_clients(monkeypatch):
     assert llm.kwargs['http_async_client'].is_closed, 'the failed start left its async client open'
 
 
+def test_an_unknown_region_is_refused_in_words_before_any_client_is_built(monkeypatch):
+    """A region the node has no API for is refused by name, and no client is left behind: none was built."""
+    built = []
+    real_sync, real_async = node_chat.DefaultHttpxClient, node_chat.DefaultAsyncHttpxClient
+
+    def recorded(real):
+        """A client factory that keeps every client it builds."""
+
+        def build(**kwargs):
+            client = real(**kwargs)
+            built.append(client)
+            return client
+
+        return build
+
+    monkeypatch.setattr(node_chat, 'DefaultHttpxClient', recorded(real_sync))
+    monkeypatch.setattr(node_chat, 'DefaultAsyncHttpxClient', recorded(real_async))
+    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'region': 'atlantis'}}))
+
+    with pytest.raises(ValueError, match="region 'atlantis'"):
+        node.beginGlobal()
+
+    assert built == [], 'a client was built for a region with no API'
+    assert _ChatOpenAI.built == []
+
+
 def test_a_failed_async_client_closes_the_client_built_before_it(monkeypatch):
     """The async client fails to build after the sync one exists: the failed start closes the sync client."""
     built = []
