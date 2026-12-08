@@ -557,6 +557,38 @@ async def test_job_typecheck_failure_is_terminal_with_tsc_errors(monkeypatch, bu
 
 
 @pytest.mark.asyncio
+async def test_job_log_scrubs_the_toolchain_env_path(monkeypatch, build_store, toolchain):
+    """The typecheck line names the platform tsc by its absolute path in the
+    toolchain env, which sits outside the job dir: the log scrubs it too.
+    """
+    monkeypatch.setenv('RR_BUILD_ENV_DIR', str(toolchain['env']))
+    rail = _FakeRail(_app_source_zip(), {'status': 'queued', 'attempt': 0})
+    rail.install(monkeypatch)
+    await _seed_zip(rail.zip_bytes)
+    fake = _FakeExec()
+    fake.typecheck_exit = 2
+    fake.typecheck_out = "src/App.tsx(1,1): error TS2322: Type 'x' is not assignable."
+    monkeypatch.setattr(app_build, '_exec', fake)
+
+    await AppBuildWorker(server=None)._run_job('org1', 'acme.brandy', 1)
+    home = build_store / 'orgs' / 'org1' / 'files' / '.deployments' / 'acme.brandy' / 'v000001-abcdef12'
+    log_text = (home / 'build.log').read_text(encoding='utf-8')
+    assert '== typecheck ==' in log_text
+    assert os.path.realpath(str(toolchain['env'])) not in log_text
+    assert '<build>' in log_text
+
+
+def test_platform_tsc_missing_script_is_none(toolchain):
+    """A cached env that kept its manifest but lost bin/tsc resolves to None,
+    so the build takes the infra-failure path instead of failing the app.
+    """
+    env = str(toolchain['env'])
+    assert app_build._resolve_platform_tsc(env) is not None
+    os.remove(os.path.join(env, 'node_modules', 'typescript', 'bin', 'tsc'))
+    assert app_build._resolve_platform_tsc(env) is None
+
+
+@pytest.mark.asyncio
 async def test_job_typecheck_waiver_skips_the_verify_phase(monkeypatch, build_store, toolchain):
     """appManifest.typecheck: false (the PACKAGE tab's waiver) skips the
     verify phase entirely: the build succeeds despite a tsc that WOULD
@@ -1320,8 +1352,13 @@ def test_emitted_config_carries_the_resolved_module_guard(tmp_path):
     target = tmp_path / 'secret.txt'
     target.write_text('x', encoding='utf-8')
     link = os.path.join(job, 'ws', 'apps', 'x', 'src', 'link.txt')
-    os.symlink(str(target), link)
-    cases = _guard_cases(job, env) + [(link, False)]
+    cases = _guard_cases(job, env)
+    try:
+        os.symlink(str(target), link)
+        cases.append((link, False))
+    except OSError:
+        if os.name != 'nt':
+            raise  # only Windows may refuse a file symlink (no privilege)
     probe = tmp_path / 'probe.mjs'
     probe.write_text(
         "import path from 'node:path';\nimport fs from 'node:fs';\n"
@@ -1700,7 +1737,12 @@ def test_under_refuses_a_symlink_out_of_the_root(tmp_path):
     outside = tmp_path / 'outside.txt'
     outside.write_text('x', encoding='utf-8')
     (root / 'a.txt').write_text('a', encoding='utf-8')
-    os.symlink(str(outside), str(root / 'b.txt'))
+    try:
+        os.symlink(str(outside), str(root / 'b.txt'))
+    except OSError:
+        if os.name != 'nt':
+            raise
+        pytest.skip('Windows refused a file symlink (no privilege)')
     roots = (os.path.realpath(str(root)),)
     assert app_build._under(str(root / 'a.txt'), roots) is True
     assert app_build._under(str(root / 'b.txt'), roots) is False

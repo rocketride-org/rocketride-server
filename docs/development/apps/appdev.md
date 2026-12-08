@@ -206,7 +206,9 @@ PACKAGE also carries the strict-type-checking waiver:
 `appManifest.typecheck: false` makes the server build SKIP its verify phase
 (the platform's `tsc --noEmit`, run on the app's `tsconfig.json`) and bundle
 anyway — the waiver is recorded in the version's build.log and surfaces as a
-standing warn row in the readiness checks. Absent/`true` = strict, the default.
+standing warn row in the readiness checks. Absent/`true` = strict, the default;
+the verify phase needs a `tsconfig.json` in the app folder, and an app without
+one is bundled with no type check.
 
 The server build runs no code from the uploaded tree. For app developers that
 means:

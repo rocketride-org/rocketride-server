@@ -182,8 +182,10 @@ app's own source, such as a config module.
 The server build uses the platform's own toolchain and runs no code from your
 upload: TypeScript is the platform's version, `.npmrc` files, pnpmfiles and
 install scripts are ignored, and postcss, tailwind and babel configs are not
-applied. A `link:` dependency, or a `file:` dependency outside the uploaded
-folders, fails the build.
+applied. A `link:` dependency fails the build, and so does a `file:` dependency
+that points outside the build workspace. The server places the platform's
+`shell` and `rocketride` packages inside that workspace, so the paths the
+scaffold writes to them work.
 
 ```bash
 rocketride app deploy ./apps/reports-ui --comment "first version"

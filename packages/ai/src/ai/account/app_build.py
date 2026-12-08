@@ -630,8 +630,11 @@ def _resolve_platform_tsc(env_dir: str) -> Optional[str]:
     """The PLATFORM's tsc script from the baked toolchain env — never the
     developer's: whatever pnpm installed as ``typescript`` in the developer
     tree (an ``npm:``/``file:`` alias, a lockfile tarball) is developer code.
+    None when the script is missing, even if the env's marker and manifest
+    survive, so the caller fails the build as an infra failure and retries.
     """
-    return _resolve_bin(env_dir, 'typescript', ('tsc',))
+    tsc = _resolve_bin(env_dir, 'typescript', ('tsc',))
+    return tsc if tsc and os.path.isfile(tsc) else None
 
 
 # =============================================================================
@@ -1739,7 +1742,9 @@ class AppBuildWorker:
             # Durable full log beside the artifacts — success and failure
             # alike, with the scratch paths scrubbed before the bytes leave
             # this process (the log is served to the developer).
-            await self._write_log(content_root, log_parts, scrub_roots=[job_dir])
+            # The toolchain env is scrubbed too: the typecheck line names the
+            # platform tsc by its absolute path there.
+            await self._write_log(content_root, log_parts, scrub_roots=[job_dir, _env_dir()])
             if job_dir:
                 _rmtree(job_dir)
 
