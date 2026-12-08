@@ -356,15 +356,17 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
     // read as though they had been checked - a wrong-typed one threw inside
     // noexcept and took down the process and every task in it.
     //
-    // THIS RETURN IS LOAD-BEARING FOR EVERY READ BELOW. The error used to be
-    // collected without returning, which is the crash: component["id"]
-    // .asString() on a non-string id is exactly the read that threw.
+    // THIS RETURN IS LOAD-BEARING for everything below it: the walks that
+    // follow read a component's fields as though their shapes had been
+    // checked, which is true only because a failed check stops here.
     //
-    // Nothing is opened or sealed here any more either. The one thing that
-    // remained - refusing a config whose setting exists ONLY as a sealed
-    // value - is rule 7 of validateComponent itself, so it is refused here
-    // through this same gate, on the whole-pipeline validate as well as on a
-    // standalone component, and no second call is made for it
+    // The gate also carries the refusal of a setting that exists ONLY as a
+    // sealed value (its rule 7), which reaches the whole-pipeline validate
+    // as well as a standalone component because both come through this one
+    // function. Nothing is opened or sealed here any more, and there is
+    // deliberately no second call of that refusal below: the gate has
+    // already made it on the same data and returned, so a second one could
+    // never fire
     if (auto ccode = PipelineConfig::validateComponent(component)) {
         PipelineConfig::addError(root, ccode);
         return root;
