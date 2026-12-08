@@ -107,10 +107,11 @@ The file:
   see; a published pipeline's requirements have none and are the org's.
 - **Scopes** of an account are what it allows: catalog short names and
   targets (a collection's name), each non-empty printable text that is one
-  path segment the egress proxy can match (``rules.usable_target``: no
-  ``/``, ``\\``, ``%`` or dot segment; a server decodes ``%`` before it
-  routes, so ``a%62`` would reach ``ab``). Another is refused as it is
-  given; one read from the file is kept, and the proxy never matches it.
+  path segment the shared scope rule can match (``ai.common.scopes``,
+  ``usable_target``: no ``/``, ``\\``, ``%`` or dot segment; a server
+  decodes ``%`` before it routes, so ``a%62`` would reach ``ab``). Another
+  is refused as it is given; one read from the file is kept, so the keyring
+  still opens and an operator can remove it, and the rule never matches it.
 - **Writes** go to a temporary file in the same folder, are flushed to disk and
   swapped in with ``os.replace``, under an exclusive lock on
   ``credentials.json.lock`` (and a thread lock), so a crash or two writers
@@ -492,13 +493,17 @@ def _check_scopes(value: Any) -> List[str]:
 
 def _check_given_scopes(value: Any) -> List[str]:
     """
-    Check the scopes a management call gives an account: what it allows, which the egress proxy grants.
+    Check the scopes a management call gives an account: what it allows, by the shared scope rule.
 
-    A scope the egress proxy could never match in a request's path
-    (:func:`~ai.common.scopes.usable_target`: ``/``, ``\\``, ``%``, a dot
-    segment) is refused, with the refusal every place that takes a target
-    gives. The file's own scopes are read without this check, so a keyring
-    holding one stored before it still opens; the proxy never matches it.
+    The rule is :mod:`ai.common.scopes`, which decides what a connection's
+    scopes admit (:func:`~ai.common.scopes.scopes_admit`). A scope it could
+    never match (:func:`~ai.common.scopes.usable_target`: ``/``, ``\\``,
+    ``%``, a dot segment) is refused on save, with the refusal every place
+    that takes a target gives (:func:`~ai.common.scopes.target_refusal`).
+    The file's own scopes are read without this check, so a keyring holding
+    one stored before it still opens and an operator can remove it; it
+    admits nothing, because a node's target that is not usable is refused at
+    start with the same refusal.
 
     Args:
         value: The value given; None is no scopes.
@@ -507,7 +512,7 @@ def _check_given_scopes(value: Any) -> List[str]:
         The scopes, sorted and without repeats.
 
     Raises:
-        CredentialsInvalid: As :func:`_check_scopes`, or a scope the proxy cannot match.
+        CredentialsInvalid: As :func:`_check_scopes`, or a scope the scope rule cannot match.
     """
     scopes = _check_scopes(value)
     if not all(usable_target(scope) for scope in scopes):
@@ -521,7 +526,7 @@ def _check_scope_edit(edit: Any, scopes: Any) -> Optional[ScopeEdit]:
 
     What it adds is checked as any scope given is (:func:`_check_given_scopes`).
     What it removes needs only to be names: removing a scope stored before
-    that check (one the proxy never matches) is how it goes.
+    that check (one the scope rule never matches) is how an operator removes it.
 
     Args:
         edit: The edit given, or None.
