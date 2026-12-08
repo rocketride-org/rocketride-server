@@ -170,7 +170,13 @@ Examples:
         '--base_port',
         type=int,
         default=20000,
-        help='Base port for task data/debug allocation (default: 20000, range: base to base+9999)',
+        help='Base port for task data/debug allocation (default: 20000, range: base to base+port_window-1)',
+    )
+    parser.add_argument(
+        '--port_window',
+        type=int,
+        default=10000,
+        help='Number of task ports allocated from base_port (default: 10000, range: base to base+port_window-1)',
     )
 
     # Task runtime
@@ -224,6 +230,7 @@ async def run(config: Dict[str, Any] = None) -> None:
         config['port'] = args.port
         config['modelserver'] = args.modelserver
         config['base_port'] = args.base_port
+        config['port_window'] = args.port_window
         config['runtime'] = args.runtime
         config['verbose'] = args.verbose
         if args.node_path is not None:

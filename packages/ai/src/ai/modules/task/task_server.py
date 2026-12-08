@@ -2559,11 +2559,12 @@ class TaskServer(DAPBase):
                 names whichever cause accounts for most of the window.
         """
         base_port = self._config.get('base_port', 20000)
+        window = self._config.get('port_window', 10000)
 
         # Port 0 means "any ephemeral port" to bind(), so it always probes free.
         # Above 65535 bind() raises OverflowError, not OSError.
         first_port = max(base_port, 1)
-        last_port = min(base_port + 9999, 65535)
+        last_port = min(base_port + window - 1, 65535)
 
         # Windows exclusion ranges come and go with Hyper-V, WSL and Docker, so
         # a cached verdict can outlive the reservation. Without a retry the
@@ -2640,7 +2641,7 @@ class TaskServer(DAPBase):
             'reserved': num_reserved,
             'unexpected': num_unexpected,
         }
-        raise RuntimeError(self._no_ports_message(base_port, first_port, last_port, tallies, unexpected_errno))
+        raise RuntimeError(self._no_ports_message(base_port, window, first_port, last_port, tallies, unexpected_errno))
 
     def release_port(self, port: int) -> None:
         """
@@ -6793,6 +6794,7 @@ class TaskServer(DAPBase):
     @staticmethod
     def _no_ports_message(
         base_port: int,
+        window: int,
         first_port: int,
         last_port: int,
         tallies: Dict[str, int],
@@ -6807,6 +6809,7 @@ class TaskServer(DAPBase):
 
         Args:
             base_port (int): The configured base port, before clamping.
+            window (int): The configured window size, before clamping.
             first_port (int): First port the scan considered.
             last_port (int): Last port the scan considered.
             tallies (Dict[str, int]): Counts keyed 'allocated', 'occupied',
@@ -6867,9 +6870,9 @@ class TaskServer(DAPBase):
 
         # Otherwise "widen its window" is advice that cannot be followed upward.
         clamped = ''
-        if last_port < base_port + 9999:
+        if last_port < base_port + window - 1:
             clamped = (
-                f' The window is {last_port - first_port + 1} ports, not 10000: base_port {base_port} '
+                f' The window is {last_port - first_port + 1} ports, not {window}: base_port {base_port} '
                 f'would run past 65535, so it was clamped.'
             )
 
