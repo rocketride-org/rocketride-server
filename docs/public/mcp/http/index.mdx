@@ -49,6 +49,9 @@ Then ask it to build an agent, for example: "Build a RocketRide pipeline with an
 that answers support tickets with Claude, then validate it and run it." The agent
 writes the `.pipe` file, checks it with `validate_pipeline` and runs it with
 `run_pipeline`. Running it needs an Anthropic connection in Settings > Agent Connections, chosen for the model node; the agent can call `list_integrations` to check it and get the setup steps.
+For a new pipeline the first `validate_pipeline` records the model node and reports
+that it has no connection; after you choose one in Settings, the agent validates
+again before it calls `run_pipeline`.
 To start from a tested agent instead, see
 [Agent Templates](/examples/agent-templates).
 

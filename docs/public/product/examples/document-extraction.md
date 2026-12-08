@@ -117,12 +117,14 @@ export ROCKETRIDE_APIKEY=rr_local
 rocketride validate ./extract.pipe
 ```
 
-The first `validate` reports the file as `invalid` with
-`"llm_1" (openai: no connection chosen ...)` and exits with status 1. That is
-expected: it still records what the pipeline needs.
+The first `validate` reports the file as `invalid` and exits with status 1. It
+names `llm_1` with `no OpenAI connection yet: create one` when you have no
+OpenAI connection, or `no connection chosen` when you have one but have not
+chosen it for this node. That is expected: it still records what the pipeline needs.
 
-Add an OpenAI connection in Settings > Agent Connections and choose it for the
-`llm_openai` node, and validate again (it now reports `valid`). Put some PDF invoices in `/data/invoices`, then:
+Add an OpenAI connection in Settings > Agent Connections if you have none and
+choose it for `llm_1` (for the Claude variant, choose an Anthropic connection
+for `llm_1` instead), and validate again (it now reports `valid`). Put some PDF invoices in `/data/invoices`, then:
 
 ```bash
 rocketride start --pipeline ./extract.pipe

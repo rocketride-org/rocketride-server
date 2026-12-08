@@ -81,12 +81,14 @@ export ROCKETRIDE_APIKEY=rr_local
 rocketride validate ./chat.pipe
 ```
 
-The first `validate` reports the file as `invalid` with
-`"llm_1" (openai: no connection chosen ...)` and exits with status 1. That is
-expected: it still records what the pipeline needs.
+The first `validate` reports the file as `invalid` and exits with status 1. It
+names `llm_1` with `no OpenAI connection yet: create one` when you have no
+OpenAI connection, or `no connection chosen` when you have one but have not
+chosen it for this node. That is expected: it still records what the pipeline needs.
 
-Add an OpenAI connection in Settings > Agent Connections and choose it for the
-`llm_openai` node, validate again (it now reports `valid`), then start it:
+Add an OpenAI connection in Settings > Agent Connections if you have none and
+choose it for `llm_1` (for the Claude variant, choose an Anthropic connection
+for `llm_1` instead), validate again (it now reports `valid`), then start it:
 
 ```bash
 rocketride start --pipeline ./chat.pipe
@@ -157,7 +159,9 @@ carries the pipeline's result. A webhook call is not retried or deduplicated by 
 if your caller retries, the pipeline processes the body again. An error inside the
 pipeline is reported in the body of that reply, not delivered later: the object
 gets an `error` key and still has `"status": "OK"`, so check for `error`, not
-`status`. Each
+`status`. A failed model call is different: the LLM node returns it as the
+answer, a string that starts with `**LLM error**`, and the object has no
+`error` key, so also check the answer text. Each
 result list under `body` has one entry per result the response node collected.
 
 ## Use the Chat UI variant

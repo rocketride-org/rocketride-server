@@ -154,8 +154,9 @@ carries `result_types` (result key to lane type) and, when the object has them,
 The same program with the TypeScript SDK (`npm install rocketride`). The client
 reads `ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY` and the other `ROCKETRIDE_*`
 variables from `process.env`; it does not read `.env` files. The code uses
-top-level `await`, which needs an ES module: save it as `agent.ts` and run it
-with `npx tsx agent.ts`, or save it as `agent.mts`.
+top-level `await`, which needs an ES module: save it as `agent.mts` and run it
+with `npx tsx agent.mts`, or save it as `agent.ts` in a package whose
+`package.json` sets `"type": "module"`.
 
 ```typescript
 import { RocketRideClient, Question } from 'rocketride';
