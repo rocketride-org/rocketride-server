@@ -45,7 +45,6 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
 from typing import Any, Dict, Generator, List, Optional, Set, Tuple
-from urllib.parse import urlsplit
 
 from depends import depends  # type: ignore
 
@@ -115,14 +114,82 @@ class GitError(Exception):
 #: The port a remote URL's scheme means when the URL names none
 _DEFAULT_PORTS = {'https': 443, 'http': 80, 'ssh': 22, 'git': 9418}
 
-#: SSH's short form as git reads it, ``[user@]host:path``: no scheme, and no slash before the colon
-_SCP_FORM = re.compile(r'^(?:[^@/\\]+@)?(?P<host>[^@/\\:\[\]\s]+):')
+#: A URL scheme as RFC 3986 spells one
+_SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*')
 
 #: A Windows drive letter, which starts a local path, not a host
 _DRIVE = re.compile(r'^[A-Za-z]:')
 
+#: What a plain authority never holds: a character another URL parser ends the host part at (? #), an escape
+#: (% \), whitespace or a control character
+_NOT_PLAIN = re.compile(r'[?#%\\\s\x00-\x1f\x7f-\x9f]')
+
+#: A plain host with an optional port: a name, or an IPv6 address in brackets
+_HOST_PORT = re.compile(r'(?:\[(?P<ipv6>[0-9A-Fa-f:.]+)\]|(?P<name>[^\[\]:@]+))(?::(?P<port>[0-9]{1,5}))?')
+
+#: Why a repository URL is refused when its host part is not a plain host
+_URL_NOT_PLAIN = (
+    'The repository URL is refused: it must have no "#", and its host part must be a plain host, that is an '
+    'optional user, a host name or an IPv6 address in brackets, and an optional port, with no "?", "#", "%", '
+    '"\\", whitespace, control character or second "@".'
+)
+
 #: An endpoint: the scheme, host and port a remote URL connects to
 _Endpoint = Tuple[str, str, int]
+
+
+def _remote_authority(text: str) -> Optional[Tuple[str, str]]:
+    """The scheme and authority of a remote URL, read as libgit2 reads them; None for a local path or another scheme.
+
+    The authority is everything between ``://`` and the first ``/``. In SSH's
+    short form ``[user@]host:path`` (no scheme, and no slash before the colon)
+    it is everything before the first colon; an ``@`` after that colon and
+    before the first slash leaves the authority unclear (``a:b@c:path``), so
+    it is given as empty, which is not plain.
+    """
+    # Step 1: a URL with a scheme names a host only for the schemes the credentials can be for
+    head, sep, rest = text.partition('://')
+    if sep:
+        scheme = head.lower()
+        scheme = 'ssh' if scheme in ('git+ssh', 'ssh+git') else scheme
+        if not _SCHEME.fullmatch(head) or scheme not in _DEFAULT_PORTS:
+            return None
+        return scheme, rest.split('/', 1)[0]
+
+    # Step 2: SSH's short form; a drive letter, or a slash before the colon, starts a local path
+    colon = text.find(':')
+    slashes = [i for i in (text.find('/'), text.find('\\')) if i >= 0]
+    first_slash = min(slashes, default=len(text))
+    if colon <= 0 or colon > first_slash or _DRIVE.match(text):
+        return None
+    return 'ssh', '' if '@' in text[colon:first_slash] else text[:colon]
+
+
+def _plain_host_port(scheme: str, authority: str) -> Optional[Tuple[str, int]]:
+    """The host and port of *authority*; None unless it is a plain host.
+
+    A plain host is one optional user part (``user[:password]@``), then a host
+    name or an IPv6 address in brackets, then an optional ``:port``. Anything
+    else (a ``?``, ``#``, ``%``, ``\\``, whitespace or a control character
+    anywhere, a second ``@``, no host, a port out of range) is not plain.
+    """
+    # Step 1: characters and @ signs no plain authority holds
+    if _NOT_PLAIN.search(authority) or authority.count('@') > 1:
+        return None
+
+    # Step 2: the host and port after the user part
+    match = _HOST_PORT.fullmatch(authority.rpartition('@')[2])
+    if match is None:
+        return None
+    port = int(match['port']) if match['port'] else _DEFAULT_PORTS[scheme]
+    return (match['ipv6'] or match['name'], port) if 0 < port < 65536 else None
+
+
+def _url_refused(url: Any) -> bool:
+    """Whether a repository URL is refused: one with a ``#``, or a remote URL whose authority is not plain."""
+    text = url.strip() if isinstance(url, str) else ''
+    remote = _remote_authority(text)
+    return '#' in text or (remote is not None and _plain_host_port(*remote) is None)
 
 
 def _endpoint(url: Any) -> Optional[_Endpoint]:
@@ -131,33 +198,17 @@ def _endpoint(url: Any) -> Optional[_Endpoint]:
     The SSH short form ``user@host:path`` is ``ssh`` on port 22. A user name or
     password in the URL is no part of it, the host is compared as DNS compares
     it (case, a trailing dot and IDNA), and a port the URL leaves out is its
-    scheme's. A URL with a ``#`` in it has none: parsers disagree on where its
-    host ends.
+    scheme's. A URL ``_url_refused`` refuses has none.
     """
-    # Step 1: a URL with a scheme; a netloc another parser could split differently
-    # (a second @, a backslash, a space, a #) gives no endpoint
+    # Step 1: the authority as libgit2 reads it, which must be a plain host
     text = url.strip() if isinstance(url, str) else ''
-    if '#' in text:
+    remote = _remote_authority(text)
+    host_port = _plain_host_port(*remote) if remote is not None and not _url_refused(text) else None
+    if host_port is None:
         return None
-    if '://' in text:
-        try:
-            parsed = urlsplit(text)
-            port = parsed.port
-        except ValueError:
-            return None
-        scheme = parsed.scheme.lower()
-        scheme = 'ssh' if scheme in ('git+ssh', 'ssh+git') else scheme
-        if scheme not in _DEFAULT_PORTS or parsed.netloc.count('@') > 1 or re.search(r'[\\\s]', parsed.netloc):
-            return None
-        host, port = parsed.hostname or '', port or _DEFAULT_PORTS[scheme]
+    scheme, (host, port) = remote[0], host_port
 
-    # Step 2: SSH's short form; a drive letter starts a local path
-    elif not _DRIVE.match(text) and (match := _SCP_FORM.match(text)):
-        scheme, host, port = 'ssh', match['host'], _DEFAULT_PORTS['ssh']
-    else:
-        return None
-
-    # Step 3: the host as DNS compares it
+    # Step 2: the host as DNS compares it
     try:
         host = host.rstrip('.').encode('idna').decode('ascii').lower()
     except UnicodeError:
@@ -344,18 +395,34 @@ class _SshCallbacks(_Callbacks):
 # ---------------------------------------------------------------------------
 
 
-#: A URL's scheme and user part, of any scheme (https, ssh, git+ssh, ...): up to the last @ before a path
-_URL_USER_PART = re.compile(r'(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://[^/]+@')
-
-
 def scrub_credentials(exc: Exception) -> str:
     """Scrub potential credentials from a libgit2 error message.
 
     Redacts the user part of a URL of any scheme: ``ssh://user:pass@host``
     becomes ``ssh://<redacted>@host``, as ``https://user:pass@host`` becomes
-    ``https://<redacted>@host``.
+    ``https://<redacted>@host``. The user part is everything after ``://`` up
+    to the last ``@`` before the next ``/``. One pass with ``str.find``, no
+    regular expression, so a remote's long message costs time in proportion
+    to its length.
     """
-    return _URL_USER_PART.sub(r'\g<scheme>://<redacted>@', str(exc))
+    # Step 1: each :// in turn; its authority ends at the next / (or the end of the text). That / can be the
+    # first of the next URL's ://, whose : is then the last character already copied, so the search for the
+    # next :// starts one character back
+    text = str(exc)
+    out: List[str] = []
+    done = 0
+    while (sep := text.find('://', max(done - 1, 0))) >= 0:
+        start = sep + 3
+        end = text.find('/', start)
+        end = len(text) if end < 0 else end
+
+        # Step 2: the user part, up to the authority's last @, is redacted; the scheme and host stay
+        at = text.rfind('@', start, end)
+        out.append(text[done:start])
+        out.append('<redacted>' + text[at:end] if at >= 0 else text[start:end])
+        done = end
+    out.append(text[done:])
+    return ''.join(out)
 
 
 def _in_git_dir(full: PurePath, workdir: PurePath) -> bool:
@@ -632,12 +699,13 @@ class GitRepo:
     def clone(self, url: str, path: str, branch: Optional[str] = None) -> Dict[str, Any]:
         """Clone *url* into *path*; a remote with no commits yet gives an empty clone, with no SHA.
 
-        A URL with a ``#`` in it is refused: one parser can read the host after
-        the ``#`` while another reads the host before it.
+        A URL with a ``#``, or whose host part is not a plain host, is refused:
+        libgit2 reads the host part up to the first ``/`` and the host after its
+        last ``@``, where another parser can read a different host.
         """
-        # Step 1: a URL with a # is refused, before anything connects; the message does not repeat the URL
-        if isinstance(url, str) and '#' in url:
-            raise GitError("A repository URL with a '#' in it is refused: parsers disagree on which host it names.")
+        # Step 1: such a URL is refused before anything connects; the message does not repeat the URL
+        if _url_refused(url):
+            raise GitError(_URL_NOT_PLAIN)
 
         # Step 2: the destination must be new or empty
         self._refuse_occupied(path)

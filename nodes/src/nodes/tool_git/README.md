@@ -112,7 +112,10 @@ host or port, a local path or a `file://` URL gets no credentials, and a request
 asks for them is refused. Later `fetch`, `pull` and `push` calls in such a clone get none
 either. With a local repository configured, the credentials are for that repository's own
 remotes only: a `clone` from the agent gets none, even on the same host as one of those
-remotes. A repository URL with a `#` in it is refused. A redirect to another host is refused.
+remotes. A repository URL with a `#` in it is refused, and so is one whose host part (between
+`://` and the first `/`) is not a plain host: an optional user, a host name or an IPv6
+address in brackets, and an optional port. A `?`, `%`, `\`, whitespace, a control character
+or a second `@` there is refused. A redirect to another host is refused.
 A remote call is refused when the installed `pygit2` does not let the node refuse such
 redirects.
 

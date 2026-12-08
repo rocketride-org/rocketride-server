@@ -17,6 +17,7 @@ import contextlib
 import datetime
 import importlib.util
 import os
+import re
 import socket
 import ssl
 import stat
@@ -24,6 +25,7 @@ import runpy
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -2424,26 +2426,155 @@ def test_the_git_folder_check_ignores_case_in_either_path_flavour(flavour: type,
 
 
 # ---------------------------------------------------------------------------
-# A repository URL with a # in it is refused
+# A repository URL with a # or a host part that is not a plain host is refused
 # ---------------------------------------------------------------------------
+
+#: Repository URLs whose host part, read as libgit2 reads it (up to the first /, the host after the last @),
+#: is not a plain host, or that have a #; the configured host is git.example.com
+_NOT_PLAIN_URLS = {
+    'question-mark': 'https://git.example.com?@elsewhere.example/acme/tools.git',
+    'question-mark-after-port': 'https://git.example.com:443?x@elsewhere.example/acme/tools.git',
+    'hash': 'https://git.example.com#@elsewhere.example/acme/tools.git',
+    'backslash': 'https://git.example.com\\@elsewhere.example/acme/tools.git',
+    'second-at': 'https://alice@git.example.com@elsewhere.example/acme/tools.git',
+    'percent': 'https://git.example.com%2f@elsewhere.example/acme/tools.git',
+    'ipv6-zone': 'https://[fe80::1%25eth0]/acme/tools.git',
+    'tab': 'https://git.example.com\t@elsewhere.example/acme/tools.git',
+    'newline': 'https://git.example.com\n@elsewhere.example/acme/tools.git',
+    'control': 'https://git.example.com\x00@elsewhere.example/acme/tools.git',
+    'empty-host': 'https:///acme/tools.git',
+    'user-and-no-host': 'https://alice@/acme/tools.git',
+    'port-out-of-range': 'https://git.example.com:99999/acme/tools.git',
+    'ssh-question-mark': 'ssh://git@git.example.com?@elsewhere.example/acme/tools.git',
+    'short-form-question-mark': 'git@git.example.com?@elsewhere.example:acme/tools.git',
+    'short-form-at-after-colon': 'git.example.com:x@elsewhere.example:acme/tools.git',
+    'hash-in-path': 'https://git.example.com/acme/tools.git#main',
+    'hash-in-short-form-path': 'git@git.example.com:acme/tools.git#@elsewhere.example:acme/tools.git',
+}
 
 
 @pytest.mark.usefixtures('areas_in_tmp_path')
-@pytest.mark.parametrize(
-    'url',
-    [
-        'https://git.example.com#@elsewhere.example/acme/tools.git',
-        'https://git.example.com/acme/tools.git#@elsewhere.example/acme/tools.git',
-        'git@git.example.com:acme/tools.git#@elsewhere.example:acme/tools.git',
-        'https://git.example.com/acme/tools.git#main',
-    ],
-)
-def test_a_repository_url_with_a_fragment_is_refused(url: str) -> None:
-    """A clone URL with a # anywhere in it is refused before anything connects, and has no endpoint."""
+@pytest.mark.parametrize('url', list(_NOT_PLAIN_URLS.values()), ids=list(_NOT_PLAIN_URLS))
+def test_a_repository_url_whose_host_part_is_not_plain_is_refused(url: str) -> None:
+    """Such a clone URL is refused before anything connects, no credential is asked for, and it has no endpoint."""
     result, given, user_pass, keypair = _clone_with(_auth_global(_HTTPS_CONFIGURED, 'token'), url)
-    assert "A repository URL with a '#' in it is refused" in _err(result)
+    assert 'The repository URL is refused' in _err(result)
     assert given == [] and user_pass.call_count == 0 and keypair.call_count == 0
     assert _tool_git.git_repo._endpoint(url) is None
+
+
+@pytest.mark.parametrize(
+    'url, endpoint',
+    [
+        ('https://git.example.com/acme/tools.git?x=1', ('https', 'git.example.com', 443)),
+        ('https://alice:t0ken@Git.Example.COM.:8443/acme/tools.git', ('https', 'git.example.com', 8443)),
+        ('https://[::1]:8443/acme/tools.git', ('https', '::1', 8443)),
+        ('git@git.example.com:acme/to@ols.git', ('ssh', 'git.example.com', 22)),
+    ],
+)
+def test_the_endpoint_of_a_plain_host_part(url: str, endpoint: tuple) -> None:
+    """A plain host part gives the endpoint libgit2 connects to; a ? or @ after the first / is in the path."""
+    assert _tool_git.git_repo._endpoint(url) == endpoint
+    assert not _tool_git.git_repo._url_refused(url)
+
+
+class _HostRecorder(BaseHTTPRequestHandler):
+    """Records each GET as (the listener's address, its port, the Host header) and answers 404."""
+
+    def log_message(self, *_args: Any) -> None:
+        """Keep the test output quiet."""
+
+    def do_GET(self) -> None:
+        """Record the request and answer 404, with no body."""
+        self.server.seen.append((self.server.server_address[0], self.server.server_address[1], self.headers['Host']))
+        self.send_response(404)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+
+class _V6OnlyServer(ThreadingHTTPServer):
+    """A stand-in server on an IPv6 address only."""
+
+    address_family = socket.AF_INET6
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        """Take IPv6 only, so the IPv4 listener on the same port is a separate one."""
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        super().server_bind()
+
+
+@contextlib.contextmanager
+def _loopback_listeners():
+    """Listeners on 127.0.0.1 and, where the machine has IPv6, [::1], on one port; yields the port and the requests."""
+    seen: list = []
+    for _attempt in range(20):
+        # Step 1: IPv4 on a free port, then IPv6 on the same port; another port when that one is taken
+        servers = [_LoopbackServer(('127.0.0.1', 0), _HostRecorder)]
+        port = servers[0].server_address[1]
+        try:
+            servers.append(_V6OnlyServer(('::1', port), _HostRecorder))
+        except OSError as exc:
+            if socket.has_ipv6 and getattr(exc, 'errno', None) in (48, 98, 10048):
+                servers[0].server_close()
+                continue
+        break
+
+    # Step 2: both record into one list and serve until the test ends
+    for server in servers:
+        server.seen = seen
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield port, seen
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    'form',
+    [
+        'http://127.0.0.1:{port}/acme/tools.git',
+        'http://localhost.:{port}/acme/tools.git',
+        'http://LocalHost:{port}/acme/tools.git',
+        'http://alice@127.0.0.1:{port}/acme/tools.git',
+        'http://alice:pw@127.0.0.1:{port}/acme/tools.git',
+        'http://[::1]:{port}/acme/tools.git',
+        'http://127.0.0.1:{port}/acme/tools.git?x=1',
+    ],
+    ids=['plain', 'trailing-dot', 'mixed-case', 'user', 'user-and-password', 'ipv6', 'query-after-path'],
+)
+def test_libgit2_connects_to_the_endpoint_the_gate_reads(tmp_path, real_git_modules, form: str) -> None:
+    """For each URL form the gate accepts, libgit2 connects to the gate's host and port, and names that host.
+
+    The URL names a loopback listener, by address or by a spelling of localhost, so nothing leaves the machine.
+    """
+    _pygit2_module, module = real_git_modules
+    if '[::1]' in form and not socket.has_ipv6:
+        pytest.skip('no IPv6 on this machine')
+
+    with _loopback_listeners() as (port, seen):
+        # Step 1: the gate's endpoint for the URL
+        url = form.format(port=port)
+        scheme, host, gate_port = module._endpoint(url)
+
+        # Step 2: the clone through the wrapper, which fails at the listener's 404
+        wrapper = module.GitRepo(repo_path='')
+        with pytest.raises(module.GitError):
+            wrapper.clone(url=url, path=str(tmp_path / 'work'))
+        wrapper.close()
+
+    # Step 3: libgit2 reached the listener on the gate's port, and its Host header names the gate's host
+    assert seen, 'libgit2 connected to no listener'
+    address, listener_port, host_header = seen[0]
+    named, _, named_port = host_header.rpartition(':')
+    named = named.strip('[]').rstrip('.').lower()
+    assert (scheme, listener_port, int(named_port)) == ('http', gate_port, gate_port)
+    assert named == host
+    if host in ('127.0.0.1', '::1'):
+        assert address == host
 
 
 # ---------------------------------------------------------------------------
@@ -2481,3 +2612,41 @@ def test_a_failed_clone_of_a_configured_ssh_url_is_an_error_without_its_password
         message = _err(_invoke(inst, 'git.ls_files', {}))
     assert 'failed to clone' in message and 'hunter2' not in message and 'deploy' not in message
     inst.endInstance()
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        *_PASSWORD_URLS,
+        'https://deploy:hunter2@git.example.com/acme/tools.git',
+        'ftp://deploy:hunter2@git.example.com/acme/tools.git',
+        'ssh://deploy:hunter2@git.example.com',
+    ],
+)
+def test_scrubbing_keeps_the_scheme_and_host_of_every_url(url: str) -> None:
+    """Each URL's user part is redacted and its scheme and host kept, with two URLs in one message."""
+    scheme = url.partition('://')[0]
+    message = _tool_git.git_repo.scrub_credentials(Exception(f'first {url} then {url} end'))
+    assert 'hunter2' not in message and 'deploy' not in message
+    assert message.count(f'{scheme}://<redacted>@git.example.com') == 2
+
+
+@pytest.mark.parametrize('tail', ['', '://', '://user:pw@'], ids=['letters', 'then-scheme-separator', 'then-user'])
+def test_scrubbing_a_long_run_of_letters_takes_one_pass(tail: str) -> None:
+    """A remote's long message is scrubbed in one pass: no regular expression, and no time to speak of.
+
+    The scrubber names no ``re`` module or compiled pattern, so no pattern can rescan the run of letters
+    from each of its positions; the generous time bound only catches a scan that is quadratic all the same.
+    """
+    # Step 1: the scrubber uses no regular expression
+    module = _tool_git.git_repo
+    names = set(module.scrub_credentials.__code__.co_names)
+    patterns = {name for name in names if name == 're' or isinstance(getattr(module, name, None), re.Pattern)}
+    assert patterns == set(), names
+
+    # Step 2: 64,000 letters, then the tail, scrubbed whole, in well under a second
+    text = 'a' * 64000 + tail
+    started = time.perf_counter()
+    message = module.scrub_credentials(Exception(text))
+    assert time.perf_counter() - started < 1.0
+    assert message == ('a' * 64000 + '://<redacted>@' if tail == '://user:pw@' else text)
