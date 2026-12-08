@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any, Optional
 
 from rocketlib import IGlobalBase, debug
@@ -66,6 +67,12 @@ GCS_API = 'https://storage.googleapis.com'
 
 #: The node only reads
 _GCS_SCOPES = ['https://www.googleapis.com/auth/devstorage.read_only']
+
+#: What a Cloud Storage bucket name holds: lowercase letters, digits, dashes, underscores and dots,
+#: starting and ending with a letter or a digit. Nothing else is a bucket name, and the SDK writes
+#: the name into the request path as it is given, so a name holding anything else is refused before
+#: the connection's list is consulted (see IGlobal.may_read).
+BUCKET_NAME = re.compile(r'[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]')
 
 #: Google's token endpoint, for a key that names none (Google's own key files name it; a hand-edited one may not)
 GOOGLE_TOKEN_URI = 'https://oauth2.googleapis.com/token'
@@ -127,15 +134,23 @@ class IGlobal(IGlobalBase):
         admitted here exactly where the server would admit it: a name the list holds, or a
         pattern of the shared grammar that names it.
 
+        A name that is not a bucket name is refused before that. Cloud Storage names hold
+        lowercase letters, digits, dashes, underscores and dots and nothing else, and the SDK
+        builds its path by writing the name into it ("/b/" + name), so a name holding a "#"
+        would end the URL there: a list of "*-public" would admit "secret#-public" and the
+        request would read the bucket "secret", which the list does not cover.
+
         Args:
             bucket: The bucket a call asks for.
 
         Returns:
-            True when the connection's list admits it.
+            True when the name is a bucket name and the connection's list admits it.
         """
         # deferred: an engine-path import, as the node's other shared imports are
         from ai.common.scopes import scopes_admit
 
+        if not bucket or not BUCKET_NAME.fullmatch(bucket):
+            return False
         return scopes_admit(self.buckets, bucket)
 
     def gcs_client(self) -> Any:

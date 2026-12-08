@@ -167,6 +167,27 @@ def test_the_list_is_read_by_the_one_rule_every_connections_list_is_read_by(gcs,
         iglobal.endGlobal()
 
 
+def test_a_name_that_is_not_a_bucket_name_is_refused_before_the_list_is_read(gcs, monkeypatch):
+    """
+    The SDK writes a bucket name into the request path as it is given, so the name must be one.
+
+    A URL ends at its first "#": with a list holding "*-public", the name "secret#-public" would
+    be admitted (it ends in "-public") and the request would read the bucket "secret", which the
+    list does not cover. Nothing of the sort is a Cloud Storage name, so it is refused here.
+    """
+    from rocketlib.testing.credentials import StandInServer
+
+    server = StandInServer({'google_storage': {'serviceAccountKey': json.dumps(KEY), 'scopes': ['*-public', '*']}})
+    iglobal = _iglobal(gcs, monkeypatch, server)
+    iglobal.beginGlobal()
+    try:
+        assert iglobal.may_read('docs-public') is True
+        for name in ('secret#-public', 'other/../docs-public', 'docs public', 'Docs-Public', 'a', ''):
+            assert iglobal.may_read(name) is False, name
+    finally:
+        iglobal.endGlobal()
+
+
 def test_a_bucket_the_connection_does_not_list_is_refused_before_anything_is_sent(gcs, monkeypatch):
     iglobal = _iglobal(gcs, monkeypatch, _server())
     iglobal.beginGlobal()
