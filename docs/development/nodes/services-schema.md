@@ -230,7 +230,7 @@ config does not store), never from the block of a mode the config does not
 select, which keeps its settings for a switch back; and a `warn` rule on it
 gives its notice. A `secureParameters` block is
 never read: the conversion removes one, unopened, before anything reads the
-config (D28). Where the `when` is false, the key is a
+config. Where the `when` is false, the key is a
 setting like any other: it is placed and kept, it is no sign of the old
 format, and no notice names it. So
 the key must still be a setting of the schema (a plain entry's key usually is
@@ -336,7 +336,7 @@ keep working with none:
 - **A secret setting** (`"secret": true`): a `when` lists only `[null]` for
   it (whether it is set); its text is never compared. It is set only by a
   value in the config's tree. A `secureParameters` block an earlier version
-  sealed is never read (D28): the conversion removes it unopened, so a
+  sealed is never read: the conversion removes it unopened, so a
   setting that lived only in it is empty, and a node whose mode it chose (a
   Slack pipe saved with its webhook URL) needs its connection until the
   setting is entered again.

@@ -2618,7 +2618,7 @@ def test_a_sealed_block_notice_and_a_pin_note_both_come_through_the_pin_note_las
     """
     A conversion that removes a sealed block and keeps no endpoint key says both, in one order.
 
-    The sealed block goes first, unopened, with its one notice (D28), and the pin's note follows the conversion's
+    The sealed block goes first, unopened, with its one notice, and the pin's note follows the conversion's
     own messages (#3745), as on every conversion path.
     """
     raw = {**RAW, 'legacy': {**LEGACY, 'stateKey': S3_RULE}}

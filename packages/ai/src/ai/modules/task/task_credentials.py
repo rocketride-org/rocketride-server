@@ -1015,7 +1015,7 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
     a key that may be the connection's secret is dropped (fail closed).
 
     A key is set only by a value in the config's tree. A ``secureParameters``
-    block is not read (D28): the converter removes one, unopened, before
+    block is not read: the converter removes one, unopened, before
     anything reads a config, so a setting that lived only in it is empty here,
     as it is to the node. :func:`read_when` lets a secret setting list only
     null.

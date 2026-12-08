@@ -3279,7 +3279,7 @@ async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_i
 
 
 # =============================================================================
-# A DORMANT CONTROL'S RESTART ASKS THE PRE-LAUNCH REFUSAL AGAIN (R468 (b))
+# A DORMANT CONTROL'S RESTART ASKS THE PRE-LAUNCH REFUSAL AGAIN
 # =============================================================================
 
 

@@ -347,7 +347,7 @@ def test_a_when_lists_only_null_for_a_secret_setting_or_one_that_never_holds_tex
 @pytest.mark.parametrize(
     'stored, expected',
     [
-        # D28: a secret that lived only in a sealed block is EMPTY: the block is never read
+        # A secret that lived only in a sealed block is EMPTY: the block is never read
         ({'secureParameters': {'secure': ['secretHook'], 'token': 'CT'}}, True),
         # A plain value in the tree is read as any value
         ({'secretHook': 'https://hooks.example.com/x'}, False),
@@ -552,7 +552,7 @@ async def test_every_per_node_reader_goes_through_node_credential(catalog, engin
 
 
 # =============================================================================
-# H1: SAVED PIPES WITH A SEALED secureParameters BLOCK: THE BLOCK COUNTS FOR NOTHING (D28)
+# H1: SAVED PIPES WITH A SEALED secureParameters BLOCK: THE BLOCK COUNTS FOR NOTHING
 # =============================================================================
 
 #: tool_slack's shape: a secret webhook URL; with one the node posts to it, with none it needs a connection.
@@ -643,7 +643,7 @@ def _saved(provider: str, config: Dict[str, Any]) -> Dict[str, Any]:
 
 
 #: (node id, provider, config, whether it needs a connection): each pipe plaintext, then as an earlier
-#: engine saved it. Nothing reads the sealed block (D28): a secret that lived only in it is empty, so a
+#: engine saved it. Nothing reads the sealed block: a secret that lived only in it is empty, so a
 #: mode it chose (Slack's webhook, GitHub's credential map) is no longer chosen, and the node needs its
 #: connection. A secret saved EMPTY stays in the tree, so its pipe needs what it needed typed.
 SAVED_CASES = [
@@ -703,7 +703,7 @@ NEEDING = [node_id for node_id, _provider, _config, needs in SAVED_CASES if need
 
 
 def test_a_sealed_pipes_requirements_read_its_sealed_secrets_as_empty(saved):
-    """H1: a pipe saved with its secrets sealed requires what the pipe requires with those secrets empty (D28)."""
+    """H1: a pipe saved with its secrets sealed requires what the pipe requires with those secrets empty."""
     pipeline = _stored(*(_component(*case[:3]) for case in SAVED_CASES))
     assert [row['node_id'] for row in pipeline_requirements(pipeline)] == NEEDING
 

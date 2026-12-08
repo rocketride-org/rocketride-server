@@ -2990,7 +2990,7 @@ def convert_pipeline(
             continue
         if not worker.is_old_shape(config):
             # Current: only a scope read from its paths can change it. Its warn notices are noted as for
-            # any other config: legacy.warn reads current and old alike (R322)
+            # any other config: legacy.warn reads current and old alike
             _settle(result, component, component_id, worker, config, list(notices))
             continue
         converted = worker.convert(config)
