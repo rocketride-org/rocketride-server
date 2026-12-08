@@ -23,12 +23,67 @@
 
 #include <engLib/eng.h>
 
+// The CA text is PARSED here rather than pattern-matched, so a damaged
+// bundle fails where the connection is set up. eng.h brings ssl.h, err.h
+// and x509.h with it; the PEM reader and its reason codes are these two
+#include <openssl/pem.h>
+#include <openssl/pemerr.h>
+
 namespace engine::egress {
 // The credential call goes out through rocketlib's own channel, so this
 // file names pybind as every file that touches it does
 namespace py = pybind11;
 
 namespace {
+
+//-------------------------------------------------------------------------
+/// @details
+///		Whether every certificate in a PEM text DECODES, as a sentence
+///		naming the problem or empty for none.
+///
+///		A BEGIN line is not a certificate. Both SDKs read a CA file when a
+///		transfer needs it rather than when the client is built, so text
+///		that merely looks like a bundle builds a client happily and then
+///		fails the first provider call with a TLS error - the build says
+///		yes and the request says no. OpenSSL is asked to parse it here
+///		instead, so a damaged bundle fails where the connection is set up.
+///
+///		At least one certificate is required, and EVERY block has to
+///		parse: a text whose second certificate is rubbish would otherwise
+///		trust the first and quietly drop the rest of the chain
+///	@param[in]	text
+///		The PEM text as the connection gave it
+//-------------------------------------------------------------------------
+Text certificatesDecode(TextView text) noexcept {
+    const std::string pem{text.data(), text.size()};
+    BIO *bio = BIO_new_mem_buf(pem.data(), (int)pem.size());
+    if (!bio) return "This connection's CA certificate could not be read";
+
+    size_t found = 0;
+    bool damaged = false;
+    while (true) {
+        X509 *one = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
+        if (one) {
+            ++found;
+            X509_free(one);
+            continue;
+        }
+        // The end of the text is not a failure; anything else is
+        const auto why = ERR_peek_last_error();
+        damaged = !(ERR_GET_REASON(why) == PEM_R_NO_START_LINE && found > 0);
+        break;
+    }
+    ERR_clear_error();
+    BIO_free(bio);
+
+    if (!found)
+        return "This connection's CA certificate holds no certificate that "
+               "could be read";
+    if (damaged)
+        return "This connection's CA certificate is damaged after its first "
+               "certificate, so the rest of its chain cannot be trusted";
+    return {};
+}
 
 //-------------------------------------------------------------------------
 // CONSTANTS: the same as ai.egress (client.py, label.py); a change to one
@@ -469,23 +524,35 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
     if (certificate.empty())
         return APERR(Ec::InvalidParam,
                      "A trust bundle was asked for with no certificate");
-    if (certificate.find("-----BEGIN CERTIFICATE-----") == TextView::npos)
-        return APERR(Ec::InvalidParam,
-                     "This connection's CA certificate holds no certificate "
-                     "(no BEGIN CERTIFICATE line)");
+    // Every certificate in the text has to DECODE, not merely begin. A
+    // BEGIN line followed by rubbish used to pass here and then surface as a
+    // TLS error on the first provider call, because the SDKs read the file
+    // when a transfer needs it rather than when the client is built - so the
+    // build said yes and the first request said no, which is the opposite of
+    // what this is for
+    if (auto problem = certificatesDecode(certificate); !problem.empty())
+        return APERR(Ec::InvalidParam, problem);
 
-    // Step 1: the engine's own roots, when it ships them
+    // Step 1: the engine's own roots. A connection's CA is trusted BESIDE
+    // them and never instead of them, so without them there is no bundle to
+    // make: trusting this certificate alone would quietly narrow what the
+    // connection reaches to one issuer, which is a different promise from
+    // the one the header makes
     Text bundle;
     const auto roots = crypto::commonCertPath();
-    if (file::exists(roots)) {
-        auto text = file::fetchString(roots);
-        if (!text)
-            return APERR(Ec::InvalidParam,
-                         "The engine's own CA bundle cannot be read, so this "
-                         "connection's certificate cannot be added to it");
-        bundle = _mv(*text);
-        if (!bundle.empty() && bundle.back() != '\n') bundle += "\n";
-    }
+    if (!file::exists(roots))
+        return APERR(Ec::InvalidParam,
+                     "The engine ships no CA bundle of its own, so this "
+                     "connection's certificate cannot be trusted beside the "
+                     "usual roots - and trusting it instead of them is not "
+                     "what the connection asked for");
+    auto text = file::fetchString(roots);
+    if (!text)
+        return APERR(Ec::InvalidParam,
+                     "The engine's own CA bundle cannot be read, so this "
+                     "connection's certificate cannot be added to it");
+    bundle = _mv(*text);
+    if (!bundle.empty() && bundle.back() != '\n') bundle += "\n";
 
     // Step 2: the connection's certificate after them
     bundle += certificate;

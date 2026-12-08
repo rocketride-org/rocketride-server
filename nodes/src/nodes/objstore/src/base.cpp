@@ -167,7 +167,14 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
     // usual roots: the SDK replaces its trust set with the file it is
     // given, so the bundle is the engine's roots PLUS this certificate, and
     // it is held for as long as the client built from it
-    if (const Text ca = fields->lookup<Text>("caCertificate", ""); !ca.empty()) {
+    // DROPPED FIRST, so a client built without a CA cannot inherit a bundle
+    // from an earlier build of the same holder, and built only when
+    // verification is ON: with it off a CA beside it is IGNORED, which is
+    // the documented rule, so parsing one would make a damaged certificate
+    // fail a start that the off switch says should not care
+    trust = {};
+    if (const Text ca = fields->lookup<Text>("caCertificate", "");
+        !ca.empty() && egress::verifyCertificate(*fields)) {
         auto bundle = egress::TrustBundle::make(ca);
         if (!bundle) return bundle.ccode();
         trust = _mv(*bundle);

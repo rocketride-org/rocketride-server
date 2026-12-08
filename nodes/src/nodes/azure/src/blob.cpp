@@ -99,7 +99,15 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
                          "account or key");
 
         // Its own CA beside the engine's roots, held for as long as the
-        // client built from it
+        // client built from it.
+        //
+        // DROPPED FIRST, every time. This object is reopened, and the
+        // fields are read again on each open: a bundle kept from an
+        // earlier open would otherwise still be trusted after the
+        // connection stopped naming a CA, so the endpoint would go on
+        // trusting an issuer the connection no longer lists. The file goes
+        // with it
+        m_trust = {};
         if (const Text ca = fields->lookup<Text>("caCertificate", "");
             !ca.empty() && egress::verifyCertificate(*fields)) {
             auto bundle = egress::TrustBundle::make(ca);
@@ -238,9 +246,24 @@ IFilterEndpoint::clientOptions(const json::Value &fields,
     // checked at all. One line per client build, naming the type and never
     // the endpoint or a field value
     const bool verify = egress::verifyCertificate(fields);
-    if (!verify)
+    // What "off" means differs by platform, and the line says which rather
+    // than leaving it to be discovered. The choice is made OUTSIDE the LOG
+    // macro: a preprocessor directive cannot sit inside its argument list
+    if (!verify) {
+#if ROCKETRIDE_PLAT_WIN
         LOG(Always, "This connection's certificate verification is OFF for "
-                    "an azure_blob endpoint: its traffic can be intercepted");
+                    "an azure_blob endpoint: its traffic can be intercepted. "
+                    "The certificate and the host name both go unchecked");
+#else
+        LOG(Always, "This connection's certificate verification is OFF for "
+                    "an azure_blob endpoint: its traffic can be intercepted. "
+                    "The certificate goes unchecked; the HOST NAME is still "
+                    "checked, which this transport cannot turn off, so an "
+                    "endpoint whose certificate does not name the address "
+                    "used to reach it still fails");
+#endif
+    }
+
 
     // A transport of its own takes no TransportOptions beside it
     // (azure-core aborts, transport_policy.cpp), so its proxy setting is
@@ -272,6 +295,19 @@ IFilterEndpoint::clientOptions(const json::Value &fields,
         Azure::Core::Http::CurlTransportOptions transport;
         transport.Proxy = std::string{};
         transport.SslVerifyPeer = verify;
+        // WHAT "OFF" DOES AND DOES NOT DO HERE, because the two platforms
+        // differ and the difference is not ours to remove. SslVerifyPeer is
+        // the only switch this transport has: the SDK maps it to
+        // CURLOPT_SSL_VERIFYPEER alone, and exposes nothing for
+        // CURLOPT_SSL_VERIFYHOST, so the HOSTNAME is still checked with
+        // verification off. An endpoint whose certificate does not name the
+        // address used to reach it therefore still fails - an emulator on
+        // 127.0.0.1 with a certificate naming only localhost, say. The
+        // Windows transport above turns both off, because WinHTTP offers
+        // both switches. Said here rather than left to be discovered: the
+        // fix would be a transport of our own holding the curl handle, and
+        // that is not worth owning for an emulator's convenience
+        //
         // The bundle is the engine's roots WITH this certificate added, so
         // CAInfo is the whole trust set rather than a pinned one
         if (verify) transport.CAInfo = trust.path().gen();
