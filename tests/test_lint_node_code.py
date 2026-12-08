@@ -3779,10 +3779,14 @@ import ssl
 import certifi
 import httpx
 
+from ai.common.utils import no_cookies
+
 
 class IGlobal:
     def beginGlobal(self):
-        self.client = httpx.Client(trust_env=False, verify=ssl.create_default_context(cafile=certifi.where()))
+        self.client = httpx.Client(
+            trust_env=False, verify=ssl.create_default_context(cafile=certifi.where()), cookies=no_cookies()
+        )
 
     def endGlobal(self):
         self.client.close()
@@ -3796,10 +3800,10 @@ def test_a_clients_own_environment_and_roots_warn_and_are_not_counted(tmp_path):
     assert 'outbound-client' not in rules(node)
     LINT.lint_node(node, warnings)
     assert sorted((f.rule, f.line, f.message.split(' in node code')[0]) for f in warnings) == [
-        ('outbound-client', 10, 'certifi.where()'),
-        ('outbound-client', 10, 'ssl.create_default_context()'),
-        ('outbound-client', 10, 'trust_env='),
-        ('outbound-client', 10, 'verify='),
+        ('outbound-client', 13, 'certifi.where()'),
+        ('outbound-client', 13, 'ssl.create_default_context()'),
+        ('outbound-client', 13, 'trust_env='),
+        ('outbound-client', 13, 'verify='),
     ]
     assert all('ai.common.utils.outbound' in f.message for f in warnings)
 
