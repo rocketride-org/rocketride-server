@@ -43,10 +43,10 @@ A pipeline that uses the Cloud database nodes (`rocketride_sql`, `rocketride_vec
 2. Start an engine; see [self-hosting](/operate/self-hosting) and
    [Docker](/operate/self-hosting/docker).
 3. Point your client at it: set `ROCKETRIDE_URI`, and change or remove any `uri` your code passes to the client, which takes precedence over the variable.
-4. Set model keys and other credentials where your pipelines read them. Depending
-   on the node and the engine, that is the environment of the engine you run, a
-   value your client sends, or a connection you choose for the node in Settings >
-   Agent Connections.
+4. Add your model, store and database keys as connections in Settings > Agent
+   Connections on the new engine and choose them for the nodes that use them.
+   Any `${ROCKETRIDE_*}` values your pipelines reference come from the engine's
+   environment or from values your client sends.
 5. Copy out any data you kept in Cloud databases. [Export](/operate/cloud-databases#export) has the steps and limits (vector `get` reads at most 10,000 chunks of a document).
 
 ## What is not portable
