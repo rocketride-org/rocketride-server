@@ -1,0 +1,22 @@
+{
+	// Typechecks tests/ alongside the source it exercises. tsconfig.json stays
+	// over src/** alone: it is the program the `typecheck` script runs, which
+	// scripts/lib/uiAudit.js requires of every app. `types` names the root
+	// @types/node the tests need for node:test and node:assert.
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"types": [
+			"node"
+		]
+	},
+	"include": [
+		"src/**/*.ts",
+		"src/**/*.tsx",
+		"tests/**/*.ts",
+		"tests/**/*.tsx"
+	],
+	"exclude": [
+		"node_modules",
+		"dist"
+	]
+}

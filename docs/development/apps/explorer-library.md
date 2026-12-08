@@ -3,7 +3,8 @@
 `apps/shared/src/explorer` holds the layers a database explorer needs beside
 its own views: how it calls a node, where its saved connections live, how its
 sidebar and its document frames talk, what history it keeps, and how it
-speaks to a screen reader. SQL Explorer (`apps/sql-ui`) is the first user.
+speaks to a screen reader. SQL Explorer (`apps/sql-ui`) is the first user and
+Graph Explorer (`apps/graph-ui`) the second.
 Everything is a factory: an app passes its own names and creates **one
 instance per realm at module scope**, so the in-shell sidebar and frame share
 it. Apps import from the barrel, `shared/explorer`.
@@ -28,8 +29,8 @@ SQL passes its resolver's `directAddressFor` and `revivalFor`, with
 
 `createSavedConnectionsStore({ storePath, logPrefix, log, accept })` keeps the
 user's list in one server-store file per app (SQL:
-`.workspace/rocketride.sql.json`). Records extend `SavedConnectionBase`
-(`id`, `name`).
+`.workspace/rocketride.sql.json`, Graph: `.workspace/rocketride.graph.json`).
+Records extend `SavedConnectionBase` (`id`, `name`).
 
 - Only the **owner realm** (the one rendering the sidebar list) calls
   `load(client)`, which installs the writer. A failed read other than "file

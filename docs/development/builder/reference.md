@@ -56,6 +56,7 @@ Not all modules support all commands. Run `./builder --help` for the full list.
 | `docs` | Documentation site | build, check, clean, dev, export, serve, test |
 | `events-ui` | Event monitor application | build, clean, dev |
 | `explorer-ui` | File explorer application | build, clean |
+| `graph-ui` | Graph Explorer application | build, clean, dev |
 | `hash` | C++ filter fingerprinting document content, for deduplication | build |
 | `hello-ui` | RocketRide Hello — OSS landing application | build, clean, dev |
 | `indexer` | C++ filter building the inverted word index for full-text search | build |

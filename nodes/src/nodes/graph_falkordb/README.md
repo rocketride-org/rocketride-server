@@ -83,9 +83,10 @@ The direct query tool serializes graph nodes, relationships, paths, maps, lists,
 
 When the node starts, it publishes an `open-tool` status note naming
 `rocketride.graph` (Graph Explorer) once per control, so the running node
-shows an **Explore** button on the canvas. Graph Explorer is not installed
-yet: until it lands, the button opens a tab with no app behind it. A note
-that cannot be published is logged at debug level and does not stop the node.
+shows an **Explore** button on the canvas. The button opens the node in
+Graph Explorer (`apps/graph-ui`), which runs read-only Cypher on it through
+`read_query`. A note that cannot be published is logged at debug level and
+does not stop the node.
 
 ## Upstream docs
 

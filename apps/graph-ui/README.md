@@ -1,0 +1,69 @@
+# Graph Explorer
+
+Run read-only Cypher against your graph databases (Neo4j, FalkorDB and
+Apache AGE) right inside RocketRide, and read the rows that come back.
+
+Every query travels through a RocketRide graph node in one of your
+pipelines, so it reaches exactly the graph that node is configured for, with
+that node's permissions. If apps are new to you, read
+[Apps](../../docs/public/product/concepts/apps.md) first.
+
+Graph Explorer runs in the RocketRide shell and as a panel inside the
+RocketRide VS Code extension, with the same connection list in both.
+
+## Before you start
+
+- **A running graph node.** The nodes that run Cypher are
+  [`graph_neo4j`](../../nodes/src/nodes/graph_neo4j/README.md),
+  [`graph_falkordb`](../../nodes/src/nodes/graph_falkordb/README.md) and
+  [`rocketride_graph`](../../nodes/src/nodes/rocketride_graph/README.md)
+  (AGE), in a pipeline you can reach.
+- Queries go through the node's `read_query` tool, which is read-only
+  whatever the node's other settings say: writes, admin commands and
+  procedures the node does not list are refused with the node's own sentence.
+
+## Connections
+
+The sidebar carries your connection list. **New Connection** opens a page
+with a name field and a pipe picker that lists only the `graph` nodes of your
+pipes; choose a node with **Use**, then **Save**. Hovering a row offers edit
+and delete (delete asks once more inline); clicking it opens the connection.
+
+A connection is the node's pipe address and component id, nothing else: it
+holds no secret. The list is saved per user on the server you are connected
+to, in `.workspace/rocketride.graph.json`, so it is there after a reload and
+in every host. A pipe published again under a new address leaves its saved
+connections pointing at the old one; add the node again.
+
+There are no direct connections: the app never starts a pipeline of its own.
+
+## The Explore button
+
+A running Neo4j, FalkorDB or AGE node shows an **Explore** button on the
+canvas. It opens that node in Graph Explorer, bound to the running pipeline's
+address, with no saved connection behind it.
+
+## Running a query
+
+Opening a connection first asks the node for its `dialect`:
+
+- A Neo4j, FalkorDB or AGE node gets a query box. **Run** (or Ctrl/Cmd+Enter)
+  sends the text to `read_query` on the client of the document you are in,
+  and the rows show as a plain table. A node or relationship cell is shown
+  as the reference the node returns (`{"kind":"node","id":"…"}`).
+- A refused or failed query shows the node's sentence as an error.
+- A result is cut at the node's caps: 250 rows unless the node sets a lower
+  one, and 5,000 distinct nodes or relationships. A cut result says which cap
+  cut it.
+- A graph node that runs no Cypher (`graph_arango`, `graph_hydradb`, or any
+  node whose `dialect` is something else) says it does not speak Cypher, and
+  offers nothing to run.
+- A node whose `dialect` call fails for any other reason (a timeout, a
+  stopped pipeline) shows that error, as a node that cannot be reached. A
+  node without the `dialect` tool whose `get_schema` then fails (its
+  database is down) shows the `get_schema` error the same way.
+
+## Not here yet
+
+A graph canvas, the Cypher editor and completion, query history, saved
+queries and styles, tabs, export and a write console are later work.
