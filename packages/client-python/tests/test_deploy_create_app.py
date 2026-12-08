@@ -26,6 +26,7 @@
 import io
 import json
 import os
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -379,6 +380,8 @@ def test_pack_carries_an_npmrc_without_a_credential(tmp_path, content):
     with zipfile.ZipFile(io.BytesIO(packed.data)) as archive:
         assert 'apps/clock/.npmrc' in archive.namelist()
     assert not any(c.id == 'env-files' for c in _app_pack.verify_app_source(str(tmp_path), 'apps/clock').checks)
+
+
 # ---------------------------------------------------------------------------
 # Containment: nothing outside the workspace is packed, however it is reached
 # ---------------------------------------------------------------------------
@@ -397,11 +400,29 @@ def _secret_outside(tmp_path):
 
 
 def _link(target, where):
-    """A symlink, or a skip: creating one needs a privilege this process may not have."""
+    """Point where at target, by whatever means this process is allowed to use.
+
+    A directory SYMLINK needs SeCreateSymbolicLinkPrivilege on Windows, which a test process
+    usually does not hold -- the first version of these tests asked for one and skipped, so they
+    reported success while reading nothing. A JUNCTION needs no privilege, and it is the better
+    subject anyway: os.path.islink() answers **False** for one, so the walk's own
+    is-this-a-link check never saw a junction at all, while realpath resolves straight
+    through it. It is exactly the reparse point a containment check has to be asked of rather
+    than inferred.
+    """
+    target, where = str(target), str(where)
+    if os.path.isdir(target):
+        made = subprocess.run(['cmd', '/c', 'mklink', '/J', where, target], capture_output=True, text=True, check=False)
+        if made.returncode == 0:
+            return
+        if os.name != 'nt':
+            os.symlink(target, where)
+            return
+        pytest.skip(f'neither a junction nor a symlink could be made: {made.stderr.strip()}')
     try:
-        os.symlink(str(target), str(where))
+        os.symlink(target, where)
     except (OSError, NotImplementedError, AttributeError):
-        pytest.skip('symlinks are not available to this process')
+        pytest.skip('a file symlink is not available to this process')
 
 
 def _zip_bytes(packed):
@@ -431,12 +452,14 @@ def test_an_include_entry_that_leads_outside_the_workspace_is_refused(tmp_path):
     assert report.ok is False, 'verify called an app ready to deploy whose include leaves the workspace'
 
 
-def test_a_file_inside_the_app_that_links_outside_is_not_packed(tmp_path):
+def test_a_file_inside_the_app_that_symlinks_outside_is_not_packed(tmp_path):
     """Its bytes are not in the archive -- asserted on the archive, not on a file list."""
     workspace = tmp_path / 'ws'
     workspace.mkdir()
     _, secret = _secret_outside(tmp_path)
     folder = _write_app(str(workspace), {'id': 'clock', 'name': 'Clock'})
+    # A single file, so this one needs a real symlink and skips without the privilege; the
+    # directory case below runs everywhere and covers the same escape.
     _link(secret, Path(folder) / 'src' / 'key.txt')
 
     packed = _app_pack.pack_app_source(str(workspace), 'apps/clock')
