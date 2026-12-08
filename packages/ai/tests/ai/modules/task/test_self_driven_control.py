@@ -41,7 +41,9 @@ import pytest
 
 from ai.account.models import AccountInfo
 from ai.modules.task.commands.cmd_data import DataCommands
+from ai.modules.task import task_engine
 from ai.modules.task.task_control import DeploymentRef
+from ai.modules.task.task_server import TaskServer
 
 from . import test_task_engine_sharing as sharing
 from .test_task_engine_sharing import ADDRESS, _crash, _data_conn, _pipeline, _resolve, _server, _start
@@ -196,6 +198,27 @@ async def test_a_data_open_by_a_listeners_address_is_refused_for_a_data_only_mem
 
     assert list(ts._task_control) == []
     assert ts._engines == {}
+
+
+@pytest.mark.parametrize(('provider', 'drives_itself'), [('webhook', False), (LISTENER, True), (SCAN, True)])
+def test_a_stored_config_the_schema_no_longer_accepts_does_not_change_the_kind_of_source(
+    catalog, sources, monkeypatch, provider, drives_itself
+):
+    """An older artifact can hold a key its node's schema dropped: the kind is the service's, read without it."""
+
+    def refuse(provider_name, config):
+        raise ValueError(f'{provider_name}: profile is not a property of this node')
+
+    monkeypatch.setattr(task_engine, 'resolve_node_config', refuse)
+    components = [{'id': 'src_1', 'provider': provider, 'config': {'profile': 'default'}}]
+
+    assert TaskServer._drives_itself(components, 'src_1') is drives_itself
+
+
+def test_an_unknown_provider_or_a_missing_source_counts_as_driving_itself(catalog):
+    """Where the kind cannot be read, the start asks the stricter permission."""
+    assert TaskServer._drives_itself([{'id': 'src_1', 'provider': 'no_such_node', 'config': {}}], 'src_1') is True
+    assert TaskServer._drives_itself([], 'src_1') is True
 
 
 # ==== Waking a dormant run =====================================================

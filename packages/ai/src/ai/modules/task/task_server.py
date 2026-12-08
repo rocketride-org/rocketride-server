@@ -171,6 +171,7 @@ from .task_engine import (
     TaskEngine,
     _is_saas_engine,
     component_facts,
+    provider_source_kind,
     hosted_pipeline_args_refusal,
     hosted_refusal,
 )
@@ -2538,12 +2539,16 @@ class TaskServer(DAPBase):
         """
         Whether an artifact's entry source drives itself (a listener or a scan), read as its engine will read it.
 
-        The kind is the one the engine's shape is keyed by (``component_facts``,
-        through ``interfaces.source_kind``: a service that declares no
-        ``sourceKind`` is a scan). A source whose kind cannot be read here
-        (an unknown provider, a provider named through a variable that only
-        the start resolves) counts as one that drives itself: the start's
-        permission is then the stricter one, never the looser.
+        The kind is the one the engine's shape is keyed by
+        (``provider_source_kind``, through ``interfaces.source_kind``: a
+        service that declares no ``sourceKind`` is a scan). It is read from
+        the provider's service alone, never by resolving the stored config: a
+        config the schema no longer accepts (a legacy key an older artifact
+        still holds) does not turn a request source into a self-driven one.
+        A source whose kind cannot be read here (an unknown provider, a
+        provider named through a variable that only the start resolves)
+        counts as one that drives itself: the start's permission is then the
+        stricter one, never the looser.
 
         Args:
             components: The artifact's components.
@@ -2556,7 +2561,7 @@ class TaskServer(DAPBase):
         if component is None:
             return True
         try:
-            _config, kind = component_facts(str(component.get('provider') or ''), component.get('config') or {})
+            kind = provider_source_kind(str(component.get('provider') or ''))
         except Exception:
             return True
         return kind != CONST_REQUEST_SOURCE_KIND

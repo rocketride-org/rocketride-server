@@ -1561,16 +1561,36 @@ def component_facts(provider: str, stored: Dict[str, Any]) -> Tuple[Dict[str, An
             keyed is refused at start (``TaskServer._engine_shape``), never
             run under a private key over its raw config.
     """
-    from rocketlib import getServiceDefinition
-
     # Step 1: the config as the node's schema resolves it (refuses an unknown
     # node or a config outside its schema before anything else is read)
     config = resolve_node_config(provider, stored).to_dict()
 
     # Step 2: the kind the service declares, read by the same rule the
     # schedule refusal reads, so the two never disagree on a source
+    return config, provider_source_kind(provider)
+
+
+def provider_source_kind(provider: str) -> str:
+    """
+    The source kind a provider's service declares, read from the catalog alone.
+
+    The kind belongs to the service, never to a component's config, so it is
+    read without resolving one: a stored config the schema no longer accepts
+    does not change what kind of source the provider is. Read by the rule
+    component_facts keys an engine by (interfaces.source_kind); a
+    service that declares none, or a provider the catalog does not know, is a
+    scan.
+
+    Args:
+        provider: The component's provider.
+
+    Returns:
+        The declared source kind.
+    """
+    from rocketlib import getServiceDefinition
+
     service = getServiceDefinition(provider) or node_store.served(provider) or {}
-    return config, source_kind(service)
+    return source_kind(service)
 
 
 # ==== The presenting connection =============================================
