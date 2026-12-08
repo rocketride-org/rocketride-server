@@ -401,6 +401,9 @@ OUTBOUND_ADVICE = (
     "so the operator's outbound proxy and CA bundle apply"
 )
 
+#: The helper whose answer a client is given as ``**httpx_kwargs(...)``: it always carries trust_env=False.
+OUTBOUND_HELPERS = {'httpx_kwargs', 'outbound.httpx_kwargs'}
+
 #: Rules whose findings are printed and not yet counted: a run with only these exits 0.
 WARN_RULES = frozenset({'outbound-client'})
 
@@ -557,6 +560,16 @@ def call_name(node: ast.AST) -> Optional[str]:
         return func.id
     if isinstance(func, ast.Attribute):
         return func.attr
+    return None
+
+
+def dotted_name(node: ast.AST) -> Optional[str]:
+    """The name an expression spells, dots included (``certifi.where`` for ``certifi.where``); None for any other."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = dotted_name(node.value)
+        return f'{base}.{node.attr}' if base else None
     return None
 
 
@@ -1931,7 +1944,7 @@ class FileLint:
         for node in ast.walk(self.tree):
             if not isinstance(node, ast.Call):
                 continue
-            name = call_name(node.func)
+            name = dotted_name(node.func)
             if name in OUTBOUND_ROOT_CALLS:
                 self.add('outbound-client', node, f'{name}() in node code: {OUTBOUND_ADVICE}')
                 continue
@@ -2124,6 +2137,19 @@ class FileLint:
             """The value of ``name`` in the call, or None."""
             return next((k.value for k in call.keywords if k.arg == name), None)
 
+        def takes_outbound(call: ast.Call) -> bool:
+            """
+            Whether the call is given ``**httpx_kwargs(...)`` (ai.common.utils.outbound).
+
+            That helper always answers ``trust_env=False``, with the operator's
+            proxy and roots when set, so a client built with it reads nothing
+            from the environment.
+            """
+            return any(
+                k.arg is None and isinstance(k.value, ast.Call) and dotted_name(k.value.func) in OUTBOUND_HELPERS
+                for k in call.keywords
+            )
+
         def mentions(expr, names) -> bool:
             """Whether the expression names one of ``names`` anywhere inside it."""
             if expr is None:
@@ -2292,7 +2318,7 @@ class FileLint:
             """Read one client-building call against both rules."""
             if kind == 'httpx':
                 trust = argument(sub, 'trust_env')
-                if not (isinstance(trust, ast.Constant) and trust.value is False):
+                if not (isinstance(trust, ast.Constant) and trust.value is False) and not takes_outbound(sub):
                     self.add(
                         'http-client',
                         sub,

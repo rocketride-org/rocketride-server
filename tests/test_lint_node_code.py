@@ -3809,3 +3809,37 @@ def test_a_run_with_only_warnings_passes_and_says_them(tmp_path, monkeypatch, ca
     out = capsys.readouterr().out
     assert ended.value.code == 0
     assert out.count('warning: ') == 4 and '0 finding(s), 4 warning(s)' in out
+
+
+def test_a_client_given_the_outbound_helpers_settings_reads_no_environment(tmp_path):
+    """httpx_kwargs() always carries trust_env=False: a client built with it passes http-client and warns of nothing."""
+    source = """
+import httpx
+
+from ai.common.utils import no_cookies
+from ai.common.utils.outbound import httpx_kwargs
+
+
+class IGlobal:
+    def beginGlobal(self):
+        self.client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
+        self.other = httpx.AsyncClient(**httpx_kwargs(system_store=True), cookies=no_cookies())
+"""
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    warnings = []
+    assert LINT.lint_node(node, warnings) == [] and warnings == []
+
+
+def test_a_client_given_some_other_mapping_still_needs_trust_env_false(tmp_path):
+    source = """
+import httpx
+
+from ai.common.utils import no_cookies
+
+
+class IGlobal:
+    def beginGlobal(self):
+        self.client = httpx.Client(**self.settings(), cookies=no_cookies())
+"""
+    node = write_node(tmp_path, {'IGlobal.py': source})
+    assert rules(node) == ['http-client']
