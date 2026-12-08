@@ -208,9 +208,13 @@ class Player(AudioReader):
         """
         Stop audio stream and ensure all buffered audio is played.
         """
-        # Stop parent processing
-        super().stop()
+        # Stop parent processing; a failed or stalled decode still frees the device
+        try:
+            super().stop()
+        finally:
+            self._stop_stream()
 
+    def _stop_stream(self):
         # Once the stream is gone nothing drains the queue, so _playback_finished
         # can never flip and waiting below could only burn STOP_TIMEOUT. Reached by
         # a duplicate END, and by any stop() following a timed-out one, which leaves
@@ -245,6 +249,10 @@ class Player(AudioReader):
                     timed_out = True
                     break
                 time.sleep(0.1)  # Wait 100ms
+        else:
+            # The callback waits on the empty queue; the sentinel lets it return,
+            # since stopping the stream waits for the callback (ALSA joins its thread)
+            self._play_queue.put_nowait(None)
 
         # Stop the audio stream if it exists
         if self._stream:
