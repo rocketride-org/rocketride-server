@@ -261,14 +261,18 @@ Change a type, or convert a node onto a new one, in one pass over:
    the same type. `nodes/src/nodes/core/services.credentials.json` still holds the
    form of a type no node declares yet; a node's form replaces it.
 2. `packages/ai/tests/ai/egress/credential_types.json`: the engine-resolved
-   snapshot (sorted keys, fields expanded, an engine-added `region` field after
-   the type's own); `packages/ai/tests/rocketlib/test_credential_types.py`
-   compares it with the engine.
-3. `packages/ai/tests/ai/egress/test_credential_types.py`: the types' fields,
-   regions, host templates and custom origins as the server reads them.
+   snapshot (sorted keys, fields expanded; a type still in the shared file that
+   lists regions gets an engine-added `region` field after its own fields);
+   `packages/ai/tests/rocketlib/test_credential_types.py` compares it with the
+   engine.
+3. `packages/ai/tests/ai/egress/test_credential_types.py`: the forms as the
+   server reads them: fields, secret and required fields, `oneOf` groups, the
+   trim, and whether the type has scopes.
 4. `packages/server/engine-lib/test/store/tests/services.cpp`: the engine's
-   credential-type sections (named lists, region checks, the API-key tool table).
-   This is C++: the gate rebuilds compile-tests for it.
+   credential-type sections (a type answers its form's members only, merged
+   forms and their `oneOf` groups, a form's own rules, a shared type's regions,
+   a call's custom service). This is C++: the gate rebuilds compile-tests for
+   it.
 5. `tools/sync_models/src/sync_models.config.json` and
    `tools/sync_models/test/test_new_providers.py`: a node on a connection takes
    no `apikey` or endpoint from `extra_profile_fields`.
