@@ -731,41 +731,41 @@ def _render_requests(gateway):
 def test_render_sends_the_first_pages_version_with_every_later_page(gateway):
     gateway.answer(
         'gw.vec.render',
-        {'text': 'abc', 'offset': 0, 'total': 8, 'next': 3, 'version': '17.3'},
-        {'text': 'def', 'offset': 3, 'total': 8, 'next': 6, 'version': '17.3'},
-        {'text': 'gh', 'offset': 6, 'total': 8, 'next': None, 'version': '17.3'},
+        {'text': 'abc', 'offset': 0, 'total': 8, 'next': 3, 'version': '17.3.42'},
+        {'text': 'def', 'offset': 3, 'total': 8, 'next': 6, 'version': '17.3.42'},
+        {'text': 'gh', 'offset': 6, 'total': 8, 'next': None, 'version': '17.3.42'},
     )
     assert NodeVector('cid').render('docs', 'a') == 'abcdefgh'
     # The first page asks with no version at all (not a null): a server that knows none reads it as before
-    assert _render_requests(gateway) == [(0, None, False), (3, '17.3', True), (6, '17.3', True)]
+    assert _render_requests(gateway) == [(0, None, False), (3, '17.3.42', True), (6, '17.3.42', True)]
 
 
 def test_render_reads_again_from_the_first_page_when_the_object_changed(gateway):
     gateway.answer(
         'gw.vec.render',
-        {'text': 'abc', 'offset': 0, 'total': 6, 'next': 3, 'version': '17.3'},
+        {'text': 'abc', 'offset': 0, 'total': 6, 'next': 3, 'version': '17.3.42'},
         _changed(),
-        {'text': 'XYZ', 'offset': 0, 'total': 9, 'next': 3, 'version': '20.3'},
-        {'text': 'def', 'offset': 3, 'total': 9, 'next': 6, 'version': '20.3'},
-        {'text': 'ghi', 'offset': 6, 'total': 9, 'next': None, 'version': '20.3'},
+        {'text': 'XYZ', 'offset': 0, 'total': 9, 'next': 3, 'version': '20.3.57'},
+        {'text': 'def', 'offset': 3, 'total': 9, 'next': 6, 'version': '20.3.57'},
+        {'text': 'ghi', 'offset': 6, 'total': 9, 'next': None, 'version': '20.3.57'},
     )
     # The new document whole, never the old one's first page joined to it
     assert NodeVector('cid').render('docs', 'a') == 'XYZdefghi'
     assert _render_requests(gateway) == [
         (0, None, False),
-        (3, '17.3', True),
+        (3, '17.3.42', True),
         (0, None, False),
-        (3, '20.3', True),
-        (6, '20.3', True),
+        (3, '20.3.57', True),
+        (6, '20.3.57', True),
     ]
 
 
 def test_render_gives_up_after_three_reads_that_each_saw_the_object_change(gateway):
-    for version in ('1.1', '2.1', '3.1'):
+    for version in ('1.1.1', '2.1.2', '3.1.3'):
         gateway.answer('gw.vec.render', {'text': 'abc', 'offset': 0, 'total': 6, 'next': 3, 'version': version})
         gateway.answer('gw.vec.render', _changed())
     # A fourth read would have succeeded: it is never asked for
-    gateway.answer('gw.vec.render', {'text': 'abcdef', 'offset': 0, 'total': 6, 'next': None, 'version': '4.1'})
+    gateway.answer('gw.vec.render', {'text': 'abcdef', 'offset': 0, 'total': 6, 'next': None, 'version': '4.1.4'})
     with pytest.raises(DoorRefused) as refused:
         NodeVector('cid').render('docs', 'obj-7')
     words = str(refused.value)
@@ -778,8 +778,8 @@ def test_render_raises_any_other_refusal_of_a_later_page_at_once(gateway):
     # The mutation pair: only the changed kind reads again
     gateway.answer(
         'gw.vec.render',
-        {'text': 'abc', 'offset': 0, 'total': 6, 'next': 3, 'version': '1.1'},
-        DoorRefused('render: version must be two whole numbers joined by a dot'),
+        {'text': 'abc', 'offset': 0, 'total': 6, 'next': 3, 'version': '1.1.1'},
+        DoorRefused('render: version must be three whole numbers joined by dots'),
     )
     with pytest.raises(DoorRefused, match='whole numbers'):
         NodeVector('cid').render('docs', 'a')

@@ -203,12 +203,16 @@ RENDER_WINDOW = 32 * 1024 * 1024
 #: The most characters (Unicode code points) one ``render`` page holds: at most 4 MB of UTF-8.
 RENDER_PAGE_CHARS = 1_000_000
 
-#: A ``render`` version as a request may carry it: the object's highest row id and its row count, each in ASCII
-#: digits (at most 20: a 64-bit integer), joined by a dot. Matched whole (``fullmatch``), so its length is bounded.
-RENDER_VERSION = re.compile(r'[0-9]{1,20}\.[0-9]{1,20}')
+#: A ``render`` version as a request may carry it: the object's highest row id, its row count and the sum of its
+#: row ids, in ASCII digits joined by dots, matched whole (``fullmatch``) so its length is bounded. The highest id
+#: and the count are 64-bit integers: at most 19 digits. The sum is at most the count times the highest id, below
+#: 2**126, which is 38 digits: PostgreSQL's SUM of a bigint is a numeric, which never overflows, and SQLite's SUM
+#: of integers fails the statement with "integer overflow" rather than wrap (a sum past 2**63 - 1 is never
+#: answered there). The sum's bound is 40 digits, past the largest value either can answer.
+RENDER_VERSION = re.compile(r'[0-9]{1,19}\.[0-9]{1,19}\.[0-9]{1,40}')
 
 #: The version of an object with no rows (an absent collection holds none).
-EMPTY_RENDER_VERSION = '0.0'
+EMPTY_RENDER_VERSION = '0.0.0'
 
 #: The kind of the refusal of a ``render`` page whose object changed since the version the request carries.
 KIND_DOCUMENT_CHANGED = 'document_changed'
@@ -355,21 +359,23 @@ PG_SQL = {
     # length, where its text ends in the whole and the whole's length; only the chunks a page [offset, end) covers,
     # with their content, and the last chunk (its content NULL unless covered), in chunkId order, so a page reads
     # what it needs. render_document stays as rocketride_vector wrote it, unused by the door.
-    # Every row also carries the object's version, of this same snapshot: the highest id and the count of the rows
-    # it reads (all of them, before one per chunkId is kept). Rows are never edited in place and ids never reused,
-    # so any replace, append or delete changes one or the other. If anything ever edits a chunk's content in place,
-    # the version needs an updated-at column as well.
+    # Every row also carries the object's version, of this same snapshot: the highest id, the count and the sum of
+    # the ids of the rows it reads (all of them, before one per chunkId is kept). Rows are never edited in place and
+    # ids never reused, so any change of the rows changes the set of ids, and with it the sum. The highest id and
+    # the count alone are not enough: an id is taken at INSERT, not at COMMIT, so a replace that commits after
+    # another writer's append (which took higher ids) can leave both as they were while the text changed. If
+    # anything ever edits a chunk's content in place, the version needs an updated-at column as well.
     'render_page': (
         'SELECT w.chunkId AS chunk_id, w.len AS len, w.pos_end AS pos_end, w.total AS total, '
         'CASE WHEN w.pos_end > %s AND w.pos_end - w.len < %s '
         'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content, '
-        'w.max_id AS max_id, w.n_rows AS n_rows '
-        'FROM (SELECT id, chunkId, len, max_id, n_rows, '
+        'w.max_id AS max_id, w.n_rows AS n_rows, w.sum_id AS sum_id '
+        'FROM (SELECT id, chunkId, len, max_id, n_rows, sum_id, '
         'SUM(len) OVER (ORDER BY chunkId ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS pos_end, '
         'SUM(len) OVER () AS total '
         'FROM (SELECT id, chunkId, COALESCE(char_length(content), 0) AS len, '
         'ROW_NUMBER() OVER (PARTITION BY chunkId ORDER BY id DESC) AS rn, '
-        'MAX(id) OVER () AS max_id, COUNT(*) OVER () AS n_rows '
+        'MAX(id) OVER () AS max_id, COUNT(*) OVER () AS n_rows, SUM(id) OVER () AS sum_id '
         'FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS latest '
         'WHERE rn = 1) AS w '
         'WHERE (w.pos_end > %s AND w.pos_end - w.len < %s) OR w.pos_end = w.total ORDER BY w.chunkId'
@@ -456,13 +462,13 @@ SQLITE_SQL = {
         'SELECT w.chunkId AS chunk_id, w.len AS len, w.pos_end AS pos_end, w.total AS total, '
         'CASE WHEN w.pos_end > ? AND w.pos_end - w.len < ? '
         'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content, '
-        'w.max_id AS max_id, w.n_rows AS n_rows '
-        'FROM (SELECT id, chunkId, len, max_id, n_rows, '
+        'w.max_id AS max_id, w.n_rows AS n_rows, w.sum_id AS sum_id '
+        'FROM (SELECT id, chunkId, len, max_id, n_rows, sum_id, '
         'SUM(len) OVER (ORDER BY chunkId ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS pos_end, '
         'SUM(len) OVER () AS total '
         'FROM (SELECT id, chunkId, COALESCE(rr_length(content), 0) AS len, '
         'ROW_NUMBER() OVER (PARTITION BY chunkId ORDER BY id DESC) AS rn, '
-        'MAX(id) OVER () AS max_id, COUNT(*) OVER () AS n_rows '
+        'MAX(id) OVER () AS max_id, COUNT(*) OVER () AS n_rows, SUM(id) OVER () AS sum_id '
         'FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) AS latest '
         'WHERE rn = 1) AS w '
         'WHERE (w.pos_end > ? AND w.pos_end - w.len < ?) OR w.pos_end = w.total ORDER BY w.chunkId'
@@ -709,7 +715,7 @@ def _render_version(args: Dict[str, Any]) -> Optional[str]:
     if value is None:
         return None
     if not isinstance(value, str) or not RENDER_VERSION.fullmatch(value):
-        raise ValueError('version must be the version a render page answered: two whole numbers joined by a dot')
+        raise ValueError('version must be the version a render page answered: three whole numbers joined by dots')
     return value
 
 
@@ -1309,8 +1315,8 @@ _PATHS_SHAPE = _Shape(('parent', 'objectId'))
 #: the first and the last covered chunk can be large (an uncovered chunk's content is NULL). Each row is held to
 #: the cap alone: a covered chunk over it arrives as NULLs and the flag and is refused, so what a page receives is
 #: at most two rows of the cap and its own few MB; and a page past many small chunks is never cut by a running
-#: total. ``max_id`` and ``n_rows`` are the object's version, the same on every row.
-_RENDER_SHAPE = _Shape(('chunk_id', 'len', 'pos_end', 'total', 'content', 'max_id', 'n_rows'), running=False)
+#: total. ``max_id``, ``n_rows`` and ``sum_id`` are the object's version, the same on every row.
+_RENDER_SHAPE = _Shape(('chunk_id', 'len', 'pos_end', 'total', 'content', 'max_id', 'n_rows', 'sum_id'), running=False)
 
 
 def _guard_suffix() -> str:
@@ -1878,9 +1884,9 @@ class _Store:
         chunk that fills the page: a page reads its own chunks' content and
         no other.
 
-        The version is the rows' own, ``"<highest id>.<row count>"`` of the
-        rows the statement reads, of the same snapshot as the text; an object
-        with no rows is :data:`EMPTY_RENDER_VERSION`.
+        The version is the rows' own, ``"<highest id>.<row count>.<sum of
+        ids>"`` of the rows the statement reads, of the same snapshot as the
+        text; an object with no rows is :data:`EMPTY_RENDER_VERSION`.
 
         Args:
             cur: The operation's cursor.
@@ -1901,7 +1907,8 @@ class _Store:
         with closing(self.stream(cur, statement, params, _Budget(count_rows=False), _RENDER_SHAPE)) as chunks:
             for chunk in chunks:
                 total = int(chunk['total'] or 0)
-                version = f'{int(chunk["max_id"] or 0)}.{int(chunk["n_rows"] or 0)}'
+                # PostgreSQL's sum is a numeric (a Decimal here): int() keeps every digit
+                version = f'{int(chunk["max_id"] or 0)}.{int(chunk["n_rows"] or 0)}.{int(chunk["sum_id"] or 0)}'
                 if offset >= total:
                     break
                 ends = int(chunk['pos_end'] or 0)
@@ -3016,7 +3023,8 @@ class VectorBackend:
     rollback     -                                                     {inTransaction: false}
     ===========  ====================================================  =============================================
 
-    A ``render`` page answers the object's ``version``; a page asked with a
+    A ``render`` page answers the object's ``version``, an opaque string
+    (``"<maxId>.<count>.<sumId>"`` of its rows); a page asked with a
     ``version`` that is no longer the object's is refused with the kind
     ``document_changed`` and no text (:class:`DocumentChanged`), so a reader
     of many pages never joins two versions of one object.
