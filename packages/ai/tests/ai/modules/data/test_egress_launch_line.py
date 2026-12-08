@@ -84,6 +84,8 @@ def test_the_launch_lines_section_gives_the_gateway_and_no_file_is_needed(monkey
     gateway = _node_gateway(['node.py', str(tmp_path / 'gone.json'), '--data_port=5'])
 
     assert isinstance(gateway, NodeGateway)
+    # The gateway holds the line's own token, the one the engine read from its stdin
+    assert gateway._endpoints.token == TOKEN
 
 
 def test_the_launch_lines_section_wins_over_the_files_addresses(monkeypatch, task_file):
@@ -101,6 +103,7 @@ def test_the_launch_lines_section_wins_over_the_files_addresses(monkeypatch, tas
     gateway = _node_gateway(['node.py', task_file(egress=ADDRESSES, launchLine=1)])
 
     assert isinstance(gateway, NodeGateway) and warned == []
+    assert gateway._endpoints.token == TOKEN
 
 
 def test_a_file_that_expects_a_line_the_engine_does_not_hold_gives_no_gateway_quietly(monkeypatch, task_file):
