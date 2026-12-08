@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Unpublish, team deletion and org deletion release held runs in EVERY server process (R388).
+"""Unpublish, team deletion and org deletion release held runs in EVERY server process.
 
 Each release runs in the process that handled it, then is published on the
 server bus; every other process's task server hears it and releases the

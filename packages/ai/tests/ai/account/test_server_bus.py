@@ -123,7 +123,7 @@ def test_a_valid_message_passes_the_check():
     assert check_message(TOPIC_EGRESS_FORGET_ROW, {'row_id': 'r' * CONST_SERVER_BUS_MAX_FIELD_LENGTH}, SENDER) is None
 
 
-#: One valid payload of each hold-release topic (R388).
+#: One valid payload of each hold-release topic.
 RELEASES = [
     pytest.param(
         TOPIC_HOLDS_RELEASE_DEPLOYMENT,

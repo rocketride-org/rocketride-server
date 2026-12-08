@@ -71,10 +71,10 @@ in-process backend has no gap and never calls it.
 
 Adding a topic is one row in ``TOPICS`` (its name and its fields' bounds)
 and one subscriber where the change is applied. The three ``holds.*``
-topics (R388) carry an unpublish, a team's deletion and an org's deletion
+topics carry an unpublish, a team's deletion and an org's deletion
 to every process, so each releases the runs it holds of them
 (``TaskServer.subscribe_server_bus``); ``deploy_events`` publishes them. The
-Stripe webhook broadcast and the permission-change publication (R24) are
+Stripe webhook broadcast and the permission-change publication are
 the expected next topics.
 """
 
@@ -101,16 +101,16 @@ from ai.constants import (
 #: bus's one topic, which its backends and their tests carry.
 TOPIC_EGRESS_FORGET_ROW = 'egress.forget_row'
 
-#: A deployment was disabled or removed (R388): every process releases the holds of the runs
+#: A deployment was disabled or removed: every process releases the holds of the runs
 #: resolved through it. Payload: ``{'org_id': <its org>, 'team_id': <its audience, the wire's
 #: teamId: '=user/<uid>', '=team/<tid>', '=org/<oid>' or '@public'>, 'project_id': <its pipeline>}``.
 TOPIC_HOLDS_RELEASE_DEPLOYMENT = 'holds.release_deployment'
 
-#: A team was deleted (R388): every process releases the holds of the team's runs, of every
+#: A team was deleted: every process releases the holds of the team's runs, of every
 #: rung. Payload: ``{'org_id': <the team's org>, 'team_id': <the team's id>}``.
 TOPIC_HOLDS_RELEASE_TEAM = 'holds.release_team'
 
-#: An organization was deleted (R388): every process releases the holds of the org's runs, of
+#: An organization was deleted: every process releases the holds of the org's runs, of
 #: every rung. Payload: ``{'org_id': <the org's id>}``.
 TOPIC_HOLDS_RELEASE_ORG = 'holds.release_org'
 

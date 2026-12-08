@@ -788,7 +788,7 @@ def _boot(monkeypatch, load):
             events.append('module')
             # The task module leaves its server on app.state, as the real one
             # does; the boot subscribes it to the server bus's hold releases
-            # after init_account (R388), which is nothing to these tests
+            # after init_account, which is nothing to these tests
             if module == 'task':
                 self.app.state.task = SimpleNamespace(subscribe_server_bus=lambda: None)
 

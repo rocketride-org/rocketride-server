@@ -138,7 +138,7 @@ _NO_SERVER_SENDER = uuid.uuid4().hex
 
 
 async def _publish_release(server: Any, topic: str, payload: Dict[str, str], what: str) -> None:
-    """Tell every other server process to release what this one just released (R388).
+    """Tell every other server process to release what this one just released.
 
     The local release has already run: this only carries it on the server
     bus. ``publish`` may block for a network round trip, so it runs on a
@@ -182,7 +182,7 @@ async def release_deployment_holds(server: Any, org_id: str, team_id: str, proje
     change that triggered it, like every deploy event.
 
     This process releases first; then the release is published on the
-    server bus (``TOPIC_HOLDS_RELEASE_DEPLOYMENT``, R388), so every other
+    server bus (``TOPIC_HOLDS_RELEASE_DEPLOYMENT``), so every other
     process of the server releases the runs it holds of the deployment too,
     each on its own time: this call does not wait for them. Published even
     when the local release failed, since the other processes' runs are
@@ -210,7 +210,7 @@ async def release_deployment_holds(server: Any, org_id: str, team_id: str, proje
 
 
 async def release_team_holds(server: Any, org_id: str, team_id: str) -> None:
-    """After a team's deletion has committed: release the holds of the team's runs, of every rung, in every server process (R388).
+    """After a team's deletion has committed: release the holds of the team's runs, of every rung, in every server process.
 
     The SaaS account's ``delete_team`` calls it once the delete has
     committed (never before: a rolled-back delete releases nothing), after
@@ -240,7 +240,7 @@ async def release_team_holds(server: Any, org_id: str, team_id: str) -> None:
 
 
 async def release_org_holds(server: Any, org_id: str) -> None:
-    """After an org's deletion has committed: release the holds of the org's runs, of every rung, in every server process (R388).
+    """After an org's deletion has committed: release the holds of the org's runs, of every rung, in every server process.
 
     The SaaS account's ``delete_organization`` calls it once the delete has
     committed, after it released the org's deployments. This process

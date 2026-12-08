@@ -340,7 +340,7 @@ async def run(config: Dict[str, Any] = None) -> None:
 
     await account.init_account(server)
 
-    # The hold releases of the other server processes (R388), on the bus
+    # The hold releases of the other server processes, on the bus
     # init_account just installed (SaaS's Redis one; OSS keeps the in-process
     # bus), before any command is served
     server.app.state.task.subscribe_server_bus()

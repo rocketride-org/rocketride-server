@@ -520,12 +520,12 @@ def _require_valid_placeholders(pipeline: Dict[str, Any]) -> None:
         )
 
 
-#: The kinds of scope a deletion releases (R388): a team's runs and an org's runs.
+#: The kinds of scope a deletion releases: a team's runs and an org's runs.
 SCOPE_TEAM = 'team'
 SCOPE_ORG = 'org'
 
 #: The ``reason`` a run's end and its ``TASK_ENGINE_UNAVAILABLE`` carry when a
-#: team or org it belongs to was deleted (R388); an unpublish's is 'unpublished'.
+#: team or org it belongs to was deleted; an unpublish's is 'unpublished'.
 CONST_DELETED_REASON = 'deleted'
 
 
@@ -547,7 +547,7 @@ def _revoked_cause(reason: str, address: str) -> str:
 
 def control_scopes(control: TaskControl) -> Set[Tuple[str, str]]:
     """
-    The teams and orgs a control's run belongs to: what a team's or an org's deletion takes from it (R388).
+    The teams and orgs a control's run belongs to: what a team's or an org's deletion takes from it.
 
     A run is a team's when the team is its ledger team (``teamId``: the team
     owning a team-rung run, the team a member's run is billed to), the team
@@ -703,7 +703,7 @@ class ControlRegistry(MutableMapping):
 
     def deployments(self) -> List[DeploymentRef]:
         """
-        Every deployment some registered control resolved through (the gap re-check's list, R388).
+        Every deployment some registered control resolved through (the gap re-check's list).
 
         Returns:
             Those deployments, a snapshot of the deployment index's keys.
@@ -712,7 +712,7 @@ class ControlRegistry(MutableMapping):
 
     def for_scope(self, scope: Tuple[str, str]) -> List[TaskControl]:
         """
-        The controls whose run belongs to a team or an org (``control_scopes``): a deletion's targets (R388).
+        The controls whose run belongs to a team or an org (``control_scopes``): a deletion's targets.
 
         The one walk of the registry: a team or an org is deleted once in its
         life, and an index kept for it would cost every register and forget.
@@ -902,9 +902,9 @@ class TaskServer(DAPBase):
         _default_keyring: The keyring this server registered when none was
             (the OSS ``credentials.json``), or None
         _scope_revoked: Teams and orgs whose runs a deletion released, by
-            the time of the release (the kill switch of a deletion, R388)
+            the time of the release (the kill switch of a deletion)
         _bus_loop / _bus_unsubscribes: The loop and the subscriptions of
-            ``subscribe_server_bus`` (releases other processes publish, R388)
+            ``subscribe_server_bus`` (releases other processes publish)
         _connection_id: Monotonic counter for connection identification
         _server: Reference to parent web server for statistics
     """
@@ -919,7 +919,7 @@ class TaskServer(DAPBase):
     # that one and never an extension's; a class default for the same reason
     _default_keyring: Optional['KeyringBackend'] = None
 
-    # Teams and orgs whose runs were released for a deletion (R388), by
+    # Teams and orgs whose runs were released for a deletion, by
     # ``(SCOPE_TEAM | SCOPE_ORG, id)``, at the monotonic time of the release:
     # the scope's counterpart of _deployment_revoked, read by _revoked_after.
     # Empty and read-only as a class default, for the same reason as above;
@@ -927,7 +927,7 @@ class TaskServer(DAPBase):
     _scope_revoked: Mapping[Tuple[str, str], float] = MappingProxyType({})
 
     # This process's id on the server bus, carried in each envelope it sends
-    # so its own subscription skips it (R320, R388): minted on first use, one
+    # so its own subscription skips it: minted on first use, one
     # per server. A class default for the same reason
     _bus_sender: Optional[str] = None
     # Guards that first use: a release publishes from a worker thread
@@ -3981,7 +3981,7 @@ class TaskServer(DAPBase):
         Whether the kill switch landed on ``control`` after ``epoch``, and why.
 
         Its deployment disabled or removed (plan 7.2), or a team or an org its
-        run belongs to (``control_scopes``) deleted (R388), after ``epoch``.
+        run belongs to (``control_scopes``) deleted, after ``epoch``.
         Each release stamps its time before its pass, so a control the pass
         did not reach, or one registered while it ran, reads revoked here.
 
@@ -4078,7 +4078,7 @@ class TaskServer(DAPBase):
 
     async def release_team_holds(self, team_id: str) -> int:
         """
-        Release every hold of a deleted team's runs, of every rung (R388).
+        Release every hold of a deleted team's runs, of every rung.
 
         Args:
             team_id: The deleted team's id.
@@ -4094,7 +4094,7 @@ class TaskServer(DAPBase):
 
     async def release_org_holds(self, org_id: str) -> int:
         """
-        Release every hold of a deleted org's runs, of every rung (R388).
+        Release every hold of a deleted org's runs, of every rung.
 
         Args:
             org_id: The deleted org's id.
@@ -4149,7 +4149,7 @@ class TaskServer(DAPBase):
             )
         return released
 
-    # ==== The server bus: releases from the other processes (R388) ================
+    # ==== The server bus: releases from the other processes =======================
 
     def bus_sender_id(self) -> str:
         """
@@ -4169,7 +4169,7 @@ class TaskServer(DAPBase):
 
     def subscribe_server_bus(self) -> None:
         """
-        Subscribe this process to the releases every other server process publishes (R388).
+        Subscribe this process to the releases every other server process publishes.
 
         Called once by ``eaas.run`` on the server's event loop, right after
         ``account.init_account``, which is where a multi-process deployment
@@ -4319,7 +4319,7 @@ class TaskServer(DAPBase):
 
     async def _recheck_deployments_after_gap(self) -> int:
         """
-        Release the holds of every held deployment disabled or removed while the bus was away (R388).
+        Release the holds of every held deployment disabled or removed while the bus was away.
 
         Each deployment a registered control resolved through is read as the
         scheduler's trusted dispatch reads it (``account.deployments_get``);
@@ -6381,7 +6381,7 @@ class TaskServer(DAPBase):
                 its body is the app's version's, R252), or the deployment the control
                 resolved through was revoked (engine_unavailable,
                 ``reason='unpublished'``) or a team or org of its run was
-                deleted (``reason='deleted'``, R388).
+                deleted (``reason='deleted'``).
         """
         try:
             args = request.get('arguments', {})
