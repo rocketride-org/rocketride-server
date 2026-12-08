@@ -136,7 +136,9 @@ up both volumes and restore them together.
 
 Connections (Settings > Agent Connections) are in neither volume: the engine
 keeps them in `credentials.json` and `credentials.key` in its own directory, so
-add them again after the container is recreated.
+add them again after the container is recreated. The same file holds which
+connection each node uses, so validate each pipeline again and choose the new
+connection for each node that needs one.
 
 ## Health and upgrades
 
@@ -151,7 +153,10 @@ curl http://localhost:5565/version
 a key. Every unknown path, including `/ping`, `/health` and `/healthz`,
 answers 401.)
 
-Upgrading is pull-and-replace; state lives in the volumes (see [Persistence](#persistence)):
+Upgrading is pull-and-replace; state lives in the volumes (see [Persistence](#persistence)).
+If the container has no store volume, as with the quickstart command above,
+copy its store out first as [Upgrade the engine](/operate/upgrading#4-upgrade-the-engine)
+shows, or the removal deletes its deploy records:
 
 ```bash
 docker pull --platform linux/amd64 ghcr.io/rocketride-org/rocketride-engine:latest

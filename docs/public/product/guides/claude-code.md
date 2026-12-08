@@ -59,7 +59,7 @@ claude -p "Use the rocketride-local MCP server's validate_pipeline tool on agent
   --allowedTools "mcp__rocketride-local__validate_pipeline,Read"
 ```
 
-On a fresh engine the first verdict is an error: `llm_1` needs a credential. That validation records what the pipeline needs, so you can now add an Anthropic connection in Settings > Agent Connections and choose it for `llm_1`. Run the command again and the verdict is:
+On a fresh engine the first verdict is an error: `llm_1` needs a credential. That validation records what the pipeline needs, so you can now add an Anthropic connection in Settings > Agent Connections and choose it for `llm_1`. That page is in the [VS Code extension](/clients/vscode): to use this Docker engine from it, choose Direct Connect, set Host URL to `http://localhost:5565` and API Key to `rr_local`. Run the command again and the verdict is:
 
 ```text
 Valid: no errors, no warnings.

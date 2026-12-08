@@ -32,7 +32,7 @@ Choose a listed model and set the server address. This agent uses `qwen2.5` (Qwe
 }
 ```
 
-The rest of the pipeline is the agent from the [Upgrade page](/operate/upgrading#6-review-what-changed-with-rocketride-diff). The node adds `/v1` to the address if it is missing, so `http://localhost:11434` and `http://localhost:11434/v1` both work. For a model that is not listed, set `model` to `custom` and name its tag in `customModel`:
+The rest of the pipeline is the agent from the [Upgrade page](/operate/upgrading#6-review-what-changed-with-rocketride-diff): replace its `llm_1` node with one of the node configurations in this section and save the result as `ollama-agent.pipe`. The node adds `/v1` to the address if it is missing, so `http://localhost:11434` and `http://localhost:11434/v1` both work. For a model that is not listed, set `model` to `custom` and name its tag in `customModel`:
 
 ```json
 {

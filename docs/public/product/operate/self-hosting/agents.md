@@ -68,7 +68,7 @@ With the engine up, run the agent from [the Upgrade page](/operate/upgrading#6-r
 
 ```bash
 export ROCKETRIDE_URI=ws://localhost:5565
-export ROCKETRIDE_APIKEY=<the RR_APIKEY value from .env>
+export ROCKETRIDE_APIKEY=your-rr-apikey  # the RR_APIKEY value from .env
 rocketride start --pipeline ./agent.pipe
 ```
 

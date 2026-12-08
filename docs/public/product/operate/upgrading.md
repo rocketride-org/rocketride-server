@@ -61,16 +61,19 @@ npm ls rocketride
 
 How you upgrade depends on how you run it:
 
-- **Docker:** pull the new image, remove the old container and start it again with the same command with the 4.0 renames ([From 3.x to 4.0](#from-3x-to-40)). Task data lives in the `/opt/data` volume. Deploy versions, their history and schedules live in the engine's file store, which needs its own volume: [Persistence](/operate/self-hosting/docker#persistence) has the mount and the one-time owner fix. If the old container has no store volume, copy its records out before you remove it, then restore them into the new volume before you start the new container:
+- **Docker:** pull the new image, remove the old container and start it again with the same command with the 4.0 renames ([From 3.x to 4.0](#from-3x-to-40)). Task data lives in the `/opt/data` volume. Deploy versions, their history and schedules live in the engine's file store, which needs its own volume: [Persistence](/operate/self-hosting/docker#persistence) has the mount and the one-time owner fix. If the old container has no store volume, stop it and copy its records out before you remove it (the `&&` keeps the container if the copy fails), then restore them into the new volume before you start the new container:
 
   ```bash
-  docker cp <old-container>:/home/rocketride/.rocketlib/store ./store-backup
-  docker rm -f <old-container>
-  docker run --rm -v rocketride-store:/store -v "$PWD/store-backup":/backup alpine \
-    sh -c 'cp -a /backup/. /store/ && chown -R 1000:1000 /store'
+  docker stop <old-container> && \
+    docker cp <old-container>:/home/rocketride/.rocketlib/store ./store-backup && \
+    docker run --rm -v rocketride-store:/store -v "$PWD/store-backup":/backup alpine \
+      sh -c 'cp -a /backup/. /store/ && chown -R 1000:1000 /store' && \
+    docker rm <old-container>
   ```
 
-  Then start the new container with the store mount and check `rocketride deploy list`. Connections (Settings > Agent Connections) are in neither volume: a self-hosted engine keeps them in `credentials.json` and `credentials.key` in the engine's own directory, so add them again after the container is recreated.
+  `./store-backup` must not exist yet, or `docker cp` puts the copy inside it. Each step runs only if the one before it worked, so a failed copy leaves the old container in place.
+
+  Then start the new container with the store mount and check `rocketride deploy list`. Connections (Settings > Agent Connections) are in neither volume: a self-hosted engine keeps them in `credentials.json` and `credentials.key` in the engine's own directory, so add them again after the container is recreated, then validate each pipeline and choose them for its nodes again.
 - **Native download:** extract the new release into a new, empty runtime directory and put its node archive beside it. Saved connections are in `credentials.json` and `credentials.key` in the old runtime directory: copy both into the new one before the first start, or add the connections again in Settings > Agent Connections. [Self-hosting](/operate/self-hosting) explains which nodes to carry over.
 - **VS Code extension:** the extension manages its local engine. See [VS Code Extension](/clients/vscode).
 - **RocketRide Cloud:** nothing to upgrade on your side. Upgrade the SDKs and the CLI you use against it.
