@@ -1064,8 +1064,62 @@ def test_many_secrets_over_many_strings_are_redacted_as_before():
         dumped = json.dumps(redacted)
         assert all(secret not in dumped for secret in secrets if secret)
         assert dumped.count('[REDACTED]') > 4000
-        # The pattern is compiled once per secret set, not once per call.
-        before = github_client._secret_pattern.cache_info()
-        github_client.redact_result({'again': text(1)}, tuple(reversed(secrets)))
-        assert github_client._secret_pattern.cache_info().hits == before.hits + 1
         assert github_client.redact_result(result, ()) is result
+
+
+def test_a_callers_patterns_are_its_own_and_are_compiled_once_per_secret_set(monkeypatch):
+    """What a cache is for, without a cache anyone else can reach.
+
+    A caller's secret set grows over a run, and an alternation of 150 secrets is worth
+    compiling once per set rather than once per call. The store that holds them belongs to
+    ONE control: another control's store shares nothing with it, and a control that ends
+    takes its own with it and leaves every other one alone.
+
+    Compiles are counted rather than compared: Python's ``re`` keeps a cache of its own by
+    pattern text, so two stores compiling the same set are handed the same object and
+    identity says nothing about who compiled it.
+    """
+    from ._stubs import scoped_stubs
+
+    with scoped_stubs():
+        from tool_github import github_client
+
+        secrets = frozenset(f'ghs_{n:064x}' for n in range(150))
+        compiled = []
+        build_one = github_client._secret_pattern
+        monkeypatch.setattr(github_client, '_secret_pattern', lambda sets: compiled.append(sets) or build_one(sets))
+
+        mine = github_client.Redactor()
+        mine.pattern(secrets)
+        mine.pattern(frozenset(sorted(secrets, reverse=True)))
+
+        # One compile for one set, whatever order it was listed in, and one entry for it
+        assert len(compiled) == 1
+        assert len(mine) == 1
+
+        # Another caller's store compiles for itself and holds its own entry
+        theirs = github_client.Redactor()
+        theirs.pattern(secrets)
+        assert len(compiled) == 2
+        assert len(theirs) == 1 and len(mine) == 1
+
+        # Past its bound a store forgets the oldest set, not every set
+        for n in range(github_client.Redactor.BOUND + 2):
+            mine.pattern(frozenset({f'token-{n}'}))
+        assert len(mine) == github_client.Redactor.BOUND
+
+        # The end of one caller empties its own store and leaves every other one alone
+        mine.clear()
+        assert len(mine) == 0
+        assert len(theirs) == 1
+
+
+def test_a_redaction_without_a_store_holds_nothing_anywhere():
+    """A call that hands no store compiles for itself: nothing of the caller's is kept."""
+    from ._stubs import scoped_stubs
+
+    with scoped_stubs():
+        from tool_github import github_client
+
+        assert github_client.redact_result({'m': 'ghs_secret'}, ('ghs_secret',)) == {'m': '[REDACTED]'}
+        assert not hasattr(github_client._secret_pattern, 'cache_info'), 'no cache in module scope'

@@ -57,6 +57,7 @@ def instance(monkeypatch):
             get_token=lambda repo=None, owner=None: 'test-token',
             auth_type_for=lambda repo=None, owner=None: 'pat',
             secrets=lambda: ('test-token',),
+            redactor=github_client.Redactor(),
         )
         # The options are the call's settings
         inst._call_options = SimpleNamespace(

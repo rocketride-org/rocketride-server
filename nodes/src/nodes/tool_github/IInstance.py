@@ -331,7 +331,7 @@ class IInstance(IInstanceBase):
                 # Raised outside any handler, so an original that holds a secret is not
                 # chained to its redacted copy.
                 raise self._safe_error(error, ctx.tokens)
-            return github_client.redact_result(result, self._secrets(ctx.tokens))
+            return github_client.redact_result(result, self._secrets(ctx.tokens), self.IGlobal.redactor)
 
         return run
 
@@ -371,13 +371,15 @@ class IInstance(IInstanceBase):
         """
         secrets = self._secrets(list(used))
         if isinstance(exc, github_client.GitHubAPIError):
-            return github_client.GitHubAPIError(exc.status_code, github_client.redact_result(exc.message, secrets))
+            return github_client.GitHubAPIError(
+                exc.status_code, github_client.redact_result(exc.message, secrets, self.IGlobal.redactor)
+            )
         seen = set()
         link = exc
         while link is not None and id(link) not in seen:
             seen.add(id(link))
             if any(secret in str(link) for secret in secrets):
-                return ValueError(github_client.redact_result(str(exc), secrets))
+                return ValueError(github_client.redact_result(str(exc), secrets, self.IGlobal.redactor))
             link = link.__cause__ or link.__context__
         return exc
 
@@ -526,7 +528,8 @@ class IInstance(IInstanceBase):
                 raise github_client.AuthenticationFailed() from None
 
         # The tool wrapper redacts the result, once, with every credential this call used.
-        return send(github_client.Handed(credential), self.IGlobal.secrets())
+        # The provider carries this control's pattern store: every client function is given it
+        return send(github_client.Handed(credential, self.IGlobal.redactor), self.IGlobal.secrets())
 
     @staticmethod
     def _auth_failed(exc: Exception) -> None:
