@@ -330,6 +330,11 @@ class TestListMessagesSearchEscaping:
             "startswith(subject,'Invoice')",
             "not contains(subject,'spam')",
             "toRecipients/any(r: r/emailAddress/address eq 'a@b.com')",
+            'not(isRead eq true)',
+            'not (isRead eq true)',
+            '((isRead eq false))',
+            '((isRead eq false) or (hasAttachments eq true))',
+            '(not (isRead eq false))',
         ],
     )
     def test_filter_expressions_are_sent_as_filter(self, query):

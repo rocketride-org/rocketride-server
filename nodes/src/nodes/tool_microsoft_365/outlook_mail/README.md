@@ -78,8 +78,8 @@ with admin consent.
 ## Limits
 
 - `outlook_mail_list_messages`' `query` is treated as a full-text `$search`
-  term unless it starts as an OData filter expression (a property, an
-  operator `eq`/`ne`/`gt`/`lt`/`ge`/`le` and a literal, as in
+  term unless it starts as an OData filter expression (after any leading
+  `(` or `not`: a property, an operator `eq`/`ne`/`gt`/`lt`/`ge`/`le` and a literal, as in
   `isRead eq false`, or `startswith(`, `endswith(`, `contains(`,
   `<collection>/any(`), in which case it is passed through as `$filter`.
   A search such as `réunion le lundi` stays a search. A short query that has
