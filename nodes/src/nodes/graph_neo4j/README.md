@@ -41,17 +41,16 @@ only when **Allow direct query execution** is enabled.
 
 ## As a tool
 
-The functions are registered under the `neo4j` service prefix: for example,
-`neo4j.get_data`. There is no configurable tool-server-name field.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `graph_neo4j_1.get_data` for a node with id `graph_neo4j_1`).
 
 | Function | Description |
 | --- | --- |
-| `neo4j.get_data` | Turn a natural-language request into a read-only Cypher query, run it, and return rows. |
-| `neo4j.get_schema` | Return the reflected labels, properties, and relationship types. |
-| `neo4j.get_query` | Return generated read-only Cypher without executing it. |
-| `neo4j.execute` | Run raw Cypher only when direct execution is enabled. |
-| `neo4j.dialect` | Return `{"dialect": "neo4j"}`. |
-| `neo4j.get_cypher` | Deprecated compatibility alias for `get_query`; it also includes the statement under `cypher`. |
+| `get_data` | Turn a natural-language request into a read-only Cypher query, run it, and return rows. |
+| `get_schema` | Return the reflected labels, properties, and relationship types. |
+| `get_query` | Return generated read-only Cypher without executing it. |
+| `execute` | Run raw Cypher only when direct execution is enabled. |
+| `dialect` | Return `{"dialect": "neo4j"}`. |
+| `get_cypher` | Deprecated compatibility alias for `get_query`; it also includes the statement under `cypher`. |
 
 `get_data`, `get_query`, and `get_cypher` require a non-empty `question` and
 accept an optional integer `limit`; absent or invalid limits resolve to 250 and
