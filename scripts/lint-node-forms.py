@@ -48,8 +48,10 @@ rule:
   base-cycle           a listed field whose ``base`` leads back to itself.
   duplicate-field      two listed names that resolve to the same field.
   type-agrees          two files of one credential type must offer the same
-                       form: the same label and description, the same fields,
-                       and each field the same once resolved, compared whole,
+                       form: the same label and description, the same fields
+                       in the same order (the engine keeps the first
+                       declarer's, and which file is first differs between
+                       installs), and each field the same once resolved, compared whole,
                        its description included, as the engine compares two
                        forms of one type when it merges them.
   secret               a field the committed list (lint-node-forms-secrets.json)
@@ -761,6 +763,9 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
         differs = [member for member in ('label', 'description') if earlier[member] != form[member]]
         if set(earlier['fields'][0]) != set(after):
             differs.append('the fields it offers')
+        elif list(earlier['fields'][0]) != list(after):
+            # The engine keeps the first declarer's order, and which file is first differs between installs
+            differs.append('the order of its fields')
         for theirs, mine in zip(earlier['fields'], form['fields']):
             for key in theirs:
                 if key in mine and theirs[key] != mine[key]:

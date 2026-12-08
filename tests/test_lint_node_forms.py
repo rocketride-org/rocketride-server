@@ -286,6 +286,32 @@ def test_two_files_of_one_type_may_ask_different_things_of_it(tmp_path):
     assert rules(root) == []
 
 
+def test_two_files_of_one_type_that_list_its_fields_in_another_order_are_refused(tmp_path):
+    """The engine keeps the first declarer's order, and which file is first differs between installs."""
+    first = form(properties=['thing.key', 'thing.url'])
+    first['propertyDefinitions']['thing.url'] = {'type': 'string', 'title': 'Server'}
+    second = form(properties=['thing.url', 'thing.key'])
+    second['propertyDefinitions']['thing.url'] = {'type': 'string', 'title': 'Server'}
+    root = write_tree(tmp_path, {'a_node/services.json': first, 'b_node/services.json': second})
+
+    assert rules(root) == ['type-agrees']
+    (finding,) = LINT.lint(root, secrets={})
+    assert 'the order of its fields' in finding.detail
+
+
+def test_a_form_with_one_of_groups_is_refused_so_no_two_forms_of_a_type_can_differ_in_them(tmp_path):
+    """No node's form carries oneOf: the lint refuses the member, so two forms of one type always agree on it."""
+    root = write_tree(
+        tmp_path,
+        {
+            'a_node/services.json': form(oneOf=[['thing.key']]),
+            'b_node/services.json': form(),
+        },
+    )
+
+    assert rules(root) == ['block-member']
+
+
 def test_two_files_of_one_type_whose_field_differs_only_in_its_description_are_refused(tmp_path):
     """The engine compares a field whole, its description too, and refuses the pair at start."""
     other = form()
@@ -680,6 +706,19 @@ def test_a_service_file_that_does_not_parse_is_reported_and_stops_nothing(tmp_pa
 # =============================================================================
 # The catalog itself
 # =============================================================================
+
+
+def test_no_service_file_holds_a_block_that_only_names_its_type():
+    """Every credentials block in the tree carries its form: none is a reference to a type declared elsewhere."""
+    parsed = LINT.parse_all(ROOT)
+    bare = sorted(
+        name
+        for name, service in parsed.items()
+        if isinstance(service.get('credentials'), dict) and 'properties' not in service['credentials']
+    )
+
+    assert bare == []
+    assert any(isinstance(service.get('credentials'), dict) for service in parsed.values()), 'no form was found'
 
 
 def test_every_catalog_form_passes_the_lint():
