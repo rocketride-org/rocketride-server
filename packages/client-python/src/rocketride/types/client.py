@@ -247,24 +247,6 @@ class OrgInfo(TypedDict):
     audience: NotRequired[str]
 
 
-class DevEntry(TypedDict):
-    """
-    One live dev-server registration in an app's ``devEntries`` list.
-
-    The server emits all three keys on every entry ('' / 0 as the unknown
-    fallbacks), so none is optional.
-
-    Attributes:
-        url (str): The dev server's remoteEntry URL (with its cache-buster).
-        session (str): The owning editor's session nonce ('' when unknown).
-        registeredAt (float): Registration time, epoch seconds (0 when unknown).
-    """
-
-    url: str
-    session: str
-    registeredAt: float
-
-
 class AppManifestEntry(TypedDict, total=False):
     """
     A single app entry in the server-provided manifest.
@@ -325,11 +307,6 @@ class AppManifestEntry(TypedDict, total=False):
         seats (int): Total seats on the subscription.
         seatsUsed (int): Seats currently occupied in this org.
         features (list[str]): Feature flags enabled by the subscribed plan.
-        dev (bool): True when ``entry`` is a dev-overlay override (live
-            watch build).
-        devEntries (list[DevEntry]): Every live dev-server registration
-            for this app — one per editor session, newest first; ``entry``
-            already carries the newest.
         kind (str): ``'pipe'`` on an agent entry: a published pipeline in
             the catalog or on the desktop. Absent on an app.
         pipe (str): An agent entry's address ``developerId.pipeId``; ``id``
@@ -373,8 +350,6 @@ class AppManifestEntry(TypedDict, total=False):
     seats: int
     seatsUsed: int
     features: list[str]
-    dev: bool
-    devEntries: list[DevEntry]
     kind: str
     pipe: str
     hostAppId: str
