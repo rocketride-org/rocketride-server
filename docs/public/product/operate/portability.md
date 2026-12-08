@@ -40,10 +40,11 @@ RocketRide Cloud adds things a self-hosted engine does not have:
   self-hosted server registers nothing.
 
 The Cloud database nodes (`rocketride_sql`, `rocketride_vector`,
-`rocketride_graph`) run only on RocketRide Cloud. On a self-hosted engine they
-fail at start, so switch them to nodes you configure with your own database
-connection, such as `db_postgres` or a vector store node. Other pipelines need
-none of these to run.
+`rocketride_graph`) need a RocketRide cloud database. They run on RocketRide
+Cloud, and on a self-hosted engine only if it has a database broker that can
+resolve an org-scoped database. On an engine without one they fail at start, so
+switch them to nodes you configure with your own database connection, such as
+`db_postgres` or a vector store node. Other pipelines need none of these to run.
 
 ## What Cloud refuses
 

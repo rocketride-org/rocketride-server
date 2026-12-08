@@ -27,8 +27,9 @@ The
 follows Keep a Changelog and covers 1.0.3 and 3.3.0 onward, labeled by server
 version. Changes that are not released yet are listed under Unreleased.
 [GitHub Releases](https://github.com/rocketride-org/rocketride-server/releases)
-has every release, and each stable release there carries the same notes as
-the CHANGELOG. Pipelines can change between releases, so check the CHANGELOG before
+has every stable release and the latest prerelease (a new prerelease replaces
+the previous one). Stable releases cut by the current release workflow carry the
+same notes as the CHANGELOG; older ones, such as 1.0.3, may differ. Pipelines can change between releases, so check the CHANGELOG before
 you upgrade an engine that runs pipelines you depend on.
 
 ## Security fixes
