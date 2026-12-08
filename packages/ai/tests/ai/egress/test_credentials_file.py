@@ -1485,3 +1485,45 @@ def test_a_connections_id_is_stable_its_own_and_no_secret(ring, path, tmp_path):
 
     with open(other.key_path, 'rb') as handle:
         assert connection_id_from(handle.read(), one.id) != first
+
+
+# ==== update's row_check: the row as this write would keep it ========================
+
+
+def test_a_row_check_sees_the_row_this_write_would_keep_and_the_secret_it_would_hold(ring):
+    stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs', 'invoices'])
+    ring.add_scopes(ORG, stored.id, ['reports'])
+    seen = []
+
+    def check(after, read_secret):
+        seen.append((dict(after.fields), after.scopes, read_secret()))
+
+    # A fields save with a scope edit, keeping the secret: the edit applied to what the file holds, the kept secret
+    ring.update(
+        stored.id,
+        org_id=ORG,
+        fields={'url': 'https://q'},
+        scope_edit=ScopeEdit.between(['docs', 'invoices'], ['docs']),
+        row_check=check,
+    )
+    # A rotation: the new secret, not the kept one
+    ring.update(stored.id, org_id=ORG, secret=_sealed('rotated'), row_check=check)
+
+    assert seen == [
+        ({'url': 'https://q'}, ('docs', 'reports'), {'apikey': KEY}),
+        ({'url': 'https://q'}, ('docs', 'reports'), {'apikey': 'rotated'}),
+    ]
+
+
+def test_a_row_check_that_refuses_leaves_the_file_as_it_was(ring, path):
+    stored = ring.create(ORG, 'user', USER, 'qdrant', 'work', SECRET, scopes=['docs'])
+    before = _load(path)
+
+    def refuse(after, read_secret):
+        raise ValueError('the connection would hold no group')
+
+    with pytest.raises(ValueError, match='no group'):
+        ring.update(stored.id, org_id=ORG, fields={'url': 'https://q'}, secret=_sealed('new'), row_check=refuse)
+
+    assert _load(path) == before
+    assert ring.get(stored.id).fields == {} and json.loads(ring.secret(stored.id)) == {'apikey': KEY}
