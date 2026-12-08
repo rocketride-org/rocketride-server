@@ -305,11 +305,16 @@ async def test_objdir_collapses_documents_that_share_a_parent(rig):
 
 @pytest.mark.asyncio
 async def test_each_scope_is_its_own_database(rig):
-    """The config's scope reaches the door: a write through the caller's own scope is not in the org's."""
+    """
+    The config's scope reaches the door: a write through the caller's own scope (@me) is not in the org's.
+
+    The caller's own is @me, never an empty scope: the three RocketRide database nodes read an empty scope as
+    @org, as the old nodes did (task_convert's DOOR_SCOPE_WORDS), so an empty scope is the org's database.
+    """
     start, empty = rig
-    await empty(scope='')
+    await empty(scope='@me')
     await empty(scope='@org')
-    own = await start(allow_write=True, scope='')
+    own = await start(allow_write=True, scope='@me')
     org = await start(allow_write=True, scope='@org')
 
     assert (await own('upsert', documents=_docs(['mine'])))['count'] == 1
