@@ -21,10 +21,42 @@ calls it before the driver's first client is built. Everything else about
 httpx stays httpx's own.
 """
 
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from types import ModuleType
 from typing import Any
 
-__all__ = ['clients_ignore_the_environment']
+__all__ = ['clients_ignore_the_environment', 'cookies_refused', 'no_cookies']
+
+
+def cookies_refused() -> DefaultCookiePolicy:
+    """
+    The policy that keeps no cookie: every domain refused, so none is stored and none is sent.
+
+    For a store a client holds already, such as a ``requests`` session's
+    (``session.cookies.set_policy(cookies_refused())``). A client built with its own store
+    takes :func:`no_cookies`.
+
+    Returns:
+        The policy.
+    """
+    return DefaultCookiePolicy(allowed_domains=[])
+
+
+def no_cookies() -> CookieJar:
+    """
+    A cookie store that keeps none, for a client one caller shares across its requests.
+
+    A client built once per caller sends every request on one session, so a cookie the
+    provider sets on the first request rides on all the rest of them -- and on the
+    requests of every control and every binding that shares that caller's client. Nothing
+    a node does needs a cookie: the credential goes in a header the node sets itself. So
+    the store refuses every domain, which stops one being kept and one being sent back.
+
+    Returns:
+        A jar for ``httpx.Client(cookies=...)``; a session that holds its own store takes
+        :func:`cookies_refused` instead.
+    """
+    return CookieJar(policy=cookies_refused())
 
 
 class _NoEnvHttpx:

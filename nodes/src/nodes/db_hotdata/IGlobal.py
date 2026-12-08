@@ -86,6 +86,9 @@ class IGlobal(IGlobalBase):
         Only what builds the client and the database is read here: every
         other setting is a per-call parameter.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         cfg = self.config
 
         # Step 1: the database: an existing one to attach to, or the lifetime
@@ -113,6 +116,7 @@ class IGlobal(IGlobalBase):
         self.client = HotdataClient(
             http=httpx.Client(
                 trust_env=False,
+                cookies=no_cookies(),
                 base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
                 headers={
                     'Authorization': f'Bearer {fields["apikey"].strip()}',
@@ -120,7 +124,7 @@ class IGlobal(IGlobalBase):
                 },
                 verify=verify,
             ),
-            uploads=httpx.Client(trust_env=False),
+            uploads=httpx.Client(trust_env=False, cookies=no_cookies()),
         )
 
         # Step 4: the name a caller's scratch database of this configuration is

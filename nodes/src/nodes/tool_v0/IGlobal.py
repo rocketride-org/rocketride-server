@@ -47,9 +47,15 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self) -> None:
         """Fetch the node's v0 connection and build the HTTP client from its key."""
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         creds = self.server.credentials('v0')
         self.client = httpx.Client(
-            trust_env=False, base_url=V0_API_BASE, headers={'Authorization': f'Bearer {creds.fields["apikey"]}'}
+            trust_env=False,
+            cookies=no_cookies(),
+            base_url=V0_API_BASE,
+            headers={'Authorization': f'Bearer {creds.fields["apikey"]}'},
         )
 
     def endGlobal(self) -> None:

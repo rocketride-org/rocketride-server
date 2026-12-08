@@ -98,6 +98,9 @@ class IGlobal(IGlobalBase):
                 where the connection was decided, so the server refused the fetch as not declared
                 (:data:`_SAVED_EMPTY` says what to do).
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         self._ensure_dependencies()
         from .slack_client import SlackClient
 
@@ -113,7 +116,10 @@ class IGlobal(IGlobalBase):
                     raise NoConnectionError(_SAVED_EMPTY) from e
                 raise
             web = httpx.Client(
-                trust_env=False, base_url=SLACK_API_BASE, headers={'Authorization': f'Bearer {creds.fields["token"]}'}
+                trust_env=False,
+                cookies=no_cookies(),
+                base_url=SLACK_API_BASE,
+                headers={'Authorization': f'Bearer {creds.fields["token"]}'},
             )
         try:
             self._slack = SlackClient(

@@ -63,11 +63,14 @@ class Chat(ChatBase):
             apikey: The key of the node's Qianfan connection, fetched by the IGlobal.
             region: The connection's region (``QIANFAN_URLS``).
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         super().__init__(provider, connConfig, bag)
 
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client.
-        self._http_client = DefaultHttpxClient(trust_env=False)
+        self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
 
         # One client for every call: each request binds its model and max_tokens;
         # a stream asks for its usage, so its tokens are counted

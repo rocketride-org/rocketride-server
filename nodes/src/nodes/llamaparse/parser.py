@@ -701,6 +701,9 @@ class Parser:
             """
             Run LlamaParse in complete isolation.
             """
+            # deferred: an engine-path import; a client one caller shares keeps no cookies
+            from ai.common.utils import no_cookies
+
             try:
                 debug('Running LlamaParse in isolated thread')
 
@@ -712,7 +715,10 @@ class Parser:
                 # This request's httpx client on the connection, watching for a refusal
                 watch = RefusalWatch()
                 http = httpx.AsyncClient(
-                    trust_env=False, timeout=REQUEST_TIMEOUT, event_hooks={'response': [watch.on_response]}
+                    trust_env=False,
+                    cookies=no_cookies(),
+                    timeout=REQUEST_TIMEOUT,
+                    event_hooks={'response': [watch.on_response]},
                 )
 
                 def load(client):

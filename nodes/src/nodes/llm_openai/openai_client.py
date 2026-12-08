@@ -77,12 +77,15 @@ class Chat(ChatBase):
             bag: The endpoint bag.
             apikey: The key of the node's OpenAI connection, fetched by the IGlobal.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client.
-        self._http_client = DefaultHttpxClient(trust_env=False)
+        self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
 
         # Raw client for the Responses API path (reasoning models), and the
         # LangChain object every other request binds its values onto

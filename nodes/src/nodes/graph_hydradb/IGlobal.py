@@ -66,6 +66,9 @@ class IGlobal(IGlobalBase):
         chose this node's endpoint before, is refused before launch by the
         server (task_engine ``CONST_ENGINE_ENV_REFUSALS``), never here.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         config = self.config
 
         self.database = config.database.strip()
@@ -83,6 +86,7 @@ class IGlobal(IGlobalBase):
         # call of this control
         self._http_client = httpx.Client(
             trust_env=False,
+            cookies=no_cookies(),
             base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
             headers={'Authorization': f'Bearer {fields["apikey"]}'},
             verify=verify,

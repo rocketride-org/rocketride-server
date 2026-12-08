@@ -63,12 +63,15 @@ class Chat(ChatBase):
             apikey (str): The key of the node's Moonshot AI connection, fetched by the IGlobal.
             region (str): The connection's region (``KIMI_URLS``).
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client.
-        self._http_client = DefaultHttpxClient(trust_env=False)
+        self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
 
         # Get the llm: one for every call, each request binds its model,
         # max_tokens and the temperature its model accepts; a stream asks for

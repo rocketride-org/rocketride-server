@@ -70,12 +70,15 @@ class Chat(ChatBase):
             bag: The endpoint bag.
             apikey: The key of the node's Perplexity connection, fetched by the IGlobal.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client.
-        self._http_client = DefaultHttpxClient(trust_env=False)
+        self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
 
         # Initialize the language model with Perplexity API settings: one for
         # every call, each request binds its model, max_tokens and the timeout
