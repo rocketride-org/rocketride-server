@@ -166,6 +166,25 @@ QDRANT: Dict[str, Any] = {
 }
 
 
+# ==== Patterned: leaves whose schema asks for a form ========================
+
+#: A node whose schema names the form of a value, which the resolver now holds it to. The
+#: ``prefix`` leaf's pattern is the shape a real one has (``tool_redis``'s key prefix); ``label``
+#: carries a pattern that does not compile, which is a schema defect and must not refuse a save.
+PATTERNED: Dict[str, Any] = {
+    'title': 'Patterned',
+    'protocol': 'patterned://',
+    'properties': [
+        _leaf('type', 'type', type='constant', default='patterned'),
+        _leaf('prefix', 'prefix', type='string', default='rr:', pattern='^[A-Za-z0-9:_-]{0,127}:$'),
+        _leaf('account', 'account', type='string', pattern='^[a-z0-9]{3,24}$', minLength=3, maxLength=24),
+        _leaf('note', 'note', type='string', default='', pattern='^[ -~]*$'),
+        _leaf('label', 'label', type='string', default='x', pattern='^[a-z(((]$'),
+        _leaf('count', 'count', type='integer', default=1, minimum=0),
+    ],
+}
+
+
 # ==== Depth estimate: a param, an env-valued key, a group ====================
 
 DEPTH_ESTIMATE: Dict[str, Any] = {

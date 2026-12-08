@@ -442,6 +442,24 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
             problems.append(f'"{key}" must be at least {descriptor["minLength"]} characters')
         if 'maxLength' in descriptor and len(value) > descriptor['maxLength']:
             problems.append(f'"{key}" must be at most {descriptor["maxLength"]} characters')
+        # The form the schema asks for, which was written and never enforced: a setting its own
+        # schema refuses resolved anyway, so a node could start on a value the form would have
+        # rejected -- met in R7, where an old scope value resolved as though it were current.
+        # A search, not a full match, because that is what `pattern` means in JSON Schema; the
+        # patterns in this tree anchor themselves with ^ and $ where they mean to.
+        # The pattern is named, never the value: it comes from the schema and is safe to print,
+        # while a secret pasted into the wrong field must not be -- the same rule as the bounds.
+        pattern = descriptor.get('pattern')
+        if isinstance(pattern, str) and pattern:
+            try:
+                matched = re.search(pattern, value) is not None
+            except re.error:
+                # A pattern that does not compile is the schema's defect, not this value's, and
+                # refusing every save over it would be worse than checking nothing. It is caught
+                # where it can be fixed instead: a test compiles every pattern every node ships.
+                matched = True
+            if not matched:
+                problems.append(f'"{key}" must have the form {pattern}')
     elif kind == 'array':
         if 'minItems' in descriptor and len(value) < descriptor['minItems']:
             problems.append(f'"{key}" must have at least {descriptor["minItems"]} items')
