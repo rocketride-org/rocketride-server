@@ -922,6 +922,66 @@ TEST_CASE(
     }
 }
 
+TEST_CASE(
+    "sharepoint: a next link naming the page just read ends the listing "
+    "without handing that page out twice",
+    "[R501]") {
+    // The followed-links set was built EMPTY, so the FIRST page's own URL was
+    // not in it: a next link naming that same URL passed the duplicate check,
+    // was fetched, and page one's files were handed out a second time before
+    // the link's second appearance ended the listing. The first page's URL is
+    // now seeded, so the cycle is refused at the first link naming it
+    using namespace msservices_test;
+    std::atomic<int> deltaAsks{0};
+    Text base;
+
+    // The delta answers one page of A and B whose next link is the very URL
+    // it was just asked for, query included - a link naming the page just
+    // read, which is what Graph does when a skiptoken does not advance
+    test::StandInProxy graph{[&deltaAsks, &base](
+                                 const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (request.method == "GET" && request.path == "/v1.0/sites/")
+            return reply(200, R"({"value": [{"id": "site-2",
+                "displayName": "Archive"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives")
+            return reply(200, R"({"value": [{"id": "drive-1",
+                "name": "Documents"}]})");
+        if (request.path == "/v1.0/sites/site-2/drives/drive-1/root")
+            return reply(200, R"({"id": "root-1"})");
+        if (request.path ==
+            "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
+            ++deltaAsks;
+            const auto self =
+                _ts(base, request.path,
+                    request.query.empty() ? Text{} : _ts("?", request.query));
+            return reply(200, _ts(R"({"value": [)", driveFile("A"), ",",
+                                  driveFile("B"), R"(], "@odata.nextLink": ")",
+                                  self, R"("})"));
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    base = graph.url();
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    std::vector<Text> files;
+    auto scanned = scanDrive(*endpoint, files);
+
+    // The listing stops rather than looping, and it is an error: a listing
+    // that cannot finish is not a success with part of a drive
+    REQUIRE(scanned);
+    // Each file ONCE. Two of each is the defect: page one handed out again
+    REQUIRE(files.size() == 2);
+    REQUIRE(files[0] == "A.txt");
+    REQUIRE(files[1] == "B.txt");
+    // And the page was fetched once: the cycle was refused before a second
+    // request, which is what the seed buys over catching it on the rebound
+    REQUIRE(deltaAsks.load() == 1);
+}
+
 namespace msservices_test {
 /// Renders an entry from the endpoint to the null target
 void renderToNull(ServiceEndpoint &endpoint, Entry &entry) {

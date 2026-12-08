@@ -122,8 +122,16 @@ Error MsNode::requestToken() noexcept {
                         U_STRING_T("application/x-www-form-urlencoded"));
             do {
                 auto ccode = request<Text>(login, methods::POST, body, headers);
+                // A SIGN-IN THAT FAILED IS NOT AN ABSENCE. Ec::NotFound means
+                // "the thing is not there", and the scan tests for exactly
+                // that code to decide a site simply has no drives
+                // (MsSharepointConnector's drive listing) or that an item is
+                // gone (stat): a credential failure answered NotFound was
+                // read as an empty SharePoint rather than a failure, and the
+                // scan then succeeded with nothing. The request never
+                // reaching Graph is a failed request (R428)
                 if (ccode.hasCcode())
-                    return APERR(Ec::NotFound,
+                    return APERR(Ec::RequestFailed,
                                  "Credential failed, please check");
 
                 // init the expiry time
@@ -132,8 +140,19 @@ Error MsNode::requestToken() noexcept {
                 response = ccode.value();
                 if (!(response.status_code() == status_codes::OK)) {
                     if (++retries > MS_MAX_TOKEN_RETRIES)
+                        // The same mapping the object store and azure nodes
+                        // use for a refused request: the sign-in's own answer
+                        // decides. A tenant that refuses these credentials
+                        // (401, 403) is a permission failure the operator can
+                        // act on; anything else is a failed request. Never
+                        // NotFound, which the scan reads as absence (R428)
                         return APERR(
-                            Ec::NotFound,
+                            response.status_code() ==
+                                        status_codes::Unauthorized ||
+                                    response.status_code() ==
+                                        status_codes::Forbidden
+                                ? Ec::NoPermissions
+                                : Ec::RequestFailed,
                             "Credential failed, please check, error code: ",
                             response.status_code());
 
@@ -153,7 +172,11 @@ Error MsNode::requestToken() noexcept {
             if (!value.has_string_field(U_STRING_T("access_token")) ||
                 !value.has_number_field(U_STRING_T("expires_in")) ||
                 !value.has_string_field(U_STRING_T("token_type"))) {
-                return APERR(Ec::NotFound, "Credential failed, please check");
+                // An answer of the wrong shape is a malformed sign-in, not an
+                // absence: InvalidFormat so the scan cannot read it as an
+                // empty SharePoint (R428)
+                return APERR(Ec::InvalidFormat,
+                             "Credential failed, please check");
             }
 
             // The token's lifetime, a whole number of seconds above 0 (3599.0
@@ -161,7 +184,7 @@ Error MsNode::requestToken() noexcept {
             // failed sign-in, before the token is kept
             const int lifetime = graphInteger(value, "expires_in");
             if (lifetime <= 0)
-                return APERR(Ec::NotFound,
+                return APERR(Ec::InvalidFormat,
                              "Credential failed, please check: the sign-in's "
                              "token lifetime is not a number of seconds "
                              "above 0");
@@ -661,8 +684,14 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
     if (auto callbackCcode = callback(msContainer)) return callbackCcode;
     msContainer.cleanValues();
     // get next link values: every link followed is kept, so one naming any
-    // page already read (not only the page just read) stops the listing
-    std::set<utility::string_t> fetchedLinks;
+    // page already read (not only the page just read) stops the listing.
+    // THE FIRST PAGE'S OWN URL IS ONE OF THEM: it was read above, so a next
+    // link naming it is a cycle like any other. Seeded here rather than
+    // inserted when it is followed, because this page is never followed -
+    // without the seed a link back to page 1 passed the check, was fetched,
+    // and only its SECOND appearance ended the listing, handing page 1 out
+    // twice (R501)
+    std::set<utility::string_t> fetchedLinks{U_STRING_T(url)};
     size_t pages = 1;
     while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
         // A next link naming a page already read, or a listing past
