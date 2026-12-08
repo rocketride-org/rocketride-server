@@ -29,6 +29,14 @@
 
 #include "test.h"
 
+// std::getenv and ::unsetenv, which the roots cases read and restore the
+// environment with, and ::symlink for the links the symlink case makes.
+// Named here rather than left to whatever another header happens to pull
+#include <cstdlib>
+#if !ROCKETRIDE_PLAT_WIN
+#include <unistd.h>
+#endif
+
 namespace engine::task {
 // Internal to engLib (execute.cpp); declared here to drive the logging path
 Error executeTaskConfigFile(const file::Path &path) noexcept;
@@ -604,7 +612,9 @@ TEST_CASE("egress: a roots bundle reached through a symlink is read, and a "
     // link-to-a-file half needs a symlink, which needs privilege on
     // Windows unless developer mode is on: where it cannot be made, the
     // case says so and skips that half rather than passing it
-    const auto folder = config::paths().cache / "egress-links";
+    // THE PER-RUN TEST FOLDER, not the engine's cache: what one run
+    // leaves behind must not decide what the next one sees
+    const auto folder = testPath() / "egress-links";
     if (!file::exists(folder)) REQUIRE_NO_ERROR(file::mkdir(folder));
 
     const auto real = folder / "real-bundle.pem";
@@ -612,8 +622,17 @@ TEST_CASE("egress: a roots bundle reached through a symlink is read, and a "
     const auto toDir = folder / "linked-folder.pem";
     const auto toNothing = folder / "linked-nowhere.pem";
     const auto absent = folder / "no-such-file.pem";
-    for (const auto &path : {link, toDir, toNothing})
+    // REMOVED WITHOUT FOLLOWING: file::exists uses access(), which
+    // follows a link, so a DANGLING link left by an earlier run was never
+    // seen and never removed - and the section that needs to make one
+    // then skipped, with a reason that was not the true one
+    for (const auto &path : {link, toDir, toNothing}) {
+#if ROCKETRIDE_PLAT_WIN
         if (file::exists(path)) (void)file::remove(path);
+#else
+        (void)::unlink(path.gen().c_str());
+#endif
+    }
     write(real, "roots\n");
 
     const auto makeLink = [](const file::Path &target,

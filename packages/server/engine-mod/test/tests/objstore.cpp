@@ -934,8 +934,8 @@ TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
             {"https://", "names no host"},
             {"HTTP://", "names no host"},
             {"http:///", "names no host"},
-            {"http://?x=1", "names no host"},
-            {"http://#f", "names no host"},
+            {"http://?x=1", "query or a fragment"},
+            {"http://#f", "query or a fragment"},
             {"http://:9000", "only a port"},
             {"https://http://host", "more than one scheme"},
             {"http://user@host", "names a user"},
@@ -943,10 +943,59 @@ TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
             {"   ", "names no scheme"},
             {"host:9000", "names no scheme"},
             {"//host", "names no scheme"},
-            {"host/a?b=x://y", "names no scheme"},
+            {"host/a?b=x://y", "query or a fragment"},
+            // BYTES, not shapes. An embedded NUL ends a C string, so a
+            // URL handed on as one would be cut there and connect to the
+            // first host; a "#" used to end the host before the "@" check
+            // could see the rest; a control byte or a space can split a
+            // URL in whatever parses it next
+            {"http://host#@evil", "query or a fragment"},
+            {"http://hostname", "cannot be in an address"},
+            {"http://ho st", "cannot be in an address"},
+            {"http://host/a?b=1", "query or a fragment"},
+            {"http://h<st", "cannot be in one"},
+            {"http://[::1x]", "not an IP address"},
+            {"http://host/a path", "cannot be in an address"},
         };
         for (const auto &[where, says] : refusals) {
             INFO(where);
+            provider.clear();
+            test::CredentialStandIn served{
+                {{ConnectionType, s3Connection(where)}}};
+
+            auto job = jobFor(objstoreService("source"));
+            auto endpoint = sourceEndpoint(job);
+            REQUIRE_NO_ERROR(endpoint);
+
+            const auto refused = (*endpoint)->scanObjects(path, noObject);
+            REQUIRE(refused);
+            INFO(refused.message());
+            REQUIRE(refused.message().find(says) != Text::npos);
+            REQUIRE(provider.requests().empty());
+        }
+    }
+
+    SECTION("a byte that would mean something else further on") {
+        // WRITTEN AS BYTES, not as escapes in a literal: a C++ literal
+        // holding a NUL would be CUT there by anything that takes a
+        // const char*, so the endpoint is built with the byte in it and
+        // its length known. An embedded NUL is the dangerous one: a URL
+        // handed on as a C string would end at it and connect to the
+        // host before it - 169.254.169.254 is the cloud metadata address,
+        // which is the reason to care
+        const std::vector<std::pair<Text, const char *>> bytes{
+            {Text{"http://169.254.169.254"} + Text(1, char{0}) +
+                 Text{".example.com"},
+             "cannot be in an address"},
+            {Text{"http://host"} + Text(1, char{1}) + Text{"name"},
+             "cannot be in an address"},
+            {Text{"http://host"} + Text(1, char{9}) + Text{"name"},
+             "cannot be in an address"},
+            {Text{"http://host"} + Text(1, char{127}) + Text{"name"},
+             "cannot be in an address"},
+        };
+        for (const auto &[where, says] : bytes) {
+            INFO(where.size() << " bytes");
             provider.clear();
             test::CredentialStandIn served{
                 {{ConnectionType, s3Connection(where)}}};

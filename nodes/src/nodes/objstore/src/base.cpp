@@ -29,6 +29,11 @@
 //-----------------------------------------------------------------------------
 #include "s3.hpp"
 
+// std::once_flag and std::call_once, for the notices this node logs once
+// per process: MSVC pulls this in through other headers and libstdc++
+// does not have to
+#include <mutex>
+
 namespace engine::store::filter::baseObjectStore {
 //-----------------------------------------------------------------
 /// @details
@@ -100,30 +105,48 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
                      "This node's connection is missing its endpoint, access "
                      "key id or secret");
 
-    // THE ENDPOINT IS PARSED ONCE, as scheme://[userinfo@]host[:port][/...]
+    // THE ENDPOINT IS PARSED ONCE, AND WHAT IS CHECKED IS WHAT IS SENT
     //
-    // Three things used to go wrong here, each worse than the last. A
-    // literal "https://" prefix test meant "HTTPS://host" - which the
-    // server's own check takes, because it PARSES the scheme rather than
-    // matching text - ran in clear, with the object data and the session
-    // token header. Taking the scheme off the override (which the SDK
-    // needs, since it does not read a capitalised one) then turned
-    // "http://" into an EMPTY override, and an empty override is the
+    // Four things went wrong here in turn, each found by a review of the
+    // last. A literal "https://" prefix test meant "HTTPS://host" - which
+    // the server's own check takes, because it PARSES the scheme rather
+    // than matching text - ran in CLEAR, with the object data and the
+    // session token header. Taking the scheme off the string the SDK is
+    // given then turned "http://" into an EMPTY override, which is the
     // SDK's "no override": it resolves Amazon's own regional endpoint, so
     // such a connection would have signed its requests and sent them,
-    // token and all, to Amazon in clear. And the first "://" anywhere was
-    // taken as the scheme mark, so an endpoint naming no scheme but
-    // holding one later was cut to a different host.
+    // token and all, to Amazon. The first "://" anywhere was taken as the
+    // scheme mark, so an endpoint naming no scheme but holding one later
+    // was cut to a different host. And the host was checked by its SHAPE
+    // while the whole REMAINDER of the input was handed on, so bytes the
+    // check skipped past still reached the SDK: an embedded NUL ends a C
+    // string, and a "#" ended the host before an "@" could be seen.
     //
-    // So: the scheme is a prefix of LETTERS before "://", compared
-    // without case; the host is what follows, up to the first "/", "?"
-    // or "#"; an empty host is refused, whatever follows it; userinfo is
-    // refused outright, because the signature is the connection's and a
-    // user in the endpoint is not part of it; and the clear-traffic
-    // decision is the PARSED scheme's, not a text match
+    // So: every byte of the endpoint is one this node allows; the host is
+    // a WHITELIST rather than "whatever is not a delimiter"; and the
+    // override handed to the SDK is BUILT FROM THE PARSED PARTS, so what
+    // was checked is what is sent
     Text address = endpoint;
     address.trim();
 
+    // Step 1: NO BYTE THAT COULD MEAN SOMETHING ELSE FURTHER ON. A NUL
+    // ends a C string, a control byte or a space can split a URL in
+    // whatever parses it next, and a query or a fragment has no place in
+    // a store's address
+    for (const auto c : address) {
+        const auto byte = _cast<unsigned char>(c);
+        if (byte < 0x20 || byte == 0x7F || c == ' ')
+            return APERR(Ec::InvalidParam,
+                         "This node's S3 connection's endpoint holds a "
+                         "character that cannot be in an address");
+        if (c == '?' || c == '#')
+            return APERR(Ec::InvalidParam,
+                         "This node's S3 connection's endpoint holds a query "
+                         "or a fragment: a store's address is a scheme, a "
+                         "host, a port and at most a base path");
+    }
+
+    // Step 2: the scheme, a prefix of LETTERS, read without case
     bool clear = false;
     {
         const auto mark = address.find("://");
@@ -146,56 +169,43 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         address.erase(0, mark + 3);
     }
 
-    // The host is what comes before a path, a query or a fragment
+    // Step 3: the authority, and the host and port out of it
+    Text host;
+    Text port;
+    Text base;
     {
-        const auto until = address.find_first_of("/?#");
-        const Text host =
-            until == Text::npos ? address : address.substr(0, until);
-        const Text rest =
-            until == Text::npos ? Text{} : address.substr(until);
+        const auto slash = address.find('/');
+        const Text authority =
+            slash == Text::npos ? address : address.substr(0, slash);
+        base = slash == Text::npos ? Text{} : address.substr(slash);
 
-        // A SECOND SCHEME IS NOT A PATH. "https://http://host" parses as
-        // the host "http" - a legal name - followed by "//host", and a
-        // path that starts with an empty segment is not something a store
-        // is addressed by: it is what a scheme left behind
-        if (rest.starts_with("//"))
+        // A path that begins with an empty segment is what a SECOND
+        // scheme leaves behind ("https://http://host"), not a base path
+        if (base.starts_with("//"))
             return APERR(Ec::InvalidParam,
                          "This node's S3 connection's endpoint names more "
                          "than one scheme, or a path that begins with an "
                          "empty segment");
 
-        if (host.empty())
-            return APERR(Ec::InvalidParam,
-                         "This node's S3 connection names no host in its "
-                         "endpoint: give the store's address as "
-                         "https://host[:port], or http://host[:port] for a "
-                         "local emulator");
-
-        // USERINFO IS REFUSED rather than passed on: the request is
-        // signed with the connection's own key, a user in the endpoint is
-        // no part of that, and the SDK's URI parser and the server's own
-        // check need not agree about where such an authority ends
-        if (host.find('@') != Text::npos)
+        // USERINFO IS REFUSED, looked for in the WHOLE authority: the
+        // request is signed with the connection's own key, a user in the
+        // endpoint is no part of that, and the SDK's parser and the
+        // server's check need not agree on where an authority ends
+        if (authority.find('@') != Text::npos)
             return APERR(Ec::InvalidParam,
                          "This node's S3 connection's endpoint names a user: "
                          "give the store's address alone, and its keys in "
                          "the connection's own fields");
 
-        // THE NAME AND THE PORT, told apart with the bracketed form in
-        // mind: an IPv6 literal is "[::1]" and its colons are its own, so
-        // the authority ends at "]" and a port may follow that. Without
-        // this an endpoint of "http://[::1]:9000" - which worked before -
-        // would have been read as a host with a port of "::1]:9000"
-        Text name = host;
-        Text port;
-        if (host.starts_with("[")) {
-            const auto close = host.find(']');
+        host = authority;
+        if (authority.starts_with("[")) {
+            const auto close = authority.find(']');
             if (close == Text::npos)
                 return APERR(Ec::InvalidParam,
                              "This node's S3 connection's endpoint opens an "
                              "address in brackets and does not close it");
-            name = host.substr(0, close + 1);
-            const Text rest = host.substr(close + 1);
+            host = authority.substr(0, close + 1);
+            const Text rest = authority.substr(close + 1);
             if (!rest.empty()) {
                 if (!rest.starts_with(":"))
                     return APERR(Ec::InvalidParam,
@@ -204,34 +214,76 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
                                  "address");
                 port = rest.substr(1);
             }
-            // "[]" names nothing
-            if (name.size() <= 2)
-                return APERR(Ec::InvalidParam,
-                             "This node's S3 connection names no host in "
-                             "its endpoint");
-        } else if (const auto colon = host.find(':'); colon != Text::npos) {
-            name = host.substr(0, colon);
-            port = host.substr(colon + 1);
-        }
-
-        // A NAME IS REQUIRED, so "http://:9000" is refused; and a scheme
-        // inside the host ("https://http://host") leaves "http" as the
-        // name and "//host" as the port, which is not a number
-        if (name.empty())
-            return APERR(Ec::InvalidParam,
-                         "This node's S3 connection names no host in its "
-                         "endpoint, only a port");
-
-        if (!port.empty()) {
-            bool digits = true;
-            for (const auto c : port)
-                if (c < '0' || c > '9') digits = false;
-            if (!digits)
-                return APERR(Ec::InvalidParam,
-                             "This node's S3 connection's endpoint names "
-                             "something other than a number as its port");
+        } else if (const auto colon = authority.find(':');
+                   colon != Text::npos) {
+            host = authority.substr(0, colon);
+            port = authority.substr(colon + 1);
         }
     }
+
+    // Step 4: THE HOST IS A WHITELIST. A name is letters, digits, ".",
+    // "-" and "_"; a bracketed literal is hex digits, ":" and "."
+    // between its brackets. Anything else is not a host this node will
+    // send a signed request to
+    if (host.empty())
+        return APERR(Ec::InvalidParam,
+                     "This node's S3 connection names no host in its "
+                     "endpoint, only a port");
+
+    if (host.starts_with("[")) {
+        if (host.size() <= 2 || !host.ends_with("]"))
+            return APERR(Ec::InvalidParam,
+                         "This node's S3 connection names no host in its "
+                         "endpoint");
+        for (size_t at = 1; at + 1 < host.size(); ++at) {
+            const auto c = host[at];
+            const bool hex = (c >= '0' && c <= '9') ||
+                             (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex && c != ':' && c != '.')
+                return APERR(Ec::InvalidParam,
+                             "This node's S3 connection's endpoint holds an "
+                             "address in brackets that is not an IP address");
+        }
+    } else {
+        for (const auto c : host) {
+            const bool word = (c >= '0' && c <= '9') ||
+                              (c >= 'a' && c <= 'z') ||
+                              (c >= 'A' && c <= 'Z');
+            if (!word && c != '.' && c != '-' && c != '_')
+                return APERR(Ec::InvalidParam,
+                             "This node's S3 connection's endpoint holds a "
+                             "host name with a character that cannot be in "
+                             "one");
+        }
+    }
+
+    if (!port.empty()) {
+        bool digits = true;
+        for (const auto c : port)
+            if (c < '0' || c > '9') digits = false;
+        if (!digits)
+            return APERR(Ec::InvalidParam,
+                         "This node's S3 connection's endpoint names "
+                         "something other than a number as its port");
+    }
+
+    // A BASE PATH is allowed, because some S3-compatible gateways serve a
+    // store under one, but only of bytes a path may hold
+    for (const auto c : base) {
+        const bool word = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                          (c >= 'A' && c <= 'Z');
+        if (!word && c != '/' && c != '.' && c != '-' && c != '_' &&
+            c != '~' && c != '%')
+            return APERR(Ec::InvalidParam,
+                         "This node's S3 connection's endpoint holds a base "
+                         "path with a character that cannot be in one");
+    }
+
+    // Step 5: THE OVERRIDE IS BUILT FROM WHAT WAS CHECKED, never from the
+    // remainder of the input: the SDK is given this host, this port and
+    // this base path, and nothing else of what a person typed
+    const Text served =
+        _ts(host, port.empty() ? Text{} : _ts(":", port), base);
 
     // A connection's own CA is the certificate TEXT, trusted BESIDE the
     // usual roots: the SDK replaces its trust set with the file it is
@@ -307,7 +359,7 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         // Step 4: the PROVIDER's own address, its TLS verified unless the
         // connection says otherwise, and no redirect followed: a redirect
         // would carry the signature to wherever it pointed
-        clientCfg.endpointOverride = address;
+        clientCfg.endpointOverride = served;
         clientCfg.scheme =
             clear ? Aws::Http::Scheme::HTTP : Aws::Http::Scheme::HTTPS;
         clientCfg.verifySSL = egress::verifyCertificate(*fields);

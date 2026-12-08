@@ -26,6 +26,14 @@
 // The CA text is PARSED here rather than pattern-matched, so a damaged
 // bundle fails where the connection is set up. eng.h brings ssl.h, err.h
 // and x509.h with it; the PEM reader and its reason codes are these two
+// ::chmod with S_IRWXU and S_IRUSR, and errno, in the blocks a Windows
+// build never compiles: named here rather than left to another header
+#if !ROCKETRIDE_PLAT_WIN
+#include <sys/stat.h>
+
+#include <cerrno>
+#endif
+
 #include <openssl/pem.h>
 #include <openssl/pemerr.h>
 
@@ -146,17 +154,29 @@ bool chooseRootsFile(const file::Path &engineFile,
     // bundle on Alpine and on macOS, which is exactly where this would
     // have bitten
     const auto resolved = [](const file::Path &path) {
-        if (!file::isFile(path)) return file::Path{};
-#if ROCKETRIDE_PLAT_WIN
-        return path;
-#else
-        char buffer[PATH_MAX]{};
-        if (!::realpath(path.gen().c_str(), buffer)) return path;
-        file::Path target{Text{buffer}};
-        // The target must be a file too; a link to a directory is not a
-        // bundle, and a link that resolves to nothing readable is not one
-        return file::isFile(target) ? target : file::Path{};
-#endif
+        // A CANDIDATE MUST BE A FILE AND MUST BE REACHABLE. On Linux the
+        // is-a-file test asks statx WITHOUT following links, so a
+        // DANGLING link counts as a file; file::exists uses access(),
+        // which does follow, so the pair refuses one. Without this a
+        // dangling link was chosen and then failed to open, and the
+        // working candidate behind it was never tried
+        if (!file::isFile(path) || !file::exists(path)) return file::Path{};
+
+        // The library's own realpath: it resolves on POSIX and answers
+        // the path unchanged on Windows, which is right there - a path
+        // that is already a file needs no resolving.
+        //
+        // A FAILED RESOLVE IS A REFUSAL, not "use what we had": on Linux
+        // the is-a-file test asks statx WITHOUT following links, so a
+        // DANGLING link counts as a file and would have been chosen, and
+        // then failed to open. It answers the path unchanged when it
+        // cannot resolve, so the two are told apart here
+        const auto target = file::realpath(path);
+
+        // The TARGET must pass the same pair: a link to a directory is
+        // not a bundle, and one that resolves to nothing is not one
+        return file::isFile(target) && file::exists(target) ? target
+                                                            : file::Path{};
     };
 
     if (const auto target = resolved(engineFile); target) {
@@ -735,9 +755,11 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
         // it. The files a killed engine leaves behind are a separate
         // matter, with their own policy
 #if !ROCKETRIDE_PLAT_WIN
+        // APERR, not APERRT: the latter takes *this and this is a free
+        // function, so it compiles only where this block is skipped
         if (::chmod(folder.gen().c_str(), S_IRWXU) != 0)
-            return APERRT(errno,
-                          "The trust folder's permissions could not be set");
+            return APERR(errno,
+                         "The trust folder's permissions could not be set");
 #endif
     }
 
@@ -752,7 +774,7 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
     if (auto ccode = file::put(made.m_path, Text{})) return ccode;
 #if !ROCKETRIDE_PLAT_WIN
     if (::chmod(made.m_path.gen().c_str(), S_IRUSR | S_IWUSR) != 0)
-        return APERRT(errno, "The trust bundle's permissions could not be set");
+        return APERR(errno, "The trust bundle's permissions could not be set");
 #endif
     if (auto ccode = file::put(made.m_path, bundle)) return ccode;
     return made;

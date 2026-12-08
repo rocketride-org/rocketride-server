@@ -59,6 +59,7 @@
 // channel installed for the next.
 //-----------------------------------------------------------------------------
 
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <vector>
