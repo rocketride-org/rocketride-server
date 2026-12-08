@@ -169,7 +169,7 @@ from ai.egress.keyring import (
 )
 from ai.egress.login.lane import client_cert_problem, options_problem, rootcert_problem
 from ai.egress.origins import KEY_AGAIN, KeyElsewhere, KeyGuard, KeyNotCarried
-from ai.common.scopes import target_refusal, usable_target
+from ai.common.scopes import is_scope_pattern, scope_pattern_problem, target_refusal, usable_target
 
 from ..address import validate_segment
 from ..task_credentials import (
@@ -473,7 +473,8 @@ def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0, usable: bo
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT``, not a list of that many texts
             of 1 to 256 printable characters each, or a scope the proxy
-            cannot match (``rules.target_refusal``).
+            cannot match (``rules.target_refusal``), or a pattern that is
+            not one (:func:`_check_patterns`).
     """
     if (
         not isinstance(value, list)
@@ -483,7 +484,32 @@ def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0, usable: bo
         raise _refuse(field, f'{field} is a list of names, each 1 to {_MAX_SCOPE} printable characters')
     if usable and not all(usable_target(scope) for scope in value):
         raise _refuse(field, target_refusal(field))
+    if usable:
+        _check_patterns(value, field)
     return list(dict.fromkeys(value))
+
+
+def _check_patterns(scopes: List[str], field: str) -> None:
+    """
+    Refuse a scope written as a pattern that is not one, on every type: it would match nothing.
+
+    A scope holding ``*``, ``?``, ``[`` or ``]`` is read as a pattern
+    (``scopes.scopes_admit``), so one that is not well formed (``logs-[``)
+    is refused as it is saved, with the reason, never kept to admit nothing.
+
+    Args:
+        scopes: The scopes given.
+        field: The argument the refusal names.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT``: ``fields.scopes holds a pattern
+            where a "[" opens a class it never closes``.
+    """
+    for scope in scopes:
+        if is_scope_pattern(scope):
+            reason = scope_pattern_problem(scope)
+            if reason is not None:
+                raise _refuse(field, f'{field} holds a pattern where {reason}')
 
 
 def _level(value: Any) -> Tuple[str, str]:

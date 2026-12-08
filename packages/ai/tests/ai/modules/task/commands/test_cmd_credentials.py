@@ -1325,6 +1325,34 @@ async def test_a_scope_the_proxy_cannot_match_is_refused_wherever_a_connection_t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'pattern, reason',
+    [
+        ('logs-[a', 'a "[" opens a class it never closes'),
+        ('logs-]', 'a "]" closes no class'),
+        ('[z-a]*', 'a range runs backwards'),
+    ],
+)
+async def test_a_pattern_that_is_not_one_is_refused_wherever_a_connection_takes_one(keyring, pattern, reason):
+    """A scope holding a pattern character is a pattern on every type: a broken one is refused as it is saved."""
+    url = 'https://q.example.com'
+    for subcommand, args, field in (
+        ('create', _create_args(fields={'url': url, 'scopes': ['logs-*', pattern]}), 'fields.scopes'),
+        ('update', {'credentialId': 'own', 'fields': {'url': url, 'scopes': [pattern]}}, 'fields.scopes'),
+        ('allow', {'credentialId': 'own', 'scopes': ['docs', pattern]}, 'scopes'),
+    ):
+        with pytest.raises(TaskError) as refused:
+            await _call(_conn(), subcommand, **args)
+        assert (refused.value.code, refused.value.field) == (TaskError.INVALID_ARGUMENT, field)
+        assert str(refused.value) == f'{field} holds a pattern where {reason}'
+    assert keyring.created == [] and keyring.updated == [] and keyring.added == []
+
+    # A well-formed pattern, and "*" for every target, are kept
+    await _call(_conn(), 'create', **_create_args(fields={'url': url, 'scopes': ['logs-*', '*', '[ab]?']}))
+    assert keyring.created[0]['scopes'] == ('logs-*', '*', '[ab]?')
+
+
+@pytest.mark.asyncio
 async def test_a_created_credential_is_listed_and_chosen_at_once(keyring):
     conn = _conn()
     body = await _call(conn, 'create', **_create_args())
