@@ -446,6 +446,20 @@ async def test_on_terminate_denied_does_not_stop_the_task():
     server.stop_task.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_on_terminate_whose_engine_did_not_finish_stopping_is_not_a_success():
+    """A stop that timed out waiting for its engine's teardown fails the request instead of acknowledging it."""
+    server = MagicMock()
+    server.stop_task = AsyncMock(return_value=False)
+    conn = _make_conn(account_info=_account_info(), server=server)
+    conn.get_control = MagicMock(return_value=SimpleNamespace(key=CONTROL_ID, id=CONTROL_ID))
+
+    with pytest.raises(RuntimeError, match='did not finish stopping'):
+        await TaskCommands.on_terminate(conn, {'arguments': {'token': CONTROL_ID}})
+
+    server.stop_task.assert_awaited_once_with(CONTROL_ID)
+
+
 # ---------------------------------------------------------------------------
 # on_restart
 # ---------------------------------------------------------------------------

@@ -1038,6 +1038,12 @@ class TaskControl:
             attached to one, tells the control's ``begin``, so a later move's
             ``end`` never overtakes it. Only whoever set it clears it: a later
             restart of the control waits for it before setting its own.
+        stopping: How many stops are ending the control
+            (``TaskServer.stop_task``), set before a stop's first await. While
+            it is nonzero a restart, or a submit's values, is refused
+            (TASK_STOPPED): either could move the control onto a new engine
+            the stop never stopped. A stop whose engine did not finish
+            stopping in time leaves it set, for the cleanup pass.
         lifecycle: Held while one task-lifecycle event of the control
             (``apaevt_task`` begin, end or restart) goes out to every
             connection (``TaskServer.broadcast_task_event``). The server and
@@ -1212,6 +1218,10 @@ class TaskControl:
     # the moved run's end is told first, and a later restart waits for either
     # before setting its own
     restarting: Optional[asyncio.Event] = field(default=None, repr=False, compare=False)
+
+    # How many stops (a terminate, an idle expiry) are ending this control:
+    # while any is, a restart or a submit's values are refused
+    stopping: int = field(default=0, repr=False, compare=False)
 
     # Held while one task-lifecycle event of this control (begin, end,
     # restart) goes out to every connection, so the next one starts only

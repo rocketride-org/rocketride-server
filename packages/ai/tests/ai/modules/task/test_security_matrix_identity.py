@@ -444,7 +444,8 @@ async def test_s4_terminating_a_dev_control_leaves_a_new_run_of_the_same_address
 async def test_s4_a_dev_teardown_past_the_timeout_leaves_the_control_for_cleanup():
     """A teardown that never finishes does not hold the caller: stop_task
     returns once the bounded wait expires and the control stays registered
-    for the cleanup pass rather than being removed mid-teardown.
+    for the cleanup pass rather than being removed mid-teardown. The stop
+    says it did not finish, and the control stays marked stopping.
     """
     ts = _server()
     stalled_run = _control(ts)
@@ -454,10 +455,11 @@ async def test_s4_a_dev_teardown_past_the_timeout_leaves_the_control_for_cleanup
 
     stalled_run.task.wait_terminated = AsyncMock(side_effect=never_terminates)
     with patch('ai.modules.task.task_server.CONST_TEARDOWN_WAIT_TIMEOUT', 0.01):
-        await asyncio.wait_for(ts.stop_task(stalled_run.key), timeout=5)
+        finished = await asyncio.wait_for(ts.stop_task(stalled_run.key), timeout=5)
 
     stalled_run.task.stop_task.assert_any_await('user')
     assert ts._task_control.get(stalled_run.key) is stalled_run
+    assert finished is False and stalled_run.stopping == 1
 
 
 # =============================================================================
