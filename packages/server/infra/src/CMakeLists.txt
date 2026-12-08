@@ -108,5 +108,5 @@ rocketride_engine_abi(infra PUBLIC)
 
 if(NOT TARGET infra.lib)
     # Process its precompiled headers (only if infra is not prebuilt)
-    rocketride_pch(infra PCH ${CMAKE_CURRENT_LIST_DIR}/headers.h)
+    rocketride_pch(infra PCH ${CMAKE_CURRENT_LIST_DIR}/python/headers.h)
 endif()

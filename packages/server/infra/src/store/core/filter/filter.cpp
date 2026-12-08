@@ -393,9 +393,8 @@ bool IServiceFilterInstance::isBound() const noexcept {
 ///     Cleans up allocated buffers and resets internal pointers.
 //-------------------------------------------------------------------------
 Error IServiceFilterInstance::endFilterInstance() noexcept {
-    // Drop any retained Python Entry under the GIL before teardown destroys
-    // this instance on a non-GIL C++ thread (R15-C11-01-b1, R08-C11-06-b1)
-    rocketride::python::dropPyObject(pyCurrentEntry);
+    // Drop any retained Entry before teardown (R15-C11-01-b1, R08-C11-06-b1)
+    currentEntryOwner.reset();
 
     // Reset all of our ptrs
     endpoint.reset();

@@ -109,6 +109,33 @@ public:
     }
 };
 
+// store::Bytes <=> bytes; a Python bytes object passes through without a copy
+template <>
+struct type_caster<rocketride::store::Bytes> {
+public:
+    PYBIND11_TYPE_CASTER(rocketride::store::Bytes, _("bytes"));
+
+    bool load(py::handle src, bool) {
+        if (!PyBytes_Check(src.ptr())) return false;
+
+        value = rocketride::store::Bytes(PyBytes_AS_STRING(src.ptr()), PyBytes_GET_SIZE(src.ptr()),
+                                         rocketride::python::toPayload(py::reinterpret_borrow<py::object>(src)));
+        return true;
+    }
+
+    static py::handle cast(const rocketride::store::Bytes &src, py::return_value_policy policy, py::handle parent) {
+        // Hand back the bytes object they were taken from
+        if (auto owner = dynamic_cast<const rocketride::python::PyPayload *>(src.owner().get())) {
+            const auto object = owner->object().ptr();
+            if (PyBytes_Check(object) && PyBytes_AS_STRING(object) == src.data() &&
+                static_cast<size_t>(PyBytes_GET_SIZE(object)) == src.size())
+                return py::handle(object).inc_ref();
+        }
+
+        return py::bytes(src.data(), src.size()).release();
+    }
+};
+
 //-------------------------------------------------------------
 /// @details
 ///     This caster will convert an Error <=> none

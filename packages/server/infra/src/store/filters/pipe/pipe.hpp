@@ -70,7 +70,7 @@ struct CallerKey {
     /// slot keyed by a fingerprint is built from the configuration that
     /// fingerprint names. A handle, not a copy: null when the frame carried
     /// none
-    py::object config;
+    Payload config;
 };
 
 //-------------------------------------------------------------------------
@@ -122,12 +122,12 @@ public:
     ///		interpreter has ended
     //-----------------------------------------------------------------
     struct MetricsEntry {
-        py::object build;
-        py::object written;
-        py::object taskBegin;
-        py::object objectBegin;
-        py::object objectEnd;
-        py::object taskEnd;
+        Payload build;
+        Payload written;
+        Payload taskBegin;
+        Payload objectBegin;
+        Payload objectEnd;
+        Payload taskEnd;
         // The longest line the server's reader takes: a longer snapshot
         // line is never written, nor marked written
         size_t lineLimit = 0;
@@ -138,7 +138,7 @@ private:
     //-----------------------------------------------------------------
     // Private API
     //-----------------------------------------------------------------
-    Error callMetrics(py::object MetricsEntry::*hook, size_t pipeId = 0, Entry *entry = nullptr) noexcept;
+    Error callMetrics(Payload MetricsEntry::*hook, size_t pipeId = 0, Entry *entry = nullptr) noexcept;
 
     //-----------------------------------------------------------------
     ///	@details
@@ -151,7 +151,7 @@ private:
     ///		Declare our metrics object - this is used to notify the
     ///		metrics manager that we have started/ended an object
     //-----------------------------------------------------------------
-    py::object m_metrics{};
+    Payload m_metrics;
 };
 
 //-------------------------------------------------------------------------
@@ -364,7 +364,7 @@ public:
     ///		a pooled pipe whose caller was cleared while its key stayed
     ///		would bind the PREVIOUS caller's IGlobal
     //-----------------------------------------------------------------
-    const py::object &caller() const noexcept { return m_caller; }
+    const Payload &caller() const noexcept { return m_caller; }
 
     //-----------------------------------------------------------------
     /// @details
@@ -386,7 +386,7 @@ public:
     ///		caller that is not a dict (a frozen one), which would attribute
     ///		the child to engine-level work instead of its parent's request
     //-----------------------------------------------------------------
-    void adoptCaller(py::object value, CallerKey key, Text binding) {
+    void adoptCaller(Payload value, CallerKey key, Text binding) {
         m_caller = std::move(value);
         m_callerKey = std::move(key);
         setBinding(std::move(binding));
@@ -443,68 +443,7 @@ public:
     ///	@param[in]	value
     ///		The caller context, or None
     //-----------------------------------------------------------------
-    void setCaller(py::object value) {
-        Text binding;
-        py::object id;
-        CallerKey captured;
-        if (py::isinstance<py::dict>(value)) {
-            auto context = value.cast<py::dict>();
-            if (context.contains("correlationId")) id = context["correlationId"];
-
-            // The fields that decide WHICH IGLOBAL this binding's nodes run
-            // on, read ONCE, here, where the engine itself sets the caller.
-            // The dict is the same object node code reads as self.caller, so
-            // a node could otherwise change which slot the nodes BELOW it in
-            // the pipe bind to - and under per-caller IGlobals that would be
-            // another caller's. Read from the engine's copy from here on
-            // A field that is PRESENT but not a string fails the bind. It
-            // must not read as empty: empty is the slot every caller with
-            // no user of that control shares, so a bad value would quietly
-            // join a caller to it instead of refusing
-            const auto field = [&context](const char *name) -> Text {
-                if (!context.contains(name)) return {};
-                const py::object member = context[name];
-                if (member.is_none()) return {};
-                if (!py::isinstance<py::str>(member))
-                    throw APERR(Ec::InvalidParam, "The caller's", name,
-                                "is not text, so which IGlobal this binding "
-                                "runs on cannot be read");
-                return Text{member.cast<std::string>()};
-            };
-            captured.controlId = field("controlId");
-            captured.orgId = field("orgId");
-            captured.userId = field("userId");
-            captured.fingerprint = field("globalKey");
-
-            // A control named with NO fingerprint is not refused: it keys a
-            // slot with the fingerprint part empty. The server stamps one on
-            // every frame, so that slot belongs to callers the server did
-            // not stamp - C++-driven work, and a test - which carry no
-            // server configuration either.
-            //
-            // Two such callers of one control and org therefore SHARE that
-            // slot whatever configuration each was built from, since an
-            // empty fingerprint tells two unstamped configurations apart
-            // from nothing. That is the price of not refusing them, and it
-            // reaches no server-stamped request: a stamped frame always has
-            // a fingerprint, so it can never land on this slot
-            // The CONFIGURATION this frame carried, captured with the key:
-            // the slot is keyed by the fingerprint, and it must be built
-            // from the configuration that fingerprint names, so the build
-            // reads this handle rather than looking the key up in the dict
-            // again. What remains possible, and is not worth a deep copy on
-            // every binding: a node mutating the list's CONTENTS before its
-            // own node is first touched, which can only change its own
-            // caller's slot
-            if (context.contains("config")) captured.config = context["config"];
-        } else if (!value.is_none() && py::hasattr(value, "correlationId")) {
-            id = value.attr("correlationId");
-        }
-        if (id && py::isinstance<py::str>(id)) binding = id.cast<std::string>();
-        m_caller = value.is_none() ? py::object{} : std::move(value);
-        m_callerKey = std::move(captured);
-        setBinding(std::move(binding));
-    }
+    void setCaller(Payload value);
 
     //-----------------------------------------------------------------
     /// @details
@@ -524,7 +463,7 @@ private:
     CallerKey m_callerKey;
 
     /// The caller context, moved only by setCaller and clearCaller
-    py::object m_caller;
+    Payload m_caller;
 
 public:
     //-----------------------------------------------------------------

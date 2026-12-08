@@ -519,7 +519,7 @@ Error Binder::writeJson(const json::Value &jsonData) noexcept {
  * @param streamData The audio stream data.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept {
+Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept {
     // Forward streamData untouched, BEGIN included. The producer describes its own
     // stream there - ai.common.avi.descriptor for a Python node, the parse node's
     // Java extractor for embedded media - and the engine is the pipe that carries it.
@@ -528,17 +528,14 @@ Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType, const pybind11
     // permissionId, signature, nodeId) and numbering the stream from a counter of its
     // own. Every one of those keys is something a receiver reads off the current
     // object, and the number is the producer's to give, so none of it is the engine's
-    // to say. Nothing here holds the GIL any more: there is no py::bytes of ours to
-    // build on BEGIN and none to free before returning.
+    // to say.
     auto call = localfcn(auto pInstance)->Error { return pInstance->writeAudio(action, mimeType, streamData); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::METADATA) {
             out["action"] = (int)action;
             out["mimeType"] = mimeType;
-
-            rocketride::python::LockPython lock;
-            out["bufferSize"] = (int)PyBytes_GET_SIZE(streamData.ptr());
+            out["bufferSize"] = (int)streamData.size();
         }
     };
 
@@ -555,7 +552,7 @@ Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType, const pybind11
  * @param streamData The video stream data.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept {
+Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept {
     // Forward streamData untouched, BEGIN included. The producer describes its own
     // stream there - ai.common.avi.descriptor for a Python node, the parse node's
     // Java extractor for embedded media - and the engine is the pipe that carries it.
@@ -564,17 +561,14 @@ Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType, const pybind11
     // permissionId, signature, nodeId) and numbering the stream from a counter of its
     // own. Every one of those keys is something a receiver reads off the current
     // object, and the number is the producer's to give, so none of it is the engine's
-    // to say. Nothing here holds the GIL any more: there is no py::bytes of ours to
-    // build on BEGIN and none to free before returning.
+    // to say.
     auto call = localfcn(auto pInstance)->Error { return pInstance->writeVideo(action, mimeType, streamData); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::METADATA) {
             out["action"] = (int)action;
             out["mimeType"] = mimeType;
-
-            rocketride::python::LockPython lock;
-            out["bufferSize"] = (int)PyBytes_GET_SIZE(streamData.ptr());
+            out["bufferSize"] = (int)streamData.size();
         }
     };
 
@@ -591,7 +585,7 @@ Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType, const pybind11
  * @param streamData The image stream data.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeImage(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept {
+Error Binder::writeImage(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept {
     // Forward streamData untouched, BEGIN included. The producer describes its own
     // stream there - ai.common.avi.descriptor for a Python node, the parse node's
     // Java extractor for embedded media - and the engine is the pipe that carries it.
@@ -600,17 +594,14 @@ Error Binder::writeImage(const AVI_ACTION action, Text &mimeType, const pybind11
     // permissionId, signature, nodeId) and numbering the stream from a counter of its
     // own. Every one of those keys is something a receiver reads off the current
     // object, and the number is the producer's to give, so none of it is the engine's
-    // to say. Nothing here holds the GIL any more: there is no py::bytes of ours to
-    // build on BEGIN and none to free before returning.
+    // to say.
     auto call = localfcn(auto pInstance)->Error { return pInstance->writeImage(action, mimeType, streamData); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::METADATA) {
             out["action"] = (int)action;
             out["mimeType"] = mimeType;
-
-            rocketride::python::LockPython lock;
-            out["bufferSize"] = (int)PyBytes_GET_SIZE(streamData.ptr());
+            out["bufferSize"] = (int)streamData.size();
         }
     };
 
@@ -622,20 +613,19 @@ Error Binder::writeImage(const AVI_ACTION action, Text &mimeType, const pybind11
 /**
  * @brief Writes questions to all bound service filter instances.
  *
- * @param questions A Python object containing the questions.
+ * @param questions The questions.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeQuestions(const pybind11::object &question) noexcept {
+Error Binder::writeQuestions(const Payload &question) noexcept {
     auto call = localfcn(auto pInstance)->Error { return pInstance->writeQuestions(question); };
 
     // callMethods is noexcept: a question the trace cannot serialize (such
     // as an integer outside the IEEE-754 double range) leaves an error in the
     // trace instead of ending the engine (#3714)
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
-        if (level >= PIPELINE_TRACE_LEVEL::FULL) {
+        if (level >= PIPELINE_TRACE_LEVEL::FULL && question) {
             try {
-                rocketride::python::LockPython lock;
-                out["questions"] = rocketride::python::pyjson::dictToJson(question.attr("model_dump")());
+                out["questions"] = question->toJson();
             } catch (...) {
                 out["error"] = "The questions could not be serialized";
             }
@@ -648,18 +638,17 @@ Error Binder::writeQuestions(const pybind11::object &question) noexcept {
 /**
  * @brief Writes answers to all bound service filter instances.
  *
- * @param answers A Python object containing the answers.
+ * @param answers The answers.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeAnswers(const pybind11::object &answers) noexcept {
+Error Binder::writeAnswers(const Payload &answers) noexcept {
     auto call = localfcn(auto pInstance)->Error { return pInstance->writeAnswers(answers); };
 
     // As in writeQuestions: an error in the trace, never the engine's end
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
-        if (level >= PIPELINE_TRACE_LEVEL::FULL) {
+        if (level >= PIPELINE_TRACE_LEVEL::FULL && answers) {
             try {
-                rocketride::python::LockPython lock;
-                out["answers"] = rocketride::python::pyjson::dictToJson(answers.attr("model_dump")());
+                out["answers"] = answers->toJson();
             } catch (...) {
                 out["error"] = "The answers could not be serialized";
             }
@@ -707,24 +696,16 @@ Error Binder::writeClassificationContext(const json::Value &classifications) noe
 /**
  * @brief Writes documents to all bound service filter instances.
  *
- * @param documents A Python object containing the documents.
+ * @param documents The documents.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeDocuments(const pybind11::object &documents) noexcept {
+Error Binder::writeDocuments(const Payload &documents) noexcept {
     auto call = localfcn(auto pInstance)->Error { return pInstance->writeDocuments(documents); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
-        if (level >= PIPELINE_TRACE_LEVEL::METADATA) {
-            try {
-                python::LockPython lock;
-                out["count"] = (int)py::len(documents);
-                if (level >= PIPELINE_TRACE_LEVEL::FULL) {
-                    py::list docDicts;
-                    for (auto doc : documents) docDicts.append(doc.attr("toDict")());
-                    out["documents"] = python::pyjson::dictToJson(docDicts);
-                }
-            } catch (...) {
-            }
+        if (level >= PIPELINE_TRACE_LEVEL::METADATA && documents) {
+            out["count"] = (int)documents->count();
+            if (level >= PIPELINE_TRACE_LEVEL::FULL) out["documents"] = documents->toJson();
         }
     };
 

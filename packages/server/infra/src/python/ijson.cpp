@@ -21,6 +21,8 @@
 // SOFTWARE.
 // =============================================================================
 
+#include <infra_python.h>
+
 namespace rocketride::python {
 namespace py = pybind11;
 

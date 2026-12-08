@@ -47,7 +47,7 @@
 //	I
 //=============================================================================
 
-#include <infra.h>
+#include <infra_python.h>
 #include <cctype>
 #include <mutex>
 #include <optional>
@@ -435,7 +435,7 @@ static py::object makeBoundPipe(const ServicePipe &pipe, const ServiceEndpointWe
 /// What a getPipe() parent hands its sub-pipe
 struct ParentBinding {
     uint64_t traceId = 0;  ///< The request tree to join, 0 for none
-    py::object caller;     ///< The caller to carry, a null handle for none
+    Payload caller;        ///< The caller to carry, a null handle for none
 
     /// The parent's CAPTURED key, carried as it is rather than re-read from
     /// the caller dict: that dict is the object node code holds, so a node
@@ -576,8 +576,8 @@ void defineInstanceApi(PyClass &cls) {
         // say who it is acting for. A sub-pipe inherits its parent's caller
         // without asking, which is the only thing node code needed a write
         // for
-        .def_property_readonly(
-            "caller", f(+[](I &self) -> py::object { return self.pipe->caller() ? self.pipe->caller() : py::none(); }))
+        .def_property_readonly("caller",
+                               f(+[](I &self) -> py::object { return python::fromPayload(self.pipe->caller()); }))
 
         // The node's IInstance for the current binding, constructed on
         // this first touch if the binding has not reached the node yet
@@ -586,63 +586,63 @@ void defineInstanceApi(PyClass &cls) {
                                    return pySelf ? pySelf->boundInstance() : py::none();
                                }))
 
-        .def("sendOpen", m(&I::cb_sendOpen))
-        .def("sendTagMetadata", m(&I::cb_sendTagMetadata))
-        .def("sendTagBeginObject", m(&I::cb_sendTagBeginObject))
-        .def("sendTagBeginStream", m(&I::cb_sendTagBeginStream))
-        .def("sendTagData", m(&I::cb_sendTagData))
-        .def("sendTagEndStream", m(&I::cb_sendTagEndStream))
-        .def("sendTagEndObject", m(&I::cb_sendTagEndObject))
-        .def("sendText", m(&I::cb_sendText))
-        .def("sendTable", m(&I::cb_sendTable))
-        .def("sendJson", m(&I::cb_sendJson))
-        .def("sendAudio", m(&I::cb_sendAudio), py::arg("action"), py::arg("mimeType"),
+        .def("sendOpen", f(&FilterCallbacks::sendOpen))
+        .def("sendTagMetadata", f(&FilterCallbacks::sendTagMetadata))
+        .def("sendTagBeginObject", f(&FilterCallbacks::sendTagBeginObject))
+        .def("sendTagBeginStream", f(&FilterCallbacks::sendTagBeginStream))
+        .def("sendTagData", f(&FilterCallbacks::sendTagData))
+        .def("sendTagEndStream", f(&FilterCallbacks::sendTagEndStream))
+        .def("sendTagEndObject", f(&FilterCallbacks::sendTagEndObject))
+        .def("sendText", f(&FilterCallbacks::sendText))
+        .def("sendTable", f(&FilterCallbacks::sendTable))
+        .def("sendJson", f(&FilterCallbacks::sendJson))
+        .def("sendAudio", f(&FilterCallbacks::sendAudio), py::arg("action"), py::arg("mimeType"),
              py::arg("streamData") = py::bytes())
-        .def("sendVideo", m(&I::cb_sendVideo), py::arg("action"), py::arg("mimeType"),
+        .def("sendVideo", f(&FilterCallbacks::sendVideo), py::arg("action"), py::arg("mimeType"),
              py::arg("streamData") = py::bytes())
-        .def("sendImage", m(&I::cb_sendImage), py::arg("action"), py::arg("mimeType"),
+        .def("sendImage", f(&FilterCallbacks::sendImage), py::arg("action"), py::arg("mimeType"),
              py::arg("streamData") = py::bytes())
-        .def("sendQuestions", m(&I::cb_sendQuestions), py::arg("questions"))
-        .def("sendAnswers", m(&I::cb_sendAnswers))
-        .def("sendDocuments", m(&I::cb_sendDocuments))
-        .def("sendClassifications", m(&I::cb_sendClassifications))
-        .def("sendClassificationContext", m(&I::cb_sendClassificationContext))
-        .def("sendClose", m(&I::cb_sendClose))
+        .def("sendQuestions", f(&FilterCallbacks::sendQuestions), py::arg("questions"))
+        .def("sendAnswers", f(&FilterCallbacks::sendAnswers))
+        .def("sendDocuments", f(&FilterCallbacks::sendDocuments))
+        .def("sendClassifications", f(&FilterCallbacks::sendClassifications))
+        .def("sendClassificationContext", f(&FilterCallbacks::sendClassificationContext))
+        .def("sendClose", f(&FilterCallbacks::sendClose))
 
-        .def("addPermissions", m(&I::cb_addPermissions), py::arg("dict"), py::arg("throw_on_error") = false)
-        .def("addUserGroupInfo", m(&I::cb_addUserGroupInfo))
-        .def("addUserInfo", m(&I::cb_addUserInfo))
-        .def("addGroupInfo", m(&I::cb_addGroupInfo), py::arg("id"), py::arg("authority"), py::arg("name"),
+        .def("addPermissions", f(&FilterCallbacks::addPermissions), py::arg("dict"), py::arg("throw_on_error") = false)
+        .def("addUserGroupInfo", f(&FilterCallbacks::addUserGroupInfo))
+        .def("addUserInfo", f(&FilterCallbacks::addUserInfo))
+        .def("addGroupInfo", f(&FilterCallbacks::addGroupInfo), py::arg("id"), py::arg("authority"), py::arg("name"),
              py::arg("local"), py::arg("groupMembers") = py::none())
 
-        .def("hasListener", m(&I::cb_hasListener))
-        .def("getListeners", m(&I::cb_getListeners))
-        .def("getControllerNodeIds", m(&I::cb_getControllerNodeIds))
-        .def("control", m(&I::cb_control), py::arg("classType"), py::arg("control"), py::arg("nodeId") = "")
-        .def("open", m(&I::cb_open))
-        .def("writeTagBeginObject", m(&I::cb_writeTagBeginObject))
-        .def("writeTagBeginStream", m(&I::cb_writeTagBeginStream))
-        .def("writeTagData", m(&I::cb_writeTagData))
-        .def("writeTag", m(&I::cb_writeTag))
-        .def("writeText", m(&I::cb_writeText))
-        .def("writeTable", m(&I::cb_writeTable))
-        .def("writeJson", m(&I::cb_writeJson))
-        .def("writeAudio", m(&I::cb_writeAudio), py::arg("action"), py::arg("mimeType"),
+        .def("hasListener", f(&FilterCallbacks::hasListener))
+        .def("getListeners", f(&FilterCallbacks::getListeners))
+        .def("getControllerNodeIds", f(&FilterCallbacks::getControllerNodeIds))
+        .def("control", f(&FilterCallbacks::control), py::arg("classType"), py::arg("control"), py::arg("nodeId") = "")
+        .def("open", f(&FilterCallbacks::open))
+        .def("writeTagBeginObject", f(&FilterCallbacks::writeTagBeginObject))
+        .def("writeTagBeginStream", f(&FilterCallbacks::writeTagBeginStream))
+        .def("writeTagData", f(&FilterCallbacks::writeTagData))
+        .def("writeTag", f(&FilterCallbacks::writeTag))
+        .def("writeText", f(&FilterCallbacks::writeText))
+        .def("writeTable", f(&FilterCallbacks::writeTable))
+        .def("writeJson", f(&FilterCallbacks::writeJson))
+        .def("writeAudio", f(&FilterCallbacks::writeAudio), py::arg("action"), py::arg("mimeType"),
              py::arg("streamData") = py::bytes())
-        .def("writeVideo", m(&I::cb_writeVideo), py::arg("action"), py::arg("mimeType"),
+        .def("writeVideo", f(&FilterCallbacks::writeVideo), py::arg("action"), py::arg("mimeType"),
              py::arg("streamData") = py::bytes())
-        .def("writeImage", m(&I::cb_writeImage), py::arg("action"), py::arg("mimeType"),
+        .def("writeImage", f(&FilterCallbacks::writeImage), py::arg("action"), py::arg("mimeType"),
              py::arg("streamData") = py::bytes())
-        .def("writeQuestions", m(&I::cb_writeQuestions), py::arg("questions"))
-        .def("writeAnswers", m(&I::cb_writeAnswers))
-        .def("writeDocuments", m(&I::cb_writeDocuments))
-        .def("writeClassifications", m(&I::cb_writeClassifications))
-        .def("writeClassificationContext", m(&I::cb_writeClassificationContext))
-        .def("writeTagEndStream", m(&I::cb_writeTagEndStream))
-        .def("writeTagEndObject", m(&I::cb_writeTagEndObject))
-        .def("close", m(&I::cb_close))
-        .def("closing", m(&I::cb_closing))
-        .def("cancel", m(&I::cb_cancel))
+        .def("writeQuestions", f(&FilterCallbacks::writeQuestions), py::arg("questions"))
+        .def("writeAnswers", f(&FilterCallbacks::writeAnswers))
+        .def("writeDocuments", f(&FilterCallbacks::writeDocuments))
+        .def("writeClassifications", f(&FilterCallbacks::writeClassifications))
+        .def("writeClassificationContext", f(&FilterCallbacks::writeClassificationContext))
+        .def("writeTagEndStream", f(&FilterCallbacks::writeTagEndStream))
+        .def("writeTagEndObject", f(&FilterCallbacks::writeTagEndObject))
+        .def("close", f(&FilterCallbacks::close))
+        .def("closing", f(&FilterCallbacks::closing))
+        .def("cancel", f(&FilterCallbacks::cancel))
 
         // Whether the caller cancelled the request this binding serves
         // (cancel() above, the data path's cancel frame): one load of the
@@ -1006,12 +1006,12 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
 
                                // Leaked on purpose: nothing is released after the interpreter
                                auto *entry = new Pipe::MetricsEntry();
-                               entry->build = build;
-                               entry->written = written;
-                               entry->taskBegin = taskBegin;
-                               entry->objectBegin = objectBegin;
-                               entry->objectEnd = objectEnd;
-                               entry->taskEnd = taskEnd;
+                               entry->build = python::toPayload(build);
+                               entry->written = python::toPayload(written);
+                               entry->taskBegin = python::toPayload(taskBegin);
+                               entry->objectBegin = python::toPayload(objectBegin);
+                               entry->objectEnd = python::toPayload(objectEnd);
+                               entry->taskEnd = python::toPayload(taskEnd);
                                entry->lineLimit = lineLimit;
                                Pipe::metricsEntry = entry;
                                return true;
@@ -1057,7 +1057,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 "(importing ai.web.metrics binds them)");
 
         // The engine's own snapshot, built by the entry point it holds
-        py::object snapshot = Pipe::metricsEntry->build();
+        py::object snapshot = python::fromPayload(Pipe::metricsEntry->build)();
         if (!py::isinstance<py::dict>(snapshot) || !py::len(snapshot)) return;
 
         // Write it as one >MET line; a failure is logged before it is raised,
@@ -1081,7 +1081,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         }
 
         // Written: its closed trees are delivered now
-        Pipe::metricsEntry->written(snapshot);
+        python::fromPayload(Pipe::metricsEntry->written)(snapshot);
     });
 
     //-------------------------------------------------------------
@@ -1578,7 +1578,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		access to the currentEntry object on the endpoint
     ///		instance
     ///------------------------------------------------------------
-    py::class_<Entry>(engLib, "Entry")
+    py::class_<Entry, std::shared_ptr<Entry>>(engLib, "Entry")
         .PYINIT(py::init<>())
         .PYINIT(py::init([](const std::string &url) { return Entry(std::move(Url(static_cast<TextView>(url)))); }))
 
@@ -1713,7 +1713,12 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         .PYBIND_PROP_READONLY(IServiceEndpoint, IJson, serviceConfig, config.serviceConfig)
         .PYBIND_PROP_READONLY(IServiceEndpoint, IJson, parameters, config.parameters)
         .PYBIND_PROP_READONLY(IServiceEndpoint, ServiceEndpoint, target, target)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, IDict, bag, bag)
+        .PYBIND_PROP_READONLY_CUSTOM(bag,
+                                     [](IServiceEndpoint &self) -> py::object {
+                                         // Created on first use, under the GIL
+                                         if (!self.bag) self.bag = toPayload(py::dict());
+                                         return fromPayload(self.bag);
+                                     })
 
         // A new binding. With a parent, it joins the request tree the
         // parent instance is serving; a tree is never named by its id from
@@ -1845,8 +1850,9 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // under the GIL. putPipe() clears both, so a pipe
                 // from a reused slot carries none; one that does is not
                 // overwritten, it is refused, and the pipe goes back
-                if (const py::object &caller = parent.caller ? parent.caller : callerObject;
-                    caller && !caller.is_none()) {
+                if (const Payload caller = parent.caller            ? parent.caller
+                                           : callerObject.is_none() ? Payload{}
+                                                                    : python::toPayload(callerObject)) {
                     if (pipe->caller()) throw APERR(Ec::InvalidCommand, "getPipe: the pipe already has a caller");
 
                     // A SUB-PIPE adopts its parent's caller AND the key the

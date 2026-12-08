@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-#include <infra.h>
+#include <infra_python.h>
 
 namespace rocketride::store::python_base {
 //-------------------------------------------------------------------------
@@ -203,7 +203,7 @@ Error IPythonInstanceBase::beginBinding() noexcept {
         if (pipe) {
             const auto &captured = pipe->callerKey();
             key = SlotKey{captured.controlId, captured.orgId, captured.userId, captured.fingerprint};
-            carried = captured.config;
+            carried = python::fromPayload(captured.config);
         }
         // And the binding goes with it: a node asking for its credential in
         // beginGlobal is asking for the request that is BUILDING the slot.
@@ -245,7 +245,7 @@ Error IPythonInstanceBase::beginBinding() noexcept {
         // <deprecated>
 
         // The binding's caller context, when the opener stamped one
-        if (pipe && pipe->caller()) m_pyInstance.attr("_caller") = pipe->caller();
+        if (pipe && pipe->caller()) m_pyInstance.attr("_caller") = python::fromPayload(pipe->caller());
 
         // If it has a begin instance, call it
         if (m_pyMethods & PythonMethod::BeginInstance) {

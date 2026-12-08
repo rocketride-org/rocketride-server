@@ -345,7 +345,7 @@ Error openStamped(test::IFilterTest &test, ServiceEndpoint &endpoint, Binding &b
         // CAPTURES the key fields (control, org, user, fingerprint), so a
         // harness that assigned pipe->caller directly would leave the key
         // empty and every binding would land on the default slot
-        binding.pipe->setCaller(caller);
+        binding.pipe->setCaller(::rocketride::python::toPayload(caller));
     }
 
     binding.entry = test.getDummyEntry(name);
@@ -783,9 +783,9 @@ TEST_CASE("store::controls") {
         // empty bindings and pass whatever the code did
         _block() {
             rocketride::python::LockPython lock;
-            py::dict stamped = py::reinterpret_borrow<py::dict>(parent.pipe->caller());
+            py::dict stamped = ::rocketride::python::fromPayload(parent.pipe->caller()).cast<py::dict>();
             stamped["correlationId"] = "cid-parent";
-            parent.pipe->setCaller(stamped);
+            parent.pipe->setCaller(::rocketride::python::toPayload(stamped));
         }
         {
             const auto held = parent.pipe->binding();
@@ -799,7 +799,7 @@ TEST_CASE("store::controls") {
         // request the child's egress is ATTRIBUTED to - which is billing
         _block() {
             rocketride::python::LockPython lock;
-            py::dict caller = py::reinterpret_borrow<py::dict>(parent.pipe->caller());
+            py::dict caller = ::rocketride::python::fromPayload(parent.pipe->caller()).cast<py::dict>();
             caller["userId"] = "user-forged";
             caller["controlId"] = "control-forged";
             caller["correlationId"] = "cid-forged";

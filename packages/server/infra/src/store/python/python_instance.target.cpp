@@ -21,19 +21,19 @@
 // SOFTWARE.
 // =============================================================================
 
-#include <infra.h>
+#include <infra_python.h>
 
 namespace rocketride::store::python_base {
 //-------------------------------------------------------------------------
 /// @details
 ///		Notify the filter to control an object
 //-------------------------------------------------------------------------
-Error IPythonInstanceBase::control(py::object &control) noexcept {
+Error IPythonInstanceBase::control(const Payload &control) noexcept {
     LOGPIPE();
 
     auto python = localfcn() {
         // Call it
-        boundInstance().attr("control")(control);
+        boundInstance().attr("control")(python::fromPayload(control));
     };
 
     // On control, we are not going to check the flag because, most likely

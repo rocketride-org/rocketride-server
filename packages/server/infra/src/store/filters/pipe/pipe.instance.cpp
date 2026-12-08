@@ -21,11 +21,13 @@
 // SOFTWARE.
 // =============================================================================
 
-#include <infra.h>
+#include <infra_python.h>
 
 #include <algorithm>
 
 namespace rocketride::store::filter::pipe {
+namespace py = pybind11;
+
 IFilterInstance::IFilterInstance(const FactoryArgs &args) noexcept
     : Parent(args), global(std::dynamic_pointer_cast<IFilterGlobal>(Parent::global)) {}
 
@@ -310,5 +312,69 @@ Error IFilterInstance::close() noexcept {
     }
 
     return ccode;
+}
+
+void IFilterInstance::setCaller(Payload payload) {
+    const py::object value = ::rocketride::python::fromPayload(payload);
+    Text binding;
+    py::object id;
+    CallerKey captured;
+    if (py::isinstance<py::dict>(value)) {
+        auto context = value.cast<py::dict>();
+        if (context.contains("correlationId")) id = context["correlationId"];
+
+        // The fields that decide WHICH IGLOBAL this binding's nodes run
+        // on, read ONCE, here, where the engine itself sets the caller.
+        // The dict is the same object node code reads as self.caller, so
+        // a node could otherwise change which slot the nodes BELOW it in
+        // the pipe bind to - and under per-caller IGlobals that would be
+        // another caller's. Read from the engine's copy from here on
+        // A field that is PRESENT but not a string fails the bind. It
+        // must not read as empty: empty is the slot every caller with
+        // no user of that control shares, so a bad value would quietly
+        // join a caller to it instead of refusing
+        const auto field = [&context](const char *name) -> Text {
+            if (!context.contains(name)) return {};
+            const py::object member = context[name];
+            if (member.is_none()) return {};
+            if (!py::isinstance<py::str>(member))
+                throw APERR(Ec::InvalidParam, "The caller's", name,
+                            "is not text, so which IGlobal this binding "
+                            "runs on cannot be read");
+            return Text{member.cast<std::string>()};
+        };
+        captured.controlId = field("controlId");
+        captured.orgId = field("orgId");
+        captured.userId = field("userId");
+        captured.fingerprint = field("globalKey");
+
+        // A control named with NO fingerprint is not refused: it keys a
+        // slot with the fingerprint part empty. The server stamps one on
+        // every frame, so that slot belongs to callers the server did
+        // not stamp - C++-driven work, and a test - which carry no
+        // server configuration either.
+        //
+        // Two such callers of one control and org therefore SHARE that
+        // slot whatever configuration each was built from, since an
+        // empty fingerprint tells two unstamped configurations apart
+        // from nothing. That is the price of not refusing them, and it
+        // reaches no server-stamped request: a stamped frame always has
+        // a fingerprint, so it can never land on this slot
+        // The CONFIGURATION this frame carried, captured with the key:
+        // the slot is keyed by the fingerprint, and it must be built
+        // from the configuration that fingerprint names, so the build
+        // reads this handle rather than looking the key up in the dict
+        // again. What remains possible, and is not worth a deep copy on
+        // every binding: a node mutating the list's CONTENTS before its
+        // own node is first touched, which can only change its own
+        // caller's slot
+        if (context.contains("config")) captured.config = ::rocketride::python::toPayload(context["config"]);
+    } else if (!value.is_none() && py::hasattr(value, "correlationId")) {
+        id = value.attr("correlationId");
+    }
+    if (id && py::isinstance<py::str>(id)) binding = id.cast<std::string>();
+    m_caller = value.is_none() ? Payload{} : std::move(payload);
+    m_callerKey = std::move(captured);
+    setBinding(std::move(binding));
 }
 }  // namespace rocketride::store::filter::pipe

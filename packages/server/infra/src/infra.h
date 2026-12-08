@@ -127,15 +127,6 @@
 #include "java/logging.hpp"
 #include "java/crasher.hpp"
 
-// Python support
-#include "python/lock.hpp"
-#include "python/init.hpp"
-#include "python/call.hpp"
-#include "python/pyjson.hpp"
-#include "python/ijson.hpp"
-#include "python/idict.hpp"
-#include "python/casters.hpp"
-
 // KeyStore support
 #include "keystore/keystore.hpp"
 #include "keystore/keystorenet.hpp"

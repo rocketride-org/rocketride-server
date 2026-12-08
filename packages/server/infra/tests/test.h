@@ -24,7 +24,7 @@
 #pragma once
 
 #include <catch.hpp>
-#include <infra.h>
+#include <infra_python.h>
 
 //-----------------------------------------------------------------------------
 // Shared test helpers from core_tests; ours extend the same rocketride::test

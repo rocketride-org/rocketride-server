@@ -38,11 +38,11 @@ find_package(OpenSSL CONFIG REQUIRED)
 target_link_libraries(engine_tests PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 
 # Windows needs an import library for what the module does not export, the same
-# set rocketride_add_node gives a node. Python/pybind11 come in even with no
-# python code here, since filter.hpp puts pybind11 types on its virtual
-# interface. On ELF/Mach-O the module's own copies serve, and a second copy of
-# python in the executable is actively harmful - the engine re-invokes this
-# binary as its interpreter and the executable's symbols interpose
+# set rocketride_add_node gives a node, and Python/pybind11 for the tests that
+# drive Python themselves (msservices.cpp). On ELF/Mach-O the module's own
+# copies serve, and a second copy of python in the executable is actively
+# harmful - the engine re-invokes this binary as its interpreter and the
+# executable's symbols interpose
 if(ROCKETRIDE_PLAT_WIN)
     find_package(Python3 COMPONENTS Development REQUIRED)
     find_package(pybind11 REQUIRED)
@@ -74,7 +74,7 @@ rocketride_configure_jvm_linkage(engine_tests)
 # Process its precompiled headers
 rocketride_pch(engine_tests
     UNITY_EXCLUDES main.cpp
-    PCH ../../infra/src/headers.h
+    PCH ../../infra/src/python/headers.h
 )
 
 # The loader resolves node libraries relative to the executable, so this binary

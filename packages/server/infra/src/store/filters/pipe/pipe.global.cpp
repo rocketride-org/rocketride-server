@@ -21,9 +21,11 @@
 // SOFTWARE.
 // =============================================================================
 
-#include <infra.h>
+#include <infra_python.h>
 
 namespace rocketride::store::filter::pipe {
+namespace py = pybind11;
+
 //-------------------------------------------------------------------------
 /// @details
 ///     In the PIPELINE mode, loads the Python module 'ai.web.metrics' and
@@ -44,7 +46,7 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
         auto python = localfcn {
             // Import and store the Python metrics module: the import binds
             // the entry points, if the node engine has not already
-            m_metrics = py::module::import("ai.web.metrics");
+            m_metrics = ::rocketride::python::toPayload(py::module::import("ai.web.metrics"));
         };
         if (auto ccode = callPython(python)) return ccode;
 
@@ -61,7 +63,7 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
     return {};
 }
 
-IFilterGlobal::~IFilterGlobal() noexcept { rocketride::python::dropPyObject(m_metrics); }
+IFilterGlobal::~IFilterGlobal() noexcept { m_metrics.reset(); }
 
 //-------------------------------------------------------------------------
 /// @details
@@ -77,7 +79,7 @@ Error IFilterGlobal::endFilterGlobal() noexcept {
         ccode = callMetrics(&MetricsEntry::taskEnd);
     }
 
-    rocketride::python::dropPyObject(m_metrics);
+    m_metrics.reset();
 
     return ccode;
 }
@@ -123,7 +125,7 @@ Error IFilterGlobal::endObjectMetrics(size_t pipeId, Entry &entry) noexcept {
 ///     Returns an error if the operation is not in PIPELINE mode, if the task
 ///     ID is not set, if the entry points are not bound, or if the hook fails
 //-------------------------------------------------------------------------
-Error IFilterGlobal::callMetrics(py::object MetricsEntry::*hook, size_t pipeId, Entry *entry) noexcept {
+Error IFilterGlobal::callMetrics(Payload MetricsEntry::*hook, size_t pipeId, Entry *entry) noexcept {
     if (m_openMode != OPEN_MODE::PIPELINE)
         return APERR(Ec::InvalidCommand, "Metrics can only be used in PIPELINE mode");
 
@@ -133,7 +135,7 @@ Error IFilterGlobal::callMetrics(py::object MetricsEntry::*hook, size_t pipeId, 
 
     auto python = localfcn {
         // The hook the engine holds
-        const py::object &fn = metricsEntry->*hook;
+        const py::object fn = ::rocketride::python::fromPayload(metricsEntry->*hook);
 
         // Call the hook with the task ID and pipeId, entry if specified
         if (entry)

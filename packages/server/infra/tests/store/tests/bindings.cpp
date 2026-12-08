@@ -95,7 +95,7 @@ TEST_CASE("store::bindings") {
             pybind11::dict caller;
             caller["correlationId"] = id;
             caller["controlId"] = "control-a";
-            (*pipe)->setCaller(caller);
+            (*pipe)->setCaller(::rocketride::python::toPayload(caller));
         }
         REQUIRE((*pipe)->binding());
         REQUIRE(*(*pipe)->binding() == Text{id});
@@ -111,14 +111,14 @@ TEST_CASE("store::bindings") {
             rocketride::python::LockPython lock;
             auto frozen = pybind11::module_::import("types").attr("SimpleNamespace")(
                 pybind11::arg("correlationId") = "fedcba9876543210fedcba9876543210");
-            (*pipe)->setCaller(frozen);
+            (*pipe)->setCaller(::rocketride::python::toPayload(frozen));
         }
         REQUIRE(*(*pipe)->binding() == Text{"fedcba9876543210fedcba9876543210"});
         {
             rocketride::python::LockPython lock;
             pybind11::dict caller;
             caller["correlationId"] = 7;
-            (*pipe)->setCaller(caller);
+            (*pipe)->setCaller(::rocketride::python::toPayload(caller));
         }
         REQUIRE(!(*pipe)->binding());
 
@@ -127,7 +127,7 @@ TEST_CASE("store::bindings") {
             rocketride::python::LockPython lock;
             pybind11::dict caller;
             caller["correlationId"] = id;
-            (*pipe)->setCaller(caller);
+            (*pipe)->setCaller(::rocketride::python::toPayload(caller));
         }
         REQUIRE((*pipe)->binding());
         REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
@@ -577,9 +577,9 @@ TEST_CASE("store::bindings") {
     }
 
     SECTION(
-        "cb_open / putPipe / GIL-less teardown release pyCurrentEntry without SIGSEGV (R15-C11-01-b1, R08-C11-06-b1)") {
-        // Part 1: cb_open followed by putPipe (skipping cb_close, as happens
-        // when writeText throws) must clear pyCurrentEntry under the GIL.
+        "open / putPipe / GIL-less teardown release currentEntryOwner without SIGSEGV (R15-C11-01-b1, R08-C11-06-b1)") {
+        // Part 1: open followed by putPipe (skipping close, as happens
+        // when writeText throws) must clear currentEntryOwner under the GIL.
         {
             auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
             REQUIRE_NO_ERROR(pipe);
@@ -588,12 +588,12 @@ TEST_CASE("store::bindings") {
                 py::object engMod = py::module_::import("engLib");
                 py::object pyEntry = engMod.attr("Entry")();
                 pyEntry.attr("name") = "skipped-cb-close.txt";
-                (*pipe)->cb_open(pyEntry);
-                REQUIRE(static_cast<bool>((*pipe)->pyCurrentEntry));
+                ::rocketride::store::python_base::FilterCallbacks::open(**pipe, pyEntry.cast<std::shared_ptr<Entry>>());
+                REQUIRE(static_cast<bool>((*pipe)->currentEntryOwner));
             }
-            // GIL is released here; putPipe closes the entry and clears pyCurrentEntry
+            // GIL is released here; putPipe closes the entry and clears currentEntryOwner
             REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
-            REQUIRE_FALSE(static_cast<bool>((*pipe)->pyCurrentEntry));
+            REQUIRE_FALSE(static_cast<bool>((*pipe)->currentEntryOwner));
         }
 
         // Part 2: tearing down an endpoint while a filter instance still holds
@@ -610,8 +610,8 @@ TEST_CASE("store::bindings") {
                 py::object engMod = py::module_::import("engLib");
                 py::object pyEntry = engMod.attr("Entry")();
                 pyEntry.attr("name") = "teardown-retained.txt";
-                (*pipe)->cb_open(pyEntry);
-                // Drop local ref so (*pipe)->pyCurrentEntry is the sole ref
+                ::rocketride::store::python_base::FilterCallbacks::open(**pipe, pyEntry.cast<std::shared_ptr<Entry>>());
+                // Drop local ref so (*pipe)->currentEntryOwner is the sole ref
                 pyEntry = {};
             }
             // GIL is NOT held here: disconnect() runs endEndpoint() ->
@@ -621,8 +621,8 @@ TEST_CASE("store::bindings") {
             REQUIRE_NO_ERROR(teardownTest.disconnect());
         }
 
-        // Part 3: a duplicate cb_open while an Entry is already open throws
-        // without clearing pyCurrentEntry, so the active Entry stays alive
+        // Part 3: a duplicate open while an Entry is already open throws
+        // without clearing currentEntryOwner, so the active Entry stays alive
         // through close() / putPipe() even after the caller drops its own ref.
         {
             auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
@@ -634,15 +634,17 @@ TEST_CASE("store::bindings") {
                 first.attr("name") = "active-entry.txt";
                 py::object second = engMod.attr("Entry")();
                 second.attr("name") = "duplicate-entry.txt";
-                (*pipe)->cb_open(first);
-                REQUIRE_THROWS_AS((*pipe)->cb_open(second), Error);
-                REQUIRE(static_cast<bool>((*pipe)->pyCurrentEntry));
-                REQUIRE((*pipe)->pyCurrentEntry.is(first));
+                ::rocketride::store::python_base::FilterCallbacks::open(**pipe, first.cast<std::shared_ptr<Entry>>());
+                REQUIRE_THROWS_AS(::rocketride::store::python_base::FilterCallbacks::open(
+                                      **pipe, second.cast<std::shared_ptr<Entry>>()),
+                                  Error);
+                REQUIRE(static_cast<bool>((*pipe)->currentEntryOwner));
+                REQUIRE((*pipe)->currentEntryOwner.get() == first.cast<Entry *>());
                 first = {};
                 second = {};
                 py::module_::import("gc").attr("collect")();
-                (*pipe)->cb_close();
-                REQUIRE_FALSE(static_cast<bool>((*pipe)->pyCurrentEntry));
+                ::rocketride::store::python_base::FilterCallbacks::close(**pipe);
+                REQUIRE_FALSE(static_cast<bool>((*pipe)->currentEntryOwner));
             }
             REQUIRE_NO_ERROR(endpoint->putPipe(*pipe));
         }
@@ -1071,7 +1073,7 @@ TEST_CASE("store::flushPass") {
         rocketride::python::LockPython lock;
         pybind11::dict caller;
         caller["correlationId"] = binding;
-        (*pipe)->setCaller(caller);
+        (*pipe)->setCaller(::rocketride::python::toPayload(caller));
     }
     endedIn.clear();
     auto entry = test.getDummyEntry("flush.txt");
@@ -2248,7 +2250,9 @@ TEST_CASE("store::concurrent calls over Python nodes") {
                 if (!filter || std::string(filter->pipeType.id) != "cc_first") wrong++;
                 std::string type = "cc_tool";
                 try {
-                    if (firstNode->cb_getControllerNodeIds(type) != std::vector<std::string>{"cc_last"}) wrong++;
+                    if (::rocketride::store::python_base::FilterCallbacks::getControllerNodeIds(*firstNode, type) !=
+                        std::vector<std::string>{"cc_last"})
+                        wrong++;
                 } catch (...) {
                     wrong++;
                 }
