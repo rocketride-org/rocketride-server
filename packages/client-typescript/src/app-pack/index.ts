@@ -300,6 +300,26 @@ function contained(containRoot: string, absPath: string): boolean {
 }
 
 /**
+ * The workspace root as the filesystem reports it, for comparing real paths against.
+ *
+ * Canonicalized once per caller so that a workspace reached through a link, a junction or a
+ * different letter case still matches its own descendants. A root that cannot be resolved falls
+ * back to its resolved-but-not-canonicalized form rather than throwing: an unreadable root is the
+ * pack's problem to report, not this helper's, and `contained` refuses anything it cannot resolve
+ * anyway.
+ *
+ * @param workspaceRoot - Absolute path of the workspace folder.
+ * @returns The canonical root, or its resolved form when the filesystem cannot answer.
+ */
+function realRoot(workspaceRoot: string): string {
+	try {
+		return fs.realpathSync(workspaceRoot);
+	} catch {
+		return path.resolve(workspaceRoot);
+	}
+}
+
+/**
  * Recursively collects the surviving files under one directory.
  *
  * @param absDir - Absolute directory being walked.
@@ -401,12 +421,7 @@ export function collectPackedFiles(workspaceRoot: string, packRoots: string[]): 
 	// Canonicalize the workspace root once so symlink containment compares
 	// real paths (a symlinked, junctioned, or differently-cased root still
 	// matches its own descendants).
-	let containRoot: string;
-	try {
-		containRoot = fs.realpathSync(workspaceRoot);
-	} catch {
-		containRoot = path.resolve(workspaceRoot);
-	}
+	const containRoot = realRoot(workspaceRoot);
 
 	for (const rootRel of packRoots) {
 		const abs = rootRel === '' ? workspaceRoot : path.join(workspaceRoot, rootRel);
@@ -422,7 +437,14 @@ export function collectPackedFiles(workspaceRoot: string, packRoots: string[]): 
 		// step: containment (SECURITY) — the named root itself. Only links found INSIDE a walk
 		// were resolved, so a root that is a link elsewhere was walked from there and everything
 		// under it packed, with app verify reporting the app ready to deploy.
-		if (!contained(containRoot, abs)) continue;
+		//
+		// Refused by name, not skipped. Skipping it packs nothing and the caller then reads
+		// `Nothing to pack under "apps/clock" — is the folder empty or fully ignored?`, which
+		// sends whoever hit it looking for an ignore rule when the real answer is that the folder
+		// leads out of the workspace. A refusal should say what it refused and why.
+		if (!contained(containRoot, abs)) {
+			throw new Error(`Pack path "${rootRel}" leads outside the workspace.`);
+		}
 
 		if (stat.isDirectory()) {
 			// step: the named root wins over rules that would exclude it —
@@ -511,6 +533,18 @@ export function readIncludeEntries(appFolder: string, workspaceRoot: string, onP
 		if (!fs.existsSync(abs)) {
 			onProgress?.(`check include "${entry}" — FAILED: does not exist in the workspace`);
 			throw new Error(`appManifest.include entry "${entry}" does not exist in the workspace.`);
+		}
+		// step: containment (SECURITY) — the entry TEXT says nothing about where it LEADS. It has
+		// already been checked for absolute paths, drive letters and `..`, and a plain relative
+		// path that passes all three can still be a link, or sit under one, whose real
+		// destination is outside the workspace. An include is packed from its named root instead
+		// of being walked into from inside the app, so the walk's own containment check is never
+		// asked about it. Refused loudly rather than skipped, so `verify` reports an app that is
+		// not ready to deploy instead of quietly packing less than the manifest asked for. The
+		// Python client refuses the same entry with the same words.
+		if (!contained(realRoot(workspaceRoot), abs)) {
+			onProgress?.(`check include "${entry}" — FAILED: leads outside the workspace`);
+			throw new Error(`appManifest.include entry "${entry}" leads outside the workspace.`);
 		}
 		onProgress?.(`check include "${entry}" — OK (${fs.statSync(abs).isDirectory() ? 'directory' : 'file'})`);
 		entries.push(entry);

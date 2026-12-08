@@ -826,8 +826,14 @@ def collect_packed_files(workspace_root: str, pack_roots: list[str]) -> list[tup
         # step: containment (SECURITY) — the named root itself. Only links found INSIDE a walk
         # were resolved, so a root that is a link to somewhere else entirely was walked from
         # there and everything under it packed, with `app verify` reporting the app ready.
+        #
+        # Refused by name, not skipped. Skipping it packs nothing, and the caller then reads
+        # 'Nothing to pack under "apps/clock" - is the folder empty or fully ignored?', which
+        # sends whoever hit it looking for an ignore rule when the real answer is that the folder
+        # leads out of the workspace. A refusal should say what it refused and why. The
+        # TypeScript client refuses the same root with the same words.
         if not _contained(contain_root, abs_path):
-            continue
+            raise ValueError(f'Pack path "{root_rel}" leads outside the workspace.')
 
         if os.path.isdir(abs_path):
             # step: the named root wins over rules that would exclude it

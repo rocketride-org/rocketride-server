@@ -29,6 +29,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import AdmZip from 'adm-zip';
 import * as fs from 'fs';
 import ignore from 'ignore';
 import * as os from 'os';
@@ -428,6 +429,40 @@ describe('packAppSource .npmrc content check', () => {
 });
 
 
+/**
+ * Whether this process can create a FILE symlink, settled once, here, at collection time.
+ *
+ * On Windows a file or directory SYMLINK needs SeCreateSymbolicLinkPrivilege, which a test process
+ * usually does not hold; a JUNCTION needs no privilege, but a junction is a directory and cannot
+ * stand in for a linked file. So the file-link case is genuinely unrunnable on an ordinary Windows
+ * checkout -- and the honest way to say that is a SKIP carrying its reason, which appears in the
+ * summary, rather than a case that returns early and is counted among the passes.
+ *
+ * Deciding it here rather than inside the case is what makes the skip visible: jest can skip a
+ * case it has not started, but a case already running can only pass or fail.
+ */
+const FILE_SYMLINK_AVAILABLE = ((): boolean => {
+	const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-symlink-probe-'));
+	try {
+		const target = path.join(probe, 'target');
+		fs.writeFileSync(target, 'probe');
+		fs.symlinkSync(target, path.join(probe, 'link'), 'file');
+		return true;
+	} catch {
+		return false;
+	} finally {
+		fs.rmSync(probe, { recursive: true, force: true });
+	}
+})();
+
+/** `it`, or `it.skip` with the reason in the title so the summary says why it did not run. */
+const fileLinkCase = FILE_SYMLINK_AVAILABLE
+	? { run: it, why: '' }
+	: {
+			run: it.skip,
+			why: ' [SKIPPED: creating a file symlink needs SeCreateSymbolicLinkPrivilege, which this process does not hold]',
+		};
+
 describe('packAppSource containment', () => {
 	const SECRET = 'ssh-rsa AAAA-not-yours';
 
@@ -439,63 +474,111 @@ describe('packAppSource containment', () => {
 		return outside;
 	};
 
-	/** A symlink, or a skip: creating one needs a privilege this process may not have. */
-	const link = (target: string, where: string): boolean => {
+	/**
+	 * Points `where` at `target`, or FAILS the case.
+	 *
+	 * Never a silent `return false`: the first version of these cases did `if (!link(...)) return;`,
+	 * so a case that could not create its link finished immediately and was counted as **passed**
+	 * -- worse than a skip, which at least appears in the summary. A case that cannot set up its
+	 * own subject must say so.
+	 *
+	 * A directory is linked with a JUNCTION, which needs no privilege; a file symlink does, and
+	 * whether this process holds it is settled once, at collection time, by FILE_SYMLINK_AVAILABLE
+	 * below -- so the only way to reach this throw is a link that was expected to work.
+	 */
+	const link = (target: string, where: string): void => {
+		const kind = fs.statSync(target).isDirectory() ? 'junction' : 'file';
 		try {
-			fs.symlinkSync(target, where, fs.statSync(target).isDirectory() ? 'junction' : 'file');
-			return true;
-		} catch {
-			return false;
+			fs.symlinkSync(target, where, kind);
+		} catch (err) {
+			throw new Error(`the case could not create its ${kind} at ${where}: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	};
+
+	/**
+	 * Every entry's DECOMPRESSED content, joined.
+	 *
+	 * The archive is deflated, so the plaintext of a packed file is not in `packed.data` at all:
+	 * searching those bytes answered "secret not found" for an archive that carried the secret,
+	 * and the control assertion is what caught it. Reading the entries back with the same library
+	 * that wrote them asks the only question worth asking -- what a recipient of this zip can
+	 * actually read out of it.
+	 */
+	const packedText = (packed: { data: Uint8Array }): string =>
+		new AdmZip(Buffer.from(packed.data))
+			.getEntries()
+			.filter((entry) => !entry.isDirectory)
+			.map((entry) => entry.getData().toString('utf8'))
+			.join('\n');
 
 	it('refuses an include entry that leads outside the workspace', () => {
 		const outside = secretOutside();
 		writeApp('apps/clock', { id: 'clock', name: 'Clock', include: ['data'] });
-		if (!link(outside, path.join(ws, 'data'))) return;
+		link(outside, path.join(ws, 'data'));
 
 		// The entry text is a plain relative path, which says nothing about where it leads
 		expect(() => packAppSource(ws, 'apps/clock')).toThrow(/leads outside the workspace/);
 		expect(verifyAppSource(ws, 'apps/clock').ok).toBe(false);
 	});
 
-	it('packs no byte of a file inside the app that links outside', () => {
+	fileLinkCase.run(`packs no byte of a file inside the app that links outside${fileLinkCase.why}`, () => {
 		const outside = secretOutside();
 		writeApp('apps/clock', { id: 'clock', name: 'Clock' });
-		if (!link(path.join(outside, 'id_rsa'), path.join(ws, 'apps', 'clock', 'key.txt'))) return;
+		link(path.join(outside, 'id_rsa'), path.join(ws, 'apps', 'clock', 'key.txt'));
 
 		const packed = packAppSource(ws, 'apps/clock');
 
-		// Asserted on the archive's bytes, not on a file list
-		// Buffer.includes takes a subarray; Uint8Array.includes takes ONE byte and would
-		// have answered false for every secret, passing this test without reading anything
-		expect(Buffer.from(packed.data).includes(Buffer.from(SECRET))).toBe(false);
+		// Asserted on what the archive CARRIES, not on a file list
+		expect(packedText(packed)).not.toContain(SECRET);
 
-		// The control: the same assertion on an archive that really does carry those bytes.
-		// Without it this test would pass for any reason at all, a search that cannot search
-		// included.
+		// The control: the same search on an archive that really does carry those bytes. Without
+		// it this test would pass for any reason at all, a search that cannot search included --
+		// and that is exactly what happened when the search read the compressed bytes.
 		fs.writeFileSync(path.join(ws, 'apps', 'clock', 'carried.txt'), SECRET);
-		const control = packAppSource(ws, 'apps/clock');
-		expect(Buffer.from(control.data).includes(Buffer.from(SECRET))).toBe(true);
+		expect(packedText(packAppSource(ws, 'apps/clock'))).toContain(SECRET);
+	});
+
+	it('packs no byte of an app folder that is itself a link out of the workspace', () => {
+		// The one case the walk's own link handling cannot reach. That handling resolves links it
+		// meets WHILE walking; this link IS the root the walk starts at, so it is never an entry
+		// anyone looks at, and every byte under it was packed with verify calling the app ready
+		// to deploy. It is also why the containment check is asked of each root and not only of
+		// what a walk runs into.
+		const outside = secretOutside();
+		const realApp = path.join(outside, 'clock');
+		fs.mkdirSync(realApp, { recursive: true });
+		fs.writeFileSync(
+			path.join(realApp, 'package.json'),
+			`${JSON.stringify({ name: 'x', appManifest: { id: 'clock', name: 'Clock' } }, null, '\t')}\n`
+		);
+		fs.writeFileSync(path.join(realApp, 'clock.rrapp'), '{}\n');
+		fs.writeFileSync(path.join(realApp, 'id_rsa'), SECRET);
+
+		fs.mkdirSync(path.join(ws, 'apps'), { recursive: true });
+		link(realApp, path.join(ws, 'apps', 'clock'));
+
+		// Refused by name: a root that leads outside is an error, not an empty folder
+		expect(() => packAppSource(ws, 'apps/clock')).toThrow(/leads outside the workspace/);
+
+		// The control. A refusal packs nothing, and so does a pack that has stopped working:
+		// without this, the case would pass if packAppSource threw for any reason at all.
+		writeApp('apps/real', { id: 'real', name: 'Real' });
+		fs.writeFileSync(path.join(ws, 'apps', 'real', 'id_rsa'), SECRET);
+		expect(packedText(packAppSource(ws, 'apps/real'))).toContain(SECRET);
 	});
 
 	it('packs no byte of a directory inside the app that links outside', () => {
 		const outside = secretOutside();
 		writeApp('apps/clock', { id: 'clock', name: 'Clock' });
-		if (!link(outside, path.join(ws, 'apps', 'clock', 'shared'))) return;
+		link(outside, path.join(ws, 'apps', 'clock', 'shared'));
 
 		const packed = packAppSource(ws, 'apps/clock');
 
-		// Buffer.includes takes a subarray; Uint8Array.includes takes ONE byte and would
-		// have answered false for every secret, passing this test without reading anything
-		expect(Buffer.from(packed.data).includes(Buffer.from(SECRET))).toBe(false);
+		expect(packedText(packed)).not.toContain(SECRET);
 
-		// The control: the same assertion on an archive that really does carry those bytes.
-		// Without it this test would pass for any reason at all, a search that cannot search
-		// included.
+		// The control, as above
 		fs.writeFileSync(path.join(ws, 'apps', 'clock', 'carried.txt'), SECRET);
-		const control = packAppSource(ws, 'apps/clock');
-		expect(Buffer.from(control.data).includes(Buffer.from(SECRET))).toBe(true);
+		expect(packedText(packAppSource(ws, 'apps/clock'))).toContain(SECRET);
 	});
 });
 describe('scanAppMarkers', () => {

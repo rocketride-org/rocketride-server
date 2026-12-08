@@ -491,3 +491,42 @@ def test_a_directory_link_inside_the_app_carries_nothing_from_outside(tmp_path):
     (Path(folder) / 'src' / 'carried.txt').write_text(_SECRET, encoding='utf-8')
     control, _ = _zip_bytes(_app_pack.pack_app_source(str(workspace), 'apps/clock'))
     assert _SECRET.encode() in control, 'the byte search finds nothing even when the bytes are there'
+
+
+def test_an_app_folder_that_is_itself_a_link_out_of_the_workspace_is_refused(tmp_path):
+    """The one escape the walk's own link handling cannot see: the link IS the root it starts at.
+
+    That handling resolves links it meets WHILE walking, so it is never asked about the folder the
+    walk begins in -- every byte under it was packed, and verify called the app ready to deploy.
+    This is why containment is asked of each named root and not only of what a walk runs into.
+
+    Refused by name rather than skipped: skipping the root packs nothing, and the caller then
+    reads 'Nothing to pack ... is the folder empty or fully ignored?', which sends them looking
+    for an ignore rule. The TypeScript client refuses it with the same words.
+    """
+    workspace = tmp_path / 'ws'
+    (workspace / 'apps').mkdir(parents=True)
+    outside, _ = _secret_outside(tmp_path)
+
+    # The app's own files live outside; only the name `apps/clock` is inside the workspace
+    real_app = Path(outside) / 'clock'
+    (real_app / 'src').mkdir(parents=True)
+    (real_app / 'package.json').write_text(
+        json.dumps({'name': 'x', 'appManifest': {'id': 'clock', 'name': 'Clock'}}), encoding='utf-8'
+    )
+    (real_app / 'clock.rrapp').write_text('{}\n', encoding='utf-8')
+    (real_app / 'src' / 'id_rsa').write_text(_SECRET, encoding='utf-8')
+    _link(real_app, workspace / 'apps' / 'clock')
+
+    with pytest.raises(ValueError, match='leads outside the workspace'):
+        _app_pack.pack_app_source(str(workspace), 'apps/clock')
+
+    # The control: a refusal packs nothing, and so does a pack that has stopped working. Without
+    # this the case would pass for a pack that raised for any reason at all. In a workspace of its
+    # own, because `apps/clock` in this one is the link under test.
+    plain = tmp_path / 'plain'
+    plain.mkdir()
+    folder = _write_app(str(plain), {'id': 'clock', 'name': 'Clock'})
+    (Path(folder) / 'src' / 'id_rsa').write_text(_SECRET, encoding='utf-8')
+    control, _ = _zip_bytes(_app_pack.pack_app_source(str(plain), 'apps/clock'))
+    assert _SECRET.encode() in control, 'the byte search finds nothing even when the bytes are there'
