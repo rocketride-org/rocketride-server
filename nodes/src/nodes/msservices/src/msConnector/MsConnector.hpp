@@ -507,6 +507,20 @@ protected:
         const method &, Text url,
         const http_headers &header = http_headers()) noexcept;
 
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		WAIT OUT A THROTTLED ANSWER: the service's own `Retry-After` where
+    ///		it sent one, the fixed wait where it did not.
+    ///
+    ///		Protected rather than private because a derived connector runs its
+    ///		own retry loop over a request this class does not make for it -
+    ///		Sharepoint's part-by-part download - and that loop has to wait the
+    ///		same way this class does, not a second way of its own
+    ///	@param[in]	response
+    ///		The throttled answer, read for its `Retry-After` header
+    //-------------------------------------------------------------------------
+    void waitBeforeNextRequestThrottled(http_response &response) noexcept;
+
 private:
     //-------------------------------------------------------------------------
     /// @details
@@ -519,7 +533,6 @@ private:
     ErrorOr<const http_response> requestAndCheck(http_client &client,
                                                  const http_request &request,
                                                  int &retries) noexcept;
-    void waitBeforeNextRequestThrottled(http_response &response) noexcept;
     //-----------------------------------------------------------------
     /// @details
     ///     lock to get token
