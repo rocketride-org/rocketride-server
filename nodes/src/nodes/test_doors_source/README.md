@@ -26,7 +26,7 @@ Nothing outside the engine is reached: no account, no network, no file.
 
 | Lane in | Lane out | Description |
 | --- | --- | --- |
-| (source) | `text` | The script, once. |
+| `_source` | `text` | The script, once. |
 
 ## Configuration
 
@@ -34,6 +34,12 @@ Nothing outside the engine is reached: no account, no network, no file.
 
 **Script** is the doors probe's JSON script, `{"ops": [...], "reportTo":
 "<path>"}`. It is sent unchanged.
+
+## Limitations
+
+Both sources are test nodes: they are never offered in the pipeline builder,
+and a hosted server refuses them (`nosaas`), as it refuses the probe they feed.
+They run only on a self-hosted or test server.
 
 <!-- ROCKETRIDE:GENERATED:PARAMS START -->
 <!-- ROCKETRIDE:GENERATED:PARAMS END -->

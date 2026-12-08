@@ -219,9 +219,14 @@ and live account facts (membership, a team that still exists). A scope the run
 may not reach fails that operation with a message that says which and why.
 
 Saving or validating the pipeline does not check the scope. To check it before
-a run, press **Test** in the node's settings. The server opens the vector door
-for the scope in the form, as you, and says whether it answers. It saves
-nothing, and an empty scope is tested as `@org`.
+a run, press **Test** in the node's settings. The server decides the scope in
+the form, as you, and when the database is already there it opens the vector
+door and says whether it answers. It saves nothing and creates nothing, and an
+empty scope is tested as `@org`. A database that has not been created yet (or,
+on a server with a database broker, one no run has opened in the last few
+minutes) passes on the access check alone, and the row says it was not
+reached: the first run creates or opens it, so a database that cannot be
+provisioned or reached fails on that run, and a Test after it checks it.
 
 ## Notes
 
@@ -299,9 +304,10 @@ space, so neither a node's files nor a client path reaches it. Such a server
 has one person, one team and one organization, all named `local`, and their
 databases stay three separate files. A collection is a table with the same
 columns, its embeddings stored as 32-bit float blobs. Semantic search ranks
-every row that passes the filter on the server, with no HNSW index, so a
-collection there holds at most 200,000 chunks, and the server refuses one
-above that, naming the cap; the HNSW settings have no effect. Keyword search uses
+every row that passes the filter on the server, with no HNSW index, so the
+server refuses a semantic search of a collection above 200,000 chunks, naming
+the cap. Writes are not held to that number, so a collection can grow past it
+and its searches are then refused; the HNSW settings have no effect. Keyword search uses
 a content LIKE match, as on PostgreSQL. A server whose store is a bucket
 (`s3://` or `azure://`) refuses the database without a broker, because the
 files need a local disk. With `RR_DB_BROKER_URL` and `RR_DB_BROKER_TOKEN` set,
@@ -366,8 +372,8 @@ it); ask for fewer rows at once, or try again.
 No operation is ever cancelled for memory: it keeps what it holds until its
 own reply is built or refused. That leaves one stated limit: 1 /
 `RR_DOORS_ORG_SHARE` identities, four by default (organizations, persons or
-owners), each at its cap, fill the pool for as long as their statements run,
-and a write's statement has no ceiling of its own; the operations of others
+owners), each at its cap, fill the pool for as long as their operations run,
+up to the 600-second deadline every vector operation has, writes included; the operations of others
 then wait `RR_DOORS_POOL_WAIT` and are refused as above. Many accounts acting
 together are the account layer's to stop, not the pool's. When a wait ends
 because the pool was full, not because a party of the waiting operation was at

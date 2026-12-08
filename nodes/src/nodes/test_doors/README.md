@@ -89,6 +89,13 @@ parameter leaf: **Alpha value** under `alpha` and **Beta value** under
 `beta`. A call that switches the mode re-resolves its settings, so it reads
 the selected branch's leaf and the other one is not reachable.
 
+## Limitations
+
+This is a test node: it is never offered in the pipeline builder, and a hosted
+server refuses it (`nosaas`). It runs whatever operation its script names, on
+any door and any scope word, with none of the guards the managed database
+nodes put in front of theirs, so run it only on a self-hosted or test server.
+
 ## Notes
 
 ### The stashed doors

@@ -35,14 +35,17 @@ server resolves it for every request:
 | empty                      | Read as `@org`: the caller's organization                                                                                          | Read as `@org`: the run's organization                                                                                                            |
 | `@me`                      | The caller's own personal database                                                                                                 | A person's run: that person. A team or org deployment: refused                                                                                    |
 | `@<team name>`             | That team of the caller's organization, for a member of the team only                                                             | Refused: there is no caller whose membership could be checked                                                                                     |
+| `=team/<team id>`          | That team of the caller's organization by id, for a member of the team only (any team of the organization for an org admin)       | A person's run: one of that person's teams (any team for an org admin). A team deployment: its own team only. An org deployment: refused          |
 
 - `@org` is the database these nodes used before the setting took scope
   words, so existing pipelines keep their data. A pipeline saved with the old
   values is converted, with a warning, when it is next validated, started or
   published: `org` becomes `@org`, `team` becomes `@team`, `user` becomes
   `@me` and an empty scope becomes `@org`. A pipeline that named another
-  team's or person's database by id (the old hidden `target`) is refused
-  instead, with a message naming the fix.
+  team's database by id (the old hidden `target` with `team`) is converted
+  to `=team/<that id>`. One that named a person's database by id (`target`
+  with `user`), or a `target` with any other scope, is refused instead, with
+  a message naming the fix.
 - A database is created empty on its first use. Every database comes with
   pgvector and Apache AGE installed and a graph named `rocketride`.
 - Nothing crosses an organization. An app from the store runs its pipelines
@@ -156,8 +159,10 @@ person, one team and one organization, and their databases stay three separate
 files.
 
 - `rocketride_sql` writes SQLite SQL there.
-- `rocketride_vector` ranks without an index and holds at most 200,000 chunks
-  per collection.
+- `rocketride_vector` ranks without an index and searches a collection of at
+  most 200,000 chunks. Writes are not held to that number: a collection can
+  grow past it, and its semantic searches are then refused, so keep an eye on
+  collection size.
 - `rocketride_graph` is refused: "the graph door needs Postgres with Apache
   AGE; set RR_DB_BROKER_URL and RR_DB_BROKER_TOKEN".
 - A server whose store is a bucket (`s3://` or `azure://`) refuses the

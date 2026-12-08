@@ -548,7 +548,7 @@ standalone catalog nodes.
    | Method | Returns |
    |---|---|
    | `ensure(collection, *, dims, metric='cosine', model='', index=None)` | `{created, dims, metric, model}`. Creates the table and its index when absent (`index` = `{m, ef_construction}`); refuses an existing collection whose dims or model differ |
-   | `info(collection)` | `{exists, dims, model, count}` |
+   | `info(collection, *, count=False)` | `{exists, dims, model, metric, setupRows}`, plus `count` (every row, by a scan) only when `count=True` |
    | `upsert(collection, chunks)` | `{written}`. Replaces every chunk of each `objectId` named |
    | `search(collection, embedding, *, limit=10, filter=None, min_score=None, ef_search=None)` | chunks, each with `score` |
    | `keyword(collection, text, *, limit=10, filter=None)` | chunks |
@@ -573,7 +573,7 @@ standalone catalog nodes.
    |---|---|
    | `graphs()` | the graph names |
    | `ensure(graph)` | `{created}` |
-   | `query(cypher, params=None, *, graph='rocketride', read_only=True, max_rows=1000, timeout=30)` | `{columns, rows}`. `read_only` makes it a READ ONLY transaction; `read_only=False` allows the write clauses (CREATE, MERGE, SET, DELETE, REMOVE) and nothing more: on both, a query calls only the Cypher functions, and `CALL` or a Postgres function (schema-qualified or not) is refused before anything is sent; `timeout` is at most 300 seconds |
+   | `query(cypher, params=None, *, graph='rocketride', read_only=True, max_rows=1000, timeout=30)` | `{columns, rows, more}`. A read is cut at `max_rows` and answers `more: true`, so check `more` before treating the rows as complete; a write over `max_rows` fails before its commit. `read_only` makes it a READ ONLY transaction; `read_only=False` allows the write clauses (CREATE, MERGE, SET, DELETE, REMOVE) and nothing more: on both, a query calls only the Cypher functions, and `CALL` or a Postgres function (schema-qualified or not) is refused before anything is sent; `timeout` is at most 300 seconds |
    | `explain(cypher, *, graph='rocketride')` | `{valid, error}` |
    | `schema(graph='rocketride', *, refresh=False)` | `{nodes, edges}` with property types |
    | `info()` | `{engine: 'age', version}` |
@@ -588,7 +588,9 @@ standalone catalog nodes.
        db.execute('INSERT INTO my_provider_log (at, note) VALUES ($1, $2)', [now, note])
        db.commit()
    except DoorQueryError:
-       db.rollback()
+       # A failed commit has already ended the transaction; a rollback then would raise over this error
+       if db.in_transaction:
+           db.rollback()
        raise
 
    hits = self.vector.search('my_provider_docs', embedding, limit=5, min_score=0.5)
@@ -599,7 +601,7 @@ standalone catalog nodes.
 
    | Error | Raised when |
    |---|---|
-   | `DoorError` | The word is not a single `@` word (an identity, a path); this engine has no doors (outside a task); the transport failed. The base of the ones below |
+   | `DoorError` | The word is not a single `@` word or `=team/<team id>` (another identity, a path, a malformed team id); this engine has no doors (outside a task); the transport failed. The base of the ones below |
    | `DoorRefused` | The server refused: a scope this request does not have (no default team, a team the caller is not a member of, `@me` on a team deployment's run with no caller), a retired database, a limit. Its message is a sentence for the user |
    | `DoorQueryError` | The database refused the statement. Its message is the database's own, without the statement or the bound values; its `kind` says which case: `query`, `aborted`, `aborted_commit`, `not_committed`, `lost`, `no_transaction`, `generated_in_transaction`, `overflow` or `timeout` |
    | `DoorMemoryError` | A `DoorQueryError`: the server's memory for door results held the statement back, so it is temporary and the same request may be asked again. Its `kind` says where that leaves the node: `busy` (nothing changed), `timeout` (its unit was rolled back; after a commit was sent, the message says whether it was applied is not known), `aborted` (inside your transaction: roll back, then begin again) or `cursor_gone` (open the cursor again; it reads from the first row). The message names what held it: the server's memory, this pipeline's share, your organization's share or your own share. A result whose unread pages the server could not hold is `DoorRefused` instead: the operation itself ran |
@@ -607,7 +609,8 @@ standalone catalog nodes.
    On a self-hosted server without a database broker, each scope's database
    is a SQLite file under `<store root>/.node-db/<org>/`, outside every file
    space; `dialect()` returns `'sqlite'`. The vector door ranks there with no
-   index and refuses a collection above 200,000 chunks. The graph door is
+   index and refuses to search a collection above 200,000 chunks (writes are
+   not held to that number, so a collection can grow past it). The graph door is
    refused: "the graph door needs Postgres with Apache AGE; set
    RR_DB_BROKER_URL and RR_DB_BROKER_TOKEN". With those two set, the server
    provisions PostgreSQL as RocketRide Cloud does.

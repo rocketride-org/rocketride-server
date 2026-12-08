@@ -415,6 +415,7 @@ every statement. No connection string reaches the task.
 | `@team` | the caller's default team (first in their team order); refused with no team | a person's run: the run's team; a team deployment: that team; an org deployment: refused |
 | `@me` | the caller's own database in the caller's organization | a person's run: that person; a team or org deployment: refused |
 | `@<team name>` | that team of the caller's organization, any case, members only | refused |
+| `=team/<team id>` | that team of the caller's organization by id: a team the caller is a member of (any team for an org admin) | a person's run: one of that person's teams (any team for an org admin); a team deployment: its own team only; an org deployment: refused |
 
 - One database per scope backs all three nodes: `rocketride_sql` sees `rocketride_vector`'s
   collection tables, and graphs live in the same database. Each scope is a separate database,
@@ -427,8 +428,10 @@ every statement. No connection string reaches the task.
 - A pipeline saved with the old values is converted, with a warning, when it is next validated,
   started or published: `org` becomes `@org`, `team` becomes `@team`, `user` becomes `@me` and
   `""` becomes `@org`. A `target` (the old hidden field that named another team's or person's
-  database by id) has no scope word and is refused, with a message naming the fix. Write the
-  scope words; never write the old values or `target`.
+  database by id) is converted only with `team`: `team` with a team's id becomes
+  `=team/<that id>`. A person's id (with `user`), a target with any other scope, or a team id
+  no scope can carry is refused, with a message naming the fix. Write the scope words; never
+  write the old values or `target`.
 - A self-hosted server without a database broker serves `rocketride_sql` and `rocketride_vector`
   from a SQLite file per scope and refuses `rocketride_graph` ("the graph door needs Postgres
   with Apache AGE; set RR_DB_BROKER_URL and RR_DB_BROKER_TOKEN"). For a database of your own,
