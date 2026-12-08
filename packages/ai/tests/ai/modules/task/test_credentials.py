@@ -56,6 +56,7 @@ from ai.egress.credential_types import CredentialTypes, load_credential_types
 from ai.egress.keyring import AccountRef, set_keyring_backend
 from ai.common.scopes import target_refusal
 from ai.modules.task import task_engine
+from ai.modules.task.launcher.base import LaunchLine
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.task_control import TaskControl, global_key_of
 from ai.modules.task.task_credentials import (
@@ -1303,6 +1304,28 @@ def test_a_validated_scope_field_set_from_the_environment_never_reaches_the_requ
 # =============================================================================
 
 
+@pytest.mark.asyncio
+async def test_the_node_carries_its_resolved_value_and_the_stored_config_never_does(catalog, engines, stores, keyring):
+    ts = _proxied()
+    control = await _start(ts, _stored(_node(collection='stinky')))
+    index = control.index_map.to_index('store_1')
+
+    # The row, the scopes and the value, by node id, as one record; the value names the node, its control,
+    # its type and its scope names, and nothing more (never the row nor the targets kept for the rules)
+    value = {'node': 'store_1', 'control': control.control_id, 'type': 'qdrant', 'scopes': ['read', 'points_read']}
+    scopes = NodeScopes(('read', 'points_read'), ('stinky',))
+    assert control.credentials == {'store_1': NodeCredential(ROW, scopes, value)}
+
+    # The open carries it under the reserved key, and so does what the key hashes
+    assert control.caller_config()[index] == {'collection': 'stinky', 'credential': value}
+    assert control.resolved_caller_config()[index]['credential'] == value
+    assert control.global_key == global_key_of(control.resolved_caller_config())
+    # The other nodes carry none, and nothing stored holds it
+    assert all('credential' not in entry for i, entry in enumerate(control.caller_config()) if i != index)
+    assert control.config[index] == {'collection': 'stinky'}
+    assert all('credential' not in (component.get('config') or {}) for component in control.pipeline['components'])
+
+
 def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_it(monkeypatch):
     """O14/A9: the stored pin never goes to the engine as stored; the key goes while the connection is the old store."""
     from types import SimpleNamespace
@@ -1660,6 +1683,45 @@ def test_a_pin_kept_from_a_variable_is_derived_from_the_value_the_run_resolves(m
         {'key': '${OTHER_SECRET}/{=accessKeyId}'},
     ):
         assert fill_state_key(run(forged, env), minio, S3_STATE_RULE) is None, forged
+
+
+@pytest.mark.asyncio
+async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_descriptor_only(
+    catalog, engines, stores, keyring, monkeypatch, tmp_path
+):
+    """A self-driven engine's file carries the node's resolved value and nothing of its row.
+
+    The value names the node, its control, its type and its scope names; the
+    keyring row it runs on (its id, name and fields) and the targets kept for
+    the type's rules stay on the control. The launch's own token rides the
+    launch line only, never the file's ``egress`` block.
+    """
+    monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
+    ts = _proxied()
+    control = await _start(ts, _stored(_node(collection='stinky')), source='prompt_1')
+    engine = control.task
+    assert engine.self_driven and engine.holds == {control.key}
+    assert control.credentials['store_1'].account is ROW
+
+    # The bytes the subprocess runtime writes to its 0600 task file
+    egress = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7481}, 'token': 'launch-tok'}
+    line = LaunchLine()
+    data = engine._task_file_bytes(engine._pipeline, str(tmp_path), env={}, egress=egress, line=line)
+    task = json.loads(data)
+    written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
+
+    # Exactly the descriptor, key for key, under the reserved key of the credentialed node alone
+    value = {'node': 'store_1', 'control': control.control_id, 'type': 'qdrant', 'scopes': ['read', 'points_read']}
+    assert written['store_1'] == {'collection': 'stinky', 'credential': value}
+    assert sorted(written['store_1']['credential']) == ['control', 'node', 'scopes', 'type']
+    assert all('credential' not in config for node, config in written.items() if node != 'store_1')
+    assert task['egress'] == {key: value for key, value in egress.items() if key != 'token'}
+    assert b'launch-tok' not in data and task['launchLine'] == 1
+    assert line.egress == egress and line.encode().count(b'launch-tok') == 1
+
+    # Nothing of the keyring row: not its id, its name nor any of its fields
+    for kept in (ROW.row_id, ROW.name, *ROW.fields.values()):
+        assert str(kept).encode('utf-8') not in data, kept
 
 
 #: A secure parameter's value once the deployment secret decrypts it: what no task file may ever hold.
