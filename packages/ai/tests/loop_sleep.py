@@ -33,16 +33,23 @@ the obvious way it reaches far further than the loop:
     monkeypatch.setattr(ts_mod.asyncio, 'sleep', fake)  # DO NOT
 
 ``ts_mod.asyncio`` is not a copy of asyncio, it IS the module, so that line replaces
-``asyncio.sleep`` for every coroutine in the process. Two failures follow, and the second is the
-one that cost a morning:
+``asyncio.sleep`` for every coroutine in the process. Two things follow, both shown in
+``test_loop_sleep.py`` against the process-wide alternative rather than asserted:
 
-* a fake written as ``async def f(_delay): raise Break`` never awaits anything, so a loop polling
-  through ``asyncio.sleep`` stops yielding and spins where it used to wait;
-* every other coroutine alive in the loop now calls the fake. A fake that counts has its count
-  consumed by a stranger; a fake that raises raises inside a task that does not catch it. Under
-  load something else always sleeps in that window, and the test that was waiting for its loop to
-  break waits for a loop that already died -- `test_monitor_ttl_ages_a_silent_task` hanging
-  intermittently on a busy machine, passing every time on a quiet one.
+* a fake written as ``async def f(_delay): ...`` never awaits anything, so it is not a suspension
+  point: a loop polling through it spins where it used to wait, and nothing else on the event loop
+  gets a turn until that loop ends;
+* **a fake that waits is the wait of every coroutine in the process.** This is the one that can
+  hang. A fake held open on a gate until the test opens it -- the restart backoff in
+  ``test_task_engine_sharing.py`` -- holds any sleeper anywhere, on a gate it has never heard of,
+  for as long as the test keeps it shut.
+
+A note on what this is NOT. It is not known to be the cause of
+``test_monitor_ttl_ages_a_silent_task`` hanging under load, and the first version of this module
+said it was. The argument was that a stranger spends the pass a counting fake is counting and
+takes the raise; it does not hold, because once a counting fake's count is spent it raises for
+every caller, which makes the loop under test end sooner rather than never. That hang is still
+unexplained and its row is still open.
 
 What this module does instead is replace the module-under-test's *view* of asyncio:
 

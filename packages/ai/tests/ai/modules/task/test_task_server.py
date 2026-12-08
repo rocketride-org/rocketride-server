@@ -20,8 +20,6 @@ Focus areas:
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import itertools
 import errno
 import socket
@@ -1147,12 +1145,12 @@ async def test_push_org_update_notifies_every_connection_on_the_org(monkeypatch)
 async def _one_ttl_cycle(monkeypatch, ts, *, check=60):
     """Drive exactly one iteration of ``_monitor_ttl`` and stop.
 
-    The fake wait is installed on ``task_server`` alone. It used to be installed on the asyncio
-    module itself, which made it the sleep of every coroutine in the process: anything else that
-    slept during the test spent the pass this is counting, and the raise then landed in a task
-    that does not catch it, leaving the monitor awaited below running on and the test hanging. It
-    only ever happened on a loaded machine, because only there does something else sleep in this
-    window -- which is what made it an intermittent hang rather than a failure.
+    The fake wait is installed on ``task_server`` alone, through ``tests.loop_sleep``. It used to
+    be installed on the asyncio module itself, which made it the wait of every coroutine in the
+    process -- wider than the loop being driven, and a hazard shown in ``test_loop_sleep.py``.
+
+    This says nothing about why this file's ttl test has hung under load: that is unexplained, and
+    an earlier version of this comment claimed an explanation that does not hold.
     """
     from ai.modules.task import task_server as ts_mod
 
@@ -1177,53 +1175,6 @@ async def test_monitor_ttl_ages_a_silent_task(monkeypatch):
     # Its own clock runs on: at its ttl it is released
     assert await ts._ttl_cycle(control.last_activity + 900) == 1
     ts.stop_task.assert_awaited_once_with('quiet', reason='ttl')
-
-
-@pytest.mark.asyncio
-async def test_one_ttl_cycle_is_not_disturbed_by_anything_else_sleeping(monkeypatch):
-    """The test above, with another coroutine sleeping beside it, as on a loaded machine.
-
-    This is the case that made `test_monitor_ttl_ages_a_silent_task` hang intermittently, and it
-    hangs rather than fails, which is why it cost so much to find. The fake wait used to be
-    installed on the asyncio module, so it was the sleep of EVERY coroutine: the sleeper below
-    would spend the pass the helper counts, and the resulting raise would land in the sleeper's
-    task, which does not catch it -- leaving the monitor awaited inside the helper running on with
-    nothing left to stop it. Nothing of the kind happens on a quiet machine, where nothing else
-    sleeps in that window.
-
-    The fake now belongs to `task_server` alone, so the sleeper and the monitor cannot be confused
-    for one another however busy the loop is. The assertions are the ones above: the behaviour
-    under test is unchanged, and what this adds is a neighbour.
-    """
-    ts = _make_server()
-    ts.stop_task = AsyncMock()
-    control = _ttl_control(ts, 'quiet', ttl=900, idle=0)
-
-    # A neighbour that sleeps in a loop, as a background task of the engine or the suite would
-    woken = 0
-    stop = asyncio.Event()
-
-    async def _sleeper():
-        nonlocal woken
-        while not stop.is_set():
-            await asyncio.sleep(0)
-            woken += 1
-
-    neighbour = asyncio.ensure_future(_sleeper())
-    try:
-        await _one_ttl_cycle(monkeypatch, ts)
-        ts.stop_task.assert_not_awaited()
-
-        assert await ts._ttl_cycle(control.last_activity + 900) == 1
-        ts.stop_task.assert_awaited_once_with('quiet', reason='ttl')
-    finally:
-        stop.set()
-        neighbour.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await neighbour
-
-    # The neighbour really did run, so this is a competing sleeper and not a decorative one
-    assert woken > 0
 
 
 @pytest.mark.asyncio
