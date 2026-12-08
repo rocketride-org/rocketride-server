@@ -73,6 +73,7 @@ Central orchestration server managing:
 """
 
 import itertools
+import json
 import time
 import errno
 import heapq
@@ -166,7 +167,7 @@ from .task_engine import (
     secure_parameter_nodes,
 )
 from .launcher import Launcher, create_launcher
-from .types import LAUNCH_TYPE, EngineState, TaskError
+from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
 from .task_credentials import resolve_credentials
 from .pipeline import MultipleSourcesError, resolve_implied_source
 from .commands.cmd_monitor import owner_key
@@ -214,6 +215,66 @@ def _apply_source_defaults(pipeline: Dict[str, Any], source: str) -> Dict[str, A
                 component['config'] = {}
             return pipeline
     raise ValueError(f'Pipeline source component "{source}" not found in components list')
+
+
+#: The refusal of a restart that changes the pipeline of a run that belongs to another person
+CONST_RESTART_OTHERS_CHANGED = (
+    'Only the person this run belongs to can restart it with a changed pipeline: '
+    'restart it with its pipeline unchanged, or start a run of your own to run a changed one'
+)
+
+#: Another person's restart, when the run's person restarted the run while it was being prepared.
+CONST_RESTART_OTHERS_MOVED = (
+    'The person this run belongs to restarted it while your restart was being prepared: '
+    'restart it again, with the pipeline it runs now'
+)
+
+#: The restart request fields a restart by another person ignores, the run keeping its own: its
+#: environment values, its engine's threads and arguments, its trace level and its ttl
+CONST_RESTART_KEPT_FIELDS = ('env', 'threads', 'args', 'pipelineTraceLevel', 'ttl')
+
+
+def _canonical_pipeline(pipeline: Mapping[str, Any]) -> str:
+    """
+    The canonical text of a normalised pipeline, for comparing two of them as the engine would run them.
+
+    What is compared is the WHOLE pipeline, every field of it: no field is
+    dropped, so nothing a node can read at run time (an unknown key in a
+    component's config, an input lane, a component's provider, the source
+    component's provider and config, the parameters map, the roots, the
+    top-level fields) escapes the comparison. Two kinds of order are taken
+    out, and only these two, because they carry no meaning to the engine:
+
+    - the order of the keys of every object (``sort_keys``);
+    - the order of the top-level ``components`` list: the engine walks the
+      components in its own stack order, never in the order the spec lists
+      them (``engine_content``), so the list is sorted by component id (and
+      by the component's own canonical text, so duplicate ids still order
+      one way).
+
+    Every other list keeps its order (a lane list, a list-valued config
+    setting): an order there may mean something to a node, so two bodies
+    apart only in such an order read as different. Values keep their JSON
+    type (``True`` is not ``1``, ``1.0`` is not ``1``).
+
+    Args:
+        pipeline: The pipeline as ``_admit_spec`` left it (source defaults
+            stamped, conversion applied).
+
+    Returns:
+        The sort-keyed JSON text.
+    """
+    body = dict(pipeline)
+    components = body.get('components')
+    if isinstance(components, list):
+        body['components'] = sorted(
+            components,
+            key=lambda component: (
+                str(component.get('id', '')) if isinstance(component, dict) else '',
+                json.dumps(component, sort_keys=True),
+            ),
+        )
+    return json.dumps(body, sort_keys=True)
 
 
 class EgressStartError(RuntimeError):
@@ -4597,6 +4658,8 @@ class TaskServer(DAPBase):
         overrides: Dict[str, str],
         owner_account: Optional[AccountInfo],
         told: Optional[AccountInfo] = None,
+        roots: Optional[Tuple[Any, ...]] = None,
+        kept_env: Optional[Dict[str, str]] = None,
     ) -> EngineShape:
         """
         Everything a start resolves and checks for an admitted spec, before the control holds an engine.
@@ -4620,6 +4683,14 @@ class TaskServer(DAPBase):
                 start, the restarting person on a restart, None for a run-now
                 or a schedule. It names a node's connection only to them, and
                 only one their own list shows (``resolve_credentials``).
+            roots: The declared roots as the run's person already resolved
+                them, kept as they are instead of resolved through
+                ``owner_account``: a restart by another person of the same
+                pipeline (``restart_task``). None resolves them.
+            kept_env: The run's own ``ROCKETRIDE_*`` values, installed as the
+                control's environment as they are, with no chain resolved: a
+                restart by another person (``restart_task``), whose run must
+                keep exactly the values it had. None resolves the chain.
 
         Returns:
             The engine the spec runs on: its key, sharing, threads, launch
@@ -4657,22 +4728,30 @@ class TaskServer(DAPBase):
                 f'{control.address!r} runs on @public, which does not run a pipeline that declares roots '
                 f'({", ".join(map(str, control.pipeline["roots"]))}): it would reach team or org files'
             )
-        try:
-            control.roots = declared_roots(
-                control.pipeline.get('roots'),
-                owner_kind=control.owner_type,
-                owner_id=control.owner_id,
-                org_id=control.orgId,
-                account_info=owner_account,
-            )
-        except ValueError as exc:
-            raise TaskError(TaskError.INVALID_ARGUMENT, f'The pipeline cannot start: {exc}', field='roots') from exc
+        if roots is not None:
+            # Resolved as the run's person by the start (or that person's own
+            # restart): kept, never resolved again through another session
+            control.roots = tuple(roots)
+        else:
+            try:
+                control.roots = declared_roots(
+                    control.pipeline.get('roots'),
+                    owner_kind=control.owner_type,
+                    owner_id=control.owner_id,
+                    org_id=control.orgId,
+                    account_info=owner_account,
+                )
+            except ValueError as exc:
+                raise TaskError(TaskError.INVALID_ARGUMENT, f'The pipeline cannot start: {exc}', field='roots') from exc
 
         # Step 3: the values this control's bindings run with, from its
         # environment chain (plan 6.2): resolved once here, carried on every
         # frame's _caller; a private engine defaults to its owner's chain
         # (``_owner_chain``), resolved by the same function
-        control.env = await self._resolve_control_env(control, self._control_chain(control, overrides))
+        if kept_env is not None:
+            control.env = dict(kept_env)
+        else:
+            control.env = await self._resolve_control_env(control, self._control_chain(control, overrides))
 
         # Step 4: credit, before anything launches (plan 0 S9): a dev run's
         # paying unit is its control's org; a published rung's callers are
@@ -4704,8 +4783,11 @@ class TaskServer(DAPBase):
         # row a level chose for its caller, and the value its config carries under
         # ``credential``. Before the global key, which
         # hashes that value: it names this control, so a pipeline with a
-        # credential never shares an IGlobal with another control
-        await resolve_credentials(control, told)
+        # credential never shares an IGlobal with another control. Another
+        # person's restart runs the run's own pipeline, whose requirements
+        # cannot change: it records none, so one refused after its awaits
+        # leaves the person's requirements as they are
+        await resolve_credentials(control, told, record=kept_env is None)
 
         # Step 6: the config the open will carry, built once here: an env
         # value that does not fit the typed leaf its placeholder sits on is
@@ -4747,9 +4829,51 @@ class TaskServer(DAPBase):
             shared=shared,
             threads=threads,
             launch_args=launch_args,
-            env_source=None if shared else self._owner_chain(control, overrides),
+            env_source=self._engine_env_source(control, overrides, shared, content.self_driven, kept_env),
             self_driven=content.self_driven,
         )
+
+    def _engine_env_source(
+        self,
+        control: TaskControl,
+        overrides: Dict[str, str],
+        shared: bool,
+        self_driven: bool,
+        kept_env: Optional[Dict[str, str]],
+    ) -> Optional[Callable[[], Awaitable[Dict[str, str]]]]:
+        """
+        Where an engine's default environment comes from: none for a shared engine, else its owner's chain.
+
+        Another person's restart reruns the run with exactly the values it had
+        (``kept_env``). Where the engine is that run's alone (a source that
+        drives itself gets an engine per control, and a user-owned engine is
+        its one person's), its default is that snapshot, never the chain read
+        again, which would fill a name the run left unresolved with a value
+        saved since. A team- or org-owned engine serves every caller of the
+        publication: its default stays its owner's chain, which never carried
+        a person's values.
+
+        Args:
+            control: The control the spec is built for.
+            overrides: The call's own values (the top layer of the chain).
+            shared: Whether the engine is shared (no default environment).
+            self_driven: Whether the spec's source drives itself.
+            kept_env: The run's own values on another person's restart; None otherwise.
+
+        Returns:
+            The awaitable source of the engine's default values, or None for a shared engine.
+        """
+        if shared:
+            return None
+        if kept_env is not None and (self_driven or control.owner_type not in ('team', 'org')):
+            snapshot = dict(kept_env)
+
+            async def kept() -> Dict[str, str]:
+                """The run's own values, as they were."""
+                return dict(snapshot)
+
+            return kept
+        return self._owner_chain(control, overrides)
 
     @staticmethod
     def _identity_stamps(
@@ -4971,7 +5095,12 @@ class TaskServer(DAPBase):
                 control.restarting = None
 
     def _set_caller_settings(
-        self, control: TaskControl, *, ttl: int, trace_level: Optional[str], conn: Optional[TaskConn]
+        self,
+        control: TaskControl,
+        *,
+        ttl: int,
+        trace_level: Optional[str],
+        conn: Optional[TaskConn],
     ) -> None:
         """
         Take a restart's caller-side settings: what belongs to the control and to neither key.
@@ -5763,6 +5892,60 @@ class TaskServer(DAPBase):
             if control.restarting is joining:
                 control.restarting = None
 
+    @staticmethod
+    def _restarts_as_own_person(control: TaskControl, account_info: Optional[AccountInfo]) -> bool:
+        """
+        Whether a restart may change the pipeline of ``control``: the run has no person, or the caller is that person.
+
+        A run's person is ``control.userId`` in ``control.orgId``: the one
+        whose connection choices and environment the run resolves on. The
+        caller is that person when the request's account is that user acting
+        in that org. A sys.admin or an org admin is no exception: the
+        account must be the person's own. A run with no ``userId`` (an
+        unattended team, org or public run) resolves on no person's layer,
+        so any caller the control's permission check admitted may change it.
+
+        Args:
+            control: The control being restarted.
+            account_info: The restart request's account.
+
+        Returns:
+            True when the restart may carry a changed pipeline and its own
+            ``env`` values.
+        """
+        if not control.userId:
+            return True
+        if account_info is None:
+            return False
+        organization = getattr(account_info, 'organization', None) or {}
+        return (
+            str(getattr(account_info, 'userId', '') or '') == control.userId
+            and str(organization.get('id') or '') == control.orgId
+        )
+
+    def _spec_launch_args(self, control: TaskControl) -> Dict[str, Any]:
+        """
+        The launch arguments ``control``'s spec runs on now: its engine's thread count and arguments.
+
+        What a restart by another person builds the spec with instead of the
+        request's: the engine the control moved to when a restart moved it
+        and no request has started it yet, else the engine it runs on. A
+        control with neither takes the policy's (no arguments).
+
+        Args:
+            control: The registered control.
+
+        Returns:
+            ``{threads, args}``, or ``{}`` when the control has no engine.
+        """
+        if control.moved_to is not None:
+            shape = control.moved_to
+        elif control.task is not None:
+            shape = self._shape_of(control.task)
+        else:
+            return {}
+        return {'threads': shape.threads, 'args': list((shape.launch_args or {}).get('args') or [])}
+
     async def restart_task(self, request: Dict[str, Any], conn: TaskConn = None) -> Dict[str, Any]:
         """
         Restart a control on a new pipeline IN PLACE: the control, its id and its registry entry stay.
@@ -5776,6 +5959,13 @@ class TaskServer(DAPBase):
         shape, the stored config and its identity, the typed values, the
         global key, the hosted policy and a dev run's start credit. A failure
         raises and leaves the control exactly as it was.
+        A run that belongs to a person is restarted with a changed pipeline
+        by that person only: anyone else restarts it with the pipeline it
+        runs (``_canonical_pipeline`` equal), checked before anything is
+        resolved for the spec, and the restart reruns the run as it was: its
+        own environment values, threads, arguments, trace level, ttl and
+        declared roots, the request's ``env``,
+        ``threads``, ``args``, ``pipelineTraceLevel`` and ``ttl`` ignored.
         Then the new spec goes on the control by ``_apply_spec``: by its two
         keys, nothing restarts, the same engine runs the new global key, or
         the next request starts or joins the engine of the new key. Nothing
@@ -5798,14 +5988,17 @@ class TaskServer(DAPBase):
             provider, reused, engineKey, converged}``: ``engineKey`` is the
             engine the spec runs on (for a control moved to another engine,
             the one its next request starts or joins); ``converged`` is
-            ``'none'``: a restart starts no engine.
+            ``'none'``: a restart starts no engine. A restart by another
+            person adds ``ignored``: the names of the request fields the run
+            kept its own of (``CONST_RESTART_KEPT_FIELDS``).
 
         Raises:
             ValueError: A missing control id or pipeline, or a source or
                 project_id change.
             PermissionError: The control is not the caller's, it was
-                removed while the checks ran, or a scoped key restarts a
-                control of a publication that is not free.
+                removed while the checks ran, a scoped key restarts a
+                control of a publication that is not free, or a caller other
+                than the run's person sends a changed pipeline.
             SubscriptionRequiredError: The control serves a paid publication
                 the caller's org holds no subscription to.
             TaskError: The spec cannot be keyed (engine_start_failed), breaks
@@ -5875,20 +6068,64 @@ class TaskServer(DAPBase):
                     f'({control.project_id!r} -> {candidate.project_id!r})'
                 )
 
+            # Step 2a: a run that belongs to a person runs on that person's
+            # connection choices and environment, whoever restarts it, so
+            # only that person restarts it with a changed pipeline. Anyone
+            # else (a teammate, an org admin, sys.admin) restarts it with
+            # the pipeline it runs: the restart's body, normalised above as
+            # the control's own was at its start, must equal the control's
+            # stored pipeline in its canonical text (``_canonical_pipeline``:
+            # every field, keys and the component list in a fixed order,
+            # the source component's provider included), or nothing is
+            # resolved for it. Such a restart reruns the run as it was: its
+            # environment is the control's own values (the overrides on
+            # every rung, so the rebuilt run resolves the same values), its
+            # engine's threads and arguments, its trace level and its ttl are
+            # kept, and its declared roots stay as its person resolved them.
+            # No connection owns a control, so the restarter becomes no owner.
+            # The request's ``env``, ``threads``, ``args``,
+            # ``pipelineTraceLevel`` and ``ttl`` are ignored, and the reply
+            # names them (``ignored``). A run with no person (an unattended
+            # team, org or public run) has no personal layer to keep
+            launch_args = args
+            overrides = caller_env if control.rung == 'spec' else {}
+            kept_roots = None
+            kept_env: Optional[Dict[str, str]] = None
+            compared: Optional[str] = None
+            ignored: Optional[List[str]] = None
+            if not self._restarts_as_own_person(control, account_info):
+                compared = _canonical_pipeline(control.pipeline)
+                if _canonical_pipeline(candidate.pipeline) != compared:
+                    raise TaskPermissionDenied(CONST_RESTART_OTHERS_CHANGED)
+                launch_args = self._spec_launch_args(control)
+                # The run's own values, installed as they are: never resolved again through a chain,
+                # which could fail (no values) or fill a name the run's start left unresolved. They
+                # are the overrides too, so a private engine's default (_owner_chain) never takes
+                # the restarter's request values
+                kept_env = dict(control.env)
+                overrides = dict(kept_env)
+                kept_roots = control.roots
+                ignored = [name for name in CONST_RESTART_KEPT_FIELDS if name in args]
+
             # Step 3: everything a start resolves for it, the new engine key
             # and global key included. The declared roots resolve through the
             # owner's session, as at the control's start: the restarting one
             # (verified above) for a run with a caller, none for an unattended
-            # run. A ttl sent is checked now; what is omitted is read at step 6
-            if 'ttl' in args:
+            # run; another person's restart keeps them as the person resolved
+            # them. A ttl sent is checked now; what is omitted (or ignored, on
+            # another person's restart) is read at step 6
+            takes_ttl = 'ttl' in args and ignored is None
+            if takes_ttl:
                 candidate.ttl = CONST_DEFAULT_TTL if args['ttl'] is None else int(args['ttl'])
             shape = await self._build_spec(
                 candidate,
-                args,
-                overrides=caller_env if control.rung == 'spec' else {},
+                launch_args,
+                overrides=overrides,
                 owner_account=account_info if (control.caller_id or control.owner_kind == 'user') else None,
                 # The restarting person, another person included: the refusal goes to them
                 told=account_info,
+                roots=kept_roots,
+                kept_env=kept_env,
             )
 
             # Step 4: whatever holds the control's barrier finishes first: an
@@ -5926,6 +6163,18 @@ class TaskServer(DAPBase):
             if control.key in self._engine_unavailable:
                 self._check_engine_available(control)
 
+            # Another person's restart was compared with the run as it stood before the awaits
+            # above: the run's person may have restarted it meanwhile. Checked again here, with no
+            # await before the barrier goes up, so what this restart installs is still the run as
+            # its person last left it (its pipeline, values, roots and engine arguments)
+            if compared is not None and (
+                _canonical_pipeline(control.pipeline) != compared
+                or dict(control.env) != kept_env
+                or control.roots != kept_roots
+                or self._spec_launch_args(control) != launch_args
+            ):
+                raise TaskPermissionDenied(CONST_RESTART_OTHERS_MOVED)
+
             # Step 5: the spec goes on the control in place, by its two keys,
             # and the listeners hear of a move before the engine it moved to
             # can start: a request that would start it waits for this
@@ -5938,8 +6187,10 @@ class TaskServer(DAPBase):
                 # while the apply settled its drains; an omitted setting keeps the control's value as it is now
                 if self._task_control.get(control.key) is not control:
                     raise PermissionError('Access denied: not your control, or it no longer exists')
-                ttl = candidate.ttl if 'ttl' in args else control.ttl
-                trace_level = args.get('pipelineTraceLevel', control.trace_level)
+                ttl = candidate.ttl if takes_ttl else control.ttl
+                trace_level = (
+                    control.trace_level if ignored is not None else args.get('pipelineTraceLevel', control.trace_level)
+                )
                 self._set_caller_settings(control, ttl=ttl, trace_level=trace_level, conn=conn)
 
                 # Step 7: a control moved off its engine reads stopped until its
@@ -5963,6 +6214,15 @@ class TaskServer(DAPBase):
             self.debug_message(f'Task "{control.id}" restarted in place ({moved})')
             result = self._identity_stamps(control, reused=True, conversion=conversion.get('result'))
             result['converged'] = 'none'
+
+            # Another person's restart: the request fields the run kept its
+            # own of, by name only (no value of the run's is quoted)
+            if ignored is not None:
+                result['ignored'] = list(ignored)
+                if ignored:
+                    self.debug_message(
+                        f'Task "{control.id}" restarted by another person; the run kept its own {", ".join(ignored)}'
+                    )
             return result
 
         except Exception as e:
