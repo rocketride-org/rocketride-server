@@ -17,6 +17,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
@@ -706,6 +707,10 @@ class TestFilesystemStore(BaseStoreTest):
         monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
         monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._A_READER_REFUSES_A_REPLACE', True)
         monkeypatch.setattr(os, 'replace', held_open)
+        # A reader that does not share delete refuses the POSIX-semantics rename too (on Windows; elsewhere it is never tried)
+        monkeypatch.setattr(
+            'ai.account.store_providers.filesystem.filesystem._replace_past_readers_sharing_delete', lambda *args: False
+        )
         monkeypatch.setattr(shutil, 'copyfileobj', disk_full)
         with pytest.raises(StorageError, match='the whole new content is kept at') as refused:
             await self._commit(store, how, b'the new content, whole')
@@ -782,6 +787,170 @@ class TestFilesystemStore(BaseStoreTest):
 
         assert len(replaces) == 1 and copies == []
         assert await store.read_bytes('doc/catalog.json') == b'the old content'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+
+    # ---- The start-up sweep of stale temporaries (R460) ---------------------
+
+    @staticmethod
+    def _age(path, seconds):
+        """Set a file's access and modification times ``seconds`` into the past."""
+        then = time.time() - seconds
+        os.utime(path, (then, then))
+
+    @staticmethod
+    def _record_warnings(monkeypatch):
+        """Record every warning the store logs (it imports ``rocketlib.warning`` when it logs)."""
+        import rocketlib
+
+        warnings = []
+        monkeypatch.setattr(rocketlib, 'warning', lambda message, *args, **kwargs: warnings.append(message))
+        return warnings
+
+    @staticmethod
+    def _started(temp_dir):
+        """A store on ``temp_dir`` whose start-up sweep has finished."""
+        started = FilesystemStore(f'filesystem://{temp_dir}')
+        started._sweeper.join(timeout=30)
+        assert not started._sweeper.is_alive(), 'the start-up sweep did not finish'
+        return started
+
+    @pytest.mark.asyncio
+    async def test_the_start_up_sweep_removes_a_stale_temporary_and_spares_the_rest(self, temp_dir, monkeypatch):
+        """A temporary past the age limit goes, with one warning naming it; a fresh one, a kept one, a user's file and the lock folder stay."""
+        from ai.account.store_providers.filesystem import filesystem
+
+        stale_age = filesystem._STALE_TEMPORARY_SECONDS * 2
+        runs = Path(temp_dir) / 'runs'
+        locks = Path(temp_dir) / '.rr-locks'
+        runs.mkdir()
+        locks.mkdir()
+        stale = runs / '.rr-create-stale001.new'
+        fresh = runs / '.rr-create-fresh001.new'
+        kept = runs / '.rr-create-kept-abc123.new'
+        mine = runs / 'catalog.json'
+        locked = locks / '.rr-create-inlocks1.new'
+        for path in (stale, fresh, kept, mine, locked):
+            path.write_bytes(b'content')
+        for path in (stale, kept, mine, locked):
+            self._age(path, stale_age)
+        warnings = self._record_warnings(monkeypatch)
+
+        self._started(temp_dir)
+
+        assert not stale.exists()
+        assert fresh.exists() and kept.exists() and mine.exists()
+        assert locked.exists(), 'the lock folder is not walked'
+        assert len(warnings) == 1 and 'runs/.rr-create-stale001.new' in warnings[0]
+
+    @pytest.mark.asyncio
+    async def test_the_start_up_sweep_spares_the_temporary_a_failed_in_place_copy_kept(
+        self, store, temp_dir, monkeypatch
+    ):
+        """The one temporary that holds the only whole copy of a write: kept under its kept name, never swept however old."""
+        from ai.account.store_providers.filesystem import filesystem
+
+        store._sweeper.join(timeout=30)
+        await store.write_object('doc/catalog.json', b'the old content')
+
+        # 1. A write whose in-place copy fails partway (as the pinned test above makes it): its temporary is kept
+        def held_open(source, destination):
+            raise PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+        def disk_full(source, destination, *args):
+            destination.write(source.read(4))
+            raise OSError(28, 'No space left on device')
+
+        monkeypatch.setattr(filesystem, '_REPLACE_RETRY_SECONDS', 0)
+        monkeypatch.setattr(filesystem, '_A_READER_REFUSES_A_REPLACE', True)
+        monkeypatch.setattr(filesystem, '_replace_past_readers_sharing_delete', lambda *args: False)
+        monkeypatch.setattr(os, 'replace', held_open)
+        monkeypatch.setattr(shutil, 'copyfileobj', disk_full)
+        with pytest.raises(StorageError, match='the whole new content is kept at'):
+            await store.write_object('doc/catalog.json', b'the new content, whole')
+        monkeypatch.undo()
+        kept = [name for name in os.listdir(Path(temp_dir) / 'doc') if name.startswith('.rr-create-')]
+        assert len(kept) == 1 and kept[0].startswith(filesystem._KEPT_PREFIX)
+
+        # 2. Long past the age limit, a store starts on the same root: the kept temporary stays, whole
+        self._age(Path(temp_dir) / 'doc' / kept[0], filesystem._STALE_TEMPORARY_SECONDS * 2)
+        self._started(temp_dir)
+        assert (Path(temp_dir) / 'doc' / kept[0]).read_bytes() == b'the new content, whole'
+
+    @pytest.mark.asyncio
+    async def test_a_stale_temporary_the_start_up_sweep_cannot_remove_is_logged_not_raised(self, temp_dir, monkeypatch):
+        """A removal that fails leaves the file and a warning naming it; the store starts all the same."""
+        from ai.account.store_providers.filesystem import filesystem
+
+        stale = Path(temp_dir) / 'runs' / '.rr-create-stale001.new'
+        stale.parent.mkdir()
+        stale.write_bytes(b'content')
+        self._age(stale, filesystem._STALE_TEMPORARY_SECONDS * 2)
+        warnings = self._record_warnings(monkeypatch)
+        real_unlink = os.unlink
+
+        def refused(path, *args, **kwargs):
+            if str(path).endswith('.rr-create-stale001.new'):
+                raise PermissionError(13, 'Access is denied')
+            return real_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, 'unlink', refused)
+        started = self._started(temp_dir)
+        monkeypatch.setattr(os, 'unlink', real_unlink)
+
+        assert stale.exists()
+        assert (
+            len(warnings) == 1 and 'could not remove' in warnings[0] and 'runs/.rr-create-stale001.new' in warnings[0]
+        )
+        await started.write_object('runs/catalog.json', b'{}')
+        assert await started.read_bytes('runs/catalog.json') == b'{}'
+
+    # ---- write_file and write_file_atomic replace the file whole (R461) -----
+
+    @pytest.mark.parametrize('how', ['write_file', 'write_file_atomic'])
+    @pytest.mark.asyncio
+    async def test_a_text_write_that_fails_before_its_replace_leaves_the_old_content_whole(
+        self, store, temp_dir, monkeypatch, how
+    ):
+        """The new text goes to a temporary first: a failure before it takes the name leaves the file as it was, never truncated, and no temporary."""
+        await store.write_file('doc/catalog.json', '{"v": 1, "the": "old content"}')
+
+        def disk_full(source, destination):
+            raise OSError(28, 'No space left on device')
+
+        monkeypatch.setattr(os, 'replace', disk_full)
+        with pytest.raises(StorageError, match='No space left on device'):
+            await getattr(store, how)('doc/catalog.json', '{"v": 2}')
+        monkeypatch.undo()
+
+        assert await store.read_file('doc/catalog.json') == '{"v": 1, "the": "old content"}'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+
+    # ---- The store's own readers share delete on Windows (R499) -------------
+
+    @pytest.mark.skipif(sys.platform != 'win32', reason='only Windows refuses a replace while a reader holds the file')
+    @pytest.mark.parametrize('how', ['write_object', 'write_file'])
+    @pytest.mark.asyncio
+    async def test_windows_a_replace_succeeds_while_the_store_itself_reads_the_file(
+        self, store, temp_dir, monkeypatch, how
+    ):
+        """open_read's handle shares delete: the replace lands in one step (no in-place copy), and the reader keeps reading the old file whole."""
+        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
+        await store.write_object('doc/catalog.json', b'the old content')
+        copies = self._spy_copies(monkeypatch)
+
+        opened = await store.open_read('doc/catalog.json')
+        try:
+            if how == 'write_object':
+                await store.write_object('doc/catalog.json', b'the new content')
+            else:
+                await store.write_file('doc/catalog.json', 'the new content')
+            held = await store.read_chunk('doc/catalog.json', opened['context'], 0)
+        finally:
+            await store.close_read('doc/catalog.json', opened['context'])
+
+        assert copies == [], 'replaced in one step, never copied in place'
+        assert held == b'the old content'
+        assert await store.read_bytes('doc/catalog.json') == b'the new content'
         assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
 
 
