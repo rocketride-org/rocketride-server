@@ -83,6 +83,19 @@ from .values import ESCAPE, ESCAPED_KEYS, encode_value
 #: Pieces gathered before they are joined into one chunk: what bounds the small strs alive at once.
 _PIECES = 4096
 
+#: Chunks written since the last gathering past which the small ones are gathered: what bounds the small strs a row
+#: of many wrapped maps (each wrap splits a chunk) keeps alive.
+_CHUNKS = 256
+
+#: The characters small chunks are gathered into one up to; a chunk longer than it is kept as it is, never copied.
+_GATHERED = 64 * 1024
+
+#: What one more str in the chunk list holds beside its characters: its header (80 bytes at most) and its slot.
+_CHUNK_BYTES = 96
+
+#: The escape a map of one key that reads as a tag is written inside: what is inserted where the map began.
+_WRAP = '{' + encode_basestring(ESCAPE) + ':'
+
 #: The numbers one run token may hold: a list of numbers is written a run at a time, each run one piece.
 _RUN = 8192
 
@@ -272,12 +285,16 @@ class _Out:
 
     Attributes:
         length: The characters written.
+        tentative: The value being written may be read again as an annotated one, whose reply can be shorter: past
+            the reply cap, :class:`Fallback` (the value is read again), never the cap's refusal.
     """
 
     __slots__ = (
         '_pieces',
         '_chunks',
+        '_gathered',
         'length',
+        'tentative',
         '_planned',
         '_narrow',
         '_utf8',
@@ -293,7 +310,10 @@ class _Out:
     def __init__(self, grow: Callable[[int], None], room: int, over: Callable[[], Exception]) -> None:
         self._pieces: List[str] = []
         self._chunks: List[str] = []
+        # The chunks before this one were gathered (:meth:`_gather`)
+        self._gathered = 0
         self.length = 0
+        self.tentative = False
         # Characters planned (M); bytes of them at each value's own kind (sum n * w) and UTF-8 width (sum n * u);
         # the row's widest kind (W) and UTF-8 width (U); bytes held beside the output (an annotated parse)
         self._planned = 0
@@ -347,12 +367,16 @@ class _Out:
         if self.length > self._planned:
             self.plan(max(self.length - self._planned, self._planned // 4, 64 * 1024), (self._kind, self._encoded))
         if self.length > self._room:
-            raise self._over()
+            raise self._past_room()
         pieces = self._pieces
         pieces.append(piece)
         if len(pieces) >= _PIECES:
             self._chunks.append(''.join(pieces))
             pieces.clear()
+
+    def _past_room(self) -> Exception:
+        """What passing the reply cap raises: the cap's refusal, or :class:`Fallback` while the value is tentative."""
+        return Fallback('past the reply room, as plain text') if self.tentative else self._over()
 
     def _flush(self) -> None:
         if self._pieces:
@@ -371,6 +395,10 @@ class _Out:
             chunk = chunks[index]
             offset -= len(chunk)
             if offset <= at:
+                if index < self._gathered:
+                    # In what was gathered: its two more strs are held to the row's end, so they are reserved first
+                    self.hold(2 * _CHUNK_BYTES)
+                    self._gathered += 2
                 cut = at - offset
                 chunks[index : index + 1] = [chunk[:cut], piece, chunk[cut:]]
                 break
@@ -378,7 +406,36 @@ class _Out:
             chunks.insert(0, piece)
         self.length += len(piece)
         if self.length > self._room:
-            raise self._over()
+            raise self._past_room()
+        if len(chunks) - self._gathered >= _CHUNKS:
+            self._gather()
+
+    def _gather(self) -> None:
+        """
+        Join the small chunks written since the last gathering into chunks of up to :data:`_GATHERED` characters.
+
+        Each wrap splits a chunk in three, so a row of many wrapped maps
+        would keep about three small strs a map alive to its end, each
+        holding more than its characters. A chunk longer than
+        :data:`_GATHERED` is kept as it is (never copied); each character of
+        the rest is copied once.
+        """
+        chunks = self._chunks
+        gathered: List[str] = []
+        group: List[str] = []
+        size = 0
+        for chunk in chunks[self._gathered :]:
+            if group and size + len(chunk) > _GATHERED:
+                gathered.append(''.join(group))
+                group = []
+                size = 0
+            group.append(chunk)
+            size += len(chunk)
+        if group:
+            gathered.append(''.join(group))
+        del group
+        chunks[self._gathered :] = gathered
+        self._gathered = len(chunks)
 
     def truncate(self, at: int) -> None:
         """Drop what was written past character ``at`` (a value read again as an annotated one)."""
@@ -393,6 +450,7 @@ class _Out:
                 break
             offset += len(chunk)
         self._chunks = kept
+        self._gathered = min(self._gathered, len(kept))
         self.length = at
 
     def finish(self) -> RawJSON:
@@ -431,12 +489,16 @@ def _plain(text: str, out: _Out, check: Optional[Callable[[], None]], limit: int
     # 0 a value, 1 a value or ']', 2 a key or '}', 3 a key, 4 ':', 5 ',' or the close, 6 nothing (the end)
     expect = 0
     tokens = 0
+    due = _CHECK_EVERY
     for match in _PLAIN.finditer(text):
         kind = match.lastgroup
         token = match.group(kind)
-        tokens += 1
-        if check is not None and not tokens % _CHECK_EVERY:
+        # A run counts each number or pair it holds (a comma in a pair's string counts too, which checks sooner), so
+        # a long list of numbers is checked as often as the same list token by token
+        tokens += token.count(',') + 1 if kind == 'run' or kind == 'pairs' else 1
+        if check is not None and tokens >= due:
             check()
+            due = tokens + _CHECK_EVERY
         if kind == 'a':
             raise _Annotated()
         if expect == 4:
@@ -475,7 +537,7 @@ def _plain(text: str, out: _Out, check: Optional[Callable[[], None]], limit: int
                 stack.pop()
                 if frame[0] and frame[1] == 1 and frame[4] in ESCAPED_KEYS:
                     # A map of one key that reads as a tag: written inside the escape, as encode_value writes it
-                    out.insert(frame[3], '{' + encode_basestring(ESCAPE) + ':')
+                    out.insert(frame[3], _WRAP)
                     out.add('}}')
                 else:
                     out.add(token)
@@ -659,6 +721,7 @@ def _annotated(text: str, check: Optional[Callable[[], None]], limit: int) -> An
     # The value just complete and its text, which an annotation may still change
     pending: Optional[list] = None
     tokens = 0
+    due = _CHECK_EVERY
     top: List[Any] = []
     for match in _ANNOTATED.finditer(text):
         kind = match.lastgroup
@@ -667,8 +730,10 @@ def _annotated(text: str, check: Optional[Callable[[], None]], limit: int) -> An
         tokens += 2 if (kind == 'a' or (kind == 'k' and token == '-Infinity')) else 1
         if tokens >= MAX_AGTYPE_TOKENS - _CHECK_EVERY:
             raise Fallback('over the annotated token bound')
-        if check is not None and not tokens % _CHECK_EVERY:
+        # Reached or passed: a two-token step can pass a checkpoint without landing on it
+        if check is not None and tokens >= due:
             check()
+            due = tokens + _CHECK_EVERY
         if kind == 'a':
             if pending is None or pending[2]:
                 raise Fallback('not agtype')
@@ -839,6 +904,9 @@ def _value(text: str, out: _Out, check: Optional[Callable[[], None]], limit: int
     start = out.length
     out.plan(len(text), _widths(text))
     if '::' in text:
+        # Tentative: an annotated value's reply can be shorter than its plain text (a long integer ::numeric is
+        # Infinity), so the reply cap is checked on what it is written as, never on this pass
+        out.tentative = True
         try:
             _plain(text, out, check, limit)
             return
@@ -849,6 +917,8 @@ def _value(text: str, out: _Out, check: Optional[Callable[[], None]], limit: int
             # An annotation, or what the plain writer is not sure of in a text that may hold one: read as agtype
             # (JSON reads the same there), which is held to the annotated bounds and falls back itself when not sure
             out.truncate(start)
+        finally:
+            out.tentative = False
     else:
         _plain(text, out, check, limit)
         return
@@ -904,7 +974,7 @@ def row_json(
     out = _Out(grow, room, over)
     # The row's braces, and its escape when its one column is named as a tag, planned as they are (the growth past
     # what was planned is a quarter more at the least, for a value written longer than its text)
-    wrap = '{' + encode_basestring(ESCAPE) + ':' if len(columns) == 1 and columns[0] in ESCAPED_KEYS else ''
+    wrap = _WRAP if len(columns) == 1 and columns[0] in ESCAPED_KEYS else ''
     out.plan(2 + (len(wrap) + 1 if wrap else 0), _ASCII)
     out.add('{')
     for index, (column, text) in enumerate(zip(columns, values)):

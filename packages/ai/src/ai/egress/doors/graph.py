@@ -1204,7 +1204,10 @@ def _collect_rows(
                     try:
                         grow(more)
                     except PoolWaitFailure:
-                        raise
+                        # The wait for the writer's step ran out: the old path's bound can be smaller (the writer
+                        # charges a value at its widest character), so it is asked for in turn, on what is left of
+                        # the operation's one wait budget, and refuses the row in these same words if not granted
+                        raise OverBound('the pool did not grant the writer its step in time') from None
                     except DoorMemoryFailure as failure:
                         if failure.kind != KIND_OVERFLOW:
                             raise

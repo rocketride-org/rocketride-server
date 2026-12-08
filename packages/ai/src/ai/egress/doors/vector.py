@@ -800,7 +800,7 @@ def _chunk_row(chunk: Any, index: int, dims: int, model: str) -> Dict[str, Any]:
     NULL, except ``isDeleted`` (False: a chunk written is live), ``vectorSize``
     (the embedding's length) and ``modelName`` (``''``), as ``addChunks`` wrote them.
     A ``vectorSize`` given must be the collection's dims, and a ``modelName``
-    given must be the collection's model when it has one. The objectId is
+    given must be the collection's model when it has one (``''`` gives none). The objectId is
     never the setup record's: only ``ensure`` writes that.
     An ``isDeleted`` sent as null is stored NULL, as the driver stored it
     before the door: only a missing key is False. No read's
@@ -836,7 +836,8 @@ def _chunk_row(chunk: Any, index: int, dims: int, model: str) -> Dict[str, Any]:
     if vector_size is not None and vector_size != dims:
         raise DoorRefusal(f"{where}.vectorSize is {vector_size}, but the collection's vectors have {dims} dimensions")
     model_name = field('modelName', str)
-    if model_name is not None and model and model_name != model:
+    # '' names no model (what a chunk read back carries when it was written without one), as a missing one does
+    if model_name and model and model_name != model:
         raise DoorRefusal(f'{where}.modelName is {model_name!r}, but the collection was embedded with {model!r}')
     return {
         'content': field('content', str),

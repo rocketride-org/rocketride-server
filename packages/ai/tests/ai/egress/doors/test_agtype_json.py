@@ -312,6 +312,54 @@ def test_a_row_over_the_reply_cap_is_refused_before_its_copy():
     assert str(info.value) == str(graph._over_bytes())
 
 
+def test_a_value_whose_text_passes_the_room_but_whose_reply_fits_is_answered():
+    # A 350-digit integer annotated ::numeric is written by the old path as Infinity (14 bytes for the row). The
+    # writer's first, plain pass wrote the digits and was refused at the reply cap before it read the annotation; that
+    # pass is now tentative, and the cap is checked on what the value is written as
+    text = '1' * 350 + '::numeric'
+    row = agtype_json.row_json(
+        ['c'], [text], grow=lambda more: None, room=100, over=graph._over_bytes, bound=graph._text_bound
+    )
+    assert _old(['c'], [text]) == ('reply', bytes(row)) == ('reply', b'{"c":Infinity}')
+    # The mutation pair: a value written as long as its text (a string holding "::") is still refused at the cap
+    with pytest.raises(type(graph._over_bytes())) as info:
+        agtype_json.row_json(
+            ['c'], ['"' + 'a::' * 100 + '"'], grow=lambda more: None, room=100, over=graph._over_bytes,
+            bound=graph._text_bound,
+        )  # fmt: skip
+    assert str(info.value) == str(graph._over_bytes())
+
+
+@pytest.mark.parametrize(
+    'text',
+    [
+        '[' + ', '.join(str(i) for i in range(100_000)) + ']',
+        '{' + ', '.join(f'"k{i:06d}": {i}' for i in range(100_000)) + '}',
+    ],
+    ids=['a list of numbers', 'a map of simple pairs'],
+)
+def test_a_value_of_long_runs_checks_the_deadline_between_its_runs(text):
+    # One run token holds up to 8,193 numbers (or 513 pairs), and the deadline was checked every 1,024 tokens: a list
+    # of 100,000 numbers made 15 tokens and was never checked. A run now counts each number (or pair) it holds, so the
+    # deadline is checked at least once a run of numbers, and once every 1,024 pairs
+    checks: List[int] = []
+    agtype_json.row_json(
+        ['c'], [text], grow=lambda more: None, room=MAX_RESULT_BYTES, over=graph._over_bytes,
+        bound=graph._text_bound, check=lambda: checks.append(1),
+    )  # fmt: skip
+    least = 100_000 // (agtype_json._RUN + 1) if text.startswith('[') else 100_000 // 1024 - 1
+    assert len(checks) >= least, (len(checks), least)
+
+
+def test_the_annotated_parse_checks_the_deadline_when_a_two_token_step_passes_the_checkpoint():
+    # -Infinity counts two tokens: after the bracket and 511 "0," pairs (1,023 tokens) it takes the count to 1,025,
+    # past the checkpoint at 1,024 that the check waited for exactly. The check now runs once the count reaches it
+    text = '[' + '0, ' * 511 + '-Infinity, 1::numeric]'
+    checks: List[int] = []
+    value = agtype_json._annotated(text, lambda: checks.append(1), 0)
+    assert len(value) == 513 and checks == [1]
+
+
 def test_growth_is_reserved_before_the_output_passes_it():
     # Every step is asked for before the output written passes what was reserved: at least three times the output (a
     # value being written beside what was before it, the chunks and their join, the join and its UTF-8)
@@ -375,6 +423,71 @@ def test_wrapping_one_key_tag_maps_looks_at_a_few_chunks_per_map(monkeypatch):
     assert once < 10 * 1000, once
 
 
+#: Rows of tag maps in the shapes a walk back from the end could go wrong on, each of about ``count`` tag maps
+_WALK_SHAPES = {
+    'a list of tag maps': _tag_maps,
+    'tag maps nested in tag maps': lambda count: (
+        '[' + ', '.join(['{"$date": ' * 100 + '1' + '}' * 100] * (count // 100)) + ']'
+    ),
+    'tag maps after a long plain string': lambda count: '["' + 'x' * (1024 * 1024) + '", ' + _tag_maps(count)[1:],
+    'a last chunk that is huge': lambda count: _tag_maps(count)[:-1] + ', {"$date": "' + 'y' * (1024 * 1024) + '"}]',
+    'many small chunks after each map starts': lambda count: (
+        '[' + ', '.join(['{"$date": [' + ', '.join(['"a"'] * 50 + ['{"$ts": 1}'] * 5) + ']}'] * (count // 6)) + ']'
+    ),
+    'one tag map around many': lambda count: '{"$date": ' + _tag_maps(count) + '}',
+}
+
+
+@pytest.mark.parametrize('shape', sorted(_WALK_SHAPES))
+def test_each_wrap_walks_only_the_chunks_its_own_map_was_written_in(monkeypatch, shape):
+    # The wrap of a map finds where the map began by walking back from the end of what is written. In each shape (tag
+    # maps nested in tag maps, after a long string, before a huge last chunk, with many small chunks after a map's
+    # start, one tag map around many) a wrap walks no more than the chunks its own map's text lies in (one more: the
+    # gathering of small chunks), and twice the maps walk about twice the chunks: counted on the chunk list, not timed
+    looked = [0]
+
+    class Walked(list):
+        """The writer's chunk list, counting every chunk looked at by index."""
+
+        def __getitem__(self, index):
+            looked[0] += 1
+            return super().__getitem__(index)
+
+    worst: List[int] = [0, 0]
+
+    class Counted(agtype_json._Out):
+        """The writer's output, each wrap's walk counted against the chunks its map's text lies in."""
+
+        __slots__ = ()
+
+        def insert(self, at: int, piece: str) -> None:
+            self._flush()
+            if not isinstance(self._chunks, Walked):
+                self._chunks = Walked(self._chunks)
+            # The map's own chunks: from the end back to the one holding its start, counted past the counting list
+            own, covered, chunks = 0, 0, self._chunks
+            while covered < self.length - at:
+                own += 1
+                covered += len(list.__getitem__(chunks, len(chunks) - own))
+            own = max(own, 1)
+            before = looked[0]
+            super().insert(at, piece)
+            walked = looked[0] - before
+            assert walked <= own + 1, (shape, walked, own)
+            worst[0], worst[1] = max(worst[0], walked), max(worst[1], own)
+
+    monkeypatch.setattr(agtype_json, '_Out', Counted)
+
+    def walk(count: int) -> int:
+        looked[0] = 0
+        assert isinstance(_fast(['c'], [_WALK_SHAPES[shape](count)]), RawJSON)
+        return looked[0]
+
+    once, twice = walk(5000), walk(10000)
+    print(f'{shape}: {once} chunks walked for 5,000 maps, {twice} for 10,000; one wrap {worst[0]} of {worst[1]}')
+    assert twice <= 2.2 * once, (shape, once, twice)
+
+
 # ==== Memory: what the writer reserves covers what it holds, and passes the old path's bound only for a wider reply ====
 
 MIB = 1024 * 1024
@@ -428,6 +541,17 @@ def test_what_a_row_holds_is_reserved_at_its_widest_character(shape):
     reserved, held, row = _reserved_and_held(columns, values)
     assert held <= reserved + 64 * 1024, (shape, reserved, held)
     assert _old(columns, values) == ('reply', bytes(row))
+
+
+@pytest.mark.parametrize('shape', ['a list of tag maps', 'tag maps nested in tag maps'])
+def test_a_row_of_many_one_key_tag_maps_holds_no_more_than_it_reserved(shape):
+    # Each wrap splits the chunk its map began in and adds the wrap's own str: a row of 100,000 one-key tag maps kept
+    # about three small strs a map alive to the end of the row, 2.4 times what it reserved. The small chunks are now
+    # gathered as they pile up, so what the row holds (tracemalloc) stays within what it reserved
+    text = _WALK_SHAPES[shape](100_000)
+    reserved, held, row = _reserved_and_held(['c'], [text])
+    assert held <= reserved + 64 * 1024, (shape, reserved, held)
+    assert bytes(row).startswith(b'{"c":[{"$object":{"$date":')
 
 
 @pytest.mark.parametrize(
@@ -505,7 +629,18 @@ class _Ceiling:
         self.held = max(0, self.held - bound + cost)
 
 
-def _collect_under(ceiling: int, columns: Sequence[str], values: Sequence[Optional[str]], monkeypatch) -> Tuple:
+class _Busy(_Ceiling):
+    """A row's shaping held at a ceiling past which the pool's wait runs out (busy), never refused as too large."""
+
+    def __call__(self, bound: int, kept: int, cost: int) -> None:
+        if not cost and self.held + bound > self.ceiling:
+            raise graph.PoolWaitFailure('busy', 'the pool is busy')
+        super().__call__(bound, kept, cost)
+
+
+def _collect_under(
+    ceiling: int, columns: Sequence[str], values: Sequence[Optional[str]], monkeypatch, gate: type = _Ceiling
+) -> Tuple:
     """The door's row shaping under a ceiling: its answer, and how many times the old path decoded the row."""
     decoded: List[int] = []
     real = graph.decode_row
@@ -518,7 +653,7 @@ def _collect_under(ceiling: int, columns: Sequence[str], values: Sequence[Option
             taken, fed[:] = fed[:count], fed[count:]
             return taken
 
-        rows, _ = graph._collect_rows(fetch, _plan(columns), 10, raw=True, shaping=_Ceiling(ceiling))
+        rows, _ = graph._collect_rows(fetch, _plan(columns), 10, raw=True, shaping=gate(ceiling))
         return rows[0]
 
     return _answer(collect), len(decoded)
@@ -557,9 +692,22 @@ def test_a_value_neither_path_can_hold_is_refused_as_too_large_before_it_is_deco
     assert decoded == 0
 
 
+def test_a_wait_that_runs_out_for_the_writers_larger_reservation_leaves_the_row_to_the_old_paths_bound(monkeypatch):
+    # The writer charges an ASCII text with one emoji escaped more than the old path's bound. When the pool grants the
+    # old path's bound but the wait for the writer's runs out (busy), the row was refused busy; it now goes to the old
+    # path, which is granted its own bound and answers, as it did before the writer
+    text = '"' + 'a' * MIB + '\\ud83d\\ude00"'
+    old_bound = graph._shaping_bound([text])
+    reserved, _, _ = _reserved_and_held(['c'], [text])
+    assert reserved > old_bound + 64 * 1024
+    answer, decoded = _collect_under(old_bound + 64 * 1024, ['c'], [text], monkeypatch, gate=_Busy)
+    assert answer == _old(['c'], [text]) and answer[0] == 'reply'
+    assert decoded == 1
+
+
 def test_a_wait_that_runs_out_is_never_taken_for_a_value_too_large(monkeypatch):
-    # Only the too-large refusal leaves the row to the old path: a wait for the pool that ran out (busy) is the
-    # answer as it is, nothing decoded the old way
+    # A wait for the pool that runs out (busy) for the writer and again for the old path's bound is the answer as it
+    # is, never a value too large, nothing decoded the old way
     def busy(bound: int, kept: int, cost: int) -> None:
         if not cost:
             raise graph.PoolWaitFailure('busy', 'the pool is busy')

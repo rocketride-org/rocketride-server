@@ -990,6 +990,9 @@ def test_an_annotated_value_at_its_token_bound_is_held_within_what_is_charged(mo
     wire = len(text.encode('utf-8'))
     pool = _floor_pool()
     _watched(monkeypatch, pool, ('cypher(', [(text,)]))
+    decoded: List[int] = []
+    real = graph.decode_row
+    monkeypatch.setattr(graph, 'decode_row', lambda *a, **k: decoded.append(1) or real(*a, **k))
     backend = GraphBackend(TARGET)
     backend.call('info', {}, None)
     gc.collect()
@@ -1013,6 +1016,8 @@ def test_an_annotated_value_at_its_token_bound_is_held_within_what_is_charged(mo
         sampler.join()
     held = max(high[0], process.memory_info().rss) - before
     charged = _WatchedGate.most + 3 * wire
+    # The writer answers it itself: a regression to the old path's parse could hold within its own larger charge
+    assert decoded == [], 'the value took the old path'
     assert held <= charged + 32 * 1024 * 1024, (held, charged)
     (row,) = _rows(body)
     assert len(row['name']['properties']['l']) == count

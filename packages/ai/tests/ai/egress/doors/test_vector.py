@@ -646,6 +646,19 @@ def test_upsert_refuses_a_model_name_other_than_the_collections_and_writes_nothi
     assert _call(lite, 'get', collection='docs')['rows'] == []
 
 
+def test_a_chunk_read_back_with_no_model_name_is_written_again(lite):
+    # A chunk written without a model name is stored with '' and read back with it. Edited and written again as it was
+    # read, its '' names no model, as one left out does: written, never refused as another model than the collection's
+    _call(lite, 'ensure', collection='docs', dims=2, model='m1')
+    _call(lite, 'upsert', collection='docs', chunks=[_chunk('a', 0, [1, 0])])
+    (row,) = _call(lite, 'get', collection='docs', withEmbeddings=True)['rows']
+    assert row['modelName'] == ''
+    assert _call(lite, 'upsert', collection='docs', chunks=[{**row, 'content': 'edited'}]) == {'written': 1}
+    assert [(r['objectId'], r['content'], r['modelName']) for r in _call(lite, 'get', collection='docs')['rows']] == [
+        ('a', 'edited', '')
+    ]
+
+
 def _setup_record(lite):
     """The collection's setup record as the door reads it, past the cache: info's facts and the stored row."""
     vector.SETUPS.clear()
