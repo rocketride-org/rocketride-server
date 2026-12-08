@@ -74,12 +74,20 @@ from typing import Any, Callable, Coroutine, Optional, Type
 _REAL_SLEEP = asyncio.sleep
 
 
-class LoopBreak(Exception):
+class LoopBreak(BaseException):
     """Raised out of a patched sleep to end a loop that would otherwise run forever.
 
-    A test may use its own exception type instead; this is here so that the common case does not
-    need one. It deliberately does not inherit from ``asyncio.CancelledError``, which a loop may
-    catch as part of its own shutdown and swallow.
+    A **BaseException**, and that is the whole point of it. The loops this drives are background
+    loops, and a background loop catches ``Exception`` around its body so that one bad pass does
+    not end it -- ``_monitor_ttl`` does exactly that. An ``Exception`` raised to break such a loop
+    is swallowed by the loop itself: the raise does not end anything, the fake never yields, and
+    the loop spins instead of stopping. The test then hangs rather than failing.
+
+    Every site converted so far passes its own type, so none of them met this; the default was the
+    trap, for whoever used it next.
+
+    It deliberately does not inherit from ``asyncio.CancelledError`` either, which a loop may catch
+    as part of its own shutdown and swallow for the same reason.
     """
 
 
