@@ -95,7 +95,7 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 
 - **Engine:** pipelines run in a separate engine process; the VS Code extension starts one, `docker run` or RocketRide Cloud host it.
 - **Agents:** they plan, call tools and hand off to other agents. Not yet: resuming after the engine stops, or pausing for a person ([How agents run](https://docs.rocketride.ai/concepts/how-agents-run)).
-- **Portable:** a `.pipe` file runs unchanged locally, self-hosted and on Cloud, and not inside another framework ([Portability](https://docs.rocketride.ai/operate/portability)).
+- **Portable:** a `.pipe` file runs unchanged locally, self-hosted and on Cloud, and not inside another framework; Cloud database nodes also need a database broker when self-hosted ([Portability](https://docs.rocketride.ai/operate/portability)).
 - **Webhooks:** one request, one answer, no retries; read failures in the response body.
 - **Speed:** the C++ engine pays off on document-heavy work; for one agent question, the model is most of the time.
 - **Testing, debugging, status:** [pytest guide](https://docs.rocketride.ai/guides/testing-pipelines), [debugging](https://docs.rocketride.ai/guides/debugging), [versioning](https://docs.rocketride.ai/support/versioning-and-stability), [CHANGELOG](CHANGELOG.md).

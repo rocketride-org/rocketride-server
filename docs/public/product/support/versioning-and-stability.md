@@ -22,9 +22,10 @@ community node (`n8n-nodes-rocketride`) is released separately on
 
 ## Where changes are recorded
 
-Every release is in the
+Every release after 1.0.2 is in the
 [CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md),
-which follows Keep a Changelog. Changes that are not released yet are listed
+which follows Keep a Changelog; notes for 1.0.2 and earlier are on
+[GitHub Releases](https://github.com/rocketride-org/rocketride-server/releases). Changes that are not released yet are listed
 under Unreleased. The same notes are published as the body of each stable GitHub
 release. Pipelines can change between releases, so check the CHANGELOG before
 you upgrade an engine that runs pipelines you depend on.
