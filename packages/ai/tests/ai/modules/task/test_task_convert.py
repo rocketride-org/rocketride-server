@@ -2725,7 +2725,11 @@ def test_the_drop_reads_only_the_places_a_version_wrote_a_block():
 
 def test_a_plain_value_beside_a_block_that_lists_its_path_is_kept_as_typed():
     """The list says nothing: the block goes with its notice, and the value in the tree is the setting's."""
-    stored = {'profile': 'cloud', 'cloud': {'host': 'w.example.com', 'secureParameters': _sealed_block('host')}}
+    # The cloud profile requires its apikey (a node setting of weaviate's), given plain so the config resolves
+    stored = {
+        'profile': 'cloud',
+        'cloud': {'host': 'w.example.com', 'apikey': 'k-plain', 'secureParameters': _sealed_block('host')},
+    }
 
     result, config = _converted('weaviate', stored)
 
