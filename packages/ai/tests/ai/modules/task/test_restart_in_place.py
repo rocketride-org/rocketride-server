@@ -2508,10 +2508,10 @@ async def test_another_person_restarting_with_the_same_pipeline_reordered_is_acc
 
 
 @pytest.mark.asyncio
-async def test_another_person_restarting_unchanged_runs_on_the_persons_environment_not_their_values(
+async def test_another_person_restarting_unchanged_keeps_the_runs_environment_exactly(
     catalog, engines, deployments, monkeypatch
 ):
-    """sys.admin restarts user-a's @spec run unchanged with values of their own: user-a's chain fills it."""
+    """sys.admin restarts user-a's @spec run unchanged with values of their own: the run's values stay as they were."""
     chains = []
 
     async def merged(user_id, org_id, team_id):
@@ -2521,14 +2521,17 @@ async def test_another_person_restarting_unchanged_runs_on_the_persons_environme
     monkeypatch.setattr(deployments, 'get_merged_env', merged)
     ts = _server()
     control = await _start_toned(ts)
-    assert control.env == {TONE: 'dry'}
+    before_env, before_key = dict(control.env), control.global_key
+    assert before_env == {TONE: 'dry'}
     chains.clear()
 
     result = await _restart_as(ts, control, _toned(), _person('user-z', sys_admin=True), env={TONE: 'loud'})
 
-    # The restart is accepted; the values the build saw are user-a's chain, with no value of the restarter's
+    # Accepted, and the rebuilt run resolves the environment it had: not the
+    # restarter's request values, not a chain of the restarter's
     assert result['token'] == control.control_id
-    assert control.env == {TONE: 'from user-a'} and chains == ['user-a']
+    assert control.env == before_env and control.global_key == before_key
+    assert 'user-z' not in chains and all(user == 'user-a' for user in chains)
 
 
 @pytest.mark.asyncio
@@ -2620,3 +2623,94 @@ async def test_a_refused_restart_writes_no_requirement_and_names_no_connection(c
 
     assert written == []
     assert getattr(err.value, 'missing', None) is None and 'row-of-user-a' not in str(err.value)
+
+
+@pytest.mark.asyncio
+async def test_another_persons_restart_keeps_the_runs_threads(catalog, engines):
+    """user-a's @spec run on 8 threads, restarted by sys.admin asking for 2: it stays on its engine of 8."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', threads=8)
+    engine = control.task
+    assert engine._threads == 8
+
+    result = await _restart_as(ts, control, _pipeline(), _person('user-z', sys_admin=True), threads=2)
+
+    assert result['engineKey'] == engine.engine_key and control.task is engine and not control.moved
+
+
+@pytest.mark.asyncio
+async def test_another_persons_restart_keeps_the_runs_arguments(catalog, engines):
+    """user-a's @spec run with its own engine arguments, restarted by sys.admin with others: the run's stay."""
+    ts = _server()
+    control = await _start(ts, _pipeline(), user='user-a', args=['--alpha'])
+    engine = control.task
+
+    result = await _restart_as(ts, control, _pipeline(), _person('user-z', sys_admin=True), args=['--beta'])
+
+    assert result['engineKey'] == engine.engine_key and control.task is engine and not control.moved
+    assert engine._launch_args.get('args') == ['--alpha']
+
+
+@pytest.mark.asyncio
+async def test_another_persons_restart_keeps_the_runs_trace_level(catalog, engines):
+    """A teammate's restart asking for full tracing leaves user-a's run at its own trace level."""
+    ts = _server()
+    control = await _team_run(ts, _pipeline())
+    level = control.trace_level
+    assert level != 'full'
+
+    await _restart_as(ts, control, _pipeline(), _person('user-b'), pipelineTraceLevel='full')
+
+    assert control.trace_level == level
+
+
+@pytest.mark.asyncio
+async def test_another_persons_restart_keeps_the_roots_its_person_resolved(catalog, engines):
+    """A root declared by team name resolved through user-a's session at the start, never through the restarter's."""
+    ts = _server()
+    owner = _person('user-a')
+    owner.organization['teams'] = [
+        {'id': 'team-1', 'name': 'Development', 'permissions': ['task.control', 'task.store']}
+    ]
+    pipeline = dict(_pipeline(), roots=['@Development/kb'])
+    started = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': copy.deepcopy(pipeline)}},
+        MagicMock(),
+        client_id='user-a',
+        user_id='user-a',
+        team_id='team-1',
+        org_id='org-1',
+        developer_id='acme',
+        owner_account=owner,
+    )
+    control = ts._task_control[started['token']]
+    roots = control.roots
+    assert [root.ref_id for root in roots] == ['team-1']
+
+    # sys.admin's own session names no team "Development"
+    result = await _restart_as(ts, control, pipeline, _person('user-z', sys_admin=True))
+
+    assert result['token'] == control.control_id and control.roots == roots
+
+
+@pytest.mark.asyncio
+async def test_another_persons_restart_names_the_request_fields_it_ignored(catalog, engines):
+    """The reply lists the fields the run kept its own of, by name; the log line names them and quotes no value."""
+    ts = _server()
+    control = await _team_run(ts, _pipeline())
+
+    result = await _restart_as(
+        ts,
+        control,
+        _pipeline(),
+        _person('user-b'),
+        env={TONE: 'loud'},
+        threads=2,
+        args=['--beta'],
+        pipelineTraceLevel='full',
+    )
+
+    assert result['ignored'] == ['env', 'threads', 'args', 'pipelineTraceLevel']
+    logged = [str(call.args[0]) for call in ts.debug_message.call_args_list if 'kept its own' in str(call.args[0])]
+    assert len(logged) == 1 and 'pipelineTraceLevel' in logged[0]
+    assert not any(value in logged[0] for value in ('loud', '--beta', 'full'))

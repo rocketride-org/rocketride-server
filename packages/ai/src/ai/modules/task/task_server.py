@@ -222,6 +222,10 @@ CONST_RESTART_OTHERS_CHANGED = (
     'restart it with its pipeline unchanged, or start a run of your own to run a changed one'
 )
 
+#: The restart request fields a restart by another person ignores, the run keeping its own: its
+#: environment values, its engine's threads and arguments and its trace level
+CONST_RESTART_KEPT_FIELDS = ('env', 'threads', 'args', 'pipelineTraceLevel')
+
 
 def _canonical_pipeline(pipeline: Mapping[str, Any]) -> str:
     """
@@ -4610,6 +4614,7 @@ class TaskServer(DAPBase):
         overrides: Dict[str, str],
         owner_account: Optional[AccountInfo],
         told: Optional[AccountInfo] = None,
+        roots: Optional[Tuple[Any, ...]] = None,
     ) -> EngineShape:
         """
         Everything a start resolves and checks for an admitted spec, before the control holds an engine.
@@ -4633,6 +4638,10 @@ class TaskServer(DAPBase):
                 start, the restarting person on a restart, None for a run-now
                 or a schedule. It names a node's connection only to them, and
                 only one their own list shows (``resolve_credentials``).
+            roots: The declared roots as the run's person already resolved
+                them, kept as they are instead of resolved through
+                ``owner_account``: a restart by another person of the same
+                pipeline (``restart_task``). None resolves them.
 
         Returns:
             The engine the spec runs on: its key, sharing, threads, launch
@@ -4670,16 +4679,21 @@ class TaskServer(DAPBase):
                 f'{control.address!r} runs on @public, which does not run a pipeline that declares roots '
                 f'({", ".join(map(str, control.pipeline["roots"]))}): it would reach team or org files'
             )
-        try:
-            control.roots = declared_roots(
-                control.pipeline.get('roots'),
-                owner_kind=control.owner_type,
-                owner_id=control.owner_id,
-                org_id=control.orgId,
-                account_info=owner_account,
-            )
-        except ValueError as exc:
-            raise TaskError(TaskError.INVALID_ARGUMENT, f'The pipeline cannot start: {exc}', field='roots') from exc
+        if roots is not None:
+            # Resolved as the run's person by the start (or that person's own
+            # restart): kept, never resolved again through another session
+            control.roots = tuple(roots)
+        else:
+            try:
+                control.roots = declared_roots(
+                    control.pipeline.get('roots'),
+                    owner_kind=control.owner_type,
+                    owner_id=control.owner_id,
+                    org_id=control.orgId,
+                    account_info=owner_account,
+                )
+            except ValueError as exc:
+                raise TaskError(TaskError.INVALID_ARGUMENT, f'The pipeline cannot start: {exc}', field='roots') from exc
 
         # Step 3: the values this control's bindings run with, from its
         # environment chain (plan 6.2): resolved once here, carried on every
@@ -5807,6 +5821,29 @@ class TaskServer(DAPBase):
             and str(organization.get('id') or '') == control.orgId
         )
 
+    def _spec_launch_args(self, control: TaskControl) -> Dict[str, Any]:
+        """
+        The launch arguments ``control``'s spec runs on now: its engine's thread count and arguments.
+
+        What a restart by another person builds the spec with instead of the
+        request's: the engine the control moved to when a restart moved it
+        and no request has started it yet, else the engine it runs on. A
+        control with neither takes the policy's (no arguments).
+
+        Args:
+            control: The registered control.
+
+        Returns:
+            ``{threads, args}``, or ``{}`` when the control has no engine.
+        """
+        if control.moved_to is not None:
+            shape = control.moved_to
+        elif control.task is not None:
+            shape = self._shape_of(control.task)
+        else:
+            return {}
+        return {'threads': shape.threads, 'args': list((shape.launch_args or {}).get('args') or [])}
+
     async def restart_task(self, request: Dict[str, Any], conn: TaskConn = None) -> Dict[str, Any]:
         """
         Restart a control on a new pipeline IN PLACE: the control, its id and its registry entry stay.
@@ -5822,8 +5859,11 @@ class TaskServer(DAPBase):
         raises and leaves the control exactly as it was.
         A run that belongs to a person is restarted with a changed pipeline
         by that person only: anyone else restarts it with the pipeline it
-        runs (``_canonical_pipeline`` equal), and their ``env`` values are
-        dropped, all before anything is resolved for the spec.
+        runs (``_canonical_pipeline`` equal), checked before anything is
+        resolved for the spec, and the restart reruns the run as it was: its
+        own environment values, threads, arguments, trace level and declared
+        roots, the request's ``env``, ``threads``, ``args`` and
+        ``pipelineTraceLevel`` ignored.
         Then the new spec goes on the control by ``_apply_spec``: by its two
         keys, nothing restarts, the same engine runs the new global key, or
         the next request starts or joins the engine of the new key. Nothing
@@ -5846,7 +5886,9 @@ class TaskServer(DAPBase):
             provider, reused, engineKey, converged}``: ``engineKey`` is the
             engine the spec runs on (for a control moved to another engine,
             the one its next request starts or joins); ``converged`` is
-            ``'none'``: a restart starts no engine.
+            ``'none'``: a restart starts no engine. A restart by another
+            person adds ``ignored``: the names of the request fields the run
+            kept its own of (``CONST_RESTART_KEPT_FIELDS``).
 
         Raises:
             ValueError: A missing control id or pipeline, or a source or
@@ -5933,28 +5975,43 @@ class TaskServer(DAPBase):
             # stored pipeline in its canonical text (``_canonical_pipeline``:
             # every field, keys and the component list in a fixed order,
             # the source component's provider included), or nothing is
-            # resolved for it. Their ``env`` values are dropped: the run keeps
-            # its person's environment. A run with no person (an unattended
-            # team, org or public run) has no personal layer to keep
+            # resolved for it. Such a restart reruns the run as it was: its
+            # environment is the control's own values (the overrides on
+            # every rung, so the rebuilt run resolves the same values), its
+            # engine's threads and arguments and its trace level are kept,
+            # and its declared roots stay as its person resolved them. The
+            # request's ``env``, ``threads``, ``args`` and
+            # ``pipelineTraceLevel`` are ignored, and the reply names them
+            # (``ignored``). A run with no person (an unattended team, org or
+            # public run) has no personal layer to keep
+            launch_args = args
+            overrides = caller_env if control.rung == 'spec' else {}
+            kept_roots = None
+            ignored: Optional[List[str]] = None
             if not self._restarts_as_own_person(control, account_info):
                 if _canonical_pipeline(candidate.pipeline) != _canonical_pipeline(control.pipeline):
                     raise TaskPermissionDenied(CONST_RESTART_OTHERS_CHANGED)
-                caller_env = {}
+                launch_args = self._spec_launch_args(control)
+                overrides = dict(control.env)
+                kept_roots = control.roots
+                ignored = [name for name in CONST_RESTART_KEPT_FIELDS if name in args]
 
             # Step 3: everything a start resolves for it, the new engine key
             # and global key included. The declared roots resolve through the
             # owner's session, as at the control's start: the restarting one
             # (verified above) for a run with a caller, none for an unattended
-            # run. A ttl sent is checked now; what is omitted is read at step 6
+            # run; another person's restart keeps them as the person resolved
+            # them. A ttl sent is checked now; what is omitted is read at step 6
             if 'ttl' in args:
                 candidate.ttl = CONST_DEFAULT_TTL if args['ttl'] is None else int(args['ttl'])
             shape = await self._build_spec(
                 candidate,
-                args,
-                overrides=caller_env if control.rung == 'spec' else {},
+                launch_args,
+                overrides=overrides,
                 owner_account=account_info if (control.caller_id or control.owner_kind == 'user') else None,
                 # The restarting person, another person included: the refusal goes to them
                 told=account_info,
+                roots=kept_roots,
             )
 
             # Step 4: whatever holds the control's barrier finishes first: an
@@ -6005,7 +6062,9 @@ class TaskServer(DAPBase):
                 if self._task_control.get(control.key) is not control:
                     raise PermissionError('Access denied: not your control, or it no longer exists')
                 ttl = candidate.ttl if 'ttl' in args else control.ttl
-                trace_level = args.get('pipelineTraceLevel', control.trace_level)
+                trace_level = (
+                    control.trace_level if ignored is not None else args.get('pipelineTraceLevel', control.trace_level)
+                )
                 self._set_caller_settings(control, ttl=ttl, trace_level=trace_level, conn=conn)
 
                 # Step 7: a control moved off its engine reads stopped until its
@@ -6029,6 +6088,15 @@ class TaskServer(DAPBase):
             self.debug_message(f'Task "{control.id}" restarted in place ({moved})')
             result = self._identity_stamps(control, reused=True, conversion=conversion.get('result'))
             result['converged'] = 'none'
+
+            # Another person's restart: the request fields the run kept its
+            # own of, by name only (no value of the run's is quoted)
+            if ignored is not None:
+                result['ignored'] = list(ignored)
+                if ignored:
+                    self.debug_message(
+                        f'Task "{control.id}" restarted by another person; the run kept its own {", ".join(ignored)}'
+                    )
             return result
 
         except Exception as e:
