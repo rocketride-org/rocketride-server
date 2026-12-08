@@ -151,17 +151,48 @@ function reclaimStalePortSlots(dir) {
 }
 
 /**
+ * Whether one port can be bound on the loopback address right now.
+ *
+ * @param {number} port - The port to try
+ * @returns {Promise<'free'|'taken'|'reserved'|'error'>} 'reserved' when the operating system
+ *   refuses the port to every process (EACCES: on Windows, WinError 10013 for a port inside a
+ *   Hyper-V, WSL or Docker excluded range, which differ per machine and per boot); 'taken' when
+ *   another process holds it
+ */
+function probePort(port) {
+	return new Promise((resolve) => {
+		const probe = net.createServer();
+		probe.once('error', (err) => {
+			resolve(err.code === 'EACCES' ? 'reserved' : err.code === 'EADDRINUSE' ? 'taken' : 'error');
+		});
+		probe.once('listening', () => probe.close(() => resolve('free')));
+		probe.listen({ port, host: LOOPBACK_HOST, exclusive: true });
+	});
+}
+
+/**
  * Claim a free task port window, machine-wide.
  *
+ * Before a slot is handed out, five ports across its window (both ends, the quarters and the
+ * middle) are bind-probed; a slot where none of them can be bound is let go and the next one
+ * tried. That covers a window inside a range the operating system keeps for itself, which
+ * differs per machine and per boot: on Windows such a range answers WinError 10013 (EACCES)
+ * or, for some Hyper-V and WSL reservations, WinError 10048 (EADDRINUSE) with nothing
+ * listening. A window where only some ports are held by other processes is still claimed: the
+ * engine probes every port of its window and skips the ones in use, so it fails only when the
+ * whole window is taken.
+ *
  * @param {string} [dir] - The slot directory root (tests pass their own)
- * @returns {{basePort: number, window: number, slotDir: string}} The claimed window;
+ * @param {function(number): Promise<string>} [probe] - How a port is tried (tests pass their own)
+ * @returns {Promise<{basePort: number, window: number, slotDir: string}>} The claimed window;
  *   pass it to releasePortWindow when the server it was claimed for stops
- * @throws {Error} When every slot is taken
+ * @throws {Error} When every slot is taken or reserved
  */
-function claimPortWindow(dir = PORT_SLOT_DIR) {
+async function claimPortWindow(dir = PORT_SLOT_DIR, probe = probePort) {
 	fs.mkdirSync(dir, { recursive: true });
 	reclaimStalePortSlots(dir);
 
+	let reserved = 0;
 	for (let k = 0; k < PORT_SLOT_COUNT; k++) {
 		const slotDir = path.join(dir, `slot-${k}`);
 		try {
@@ -172,11 +203,23 @@ function claimPortWindow(dir = PORT_SLOT_DIR) {
 		}
 		heldPortSlots.add(slotDir);
 		fs.writeFileSync(path.join(slotDir, 'pid'), String(process.pid));
-		return { basePort: PORT_SLOT_FIRST + PORT_SLOT_SIZE * k, window: PORT_SLOT_SIZE, slotDir };
+		const claim = { basePort: PORT_SLOT_FIRST + PORT_SLOT_SIZE * k, window: PORT_SLOT_SIZE, slotDir };
+
+		// Five ports across the window: one that none of them can bind is unusable
+		const last = claim.basePort + claim.window - 1;
+		const samples = [0, 1, 2, 3, 4].map((i) => claim.basePort + Math.round(((last - claim.basePort) * i) / 4));
+		const found = await Promise.all(samples.map((port) => probe(port)));
+		if (!found.includes('free')) {
+			reserved += 1;
+			releasePortWindow(claim);
+			continue;
+		}
+		return claim;
 	}
 
 	throw new Error(
-		`No free test port window: all ${PORT_SLOT_COUNT} slots in ${dir} are held by running processes. ` +
+		`No free test port window: of ${PORT_SLOT_COUNT} slots in ${dir}, ${reserved} have no port that can be bound ` +
+			'and the rest are held by running test servers. ' +
 			'Stop some test servers, or remove slot directories whose owner is gone.'
 	);
 }
@@ -438,7 +481,7 @@ async function startServer(options) {
 	const storeUrl = serverEnv.RR_STORE_URL;
 
 	// Claimed last, so nothing above can fail while the slot is held
-	const portWindow = basePort ? claimPortWindow() : null;
+	const portWindow = basePort ? await claimPortWindow() : null;
 	if (portWindow) {
 		serverArgs.push(`--base_port=${portWindow.basePort}`, `--port_window=${portWindow.window}`);
 	}
@@ -760,5 +803,6 @@ module.exports = {
 	stopServer,
 	parseServerAddress,
 	claimPortWindow,
+	probePort,
 	releasePortWindow,
 };
