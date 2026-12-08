@@ -191,7 +191,13 @@ public:
     ///		owns the binding). Only the mark that counted the thread in
     ///		looks: one nested in it was admitted with it. The thread
     ///		ending the binding is never refused (EndingScope::endingHere):
-    ///		a node's endInstance writes on into the next node
+    ///		a node's endInstance writes on into the next node.
+    ///
+    ///		The pair (the driver's count-in, then its read of
+    ///		putGeneration; the put's claim, then its read of driving) MUST
+    ///		stay sequentially consistent, the atomics' default order. Any
+    ///		weaker order (acquire/release, relaxed) lets both sides miss
+    ///		each other, and the put frees the slot under the driver
     ///	@returns
     ///		Error, when the driver must not run; none otherwise
     //-----------------------------------------------------------------

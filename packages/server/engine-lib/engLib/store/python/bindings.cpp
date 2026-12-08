@@ -2010,7 +2010,9 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // after a look made before the claim was missed. Now either
                 // this sees its count, or it sees the claim and runs
                 // nothing. Refused, the claim is given back, so the holder's
-                // put once the driver has returned is the binding's one put
+                // put once the driver has returned is the binding's one put.
+                // Both atomics must stay sequentially consistent (see
+                // InChain::refused)
                 if (pipe->driving.load() > 0) {
                     uint64_t mine = generation;
                     pipe->putGeneration.compare_exchange_strong(mine, claimed);

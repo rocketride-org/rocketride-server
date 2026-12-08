@@ -102,8 +102,15 @@ bool waitBinding(Ready &&ready, const std::atomic<bool> &holderBuildingGlobal,
                     "for ever: a beginInstance must not wait for work that "
                     "uses its own node");
                 said = true;
-                if (IServiceFilterInstance::longBuildWaitSaid)
-                    IServiceFilterInstance::longBuildWaitSaid(*building);
+                // A test's hook; this is noexcept, so a hook that throws is
+                // logged, never a terminate
+                if (IServiceFilterInstance::longBuildWaitSaid) {
+                    try {
+                        IServiceFilterInstance::longBuildWaitSaid(*building);
+                    } catch (...) {
+                        LOG(Always, "longBuildWaitSaid: the hook threw");
+                    }
+                }
             }
             continue;
         }

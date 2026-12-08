@@ -170,8 +170,12 @@ Error IServiceEndpoint::endEndpoint() noexcept {
         // This thread ends the binding the stack's pipe still holds: a node's
         // endInstance run by its filter's end may use its own handle, and is
         // admitted, though the pipe is marked closing and counted back in
-        // (EndingScope). The scope only compares the pipe's address with the
-        // pipe a call holds; it never reads it
+        // (EndingScope). The pipe IS read here (its generation), so the cast
+        // must be sound, and it is: element 0 of an instance stack is the
+        // pipe by construction, which buildInstancePipe() and getPipe() in
+        // endpoint.pipes.cpp also rely on, taking a stack's pipe as its
+        // element 0. The stack holds the pipe alive while it is read and its
+        // filters end
         const IServiceFilterInstancePipe *head =
             !instanceStack.empty() && instanceStack.front()
                 ? static_cast<const IServiceFilterInstancePipe *>(
