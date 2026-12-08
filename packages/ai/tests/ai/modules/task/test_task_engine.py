@@ -159,13 +159,16 @@ def _launch_homes_in_tmp_path(monkeypatch, tmp_path):
     A hosted or shared-host environment built here makes its launch home (R455) under the test's own folder.
 
     Most tests build the environment without ending the launch, so the home is never removed by an end;
-    under ``tmp_path`` it goes with the test's folder instead of staying in the system temp folder.
+    under ``tmp_path`` it goes with the test's folder instead of staying in the system temp folder. Nor does
+    such a build make the NLTK_DATA folder it defaults to under the real home of whoever runs the tests
+    (``task_home.model_cache_env``); test_task_home.py covers that folder under a home of its own.
     """
     import ai.modules.task.task_home as task_home
 
     root = tmp_path / 'launch-homes'
     root.mkdir()
     monkeypatch.setattr(task_home, 'task_home_root', lambda: str(root))
+    monkeypatch.setattr(task_home, '_make_cache_folder', lambda path: None)
     return root
 
 

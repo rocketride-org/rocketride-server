@@ -99,12 +99,21 @@ whatever `RR_SUBPROCESS_ENV` says:
   `USERPROFILE`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and
   `XDG_STATE_HOME` (and on Windows `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and
   `HOMEPATH`) pointing into it, and the folder is removed when the launch
-  ends. A cache that defaults to the home (`~/.cache`) therefore starts empty
-  on every launch: point it at a shared folder with its own variable
-  (`HF_HOME`, `TORCH_HOME`, `UV_CACHE_DIR`, `NLTK_DATA`, ...), which still
-  passes. This keeps a task from being told where the engine account's home
-  is; keeping it from reading that home by its path is the host's file
-  permissions' job
+  ends. The model caches keep the engine's locations, so a task finds the
+  models earlier launches downloaded: `HF_HOME`, `TORCH_HOME`, `NLTK_DATA`,
+  `EASYOCR_MODULE_PATH` and `DOCTR_CACHE_DIR` pass as you set them, and each
+  one you leave unset is set to its library's default under the engine
+  account's home (`~/.cache/huggingface` or `$XDG_CACHE_HOME/huggingface`,
+  `~/.cache/torch` or `$XDG_CACHE_HOME/torch`, `~/nltk_data` or
+  `%APPDATA%\nltk_data` on Windows, which the engine creates, `~/.EasyOCR`,
+  `~/.cache/doctr`). These folders hold downloaded models, not credentials;
+  keep no credential in them (a Hugging Face token file under `HF_HOME`
+  included). Other caches that default to the home (`~/.cache/uv`,
+  `~/.cache/pip`) start empty on every launch unless their own variable
+  (`UV_CACHE_DIR`, `PIP_CACHE_DIR`) names a shared folder. This keeps a task
+  from being told where the engine account's home is, but for the model
+  caches' paths; keeping it from reading that home by its path is the host's
+  file permissions' job
 - an `RR_SUBPROCESS_ENV` prefix that would have to be narrowed (a bare `*`,
   or a prefix such as `AWS_*`, `A*`, `RR_*`, `HF_*` or `AWS_S3_*` that covers
   or falls inside a variable or family it never passes) is refused: the

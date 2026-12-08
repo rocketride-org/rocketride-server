@@ -26,7 +26,10 @@ The operator's HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA, LOCALAPPDATA
 and XDG_* values never reach such a task, by default or by any opt-in; the
 engine makes a fresh, empty home folder for the launch, points the home names
 at it, and removes it when the launch ends, however it ends. A self-hosted
-engine's task keeps the operator's home.
+engine's task keeps the operator's home. The model caches (EasyOCR, DocTR,
+nltk, Hugging Face, torch) keep the folders a task found before: the
+operator's own variable as given, else its library's default under the
+operator's home.
 
 The environment is built by the real ``TaskEngine._build_subprocess_env`` on an
 engine whose ``__init__`` is bypassed (``test_task_engine._task``); the start
@@ -48,26 +51,19 @@ import pytest
 import ai.modules.task.task_engine as engine
 import ai.modules.task.task_home as task_home
 from ai.modules.task.task_engine import TaskEngine, filter_subprocess_env
-from ai.modules.task.task_home import make_task_home, remove_task_home, task_home_env
+from ai.modules.task.task_home import (
+    CONST_MODEL_CACHE_NAMES,
+    make_task_home,
+    model_cache_env,
+    remove_task_home,
+    task_home_env,
+)
 
 from . import test_task_engine as engine_tests
 from .test_egress_wiring import _LaunchStop, _launchable, _server
 
-#: The operator's home, as the engine process was started with it: distinctive values no other variable holds
-_OPERATOR_HOME = {
-    'HOME': '/home/operator-r455',
-    'USERPROFILE': r'C:\Users\operator-r455',
-    'HOMEDRIVE': 'Q:',
-    'HOMEPATH': r'\Users\operator-r455',
-    'APPDATA': r'C:\Users\operator-r455\AppData\Roaming',
-    'LOCALAPPDATA': r'C:\Users\operator-r455\AppData\Local',
-    'XDG_CONFIG_HOME': '/home/operator-r455/.config',
-    'XDG_DATA_HOME': '/home/operator-r455/.local/share',
-    'XDG_CACHE_HOME': '/home/operator-r455/.cache',
-    'XDG_STATE_HOME': '/home/operator-r455/.local/state',
-    'XDG_RUNTIME_DIR': '/run/user/operator-r455',
-    'XDG_SESSION_TYPE': 'operator-r455-session',
-}
+#: The operator's home folder's name: a distinctive string no other variable holds
+_OPERATOR = 'operator-r455'
 
 #: The XDG names a launch's own home sets, and no other
 _LAUNCH_XDG = {'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME'}
@@ -91,12 +87,39 @@ def homes_root(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def operator_home(monkeypatch):
-    """The engine process's environment holds the operator's home, and no opt-in."""
-    for name, value in _OPERATOR_HOME.items():
+def operator_home(monkeypatch, tmp_path):
+    """
+    The engine process's environment holds the operator's home (under the test's folder), no model-cache
+    variable and no opt-in.
+
+    Returns:
+        The operator's home variables, as set.
+    """
+    home = os.path.join(str(tmp_path), _OPERATOR)
+    values = {
+        'HOME': home,
+        'USERPROFILE': home,
+        'HOMEDRIVE': 'Q:',
+        'HOMEPATH': os.path.splitdrive(home)[1],
+        'APPDATA': os.path.join(home, 'AppData', 'Roaming'),
+        'LOCALAPPDATA': os.path.join(home, 'AppData', 'Local'),
+        'XDG_CONFIG_HOME': os.path.join(home, '.config'),
+        'XDG_DATA_HOME': os.path.join(home, '.local', 'share'),
+        'XDG_CACHE_HOME': os.path.join(home, 'xdg-cache'),
+        'XDG_STATE_HOME': os.path.join(home, '.local', 'state'),
+        'XDG_RUNTIME_DIR': f'/run/user/{_OPERATOR}',
+        'XDG_SESSION_TYPE': f'{_OPERATOR}-session',
+    }
+    for name, value in values.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.delenv('RR_SUBPROCESS_ENV', raising=False)
-    return _OPERATOR_HOME
+    for name in CONST_MODEL_CACHE_NAMES + ('MODULE_PATH', 'RR_SUBPROCESS_ENV'):
+        monkeypatch.delenv(name, raising=False)
+    return values
+
+
+def _operator_values_in(env):
+    """The names in ``env`` whose value names the operator's home, but for the model caches."""
+    return [name for name, value in env.items() if _OPERATOR in value and name not in CONST_MODEL_CACHE_NAMES]
 
 
 def _engine(monkeypatch, *, saas: bool, shared_host: bool):
@@ -162,14 +185,18 @@ async def test_a_hosted_or_shared_host_launch_gets_its_own_home_and_none_of_the_
     else:
         assert not {'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH'} & {name.upper() for name in env}
 
-    # Step 3: fresh and empty, and none of the operator's values anywhere in the environment
+    # Step 3: fresh and empty, and none of the operator's values anywhere in the environment but the model caches,
+    # which are all set (their own cases are below)
     assert _files_under(home) == []
-    assert not [value for value in env.values() if 'operator-r455' in value]
+    assert _operator_values_in(env) == []
+    assert set(CONST_MODEL_CACHE_NAMES) <= set(env)
 
 
 @pytest.mark.asyncio
 async def test_a_self_hosted_launch_keeps_the_operators_home(monkeypatch, operator_home, homes_root):
-    """Neither hosted nor on the engine's host: the operator's values pass as before, and no folder is made."""
+    """Neither hosted nor on the engine's host: the operator's values pass as before, no folder is made, and no
+    model-cache variable the operator left unset is set (the libraries find their defaults in that same home).
+    """
     t = _engine(monkeypatch, saas=False, shared_host=False)
 
     env = await TaskEngine._build_subprocess_env(t)
@@ -177,6 +204,8 @@ async def test_a_self_hosted_launch_keeps_the_operators_home(monkeypatch, operat
     assert {name: env[name] for name in operator_home} == operator_home
     assert t._task_home is None
     assert os.listdir(homes_root) == []
+    assert not set(CONST_MODEL_CACHE_NAMES) & set(env)
+    assert not os.path.exists(os.path.join(operator_home['HOME'], 'nltk_data'))
 
 
 @pytest.mark.asyncio
@@ -202,7 +231,7 @@ async def test_an_opt_in_naming_the_home_does_not_bring_the_operators_back(
 
     assert env['HOME'] == env['USERPROFILE'] == t._task_home
     assert 'XDG_RUNTIME_DIR' not in {name.upper() for name in env}
-    assert not [value for value in env.values() if 'operator-r455' in value]
+    assert _operator_values_in(env) == []
 
 
 @pytest.mark.parametrize('opt_in', ['', 'HOME,XDG_RUNTIME_DIR', 'XDG_*'])
@@ -224,6 +253,165 @@ def test_the_filter_passes_no_home_name_on_a_hosted_engine_in_any_spelling(opt_i
     assert filter_subprocess_env(environ, hosted_or_shared_host=False) == {
         name: value for name, value in environ.items() if name != 'RR_SUBPROCESS_ENV'
     }
+
+
+# ---------------------------------------------------------------------------
+# The model caches: the folders a task found before its launch had a home of its own
+# ---------------------------------------------------------------------------
+
+
+def _library_default(name, values, *, xdg):
+    """
+    The folder a library downloads into when its variable is unset, derived here as the library derives it.
+
+    Args:
+        name: The model-cache variable.
+        values: The operator's home variables (the ``operator_home`` fixture).
+        xdg: Whether the operator's environment sets XDG_CACHE_HOME.
+
+    Returns:
+        The folder, under the operator's home.
+    """
+    home = values['USERPROFILE'] if os.name == 'nt' else values['HOME']
+    cache = values['XDG_CACHE_HOME'] if xdg else os.path.join(home, '.cache')
+    return {
+        # easyocr/config.py: EASYOCR_MODULE_PATH, else MODULE_PATH, else ~/.EasyOCR
+        'EASYOCR_MODULE_PATH': os.path.join(home, '.EasyOCR'),
+        # doctr/utils/data.py: DOCTR_CACHE_DIR, else ~/.cache/doctr (not XDG)
+        'DOCTR_CACHE_DIR': os.path.join(home, '.cache', 'doctr'),
+        # nltk's downloader: %APPDATA%\nltk_data on Windows, else ~/nltk_data
+        'NLTK_DATA': os.path.join(values['APPDATA'] if os.name == 'nt' else home, 'nltk_data'),
+        # huggingface_hub: $XDG_CACHE_HOME/huggingface, else ~/.cache/huggingface
+        'HF_HOME': os.path.join(cache, 'huggingface'),
+        # torch.hub: $XDG_CACHE_HOME/torch, else ~/.cache/torch
+        'TORCH_HOME': os.path.join(cache, 'torch'),
+    }[name]
+
+
+#: One case per library: its model-cache variable
+_LIBRARIES = [
+    pytest.param('EASYOCR_MODULE_PATH', id='easyocr'),
+    pytest.param('DOCTR_CACHE_DIR', id='doctr'),
+    pytest.param('NLTK_DATA', id='nltk'),
+    pytest.param('HF_HOME', id='huggingface'),
+    pytest.param('TORCH_HOME', id='torch'),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('xdg', [True, False])
+@pytest.mark.parametrize('name', _LIBRARIES)
+@pytest.mark.parametrize(('saas', 'shared_host'), _HOSTED_OR_SHARED_HOST)
+async def test_an_unset_model_cache_names_the_operators_default_folder(
+    monkeypatch, operator_home, name, xdg, saas, shared_host
+):
+    """The operator sets none: the task sees its library's default under the OPERATOR's home (the folder it read
+    and filled before), while HOME in the same environment is the launch's fresh one.
+    """
+    if not xdg:
+        monkeypatch.delenv('XDG_CACHE_HOME')
+    t = _engine(monkeypatch, saas=saas, shared_host=shared_host)
+
+    env = await TaskEngine._build_subprocess_env(t)
+
+    assert env[name] == _library_default(name, operator_home, xdg=xdg)
+    assert os.path.commonpath([t._task_home, env[name]]) != t._task_home
+    assert env['HOME'] == env['USERPROFILE'] == t._task_home
+    # nltk skips a search folder that does not exist, so the launch makes its default; the others make their own
+    assert os.path.isdir(env[name]) is (name == 'NLTK_DATA')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name', _LIBRARIES)
+@pytest.mark.parametrize(('saas', 'shared_host'), _HOSTED_OR_SHARED_HOST)
+async def test_a_model_cache_the_operator_sets_passes_as_given(
+    monkeypatch, operator_home, tmp_path, name, saas, shared_host
+):
+    """The operator sets one: the task sees that value unchanged (no opt-in needed), nothing is made for it, and
+    HOME in the same environment is still the launch's fresh one.
+    """
+    shared = os.path.join(str(tmp_path), 'shared-models', name.lower())
+    monkeypatch.setenv(name, shared)
+    t = _engine(monkeypatch, saas=saas, shared_host=shared_host)
+
+    env = await TaskEngine._build_subprocess_env(t)
+
+    assert env[name] == shared
+    assert not os.path.exists(shared)
+    assert env['HOME'] == env['USERPROFILE'] == t._task_home
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'opt_in',
+    [
+        'HOME,EASYOCR_MODULE_PATH,DOCTR_CACHE_DIR,NLTK_DATA,HF_HOME,TORCH_HOME',
+        'EASYOCR_*,DOCTR_*,NLTK_*,TORCH_*,HOME',
+        'USERPROFILE,XDG_CACHE_HOME,HF_HOME',
+    ],
+)
+async def test_an_opt_in_cannot_bring_the_operators_home_back_through_the_model_caches(
+    monkeypatch, operator_home, opt_in
+):
+    """Opting in the model caches, beside a home name, changes nothing: the caches are as without the opt-in, HOME,
+    USERPROFILE and XDG_CACHE_HOME stay the launch's, and EasyOCR's generic MODULE_PATH is not passed by default.
+    """
+    monkeypatch.setenv('MODULE_PATH', os.path.join(operator_home['HOME'], 'easyocr-generic'))
+    t = _engine(monkeypatch, saas=True, shared_host=True)
+    without = await TaskEngine._build_subprocess_env(t)
+    monkeypatch.setenv('RR_SUBPROCESS_ENV', opt_in)
+
+    env = await TaskEngine._build_subprocess_env(t)
+
+    assert {name: env[name] for name in CONST_MODEL_CACHE_NAMES} == {
+        name: without[name] for name in CONST_MODEL_CACHE_NAMES
+    }
+    assert env['HOME'] == env['USERPROFILE'] == t._task_home
+    assert env['XDG_CACHE_HOME'] == os.path.join(t._task_home, '.cache')
+    assert _operator_values_in(env) == []
+    assert 'MODULE_PATH' not in without and 'MODULE_PATH' not in env
+
+
+def test_model_cache_env_reads_the_servers_own_environment_and_sets_only_the_unset(tmp_path):
+    """Given the server's environment, the defaults hang off its home, an empty value counts as unset, and a set
+    one is left to pass through the filter; only the defaulted NLTK_DATA folder is made.
+    """
+    home = os.path.join(str(tmp_path), _OPERATOR)
+    environ = {'HOME': home, 'USERPROFILE': home, 'HF_HOME': '/models/hf', 'TORCH_HOME': ''}
+
+    env = model_cache_env(environ, windows=False)
+
+    assert env == {
+        'EASYOCR_MODULE_PATH': os.path.join(home, '.EasyOCR'),
+        'DOCTR_CACHE_DIR': os.path.join(home, '.cache', 'doctr'),
+        'NLTK_DATA': os.path.join(home, 'nltk_data'),
+        'TORCH_HOME': os.path.join(home, '.cache', 'torch'),
+    }
+    assert os.path.isdir(env['NLTK_DATA'])
+    assert not os.path.exists(env['EASYOCR_MODULE_PATH']) and not os.path.exists(env['DOCTR_CACHE_DIR'])
+
+    # As on Windows: the profile is USERPROFILE, and nltk's data goes under APPDATA
+    appdata = os.path.join(home, 'AppData', 'Roaming')
+    windows = model_cache_env({'HOME': '/elsewhere', 'USERPROFILE': home, 'APPDATA': appdata}, windows=True)
+    assert windows['EASYOCR_MODULE_PATH'] == os.path.join(home, '.EasyOCR')
+    assert windows['NLTK_DATA'] == os.path.join(appdata, 'nltk_data')
+
+
+def test_a_model_cache_folder_that_cannot_be_made_is_logged_and_the_launch_goes_on(monkeypatch, tmp_path):
+    """The NLTK_DATA folder is made best effort: a failure is logged, naming the folder, and the variable is set."""
+    logged = []
+
+    def refuse(*args, **kwargs):
+        raise PermissionError('read-only home')
+
+    monkeypatch.setattr(task_home.os, 'makedirs', refuse)
+    monkeypatch.setattr(task_home, 'warning', logged.append)
+    home = os.path.join(str(tmp_path), _OPERATOR)
+
+    env = model_cache_env({'HOME': home, 'USERPROFILE': home}, windows=False)
+
+    assert env['NLTK_DATA'] == os.path.join(home, 'nltk_data')
+    assert len(logged) == 1 and env['NLTK_DATA'] in logged[0] and 'PermissionError' in logged[0]
 
 
 # ---------------------------------------------------------------------------

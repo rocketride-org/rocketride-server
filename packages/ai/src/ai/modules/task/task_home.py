@@ -38,10 +38,22 @@ The folder sits beside the launch's task file, under the system temp folder
 the server already writes each task file to (``launcher.subprocess.write_task_file``),
 named ``task-home-<task id>-<random>``; ``mkdtemp`` makes it owner-only on
 POSIX. The environment keeps a task from being TOLD where the operator's home
-is; it does not keep it from looking: a process running as the same account can
-still open the home by its path. That is the ops half of R455 (the service
-account's own home, file permissions, the container's layout), which is the
-operator's, not the server's.
+is, but for the model caches below; it does not keep it from looking: a process
+running as the same account can still open the home by its path. That is the
+ops half of R455 (the service account's own home, file permissions, the
+container's layout), which is the operator's, not the server's.
+
+The model caches are the exception (``CONST_MODEL_CACHE_NAMES``,
+``model_cache_env``). EasyOCR, DocTR, nltk, Hugging Face and torch download
+their models into a folder under the home unless their own variable names
+another. Those folders hold downloaded models, not credentials, and a task
+today finds there what an earlier launch in the same container downloaded; a
+fresh home per launch would download every model again on every launch. So
+the launch keeps each cache where it is today: the operator's own variable
+when it sets one, else the folder its library defaults to under the
+OPERATOR's home, read from the server's own environment. Such a path names a
+folder under the operator's home, so it tells the task where that home is;
+reading the home by that path is what the ops half closes.
 """
 
 from __future__ import annotations
@@ -51,7 +63,7 @@ import shutil
 import stat
 import sys
 import tempfile
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from rocketlib import warning
 
@@ -85,6 +97,21 @@ _TASK_HOME_WINDOWS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ('APPDATA', ('AppData', 'Roaming')),
     ('LOCALAPPDATA', ('AppData', 'Local')),
 )
+
+#: The model-cache variables a hosted or shared-host launch always carries (``model_cache_env``), a closed list:
+#: each names the folder its library downloads models into, and each library defaults it to a folder under the
+#: home. Downloaded models, not credentials: the launch keeps each where it is today, under the OPERATOR's home,
+#: so launches in one container share what any of them downloaded. Each default, as its library derives it:
+#:
+#: - ``EASYOCR_MODULE_PATH``: ``~/.EasyOCR`` (easyocr/config.py; its generic fallback name, MODULE_PATH, does
+#:   not pass: EASYOCR_MODULE_PATH, always set, comes first)
+#: - ``DOCTR_CACHE_DIR``: ``~/.cache/doctr`` (doctr/utils/data.py; not XDG_CACHE_HOME)
+#: - ``NLTK_DATA``: ``~/nltk_data``, on Windows ``%APPDATA%\nltk_data`` (where nltk's downloader puts its data
+#:   when no folder on its search path exists; nltk skips a NLTK_DATA folder that does not exist, so the launch's
+#:   default is made)
+#: - ``HF_HOME``: ``$XDG_CACHE_HOME/huggingface``, ``~/.cache/huggingface`` without it (huggingface_hub constants)
+#: - ``TORCH_HOME``: ``$XDG_CACHE_HOME/torch``, ``~/.cache/torch`` without it (torch.hub)
+CONST_MODEL_CACHE_NAMES = ('EASYOCR_MODULE_PATH', 'DOCTR_CACHE_DIR', 'NLTK_DATA', 'HF_HOME', 'TORCH_HOME')
 
 
 # ==== The folder ==================================================================
@@ -170,6 +197,97 @@ def make_task_home(task_id: str, *, windows: Optional[bool] = None) -> str:
         remove_task_home(home)
         raise
     return home
+
+
+# ==== The model caches ============================================================
+
+
+def operator_home(environ: Optional[Mapping[str, str]] = None, *, windows: Optional[bool] = None) -> str:
+    """
+    The operator's home, as the server's own environment names it: never the launch's.
+
+    Args:
+        environ: The server's environment (default: this process's).
+        windows: Read it as Windows does; None for this process's platform.
+
+    Returns:
+        USERPROFILE on Windows, HOME elsewhere, when set; else ``os.path.expanduser('~')``.
+    """
+    environ = os.environ if environ is None else environ
+    return environ.get('USERPROFILE' if _is_windows(windows) else 'HOME') or os.path.expanduser('~')
+
+
+def model_cache_defaults(
+    environ: Optional[Mapping[str, str]] = None, *, windows: Optional[bool] = None
+) -> Dict[str, str]:
+    """
+    The folder each model cache (``CONST_MODEL_CACHE_NAMES``) defaults to under the operator's home.
+
+    Derived as each library derives it, from the server's own environment
+    (``operator_home``, its XDG_CACHE_HOME and, on Windows, its APPDATA), so
+    the path is the one a task found before its launch had a home of its own.
+
+    Args:
+        environ: The server's environment (default: this process's).
+        windows: Derive them as on Windows; None for this process's platform.
+
+    Returns:
+        ``{name: folder}`` for every name in ``CONST_MODEL_CACHE_NAMES``.
+    """
+    environ = os.environ if environ is None else environ
+    windows = _is_windows(windows)
+    home = operator_home(environ, windows=windows)
+    cache = environ.get('XDG_CACHE_HOME') or os.path.join(home, '.cache')
+    nltk_parent = (environ.get('APPDATA') if windows else None) or home
+    return {
+        'EASYOCR_MODULE_PATH': os.path.join(home, '.EasyOCR'),
+        'DOCTR_CACHE_DIR': os.path.join(home, '.cache', 'doctr'),
+        'NLTK_DATA': os.path.join(nltk_parent, 'nltk_data'),
+        'HF_HOME': os.path.join(cache, 'huggingface'),
+        'TORCH_HOME': os.path.join(cache, 'torch'),
+    }
+
+
+def _make_cache_folder(path: str) -> None:
+    """
+    Make a model-cache folder the launch names, best effort: a failure is logged and the launch goes on.
+
+    Args:
+        path: The folder.
+    """
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError as error:
+        warning(f'The model cache {path} could not be made ({type(error).__name__}: {error}); its library will skip it')
+
+
+def model_cache_env(environ: Optional[Mapping[str, str]] = None, *, windows: Optional[bool] = None) -> Dict[str, str]:
+    """
+    The model-cache variables a hosted or shared-host launch gets set, so each cache stays where it is today.
+
+    A variable the server's environment sets (to anything but an empty
+    value) is not returned: it passes to the task unchanged, through the
+    task's filter. Each other one is returned set to its library's default
+    under the operator's home (``model_cache_defaults``), so the task reads
+    and fills the folder it did before its launch had a home of its own,
+    never the launch's fresh one. Of those defaults only NLTK_DATA's folder is
+    made here (nltk skips a search folder that does not exist; the other
+    libraries make their own), best effort.
+
+    Args:
+        environ: The server's environment (default: this process's).
+        windows: Derive the defaults as on Windows; None for this process's platform.
+
+    Returns:
+        ``{name: folder}`` for the names the server's environment leaves unset.
+    """
+    environ = os.environ if environ is None else environ
+    unset = {
+        name: folder for name, folder in model_cache_defaults(environ, windows=windows).items() if not environ.get(name)
+    }
+    if 'NLTK_DATA' in unset:
+        _make_cache_folder(unset['NLTK_DATA'])
+    return unset
 
 
 def _clear_read_only(function: Callable[..., Any], path: str, _error: Any) -> None:

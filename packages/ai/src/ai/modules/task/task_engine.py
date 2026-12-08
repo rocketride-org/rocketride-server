@@ -136,6 +136,7 @@ from .task_home import (
     CONST_TASK_HOME_NAMES,
     CONST_TASK_HOME_PREFIXES,
     make_task_home,
+    model_cache_env,
     remove_task_home,
     task_home_env,
 )
@@ -326,6 +327,15 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         'PROCESSOR_IDENTIFIER',
         'PROCESSOR_LEVEL',
         'PROCESSOR_REVISION',
+        # The model caches no prefix below admits: EasyOCR's and DocTR's
+        # download folders (the others, HF_HOME, TORCH_HOME and NLTK_DATA,
+        # pass by their prefixes). Downloaded models, not credentials; a
+        # hosted or shared-host launch always carries all five, at the
+        # operator's folders when the engine sets none (R455,
+        # task_home.CONST_MODEL_CACHE_NAMES). Not EasyOCR's generic
+        # MODULE_PATH fallback, which EASYOCR_MODULE_PATH comes before
+        'EASYOCR_MODULE_PATH',
+        'DOCTR_CACHE_DIR',
         # The RocketRide service the child reaches itself: its own web
         # server's CORS policy. The OAuth broker (RR_OAUTH_BROKER_URL) and the
         # media toolkit's FFmpeg (RR_MEDIA_FFMPEG, RR_MEDIA_FFMPEG_TIMEOUT) are
@@ -2371,6 +2381,14 @@ class TaskEngine(DAPBase):
         long as that process runs, and the launch's end removes it
         (``_terminated``). A self-hosted engine's task keeps the operator's home.
 
+        The model caches stay where they are today (``task_home.model_cache_env``):
+        EASYOCR_MODULE_PATH, DOCTR_CACHE_DIR, NLTK_DATA, HF_HOME and TORCH_HOME
+        pass as the engine sets them, and each one it leaves unset is set to
+        its library's default under the OPERATOR's home, so a launch reads and
+        fills the models earlier launches downloaded instead of downloading
+        them again into its fresh home. They are folders of downloaded models,
+        not credentials.
+
         Returns:
             The child's environment.
 
@@ -2397,6 +2415,12 @@ class TaskEngine(DAPBase):
             await self._remove_task_home()
             self._task_home = make_task_home(self.id)
             subprocess_env.update(task_home_env(self._task_home))
+            # But the model caches keep their folders, read from this process's
+            # own environment: a variable it sets passed the filter above as it
+            # is, and each it leaves unset names its library's default under the
+            # operator's home, not the launch's (downloaded models, shared by
+            # the launches of one container as before)
+            subprocess_env.update(model_cache_env(os.environ))
 
         # No library in the child reads a .env into it (CONST_DOTENV_DISABLED_ENV):
         # its environment is the allowlist and what is added below, whatever
