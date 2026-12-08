@@ -501,6 +501,44 @@ async def test_an_opt_in_cannot_bring_the_operators_home_back_through_the_model_
     assert 'MODULE_PATH' not in without and 'MODULE_PATH' not in env
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('saas', 'shared_host'), _HOSTED_OR_SHARED_HOST)
+async def test_an_opted_in_module_path_is_the_folder_easyocr_reads(
+    monkeypatch, operator_home, tmp_path, saas, shared_host
+):
+    """EasyOCR reads EASYOCR_MODULE_PATH before MODULE_PATH: an opted-in MODULE_PATH with EASYOCR_MODULE_PATH unset
+    gives EASYOCR_MODULE_PATH its value, so the default never hides the folder the operator chose.
+    """
+    chosen = os.path.join(str(tmp_path), 'models', 'easyocr')
+    monkeypatch.setenv('MODULE_PATH', chosen)
+    monkeypatch.delenv('EASYOCR_MODULE_PATH', raising=False)
+    monkeypatch.setenv('RR_SUBPROCESS_ENV', 'MODULE_PATH')
+    t = _engine(monkeypatch, saas=saas, shared_host=shared_host)
+
+    env = await TaskEngine._build_subprocess_env(t)
+
+    assert env['MODULE_PATH'] == env['EASYOCR_MODULE_PATH'] == chosen
+
+
+def test_module_path_stands_in_only_for_an_unset_easyocr_module_path():
+    """Passed MODULE_PATH: taken for an unset or empty EASYOCR_MODULE_PATH, by any spelling; a set one passes as given
+    (not returned); an empty or unpassed MODULE_PATH leaves the default.
+    """
+    environ = {'HOME': '/home/op', 'NLTK_DATA': 'set'}  # set, so no nltk folder is made
+    default = '/home/op/.EasyOCR'
+
+    def easyocr(environ, passed):
+        return model_cache_env(environ, passed=passed, windows=False, macos=False).get('EASYOCR_MODULE_PATH')
+
+    assert easyocr(environ, {'MODULE_PATH': '/srv/easyocr'}) == '/srv/easyocr'
+    assert easyocr(environ, {'module_path': 'models/easyocr'}) == 'models/easyocr'
+    assert easyocr({**environ, 'EASYOCR_MODULE_PATH': ''}, {'MODULE_PATH': '/srv/easyocr'}) == '/srv/easyocr'
+    assert easyocr({**environ, 'EASYOCR_MODULE_PATH': '/srv/own'}, {'MODULE_PATH': '/srv/easyocr'}) is None
+    assert easyocr(environ, {'MODULE_PATH': ''}) == default
+    assert easyocr(environ, {}) == default
+    assert easyocr(environ, None) == default
+
+
 def test_model_cache_env_reads_the_servers_own_environment_and_sets_only_the_unset(tmp_path):
     """Given the server's environment, the defaults hang off its home, an empty value counts as unset, and a set
     one is left to pass through the filter; only the defaulted NLTK_DATA folder is made.

@@ -98,8 +98,11 @@ whatever `RR_SUBPROCESS_ENV` says:
   empty home folder of its own in the system temp folder instead, with `HOME`,
   `USERPROFILE`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and
   `XDG_STATE_HOME` (and on Windows `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and
-  `HOMEPATH`) pointing into it, and the folder is removed when the launch
-  ends. The model and package caches keep the engine's locations, so a task
+  `HOMEPATH`) pointing into it. When the launch ends the engine tries to
+  remove the folder; a removal that fails is logged, naming the folder, and
+  the folder stays until a later server start removes it (once it is a day
+  unchanged and its server is gone). Until then, what the task wrote there
+  stays on disk. The model and package caches keep the engine's locations, so a task
   finds the models and wheels earlier launches downloaded: `HF_HOME`,
   `TORCH_HOME`, `NLTK_DATA`, `EASYOCR_MODULE_PATH`, `DOCTR_CACHE_DIR`,
   `UV_CACHE_DIR` and `PIP_CACHE_DIR` pass as you set them, and each one you
@@ -112,7 +115,10 @@ whatever `RR_SUBPROCESS_ENV` says:
   `$XDG_CACHE_HOME/pip` or `~/Library/Caches/pip` on macOS or
   `%LOCALAPPDATA%\pip\Cache` on Windows). A value starting with `~` for
   `HF_HOME`, `TORCH_HOME` or `PIP_CACHE_DIR`, whose tools expand it, is
-  expanded against the engine account's home. These folders hold downloaded
+  expanded against the engine account's home. When you opt `MODULE_PATH`
+  (EasyOCR's fallback name) in through `RR_SUBPROCESS_ENV` and leave
+  `EASYOCR_MODULE_PATH` unset, `EASYOCR_MODULE_PATH` takes `MODULE_PATH`'s
+  value, so EasyOCR uses the folder you chose. These folders hold downloaded
   models and wheels, not credentials; keep no credential in them (a Hugging
   Face token file under `HF_HOME` included). This keeps a task from being
   told where the engine account's home is, but for these caches' paths;
