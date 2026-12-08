@@ -2625,22 +2625,22 @@ Text registeredType() {
 }
 
 //-----------------------------------------------------------------------------
-// THE GATE for removing the secureParameters sealing: every live secret field
-// a shipped node still declares.
+// EVERY LIVE SECRET FIELD A SHIPPED NODE STILL DECLARES.
 //
-// This walks the REGISTERED map (def->secureParameters, SECURE entries), which
-// is the very thing encryptSection iterates when it lifts a value out of a
-// config. That matters: a walk of the service FILES misses a secret declared
-// in a differently-named file (services.sharepoint.json) and one inherited
-// through a base definition (llm_bedrock's aws.*, pinecone's and weaviate's
-// vector.apikey), and both are registered here all the same.
+// This was the gate on removing the sealing, and now that the sealing is gone
+// it is what keeps the ground it won. Nothing moves a declared secret out of
+// a config any more: a path listed below is saved as it is, echoed by
+// validate and written to the task file in plain text. The list is empty, so
+// this case asserts that no shipped node declares one - a path that appears
+// means either a node declared a new secret field, or the list is stale, and
+// either way a secret has started riding in a pipeline instead of in a
+// connection.
 //
-// Once the sealing is gone, nothing moves a declared secret out of a config:
-// every path below would be saved, echoed by validate and written to the task
-// file in plain text. So emptying `allowed` is the gate on that removal, and
-// with it empty this case asserts that no shipped node declares one. A path
-// that is NOT on the list fails now: either a node declared a new secret
-// field, or the list is stale.
+// It walks the REGISTERED map (def->secureParameters, SECURE entries) rather
+// than the service FILES, which matters: a walk of the files misses a secret
+// declared in a differently-named file (services.sharepoint.json) and one
+// inherited through a base definition (llm_bedrock's aws.*, pinecone's and
+// weaviate's vector.apikey), and both are registered here all the same.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::Services::secretFieldsRemaining") {
     auto schemas = IServices::getServiceSchemas(true);

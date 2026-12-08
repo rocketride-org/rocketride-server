@@ -1433,10 +1433,6 @@ def validatePipeline(config: Dict[str, Any], custom: List[Dict[str, Any]] = ...)
     """Validate a pipeline configuration dict, seeing the custom service definitions too; returns it annotated with errors."""
     ...
 
-def resolveSecureParameters(pipeline: Dict[str, Any]) -> Dict[str, Any]:
-    """Return the pipeline with its secure parameter tokens replaced by the values they hold."""
-    ...
-
 def getServiceSchema(logicalType: str) -> Dict[str, Any]:
     """The RESOLVED schema (properties with `path`, `params`, `capabilities` bitmask); None for an unknown type."""
     ...

@@ -441,14 +441,27 @@ Error IPythonGlobalBase::validateConfig() noexcept {
 Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
                                    json::Value connConfig,
                                    const Text &binding) noexcept {
-    // The config arrives as the pipeline stores it: a secret leaf rides its
-    // `secureParameters` token (plan 12 F). The task-file launch decoded it
-    // with the deployment secret before any node ran (Pipeline.cpp,
-    // PipelineConfig::decrypt); the same decode runs here, so the node
-    // reads plaintext exactly as it did from the task file
-    if (auto ccode = pipeline::PipelineConfig::decryptSection(connConfig))
-        return APERR(ccode, "IGlobal", slot.key.text(), "config of", pipeType.id,
-                     ccode.message());
+    // The config arrives as the pipeline stores it. A secret leaf used to
+    // ride a `secureParameters` token that was opened here with the
+    // deployment secret, so the node read plaintext; nothing seals or opens
+    // one now, and a secret a pipeline holds it holds in plain sight - a
+    // connection is how one stays out of a pipeline.
+    //
+    // What is left is to refuse rather than hand a node an empty secret: a
+    // setting listed as sealed with no value beside it would build this
+    // IGlobal with nothing where its secret belongs
+    // The block's SHAPE first: this path never reaches validate, so a
+    // secureParameters that is a string or a list arrived here unexamined
+    // and built an IGlobal for a config that could not work
+    if (auto ccode =
+            pipeline::PipelineConfig::validateSecureParameters(connConfig))
+        return APERR(ccode, "IGlobal", slot.key.text(), "config of",
+                     pipeType.id, ccode.message());
+
+    if (auto ccode = pipeline::PipelineConfig::refuseSealedOnlyValues(
+            connConfig, pipeType.id))
+        return APERR(ccode, "IGlobal", slot.key.text(), "config of",
+                     pipeType.id, ccode.message());
 
     const auto python = localfcn()->Error {
         // Create the IGlobal of this slot

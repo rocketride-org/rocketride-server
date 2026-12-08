@@ -320,14 +320,16 @@ ErrorOr<json::Value> validatePipeline(json::Value root) noexcept {
 
     validateWiring(pipeline);
 
-    // Decrypt the pipeline configuration, collect the error if any
-    if (auto ccode = pipeline.decrypt()) pipeline.addError(ccode);
-
-    // Encrypt the pipeline configuration, collect the error if any
-    if (auto ccode = pipeline.encrypt()) pipeline.addError(ccode);
-
-    // Return the root JSON of the pipeline configuration
-    // with encrypted secure values
+    // NOTHING IS SEALED OR OPENED HERE ANY MORE. This reply used to carry the
+    // pipeline with its secrets sealed into a token: the engine decrypted the
+    // stored block and encrypted it again on the way out. No host ever stored
+    // that reply, so the sealing protected nothing it was meant to - and a
+    // secret that should not sit in a pipeline belongs in a connection.
+    // validate() already refuses a config whose setting exists ONLY as a
+    // sealed value, naming the node and the setting, so a person is told at
+    // validate and not first at a run
+    //
+    // Return the root JSON of the pipeline configuration, as it stands
     return pipeline.root();
 }
 
@@ -350,25 +352,23 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
         return APERR(Ec::InvalidParam, "Component must be an object");
 
     // A FAILED VALIDATE STOPS HERE, and does not go on to be walked. The
-    // error used to be collected and decryptComponent called on the very
-    // component just rejected, which read its fields as though they had been
-    // checked and threw inside noexcept - taking down the process and every
-    // task in it
+    // error used to be collected and the component walked anyway, its fields
+    // read as though they had been checked - a wrong-typed one threw inside
+    // noexcept and took down the process and every task in it.
+    //
+    // THIS RETURN IS LOAD-BEARING FOR EVERY READ BELOW. The error used to be
+    // collected without returning, which is the crash: component["id"]
+    // .asString() on a non-string id is exactly the read that threw.
+    //
+    // Nothing is opened or sealed here any more either. The one thing that
+    // remained - refusing a config whose setting exists ONLY as a sealed
+    // value - is rule 7 of validateComponent itself, so it is refused here
+    // through this same gate, on the whole-pipeline validate as well as on a
+    // standalone component, and no second call is made for it
     if (auto ccode = PipelineConfig::validateComponent(component)) {
         PipelineConfig::addError(root, ccode);
         return root;
     }
-
-    // Only a VALIDATED component is walked. The unsealing itself is
-    // unchanged - a node's validator sees the plain values it has always
-    // seen - but it now runs after the gate rather than before it, which is
-    // the whole of the fix: these reads assume the shape validate checks
-    if (auto ccode = PipelineConfig::decryptComponent(component))
-        PipelineConfig::addError(root, ccode);
-
-    // An error from the unsealing is reported, and nothing further is read
-    // from a component it could not open
-    if (root.isMember("errors")) return root;
 
     // Get the component info
     auto id = component["id"].asString();
@@ -381,11 +381,7 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
 
     // A caller's own node has no factory on this engine: as in the pipeline
     // form, only the schema checks and the encryption apply
-    if (IServices::isCustomService(provider)) {
-        if (auto ccode = PipelineConfig::encryptComponent(component))
-            PipelineConfig::addError(root, ccode, id);
-        return root;
-    }
+    if (IServices::isCustomService(provider)) return root;
 
     // This stub config is still needed to enpoint creation
     json::Value jobConfig = R"({
@@ -463,10 +459,6 @@ ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
 
     // Collect errors and warnings sent to the monitor during the validation
     MONITOR_COLLECT_ERRORS(id);
-
-    // Finally, encrypt the component configuration
-    if (auto ccode = PipelineConfig::encryptComponent(component))
-        PipelineConfig::addError(root, ccode, id);
 
     return root;
 }
