@@ -256,6 +256,8 @@ export type { IChoiceOption, IChoiceDialogProps } from './components/modal/Choic
 // isolation by construction, no shared flat bag.
 export { typedPrefs, scopedPrefs, createMirroredPrefsStore, createPrefsHub, realmPrefsHub, prefsTopic, usePref } from './components/workspace/prefsStore';
 export type { IPrefsBus, IPrefsHub } from './components/workspace/prefsStore';
+// The retained topic carrying one partition's setting overrides (prefsTopic's twin)
+export { settingsTopic } from './components/workspace/prefsStore';
 export { useGridConfigAnswering } from './components/data-grid/gridConfigAnswering';
 export type { PrefsStore, ShellPrefsMap, TypedPrefsStore } from './components/workspace/prefsStore';
 // First use — what a workspace remembers about being used for the first time
@@ -271,6 +273,10 @@ export type { IGuidedTourProps, IGuidedTourStop, IGuidedTourCard } from './compo
 // partition name: what a host's strip reads and writes through the prefs store
 export { applyContainerOrder, containerIdOf, readDevToolPins, readDevToolPinsOrDefault, storeToolIds, DEV_TOOL_PINS_KEY, BUILTIN_PIN_PREFIX, hasDevToolPins } from './workspace/devToolPins';
 export { appPartition } from './workspace/workspaceStore';
+// A strip entry's pin id from its container id, and whether a pin names a store tool
+export { pinIdOf, isStoreToolPin } from './workspace/devToolPins';
+// The shell's own cross-app prefs partition name (theme, sidePanelOpen)
+export { SHELL_PARTITION } from './workspace/workspaceStore';
 
 // Tool host — host-wide capabilities beside the per-mount DevToolProps:
 // provided once per realm, read by tools, absent capabilities degrade
@@ -609,6 +615,8 @@ export type { DesktopApp, DesktopViewProps, DesktopAdapter, DesktopFirstUse, Des
 
 export type { CheckoutPlan, PlanAction, PromoRedemption, PromoValidation } from './modules/checkout/types';
 export type { EnvironmentSlotConfig, EnvironmentScope } from './modules/environment';
+// The names an env scope holds once the server confirmed a save (each mapped to the mask)
+export { savedEnv } from './modules/account/components/envChanges';
 
 // The FULL pipeline-schema type family — shared's project module and the
 // vscode Project webview consume all of it, so the whole set is surface.
