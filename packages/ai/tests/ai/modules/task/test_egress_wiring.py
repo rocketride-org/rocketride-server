@@ -337,6 +337,46 @@ async def test_a_malformed_egress_setting_stops_the_boot_naming_it(monkeypatch, 
     built.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ('settings', 'said'),
+    [
+        (
+            {'enabled': False},
+            'The "egress.enabled" setting is false, which no longer keeps credentials out of engines: '
+            'a node reads its connection itself, whatever this setting says',
+        ),
+        ({'allow_private': True}, 'The "egress.allow_private" setting no longer applies: the egress proxy is removed'),
+        ({'refused_ranges': []}, 'The "egress.refused_ranges" setting no longer applies: the egress proxy is removed'),
+    ],
+    ids=['enabled-false', 'allow_private', 'refused_ranges'],
+)
+async def test_a_setting_that_no_longer_does_what_it_did_is_warned_of_once_at_start(
+    monkeypatch, file_keyring, settings, said
+):
+    """An operator who set it learns at start that it no longer holds, never from a credential that reached an engine."""
+    monkeypatch.setattr(ai.egress.service, 'EgressService', MagicMock())
+    warned: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.warning', warned.append)
+    ts = _server(config={'egress': settings})
+
+    ts.start_egress()
+
+    assert warned == [said]
+    await ts.shutdown()
+
+
+async def test_a_server_with_egress_on_and_no_removed_setting_warns_of_nothing(monkeypatch, file_keyring):
+    monkeypatch.setattr(ai.egress.service, 'EgressService', MagicMock())
+    warned: List[str] = []
+    monkeypatch.setattr('ai.modules.task.task_server.warning', warned.append)
+    ts = _server(config={'egress': {'enabled': True}})
+
+    ts.start_egress()
+
+    assert warned == []
+    await ts.shutdown()
+
+
 async def test_a_proxy_that_fails_to_build_or_start_stops_the_boot_with_its_error(monkeypatch):
     # A port in use, a library missing: the error's kind and text, never "engines run without it"
     class _PortInUse:

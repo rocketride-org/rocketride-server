@@ -3667,6 +3667,11 @@ class TaskServer(DAPBase):
             if removed in settings:
                 warning(f'The "egress.{removed}" setting no longer applies: the egress proxy is removed')
         if not enabled:
+            # It once kept credentials out of engines (a credentialed node was refused at start); it no longer does
+            warning(
+                'The "egress.enabled" setting is false, which no longer keeps credentials out of engines: '
+                'a node reads its connection itself, whatever this setting says'
+            )
             debug('The egress service is turned off by the server config')
             return
 
