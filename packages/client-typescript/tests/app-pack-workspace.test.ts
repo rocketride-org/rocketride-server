@@ -389,6 +389,13 @@ describe('packAppSource .npmrc content check', () => {
 		expect(npmrcHoldsToken(new TextEncoder().encode(content))).toBe(refused);
 	});
 
+	it('npmrcHoldsToken reads a 4 MB line of comment markers in linear time', () => {
+		const started = Date.now();
+		expect(npmrcHoldsToken(new TextEncoder().encode(';'.repeat(4_000_000)))).toBe(false);
+		expect(npmrcHoldsToken(new TextEncoder().encode('x;'.repeat(2_000_000) + '_authToken=npm_old'))).toBe(true);
+		expect(Date.now() - started).toBeLessThan(2000);
+	});
+
 	it.each<[string, boolean]>([
 		['.npmrc', true],
 		['apps/clock/.NPMRC. ', true],

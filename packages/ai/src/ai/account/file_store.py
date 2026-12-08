@@ -325,6 +325,32 @@ _INI_COMMENT = re.compile(f'[{_INI_SPACE}]*[;#]')
 # A section header line (`[name]`), which sets no key
 _INI_SECTION = re.compile(r'\[[^\]]*\]')
 
+# An escape pair of ini's unquoted text: a backslash and whatever character follows it
+_INI_ESCAPE_PAIR = re.compile(r'\\[\s\S]')
+
+# An inline comment's marker
+_INI_MARKER = re.compile(r'[;#]')
+
+# ini's unescaping of the text before an inline comment: `\;`, `\#` and `\\` drop the backslash, any other pair
+# stays as written
+_INI_UNESCAPE = re.compile(r'\\([\\;#])|(\\[^\\;#])')
+
+# A piece of a line between unescaped comment markers that holds an `=`, matched on the line with its escape pairs
+# and its quoted key or value masked, from the start of a piece only (so a piece without `=` is scanned once)
+_INI_PIECE_WITH_KEY = re.compile(r'(?:^|(?<=[;#]))[^;#]*=[^;#]*')
+
+# Comment markers inside a quoted key or value, which ini does not cut at
+_INI_UNMARK = str.maketrans(';#', '\x00\x00')
+
+# JSON nested deeper than this counts as not parsing, so no copy depends on its language's recursion limit
+_JSON_MAX_DEPTH = 100
+
+# Text that can hold a credential key at all: `auth` or `password` written out (any case), or a JSON `\u`
+# escape that may spell one. ini's unescaping only drops a backslash before `\`, `;` or `#`, and String()
+# joins array items with `,`, so neither can put a credential key's letters together; a line or piece
+# without this cannot set one and is not read further (it only saves work: every answer is the same)
+_NPMRC_MAY_HOLD_KEY = re.compile(r'auth|password|\\u', re.IGNORECASE)
+
 # The credential keys of an `.npmrc`, matched against the last `:`-separated segment of a key
 # (`//registry.npmjs.org/:_authToken`), in any (ASCII) case
 _NPMRC_CREDENTIAL_KEY = re.compile(r'_authtoken|_auth|_password', re.IGNORECASE | re.ASCII)
@@ -464,102 +490,177 @@ def is_npmrc_file(path: str) -> bool:
     return False
 
 
-def _ini_unsafe(raw: str) -> tuple[Any, Optional[str]]:
+def _no_json_constant(name: str) -> Any:
+    """Refuse ``NaN`` and ``Infinity``, which Python's JSON reader takes and JavaScript's ``JSON.parse`` does not."""
+    raise ValueError(f'{name} is not JSON')
+
+
+def _json_depth(value: Any) -> int:
+    """How deeply a parsed JSON value nests arrays and objects, counted without recursion (stops past the cap)."""
+    deepest = 0
+    stack = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, list):
+            children = item
+        elif isinstance(item, dict):
+            children = list(item.values())
+        else:
+            continue
+        deepest = max(deepest, depth + 1)
+        if deepest > _JSON_MAX_DEPTH:
+            break
+        stack.extend((child, depth + 1) for child in children)
+    return deepest
+
+
+def _js_string(value: Any) -> str:
     """
-    A key or a value as npm's ini parser reads it (its ``unsafe``), and the text an inline comment hides.
+    A parsed JSON value as JavaScript's ``String()`` gives it, which is how ini uses a key or value that parsed.
+
+    A string is itself; ``null``, ``true`` and ``false`` their names; an array its items joined with ``,`` (a
+    ``null`` item empty, an array item joined the same way); an object ``[object Object]``; a number its
+    JavaScript form where that can matter (no number's form holds a ``:``, a letter of a credential key or a
+    ``$``, so no answer turns on a number's digits).
+    """
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return 'null'
+    if value is True:
+        return 'true'
+    if value is False:
+        return 'false'
+    if isinstance(value, list):
+        return ','.join('' if item is None else _js_string(item) for item in value)
+    if isinstance(value, dict):
+        return '[object Object]'
+    if value in (float('inf'), float('-inf')):
+        return 'Infinity' if value > 0 else '-Infinity'
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e21:
+        return str(int(value))
+    return str(value)
+
+
+def _ini_unsafe(raw: str) -> Any:
+    """
+    A key or a value as npm's ini parser reads it (its ``unsafe``).
 
     The text is trimmed of :data:`_INI_SPACE`. Wrapped in a matching pair of ``"`` or ``'`` it is unquoted:
-    single quotes are dropped, then the text is JSON-parsed when it parses (so ``"\\u005fauth"`` reads
-    ``_auth``; a parse may give a non-string). Otherwise it ends at the first unescaped ``;`` or ``#`` (``\\;``,
-    ``\\#`` and ``\\\\`` are escapes, any other backslash stays) and is trimmed again.
+    single quotes are dropped, then the text is JSON-parsed when it parses as JavaScript's ``JSON.parse``
+    parses it (so ``"\\u005fauth"`` reads ``_auth`` and ``["_auth"]`` an array; numbers are read as
+    JavaScript's doubles; JSON nested deeper than :data:`_JSON_MAX_DEPTH` counts as not parsing). Otherwise it
+    ends at the first unescaped ``;`` or ``#`` (``\\;``, ``\\#`` and ``\\\\`` are escapes, any other
+    backslash stays) and is trimmed again.
 
     Args:
         raw: The key (the text before a line's first ``=``) or the value (the text after it).
 
     Returns:
-        The text as read, and the text after an inline comment's marker, or None when there is none.
+        The text as read, or the JSON value it parsed to.
     """
     val = raw.strip(_INI_SPACE)
     if val and val[0] == val[-1] and val[0] in '"\'':
         if val[0] == "'":
             val = val[1:-1]
         try:
-            return json.loads(val), None
+            parsed = json.loads(val, parse_int=float, parse_constant=_no_json_constant)
         except (ValueError, RecursionError):
-            return val, None
-    out = []
-    escaped = False
-    for i, c in enumerate(val):
-        if escaped:
-            out.append(c if c in '\\;#' else '\\' + c)
-            escaped = False
-        elif c in ';#':
-            return ''.join(out).strip(_INI_SPACE), val[i + 1 :]
-        elif c == '\\':
-            escaped = True
-        else:
-            out.append(c)
-    if escaped:
-        out.append('\\')
-    return ''.join(out).strip(_INI_SPACE), None
+            return val
+        return parsed if _json_depth(parsed) <= _JSON_MAX_DEPTH else val
+    cut = _INI_MARKER.search(_INI_ESCAPE_PAIR.sub('\x00\x00', val))
+    text = val if cut is None else val[: cut.start()]
+    return _INI_UNESCAPE.sub(r'\1\2', text).strip(_INI_SPACE)
 
 
-def _npmrc_read_line(line: str) -> tuple[bool, list[str]]:
+def _npmrc_read_line(line: str) -> bool:
     """
-    Whether one ``.npmrc`` line, read as npm's ini parser reads it, sets a credential, and what its comments hide.
+    Whether one ``.npmrc`` line, read as npm's ini parser reads it, sets a credential.
 
     A section header or a line without a key before an ``=`` sets nothing. The key and the value are read by
-    :func:`_ini_unsafe`; a key ending ``[]`` (an array key) is read without it. The line sets a credential when
-    the key's last ``:``-separated segment is ``_authToken``, ``_auth`` or ``_password`` (any case) and the value
-    is anything but exactly ``${NAME}``.
+    :func:`_ini_unsafe`; a key that reads as a string ending ``[]`` (an array key) is read without it. A key or
+    value that parsed as JSON is used as JavaScript's ``String()`` gives it (:func:`_js_string`), as ini uses
+    it. The line sets a credential when the key's last ``:``-separated segment is ``_authToken``, ``_auth`` or
+    ``_password`` (any case) and the value is anything but exactly ``${NAME}``.
 
     Args:
         line: One line, without its line break.
 
     Returns:
-        Whether the line sets a credential, and the texts its inline comments hide, each to be read as a line:
-        a comment in the key hides the rest of the key and so keeps the line's value.
+        True when the line sets a credential.
     """
     if _INI_SECTION.fullmatch(line):
-        return False, []
+        return False
     eq = line.find('=')
     if eq < 1:
-        return False, []
-    key, key_comment = _ini_unsafe(line[:eq])
-    value, value_comment = _ini_unsafe(line[eq + 1 :])
-    hidden = [] if key_comment is None else [key_comment + line[eq:]]
-    if value_comment is not None:
-        hidden.append(value_comment)
+        return False
+    key = _ini_unsafe(line[:eq])
+    value = _ini_unsafe(line[eq + 1 :])
     if isinstance(key, str) and len(key) > 2 and key.endswith('[]'):
         key = key[:-2]
-    credential = (
-        isinstance(key, str)
-        and _NPMRC_CREDENTIAL_KEY.fullmatch(key.rsplit(':', 1)[-1]) is not None
-        and not (isinstance(value, str) and _NPMRC_ENV_REFERENCE.fullmatch(value) is not None)
+    return (
+        _NPMRC_CREDENTIAL_KEY.fullmatch(_js_string(key).rsplit(':', 1)[-1]) is not None
+        and _NPMRC_ENV_REFERENCE.fullmatch(_js_string(value)) is None
     )
-    return credential, hidden
+
+
+def _npmrc_hidden_lines(line: str) -> list[str]:
+    """
+    The pieces of a line between its unescaped comment markers that hold an ``=``, each to be read as a line.
+
+    ini drops the text after a key's or value's first unescaped ``;`` or ``#``; a credential commented out that
+    way still ships in the file. The line is cut at every unescaped marker in one pass, so text behind any
+    number of markers is read: escape pairs (``\\;``, ``\\#``, ``\\\\``) never cut, and neither does a
+    marker inside the line's key or value when ini reads that key or value as quoted. A piece without ``=``, or
+    without a credential key's word (:data:`_NPMRC_MAY_HOLD_KEY`), sets nothing and is not returned. The work
+    is linear in the line's length.
+
+    Args:
+        line: One line, without its line break.
+
+    Returns:
+        The pieces holding an ``=``, or an empty list when the line has no unescaped marker.
+    """
+    eq = line.find('=')
+    if eq < 0:
+        return []
+    masked = _INI_ESCAPE_PAIR.sub('\x00\x00', line)
+    for start, end in ((0, eq), (eq + 1, len(line))):
+        part = line[start:end]
+        lead = len(part) - len(part.lstrip(_INI_SPACE))
+        inner = part.strip(_INI_SPACE)
+        if inner and inner[0] == inner[-1] and inner[0] in '"\'':
+            first, last = start + lead, start + lead + len(inner)
+            masked = masked[:first] + masked[first:last].translate(_INI_UNMARK) + masked[last:]
+    if _INI_MARKER.search(masked) is None:
+        return []
+    pieces = (line[piece.start() : piece.end()] for piece in _INI_PIECE_WITH_KEY.finditer(masked))
+    return [piece for piece in pieces if _NPMRC_MAY_HOLD_KEY.search(piece)]
 
 
 def npmrc_holds_token(content: bytes) -> bool:
     """
     Whether an ``.npmrc``'s content holds a registry credential, which refuses the upload carrying it.
 
-    The content is read as npm reads it (UTF-8, its ini parser): lines split at
-    ``\\r`` and ``\\n``; a key is the text before a line's first ``=``, the
-    value the text after it; each is trimmed of every whitespace JavaScript's
-    ``trim`` drops (tab, form feed, vertical tab, NBSP, U+FEFF, the other
-    Unicode spaces), unquoted from a matching pair of ``"`` or ``'``, and cut
-    at an inline ``;`` or ``#`` comment; a key ending ``[]`` is an array key.
-    A credential is a key whose last ``:``-separated segment is
+    The content is read as npm reads it (UTF-8, ini 2.0.0's ``decode``):
+    lines split at ``\\r`` and ``\\n``; a key is the text before a line's
+    first ``=``, the value the text after it; each is trimmed of every
+    whitespace JavaScript's ``trim`` drops (tab, form feed, vertical tab, NBSP,
+    U+FEFF, the other Unicode spaces), unquoted from a matching pair of ``"``
+    or ``'`` (then JSON-parsed when it parses, and used as JavaScript's
+    ``String()`` gives it: ``'["_authToken"]'`` is the key ``_authToken``), and
+    otherwise cut at an inline ``;`` or ``#`` comment; a key ending ``[]`` is
+    an array key. A credential is a key whose last ``:``-separated segment is
     ``_authToken``, ``_auth`` or ``_password`` (any case), bare or under a
     registry scope (``//registry.npmjs.org/:_authToken=...``), quoted or not.
     A value that is exactly an environment reference after that reading
     (``${NPM_TOKEN}``, ``"${NPM_TOKEN}"``, ``'${NPM_TOKEN}'``) holds no secret
     and is not one; ``${NPM_TOKEN}x``, ``$NPM_TOKEN`` and a literal value are.
     A commented-out credential ships in the file all the same, so a comment
-    line is read as a line without its markers, and the text an inline
-    comment hides is read as a line too (once; its own comments are not read
-    again). An ``.npmrc`` without one is plain registry config and ships.
+    line is read without its markers, and every piece of a line between
+    unescaped comment markers is read as a line too, however many markers
+    stand before it (one pass, linear in the line's length). An ``.npmrc``
+    without one is plain registry config and ships.
     The SDK packers read the same bytes the same way, so every copy answers
     alike.
 
@@ -571,10 +672,11 @@ def npmrc_holds_token(content: bytes) -> bool:
     """
     text = content.decode('utf-8', errors='replace')
     for line in re.split(r'[\r\n]+', text):
+        if not _NPMRC_MAY_HOLD_KEY.search(line):
+            continue
         if _INI_COMMENT.match(line):
             line = line.lstrip(_INI_SPACE + ';#')
-        credential, hidden = _npmrc_read_line(line)
-        if credential or any(_npmrc_read_line(comment)[0] for comment in hidden):
+        if _npmrc_read_line(line) or any(_npmrc_read_line(piece) for piece in _npmrc_hidden_lines(line)):
             return True
     return False
 

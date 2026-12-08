@@ -99,6 +99,32 @@ const INI_COMMENT_MARKERS = /^[\s;#]+/;
 /** A section header line (`[name]`), which sets no key. */
 const INI_SECTION = /^\[[^\]]*\]$/;
 
+/** An escape pair of ini's unquoted text: a backslash and whatever character follows it. */
+const INI_ESCAPE_PAIR = /\\[\s\S]/g;
+
+/** An inline comment's marker. */
+const INI_MARKER = /[;#]/;
+
+/** ini's unescaping of the text before an inline comment: `\;`, `\#` and `\\` drop the backslash, any other pair stays as written. */
+const INI_UNESCAPE = /\\([\\;#])|(\\[^\\;#])/g;
+
+/**
+ * A piece of a line between unescaped comment markers that holds an `=`, matched on the line with its escape pairs
+ * and its quoted key or value masked, from the start of a piece only (so a piece without `=` is scanned once).
+ */
+const INI_PIECE_WITH_KEY = /(?:^|(?<=[;#]))[^;#]*=[^;#]*/g;
+
+/** JSON nested deeper than this counts as not parsing, so no copy depends on its language's recursion limit. */
+const JSON_MAX_DEPTH = 100;
+
+/**
+ * Text that can hold a credential key at all: `auth` or `password` written out (any case), or a JSON `\u` escape
+ * that may spell one. ini's unescaping only drops a backslash before `\`, `;` or `#`, and String() joins array
+ * items with `,`, so neither can put a credential key's letters together; a line or piece without this cannot set
+ * one and is not read further (it only saves work: every answer is the same).
+ */
+const NPMRC_MAY_HOLD_KEY = /auth|password|\\u/i;
+
 /**
  * The credential keys of an `.npmrc`, matched against the last `:`-separated segment of a key
  * (`//registry.npmjs.org/:_authToken`), in any (ASCII) case.
@@ -209,23 +235,25 @@ export function isNpmrcFile(path: string): boolean {
  * Whether an `.npmrc`'s content holds a registry credential, which refuses
  * the pack carrying it.
  *
- * The content is read as npm reads it (UTF-8, its ini parser): lines split at
- * `\r` and `\n`; a key is the text before a line's first `=`, the value the
- * text after it; each is trimmed of every whitespace JavaScript's `trim`
- * drops (tab, form feed, vertical tab, NBSP, U+FEFF, the other Unicode
- * spaces), unquoted from a matching pair of `"` or `'`, and cut at an inline
- * `;` or `#` comment; a key ending `[]` is an array key. A credential is a key
- * whose last `:`-separated segment is `_authToken`, `_auth` or `_password`
- * (any case), bare or under a registry scope
- * (`//registry.npmjs.org/:_authToken=...`), quoted or not. A value that is
- * exactly an environment reference after that reading (`${NPM_TOKEN}`,
- * `"${NPM_TOKEN}"`, `'${NPM_TOKEN}'`) holds no secret and is not one;
- * `${NPM_TOKEN}x`, `$NPM_TOKEN` and a literal value are. A commented-out
- * credential ships in the file all the same, so a comment line is read as a
- * line without its markers, and the text an inline comment hides is read as
- * a line too (once; its own comments are not read again). An `.npmrc`
- * without one is plain registry config and packs. Mirrors the Python SDK's
- * and the server's `npmrc_holds_token`.
+ * The content is read as npm reads it (UTF-8, ini 2.0.0's `decode`): lines
+ * split at `\r` and `\n`; a key is the text before a line's first `=`, the
+ * value the text after it; each is trimmed of every whitespace JavaScript's
+ * `trim` drops (tab, form feed, vertical tab, NBSP, U+FEFF, the other Unicode
+ * spaces), unquoted from a matching pair of `"` or `'` (then JSON-parsed when
+ * it parses, and used as `String()` gives it: `'["_authToken"]'` is the key
+ * `_authToken`), and otherwise cut at an inline `;` or `#` comment; a key
+ * ending `[]` is an array key. A credential is a key whose last
+ * `:`-separated segment is `_authToken`, `_auth` or `_password` (any case),
+ * bare or under a registry scope (`//registry.npmjs.org/:_authToken=...`),
+ * quoted or not. A value that is exactly an environment reference after that
+ * reading (`${NPM_TOKEN}`, `"${NPM_TOKEN}"`, `'${NPM_TOKEN}'`) holds no secret
+ * and is not one; `${NPM_TOKEN}x`, `$NPM_TOKEN` and a literal value are. A
+ * commented-out credential ships in the file all the same, so a comment line
+ * is read without its markers, and every piece of a line between unescaped
+ * comment markers is read as a line too, however many markers stand before
+ * it (one pass, linear in the line's length). An `.npmrc` without one is
+ * plain registry config and packs. Mirrors the Python SDK's and the server's
+ * `npmrc_holds_token`.
  *
  * @param content - The file's bytes.
  * @returns True when a line sets one of the credential keys.
@@ -233,80 +261,127 @@ export function isNpmrcFile(path: string): boolean {
 export function npmrcHoldsToken(content: Uint8Array): boolean {
 	const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(content);
 	for (const raw of text.split(/[\r\n]+/)) {
+		if (!NPMRC_MAY_HOLD_KEY.test(raw)) continue;
 		const line = INI_COMMENT.test(raw) ? raw.replace(INI_COMMENT_MARKERS, '') : raw;
-		const [credential, hidden] = readNpmrcLine(line);
-		if (credential || hidden.some((comment) => readNpmrcLine(comment)[0])) return true;
+		if (readNpmrcLine(line) || npmrcHiddenLines(line).some(readNpmrcLine)) return true;
 	}
 	return false;
 }
 
 /**
  * Whether one `.npmrc` line, read as npm's ini parser reads it, sets a
- * credential, and what its inline comments hide.
+ * credential.
  *
  * A section header or a line without a key before an `=` sets nothing. The
- * key and the value are read by iniUnsafe; a key ending `[]` (an array key)
- * is read without it. The line sets a credential when the key's last
- * `:`-separated segment is `_authToken`, `_auth` or `_password` (any case)
- * and the value is anything but exactly `${NAME}`.
+ * key and the value are read by iniUnsafe; a key that reads as a string
+ * ending `[]` (an array key) is read without it. A key or value that parsed
+ * as JSON is used as `String()` gives it, as ini uses it. The line sets a
+ * credential when the key's last `:`-separated segment is `_authToken`,
+ * `_auth` or `_password` (any case) and the value is anything but exactly
+ * `${NAME}`.
  *
  * @param line - One line, without its line break.
- * @returns Whether the line sets a credential, and the texts its inline comments hide, each to be read as a
- *   line: a comment in the key hides the rest of the key and so keeps the line's value.
+ * @returns True when the line sets a credential.
  */
-function readNpmrcLine(line: string): [boolean, string[]] {
-	if (INI_SECTION.test(line)) return [false, []];
+function readNpmrcLine(line: string): boolean {
+	if (INI_SECTION.test(line)) return false;
 	const eq = line.indexOf('=');
-	if (eq < 1) return [false, []];
-	const [keyRead, keyComment] = iniUnsafe(line.slice(0, eq));
-	const [value, valueComment] = iniUnsafe(line.slice(eq + 1));
-	const hidden = keyComment === null ? [] : [keyComment + line.slice(eq)];
-	if (valueComment !== null) hidden.push(valueComment);
+	if (eq < 1) return false;
+	const keyRead = iniUnsafe(line.slice(0, eq));
+	const value = iniUnsafe(line.slice(eq + 1));
 	const key = typeof keyRead === 'string' && keyRead.length > 2 && keyRead.endsWith('[]') ? keyRead.slice(0, -2) : keyRead;
-	const credential = typeof key === 'string' && NPMRC_CREDENTIAL_KEY.test(key.split(':').pop() ?? '') && !(typeof value === 'string' && NPMRC_ENV_REFERENCE.test(value));
-	return [credential, hidden];
+	return NPMRC_CREDENTIAL_KEY.test(String(key).split(':').pop() ?? '') && !NPMRC_ENV_REFERENCE.test(String(value));
 }
 
 /**
- * A key or a value as npm's ini parser reads it (its `unsafe`), and the text
- * an inline comment hides.
+ * The pieces of a line between its unescaped comment markers that hold an
+ * `=`, each to be read as a line.
+ *
+ * ini drops the text after a key's or value's first unescaped `;` or `#`; a
+ * credential commented out that way still ships in the file. The line is cut
+ * at every unescaped marker in one pass, so text behind any number of markers
+ * is read: escape pairs (`\;`, `\#`, `\\`) never cut, and neither does a
+ * marker inside the line's key or value when ini reads that key or value as
+ * quoted. A piece without `=`, or without a credential key's word
+ * (NPMRC_MAY_HOLD_KEY), sets nothing and is not returned. The work is linear
+ * in the line's length.
+ *
+ * @param line - One line, without its line break.
+ * @returns The pieces holding an `=`, or an empty list when the line has no unescaped marker.
+ */
+function npmrcHiddenLines(line: string): string[] {
+	const eq = line.indexOf('=');
+	if (eq < 0) return [];
+	let masked = line.replace(INI_ESCAPE_PAIR, '\0\0');
+	for (const [start, end] of [
+		[0, eq],
+		[eq + 1, line.length],
+	]) {
+		const part = line.slice(start, end);
+		const inner = part.trim();
+		if (inner.length > 0 && inner[0] === inner[inner.length - 1] && (inner[0] === '"' || inner[0] === "'")) {
+			const first = start + part.length - part.trimStart().length;
+			const last = first + inner.length;
+			masked = masked.slice(0, first) + masked.slice(first, last).replace(/[;#]/g, '\0') + masked.slice(last);
+		}
+	}
+	if (!INI_MARKER.test(masked)) return [];
+	const pieces: string[] = [];
+	for (const piece of masked.matchAll(INI_PIECE_WITH_KEY)) {
+		const text = line.slice(piece.index, piece.index + piece[0].length);
+		if (NPMRC_MAY_HOLD_KEY.test(text)) pieces.push(text);
+	}
+	return pieces;
+}
+
+/**
+ * How deeply a parsed JSON value nests arrays and objects, counted without
+ * recursion (stops past the cap).
+ *
+ * @param value - The parsed value.
+ * @returns The nesting depth, or a number past JSON_MAX_DEPTH once it is exceeded.
+ */
+function jsonDepth(value: unknown): number {
+	let deepest = 0;
+	const stack: Array<[unknown, number]> = [[value, 0]];
+	while (stack.length > 0) {
+		const [item, depth] = stack.pop() as [unknown, number];
+		if (item === null || typeof item !== 'object') continue;
+		deepest = Math.max(deepest, depth + 1);
+		if (deepest > JSON_MAX_DEPTH) break;
+		for (const child of Array.isArray(item) ? item : Object.values(item)) stack.push([child, depth + 1]);
+	}
+	return deepest;
+}
+
+/**
+ * A key or a value as npm's ini parser reads it (its `unsafe`).
  *
  * The text is trimmed. Wrapped in a matching pair of `"` or `'` it is
  * unquoted: single quotes are dropped, then the text is JSON-parsed when it
- * parses (so `"_auth"` reads `_auth`; a parse may give a non-string).
- * Otherwise it ends at the first unescaped `;` or `#` (`\;`, `\#` and `\\`
- * are escapes, any other backslash stays) and is trimmed again.
+ * parses (JSON escapes are decoded; `["_auth"]` reads as an array; JSON
+ * nested deeper than JSON_MAX_DEPTH counts as not parsing). Otherwise it ends
+ * at the first unescaped `;` or `#` (`\;`, `\#` and `\\` are escapes, any
+ * other backslash stays) and is trimmed again.
  *
  * @param raw - The key (the text before a line's first `=`) or the value (the text after it).
- * @returns The text as read, and the text after an inline comment's marker, or null when there is none.
+ * @returns The text as read, or the JSON value it parsed to.
  */
-function iniUnsafe(raw: string): [unknown, string | null] {
+function iniUnsafe(raw: string): unknown {
 	let val = raw.trim();
 	if (val.length > 0 && val[0] === val[val.length - 1] && (val[0] === '"' || val[0] === "'")) {
 		if (val[0] === "'") val = val.slice(1, -1);
+		let parsed: unknown;
 		try {
-			return [JSON.parse(val), null];
+			parsed = JSON.parse(val);
 		} catch {
-			return [val, null];
+			return val;
 		}
+		return jsonDepth(parsed) <= JSON_MAX_DEPTH ? parsed : val;
 	}
-	let out = '';
-	let escaped = false;
-	for (let i = 0; i < val.length; i++) {
-		const c = val[i];
-		if (escaped) {
-			out += '\\;#'.includes(c) ? c : `\\${c}`;
-			escaped = false;
-		} else if (c === ';' || c === '#') {
-			return [out.trim(), val.slice(i + 1)];
-		} else if (c === '\\') {
-			escaped = true;
-		} else {
-			out += c;
-		}
-	}
-	if (escaped) out += '\\';
-	return [out.trim(), null];
+	const cut = INI_MARKER.exec(val.replace(INI_ESCAPE_PAIR, '\0\0'));
+	const text = cut === null ? val : val.slice(0, cut.index);
+	return text.replace(INI_UNESCAPE, '$1$2').trim();
 }
 
 /**

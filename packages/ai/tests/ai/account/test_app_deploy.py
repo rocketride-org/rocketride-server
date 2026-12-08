@@ -908,6 +908,18 @@ def test_npmrc_holds_token_answers_the_shared_table(case):
     assert npmrc_holds_token(case['content'].encode('utf-8')) is case['refused']
 
 
+def test_npmrc_holds_token_reads_a_4_mb_line_of_comment_markers_in_linear_time():
+    """Text behind any number of comment markers is read in one pass: 4 MB lines take well under the bound."""
+    import time
+
+    from ai.account.file_store import npmrc_holds_token
+
+    started = time.perf_counter()
+    assert npmrc_holds_token(b';' * 4_000_000) is False
+    assert npmrc_holds_token(b'x;' * 2_000_000 + b'_authToken=npm_old') is True
+    assert time.perf_counter() - started < 2
+
+
 @pytest.mark.parametrize(
     'path, expected',
     [
