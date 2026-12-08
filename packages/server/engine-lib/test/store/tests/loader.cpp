@@ -225,6 +225,22 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
     REQUIRE_THROWS(config.attr("append")("value"));
     REQUIRE_THROWS(config.attr("clear")());
 
+    // A DELETE too, which is the one that needs saying. Every delete throws
+    // today for an unrelated reason - delitem tests both branches the wrong
+    // way round - so this assertion passes either way RIGHT NOW and would
+    // stop meaning anything if left at that. What it is really here for is
+    // the moment that bug is fixed: a delete would then reach the copy and
+    // drop a key silently, and this line is what keeps the refusal ahead of
+    // it. The message is checked, not just the throw, so the assertion
+    // cannot be satisfied by the unrelated error
+    try {
+        config.attr("__delitem__")("snapshotProbe");
+        FAIL("a delete through a snapshot must be refused");
+    } catch (const py::error_already_set &raised) {
+        REQUIRE(std::string(py::str(raised.value())).find("snapshot")
+                != std::string::npos);
+    }
+
     // The refusal says what to do instead, rather than only that it failed
     try {
         config.attr("__setitem__")("writeProbe", "value");
