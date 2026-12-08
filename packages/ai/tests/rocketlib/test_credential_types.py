@@ -216,7 +216,8 @@ def test_the_served_nodes_of_a_type_the_engine_carries_settle_with_it_for_the_ca
     """
     The mixed state of an installed server: one node of a type unpacked and walked, its siblings served.
 
-    The forms merge as a walk of all of them would; the type is the one the engine registered.
+    Each served copy declares the form the walked nodes declare, so the call is taken and the type is the one
+    the engine registered.
     """
     served = [
         _served_copy('embedding_openai', 'types_embedding_copy'),
@@ -226,6 +227,23 @@ def test_the_served_nodes_of_a_type_the_engine_carries_settle_with_it_for_the_ca
     ]
     assert all(definition['credentials']['type'] == 'openai' for definition in served)
     assert _types(served)['openai'] == _types()['openai']
+
+
+@pytest.mark.parametrize(
+    'change, how',
+    [
+        # A form that only left a field out was taken before, so a served node and a walked one held two forms
+        (lambda fields: fields[:-1], 'the field "caCertificate" is in one of them only'),
+        (lambda fields: list(reversed(fields)), 'its fields are listed in another order'),
+    ],
+)
+def test_a_served_node_whose_form_is_not_its_types_form_is_refused_naming_how(change, how):
+    """One form per type: a served copy of the qdrant node whose form leaves out a field, or reorders them, is refused."""
+    copy = _served_copy('qdrant', 'types_qdrant_other')
+    copy['credentials']['properties'] = change(copy['credentials']['properties'])
+    with pytest.raises(Exception, match='every node of a type declares the same form') as refused:
+        getCredentialTypes([copy])
+    assert how in str(refused.value)
 
 
 def test_a_custom_service_whose_form_defines_a_field_otherwise_refuses_the_call_naming_it():
