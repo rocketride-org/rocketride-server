@@ -72,12 +72,13 @@ non-empty one. Widen it only behind TLS and authentication (see
 The engine reads configuration from its environment — pass variables with
 `-e`/`--env-file`:
 
-- **Provider credentials** for your pipelines (OpenAI, Anthropic, database
-  DSNs, …): set them in the engine's environment and reference them from
-  node config as `${VAR}` — see
+- **Provider credentials** for the nodes that still have a key field: set
+  them in the engine's environment and reference them from node config as
+  `${VAR}` — see
   [Self-hosting](/operate/self-hosting#provider-credentials). Only names that
-  start with `ROCKETRIDE_` are filled. The LLM nodes, among others, take their
-  key from a connection instead (Settings > Agent Connections); see
+  start with `ROCKETRIDE_` are filled. The LLM nodes (OpenAI, Anthropic and
+  others) have no key field: they take their key from a connection (Settings >
+  Agent Connections); see
   [the `llm_anthropic` node](/nodes/llm_anthropic#authentication).
 - **MCP OAuth settings** if AI assistants will connect to `/mcp` on this
   engine: `MCP_EXPECTED_AUDIENCE` and friends — see

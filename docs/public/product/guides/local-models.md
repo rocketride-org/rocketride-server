@@ -94,7 +94,7 @@ Then point `llm_openai_api` at it. The server's address is not in the pipeline: 
 }
 ```
 
-When a configuration is saved, this node checks it against its schema only; it does not call the server. Test the connection in Agent Connections.
+When a configuration is saved, this node checks it against its schema only; it does not call the server. Agent Connections has no connection test for an OpenAI-compatible server either, so check it by running the agent with one question, as in the Ollama section.
 
 `rocketride diff` shows exactly what changed between the two agents, so a model swap is a reviewable change:
 
@@ -129,6 +129,7 @@ The RocketRide agent does not depend on a server's native tool-calling feature. 
 - **Temperature.** `llm_ollama` and `llm_openai_api` default to `0`. Keep it. For reasoning models (names containing `qwen3`, `deepseek-r1`, `gpt-oss`, `qwq`, `magistral` or `-thinking`), `llm_ollama` uses `1.0` and `reasoning_effort` `low` unless you set them, so the model finishes with an answer. In the test, the `qwen3-latest` preset sent `temperature: 1.0` and the `qwen2_5-7b` preset sent `0.0`; setting `"temperature": 0.2` in the profile block overrode it.
 - **Context.** Set `modelTotalTokens` to the context your server really runs with. For Ollama the context window is set on the Ollama side (its documentation uses a Modelfile with `PARAMETER num_ctx`), and `llama-server` takes `-c`. The agent puts the tool descriptions, memory summary and notes into every planning prompt, so a small context fills quickly.
 - **Output tokens.** `modelOutputTokens` (at least 1,024) is the most the model may write in one reply. Reasoning models count their thinking against it, so set it well above the reply you expect or they can return nothing.
+- **Limits on Ollama presets.** An `llm_ollama` preset fixes `modelTotalTokens` (128,000 for `qwen2_5-7b`) and has no `modelOutputTokens`. To set either, use the `custom` profile and put both in its block, for example `"custom": { "model": "qwen2.5:7b", "serverbase": "http://localhost:11434", "modelTotalTokens": 32768, "modelOutputTokens": 4096 }`.
 - **Waves.** Lower `max_waves` on the agent node to bound how long a weaker model can keep planning. The default is 10.
 - **Tools.** Give the agent few, clearly named tools. A smaller model chooses better between three tools than between thirty.
 

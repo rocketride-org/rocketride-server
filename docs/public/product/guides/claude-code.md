@@ -59,6 +59,8 @@ claude -p "Use the rocketride-local MCP server's validate_pipeline tool on agent
   --allowedTools "mcp__rocketride-local__validate_pipeline,Read"
 ```
 
+On a fresh engine the first verdict is an error: `llm_1` needs a credential. That validation records what the pipeline needs, so you can now add an Anthropic connection in Settings > Agent Connections and choose it for `llm_1`. Run the command again and the verdict is:
+
 ```text
 Valid: no errors, no warnings.
 ```
@@ -73,7 +75,7 @@ rocketride validate agent.pipe
 
 ## 5. Run the agent
 
-The model's API key is not in the file or your shell: it is a connection. Add an Anthropic connection in Settings > Agent Connections and choose it for the model node.
+The model's API key is not in the file or your shell: it is the connection you chose for `llm_1` in step 4.
 
 ```python
 import asyncio
@@ -107,7 +109,7 @@ python run.py
 An agent runtime is the execution environment that manages an agent's lifecycle, state, and tool interactions to enable it to perceive, reason, and act autonomously toward a goal.
 ```
 
-Claude Code can write and run this script for you. The same `agent.pipe` runs on RocketRide Cloud by changing `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`. When you change the file later, `rocketride diff --git HEAD agent.pipe` shows what changed; see [Upgrade](/operate/upgrading#6-review-what-changed-with-rocketride-diff).
+Claude Code can write and run this script for you. The same `agent.pipe` runs on RocketRide Cloud by changing `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`. Your local connection stays on the local engine, so on Cloud validate the file, then add an Anthropic connection in Settings > Agent Connections and choose it for `llm_1` before you run it; without one the run is refused with `TASK_AUTH_REQUIRED`. When you change the file later, `rocketride diff --git HEAD agent.pipe` shows what changed; see [Upgrade](/operate/upgrading#6-review-what-changed-with-rocketride-diff).
 
 ## RocketRide and Claude Managed Agents
 

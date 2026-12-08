@@ -52,13 +52,13 @@ The first command makes the new store volume writable by the engine's user (uid 
 - **Engine key.** `ROCKETRIDE_APIKEY` is the key your clients must send. It must start with `rr_` for the built-in MCP server. Generate a long random value instead of `rr_local` for anything beyond your laptop. An engine started without a key accepts any non-empty one. The engine reads its key as `RR_APIKEY`, which the compose file sets to the same value; an engine that has `ROCKETRIDE_APIKEY` without `RR_APIKEY` refuses to start.
 - **Model and database keys** for the LLM, embedding and vector store nodes, among others, are connections: add each in Settings > Agent Connections and choose it for the node. See [Security](/operate/security#credential-isolation). The few nodes that still have a key field reference a `${ROCKETRIDE_...}` variable from the engine's environment (`.env` above).
 - **Pipeline parameter tokens.** Set `RR_PARAM_TOKEN_SECRET` to a random value of at least 32 bytes and keep the same value on every engine you run. See [Production](/operate/self-hosting/production#parameter-token-key).
-- **Exposure.** The `127.0.0.1:` prefix keeps the port on the host. To reach the engine from other machines, put TLS and authentication in front of it first. [Security](/operate/security) covers ports, TLS and MCP authentication.
+- **Exposure.** The `127.0.0.1:` prefix keeps the port on the host. To reach the engine from other machines, put TLS and authentication in front of it first. [Security](/operate/security) covers ports, TLS and MCP authentication. For MCP clients on other machines, drop `RR_MCP_ENGINE_URI` from the compose file: it names `127.0.0.1`, so the file-drop page link points at the client's own machine. Instead set `MCP_RESOURCE_IDENTIFIER` to the public `https://` URL of the engine's `/mcp` endpoint and have the proxy forward WebSocket upgrades on that origin to the engine; see [MCP self-hosting](/connect/mcp/http/self-hosting).
 
 ## 3. Storage
 
 The engine's data volume is `/opt/data`, and it must be writable by uid 1000. Back up that volume, the `rocketride-store` volume and your `.pipe` files, and restore both volumes together. Connections are in neither volume: the engine keeps them in `credentials.json` and `credentials.key` in its own directory, so add them again after the container is recreated.
 
-Keep every `.pipe` file in git. In a test on this image, a deploy version added with `rocketride deploy add` and published with `--deploy-to @me` was gone after `docker compose down` and `docker compose up -d`, even though the `rocketride-data` volume was kept: `rocketride deploy list` answered `No deployments found`. The cause: deploy versions, their history and schedules live in the engine's file store at `/home/rocketride/.rocketlib/store` inside the container, not on the `/opt/data` volume, so a recreated container loses them unless that path is also mounted. The `rocketride-store` mount in the Compose file above covers that path; this mount is not yet tested, so check `rocketride deploy list` after a restart. The [Take an agent to production](/guides/agent-to-production#6-deploy-it) guide shows the deploy commands.
+Keep every `.pipe` file in git, with no key in it: keys belong in connections or `${ROCKETRIDE_...}` variables, and the [Security](/operate/security) page says not to commit a `.pipe` file that holds one. In a test on this image, a deploy version added with `rocketride deploy add` and published with `--deploy-to @me` was gone after `docker compose down` and `docker compose up -d`, even though the `rocketride-data` volume was kept: `rocketride deploy list` answered `No deployments found`. The cause: deploy versions, their history and schedules live in the engine's file store at `/home/rocketride/.rocketlib/store` inside the container, not on the `/opt/data` volume, so a recreated container loses them unless that path is also mounted. The `rocketride-store` mount in the Compose file above covers that path; this mount is not yet tested, so check `rocketride deploy list` after a restart. The [Take an agent to production](/guides/agent-to-production#6-deploy-it) guide shows the deploy commands.
 
 ## 4. Models
 
@@ -80,7 +80,7 @@ The SDKs and the MCP server at `http://localhost:5565/mcp` talk to the same engi
 
 ## 6. Upgrades
 
-Pin the image tag, pull the new one, replace the container and keep the volume:
+Change the `image` tag in `compose.yaml` to the new version, then pull it, replace the container and keep the volumes:
 
 ```bash
 docker compose pull

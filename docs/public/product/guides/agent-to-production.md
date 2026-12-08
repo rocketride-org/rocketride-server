@@ -21,6 +21,8 @@ export ROCKETRIDE_URI=ws://localhost:5565
 export ROCKETRIDE_APIKEY=rr_local
 ```
 
+With the extension's engine you need no exports: the extension writes `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env` in the workspace folder, and the CLI and SDK read `.env` from the current directory. Run the commands below from that folder.
+
 The model key is not in the pipeline file or your shell: it is a connection. Add an Anthropic connection in Settings > Agent Connections and choose it for `llm_1`.
 
 ## 2. Check and run it from the CLI
@@ -96,6 +98,8 @@ export ROCKETRIDE_DEPLOY_APIKEY=rr_local
 
 Without them, `rocketride deploy add` stops with `No deployment target configured`. Deploying also needs a pipeline `name` in the file; without one it stops with `pipeline.name is required`. Add it at the top level of `agent.pipe`, for example `"name": "quick-agent"`. The `project_id` is already there: every run needs one.
 
+On the Docker engine from step 1, deploy versions, their history and schedules live in `/home/rocketride/.rocketlib/store` inside the container. That command does not mount it, so they are lost when the container is replaced. Before the first deploy, add the store volume and set its owner as [Upgrade](/operate/upgrading#4-upgrade-the-engine) describes.
+
 ```bash
 rocketride deploy add agent.pipe --comment "v1"
 rocketride deploy publish <project_id> 1 --team @me
@@ -164,8 +168,15 @@ async def main():
         timeline = await client.log.chapters(project_id, source)
         for track in timeline['chapters']:
             print(track['beginTime'], track.get('endTime'), track.get('outcome'))
-        page = await client.log.read(project_id, source, from_seq=0, max_events=500)
-        print(len(page['events']), 'events')
+        run = timeline['chapters'][-1]
+        events, cursor = [], None
+        while True:
+            page = await client.log.read(project_id, source, from_seq=run['beginSeq'], cursor=cursor, max_events=500)
+            events += page['events']
+            cursor = page.get('nextSeq')
+            if cursor is None:
+                break
+        print(len(events), 'events')
 
 
 asyncio.run(main())
@@ -176,7 +187,7 @@ asyncio.run(main())
 137 events
 ```
 
-The run shows as `cancelled` here because the script ended it with `terminate()`. A deployed team's runs are read the same way with `team_id`. Recordings are kept up to 7 days in development and 30 days when deployed. The [run log guide](/clients/python/logs) lists every call, and [Observability](/guides/observability) maps the live and recorded views. Over MCP, the `monitor`, `log_chapters`, `log_read` and `log_traces` tools read the same data.
+The run shows as `cancelled` here because the script ended it with `terminate()`. A deployed run's log is read the same way: pass `team_id` for a team's deployment, or `run_kind='deploy'` for a `--team @me` deployment such as the one above. Recordings are kept up to 7 days in development and 30 days when deployed. The [run log guide](/clients/python/logs) lists every call, and [Observability](/guides/observability) maps the live and recorded views. Over MCP, the `monitor`, `log_chapters`, `log_read` and `log_traces` tools read the same data.
 
 ## What to plan for
 

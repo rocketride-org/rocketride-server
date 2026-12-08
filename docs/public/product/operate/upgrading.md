@@ -52,7 +52,7 @@ npm ls rocketride
 How you upgrade depends on how you run it:
 
 - **Docker:** pull the new image, remove the old container and start it again with the same `docker run` command. Task data lives in the volume. Deploy versions, their history and schedules live in the engine's file store at `/home/rocketride/.rocketlib/store` inside the container, not on the `/opt/data` volume, so a recreated container loses them unless that path is also mounted. To keep them, add a second mount to the same command, `-v rocketride-store:/home/rocketride/.rocketlib/store`, or for Compose `- rocketride-store:/home/rocketride/.rocketlib/store` under `volumes:` plus a `rocketride-store:` entry in the top-level `volumes:`. This second mount is not yet tested. Connections (Settings > Agent Connections) are not in either place: a self-hosted engine keeps them in `credentials.json` and `credentials.key` in the engine's own directory, which no volume covers, so add them again after the container is recreated. Adding it does not carry over records already in the old container. Before you remove it, copy them out with `docker cp <old-container>:/home/rocketride/.rocketlib/store ./store-backup`, or re-add and re-publish your versions after the upgrade. The image has no folder at that path, so Docker creates the new volume owned by root; set its owner once before you start the engine: `docker run --rm -v rocketride-store:/store alpine chown 1000:1000 /store`. [Run the Engine in Docker](/operate/self-hosting/docker#health-and-upgrades) has the commands and the one-time volume ownership fix for images older than uid 1000.
-- **Native download:** extract the new release into a new, empty runtime directory and put its node archive beside it. [Self-hosting](/operate/self-hosting) explains which nodes to carry over.
+- **Native download:** extract the new release into a new, empty runtime directory and put its node archive beside it. Saved connections are in `credentials.json` and `credentials.key` in the old runtime directory: copy both into the new one before the first start, or add the connections again in Settings > Agent Connections. [Self-hosting](/operate/self-hosting) explains which nodes to carry over.
 - **VS Code extension:** the extension manages its local engine. See [VS Code Extension](/clients/vscode).
 - **RocketRide Cloud:** nothing to upgrade on your side. Upgrade the SDKs and the CLI you use against it.
 
@@ -78,7 +78,7 @@ Summary: 1 file(s), 1 valid, 0 invalid
 
 When an upgrade, or a teammate, edits a `.pipe` file, a plain `git diff` is mostly canvas coordinates. `rocketride diff` compares nodes, wiring and config and leaves layout out. It runs locally and needs no engine or key.
 
-This example changes the model and the loop cap of an agent, then diffs the working file against the last commit. Save this as `agent.pipe`. It is a complete agent: a chat source, an agent, an Anthropic model, in-run memory and an answers response. The model key is not in it: choose an Anthropic connection for `llm_1` in Settings > Agent Connections.
+This example changes the model and the loop cap of an agent, then diffs the working file against the last commit. Create a new, empty directory and save this in it as `agent.pipe`. It is a complete agent: a chat source, an agent, an Anthropic model, in-run memory and an answers response. The model key is not in it: choose an Anthropic connection for `llm_1` in Settings > Agent Connections.
 
 ```json
 {
@@ -114,7 +114,7 @@ This example changes the model and the loop cap of an agent, then diffs the work
 }
 ```
 
-In a new, empty directory, commit it, change the model profile and `max_waves`, and diff against `HEAD`:
+In that directory, commit it, change the model profile and `max_waves`, and diff against `HEAD`:
 
 ```bash
 git init && git add agent.pipe && git commit -m "agent v1"
