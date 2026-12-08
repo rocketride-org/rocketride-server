@@ -53,8 +53,9 @@ _schemas: Dict[str, Dict[str, Any]] = {}
 # What `rocketlib.resolveConfig` consumes of a service the engine lists
 _SCHEMA_KEYS = ('properties', 'params', 'capabilities')
 
-# Every node the index lists, and provider -> name of those the engine found on disk at start: a copy an earlier
-# run unpacked is the engine's own from then on, yet a run in a container of its own needs it as much
+# Every node the index lists that start() did not refuse, and provider -> name of those the engine found on disk
+# at start: a copy an earlier run unpacked is the engine's own from then on, yet a run in a container of its own
+# needs it as much
 _index: Dict[str, Dict[str, Any]] = {}
 _on_disk: Dict[str, str] = {}
 
@@ -158,8 +159,9 @@ def _start() -> None:
             INDEX_UNREADABLE,
         )
         return
-    # The copies on disk load in every run, whether or not more can be unpacked
-    _index.update(index['nodes'])
+    # The copies on disk load in every run, whether or not more can be unpacked. A node refused here is never
+    # placed, so what a copy on disk imports is followed only through the others
+    _index.update({name: entry for name, entry in index['nodes'].items() if name not in refused})
     _on_disk.update(on_disk)
     problem = _unwritable(node_release.nodes_dir()) if nodes else None
     if problem:

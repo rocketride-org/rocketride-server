@@ -762,6 +762,46 @@ def test_an_isolated_run_leaves_the_server_s_own_folder_alone(server):
     assert server['unpacked'] == []
 
 
+@pytest.mark.parametrize('why', ['engine', 'reference-only', 'imports-refused', 'older-copy'])
+def test_an_isolated_run_gets_no_node_the_start_refused_that_a_copy_on_disk_imports(server, monkeypatch, why):
+    # webhook is on disk (a source tree's: nodes/ has no folder of it) and this index's webhook imports tool_z,
+    # which the start refuses. A run never places tool_z, so a task in a container or a pod gets no copy of it
+    # either, and its package is never written into nodes/, where every engine started later would load it
+    index = _index()
+    index['nodes']['webhook']['requires'] = ['tool_z']
+    service = {'protocol': 'provider_z://'}
+    if why == 'reference-only':
+        service['credentials'] = {'type': 'z_type'}
+    index['nodes']['tool_z'] = {'sha256': 'z', 'services': {'services.json': json.dumps(service)}, 'icons': {}}
+    if why == 'imports-refused':
+        index['nodes']['tool_z']['requires'] = ['tool_q']
+        index['nodes']['tool_q'] = {
+            'sha256': 'q',
+            'services': {'services.json': json.dumps({'protocol': 'provider_q://'})},
+            'icons': {},
+        }
+        _refusing(server, monkeypatch, 'provider_q://')
+    elif why != 'reference-only':
+        _refusing(server, monkeypatch, 'provider_z://')
+    if why == 'older-copy':
+        # The engine does not load an earlier release's folder, and the start does not replace a refused node's
+        _unpacked_before(server, 'tool_z', 'older')
+    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
+
+    def unpack(name, data, sha256, nodes_dir):
+        server['unpacked'].append(name)
+        _unpacked_before(server, name, sha256)
+
+    monkeypatch.setattr(node_store.node_packages, 'unpack', unpack)
+    node_store.start()
+    pipeline = {'components': [{'provider': 'webhook'}]}
+
+    assert node_store.served('provider_z') is None
+    assert node_store.place(pipeline) == []
+    assert node_store.place(pipeline, isolated=True) == ['webhook']
+    assert server['unpacked'] == ['webhook']
+
+
 # ==== An installed server, through the real engine =====================================
 
 
