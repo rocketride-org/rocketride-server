@@ -243,6 +243,40 @@ def test_listing_skips_the_schema_row_and_deleted_documents(store_env):
     assert store.getPaths() == {'/test': 'a'}
 
 
+def test_a_table_named_with_capitals_is_read_and_deleted(store_env):
+    """PostgreSQL folds the unquoted name to lower case; the existence check folds it too (#3859)."""
+    store, raw, table = store_env
+    # The same table as the fixture's, spelled with capitals, so its cleanup still drops it
+    store.collection = table.replace('rr_write_test_', 'RR_Write_Test_')
+    store.addChunks([_doc(), _doc('b')])
+
+    assert store._doesCollectionExist()
+    assert store.markDeleted(['b']) == 1
+    assert store.getPaths() == {'/test': 'a'}
+    assert _rows(raw, table) == [('a', 0, 'original'), ('b', 0, 'original')]
+
+
+def test_a_second_write_to_a_table_named_with_capitals_keeps_the_setup_record_and_checks_the_model(store_env):
+    store, raw, table = store_env
+    store.collection = table.replace('rr_write_test_', 'RR_Write_Test_')
+    store.addChunks([_doc()])
+    with raw.cursor() as cur:
+        cur.execute(f"SELECT id, modelName, vectorSize FROM {table} WHERE objectId = 'schema'")
+        setup = cur.fetchall()
+    raw.commit()
+
+    store.addChunks([_doc('b')])
+    other = _doc('c')
+    other.embedding_model = 'other-model'
+    with pytest.raises(Exception, match='uses test-model but the document was encoded with other-model'):
+        store.addChunks([other])
+
+    with raw.cursor() as cur:
+        cur.execute(f"SELECT id, modelName, vectorSize FROM {table} WHERE objectId = 'schema'")
+        assert cur.fetchall() == setup
+    assert _rows(raw, table) == [('a', 0, 'original'), ('b', 0, 'original')]
+
+
 def _tool(store):
     """The store's tools as a call sees them: the real StoreInstanceBase over the store, tools exposed, writes off.
 
