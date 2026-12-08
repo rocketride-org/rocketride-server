@@ -504,6 +504,16 @@ function makeRunPytestAction(options = {}) {
 				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_no_duplicate_definitions.py'),
 				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
 			});
+
+			// The connection-form lint: each rule's fixture, and every catalog form
+			// clean - including that every property name a service file names
+			// resolves without the central credentials file, which is what the
+			// removal of that file is gated on. Static, like the one above.
+			await runPytest({
+				engine: ENGINE,
+				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_lint_node_forms.py'),
+				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
+			});
 		},
 	};
 }
