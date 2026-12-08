@@ -442,15 +442,19 @@ SEALED_REMOVED_UNLISTED = (
 )
 
 #: What a publish says of the same block: what the published version does without the settings, and what to do.
+#: A start of that version refuses it while a REQUIRED one is missing (the node's own "is required"); an
+#: OPTIONAL one is simply absent, and the node runs without it.
 SEALED_UNPUBLISHED = (
     '{component} had sealed settings from an earlier version ({settings}); they are not in the published '
-    'version, so it will ask for them: enter them again in the node, or choose a connection that holds them'
+    'version: a start refuses it while a required one is missing, and the node runs without an optional one. '
+    'Enter them again in the node, or choose a connection that holds them'
 )
 
 #: The publish's notice for a block whose ``secure`` list is not a list of names.
 SEALED_UNPUBLISHED_UNLISTED = (
-    '{component} had sealed settings from an earlier version; they are not in the published version, so it '
-    'will ask for them: enter them again in the node, or choose a connection that holds them'
+    '{component} had sealed settings from an earlier version; they are not in the published version: a start '
+    'refuses it while a required one is missing, and the node runs without an optional one. Enter them again '
+    'in the node, or choose a connection that holds them'
 )
 
 
@@ -463,12 +467,49 @@ def _held_beside(container: Mapping[str, Any], path: str) -> bool:
         path: A path from the block's ``secure`` list.
 
     Returns:
-        True when a value other than ``None`` and ``''`` sits at that path.
+        True when a value other than ``None`` sits at that path. An explicit
+        ``''`` counts: the encrypt only ever sealed a non-empty value, so an
+        empty one beside the block is the pipe's own, not a loss.
     """
     for value in (_get_path(container, path), container.get(path)):
-        if value is not None and value != '':
+        if value is not None:
             return True
     return False
+
+
+#: Control characters, which a listed path never needs and a log line or a notice must not carry.
+_CONTROL_CHARACTERS = re.compile(r'[\x00-\x1f\x7f-\x9f]')
+
+#: How much of one listed path a notice names, and how many listed paths it names before "and N more".
+CONST_SEALED_PATH_CHARS = 120
+CONST_SEALED_PATHS_NAMED = 20
+
+
+def _named_paths(paths: List[str]) -> List[str]:
+    """
+    The lost paths as a notice (and the publish's log line) names them: control characters out, each and the list bounded.
+
+    The ``secure`` list is read from a stored pipe, so its entries are text
+    anyone who saved the pipe chose: never a value, but not trusted either.
+
+    Args:
+        paths: The lost paths, in the order listed.
+
+    Returns:
+        Each path without control characters, cut to ``CONST_SEALED_PATH_CHARS``
+        (with an ellipsis), empty ones dropped; past ``CONST_SEALED_PATHS_NAMED``
+        of them, a last entry ``and N more``.
+    """
+    named: List[str] = []
+    for path in paths:
+        text = _CONTROL_CHARACTERS.sub('', path).strip()
+        if len(text) > CONST_SEALED_PATH_CHARS:
+            text = text[:CONST_SEALED_PATH_CHARS] + '…'
+        if text and text not in named:
+            named.append(text)
+    if len(named) > CONST_SEALED_PATHS_NAMED:
+        named = named[:CONST_SEALED_PATHS_NAMED] + [f'and {len(named) - CONST_SEALED_PATHS_NAMED} more']
+    return named
 
 
 def _drop_sealed(
@@ -529,7 +570,7 @@ def _drop_sealed(
         out[name].pop('secureParameters', None)
         if name == 'parameters' and not out[name]:
             del out[name]
-    return out, lost
+    return out, (_named_paths(lost) if lost is not None else None)
 
 
 def published_notices(result: ConvertResult) -> List[Dict[str, Any]]:

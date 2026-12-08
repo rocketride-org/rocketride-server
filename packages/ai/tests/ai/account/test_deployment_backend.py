@@ -252,7 +252,7 @@ class TestPublishOfASealedBlock:
             }
         ]
         assert (
-            'enter them again in the node, or choose a connection that holds them' in entry['conversion'][0]['message']
+            'Enter them again in the node, or choose a connection that holds them' in entry['conversion'][0]['message']
         )
         # The artifact holds no block, and the registry row stored holds no notice
         artifact = await backend.artifact('org-1', 'acme.graph', entry['version'])
@@ -268,9 +268,9 @@ class TestPublishOfASealedBlock:
         assert 'conversion' not in entry
 
     @pytest.mark.asyncio
-    async def test_the_published_version_started_asks_for_the_setting_by_name(self, backend):
+    async def test_a_version_published_without_a_required_setting_is_refused_at_start_by_name(self, backend):
         """
-        A start of the version refuses it with the node's own sentence naming the setting, never runs without it.
+        A REQUIRED setting: a start of the version refuses it with the node's own sentence naming the setting.
 
         The start's own steps on the artifact: its conversion door
         (``_require_converted``), then the resolve the start makes of each
@@ -292,6 +292,78 @@ class TestPublishOfASealedBlock:
         (component,) = started.pipeline['components']
         with pytest.raises(ConfigError, match='"token.token" is required'):
             node_config.resolve_node_config(component['provider'], component['config'])
+
+    @pytest.mark.asyncio
+    async def test_a_version_published_without_an_optional_setting_starts_without_it(self, backend):
+        """
+        An OPTIONAL setting: the publish's notice names it, and a start of the version resolves and runs without it.
+
+        The same start steps as the required case: nothing refuses, and the
+        resolved config simply has no such setting.
+        """
+        from ai.common import node_config
+        from ai.modules.task import task_convert
+        from ai.modules.task.task_server import _require_converted
+
+        if node_config.node_schema('tool_notion') is None:
+            pytest.skip('tool_notion service definition is not loaded')
+        pipe = {
+            'project_id': 'notes',
+            'name': 'Notes',
+            'components': [
+                {
+                    'id': 'notion_1',
+                    'provider': 'tool_notion',
+                    'name': 'Notion',
+                    'config': {'secureParameters': {'secure': ['apikey'], 'token': 'c2VhbGVk'}},  # gitleaks:allow
+                }
+            ],
+        }
+
+        entry = await backend.publish('org-1', 'acme.notes', pipe, ACTOR)
+
+        assert entry['conversion'] == [
+            {'id': 'notion_1', 'message': task_convert.SEALED_UNPUBLISHED.format(component='Notion', settings='apikey')}
+        ]
+        artifact = await backend.artifact('org-1', 'acme.notes', entry['version'])
+        started = _require_converted(artifact)
+        (component,) = started.pipeline['components']
+        resolved = node_config.resolve_node_config(component['provider'], component['config'])
+        assert not resolved.get('apikey'), 'the version runs without the setting, it is not asked for'
+
+    @pytest.mark.asyncio
+    async def test_a_publish_a_required_sealed_setting_refuses_names_it_beside_the_error(self, backend):
+        """An old-shape pipe whose converted config needs the setting: refused, with the block's notice beside it."""
+        from ai.common import node_config
+
+        if node_config.node_schema('weaviate') is None:
+            pytest.skip('weaviate service definition is not loaded')
+        pipe = {
+            'project_id': 'vectors',
+            'name': 'Vectors',
+            'components': [
+                {
+                    'id': 'vec_1',
+                    'provider': 'weaviate',
+                    'name': 'Vectors',
+                    'config': {
+                        'profile': 'cloud',
+                        'cloud': {
+                            'host': 'w.example.com',
+                            'secureParameters': {'secure': ['apikey'], 'token': 'c2VhbGVk'},  # gitleaks:allow
+                        },
+                    },
+                }
+            ],
+        }
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.vectors', pipe, ACTOR)
+
+        message = str(refused.value)
+        assert '"cloud.apikey" is required' in message
+        assert 'had sealed settings from an earlier version (apikey)' in message
+        assert 'c2VhbGVk' not in message
 
 
 # ============================================================================

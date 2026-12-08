@@ -484,7 +484,10 @@ class FileDeploymentBackend:
             # artifact (plan 5.6.8), so no old-shape artifact is created again
             conversion = convert_pipeline(pipeline)
             if conversion.errors:
-                raise ValueError('conversion: ' + '; '.join(e['message'] for e in conversion.errors))
+                # A required setting a sealed block held refuses the publish with the node's own "is required";
+                # the block's notice rides beside it, so the publisher learns which settings to enter again
+                sealed = [entry['message'] for entry, _label, _lost in conversion.sealed]
+                raise ValueError('conversion: ' + '; '.join([*(e['message'] for e in conversion.errors), *sealed]))
             if conversion.touched:
                 pipeline = conversion.pipeline
             # What the conversion said goes back to the publisher, never refusing the publish: a sealed
