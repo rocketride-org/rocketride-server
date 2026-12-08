@@ -14,15 +14,20 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import importlib.util
+import json
 import re
 from pathlib import Path
 
 import pytest
+import rocketlib
+from rocketlib.config import resolveConfig
 
 from ai.common.chat import ChatCall
 from ai.common.llm_base import LLMBase
 
 from ai.common.llm_tools import (
+    InvalidTurn,
     ToolNames,
     ToolsUnsupported,
     from_langchain,
@@ -382,6 +387,202 @@ def _turn(**fields) -> Question:
         messages=[UserMessage(content='File an issue about the flaky test.')],
         **fields,
     )
+
+
+def _colliding_names() -> Question:
+    q = Question(tools=[{'name': provider_tool_name('a/b')}], messages=[UserMessage(content='hi')])
+    q.addMessage(AssistantMessage(content=[ToolCallBlock(id='call_1', name='a/b', args={})]))
+    q.addToolResult('call_1', 'done')
+    return q
+
+
+def _edited_by_hand() -> Question:
+    q = _turn()
+    q.addQuestion('and this too')  # skips the turn rules; chat_turn checks them again
+    return q
+
+
+@pytest.mark.parametrize(
+    'build, problem', [(_colliding_names, 'a/b'), (_edited_by_hand, 'questions cannot be used with messages')]
+)
+def test_a_question_the_caller_must_fix_is_an_invalid_request_before_any_request(monkeypatch, build, problem):
+    transport = _Transport()
+    chat = _anthropic_driver(monkeypatch, transport)
+    node = _node(chat)
+
+    with pytest.raises(InvalidTurn, match=problem):
+        chat.chat(build())
+    node.writeQuestions(build())
+
+    error = node.instance.written[0].error
+    assert error.code == 'invalid_request' and problem in error.message
+    assert transport.bodies == []
+
+
+def test_a_streamed_anthropic_tool_loop_with_thinking(monkeypatch):
+    transport = _Transport(
+        _anthropic_stream('Filing it.', tool='tool_github_1__create_issue'), _anthropic_stream('Filed #42.')
+    )
+    chat = _anthropic_driver(monkeypatch, transport)
+    q = _turn()
+    thinking = []
+
+    first = chat.chat(q, on_chunk=lambda _t: None, on_reasoning_chunk=thinking.append)
+
+    sent = transport.bodies[0]
+    call, bound = chat.turn_values()
+    assert sent['thinking'] == bound['thinking']
+    assert (sent['model'], sent['max_tokens']) == (call.model, call.output_tokens)
+    assert sent['tools'][0]['name'] == 'tool_github_1__create_issue'
+    assert sent['system'][0]['cache_control'] == {'type': 'ephemeral'}
+    assert 'Plan the call.' in ''.join(thinking)
+    assert first.stopReason == 'tool_use'
+    assert first.getText() == 'Filing it.'
+    assert [(c.id, c.name, c.args) for c in first.toolCalls()] == [
+        ('toolu_1', 'tool_github_1.create_issue', {'title': 'Flaky'})
+    ]
+
+    q.addMessage(first.message)
+    q.addToolResult('toolu_1', '#42')
+    second = chat.chat(q, on_chunk=lambda _t: None)
+
+    replayed = transport.bodies[1]['messages'][1]['content']
+    assert replayed[0] == {'type': 'thinking', 'thinking': 'Plan the call.', 'signature': SIG}
+    assert replayed[-1]['type'] == 'tool_use' and replayed[-1]['id'] == 'toolu_1'
+    assert transport.bodies[1]['messages'][2]['content'][0]['tool_use_id'] == 'toolu_1'
+    assert (second.stopReason, second.getText(), second.toolCalls()) == ('end_turn', 'Filed #42.', [])
+
+
+def test_a_failed_stream_falls_back_to_one_invoke(monkeypatch):
+    reply = {
+        'id': 'msg_2',
+        'type': 'message',
+        'role': 'assistant',
+        'model': 'claude-sonnet-4-6',
+        'content': [{'type': 'text', 'text': 'Done.'}],
+        'stop_reason': 'end_turn',
+        'stop_sequence': None,
+        'usage': {'input_tokens': 10, 'output_tokens': 2},
+    }
+    error = {'type': 'error', 'error': {'type': 'invalid_request_error', 'message': 'bad stream'}}
+    rejected = (400, 'application/json', json.dumps(error).encode())
+    transport = _Transport(rejected, rejected, (200, 'application/json', json.dumps(reply).encode()))
+    chat = _anthropic_driver(monkeypatch, transport, thinking=False)
+    finished = []
+
+    answer = chat.chat(_turn(), on_chunk=lambda _t: None, on_finish=finished.append)
+
+    assert [body.get('stream', False) for body in transport.bodies] == [True, True, False]
+    assert (answer.getText(), answer.stopReason, finished) == ('Done.', 'end_turn', ['end_turn'])
+
+
+def test_an_openai_reasoning_turn_round_trips_encrypted_reasoning(monkeypatch):
+    pytest.importorskip('langchain_openai')
+    import httpx
+
+    def response(item_id):
+        return {
+            'id': item_id,
+            'type': 'reasoning',
+            'summary': [{'type': 'summary_text', 'text': 'Need to file.'}],
+            'encrypted_content': 'gAAAAenc==',
+        }
+
+    call = {
+        'id': 'fc_1',
+        'type': 'function_call',
+        'call_id': 'call_1',
+        'name': 'tool_github_1__create_issue',
+        'arguments': '{"title": "Flaky"}',
+        'status': 'completed',
+    }
+    usage = {
+        'input_tokens': 40,
+        'output_tokens': 20,
+        'total_tokens': 60,
+        'input_tokens_details': {'cached_tokens': 0},
+        'output_tokens_details': {'reasoning_tokens': 10},
+    }
+    base = {
+        'id': 'resp_1',
+        'object': 'response',
+        'created_at': 1,
+        'model': 'gpt-5',
+        'tools': [],
+        'parallel_tool_calls': True,
+        'tool_choice': 'auto',
+    }
+    events = [
+        {'type': 'response.created', 'sequence_number': 0, 'response': {**base, 'status': 'in_progress', 'output': []}},
+        {
+            'type': 'response.output_item.added',
+            'sequence_number': 1,
+            'output_index': 0,
+            'item': {**response('rs_1'), 'summary': []},
+        },
+        {
+            'type': 'response.reasoning_summary_part.added',
+            'sequence_number': 2,
+            'item_id': 'rs_1',
+            'output_index': 0,
+            'summary_index': 0,
+            'part': {'type': 'summary_text', 'text': ''},
+        },
+        {
+            'type': 'response.reasoning_summary_text.delta',
+            'sequence_number': 3,
+            'item_id': 'rs_1',
+            'output_index': 0,
+            'summary_index': 0,
+            'delta': 'Need to file.',
+        },
+        {'type': 'response.output_item.done', 'sequence_number': 4, 'output_index': 0, 'item': response('rs_1')},
+        {
+            'type': 'response.output_item.added',
+            'sequence_number': 5,
+            'output_index': 1,
+            'item': {**call, 'arguments': '', 'status': 'in_progress'},
+        },
+        {
+            'type': 'response.function_call_arguments.delta',
+            'sequence_number': 6,
+            'item_id': 'fc_1',
+            'output_index': 1,
+            'delta': call['arguments'],
+        },
+        {'type': 'response.output_item.done', 'sequence_number': 7, 'output_index': 1, 'item': call},
+        {
+            'type': 'response.completed',
+            'sequence_number': 8,
+            'response': {**base, 'status': 'completed', 'output': [response('rs_1'), call], 'usage': usage},
+        },
+    ]
+    transport = _Transport(
+        (200, 'text/event-stream', _sse(events, named=False)), (200, 'text/event-stream', _sse(events, named=False))
+    )
+    # Every client of the driver (the Responses one built on the first reasoning turn too) sends through the transport
+    mod, chat = _driver('llm_openai', 'openai_client.py', {'model': 'gpt-5'}, transport, httpx)
+    call, _bound = chat.turn_values()
+    assert call.reasoning, 'gpt-5 carries the reasoning constant on its branch'
+    q = _turn()
+    thinking = []
+
+    first = chat.chat(q, on_chunk=lambda _t: None, on_reasoning_chunk=thinking.append)
+    q.addMessage(first.message)
+    q.addToolResult('call_1', '#42')
+    chat.chat(q, on_chunk=lambda _t: None)
+
+    sent = transport.bodies[0]
+    assert (sent['store'], sent['include']) == (False, ['reasoning.encrypted_content'])
+    # One client for every reasoning model: the turn binds the call's model and output window
+    assert (sent['model'], sent['max_output_tokens']) == (call.model, call.output_tokens)
+    assert 'Need to file.' in ''.join(thinking)
+    assert first.stopReason == 'tool_use'
+    assert [(c.id, c.name) for c in first.toolCalls()] == [('call_1', 'tool_github_1.create_issue')]
+    replayed = transport.bodies[1]['input']
+    kinds = [item.get('type') for item in replayed]
+    assert kinds.index('reasoning') < kinds.index('function_call') < kinds.index('function_call_output')
+    assert replayed[kinds.index('reasoning')]['encrypted_content'] == 'gAAAAenc=='
 
 
 class _Inner:
