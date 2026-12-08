@@ -14,9 +14,10 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions: the dataset scope and the recall
-	//		defaults, each call's. The server's URL and its key are the node's
-	//		connection's (see "credentials"), never its config's.
+	//		Local property definitions: the dataset scope and its override
+	//		gate, the node's own, and the recall defaults, each call's. The
+	//		server's URL and its key are the node's connection's (see
+	//		"credentials"), never its config's.
 	//
 	"propertyDefinitions": {
 		"cognee.url": {
@@ -39,7 +40,6 @@
 			"format": "textarea"
 		},
 		"cognee.dataset": {
-			"param": true,
 			"type": "string",
 			"title": "Dataset",
 			"description": "Default Cognee dataset used by all agent tools. Tool calls stay in this operator-controlled scope unless per-call overrides are enabled.",
@@ -47,8 +47,6 @@
 			"minLength": 1
 		},
 		"cognee.allow_dataset_override": {
-			"param": true,
-			"tool": false,
 			"type": "boolean",
 			"title": "Allow dataset override",
 			"description": "Allow agents to select a dataset per call. Leave off when several agents should share one operator-controlled memory scope.",

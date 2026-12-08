@@ -109,10 +109,13 @@ class IGlobal(IGlobalBase):
     graph_schema: Dict[str, Any]
 
     # Unprefixed config values set during beginGlobal. The description, the
-    # retry budget, the row cap and the execute gate are per-call parameters:
-    # the instance reads them from its settings.
+    # retry budget and the row cap are per-call parameters: the instance reads
+    # them from its settings.
     endpoint: str = ''
     database: str = '_system'
+
+    #: Whether QuestionType.EXECUTE may run raw AQL: the node's setting, which a call cannot turn on
+    allow_execute: bool = False
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -122,14 +125,20 @@ class IGlobal(IGlobalBase):
         """Open the ArangoDB client, verify connectivity, and cache the schema.
 
         The resolver applied the defaults and flattened the selected
-        authentication branch (user/password or token). Only what opens the
-        verified handle is read here: everything a call decides is a parameter.
+        authentication branch (user/password or token). What opens the verified
+        handle is read here, and the execute gate, which is the node's setting:
+        everything else a call decides is a parameter.
         """
         self.graph_schema = {'collections': {}, 'graphs': [], 'views': []}
         config = self.config
 
         self.endpoint = config.endpoint.strip()
         self.database = config.database.strip()
+
+        # The execute gate is the node's setting, not a param: a call cannot turn it on. Fail safe:
+        # only an explicit true turns it on; an absent or None value (a config the schema's default
+        # did not fill) keeps raw AQL off
+        self.allow_execute = config.get('allow_execute') is True
 
         try:
             self.client = ArangoClient(hosts=self.endpoint, http_client=_NoEnvironmentHTTPClient())

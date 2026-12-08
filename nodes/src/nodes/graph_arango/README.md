@@ -44,7 +44,7 @@ Configure the endpoint, database, credentials, and an accurate database descript
 
 ### Result limits and direct execution
 
-`max_execute_rows` caps raw `QuestionType.EXECUTE` results; a query above the cap fails rather than streaming unbounded rows. `allow_execute` is false by default. Enable it only for a trusted caller, because that path runs raw AQL without LLM translation or the normal read-only gate.
+`max_execute_rows` caps raw `QuestionType.EXECUTE` results; a query above the cap fails rather than streaming unbounded rows. `allow_execute` is false by default. Enable it only for a trusted caller, because that path runs raw AQL without LLM translation or the normal read-only gate. It is the node's setting, not a per-call parameter, so a call cannot turn it on.
 
 ## Authentication
 

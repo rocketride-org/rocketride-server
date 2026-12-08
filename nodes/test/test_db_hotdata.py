@@ -347,21 +347,24 @@ _CALL_DEFAULTS = {
     'db_description': '',
     'max_attempts': 3,
     'max_execute_rows': 25000,
-    'allow_execute': True,
-    'allow_destructive_load': False,
     'job_timeout_secs': 30,
     'async_after_ms': 5000,
 }
 
 
 def _global(**overrides):
-    """An IGlobal as beginGlobal leaves it, plus the test's call settings and one caller's state beside it."""
+    """An IGlobal as beginGlobal leaves it, plus the test's call settings and one caller's state beside it.
+
+    The two gates are the control's (IGlobal state): execute on and destructive loads off unless a test says otherwise.
+    """
     g = iglobal_mod.IGlobal()
     g.client = SimpleNamespace()
     g.database_id = ''
     g.attached = False
     g.ttl = '24h'
     g.area = 'area-1'
+    g.allow_execute = True
+    g.allow_destructive_load = False
     # Test input carried beside the global, NOT global state: the settings the
     # next call carries and the state store the server keeps for the caller
     g.call = dict(_CALL_DEFAULTS)
@@ -2818,21 +2821,85 @@ def test_a_registry_full_of_pending_loads_refuses_a_new_reservation():
     assert 'fp-0' not in g.node_state.get('db_hotdata.loads')
 
 
-def test_two_calls_on_one_global_carry_their_own_gates_and_tables():
-    """One control: the destructive-load gate and the target table are each call's own."""
+def test_two_calls_on_one_global_share_its_gate_and_carry_their_own_tables():
+    """One control: the destructive-load gate is the control's, the target table each call's own."""
     uploads = []
-    g = _load_global(uploads)
+    g = _load_global(uploads, destructive=True)
     tables = []
     g.client.load_table = lambda **kw: tables.append(kw['table']) or {'row_count': 1}
     first = _instance(g)
-    first._settings = dict(g.call, allow_destructive_load=True)
     second = _instance(g)
 
     first.load_data({'table': 'orders', 'rows': [{'a': 1}], 'mode': 'replace'})
-    with pytest.raises(Exception, match='allow_destructive_load|destructive'):
-        second.load_data({'table': 'orders', 'rows': [{'a': 1}], 'mode': 'replace'})
-    assert tables == ['orders']
+    second.load_data({'table': 'customers', 'rows': [{'a': 1}], 'mode': 'replace'})
+    assert tables == ['orders', 'customers']
     assert first.IGlobal is second.IGlobal
+
+
+@pytest.mark.parametrize('mode', ['replace', 'update', 'delete'])
+def test_a_call_cannot_turn_destructive_loads_on(mode):
+    """The control's config says no: a call's settings that say allow_destructive_load=true load nothing."""
+    uploads = []
+    g = _load_global(uploads, destructive=False)
+    tables = []
+    g.client.load_table = lambda **kw: tables.append(kw['table']) or {'row_count': 1}
+    inst = _instance(g)
+    # A call's settings that say otherwise
+    inst._settings = dict(g.call, allow_destructive_load=True)
+
+    with pytest.raises(ValueError, match='allow_destructive_load'):
+        inst.load_data({'table': 'orders', 'rows': [{'a': 1}], 'mode': mode, 'key': ['a']})
+    assert tables == [] and uploads == []
+
+
+def test_a_call_cannot_turn_execute_on():
+    """The control's config says no: a call's settings that say allow_execute=true run no SQL."""
+    inst = _instance(_global(allow_execute=False))
+    ran = []
+    inst._run_sql = lambda sql, limit: ran.append(sql) or {'rows': []}
+    # A call's settings that say otherwise
+    inst._settings = dict(inst.IGlobal.call, allow_execute=True)
+
+    with pytest.raises(RuntimeError, match='allow_execute'):
+        inst.execute({'sql': 'SELECT * FROM big_table'})
+    assert ran == []
+
+
+def test_the_gates_are_the_controls_config():
+    """The control's config holds both gates (no longer params it refuses), and a call cannot send them."""
+    from rocketlib.config import ConfigError
+
+    from .framework.controls import control_config, resolved_config
+
+    config = control_config('db_hotdata', {'allow_execute': True, 'allow_destructive_load': True})
+    assert (config.allow_execute, config.allow_destructive_load) == (True, True)
+    for key in ('allow_execute', 'allow_destructive_load'):
+        with pytest.raises(ConfigError):
+            resolved_config('db_hotdata').overlay({key: True})
+
+    g = _begun(allow_execute=True, allow_destructive_load=True)
+    try:
+        assert (g.allow_execute, g.allow_destructive_load) == (True, True)
+    finally:
+        g.endGlobal()
+
+
+@pytest.mark.parametrize(
+    'cfg',
+    [
+        {},
+        {'allow_execute': None, 'allow_destructive_load': None},
+        {'allow_execute': False, 'allow_destructive_load': False},
+        {'allow_execute': 'true', 'allow_destructive_load': 1},
+    ],
+)
+def test_the_gates_are_off_unless_the_config_turns_them_on(cfg):
+    """Only an explicit true turns a gate on: a missing key, None or anything else keeps it off."""
+    g = _begun(**cfg)
+    try:
+        assert (g.allow_execute, g.allow_destructive_load) == (False, False)
+    finally:
+        g.endGlobal()
 
 
 def test_pending_envelope_is_matched_case_insensitively():
