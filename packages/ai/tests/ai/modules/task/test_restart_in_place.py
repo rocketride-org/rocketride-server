@@ -2555,6 +2555,82 @@ async def test_another_person_restarting_unchanged_keeps_the_runs_environment_ex
 
 
 @pytest.mark.asyncio
+async def test_another_persons_restart_installs_the_runs_values_with_no_chain_read(
+    catalog, engines, deployments, monkeypatch
+):
+    """
+    The run's values go on as they are: a chain that fails now keeps them, and a name its start left unresolved stays so.
+
+    Resolved again through a chain, a failure would answer no values at all, and a value saved since would fill a name
+    the run ran without: either changes the run another person only restarted.
+    """
+    extra = 'ROCKETRIDE_EXTRA'
+    pipeline = _pipeline(instructions=['${' + TONE + '}', '${' + extra + '}'])
+
+    async def without_extra(user_id, org_id, team_id):
+        return {}
+
+    monkeypatch.setattr(deployments, 'get_merged_env', without_extra)
+    ts = _server()
+    control = await _start_toned(ts, base=pipeline)
+    before_env, before_key = dict(control.env), control.global_key
+    assert before_env == {TONE: 'dry'}
+
+    # A value saved since the start: another person's restart never picks it up
+    async def with_extra(user_id, org_id, team_id):
+        return {extra: 'saved since'}
+
+    monkeypatch.setattr(deployments, 'get_merged_env', with_extra)
+    await _restart_as(ts, control, pipeline, _person('user-z', sys_admin=True))
+    assert control.env == before_env and control.global_key == before_key
+
+    # The chain failing now: the run's values are still installed whole
+    async def broken(user_id, org_id, team_id):
+        raise ConnectionError('the account cannot answer')
+
+    monkeypatch.setattr(deployments, 'get_merged_env', broken)
+    await _restart_as(ts, control, pipeline, _person('user-z', sys_admin=True))
+    assert control.env == before_env and control.global_key == before_key
+
+
+@pytest.mark.asyncio
+async def test_another_persons_restart_is_refused_when_the_runs_person_restarted_it_meanwhile(
+    catalog, engines, monkeypatch
+):
+    """
+    A teammate's restart compared with P0 waits in its build while user-a restarts with P1: it never installs P0.
+
+    The comparison is made again after the awaits, before the barrier goes up, so the teammate is told to restart
+    again and the run keeps user-a's newer pipeline.
+    """
+    ts = _server()
+    control = await _team_run(ts, _pipeline(instructions=['Be brief.']))
+    build = task_server_module.TaskServer._build_spec
+    entered, gate = asyncio.Event(), asyncio.Event()
+
+    async def held(self, candidate, launch_args, **kwargs):
+        # Only another person's restart carries the run's values to keep: that one waits in its build
+        if kwargs.get('kept_env') is not None:
+            entered.set()
+            await gate.wait()
+        return await build(self, candidate, launch_args, **kwargs)
+
+    monkeypatch.setattr(task_server_module.TaskServer, '_build_spec', held)
+    teammate = asyncio.ensure_future(_restart_as(ts, control, _pipeline(instructions=['Be brief.']), _person('user-b')))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+
+    await _restart_as(ts, control, _pipeline(instructions=['Be thorough.']), _person('user-a'))
+    newer = copy.deepcopy(control.pipeline)
+    gate.set()
+
+    with pytest.raises(PermissionError) as err:
+        await asyncio.wait_for(teammate, timeout=5)
+    assert 'restarted it while your restart was being prepared' in str(err.value)
+    assert getattr(err.value, 'code', None) == TaskError.PERMISSION_DENIED
+    assert control.pipeline == newer and 'Be thorough.' in str(control.pipeline)
+
+
+@pytest.mark.asyncio
 async def test_sys_admin_restarting_a_persons_run_with_a_change_is_refused(catalog, engines):
     """sys.admin reaches every run, and is no exception: user-a's @spec run is not changed by them."""
     ts = _server()

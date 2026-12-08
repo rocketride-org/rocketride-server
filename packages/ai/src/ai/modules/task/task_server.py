@@ -222,6 +222,12 @@ CONST_RESTART_OTHERS_CHANGED = (
     'restart it with its pipeline unchanged, or start a run of your own to run a changed one'
 )
 
+#: Another person's restart, when the run's person restarted the run while it was being prepared.
+CONST_RESTART_OTHERS_MOVED = (
+    'The person this run belongs to restarted it while your restart was being prepared: '
+    'restart it again, with the pipeline it runs now'
+)
+
 #: The restart request fields a restart by another person ignores, the run keeping its own: its
 #: environment values, its engine's threads and arguments, its trace level and its ttl
 CONST_RESTART_KEPT_FIELDS = ('env', 'threads', 'args', 'pipelineTraceLevel', 'ttl')
@@ -4615,6 +4621,7 @@ class TaskServer(DAPBase):
         owner_account: Optional[AccountInfo],
         told: Optional[AccountInfo] = None,
         roots: Optional[Tuple[Any, ...]] = None,
+        kept_env: Optional[Dict[str, str]] = None,
     ) -> EngineShape:
         """
         Everything a start resolves and checks for an admitted spec, before the control holds an engine.
@@ -4642,6 +4649,10 @@ class TaskServer(DAPBase):
                 them, kept as they are instead of resolved through
                 ``owner_account``: a restart by another person of the same
                 pipeline (``restart_task``). None resolves them.
+            kept_env: The run's own ``ROCKETRIDE_*`` values, installed as the
+                control's environment as they are, with no chain resolved: a
+                restart by another person (``restart_task``), whose run must
+                keep exactly the values it had. None resolves the chain.
 
         Returns:
             The engine the spec runs on: its key, sharing, threads, launch
@@ -4699,7 +4710,10 @@ class TaskServer(DAPBase):
         # environment chain (plan 6.2): resolved once here, carried on every
         # frame's _caller; a private engine defaults to its owner's chain
         # (``_owner_chain``), resolved by the same function
-        control.env = await self._resolve_control_env(control, self._control_chain(control, overrides))
+        if kept_env is not None:
+            control.env = dict(kept_env)
+        else:
+            control.env = await self._resolve_control_env(control, self._control_chain(control, overrides))
 
         # Step 4: credit, before anything launches (plan 0 S9): a dev run's
         # paying unit is its control's org; a published rung's callers are
@@ -5993,12 +6007,20 @@ class TaskServer(DAPBase):
             launch_args = args
             overrides = caller_env if control.rung == 'spec' else {}
             kept_roots = None
+            kept_env: Optional[Dict[str, str]] = None
+            compared: Optional[str] = None
             ignored: Optional[List[str]] = None
             if not self._restarts_as_own_person(control, account_info):
-                if _canonical_pipeline(candidate.pipeline) != _canonical_pipeline(control.pipeline):
+                compared = _canonical_pipeline(control.pipeline)
+                if _canonical_pipeline(candidate.pipeline) != compared:
                     raise TaskPermissionDenied(CONST_RESTART_OTHERS_CHANGED)
                 launch_args = self._spec_launch_args(control)
-                overrides = dict(control.env)
+                # The run's own values, installed as they are: never resolved again through a chain,
+                # which could fail (no values) or fill a name the run's start left unresolved. They
+                # are the overrides too, so a private engine's default (_owner_chain) never takes
+                # the restarter's request values
+                kept_env = dict(control.env)
+                overrides = dict(kept_env)
                 kept_roots = control.roots
                 ignored = [name for name in CONST_RESTART_KEPT_FIELDS if name in args]
 
@@ -6020,6 +6042,7 @@ class TaskServer(DAPBase):
                 # The restarting person, another person included: the refusal goes to them
                 told=account_info,
                 roots=kept_roots,
+                kept_env=kept_env,
             )
 
             # Step 4: whatever holds the control's barrier finishes first: an
@@ -6056,6 +6079,18 @@ class TaskServer(DAPBase):
             # never applied to a control that lookup is about to drop
             if control.key in self._engine_unavailable:
                 self._check_engine_available(control)
+
+            # Another person's restart was compared with the run as it stood before the awaits
+            # above: the run's person may have restarted it meanwhile. Checked again here, with no
+            # await before the barrier goes up, so what this restart installs is still the run as
+            # its person last left it (its pipeline, values, roots and engine arguments)
+            if compared is not None and (
+                _canonical_pipeline(control.pipeline) != compared
+                or dict(control.env) != kept_env
+                or control.roots != kept_roots
+                or self._spec_launch_args(control) != launch_args
+            ):
+                raise TaskPermissionDenied(CONST_RESTART_OTHERS_MOVED)
 
             # Step 5: the spec goes on the control in place, by its two keys,
             # and the listeners hear of a move before the engine it moved to
