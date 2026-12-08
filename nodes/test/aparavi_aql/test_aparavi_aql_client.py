@@ -125,3 +125,41 @@ def test_the_server_is_checked_against_the_system_trust_store(monkeypatch):
         assert (conn.cert_reqs, conn.ca_certs, conn.ca_cert_dir) == ('CERT_REQUIRED', None, None)
     finally:
         glb.endGlobal()
+
+
+def test_the_operators_outbound_ca_is_trusted_beside_the_system_store(tmp_path):
+    """An install behind a TLS-inspecting gateway names its CA once on the server; the pools trust it too."""
+    import importlib.util
+
+    # The outbound module the node's own client code holds (a test elsewhere in a run may have reloaded the
+    # package), reached through the function the adapter calls
+    outbound = _iglobal_module.AqlClient.__init__.__globals__['ssl_context'].__globals__
+    Outbound, set_current = outbound['Outbound'], outbound['set_current']
+
+    helper = (
+        Path(__file__).resolve().parents[3]
+        / 'packages'
+        / 'ai'
+        / 'tests'
+        / 'ai'
+        / 'common'
+        / 'utils'
+        / 'tls_test_server.py'
+    )
+    spec = importlib.util.spec_from_file_location('aql_test_tls_server', helper)
+    tls = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tls)
+    cert, _key = tls.make_cert(tmp_path)
+    pem = Path(cert).read_text(encoding='ascii')
+    set_current(Outbound(ca_pem=pem))
+    glb = _iglobal_module.IGlobal()
+    glb.config = types.SimpleNamespace(url='https://aql.example', user='u', password='p')
+    try:
+        glb.beginGlobal()
+        adapter = glb.client._session.get_adapter('https://aql.example/')
+        context = adapter.poolmanager.connection_pool_kw['ssl_context']
+        held = [c for c in context.get_ca_certs() if dict(x[0] for x in c['subject']).get('commonName') == '127.0.0.1']
+        assert held, "the operator's CA is not among the pool's roots"
+    finally:
+        set_current(None)
+        glb.endGlobal()
