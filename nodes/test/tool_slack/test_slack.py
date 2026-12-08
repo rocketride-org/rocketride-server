@@ -517,6 +517,14 @@ class TestMessagePost:
             client.message_post(text='hi')
         assert str(exc_info.value) == f'Slack webhook error: {code}'
 
+    @pytest.mark.parametrize('body', ['customer_secret_123', 'not_a_slack_code', 'abc'])
+    def test_webhook_answer_shaped_like_a_code_but_not_slacks_is_named_by_its_status(self, body):
+        """Only Slack's own webhook codes are shown: other text that merely looks like one never is."""
+        client, _ = _make_webhook_client(_webhook_answer(status_code=400, body=body))
+        with pytest.raises(SlackBadRequestError) as exc_info:
+            client.message_post(text='hi')
+        assert str(exc_info.value) == 'Slack webhook error: HTTP 400'
+
     @pytest.mark.parametrize('status', [400, 403, 404])
     def test_webhook_error_page_is_named_by_its_status_only(self, status):
         """A body that is not one of Slack's codes (an HTML page from anything between) is never shown."""

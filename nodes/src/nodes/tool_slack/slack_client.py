@@ -96,11 +96,27 @@ _CONNECTION_FIX = 'check the Slack connection chosen for this node in Agent Conn
 # structured answer and is never shown.
 _SLACK_CODE = re.compile(r'[A-Za-z0-9_.:,-]{1,100}')
 
-# The shape of an incoming webhook's error answer: one short snake_case word
-# (``invalid_payload``, ``no_text``, ``posting_to_general_channel_denied``). Any
-# other body (an HTML page, a "moved to" notice that can echo the webhook's
-# secret path) is never shown; the status names the failure instead.
-_WEBHOOK_CODE = re.compile(r'[a-z0-9_]{1,64}')
+# The error codes Slack's incoming webhooks answer with, the only answer bodies an error shows.
+# Any other body (an HTML page, a "moved to" notice that can echo the webhook's secret path,
+# or any other text that merely looks like a code) is never shown; the status names the failure.
+_WEBHOOK_CODES = frozenset(
+    {
+        'action_prohibited',
+        'channel_is_archived',
+        'channel_not_found',
+        'forbidden',
+        'invalid_payload',
+        'invalid_token',
+        'no_service',
+        'no_service_id',
+        'no_team',
+        'no_text',
+        'posting_to_general_channel_denied',
+        'team_disabled',
+        'too_many_attachments',
+        'user_not_found',
+    }
+)
 
 
 # ---------------------------------------------------------------------------
@@ -156,9 +172,9 @@ def _slack_code(value: Any) -> str:
 
 
 def _webhook_code(body: str) -> str:
-    """Return an incoming webhook's answer when it has the shape of Slack's error code, else ``''``."""
+    """Return an incoming webhook's answer when it is one of Slack's webhook error codes, else ``''``."""
     text = (body or '').strip()
-    return text if _WEBHOOK_CODE.fullmatch(text) else ''
+    return text if text in _WEBHOOK_CODES else ''
 
 
 def _parse_retry_after(headers: Any) -> Optional[int]:
