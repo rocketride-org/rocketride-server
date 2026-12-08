@@ -12,7 +12,7 @@ The node has no data lanes and publishes Pipedrive REST API functions as agent t
 
 ## As a tool
 
-Tools are published as `pipedrive.<tool>`.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_pipedrive_1.request` for a node with id `tool_pipedrive_1`).
 
 #### `activities` — 13 tools
 
@@ -419,7 +419,7 @@ Read-only is off by default. Turn it on for an inspection, reporting, or retriev
 
 ### Allow raw API requests
 
-The raw request switch is on by default and publishes `pipedrive.request`. Disable it when typed functions are the complete intended contract; leave it enabled when a controlled agent needs a Pipedrive v1 endpoint that is not modeled by a typed function. Raw requests use the same authentication, rate-limit handling, and read-only checks.
+The raw request switch is on by default and publishes `request`. Disable it when typed functions are the complete intended contract; leave it enabled when a controlled agent needs a Pipedrive v1 endpoint that is not modeled by a typed function. Raw requests use the same authentication, rate-limit handling, and read-only checks.
 
 ### Company Domain
 

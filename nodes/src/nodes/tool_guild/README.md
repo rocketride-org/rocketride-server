@@ -33,13 +33,13 @@ agent is an error. The pipeline step always waits, regardless of Result mode.
 
 ## As a tool
 
-The tool server prefix is `guild` by default. It registers these functions:
+It registers these functions. Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_guild_1.run_agent` for a node with id `tool_guild_1`).
 
 | Function | Description |
 | --- | --- |
-| `guild.run_agent` | Starts a Guild agent session, optionally waiting for its answer. |
-| `guild.get_session` | Returns a session's current status. |
-| `guild.get_session_events` | Returns recent session events and extracted output. |
+| `run_agent` | Starts a Guild agent session, optionally waiting for its answer. |
+| `get_session` | Returns a session's current status. |
+| `get_session_events` | Returns recent session events and extracted output. |
 
 `run_agent` requires `input`; optional `agent` overrides the configured default and
 optional `wait` otherwise follows Result mode. It returns `{success, session_id, status,

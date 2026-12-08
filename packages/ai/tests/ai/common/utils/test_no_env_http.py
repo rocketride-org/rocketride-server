@@ -13,6 +13,7 @@ about httpx changes, and that a module which builds no client of its own is
 refused rather than quietly left alone.
 """
 
+import ssl
 import types
 
 import httpx
@@ -375,3 +376,60 @@ def test_a_session_left_alone_is_what_the_policy_is_for(cookie_server):
         session.close()
 
     assert cookie_server.sent == [None, 'session=abc']
+
+
+# ==== The operator's outbound proxy and CA bundle (ai.common.utils.outbound) ======================
+
+
+@pytest.fixture
+def operator_setting(tmp_path):
+    """The operator's proxy and a CA bundle set for this process, and none after."""
+    import importlib.util
+    from pathlib import Path
+
+    from ai.common.utils.outbound import Outbound, set_current
+
+    spec = importlib.util.spec_from_file_location(
+        'no_env_tls_test_server', Path(__file__).with_name('tls_test_server.py')
+    )
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    cert, _key = helper.make_cert(tmp_path)
+    pem = Path(cert).read_text(encoding='ascii')
+    set_current(Outbound(proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem))
+    yield pem
+    set_current(None)
+
+
+def test_a_driver_client_takes_the_operators_proxy_and_roots_and_keeps_a_verify_it_chose(operator_setting):
+    module = _driver()
+    clients_ignore_the_environment(module)
+
+    client = module.httpx.Client()
+    try:
+        # The operator's proxy is mounted for every scheme, though the environment names none
+        assert client.trust_env is False and [mount.pattern for mount in client._mounts] == ['all://']
+    finally:
+        client.close()
+
+    # What the held client is built with: the operator's proxy always; its roots only where the driver chose none
+    from ai.common.utils import no_env_http
+
+    held = no_env_http._held({})
+    assert held['proxy'] == 'http://ops:pw@proxy.corp.example:3128' and isinstance(held['verify'], ssl.SSLContext)
+    chose = no_env_http._held({'verify': False})
+    assert chose['proxy'] == 'http://ops:pw@proxy.corp.example:3128' and chose['verify'] is False
+
+
+def test_the_helpers_session_takes_the_operators_proxy_and_roots(operator_setting):
+    session = no_cookie_session()
+    try:
+        assert session.trust_env is False
+        assert session.proxies == {
+            'http': 'http://ops:pw@proxy.corp.example:3128',
+            'https': 'http://ops:pw@proxy.corp.example:3128',
+        }
+        with open(session.verify, encoding='ascii') as f:
+            assert operator_setting.strip() in f.read()
+    finally:
+        session.close()

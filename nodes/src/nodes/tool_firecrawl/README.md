@@ -16,12 +16,12 @@ operation and one URL-map operation.
 
 ## As a tool
 
-The tool server prefix is `firecrawl` by default. It registers these functions:
+It registers these functions. Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_firecrawl_1.scrape_url` for a node with id `tool_firecrawl_1`).
 
 | Function | Description |
 | --- | --- |
-| `firecrawl.scrape_url` | Scrapes one URL and returns its content and metadata. |
-| `firecrawl.map_url` | Maps a site from a root URL and returns discovered links. |
+| `scrape_url` | Scrapes one URL and returns its content and metadata. |
+| `map_url` | Maps a site from a root URL and returns discovered links. |
 
 Both functions require a truthy `url`. `scrape_url` accepts `format` of `markdown`
 (default) or `html`; after scraping, the node selects that attribute from the response,

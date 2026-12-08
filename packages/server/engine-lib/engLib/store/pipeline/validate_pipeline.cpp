@@ -96,6 +96,23 @@ struct WiringNode {
 /// Each component's node, by component id
 using WiringNodes = std::unordered_map<Text, WiringNode>;
 
+//-----------------------------------------------------------------------------
+// THE GATE THESE THREE RELY ON, stated because it is not visible from here.
+//
+// checkProviders, checkControls and checkInputs read a component's id and
+// provider, and each control and input entry's fields, WITHOUT asking their
+// type. That is safe only because validateWiring runs on a pipeline that
+// PipelineConfig::validate has already accepted, and validate enforces every
+// shape they read: each component is an object with a non-empty string id and
+// provider and an object config, and `input` and `control` are arrays of
+// objects whose lane and from are non-empty strings.
+//
+// A caller that reaches these without that gate hands them arbitrary JSON,
+// and a wrong-typed read throws inside a noexcept function - which is
+// std::terminate, not an error. If validateWiring ever gains a second caller,
+// it needs the gate or these three need their own checks.
+//-----------------------------------------------------------------------------
+
 /// Rule 1: each provider is a service on this engine
 WiringNodes checkProviders(PipelineConfig &pipeline) noexcept {
     WiringNodes nodes;
@@ -260,6 +277,18 @@ void validateWiring(PipelineConfig &pipeline) noexcept {
  * @return ErrorOr<json::Value>
  */
 ErrorOr<json::Value> validatePipelineOrComponent(json::Value root) noexcept {
+    // THE REQUEST'S OWN SHAPE FIRST. isMember() is not a safe question to ask
+    // of an arbitrary value: it resolves through json::Value::find, which
+    // asserts objectValue or nullValue, and this build compiles jsoncpp with
+    // exceptions, so asking it of a string or a list THROWS. A throw inside
+    // noexcept is std::terminate, and this function is the first thing a
+    // validate request reaches - so a request body that is not an object
+    // used to kill the process serving it, and every task hosted there
+    if (!root.isObject())
+        return APERR(Ec::InvalidParam,
+                     "The request must be an object holding a 'pipeline' or a "
+                     "'component'");
+
     return root.isMember("component") ? validateComponent(_mv(root))
                                       : validatePipeline(_mv(root));
 }
@@ -276,10 +305,20 @@ ErrorOr<json::Value> validatePipeline(json::Value root) noexcept {
 
     // Validate pipeline configuration, collect the error if any. Only a
     // pipeline of the right shape is checked against its services
-    if (auto ccode = pipeline.validate(false))
+    //
+    // A FAILED VALIDATE STOPS HERE. It used to be collected and the walks
+    // below ran anyway, on components validate had just rejected: a list
+    // where an id or a provider belongs, or text where a config belongs,
+    // then threw inside a noexcept function and took the process down. The
+    // run path has always returned on this error (task/pipe/Pipeline.cpp:203
+    // returns before its own decrypt), which is why use() refuses the same
+    // input safely and only validate crashed
+    if (auto ccode = pipeline.validate(false)) {
         pipeline.addError(ccode);
-    else
-        validateWiring(pipeline);
+        return pipeline.root();
+    }
+
+    validateWiring(pipeline);
 
     // Decrypt the pipeline configuration, collect the error if any
     if (auto ccode = pipeline.decrypt()) pipeline.addError(ccode);
@@ -299,24 +338,37 @@ ErrorOr<json::Value> validatePipeline(json::Value root) noexcept {
  * @return ErrorOr<json::Value>
  */
 ErrorOr<json::Value> validateComponent(json::Value root) noexcept {
+    // The root is an object: its caller checked, and operator[] below would
+    // throw on anything else
+    if (!root.isObject())
+        return APERR(Ec::InvalidParam,
+                     "The request must be an object holding a 'component'");
+
     // Get the component from the root JSON
     auto &component = root["component"];
     if (!component.isObject())
         return APERR(Ec::InvalidParam, "Component must be an object");
 
-    // Validate and decrypt the component configuration, collect the errors
-    if (auto ccode = PipelineConfig::validateComponent(component))
+    // A FAILED VALIDATE STOPS HERE, and does not go on to be walked. The
+    // error used to be collected and decryptComponent called on the very
+    // component just rejected, which read its fields as though they had been
+    // checked and threw inside noexcept - taking down the process and every
+    // task in it
+    if (auto ccode = PipelineConfig::validateComponent(component)) {
         PipelineConfig::addError(root, ccode);
+        return root;
+    }
+
+    // Only a VALIDATED component is walked. The unsealing itself is
+    // unchanged - a node's validator sees the plain values it has always
+    // seen - but it now runs after the gate rather than before it, which is
+    // the whole of the fix: these reads assume the shape validate checks
     if (auto ccode = PipelineConfig::decryptComponent(component))
         PipelineConfig::addError(root, ccode);
 
-    // If there are errors, we cannot continue
-    if (root.isMember("errors")) {
-        // Encrypt everything possible and return the configuration
-        if (auto ccode = PipelineConfig::encryptComponent(component))
-            PipelineConfig::addError(root, ccode);
-        return root;
-    }
+    // An error from the unsealing is reported, and nothing further is read
+    // from a component it could not open
+    if (root.isMember("errors")) return root;
 
     // Get the component info
     auto id = component["id"].asString();
