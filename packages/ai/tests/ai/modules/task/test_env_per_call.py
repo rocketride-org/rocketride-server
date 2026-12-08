@@ -480,6 +480,36 @@ async def test_the_runs_person_stamps_the_controls_own_key_and_another_caller_a_
     assert moved['globalKey'] not in (teammate['globalKey'], control.global_key)
 
 
+@pytest.mark.asyncio
+async def test_a_callers_fingerprint_follows_a_restart_the_owners_key_cannot_tell_apart(
+    catalog, engines, deployments, frames, monkeypatch
+):
+    """The owner's K and Z are equal, a caller's are not: swapping the two placeholders keeps the owner's key but
+    must give the caller a new fingerprint (their IGlobal is built from another configuration now).
+    """
+    from .test_restart_in_place import _restart
+
+    async def merged(user_id, org_id, team_id):
+        if user_id == 'user-sys':
+            return {'ROCKETRIDE_K': 'k-sys', 'ROCKETRIDE_Z': 'z-sys'}
+        return {'ROCKETRIDE_K': 'same', 'ROCKETRIDE_Z': 'same'}
+
+    monkeypatch.setattr(deployments, 'get_merged_env', merged)
+    ts = _server()
+    control = await _start(
+        ts, _pipeline(instructions=['${ROCKETRIDE_K}', '${ROCKETRIDE_Z}']), user='user-x', team='team-x'
+    )
+    owner_key = control.global_key
+    before = await _open(ts, _sys_admin('team-s'), control, frames)
+
+    await _restart(ts, control, _pipeline(instructions=['${ROCKETRIDE_Z}', '${ROCKETRIDE_K}']), user='user-x')
+    after = await _open(ts, _sys_admin('team-s'), control, frames)
+
+    assert control.global_key == owner_key, 'the owner resolves both configurations alike'
+    assert _instructions(control, after) == ['z-sys', 'k-sys']
+    assert after['globalKey'] != before['globalKey']
+
+
 def test_a_callers_fingerprint_is_the_controls_own_for_none_or_its_own_values():
     """``global_key_for``: None and the control's own values are the control's key, unchanged."""
     from ai.modules.task.task_control import TaskControl

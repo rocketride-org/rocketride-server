@@ -1485,6 +1485,7 @@ class TaskControl:
         # Step 2: the canonical hash of the resolved configuration is the key
         # the engine shares IGlobals by
         self.global_key = global_key_of(self.resolved_caller_config())
+        self._caller_keys.clear()
         return self.global_key
 
     def global_key_for(self, env: Optional[Mapping[str, str]]) -> str:
@@ -1602,6 +1603,10 @@ class TaskControl:
         self.config_hash = spec.config_hash
         self.env = dict(spec.env)
         self.global_key = spec.global_key
+        # A caller's fingerprint depends on the stored configuration, which the control's own key does not
+        # identify (two configurations can resolve alike with the owner's values and apart with a caller's):
+        # none computed for the configuration this replaces is kept
+        self._caller_keys.clear()
 
         # Step 3: what the check resolved for the run: its declared roots and
         # each node's credential. A submit checks its spec on the call's own control, so
