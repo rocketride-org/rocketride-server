@@ -1,6 +1,5 @@
 ---
 title: Agent Templates
-sidebar_position: 0
 description: "Six runnable agent templates: support triage, a write-and-review loop, research, a nightly report, booking and lead qualification, each run end to end."
 ---
 
@@ -10,7 +9,7 @@ Six agent templates you can run as they are. Each is one `.pipe` file in
 [`examples/agent-templates`](https://github.com/rocketride-org/rocketride-server/tree/develop/examples/agent-templates)
 and uses the `agent_rocketride` node, `llm_anthropic` with the `claude-haiku-4-5`
 profile, and `memory_internal`. To use another model, change the `profile` value
-(and the key under it) to any profile listed in the `llm_anthropic` node page.
+(and the key under it) to any model listed in the `llm_anthropic` node page.
 
 | Template | What it does |
 | --- | --- |
@@ -33,18 +32,35 @@ export ROCKETRIDE_URI=ws://localhost:5565
 export ROCKETRIDE_APIKEY=rr_local          # any non-empty value for a local engine started without a key
 ```
 
-Get the templates (`git clone --depth 1 https://github.com/rocketride-org/rocketride-server && cd rocketride-server/examples/agent-templates`),
-then check a template. Validating records which connection each node needs, so
-the template then appears in Settings > Agent Connections:
+Get the templates and check one. Validating records which connection each node
+needs, so the template then appears in Settings > Agent Connections:
+
+```bash
+git clone --depth 1 https://github.com/rocketride-org/rocketride-server
+cd rocketride-server/examples/agent-templates
+rocketride validate support-triage.pipe
+```
+
+The first validate reports that `llm_1` needs an Anthropic connection, prints
+`support-triage.pipe: invalid` and exits 1. That is expected: the template has
+no connection chosen yet, and the validate added it to Settings > Agent
+Connections.
+
+The Anthropic key is a connection, not part of the template. Open Settings >
+Agent Connections in the RocketRide VS Code extension or the RocketRide web app,
+add an Anthropic connection and choose it for the template's `llm_1` node. From
+code, the Python SDK does the same with `client.credentials.create()` and
+`client.credentials.choose()`. Then validate again; it now prints
+`support-triage.pipe: valid`:
 
 ```bash
 rocketride validate support-triage.pipe
 ```
 
-The Anthropic key is a connection, not part of the template: add an Anthropic
-connection in Settings > Agent Connections and choose it for the template's
-`llm_anthropic` node. A run whose node has no connection chosen is refused
-(`TASK_AUTH_REQUIRED`). Then run the template with the shared runner script
+The choice is kept per template (each `.pipe` has its own `project_id`), so do
+this for each template you run. A run whose node has no connection chosen is
+refused (`TASK_AUTH_REQUIRED`). Then run the template with the shared runner
+script
 ([`run.py`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/agent-templates/run.py)):
 
 ```bash
@@ -57,6 +73,9 @@ specialist's reply. Ask about a 500 error on a CSV export and it starts with
 
 ## Notes on each template
 
+- **Shared model and memory.** In support triage, review loop and research assistant,
+  every agent uses the same `llm_1` and `memory_1` nodes. That works: the engine treats
+  a shared node as one, and memory keys carry the run id.
 - **Support triage.** The two specialists are `agent_rocketride` nodes connected to the
   manager as tools, so the manager calls their `run_agent` function. The `agent_description`
   on each specialist is what the manager reads when it chooses.
@@ -77,7 +96,10 @@ specialist's reply. Ask about a 500 error on a CSV export and it starts with
 
 ## Tested runs
 
-Run on a local engine with `claude-haiku-4-5`:
+Recorded on engine 3.6 with `claude-haiku-4-5`, before Agent Connections, when the
+Anthropic key came from an environment variable. These runs were not repeated on
+the current engine, and they predate the current review-loop instructions and the
+HTTP tool method settings in research assistant and nightly report:
 
 | Template | Message | Result |
 | --- | --- | --- |
