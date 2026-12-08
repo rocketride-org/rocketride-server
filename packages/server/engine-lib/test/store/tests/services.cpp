@@ -2286,6 +2286,36 @@ TEST_CASE("store::Services::custom") {
                   "expand to more than 1000000 JSON values together") !=
               std::string::npos);
 
+        // The forms a call settles count toward the same budget: twelve
+        // services each declaring a form of about 60 000 JSON values; their
+        // schemas alone stay under the call's budget, the settlement's
+        // expansions of their forms take it past
+        json::Value forms = json::arrayValue;
+        for (int copy = 0; copy < 12; copy++) {
+            const auto name = _ts("custom_form_many", copy);
+            auto def = customNode(name.c_str());
+            auto &field = def["propertyDefinitions"][_ts(name, ".big")];
+            field["type"] = "string";
+            for (int value = 0; value < 1000; value++)
+                field["enum"].append(_ts("v", value));
+            json::Value block;
+            block["type"] = _ts("fxformmany", copy);
+            for (int ref = 0; ref < 60; ref++) {
+                json::Value spec;
+                spec["base"] = _ts(name, ".big");
+                spec["name"] = _ts("c", ref);
+                block["properties"].append(spec);
+            }
+            def["credentials"] = block;
+            forms.append(def);
+        }
+        REQUIRE(IServices::withCustomServices(customList({forms[0]})));
+        auto formsTogether = IServices::withCustomServices(forms);
+        REQUIRE_FALSE(formsTogether);
+        CHECK(std::string{formsTogether.ccode().message()}.find(
+                  "expand to more than 1000000 JSON values together") !=
+              std::string::npos);
+
         // A registered type keeps its own definition
         REQUIRE(IServices::getServiceDefinition(registeredType()));
         CHECK_FALSE(IServices::getServiceDefinition("custom_g"));

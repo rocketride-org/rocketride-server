@@ -415,9 +415,10 @@ private:
                                                 const ServiceFields &fields,
                                                 const json::Value &block);
     static ErrorOr<json::Value> resolveCustomForm(ServiceDefinition &def,
-                                                  const json::Value &block);
+                                                  const json::Value &block,
+                                                  size_t *total);
     static ErrorOr<CredentialTypes> settleCallTypes(
-        ServiceDefinitions &services);
+        ServiceDefinitions &services, size_t *total);
     static const CredentialType *findType(const Text &name);
     static Error checkDeclarations(const ServiceDefinitions &services);
     static ErrorOr<json::Value> resolveCredentialType(ServiceContext &context,

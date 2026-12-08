@@ -2553,12 +2553,17 @@ Error IServices::checkDeclarations(const ServiceDefinitions &services) {
 ///		The custom service
 ///	@param[in] block
 ///		Its credentials block, which declares a form
+///	@param[in,out] total
+///		The JSON values the call has expanded so far
 //-------------------------------------------------------------------------
 ErrorOr<json::Value> IServices::resolveCustomForm(ServiceDefinition &def,
-                                                  const json::Value &block) {
+                                                  const json::Value &block,
+                                                  size_t *total) {
     // Its local definitions only: lookupField lays them over the registered
-    // global ones, local members winning, as the walk's context does
+    // global ones, local members winning, as the walk's context does. Its
+    // expansion counts toward the call's bound (MaxExpandedPerCall)
     ServiceContext context(def);
+    context.total = total;
     const auto &local = def.serviceDefinition["propertyDefinitions"];
     if (local.isObject())
         for (const auto &field : local.getMemberNames())
@@ -2586,9 +2591,12 @@ ErrorOr<json::Value> IServices::resolveCustomForm(ServiceDefinition &def,
 ///		and never registered
 ///	@param[in,out] services
 ///		The call's custom services
+///	@param[in,out] total
+///		The JSON values the call has expanded so far: the forms resolved
+///		here count toward the call's bound, as its definitions do
 //-------------------------------------------------------------------------
 ErrorOr<IServices::CredentialTypes> IServices::settleCallTypes(
-    ServiceDefinitions &services) {
+    ServiceDefinitions &services, size_t *total) {
     // Step 1: the call's own declarers, by type
     std::map<Text, std::map<iText, std::pair<json::Value, Path>>> declarers;
     for (auto &[logicalType, def] : services) {
@@ -2598,7 +2606,7 @@ ErrorOr<IServices::CredentialTypes> IServices::settleCallTypes(
             return APERR(Ec::InvalidParam, "The credentials block of",
                          describeService(def), wrong);
         if (!declaresType(block)) continue;
-        auto form = resolveCustomForm(def, block);
+        auto form = resolveCustomForm(def, block, total);
         if (!form) return form.ccode();
         declarers[block.lookup<Text>("type")][logicalType] = {
             _mv(*form), def.definitionPath.empty()
@@ -2993,7 +3001,10 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
         // declare settle with the registered declarers, as a walk of every
         // node would settle them
         if (auto ccode = checkDeclarations(services)) return ccode;
-        auto settled = settleCallTypes(services);
+        // One bound for the whole call: the settlement's form expansions
+        // and the property expansion of every definition below
+        size_t total = 0;
+        auto settled = settleCallTypes(services, &total);
         if (!settled) return settled.ccode();
         types = _mv(*settled);
 
@@ -3009,7 +3020,6 @@ ErrorOr<IServices::CustomServicesScope> IServices::withCustomServices(
             }
             ~Overlay() noexcept { t_customTypes = outer; }
         } overlay{&types};
-        size_t total = 0;
         if (auto ccode = updateDefinitions(services, &total)) return ccode;
         return _mv(services);
     });
