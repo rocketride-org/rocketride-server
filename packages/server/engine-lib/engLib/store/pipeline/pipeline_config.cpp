@@ -214,9 +214,13 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
 
     if (!hasSource()) return {};
 
-    // Sometimes these are missing if the user didn't configure the source
+    // Sometimes these are missing if the user didn't configure the source.
+    // A NULL counts as missing: validate itself used to write one (it read
+    // the field with an accessor that inserts), so stored pipelines carry
+    // them, and leaving a null in place would hand the node nothing where it
+    // reads a type
     if (!sourceConfig().isMember("mode")) sourceConfig()["mode"] = "Source";
-    if (!sourceConfig().isMember("type"))
+    if (!sourceConfig().isMember("type") || sourceConfig()["type"].isNull())
         sourceConfig()["type"] = source()["provider"];
 
     return {};
@@ -240,6 +244,10 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
  * 5. If a component has a "config.secureParameters", it must be an object
  *    with a "secure" array and a "token" string. The config object itself
  *    is the root of the stored tree, so the encrypted section lives there.
+ * 6. If a component has a "config.type", it must be a string. Validate and
+ *    the run path both WRITE this field when it is absent (the provider's
+ *    name) and read it as text thereafter, so a stored one of another type
+ *    is refused here rather than carried into every reader of it.
  *
  * @param component a pipeline component configuration JSON object.
  * @return Error
@@ -284,6 +292,39 @@ Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
     // [Rule 5] Check for the "secureParameters" object at the config root
     if (auto ccode = validateSecureParameters(config))
         return APERR(ccode, "Component", id, "config:", ccode.message());
+
+    // [Rule 6] A "type" at the config root must be TEXT.
+    //
+    // Both forms of validate, and the run path, write this field when it is
+    // absent - the provider's name - and every reader of it afterwards
+    // reads it as text. A stored one of another type was carried straight
+    // through instead: it reached a node's config as a list or an object
+    // where a string was meant, and a reader using a type-safe accessor saw
+    // an EMPTY type, which is the same as none and so behaves as though the
+    // field had never been written. That is a pipeline that was accepted
+    // and then quietly does the wrong thing, which is worse than one
+    // refused where the person editing it can see why.
+    //
+    // AN EMPTY STRING, AND A NULL, are deliberately still accepted. Only a
+    // wrong TYPE is refused here, because either of those is a value some
+    // stored pipeline already carries, and refusing one would stop a
+    // pipeline that loads today over a field nothing has complained about.
+    // The profile rule above refuses its own empty string because a profile
+    // names a block that must exist, and an empty name cannot.
+    //
+    // The NULL is not hypothetical, which is why it is named rather than
+    // left to the isString() test. Until the validate fix that landed with
+    // this rule's sibling, validate READ config["type"] with an accessor
+    // that inserts what it does not find, so it wrote `"type": null` into
+    // the converted pipeline that the documentation tells a caller to save.
+    // Stored pipelines holding a null type therefore exist, and they start:
+    // a null resolves wherever `type` is a schema leaf. A null is treated as
+    // ABSENT below, and written as the provider's name, which is what an
+    // absent one has always been given
+    if (config.isMember("type") && !config["type"].isNull()
+        && !config["type"].isString())
+        return APERR(Ec::InvalidParam, "Component", id,
+                     "config 'type' must be a string");
 
     return {};
 }

@@ -289,6 +289,9 @@ class SubmitCommands(DAPConn):
         reads the connection's account.
         """
         caller, epoch = session if session is not None else (self._account_info, 0)
+        # The request's environment values, one set for all its frames: the
+        # run's for its own person, else the caller's own chain
+        env = await self._server.binding_env(control, caller)
         # Step 1: the engine (started again if it stopped, after the team
         # re-check), ready; the request is in flight through this control
         # until it returns, so its ttl cannot expire it mid-flight, the wait
@@ -311,7 +314,7 @@ class SubmitCommands(DAPConn):
         def _stamped(arguments: Dict[str, Any]) -> Dict[str, Any]:
             """One data request carrying the server's _caller (plan 5.3, one mint point)."""
             prepared = caller_stamp.prepare(
-                self, control, arguments, correlation_id=correlation_id, params=params, caller=caller
+                self, control, arguments, correlation_id=correlation_id, params=params, caller=caller, env=env
             )
             return self._data_request(prepared)
 

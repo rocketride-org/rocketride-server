@@ -53,15 +53,20 @@
  * Which connection the node uses is chosen there too, never in this form. A
  * value still stored under one of them, from before the field moved, stays
  * an unknown key but does not fail a submit: there is no field here to fix it.
+ *
+ * A config from an old pipe may still carry a sealed `secureParameters` block.
+ * Nothing reads it and the save drops it; until a submit passes, a warning
+ * notice names the settings it listed that have no plain value here.
  */
 
 import { CSSProperties, ReactNode, forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { ServiceParamDescriptor, ServiceProperty } from 'rocketride';
+import { Banner } from '../banner/Banner';
 import { Button } from '../button/Button';
 import { commonStyles } from '../../themes/styles';
 
 import { withoutCredentialFields } from './credentialFields';
-import { IConfigTree, INodeSchema, clearSecure, deleteAtPath, dottedNames, effectiveValue, enumOptions, getAtPath, isFlagged, isGroup, isStoredSecurely, leafKind, paramDescriptor, selectorBranches, setAtPath } from './model';
+import { IConfigTree, INodeSchema, clearSecure, deleteAtPath, dottedNames, effectiveValue, enumOptions, getAtPath, isFlagged, isGroup, isStoredSecurely, leafKind, paramDescriptor, sealedSettingsLost, selectorBranches, setAtPath, withoutRetiredKeys } from './model';
 import { IConfigProblem, isStaleCredentialValue, validateConfig } from './validate';
 import ArrayWidget from './widgets/ArrayWidget';
 import BooleanWidget from './widgets/BooleanWidget';
@@ -107,6 +112,11 @@ const styles = {
 		alignItems: 'center',
 		gap: 8,
 		marginTop: 4,
+	} as CSSProperties,
+
+	// Space under the sealed-settings notice, above the fields.
+	notice: {
+		marginBottom: 14,
 	} as CSSProperties,
 
 	// Env-var autocomplete hint under the form.
@@ -176,7 +186,18 @@ export interface INodeConfigFormProps {
 	 * must be entered again). Optional.
 	 */
 	notes?: Readonly<Record<string, string>>;
+	/**
+	 * The field paths whose values are saved securely, held outside the config
+	 * (an Agent Connection's sealed secrets). Such a secret field shows masked
+	 * ("Saved securely", with Replace) and satisfies its requirement without a
+	 * value; clearing one (Remove, Disconnect) drops it from the form's held
+	 * list until the host hands a new list. Absent: nothing is held. Optional.
+	 */
+	heldSecrets?: readonly string[];
 }
+
+/** The held list when the host passes none. */
+const NO_HELD_SECRETS: readonly string[] = [];
 
 // =============================================================================
 // Component
@@ -188,7 +209,7 @@ export interface INodeConfigFormProps {
  * @param props - {@link INodeConfigFormProps}.
  * @returns The form element.
  */
-const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(function NodeConfigForm({ schema, config, onChange, onSubmit, onError, envKeys = [], disabled = false, provider, nodeId, nodeName, exposure, notes }, ref) {
+const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(function NodeConfigForm({ schema, config: given, onChange, onSubmit, onError, envKeys = [], disabled = false, provider, nodeId, nodeName, exposure, notes, heldSecrets = NO_HELD_SECRETS }, ref) {
 	// Required-empty messages stay quiet until the leaf was touched or a submit
 	// was attempted; every other problem (type, enum, bounds, stale selector)
 	// shows at once.
@@ -196,16 +217,35 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	const [submitted, setSubmitted] = useState(false);
 	const [exposingPath, setExposingPath] = useState<string | null>(null);
 
+	// The config the form edits: a root key an old pipe may still carry
+	// (RETIRED_ROOT_KEYS) is left out, so no edit or submit hands it back
+	const config = useMemo(() => withoutRetiredKeys(given), [given]);
+
+	// What is held securely: the host's list, less any the person cleared
+	// (Remove, Disconnect); a new list from the host starts over from it
+	const [cleared, setCleared] = useState<{ of: readonly string[]; held: readonly string[] }>(() => ({ of: heldSecrets, held: heldSecrets }));
+	const held = cleared.of === heldSecrets ? cleared.held : heldSecrets;
+	const heldRef = useRef(held);
+	heldRef.current = held;
+
 	// The node's own schema: a connection's fields do not render here, and the
-	// validator leaves them out by the same rule
+	// validator leaves them out by the same rule. A secret held securely
+	// satisfies its requirement without a value in the config
 	const ownSchema = useMemo(() => withoutCredentialFields(schema), [schema]);
-	const problems = useMemo(() => validateConfig(schema, config), [schema, config]);
+	const problems = useMemo(() => validateConfig(schema, config).filter((problem) => !isStoredSecurely(held, problem.path)), [schema, config, held]);
 	const problemAt = useMemo(() => new Map(problems.map((problem) => [problem.path, problem.message])), [problems]);
 	// What keeps a submit from passing: every problem but a value left under a
 	// credential's field, which has no field here to fix it in
 	const blocking = useMemo(() => problems.filter((problem) => !isStaleCredentialValue(schema, problem)), [schema, problems]);
 	// Declared names holding a dot ("gpt-5.2") segment as one key
 	const dotted = useMemo(() => dottedNames(ownSchema.properties), [ownSchema.properties]);
+
+	// An old pipe's sealed block, which the save drops: what it held with no
+	// plain value beside it is named in a notice until a submit passes. A new
+	// config from the host that carries a block starts over from it; one
+	// without (this form's own edits hand back none) keeps what was named
+	const [sealed, setSealed] = useState<{ of: IConfigTree; lost: readonly string[] | null }>(() => ({ of: given, lost: sealedSettingsLost(given, dotted) }));
+	if (sealed.of !== given) setSealed({ of: given, lost: sealedSettingsLost(given, dotted) ?? sealed.lost });
 
 	// Edits apply to the LATEST config, not the one a callback closed over: an
 	// upload finishing after another field changed must not undo that change.
@@ -222,6 +262,8 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 					return false;
 				}
 				onSubmit(config);
+				// Saved without the sealed block: nothing left to say about it
+				setSealed((prev) => (prev.lost === null ? prev : { of: prev.of, lost: null }));
 				return true;
 			},
 		}),
@@ -238,16 +280,20 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 		},
 		[onChange, dotted]
 	);
-	// Reset is credential-aware: a value held in the engine's encrypted section
-	// is cleared there too, else it would be restored on the next load.
+	// Reset is credential-aware: a value held securely leaves the held list
+	// too, so the field reads as empty and takes a new value.
 	const reset = useCallback(
 		(path: string) => {
 			setTouched((prev) => new Set(prev).add(path));
-			const next = clearSecure(configRef.current, path, dotted);
-			configRef.current = next;
-			onChange(next);
+			const next = clearSecure(configRef.current, heldRef.current, path, dotted);
+			configRef.current = next.config;
+			if (next.held !== heldRef.current) {
+				heldRef.current = next.held;
+				setCleared({ of: heldSecrets, held: next.held });
+			}
+			onChange(next.config);
 		},
-		[onChange, dotted]
+		[onChange, dotted, heldSecrets]
 	);
 
 	/** The inline message for a leaf, honouring the touched / submitted rule; else the container's note for it. */
@@ -352,11 +398,13 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 					control = <ArrayWidget id={id} property={property} stored={stored} value={Array.isArray(value) ? value : []} ghost={ghost} onChange={(next) => set(path, next)} envKeys={envKeys} disabled={readonly} required={required} describedBy={describedBy(message)} />;
 					break;
 				case 'upload':
-					control = <UploadWidget id={id} stored={stored} storedSecurely={isStoredSecurely(config, path)} accept={typeof (property.options as Record<string, unknown> | undefined)?.accept === 'string' ? ((property.options as Record<string, unknown>).accept as string) : undefined} onChange={(next) => (next === undefined ? reset(path) : set(path, next))} disabled={readonly} required={required} invalid={Boolean(message)} describedBy={describedBy(message)} />;
+					control = <UploadWidget id={id} stored={stored} storedSecurely={isStoredSecurely(held, path)} accept={typeof (property.options as Record<string, unknown> | undefined)?.accept === 'string' ? ((property.options as Record<string, unknown>).accept as string) : undefined} onChange={(next) => (next === undefined ? reset(path) : set(path, next))} disabled={readonly} required={required} invalid={Boolean(message)} describedBy={describedBy(message)} />;
 					break;
 				case 'oauth2': {
 					const oauthProvider = oauthProviderOf(title) ?? 'google';
-					const authenticated = (typeof stored === 'string' && stored.length > 0) || isStoredSecurely(config, path);
+					// Signed in: a grant in the config, or one the caller holds securely (a connection's, heldSecrets);
+					// a pipeline node holds none, so only its config's value counts there
+					const authenticated = (typeof stored === 'string' && stored.length > 0) || isStoredSecurely(held, path);
 					control = <OAuthWidget provider={oauthProvider} authenticated={authenticated} config={config} nodeProvider={provider} nodeId={nodeId} nodeName={nodeName} onDisconnect={() => reset(path)} disabled={readonly} />;
 					break;
 				}
@@ -375,7 +423,7 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 							onChange={(next) => set(path, next)}
 							multiline={property.format === 'textarea'}
 							secret={isFlagged(property, 'secret')}
-							storedSecurely={isStoredSecurely(config, path)}
+							storedSecurely={isStoredSecurely(held, path)}
 							placeholder={typeof property.placeholder === 'string' ? property.placeholder : undefined}
 							envKeys={envKeys}
 							minimum={typeof property.minimum === 'number' ? property.minimum : undefined}
@@ -401,6 +449,13 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 
 	return (
 		<div>
+			{/* An old pipe's sealed settings, no longer read: a notice, never blocking. */}
+			{sealed.lost !== null && (
+				<div style={styles.notice}>
+					<Banner variant="warning">{sealedNotice(sealed.lost)}</Banner>
+				</div>
+			)}
+
 			{render(ownSchema.properties, '')}
 
 			{/* Env-var autocomplete hint. */}
@@ -434,6 +489,18 @@ export default NodeConfigForm;
 // =============================================================================
 // Helpers
 // =============================================================================
+
+/**
+ * The notice for an old pipe's sealed block, in the converter's words, naming
+ * the settings it held that have no plain value (paths only, never a value).
+ *
+ * @param lost - The lost setting paths (see `sealedSettingsLost`); empty names none.
+ * @returns The notice text.
+ */
+function sealedNotice(lost: readonly string[]): string {
+	const sentence = 'This node had sealed settings from an earlier version; they are no longer read: enter them again in the node, or choose a connection that holds them.';
+	return lost.length > 0 ? `${sentence} Settings: ${lost.join(', ')}.` : sentence;
+}
 
 /** Parses JSON typed into an object leaf; keeps the text while it does not parse. */
 function parseJsonOrKeep(text: unknown): unknown {

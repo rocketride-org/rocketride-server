@@ -133,6 +133,8 @@ def _build_import_stubs() -> dict:
     _ArangoError = type('ArangoError', (Exception,), {})
     arango_exc.ArangoError = _ArangoError
     arango_exc.ServerConnectionError = type('ServerConnectionError', (_ArangoError,), {})
+    arango_exc.JWTExpiredError = type('JWTExpiredError', (_ArangoError,), {})
+    arango_exc.JWTRefreshError = type('JWTRefreshError', (_ArangoError,), {})
     arango.exceptions = arango_exc
     # The node's HTTP client subclasses python-arango's; the stub client never builds a session from it
     arango_http = types.ModuleType('arango.http')

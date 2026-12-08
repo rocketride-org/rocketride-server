@@ -48,7 +48,6 @@ from __future__ import annotations
 
 import itertools
 import asyncio
-import base64
 import copy
 import time
 from types import MethodType, SimpleNamespace
@@ -3280,7 +3279,7 @@ async def test_a_request_that_restarts_a_dormant_engine_during_a_restart_keeps_i
 
 
 # =============================================================================
-# A DORMANT CONTROL'S RESTART, AND THE SECURE PARAMETERS THE SERVER DECODES (R468 (b))
+# A DORMANT CONTROL'S RESTART ASKS THE PRE-LAUNCH REFUSAL AGAIN
 # =============================================================================
 
 
@@ -3313,69 +3312,3 @@ async def test_a_dormant_controls_restart_asks_the_pre_launch_refusal_again(
     else:
         engine = await ts.ensure_engine(control)
         assert engine is not stopped and control.task is engine
-
-
-#: A synthetic token text: the base64 of fake bytes, never a real key's output
-_VERSIONED_TOKEN = base64.b64encode(b'RRPT\x02' + bytes(44) + b'ciphertext').decode()
-
-
-def _secure_control(token, env=None):
-    """A control's fields ``_engine_shape`` reads, its prompt's instructions in a secure parameter token."""
-    pipeline = _pipeline()
-    pipeline['components'][1]['config'] = {'secureParameters': {'secure': ['instructions'], 'token': token}}
-    return SimpleNamespace(
-        pipeline=pipeline,
-        source='webhook_1',
-        env=env or {},
-        address='acme.docBrain.webhook_1',
-        rung='public',
-        owner_id='user-a',
-        control_id='control-1',
-        app_id=None,
-    )
-
-
-def _decoding_to(monkeypatch, value):
-    """Stub the engine's decode: the prompt's secure parameters decode to ``instructions: [value]``."""
-
-    def resolve(pipeline):
-        decoded = copy.deepcopy(pipeline)
-        config = decoded['components'][1]['config']
-        config.pop('secureParameters', None)
-        config['instructions'] = [value]
-        return decoded
-
-    monkeypatch.setattr(rocketlib, 'resolveSecureParameters', resolve, raising=False)
-    monkeypatch.setenv('RR_PARAM_TOKEN_SECRET', 'param-token-secret')
-
-
-@pytest.mark.parametrize(
-    ('token', 'decoded', 'env', 'refused'),
-    [
-        (_VERSIONED_TOKEN, '$ENV[ROCKETRIDE_OPENAI_KEY]', {}, 'prompt_1: config.instructions[0] holds $ENV[...]'),
-        (
-            _VERSIONED_TOKEN,
-            '${ROCKETRIDE_TONE}',
-            {'ROCKETRIDE_TONE': '$Env[HOME]'},
-            'prompt_1: config.instructions[0] holds $ENV[...]',
-        ),
-        (_VERSIONED_TOKEN, 'Be brief.', {}, None),
-    ],
-)
-def test_the_server_checks_secure_parameters_where_it_decodes_them(catalog, monkeypatch, token, decoded, env, refused):
-    """Item 6: on a hosted engine ``_engine_shape`` refuses a decoded value (filled from the control's own values)
-    holding the macro, in the pre-launch refusal's words; a self-hosted engine keys every one.
-    """
-    _decoding_to(monkeypatch, decoded)
-    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: True)
-
-    if refused:
-        with pytest.raises(ValueError) as raised:
-            TaskServer._engine_shape(_secure_control(token, env), {})
-        assert str(raised.value).startswith(refused)
-        assert 'OPENAI' not in str(raised.value) and 'HOME' not in str(raised.value)
-    else:
-        TaskServer._engine_shape(_secure_control(token, env), {})
-
-    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: False)
-    TaskServer._engine_shape(_secure_control(token, env), {})

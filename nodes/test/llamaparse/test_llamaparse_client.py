@@ -916,3 +916,55 @@ def test_the_api_base_is_the_custom_endpoint_else_the_regions(parser_module, fie
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for source in NODE.glob('*.py'):
         assert 'ai.egress' not in source.read_text(encoding='utf-8'), source.name
+
+
+# =============================================================================
+# The log holds sizes and shapes, never the caller's document or instructions
+# =============================================================================
+
+#: A string placed in the document's text, its metadata, its structured items and the call's instructions.
+_SENTINEL = 'CALLER-DOCUMENT-SENTINEL-41d9'
+
+
+class _Answering:
+    """A LlamaParse client that answers every load with one document carrying the sentinel throughout."""
+
+    max_pages = None
+
+    def load_data(self, file_path: Any, extra_info: Any = None) -> Any:
+        """One parsed document: the sentinel in its text, a metadata value and a structured item."""
+        metadata = {
+            'file_name': 'a.pdf',
+            'note': _SENTINEL,
+            'structured_data': [{'type': 'text', 'value': _SENTINEL}],
+        }
+        return [SimpleNamespace(text=f'# Report\n\n{_SENTINEL} revenue grew.', metadata=metadata)]
+
+
+def test_no_log_line_holds_the_documents_text_metadata_or_the_calls_instructions(parser_module, monkeypatch):
+    """
+    A parse through the instance logs the text's length, the metadata's key names and the prompt's length only.
+
+    The text, the metadata values, the structured items and the prompt
+    fragment are the caller's; each holds the sentinel, and no line does.
+    """
+    instance_module = importlib.import_module('nodes.llamaparse.IInstance')
+    lines = _logged(monkeypatch, parser_module, instance_module)
+    settings = {'parse_mode': 'parse_page_with_lvm', 'system_prompt_append': f'Read {_SENTINEL} closely'}
+
+    codes: List[str] = []
+    instance = instance_module.IInstance()
+    instance.IGlobal = SimpleNamespace(_parserLock=threading.Lock())
+    instance._call_parser = parser_module.Parser('llamaparse', settings, _Answering(), _process())
+    instance.instance = _TextLanes()
+    instance.open(SimpleNamespace(fileName='a.pdf', size=10, objectFailed=False, completionCode=codes.append))
+    instance._process_document(document_data=b'%PDF-1.7 a', mime_type='application/pdf')
+
+    # The parse went through: its text reached the lane, which is where the document belongs
+    text = f'# Report\n\n{_SENTINEL} revenue grew.'
+    assert codes == [] and any(_SENTINEL in str(item) for item in instance.instance.written)
+    assert [line for line in lines if _SENTINEL in line] == []
+    assert f'Extracted text length: {len(text)} characters' in lines
+    assert 'Extracted 1 structured items' in lines
+    assert f'    system_prompt_append:           {len(settings["system_prompt_append"])} characters' in lines
+    assert any(line.startswith('First document metadata keys:') and "'note'" in line for line in lines)

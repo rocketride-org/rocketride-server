@@ -43,8 +43,8 @@ import stat
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Dict, Generator, List, Optional
+from pathlib import Path, PurePath
+from typing import Any, Dict, Generator, List, Optional, Set, Tuple
 
 from depends import depends  # type: ignore
 
@@ -87,6 +87,16 @@ _GIT_RESET_HARD = _c('GIT_RESET_HARD', 3)
 _GIT_CREDENTIAL_USERPASS_PLAINTEXT = _c('GIT_CREDENTIAL_USERPASS_PLAINTEXT', _c('GIT_CREDTYPE_USERPASS_PLAINTEXT', 1))
 _GIT_CREDENTIAL_SSH_KEY = _c('GIT_CREDENTIAL_SSH_KEY', _c('GIT_CREDTYPE_SSH_KEY', 2))
 
+# libgit2's redirect setting that follows no redirect to another host. pygit2 offers no argument for it, and
+# its fetch and push options leave it 0, which libgit2 takes as following one, Authorization header and all.
+_GIT_REMOTE_REDIRECT_NONE = getattr(getattr(pygit2, 'C', None), 'GIT_REMOTE_REDIRECT_NONE', 1)
+
+#: Why a remote call is refused when that setting cannot be made
+_REDIRECTS_NOT_REFUSED = (
+    'The remote call is refused: this pygit2 did not let the node turn off redirects to another host, '
+    'so the configured credentials could follow one.'
+)
+
 
 # ---------------------------------------------------------------------------
 # Errors
@@ -95,6 +105,130 @@ _GIT_CREDENTIAL_SSH_KEY = _c('GIT_CREDENTIAL_SSH_KEY', _c('GIT_CREDTYPE_SSH_KEY'
 
 class GitError(Exception):
     """Raised when a git operation fails."""
+
+
+# ---------------------------------------------------------------------------
+# Where the configured credentials may go
+# ---------------------------------------------------------------------------
+
+#: The port a remote URL's scheme means when the URL names none
+_DEFAULT_PORTS = {'https': 443, 'http': 80, 'ssh': 22, 'git': 9418}
+
+#: A URL scheme as RFC 3986 spells one
+_SCHEME = re.compile(r'[A-Za-z][A-Za-z0-9+.-]*')
+
+#: A Windows drive letter, which starts a local path, not a host
+_DRIVE = re.compile(r'^[A-Za-z]:')
+
+#: What a plain authority never holds: a character another URL parser ends the host part at (? #), an escape
+#: (% \), whitespace or a control character
+_NOT_PLAIN = re.compile(r'[?#%\\\s\x00-\x1f\x7f-\x9f]')
+
+#: A plain host with an optional port: a name, or an IPv6 address in brackets
+_HOST_PORT = re.compile(r'(?:\[(?P<ipv6>[0-9A-Fa-f:.]+)\]|(?P<name>[^\[\]:@]+))(?::(?P<port>[0-9]{1,5}))?')
+
+#: Why a repository URL is refused when its host part is not a plain host
+_URL_NOT_PLAIN = (
+    'The repository URL is refused: it must have no "#", and its host part must be a plain host, that is an '
+    'optional user, a host name or an IPv6 address in brackets, and an optional port, with no "?", "#", "%", '
+    '"\\", whitespace, control character or second "@".'
+)
+
+#: An endpoint: the scheme, host and port a remote URL connects to
+_Endpoint = Tuple[str, str, int]
+
+
+def _remote_authority(text: str) -> Optional[Tuple[str, str]]:
+    """The scheme and authority of a remote URL, read as libgit2 reads them; None for a local path or another scheme.
+
+    The authority is everything between ``://`` and the first ``/``. In SSH's
+    short form ``[user@]host:path`` (no scheme, and no slash before the colon)
+    it is everything before the first colon; an ``@`` after that colon and
+    before the first slash leaves the authority unclear (``a:b@c:path``), so
+    it is given as empty, which is not plain.
+    """
+    # Step 1: a URL with a scheme names a host only for the schemes the credentials can be for
+    head, sep, rest = text.partition('://')
+    if sep:
+        scheme = head.lower()
+        scheme = 'ssh' if scheme in ('git+ssh', 'ssh+git') else scheme
+        if not _SCHEME.fullmatch(head) or scheme not in _DEFAULT_PORTS:
+            return None
+        return scheme, rest.split('/', 1)[0]
+
+    # Step 2: SSH's short form; a drive letter, or a slash before the colon, starts a local path
+    colon = text.find(':')
+    slashes = [i for i in (text.find('/'), text.find('\\')) if i >= 0]
+    first_slash = min(slashes, default=len(text))
+    if colon <= 0 or colon > first_slash or _DRIVE.match(text):
+        return None
+    return 'ssh', '' if '@' in text[colon:first_slash] else text[:colon]
+
+
+def _plain_host_port(scheme: str, authority: str) -> Optional[Tuple[str, int]]:
+    """The host and port of *authority*; None unless it is a plain host.
+
+    A plain host is one optional user part (``user[:password]@``), then a host
+    name or an IPv6 address in brackets, then an optional ``:port``. Anything
+    else (a ``?``, ``#``, ``%``, ``\\``, whitespace or a control character
+    anywhere, a second ``@``, no host, a port out of range) is not plain.
+    """
+    # Step 1: characters and @ signs no plain authority holds
+    if _NOT_PLAIN.search(authority) or authority.count('@') > 1:
+        return None
+
+    # Step 2: the host and port after the user part
+    match = _HOST_PORT.fullmatch(authority.rpartition('@')[2])
+    if match is None:
+        return None
+    port = int(match['port']) if match['port'] else _DEFAULT_PORTS[scheme]
+    return (match['ipv6'] or match['name'], port) if 0 < port < 65536 else None
+
+
+def _url_refused(url: Any) -> bool:
+    """Whether a repository URL is refused: one with a ``#``, or a remote URL whose authority is not plain."""
+    text = url.strip() if isinstance(url, str) else ''
+    remote = _remote_authority(text)
+    return '#' in text or (remote is not None and _plain_host_port(*remote) is None)
+
+
+def _endpoint(url: Any) -> Optional[_Endpoint]:
+    """The scheme, host and port a remote URL connects to; None for a local path, ``file://`` or what does not parse.
+
+    The SSH short form ``user@host:path`` is ``ssh`` on port 22. A user name or
+    password in the URL is no part of it, the host is compared as DNS compares
+    it (case, a trailing dot and IDNA), and a port the URL leaves out is its
+    scheme's. A URL ``_url_refused`` refuses has none.
+    """
+    # Step 1: the authority as libgit2 reads it, which must be a plain host
+    text = url.strip() if isinstance(url, str) else ''
+    remote = _remote_authority(text)
+    host_port = _plain_host_port(*remote) if remote is not None and not _url_refused(text) else None
+    if host_port is None:
+        return None
+    scheme, (host, port) = remote[0], host_port
+
+    # Step 2: the host as DNS compares it
+    try:
+        host = host.rstrip('.').encode('idna').decode('ascii').lower()
+    except UnicodeError:
+        return None
+    return (scheme, host, port) if host else None
+
+
+def _refuse_other_host(url: str, hosts: frozenset) -> None:
+    """Raise GitError unless *url* connects to one of *hosts*: the configured credentials go nowhere else."""
+    # Step 1: the URL's scheme, host and port, which must be one the configuration names
+    endpoint = _endpoint(url)
+    if endpoint is not None and endpoint in hosts:
+        return
+
+    # Step 2: refused; the message names the endpoint only, never the URL's user name or password
+    where = f'{endpoint[0]}://{endpoint[1]}:{endpoint[2]}' if endpoint else 'a local path or an unrecognised URL'
+    raise GitError(
+        "The configured credentials are given only to the configured repository's scheme, host and port, "
+        f'not to {where}.'
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -109,6 +243,15 @@ class _Callbacks(pygit2.RemoteCallbacks):
     branch) only through ``push_update_reference``; ``Remote.push`` itself
     returns as if the push succeeded. Every network call gets these
     callbacks, so ``push`` can fail on a refusal whatever the authentication.
+
+    They also refuse every redirect to another host: pygit2 hands the
+    callbacks the fetch or push options it built (a clone's fetch options
+    included) just before the call, and the setters below turn redirects to
+    another host off in them. libgit2 would otherwise send the credentials it
+    already holds to the host a redirect names, without asking the callbacks.
+    Each setter reads the setting back and refuses the call when it did not
+    take, and no credential is given in a call whose options never came, so a
+    pygit2 that drops either step refuses the call rather than losing the guard.
     """
 
     def __init__(self) -> None:
@@ -116,6 +259,48 @@ class _Callbacks(pygit2.RemoteCallbacks):
         # Step 1: pygit2's own setup, then an empty list of (reference, the remote's reason)
         super().__init__()
         self.refused: List[tuple] = []
+
+    @staticmethod
+    def _refuse_redirects(opts: Any) -> Any:
+        """Turn redirects to another host off in *opts*; raise GitError when the setting does not read back as off."""
+        # Step 1: the setting; options with no such field refuse the assignment, which the read-back reports
+        try:
+            opts.follow_redirects = _GIT_REMOTE_REDIRECT_NONE
+        except AttributeError:
+            pass
+
+        # Step 2: read back before the network call starts; a missing setting or another value is refused
+        if getattr(opts, 'follow_redirects', None) != _GIT_REMOTE_REDIRECT_NONE:
+            raise GitError(_REDIRECTS_NOT_REFUSED)
+        return opts
+
+    def _refuse_unguarded_call(self) -> None:
+        """Raise GitError unless this call's fetch or push options have redirects to another host turned off."""
+        # Step 1: the options pygit2 handed this call; none at all means the setters never ran
+        for opts in (self.fetch_options, self.push_options):
+            if opts is not None and getattr(opts, 'follow_redirects', None) == _GIT_REMOTE_REDIRECT_NONE:
+                return
+        raise GitError(_REDIRECTS_NOT_REFUSED)
+
+    @property
+    def fetch_options(self) -> Any:
+        """The fetch options pygit2 built for this call, or None before it builds them."""
+        return getattr(self, '_fetch_options', None)
+
+    @fetch_options.setter
+    def fetch_options(self, opts: Any) -> None:
+        """Keep the fetch options, with redirects to another host refused."""
+        self._fetch_options = self._refuse_redirects(opts)
+
+    @property
+    def push_options(self) -> Any:
+        """The push options pygit2 built for this call, or None before it builds them."""
+        return getattr(self, '_push_options', None)
+
+    @push_options.setter
+    def push_options(self, opts: Any) -> None:
+        """Keep the push options, with redirects to another host refused."""
+        self._push_options = self._refuse_redirects(opts)
 
     def push_update_reference(self, refname: str, message: Optional[str]) -> None:
         """Note a reference the remote refused; ``message`` is None for one it accepted."""
@@ -125,13 +310,14 @@ class _Callbacks(pygit2.RemoteCallbacks):
 
 
 class _TokenCallbacks(_Callbacks):
-    """HTTPS token / username+password credentials."""
+    """HTTPS token / username+password credentials, given only to the configured hosts."""
 
-    def __init__(self, username: str, token: str) -> None:
-        """Store HTTPS credentials."""
+    def __init__(self, username: str, token: str, hosts: frozenset) -> None:
+        """Store HTTPS credentials and the endpoints they may be given to."""
         super().__init__()
         self._username = username or 'git'
         self._token = token
+        self._hosts = hosts
 
     def credentials(
         self,
@@ -139,7 +325,9 @@ class _TokenCallbacks(_Callbacks):
         username_from_url: Optional[str],
         allowed_types: int,
     ) -> pygit2.UserPass:
-        """Return a UserPass credential object for libgit2."""
+        """Return a UserPass for libgit2; a URL on another host, or a call with redirects not turned off, is refused."""
+        _refuse_other_host(url, self._hosts)
+        self._refuse_unguarded_call()
         if not (allowed_types & _GIT_CREDENTIAL_USERPASS_PLAINTEXT):
             raise GitError(
                 'Server does not accept token/password authentication. Set authType="ssh" and configure sshKey instead.'
@@ -148,13 +336,14 @@ class _TokenCallbacks(_Callbacks):
 
 
 class _SshCallbacks(_Callbacks):
-    """SSH key credentials — key content written to a temp file."""
+    """SSH key credentials — key content written to a temp file, given only to the configured hosts."""
 
-    def __init__(self, key_content: str, passphrase: str) -> None:
-        """Store SSH key material; temp file is created lazily in credentials()."""
+    def __init__(self, key_content: str, passphrase: str, hosts: frozenset) -> None:
+        """Store SSH key material and the endpoints it may be given to; temp file is created lazily in credentials()."""
         super().__init__()
         self._key_content = key_content
         self._passphrase = passphrase
+        self._hosts = hosts
         self._tmp_path: Optional[str] = None
 
     def credentials(
@@ -163,7 +352,9 @@ class _SshCallbacks(_Callbacks):
         username_from_url: Optional[str],
         allowed_types: int,
     ) -> pygit2.Keypair:
-        """Write the SSH key to a temp file on first call and return a Keypair."""
+        """Write the key to a temp file on first call and return a Keypair; refused as the token is refused."""
+        _refuse_other_host(url, self._hosts)
+        self._refuse_unguarded_call()
         if not (allowed_types & _GIT_CREDENTIAL_SSH_KEY):
             raise GitError(
                 'Server does not accept SSH key authentication. '
@@ -205,10 +396,57 @@ class _SshCallbacks(_Callbacks):
 
 
 def scrub_credentials(exc: Exception) -> str:
-    """Scrub potential credentials from a libgit2 error message."""
-    # Redacts 'https://user:pass@host' to 'https://<redacted>@host'
-    # The [^/]+@ pattern matches up to the last @ before a path separator.
-    return re.sub(r'https?://[^/]+@', 'https://<redacted>@', str(exc))
+    """Scrub potential credentials from a libgit2 error message.
+
+    Redacts the user part of a URL of any scheme: ``ssh://user:pass@host``
+    becomes ``ssh://<redacted>@host``, as ``https://user:pass@host`` becomes
+    ``https://<redacted>@host``. The user part is everything after ``://`` up
+    to the last ``@`` before the next ``/``. One pass with ``str.find``, no
+    regular expression, so a remote's long message costs time in proportion
+    to its length.
+    """
+    # Step 1: each :// in turn; its authority ends at the next / (or the end of the text). That / can be the
+    # first of the next URL's ://, whose : is then the last character already copied, so the search for the
+    # next :// starts one character back
+    text = str(exc)
+    out: List[str] = []
+    done = 0
+    while (sep := text.find('://', max(done - 1, 0))) >= 0:
+        start = sep + 3
+        end = text.find('/', start)
+        end = len(text) if end < 0 else end
+
+        # Step 2: the user part, up to the authority's last @, is redacted; the scheme and host stay
+        at = text.rfind('@', start, end)
+        out.append(text[done:start])
+        out.append('<redacted>' + text[at:end] if at >= 0 else text[start:end])
+        done = end
+    out.append(text[done:])
+    return ''.join(out)
+
+
+def _in_git_dir(full: PurePath, workdir: PurePath) -> bool:
+    """Whether *full*, a resolved path inside *workdir*, is in the working tree's ``.git``, whatever its case.
+
+    The name is compared without case on every platform: on a filesystem that
+    ignores case (Windows and macOS by default) ``.GIT`` and ``.Git`` are the
+    same folder as ``.git``. Where both exist, the first part of the path is
+    also compared with ``.git`` as a file, which catches any other spelling
+    the filesystem takes for the same folder.
+    """
+    # Step 1: the first part of the path below the working tree, by name without case
+    parts = full.relative_to(workdir).parts
+    if not parts:
+        return False
+    if os.path.normcase(parts[0]).casefold() == '.git':
+        return True
+
+    # Step 2: the same folder under another spelling, where both exist
+    first, dotgit = workdir / parts[0], workdir / '.git'
+    try:
+        return os.path.exists(first) and os.path.exists(dotgit) and os.path.samefile(first, dotgit)
+    except OSError:
+        return False
 
 
 def _sig(repo: pygit2.Repository, name: str = '', email: str = '') -> pygit2.Signature:
@@ -290,6 +528,10 @@ class GitRepo:
         PEM-encoded SSH private key content for SSH auth.
     ssh_passphrase:
         Passphrase for the SSH key (may be empty).
+    credential_url:
+        The configured repository's remote URL; the credentials are given only
+        to its scheme, host and port, and to the remotes of a local repository
+        the wrapper opens.
 
     The gates are each call's: the destructive operations (force-push,
     force-deleting a branch) take ``safe_mode`` per call, and the node's
@@ -305,6 +547,7 @@ class GitRepo:
         token: str = '',
         ssh_key: str = '',
         ssh_passphrase: str = '',
+        credential_url: str = '',
     ) -> None:
         """Configure the wrapper and optionally open an existing local repository.
 
@@ -317,6 +560,9 @@ class GitRepo:
             token: Personal access token or password for HTTPS authentication.
             ssh_key: PEM-encoded SSH private key content.
             ssh_passphrase: Passphrase for the SSH private key (may be empty).
+            credential_url: The configured repository's remote URL, or empty;
+                the credentials are given only to its scheme, host and port,
+                and to the remotes of a local repository the wrapper opens.
         """
         self._repo_path = repo_path
         self._auth_type = auth_type.lower()
@@ -325,9 +571,11 @@ class GitRepo:
         self._ssh_key = ssh_key
         self._ssh_passphrase = ssh_passphrase
         self._repo: Optional[pygit2.Repository] = None
+        self._credential_hosts: Set[_Endpoint] = set(filter(None, [_endpoint(credential_url)]))
 
         if repo_path:
             self._repo = self._open(repo_path)
+            self._trust_remotes(self._repo)
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -341,12 +589,26 @@ class GitRepo:
         except pygit2.GitError as exc:
             raise GitError(f'Not a git repository: {path!r} — {exc}') from exc
 
+    def _trust_remotes(self, repo: pygit2.Repository) -> None:
+        """Add the hosts of an opened local repository's remotes to those the credentials are given to.
+
+        A local repository is opened only from the configuration, and no tool
+        changes its remotes, so they are the configuration's hosts.
+        """
+        # Step 1: each remote's fetch and push URL; a local or unparsed one names no host
+        for remote in repo.remotes:
+            for url in (remote.url, getattr(remote, 'push_url', None)):
+                endpoint = _endpoint(url)
+                if endpoint is not None:
+                    self._credential_hosts.add(endpoint)
+
     def open(self, path: str) -> None:
         """Open an existing local repository at *path* and bind it to this wrapper.
 
         Validates that *path* exists and is a directory before opening, then sets
         ``self._repo`` and ``self._repo_path``. Raises GitError on any failure
-        (missing path, not a directory, or not a git repository).
+        (missing path, not a directory, or not a git repository). The
+        repository's own remotes become hosts the credentials are given to.
         """
         p = Path(path)
         if not p.exists():
@@ -355,6 +617,7 @@ class GitRepo:
             raise GitError(f'repoPath {path!r} is not a directory')
         self._repo = self._open(path)
         self._repo_path = path
+        self._trust_remotes(self._repo)
 
     @contextmanager
     def _callbacks(self) -> Generator[_Callbacks, None, None]:
@@ -362,13 +625,15 @@ class GitRepo:
 
         With no authentication the plain callbacks still note refused
         references, and their credential call passes, as no callbacks would.
+        A token or a key is given only to the hosts the configuration names.
         """
-        # Step 1: the credentials the configuration names; none still gets the push check
+        # Step 1: the credentials the configuration names, for its hosts only; none still gets the push check
         cb: _Callbacks
+        hosts = frozenset(self._credential_hosts)
         if self._auth_type == 'token':
-            cb = _TokenCallbacks(self._username, self._token)
+            cb = _TokenCallbacks(self._username, self._token, hosts)
         elif self._auth_type == 'ssh':
-            cb = _SshCallbacks(self._ssh_key, self._ssh_passphrase)
+            cb = _SshCallbacks(self._ssh_key, self._ssh_passphrase, hosts)
         else:
             cb = _Callbacks()
 
@@ -432,11 +697,20 @@ class GitRepo:
                 raise GitError(f'Destination {path!r} exists and is not empty')
 
     def clone(self, url: str, path: str, branch: Optional[str] = None) -> Dict[str, Any]:
-        """Clone *url* into *path*; a remote with no commits yet gives an empty clone, with no SHA."""
-        # Step 1: the destination must be new or empty
+        """Clone *url* into *path*; a remote with no commits yet gives an empty clone, with no SHA.
+
+        A URL with a ``#``, or whose host part is not a plain host, is refused:
+        libgit2 reads the host part up to the first ``/`` and the host after its
+        last ``@``, where another parser can read a different host.
+        """
+        # Step 1: such a URL is refused before anything connects; the message does not repeat the URL
+        if _url_refused(url):
+            raise GitError(_URL_NOT_PLAIN)
+
+        # Step 2: the destination must be new or empty
         self._refuse_occupied(path)
 
-        # Step 2: the clone, with the configuration's credentials
+        # Step 3: the clone, with the configuration's credentials
         with self._callbacks() as cb:
             try:
                 kwargs: Dict[str, Any] = {'callbacks': cb}
@@ -446,11 +720,11 @@ class GitRepo:
             except pygit2.GitError as exc:
                 raise GitError(f'Clone failed: {scrub_credentials(exc)}') from exc
 
-        # Step 3: the wrapper works on it from now on, before anything else is read from it
+        # Step 4: the wrapper works on it from now on, before anything else is read from it
         self._repo = repo
         self._repo_path = path
 
-        # Step 4: an empty remote leaves HEAD unborn: its branch is the one HEAD names, and there is no commit
+        # Step 5: an empty remote leaves HEAD unborn: its branch is the one HEAD names, and there is no commit
         if repo.head_is_unborn:
             target = repo.lookup_reference('HEAD').target
             name = (
@@ -695,7 +969,7 @@ class GitRepo:
         if not full.is_relative_to(workdir):
             raise GitError(f'Path {path!r} escapes the repository working directory')
         # Prevent writes to .git directory
-        if full.is_relative_to(workdir / '.git'):
+        if _in_git_dir(full, workdir):
             raise GitError(f'Path {path!r} is inside the .git directory')
         full.parent.mkdir(parents=True, exist_ok=True)
         full.write_text(content, encoding='utf-8')
@@ -716,7 +990,7 @@ class GitRepo:
             if not full.is_relative_to(workdir):
                 raise GitError(f'Path {p!r} escapes the repository working directory')
             # Prevent staging files inside .git directory
-            if full.is_relative_to(workdir / '.git'):
+            if _in_git_dir(full, workdir):
                 raise GitError(f'Path {p!r} is inside the .git directory')
             if not full.exists():
                 # Deleted file — remove from index

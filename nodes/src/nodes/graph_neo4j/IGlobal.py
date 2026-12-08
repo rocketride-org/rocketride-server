@@ -49,6 +49,7 @@ import neo4j
 from neo4j.exceptions import Neo4jError, ServiceUnavailable
 
 from rocketlib import error, warning
+from ai.common.egress_chat import sanitize_provider_message
 
 from ai.common.graph import GraphGlobalBase, is_cypher_safe, max_execute_rows, strip_cypher_literals
 
@@ -62,6 +63,12 @@ _AUTO_COMMIT_ONLY = re.compile(
     r'\}\s*IN\s+(?:(?:\S+\s+)?CONCURRENT\s+)?TRANSACTIONS\b|\bUSING\s+PERIODIC\s+COMMIT\b',
     re.IGNORECASE,
 )
+
+
+def _failure_kind(e: BaseException) -> str:
+    """Name a driver failure by its type and Neo4j's status code (``Neo.ClientError...``), never by its text."""
+    code = getattr(e, 'code', None) if isinstance(e, Neo4jError) else None
+    return f'{type(e).__name__} ({code})' if code else type(e).__name__
 
 
 class IGlobal(GraphGlobalBase):
@@ -120,7 +127,7 @@ class IGlobal(GraphGlobalBase):
             with self.driver.session(database=self.database) as session:
                 session.run('RETURN 1').consume()
         except (ServiceUnavailable, Neo4jError) as e:
-            error(f'Neo4J connection failed: {e}')
+            error(f'Neo4J connection failed: {type(e).__name__}')
             raise
 
     def _close_driver(self) -> None:
@@ -143,13 +150,13 @@ class IGlobal(GraphGlobalBase):
             with tmp_driver.session(database=database) as session:
                 session.run('RETURN 1').consume()
         except neo4j.exceptions.AuthError as e:
-            warning(f'Authentication failed: {e}')
+            warning(f'Authentication failed: {sanitize_provider_message(str(e))}')
         except ServiceUnavailable as e:
-            warning(f'Could not connect to Neo4J at {uri}: {e}')
+            warning(f"Could not connect to Neo4J at the node's URI: {sanitize_provider_message(str(e))}")
         except Neo4jError as e:
-            warning(str(e.message or e))
+            warning(sanitize_provider_message(str(e.message or e)))
         except Exception as e:
-            warning(str(e))
+            warning(sanitize_provider_message(str(e)))
         finally:
             if tmp_driver is not None:
                 try:
@@ -259,7 +266,7 @@ class IGlobal(GraphGlobalBase):
                 schema['nodes'] = self._reflect_nodes(session)
                 schema['relationships'] = self._reflect_relationships(session)
         except Exception as e:
-            warning(f'Neo4J schema reflection failed: {e}')
+            warning(f'Neo4J schema reflection failed: {_failure_kind(e)}')
 
         return schema
 

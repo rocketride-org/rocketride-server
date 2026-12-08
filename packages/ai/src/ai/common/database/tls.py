@@ -149,6 +149,41 @@ def libpq_hosts(host: str, port: Any) -> Dict[str, str]:
     return {'host': ','.join(hosts), 'port': ','.join(ports)}
 
 
+def _root_certificates(fields: Mapping[str, Any], mode: str) -> str:
+    """
+    The text libpq reads as its root certificate file, or '' for none.
+
+    libpq trusts that file INSTEAD of any other roots (what ``sslrootcert``
+    means), so a connection that names a root certificate is pinned to it.
+    It stays pinned: its file holds the server's outbound CA and that
+    certificate, never the public roots it did not accept before
+    (:func:`ai.common.utils.outbound.roots_pem`, ``public=False``), in every
+    mode, as before (``require`` with one checks the certificate, as
+    ``verify-ca`` does). With none of its own, the server's CA gives a file
+    of the usual roots (certifi's) and that CA, to ``verify-ca`` and
+    ``verify-full`` only: libpq reads a root file under ``require`` as a
+    request to check the certificate, so a server CA must not turn a
+    ``require`` connection to a self-signed database into one that refuses it.
+
+    Args:
+        fields: The fetched credential's fields, by their short names.
+        mode: The sslmode in effect.
+
+    Returns:
+        The PEM text, or '' for no file.
+    """
+    # deferred: the outbound setting is read from the engine's launch line
+    from ai.common.utils.outbound import current, roots_pem
+
+    own = str(fields.get('sslrootcert') or '').strip()
+    if own:
+        return roots_pem(extra_pem=own, public=False)
+    operator = current()
+    if mode in ('verify-ca', 'verify-full') and operator is not None and operator.ca_pem:
+        return roots_pem()
+    return ''
+
+
 def libpq_connect_args(fields: Mapping[str, Any], write_pem: Callable[[str], str]) -> Dict[str, Any]:
     """
     The libpq arguments a connection's TLS and session fields ask for.
@@ -162,7 +197,9 @@ def libpq_connect_args(fields: Mapping[str, Any], write_pem: Callable[[str], str
     password file and Kerberos credentials from the engine's own environment
     when a login gives it none, which would be the engine's identity and not
     the caller's. A root certificate, a client certificate and a key the
-    connection holds are written to files through ``write_pem``, and each one
+    connection holds are written to files through ``write_pem`` (the root
+    certificate with the server's outbound CA beside it, :func:`_root_certificates`),
+    and each one
     it does not hold is pointed at a file that is never there
     (:func:`_no_file`), against ``PGSSLROOTCERT``, ``PGSSLCERT``,
     ``PGSSLKEY`` and, for the revocation list the form has no field for,
@@ -199,7 +236,9 @@ def libpq_connect_args(fields: Mapping[str, Any], write_pem: Callable[[str], str
         # The session's options are the connection's, never PGOPTIONS
         'options': fields.get('options') or '',
     }
-    for name in ('sslrootcert', 'sslcert', 'sslkey'):
+    roots = _root_certificates(fields, args['sslmode'])
+    args['sslrootcert'] = write_pem(roots) if roots else NO_FILE
+    for name in ('sslcert', 'sslkey'):
         args[name] = write_pem(str(fields[name])) if fields.get(name) else NO_FILE
     if args['sslcert'] == NO_FILE and _libpq_takes_sslcertmode():
         # Said outright where libpq takes it: this connection sends no client certificate
