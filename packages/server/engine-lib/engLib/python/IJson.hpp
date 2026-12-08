@@ -35,6 +35,30 @@ py::object getPythonValue(const json::Value &val) noexcept(false);
 void setJsonValue(json::Value &target, const py::object &value) noexcept(false);
 
 //-------------------------------------------------------------------------
+/// @details
+///     Builds an OWNING, snapshot-marked IJson from a value, for handing a
+///     CHILD of a snapshot to Python.
+///
+///     getPythonValue hands back a non-owning IJson for a container: one
+///     that holds a raw pointer into whatever storage the value sits in
+///     (IJson(const json::Value &) keeps the address, it does not copy).
+///     That is right for a live view, where the storage is the engine's own
+///     and outlives the read. It is wrong for a child of a SNAPSHOT: the
+///     snapshot owns its value, so a child pointing into it dies with it,
+///     and `handle.jobConfig["nested"]` - where the snapshot is a temporary
+///     - leaves the child pointing at freed memory the moment the
+///     expression ends, while the loader is still perfectly live.
+///
+///     So a snapshot's container child is itself a snapshot: its own copy,
+///     refusing writes for the same reason its parent does. Scalars are
+///     already copied by value and need none of this.
+///
+///     Declared here, ahead of both classes, because the iterator needs it
+///     as much as the accessors do
+//-------------------------------------------------------------------------
+py::object snapshotChild(const json::Value &val) noexcept(false);
+
+//-------------------------------------------------------------------------
 /// Json interator
 ///     Iterator returned from the iter() function in IJson. This is used
 ///     so python can use
@@ -54,9 +78,15 @@ public:
     ///     Constructs the iterator given the beginning, ending and
     ///     the underlying value
     //-------------------------------------------------------------
+    /// @param snapshot true when the value being iterated is a snapshot, so
+    ///		a container item must be handed out as its own copy. The
+    ///		iterator holds a REFERENCE to the value, and __iter__ keeps the
+    ///		value alive for as long as the iterator lives - but not for as
+    ///		long as an ITEM taken out of the loop lives, which is the hole
+    ///		this closes
     IJsonIterator(json::Value::iterator begin, json::Value::iterator end,
-                  json::Value &value)
-        : current(begin), end(end), m_value(value) {}
+                  json::Value &value, bool snapshot = false)
+        : current(begin), end(end), m_value(value), m_snapshot(snapshot) {}
 
     //-------------------------------------------------------------
     /// @details
@@ -69,8 +99,14 @@ public:
 
         // If the item is an array, get the item at that index
         if (m_value.isArray()) {
-            // Return it as a python value
-            py::object result = getPythonValue(*current);
+            // Return it as a python value. A container item of a snapshot
+            // owns its own copy; object iteration below yields KEYS, which
+            // are strings and carry nothing to dangle
+            py::object result =
+                m_snapshot
+                        && ((*current).isObject() || (*current).isArray())
+                    ? snapshotChild(*current)
+                    : getPythonValue(*current);
 
             // Advance it and return
             ++current;
@@ -100,6 +136,12 @@ private:
     ///     iteration - array or object
     //-------------------------------------------------------------
     json::Value &m_value;
+
+    //-------------------------------------------------------------
+    /// @details
+    ///     True when the value being iterated is a snapshot
+    //-------------------------------------------------------------
+    bool m_snapshot = false;
 };
 
 //-------------------------------------------------------------------------
@@ -171,6 +213,23 @@ private:
             "it would be lost. Write through the object that owns it, or take "
             "toDict() and keep the dictionary you get back");
     }
+
+    //-------------------------------------------------------------
+    /// @details
+    ///     Hands a CHILD of this value to Python. A container child of a
+    ///     snapshot owns its own copy and is a snapshot itself; everything
+    ///     else is handed over exactly as it always was. Every accessor
+    ///     that returns a child goes through here, so the invariant has one
+    ///     place rather than six
+    //-------------------------------------------------------------
+    py::object childValue(const json::Value &val) {
+        if (m_snapshot && (val.isObject() || val.isArray()))
+            return snapshotChild(val);
+        return getPythonValue(val);
+    }
+
+    /// snapshotChild builds one of these and marks it, so it needs the mark
+    friend py::object snapshotChild(const json::Value &val) noexcept(false);
 
 public:
     //-------------------------------------------------------------
@@ -314,7 +373,7 @@ public:
         // Enumerate all the keys and get their values
         for (auto it = keys.begin(); it != keys.end(); ++it) {
             const std::string key = *it;
-            const py::object value = getPythonValue((*m_pjson)[key]);
+            const py::object value = childValue((*m_pjson)[key]);
 
             // Add each (key, value) tuple to the list
             values.append(value);
@@ -346,7 +405,7 @@ public:
         // Walk the keys, get the values
         for (auto it = keys.begin(); it != keys.end(); ++it) {
             const std::string key = *it;
-            const py::object value = getPythonValue((*m_pjson)[key]);
+            const py::object value = childValue((*m_pjson)[key]);
 
             // Add each (key, value) tuple to the list
             keyValuePairs.append(py::make_tuple(py::str(key), value));
@@ -389,7 +448,7 @@ public:
         auto &val = (*m_pjson)[key];
 
         // Return it
-        return getPythonValue(val);
+        return childValue(val);
     }
 
     //-------------------------------------------------------------
@@ -454,10 +513,13 @@ public:
     IJsonIterator iter() {
         // If is not an object or array, return an empty iterator
         if (!m_pjson->isObject() && !m_pjson->isArray())
-            return IJsonIterator(m_pjson->end(), m_pjson->end(), *m_pjson);
+            return IJsonIterator(m_pjson->end(), m_pjson->end(), *m_pjson,
+                                 m_snapshot);
 
-        // Return an iterator
-        return IJsonIterator(m_pjson->begin(), m_pjson->end(), *m_pjson);
+        // Return an iterator. It carries the mark, so a container item of a
+        // snapshot is handed out as its own copy here too
+        return IJsonIterator(m_pjson->begin(), m_pjson->end(), *m_pjson,
+                             m_snapshot);
     }
 
     //-------------------------------------------------------------
@@ -581,7 +643,7 @@ public:
             auto &val = (*m_pjson)[itemKey];
 
             // Return it
-            return getPythonValue(val);
+            return childValue(val);
         }
 
         // If this is an array
@@ -597,7 +659,7 @@ public:
             auto &val = (*m_pjson)[itemIndex];
 
             // Return it as a python value
-            return getPythonValue(val);
+            return childValue(val);
         }
 
         throw std::invalid_argument("Value must be an object or an array");
@@ -795,7 +857,7 @@ public:
 
                 // Get the value from the JSON object
                 auto &val = (*m_pjson)[tKey];
-                return getPythonValue(val);
+                return childValue(val);
             }
         }
 
@@ -806,7 +868,7 @@ public:
 
             // Get the value from the JSON object
             auto &val = (*m_pjson)[index];
-            return getPythonValue(val);
+            return childValue(val);
         }
 
         // Raise a KeyError if the attribute is not found

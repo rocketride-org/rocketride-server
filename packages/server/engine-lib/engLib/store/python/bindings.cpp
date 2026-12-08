@@ -2303,12 +2303,14 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                  // refuses with a sentence naming what to do instead -
                  // write through the object that owns it, or keep what
                  // toDict() hands back
-                 if (py::isinstance<IJson>(member)) {
-                     py::object copy = member.attr("__class__")(
-                         member.attr("toDict")());
-                     copy.cast<IJson &>().m_snapshot = true;
-                     return copy;
-                 }
+                 //
+                 // snapshotChild does exactly this, and a CHILD of a
+                 // snapshot needs the same treatment for the same reason,
+                 // so the root is built by the same function rather than
+                 // by a second copy of the reasoning here
+                 if (py::isinstance<IJson>(member))
+                     return engine::python::snapshotChild(
+                         *member.cast<IJson &>().getJsonValue());
 
                  if (!py::isinstance<py::function>(member)) return member;
 

@@ -26,6 +26,30 @@ namespace py = pybind11;
 
 //-------------------------------------------------------------
 /// @details
+///     Builds an owning, snapshot-marked IJson for a CHILD of a snapshot.
+///     See the declaration in IJson.hpp for why a child needs one.
+///
+///     Built through the class's own Python constructor from a plain Python
+///     value, which is the one constructor that owns what it holds. It is
+///     done this way rather than with py::cast of a C++ temporary because
+///     IJson's copy constructor keeps the SAME raw pointer - casting a
+///     temporary would leave the new instance pointing into the dead
+///     temporary, which is the exact fault being fixed.
+///
+///     toDictRecurse is used rather than toDict so an ARRAY child comes
+///     back as a list: toDict declares py::dict and would have to convert
+//-------------------------------------------------------------
+py::object snapshotChild(const json::Value &val) noexcept(false) {
+    IJson source(val);
+    const py::object asPython = source.toDictRecurse(source.getJsonValue());
+
+    py::object copy = py::type::of<IJson>()(asPython);
+    copy.cast<IJson &>().m_snapshot = true;
+    return copy;
+}
+
+//-------------------------------------------------------------
+/// @details
 ///     This will take a json::Value and return the correct
 ///     python value from it
 //-------------------------------------------------------------

@@ -249,3 +249,90 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
 
     loader.endLoad();
 }
+
+//-----------------------------------------------------------------------------
+// A CHILD OF A SNAPSHOT IS A SNAPSHOT, NOT A POINTER INTO ONE.
+//
+// getPythonValue hands back a NON-OWNING IJson for a container: IJson(const
+// json::Value &) keeps the address and does not copy. That is right for a
+// live view, whose storage is the engine's own, and wrong for a child of a
+// snapshot, which owns its value - so the child died with its parent. In
+//
+//     handle.jobConfig["nested"]
+//
+// the parent is a TEMPORARY, so the child pointed at freed memory the moment
+// the expression ended, with the loader still perfectly live. Before the
+// snapshot existed the nested view pointed into the endpoint's own config and
+// stayed valid while the endpoint did, so this was a fault the snapshot
+// introduced.
+//
+// Each assertion below is deterministic: none of them reads freed memory and
+// then hopes the result looks wrong. The copy is proved by changing the
+// endpoint's own config while it is ALIVE and showing the held child cannot
+// see it - the same trick the case above uses, for the same reason.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
+    engine::python::LockPython lock;
+    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+
+    ILoader loader;
+    loader.beginLoad(pipes);
+    REQUIRE(loader.endpoint());
+
+    // A nested object and an array of objects to read children out of
+    auto &jobConfig = loader.endpoint()->config.jobConfig;
+    jobConfig["nested"]["inner"] = "first";
+    jobConfig["list"][0]["inner"] = "first";
+
+    py::object handle = py::cast(LoaderHandle{loader.handle()});
+
+    // A child taken in its own expression, exactly the shape that dangled:
+    // the parent snapshot is a temporary and is gone by the next line
+    py::object child = handle.attr("jobConfig").attr("__getitem__")("nested");
+
+    // It OWNS its value, so a change to the endpoint underneath it is
+    // invisible to it. The positive control first, so the case cannot pass
+    // because the mutation silently did nothing
+    jobConfig["nested"]["inner"] = "second";
+    REQUIRE(py::cast<std::string>(
+                py::str(handle.attr("jobConfig")
+                            .attr("__getitem__")("nested")
+                            .attr("__getitem__")("inner")))
+            == "second");
+    REQUIRE(py::cast<std::string>(py::str(child.attr("__getitem__")("inner")))
+            == "first");
+
+    // And the mark travels with it: a write to a child would be lost just as
+    // surely as a write to its parent, so it is refused in the same sentence
+    try {
+        child.attr("__setitem__")("inner", "third");
+        FAIL("a write to a child of a snapshot must be refused");
+    } catch (const py::error_already_set &raised) {
+        const std::string said = py::str(raised.value());
+        REQUIRE(said.find("snapshot") != std::string::npos);
+        REQUIRE(said.find("toDict") != std::string::npos);
+    }
+
+    // Nothing reached the endpoint through the attempt
+    REQUIRE(jobConfig["nested"]["inner"].asString() == "second");
+
+    // An item taken out of an ITERATION is a snapshot as well. __iter__ keeps
+    // the value alive while the ITERATOR lives, which says nothing about an
+    // item kept past the loop - so the item owns its own copy too
+    py::object kept;
+    for (auto item : handle.attr("jobConfig").attr("__getitem__")("list"))
+        kept = py::reinterpret_borrow<py::object>(item);
+    REQUIRE(kept);
+    REQUIRE_THROWS(kept.attr("__setitem__")("inner", "third"));
+
+    // The negative control: a child of a LIVE view is writable, and the write
+    // REACHES the endpoint. Without this, marking every child everywhere
+    // would pass each assertion above and break every node that writes
+    // through its own config
+    py::object liveChild =
+        py::cast(IJson(&jobConfig)).attr("__getitem__")("nested");
+    liveChild.attr("__setitem__")("inner", "fourth");
+    REQUIRE(jobConfig["nested"]["inner"].asString() == "fourth");
+
+    loader.endLoad();
+}
