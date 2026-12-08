@@ -94,41 +94,26 @@ TEST_CASE("store::filesys::scan::links") {
         return result;
     };
 
-#ifdef ROCKETRIDE_PLAT_MAC
-    // macOS skips a link to a directory, as Windows does by default
+    // Linux and macOS both skip a link to a directory, as Windows does by
+    // default
     const std::vector<Text> expected = {"f1.txt", "flink", "sub/f2.txt"};
-#else
-    // Linux lists a link to a directory as one object and does not walk it
-    const std::vector<Text> expected = {"f1.txt", "flink", "out", "sub/f2.txt",
-                                        "sub/up"};
-#endif
 
     // The root reached directly, and through a link to it, which is what an
     // include such as "<link>/*" scans
     for (const auto &start : {root, rootLink}) {
         const auto result = walk(start);
 
-        // On every platform: the walk ends well within its bound, each file
-        // and the link to a file are there once, and nothing is listed
-        // through a link to a directory
+        // The walk ends well within its bound, each file and the link to a
+        // file are there once, and neither a link to a directory nor
+        // anything under one is listed
         CHECK(result.containers < maxContainers);
-        for (const auto name : {"f1.txt", "flink", "sub/f2.txt"})
-            CHECK(std::count(result.objects.begin(), result.objects.end(),
-                             Text{name}) == 1);
-        for (const auto &name : result.objects) {
-            INFO(name);
-            CHECK_FALSE(name.startsWith("out/"));
-            CHECK_FALSE(name.startsWith("sub/up/"));
-        }
-
         CHECK(result.objects == expected);
     }
 
     // An include with no wildcard, such as "<base>/root-link", starts the
     // scan at the parent folder, so the selected link arrives as an entry
-    // like any other. On macOS it is skipped and nothing under it is listed;
-    // Linux lists it as one object and does not walk it. To scan through such
-    // a link, select the real folder or "<link>/*"
+    // like any other: it is skipped and nothing under it is listed. To scan
+    // through such a link, select the real folder or "<link>/*"
     {
         const auto result = walk(base);
         CHECK(result.containers < maxContainers);
@@ -137,11 +122,7 @@ TEST_CASE("store::filesys::scan::links") {
         for (const auto &name : result.objects)
             if (name == "root-link" || name.startsWith("root-link/"))
                 fromLink.push_back(name);
-#ifdef ROCKETRIDE_PLAT_MAC
         CHECK(fromLink.empty());
-#else
-        CHECK(fromLink == std::vector<Text>{"root-link"});
-#endif
     }
 #endif
 }

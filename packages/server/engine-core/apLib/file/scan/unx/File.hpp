@@ -23,6 +23,7 @@
 
 #pragma once
 #include <dirent.h>
+#include <sys/stat.h>
 namespace ap::file::scan {
 
 // A low level representation of a DIR used for
@@ -69,19 +70,17 @@ struct File final {
                 continue;
             name = ent->d_name;
             ASSERT(name);
+            // A link to a directory is never returned, on Linux and on macOS
+            // alike. file::stat below cannot decide this for both: it reads
+            // the link itself on Linux and what the link points to on macOS,
+            // where such a link then looked like the directory and a
+            // recursive scan walked through it, round a loop back up the tree
+            // or out of it. So the entry is asked here, the same way on both
+            if ((ent->d_type == DT_LNK || ent->d_type == DT_UNKNOWN) &&
+                isDirLink(pathOf(name)))
+                continue;
             auto info = stat(pathOf(name));
             if (!info) continue;
-#ifdef ROCKETRIDE_PLAT_MAC
-            // On macOS stat follows links, so a link to a directory looks
-            // like the directory and a recursive scan walks through it, round
-            // a loop back up the tree or out of it. Mark such a link as a
-            // link, so a caller that skips links to directories can tell
-            if (info->isDir) {
-                PlatStatInfoEx linkInfo;
-                if (::lstat(pathOf(name).plat(), &linkInfo)) continue;
-                if (S_ISLNK(linkInfo.st_mode)) info->isLink = true;
-            }
-#endif
             if (m_dirOnly && !info->isDir) continue;
             entry = _mv(*info);
             return {};
@@ -109,6 +108,14 @@ struct File final {
     }
 
 private:
+    // True if the path is a symbolic link that points to a directory. A
+    // link that points nowhere, or to anything else, is not one
+    static bool isDirLink(const PathType &path) noexcept {
+        struct ::stat own, target;
+        return !::lstat(path.plat(), &own) && S_ISLNK(own.st_mode) &&
+               !::stat(path.plat(), &target) && S_ISDIR(target.st_mode);
+    }
+
     PathType m_path;
     PathType m_parentPath;
     DIR *m_dir = nullptr;
