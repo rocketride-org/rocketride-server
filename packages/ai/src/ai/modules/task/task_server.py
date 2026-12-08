@@ -5552,7 +5552,8 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_ENGINE_UNAVAILABLE when, once the barrier lifted,
-                the control is removed, restarted or its engine stopped by an operator.
+                the control is removed, restarted or its engine stopped by an operator;
+                TASK_STOPPED when a stop is ending the control.
         """
         # Step 1: the pipeline the control was chosen on is kept; whatever holds the barrier goes first, and no await
         # separates the wait from setting this submit's own, so these run one at a time
@@ -5574,8 +5575,10 @@ class TaskServer(DAPBase):
                 engineKey=control.spec_engine_key,
             )
 
-        # Step 1b: an operator who stopped its engine meanwhile marked it: refused once, as a restart is
+        # Step 1b: an operator who stopped its engine meanwhile marked it: refused once, as a restart is; and one a
+        # stop is ending is refused as a restart is, its values never moving it onto an engine that stop never stops
         self._check_engine_available(control)
+        self._refuse_stopping(control)
 
         # Step 2: the values go on the control under the barrier, and a move is
         # told before the barrier lifts
@@ -6503,7 +6506,8 @@ class TaskServer(DAPBase):
                 its body is the app's version's, R252), or the deployment the control
                 resolved through was revoked (engine_unavailable,
                 ``reason='unpublished'``) or a team or org of its run was
-                deleted (``reason='deleted'``).
+                deleted (``reason='deleted'``), or a stop is ending the control
+                (TASK_STOPPED).
         """
         try:
             args = request.get('arguments', {})
@@ -6642,6 +6646,9 @@ class TaskServer(DAPBase):
             # hold
             if self._task_control.get(control.key) is not control:
                 raise PermissionError('Access denied: not your control, or it no longer exists')
+            # One a stop is ending (a terminate, an idle expiry) is refused: the
+            # restart would move it onto an engine that stop never stops
+            self._refuse_stopping(control)
             revoked = self._revoked_after(control, control.registered_at)
             if revoked is not None:
                 self._unregister_control(control, keep_hold=True)
@@ -6682,9 +6689,11 @@ class TaskServer(DAPBase):
                 moved = await self._apply_spec(control, candidate, shape)
 
                 # Step 6: what belongs to the control and to neither key, refused as above when a terminate landed
-                # while the apply settled its drains; an omitted setting keeps the control's value as it is now
+                # while the apply settled its drains (or is still ending the control); an omitted setting keeps the
+                # control's value as it is now
                 if self._task_control.get(control.key) is not control:
                     raise PermissionError('Access denied: not your control, or it no longer exists')
+                self._refuse_stopping(control)
                 ttl = candidate.ttl if takes_ttl else control.ttl
                 trace_level = (
                     control.trace_level if ignored is not None else args.get('pipelineTraceLevel', control.trace_level)
@@ -6727,74 +6736,123 @@ class TaskServer(DAPBase):
             self.debug_message(f'Failed to restart task: {str(e)}')
             raise
 
-    async def stop_task(self, key: str, reason: str = 'user'):
+    @staticmethod
+    def _refuse_stopping(control: TaskControl) -> None:
+        """
+        Refuse a restart, or a submit's values, on a control a stop is ending.
+
+        Either could move the control onto a new engine (the next request
+        starts it), which the stop, holding the engine it captured, never
+        stops: the stop would report the task ended while it runs on.
+
+        Raises:
+            TaskError: TASK_STOPPED while ``control.stopping`` is set.
+        """
+        if control.stopping:
+            raise TaskError(
+                TaskError.STOPPED,
+                f'Task "{control.id}" is stopping and cannot be restarted or given other values; '
+                'start it again once it has stopped',
+                address=control.address,
+            )
+
+    async def stop_task(self, key: str, reason: str = 'user') -> bool:
         """
         Terminate a control: release its hold, stopping the engine if it was the last.
 
         ``terminate`` is a release (plan 7.2): an engine other controls hold
         keeps serving them and only this control goes. When this was the last
         hold the engine stops at once: there is no linger. A dormant control
-        (its engine already stopped on its inactivity timer) just goes.
+        (its engine already stopped on its inactivity timer) just goes. The
+        idle expiry (reason ``'ttl'``) comes through here too.
+
+        The control is marked stopping (``TaskControl.stopping``) before the
+        first await, so a restart or a submit's values arriving while the stop
+        runs is refused and cannot move the control onto a new engine. The
+        stop waits on the engine it captured and stopped, never on whatever
+        the control holds afterwards.
 
         Args:
             key (str): The control's registry key (resolved by the caller
                 under the request's account)
             reason (str): Why the task stops ('user', 'ttl', ...)
 
-        Termination Logic:
-        - Only EXECUTE type tasks are terminated by stop requests
-        - ATTACH type tasks are not terminated (clients can detach safely)
-        - Graceful error handling for non-existent or already-stopped tasks
-        - Always returns success to client regardless of actual termination result
+        Returns:
+            False when a @spec run's engine did not finish its teardown within
+            ``CONST_TEARDOWN_WAIT_TIMEOUT``: it was told to stop, and the
+            control is left, still marked stopping, to the cleanup pass. True
+            otherwise: the stop finished, or there was nothing to stop.
 
         Error Handling:
+        - Only EXECUTE type tasks are terminated (every start is)
         - Missing tasks are handled gracefully (may have been auto-cleaned up)
-        - Authentication failures are ignored for stop requests
-        - Task termination errors are logged but don't propagate to client
+        - Other termination errors are logged and not propagated
         """
         try:
             # Locate the task by its key (ownership was validated by the caller)
             control = self.control_by_key(key)
+        except Exception as e:
+            # Gone already (removed, or cleaned up): nothing is left to stop
+            self.debug_message(f'Task stop request handled (may have been already stopped): {e}')
+            return True
 
-            # Only terminate tasks started by execute (every start is)
-            if control.launch_type == LAUNCH_TYPE.EXECUTE:
-                engine = control.task
+        # Only terminate tasks started by execute (every start is)
+        if control.launch_type != LAUNCH_TYPE.EXECUTE:
+            return True
 
-                # Other controls hold the engine (it keeps serving them), or
-                # the engine already stopped: the control goes, that is all
-                if self._shares_engine(control) or control.dormant:
-                    await self.remove_task(control.key, reason=reason)
-                    self.debug_message(f'Task "{control.id}" released its engine (reason: {reason})')
-                    return
+        # Marked before the first await: a restart or a submit's values landing
+        # while this stop runs is refused (_refuse_stopping)
+        control.stopping += 1
+        left_to_cleanup = False
+        try:
+            # The engine this stop ends, captured once: everything below acts on it
+            engine = control.task
 
-                # The last hold: the engine stops with it, at once
-                self._drop_engine(engine)
-                await engine.stop_task(reason)
-                self.debug_message(f'Task "{control.id}" stopped on request (reason: {reason})')
+            # Other controls hold the engine (it keeps serving them), or
+            # the engine already stopped: the control goes, that is all
+            if self._shares_engine(control) or control.dormant:
+                await self.remove_task(control.key, reason=reason)
+                self.debug_message(f'Task "{control.id}" released its engine (reason: {reason})')
+                return True
 
-                # A @spec control ends with its run: no grace window and no
-                # reaper (plan 7.1). Wait for the teardown first, because the
-                # final status, the terminal events and the run-log close are
-                # delivered through the registered control. A new run started
-                # under the same key meanwhile is not this control's to remove.
-                # The wait is bounded: a stalled terminal-event forward must not
-                # hold this caller (the ttl monitor stops tasks serially); on a
-                # timeout the control is left to the cleanup pass instead.
-                if control.run_kind == 'dev':
-                    try:
-                        await asyncio.wait_for(control.task.wait_terminated(), timeout=CONST_TEARDOWN_WAIT_TIMEOUT)
-                    except asyncio.TimeoutError:
-                        self.debug_message(
-                            f'Task "{control.id}" teardown exceeded {CONST_TEARDOWN_WAIT_TIMEOUT}s; left to cleanup'
-                        )
-                        return
-                    # The engine stopped above: the removal only drops the control
-                    if self._task_control.get(control.key) is control:
-                        await self.remove_task(control.key)
+            # The last hold: the engine stops with it, at once
+            self._drop_engine(engine)
+            await engine.stop_task(reason)
+            self.debug_message(f'Task "{control.id}" stopped on request (reason: {reason})')
+
+            # A @spec control ends with its run: no grace window and no
+            # reaper (plan 7.1). Wait for the teardown of the engine stopped
+            # above, never one read off the control again, because the
+            # final status, the terminal events and the run-log close are
+            # delivered through the registered control. A new run started
+            # under the same key meanwhile is not this control's to remove.
+            # The wait is bounded: a stalled terminal-event forward must not
+            # hold this caller (the ttl monitor stops tasks serially); on a
+            # timeout the control is left to the cleanup pass instead, and
+            # the stop says it did not finish.
+            if control.run_kind == 'dev':
+                try:
+                    await asyncio.wait_for(engine.wait_terminated(), timeout=CONST_TEARDOWN_WAIT_TIMEOUT)
+                except asyncio.TimeoutError:
+                    self.debug_message(
+                        f'Task "{control.id}" teardown exceeded {CONST_TEARDOWN_WAIT_TIMEOUT}s; left to cleanup'
+                    )
+                    left_to_cleanup = True
+                    return False
+                # The engine stopped above: the removal only drops the control
+                if self._task_control.get(control.key) is control:
+                    await self.remove_task(control.key)
+            return True
 
         except Exception as e:
             # Log but ignore errors - task may already be stopped or removed
             self.debug_message(f'Task stop request handled (may have been already stopped): {e}')
+            return True
+
+        finally:
+            # A control left to the cleanup pass stays marked: it is still ending
+            if not left_to_cleanup:
+                control.stopping -= 1
 
     def get_connection_count(self) -> int:
         """
