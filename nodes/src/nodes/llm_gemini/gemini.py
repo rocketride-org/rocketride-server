@@ -33,6 +33,14 @@ from ai.common.chat import ChatBase
 from ai.common.llm_adapter import debug_usage_failure, report_llm_tokens
 from google import genai
 
+#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere,
+#: and the SDK's HTTP clients read no proxy, CA bundle or .netrc from it either
+HTTP_OPTIONS = {
+    'base_url': 'https://generativelanguage.googleapis.com/',
+    'client_args': {'trust_env': False, 'verify': True},
+    'async_client_args': {'trust_env': False, 'verify': True},
+}
+
 
 def _report_gemini_usage(response: Any, model: str, provider: str = 'gemini') -> None:
     """Report a ``generate_content`` response's usage on the four token counters.
@@ -96,7 +104,7 @@ class Chat(ChatBase):
         """
         super().__init__(provider, connConfig, bag)
 
-        self._client = genai.Client(api_key=apikey, vertexai=False)
+        self._client = genai.Client(api_key=apikey, vertexai=False, http_options=HTTP_OPTIONS)
 
     def close(self) -> None:
         """Close the google-genai client the chat opened."""

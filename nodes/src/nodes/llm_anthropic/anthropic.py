@@ -44,6 +44,9 @@ from ai.common.llm_native_stream import (
 from ai.common.utils import parse_bool
 from langchain_anthropic import ChatAnthropic
 
+#: The Anthropic API, named here so the engine's environment (ANTHROPIC_API_URL, ANTHROPIC_BASE_URL) cannot send the key elsewhere
+ANTHROPIC_API = 'https://api.anthropic.com'
+
 
 def _estimate_token_ids(text: str) -> list:
     """Estimate token ids at ~4 chars/token."""
@@ -96,6 +99,7 @@ class Chat(ChatBase):
         self._llm = _ChatAnthropic(
             model=UNBOUND_MODEL,
             api_key=apikey,
+            base_url=ANTHROPIC_API,
             custom_get_token_ids=_estimate_token_ids,
             http_client=self._http_client,
             anthropic_proxy=None,

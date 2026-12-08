@@ -45,6 +45,7 @@ from ai.common.chat import ChatBase
 from ai.common.llm_adapter import report_llm_tokens
 from ai.common.validation import validate_prompt
 
+import httpx
 from mistralai.client import Mistral
 
 
@@ -88,15 +89,21 @@ class Chat(ChatBase):
         # Init the base
         super().__init__(provider, connConfig, bag)
 
+        # The chat's own HTTP client, which reads no proxy, CA or .netrc from the environment
+        # (the SDK's own would); the SDK leaves a client it was given open, so close() closes it
+        self._http_client = httpx.Client(follow_redirects=True, trust_env=False)
+
         # Initialize the client with error handling
         try:
-            self._client = Mistral(api_key=apikey)
+            self._client = Mistral(api_key=apikey, client=self._http_client)
         except Exception as e:
+            self._http_client.close()
             raise ValueError(f'Failed to initialize Mistral AI client: {str(e)}')
 
     def close(self) -> None:
-        """Close the Mistral client the chat opened (the SDK closes it on leaving its context)."""
+        """Close the Mistral client the chat opened, and the HTTP client it sends through."""
         self._client.__exit__(None, None, None)
+        self._http_client.close()
 
     def _getModelTokens(self, configured_tokens: int | None) -> int:
         """Get the maximum token count for this call's model."""

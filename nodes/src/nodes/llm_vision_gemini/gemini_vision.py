@@ -51,6 +51,14 @@ _HARD_TIMEOUT = 30
 #: _HARD_TIMEOUT, so a request its call gave up on still ends and frees its connection.
 _REQUEST_TIMEOUT_MS = 35_000
 
+#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere,
+#: and the SDK's HTTP clients read no proxy, CA bundle or .netrc from it either
+HTTP_OPTIONS = {
+    'base_url': 'https://generativelanguage.googleapis.com/',
+    'client_args': {'trust_env': False, 'verify': True},
+    'async_client_args': {'trust_env': False, 'verify': True},
+}
+
 
 class Chat(ChatBase):
     """
@@ -98,7 +106,9 @@ class Chat(ChatBase):
         Returns:
             The client.
         """
-        return genai.Client(api_key=self._api_key, vertexai=False, http_options={'timeout': _REQUEST_TIMEOUT_MS})
+        return genai.Client(
+            api_key=self._api_key, vertexai=False, http_options={**HTTP_OPTIONS, 'timeout': _REQUEST_TIMEOUT_MS}
+        )
 
     def close(self) -> None:
         """Close the google-genai client the chat opened."""

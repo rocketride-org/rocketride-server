@@ -43,6 +43,14 @@ depends(requirements)
 from google import genai
 from google.genai.types import Part, Content
 
+#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere,
+#: and the SDK's HTTP clients read no proxy, CA bundle or .netrc from it either
+HTTP_OPTIONS = {
+    'base_url': 'https://generativelanguage.googleapis.com/',
+    'client_args': {'trust_env': False, 'verify': True},
+    'async_client_args': {'trust_env': False, 'verify': True},
+}
+
 # Hazard priority prompt modifiers
 HAZARD_PROMPTS = {
     'high': '\n\nCRITICAL: You MUST lead with hazards. If no hazards exist, explicitly state the area appears safe.',
@@ -103,7 +111,7 @@ class Chat(ChatBase):
         self._model = config.model
 
         try:
-            self._client = genai.Client(api_key=apikey, vertexai=False)
+            self._client = genai.Client(api_key=apikey, vertexai=False, http_options=HTTP_OPTIONS)
         except Exception as e:
             raise ValueError(f'Failed to initialize Google AI client: {e!s}') from e
 
