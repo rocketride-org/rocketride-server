@@ -63,6 +63,7 @@ from ai.modules.task.commands.cmd_monitor import MonitorCommands
 from ai.modules.task.commands.cmd_task import TaskCommands
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState, TaskError
+from tests.loop_sleep import break_after, patch_module_sleep
 
 from . import test_global_key as global_key_tests
 from . import test_task_engine_sharing as sharing
@@ -581,12 +582,9 @@ async def test_the_cleanup_pass_lets_go_of_a_drained_engine_an_operator_stopped(
     await ts.stop_engine(old.engine_key)
     assert control.finishing_on(old)
 
-    async def one_pass(_delay):
-        """The wait between passes, ending the loop after the first."""
-        raise _OnePass
-
-    # One cleanup pass
-    monkeypatch.setattr(task_server_module.asyncio, 'sleep', one_pass)
+    # One cleanup pass: the body runs once and its trailing wait raises. The fake belongs to
+    # task_server alone, so nothing else sleeping in this event loop can take the raise instead.
+    patch_module_sleep(monkeypatch, task_server_module, break_after(0, _OnePass))
     with pytest.raises(_OnePass):
         await ts._cleanup_tasks()
 

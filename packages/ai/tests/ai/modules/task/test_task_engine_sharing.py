@@ -84,6 +84,7 @@ from ai.modules.task.task_engine import TaskEngine, component_facts
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, Resolution, TaskServer
 from ai.modules.task.types import EngineState, TaskError
 from ai.modules.task.trace_owner import TraceOwners
+from tests.loop_sleep import patch_module_sleep
 
 
 # =============================================================================
@@ -1405,7 +1406,10 @@ async def test_a_crash_inside_a_window_restarts_and_a_restart_pending_when_it_cl
         restarts.slept.append(seconds)
         await gate.wait()
 
-    monkeypatch.setattr(task_server.asyncio, 'sleep', held)
+    # On task_server alone. Held open on asyncio itself, this waits for the gate on behalf of
+    # every coroutine that sleeps while the gate is shut -- including pytest's own -- so the test
+    # would be holding far more than the backoff it means to hold.
+    patch_module_sleep(monkeypatch, task_server, held)
     second = run.task
     await _crash(second)
     clock.advance(4 * CONST_ENGINE_IDLE_TTL)
