@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-08T10:14:12.587Z
-// Source commit: 743db6f26a189d8650913d324523b420a538eff1
+// Generated:     2026-12-08T21:10:29.042Z
+// Source commit: 8a7bb7fb9134b06d9a916370e9de4cb6f5b9d062
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -1756,6 +1756,8 @@ export interface CredentialSummary {
     origin: string;
     /** Whether it can be used now. */
     status: CredentialStatus;
+    /** On a create or update answer, what the saved fields ask for that its node will not do, one sentence each (a region a custom endpoint replaces); absent when there is none. The save stands. */
+    warnings?: string[];
 }
 /** What adding a credential sends: non-secret fields and secret fields apart. Its origin is its type's: none is sent. */
 export interface CreateCredentialParams {
