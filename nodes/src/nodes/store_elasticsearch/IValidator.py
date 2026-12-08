@@ -94,11 +94,12 @@ def check_elasticsearch(config: Mapping, on_connection: bool = False) -> None:
 
     An Elastic Cloud deployment type (``on_connection``) holds no port: its
     cluster's URL is the connection's. Its index name must also start with a
-    letter or a digit: a name starting with ``.`` is one of Elasticsearch's
-    own hidden or system indices, which a pipeline has no business writing,
-    and Elasticsearch refuses a name starting with ``_`` or ``-`` in any
-    case. This warning is where that is said: the node sends to the index
-    its config names, and nothing between it and the cluster filters one.
+    letter or a digit: a leading ``.`` is where Elasticsearch keeps its own
+    hidden and system indices and is deprecated for anything else, so a name
+    written that way may collide with one or stop being accepted, and
+    Elasticsearch refuses a name starting with ``_`` or ``-`` in any case.
+    This warning is where that is said: the node sends to the index its
+    config names, and nothing between it and the cluster filters one.
 
     Args:
         config: The resolved node config (index; port on the self-managed branch).
@@ -112,7 +113,7 @@ def check_elasticsearch(config: Mapping, on_connection: bool = False) -> None:
     elif on_connection and not index.strip()[0].isalnum():
         warning(
             'Index name must start with a lowercase letter or a digit on Elastic Cloud: '
-            "a name starting with '.' is one of Elasticsearch's own hidden or system indices"
+            "a leading '.' is reserved for Elasticsearch's own indices and deprecated for others"
         )
     if on_connection:
         return
