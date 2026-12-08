@@ -391,8 +391,14 @@ TEST_CASE("store::validatePipeline::echoesTheConfigUnchanged") {
     const auto &config =
         (*answer)["pipeline"]["components"][json::ArrayIndex(0)]["config"];
 
-    // No "type" was there, so none is there now: not even a null one
-    REQUIRE_FALSE(config.isMember("type"));
+    // A "type" IS added here, deliberately and always has been: validate
+    // writes the source's provider into its config so the stack can be built
+    // from the config alone. What must never appear is a NULL one, which is
+    // what the fault produced - the encrypt walk READ config["type"] with the
+    // non-const accessor, which inserts what it does not find, and the reply
+    // carried "type": null into a pipeline a person could save
+    REQUIRE(config["type"].isString());
+    REQUIRE(config["type"].asString() == "webhook");
 }
 
 //-----------------------------------------------------------------------------
@@ -415,17 +421,28 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
     };
 
     SECTION("config.type is an array, whole-pipeline form") {
+        // THE ASSERTION IS THAT THIS RETURNS AT ALL. It used to abort the
+        // process here; now the type is simply not a string, so the provider
+        // answers for it and the pipeline is accepted. The reply carries the
+        // type the caller sent, untouched - validate neither reads it as a
+        // string nor rewrites it
         auto answer = validatePipelineOrComponent(
             *json::parseData(pipelineWith(R"(["webhook"])"_tv)));
-        // Refused or reported - never an abort, which is what this case is
-        // really asserting
-        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+        REQUIRE_NO_ERROR(answer);
+
+        const auto &type = (*answer)["pipeline"]["components"]
+                                    [json::ArrayIndex(0)]["config"]["type"];
+        REQUIRE(type.isArray());
     }
 
     SECTION("config.type is an object, whole-pipeline form") {
         auto answer = validatePipelineOrComponent(
             *json::parseData(pipelineWith(R"({"name": "webhook"})"_tv)));
-        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+        REQUIRE_NO_ERROR(answer);
+
+        const auto &type = (*answer)["pipeline"]["components"]
+                                    [json::ArrayIndex(0)]["config"]["type"];
+        REQUIRE(type.isObject());
     }
 
     SECTION("config.type is an array, single-component form") {
