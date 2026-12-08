@@ -28,6 +28,8 @@ MCP tool client node - global (shared) state.
   config (the active transport branch is flattened in: commandLine for stdio,
   endpoint/headers/bearer for streamable-http, sse_endpoint/headers/bearer
   for the legacy SSE transport)
+- Builds one pooled HTTP client for the two HTTP transports (none for stdio),
+  closed in endGlobal, which every MCP client it builds borrows
 - Builds MCP clients of that transport; it keeps none. The session is the
   caller's working area: the instance starts it (or rejoins a remote one by
   the id kept in the caller's node state) and holds it for one request
@@ -48,9 +50,13 @@ import hashlib
 import json
 import re
 import shlex
+import ssl
 import threading
 import time
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Callable, Dict, List, Optional
+
+import httpx
 
 from rocketlib import IGlobalBase, warning
 
@@ -101,6 +107,27 @@ def _headers(cfg, bearer: str) -> Optional[Dict[str, str]]:
     return headers
 
 
+def _open_http() -> httpx.Client:
+    """The pooled HTTP client every MCP session of one caller uses over HTTP, built once and closed by endGlobal.
+
+    It behaves as the urllib requests it replaces did, except that it reuses
+    connections: it reads nothing from the environment (no proxy), trusts what
+    the platform's default TLS context trusts, follows redirects, asks for no
+    compression (an SSE stream arrives as it is sent), keeps no cookie from
+    one request for the next, and sets no connection limit, so an open SSE
+    stream never makes another request wait for a connection. Each request
+    still carries its own headers and timeout.
+    """
+    return httpx.Client(
+        trust_env=False,
+        verify=ssl.create_default_context(),
+        follow_redirects=True,
+        headers={'Accept-Encoding': 'identity'},
+        cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
+        limits=httpx.Limits(max_connections=None, max_keepalive_connections=20),
+    )
+
+
 def _env(cfg) -> Optional[Dict[str, str]]:
     """The environment variables of the stdio branch, as strings; None when none are set."""
     raw = cfg.get('env') or None
@@ -111,6 +138,9 @@ def _env(cfg) -> Optional[Dict[str, str]]:
 
 class IGlobal(IGlobalBase):
     """Global state for mcp_client: how to reach the server, and its tool catalog keyed by original tool name."""
+
+    #: The pooled HTTP client of the two HTTP transports, built in beginGlobal and closed in endGlobal; None for stdio
+    _http: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
         """Read the transport and its settings, then read the catalog once on a session ended at once."""
@@ -134,6 +164,9 @@ class IGlobal(IGlobalBase):
                 key = 'sse_endpoint' if self.transport == 'sse' else 'endpoint'
                 self._client_args = {key: endpoint, 'headers': headers}
 
+                # The one pooled HTTP client every session of this caller borrows
+                self._http = _open_http()
+
             # Step 3: how long a remote session stays its caller's, and the name it
             # is kept under in the caller's state: the endpoint and every header,
             # hashed, so no token appears there
@@ -153,11 +186,19 @@ class IGlobal(IGlobalBase):
                 probe.stop()
         except Exception as e:
             warning(str(e))
+            self._close_http()
             raise
 
     def endGlobal(self) -> None:
-        """Drop the catalog; no session is held here."""
+        """Drop the catalog and close the pooled HTTP client; no session is held here."""
         self._tools_by_original = {}
+        self._close_http()
+
+    def _close_http(self) -> None:
+        """Close the pooled HTTP client, if this transport has one."""
+        http_client, self._http = self._http, None
+        if http_client is not None:
+            http_client.close()
 
     # ------------------------------------------------------------------
     # Sessions: built here, held by the request
@@ -179,8 +220,8 @@ class IGlobal(IGlobalBase):
             return McpStdioClient(**self._client_args, process=self.process)
         if self.transport == 'sse':
             # Legacy HTTP+SSE transport
-            return McpSseClient(**self._client_args, process=self.process)
-        return McpStreamableHttpClient(**self._client_args)
+            return McpSseClient(**self._client_args, process=self.process, http_client=self._http)
+        return McpStreamableHttpClient(**self._client_args, http_client=self._http)
 
     # ------------------------------------------------------------------
     # Tool cache + accessors for IInstance hooks
