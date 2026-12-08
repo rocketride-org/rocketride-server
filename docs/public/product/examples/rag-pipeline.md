@@ -122,8 +122,11 @@ The OpenAI key is a connection too: add an OpenAI connection in Settings > Agent
 Connections and choose it for `embed_1` and `llm_1`. The pipeline names no key.
 
 To answer with Claude, replace `llm_1` with an `llm_anthropic` node and choose
-an Anthropic connection for it. The embedding node stays `embedding_openai`, so
-the OpenAI connection is still needed for the vectors:
+an Anthropic connection for it. Save and validate the edited `rag.pipe` before
+you choose: until then, Agent Connections keeps the OpenAI requirement it
+recorded for `llm_1` and refuses an Anthropic connection. The embedding node
+stays `embedding_openai`, so the OpenAI connection is still needed for the
+vectors:
 
 ```json
 {
@@ -140,11 +143,20 @@ the OpenAI connection is still needed for the vectors:
 
 ## Start the pipeline
 
+Validate the pipeline first. Validating records which connection each node
+needs, so the pipeline then appears in Settings > Agent Connections:
+
 ```bash
 # The key the CLI sends. Replace rr_local with the key your engine requires (its
 # RR_APIKEY). A local engine started without a key accepts any non-empty value.
 export ROCKETRIDE_APIKEY=rr_local
 
+rocketride validate ./rag.pipe
+```
+
+Choose the Qdrant and OpenAI connections described above, then start it:
+
+```bash
 rocketride start --pipeline ./rag.pipe
 ```
 

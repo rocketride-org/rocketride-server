@@ -49,8 +49,8 @@ version control.
 
 The model key is not in the environment or the pipeline: it is a connection.
 Add an Anthropic or OpenAI connection in Settings > Agent Connections, where it
-is stored encrypted, and choose it for the model node (`llm` in the pipelines
-below).
+is stored encrypted. You choose it for the model node (`llm` in the pipelines
+below) after you validate the pipeline.
 
 ## The pipeline
 
@@ -100,6 +100,18 @@ connection you choose for it. `profile` picks the model; the profile names for
 each provider are on the [`llm_anthropic`](/nodes/llm_anthropic) and
 [`llm_openai`](/nodes/llm_openai) node pages. Keep `"source": "in"`: the webhook has an empty config, so the
 engine cannot work out the source by itself.
+
+Validate the file before the first run. Validating records which connection
+each node needs, so the pipeline then appears in Settings > Agent Connections:
+
+```bash
+rocketride validate agent.pipe
+```
+
+Refresh Settings > Agent Connections and choose your connection for the
+pipeline's `llm` node. A run whose model node has no connection chosen is
+refused (`TASK_AUTH_REQUIRED`). If you switch `agent.pipe` to the other
+provider, validate it again before you choose the new connection.
 
 ## The script
 

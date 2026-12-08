@@ -50,7 +50,9 @@ Three nodes, one connection each. The `webhook` source receives the request, the
 `llm_openai` node answers it, and the `response_answers` target returns the result.
 
 To answer with Claude, use this `llm_1` instead and choose an Anthropic
-connection for it in place of the OpenAI one:
+connection for it in place of the OpenAI one. Save and validate the edited
+`chat.pipe` before you choose: until then, Agent Connections keeps the OpenAI
+requirement it recorded for `llm_1` and refuses an Anthropic connection.
 
 ```json
 {
@@ -67,15 +69,22 @@ connection for it in place of the OpenAI one:
 
 ## Start the pipeline
 
-The OpenAI key is a connection, not part of the pipeline: add an OpenAI
-connection in Settings > Agent Connections and choose it for the `llm_openai`
-node.
+The OpenAI key is a connection, not part of the pipeline. Validate the pipeline
+first. Validating records which connection each node needs, so the pipeline then
+appears in Settings > Agent Connections:
 
 ```bash
 # The key the CLI sends. Replace rr_local with the key your engine requires (its
 # RR_APIKEY). A local engine started without a key accepts any non-empty value.
 export ROCKETRIDE_APIKEY=rr_local
 
+rocketride validate ./chat.pipe
+```
+
+Add an OpenAI connection in Settings > Agent Connections and choose it for the
+`llm_openai` node, then start it:
+
+```bash
 rocketride start --pipeline ./chat.pipe
 ```
 

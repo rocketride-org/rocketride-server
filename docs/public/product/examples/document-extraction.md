@@ -86,7 +86,9 @@ Save this as `extract.pipe`:
 | `target_1` | `response_answers` | Returns the extracted JSON for each file that is sent to the pipeline (the dropper page below shows it). |
 
 To extract with Claude, replace `llm_1` with an `llm_anthropic` node and choose
-an Anthropic connection for it instead of the OpenAI one:
+an Anthropic connection for it instead of the OpenAI one. Save and validate the
+edited `extract.pipe` before you choose: until then, Agent Connections keeps the
+OpenAI requirement it recorded for `llm_1` and refuses an Anthropic connection.
 
 ```json
 {
@@ -103,15 +105,22 @@ an Anthropic connection for it instead of the OpenAI one:
 
 ## Start the pipeline
 
-The OpenAI key is a connection, not part of the pipeline: add an OpenAI
-connection in Settings > Agent Connections and choose it for the `llm_openai`
-node. Put some PDF invoices in `/data/invoices`, then:
+The OpenAI key is a connection, not part of the pipeline. Validate the pipeline
+first. Validating records which connection each node needs, so the pipeline then
+appears in Settings > Agent Connections:
 
 ```bash
 # The key the CLI sends. Replace rr_local with the key your engine requires (its
 # RR_APIKEY). A local engine started without a key accepts any non-empty value.
 export ROCKETRIDE_APIKEY=rr_local
 
+rocketride validate ./extract.pipe
+```
+
+Add an OpenAI connection in Settings > Agent Connections and choose it for the
+`llm_openai` node. Put some PDF invoices in `/data/invoices`, then:
+
+```bash
 rocketride start --pipeline ./extract.pipe
 ```
 
