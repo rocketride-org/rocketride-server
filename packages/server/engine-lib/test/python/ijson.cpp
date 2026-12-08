@@ -1,0 +1,137 @@
+// =============================================================================
+// MIT License
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+// =============================================================================
+
+#include <pybind11/embed.h>
+
+#include "test.h"
+
+namespace py = pybind11;
+
+// #3716: `in` on an IJson array with whole numbers beyond 32 bits.
+// The checks are Python asserts: a failed one comes back from callPython as
+// an Error, which REQUIRE_NO_ERROR reports
+TEST_CASE("python::IJson in compares whole numbers at any width") {
+    REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+        py::exec(R"(
+from engLib import IJson
+
+holder = IJson({'arr': []})
+arr = holder['arr']
+arr.append(2**40)
+arr.append(1)
+arr.append(2**64 - 1)
+assert holder.toDict() == {'arr': [2**40, 1, 2**64 - 1]}, holder.toDict()
+assert 2**40 in arr, 'a wide int is found'
+assert 2**64 - 1 in arr, 'an int above the signed range is found'
+assert 1 in arr
+assert 2 not in arr
+assert 2**32 + 1 not in arr, 'a wide int is not truncated to match 1'
+assert 2**64 not in arr
+assert 1.0 not in arr, 'a float is still not matched against a whole number'
+)");
+        return {};
+    }));
+}
+
+// #3716: del and index assignment on an IJson object and array
+TEST_CASE("python::IJson del and index assignment") {
+    SECTION("del and index assignment work, errors still raise") {
+        REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+            py::exec(R"(
+from engLib import IJson
+
+def raises(exc, fn):
+    try:
+        fn()
+    except exc:
+        return True
+    return False
+
+obj = IJson({'k': 1, 'm': 2, '0': 'x'})
+del obj['k']
+assert obj.toDict() == {'m': 2, '0': 'x'}, obj.toDict()
+del obj['0']
+assert obj.toDict() == {'m': 2}, obj.toDict()
+
+def del_missing():
+    del obj['missing']
+assert raises(ValueError, del_missing), 'del of a missing key still raises'
+
+holder = IJson({'arr': [1, 2, 3]})
+arr = holder['arr']
+del arr[0]
+assert holder.toDict() == {'arr': [2, 3]}, holder.toDict()
+
+arr[0] = 99
+assert holder.toDict() == {'arr': [99, 3]}, holder.toDict()
+arr[3] = 7
+assert holder.toDict() == {'arr': [99, 3, None, 7]}, holder.toDict()
+
+def del_past_end():
+    del arr[10]
+def del_by_name():
+    del arr['x']
+def set_by_name():
+    arr['x'] = 1
+assert raises(ValueError, del_past_end), 'del past the end still raises'
+assert raises(RuntimeError, del_by_name), 'del by a name on an array still raises'
+assert raises(RuntimeError, set_by_name), 'assignment by a name on an array still raises'
+assert holder.toDict() == {'arr': [99, 3, None, 7]}, holder.toDict()
+)");
+            return {};
+        }));
+    }
+
+    SECTION("an index that would wrap unsigned is refused, the array unchanged") {
+        REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+            py::exec(R"(
+from engLib import IJson
+
+def raises(exc, fn):
+    try:
+        fn()
+    except exc:
+        return True
+    return False
+
+# A negative index written as a string, and the largest unsigned index
+for index, exc in (('-1', RuntimeError), (4294967295, ValueError), ('-2', RuntimeError)):
+    holder = IJson({'arr': [1, 2, 3]})
+    arr = holder['arr']
+
+    def set_at():
+        arr[index] = 1
+    def get_at():
+        return arr[index]
+    def del_at():
+        del arr[index]
+    for action in (set_at, get_at, del_at):
+        assert raises(exc, action), (index, action.__name__, 'did not raise')
+        # len first: a wrapped size would make toDict() walk 2**32 items
+        assert len(arr) == 3, (index, action.__name__, len(arr))
+        assert holder.toDict() == {'arr': [1, 2, 3]}, (index, action.__name__, holder.toDict())
+)");
+            return {};
+        }));
+    }
+}

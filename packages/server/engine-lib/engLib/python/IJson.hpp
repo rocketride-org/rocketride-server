@@ -227,13 +227,15 @@ public:
         // If it is a string
         if (py::isinstance<py::str>(obj)) {
             try {
-                return std::stoi(py::cast<py::str>(obj));
+                if (const auto index = std::stoi(py::cast<py::str>(obj));
+                    index >= 0)
+                    return index;
             } catch (...) {
                 throw std::runtime_error("list indices must be an integer");
             }
         }
 
-        // Something else...
+        // Something else, or a negative index which unsigned would wrap...
         throw std::runtime_error("list indices must be an integer");
     }
 
@@ -385,15 +387,15 @@ public:
                 // Get the array item
                 auto &arrayItem = (*m_pjson)[index];
 
-                // If this is an int type
-                if (arrayItem.isInt()) {
+                // If this is an int type, of any width
+                if (arrayItem.isInt() || arrayItem.type() == json::intValue ||
+                    arrayItem.type() == json::uintValue) {
                     // If the parameters is not an integral, skip it
                     if (!py::isinstance<py::int_>(item)) continue;
 
-                    // If this is not it, skip it
-                    if (arrayItem.asInt() ==
-                        _cast<int>(py::cast<py::int_>(item)))
-                        return true;
+                    // If this is not it, skip it. Compare as python ints, a
+                    // cast to int would truncate a wide item
+                    if (getPythonValue(arrayItem).equal(item)) return true;
                 }
 
                 // If this is a string type
@@ -440,7 +442,7 @@ public:
         if (m_pjson->isNull()) return;
 
         // If this is an object
-        if (!m_pjson->isObject()) {
+        if (m_pjson->isObject()) {
             // Get the key as a string - json only has string keys
             const auto key = getKey(item);
 
@@ -453,7 +455,7 @@ public:
             return;
         }
 
-        if (!m_pjson->isArray()) {
+        if (m_pjson->isArray()) {
             // Get the index as a nuber
             const auto index = getIndex(item);
 
@@ -512,6 +514,10 @@ public:
             // Get the index
             auto index = getIndex(key);
 
+            // The size below is index + 1, which must not wrap to 0
+            if (index == std::numeric_limits<unsigned>::max())
+                throw std::invalid_argument("list index out of range");
+
             // Create a value
             auto item = json::Value();
 
@@ -528,6 +534,7 @@ public:
 
             // Save it
             (*m_pjson)[index] = item;
+            return;
         }
 
         throw std::invalid_argument("Invalid type");
