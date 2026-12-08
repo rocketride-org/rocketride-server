@@ -10,15 +10,14 @@ the python-arango driver stubbed, then exercises:
   - utils: the read-only AQL safety gate, isValid parsing, namespace stripping
   - IGlobal: collection-type/json-type helpers, the safety gate inside _run_query,
     the EXECUTE row cap, EXPLAIN-based validation, and schema reflection
-  - IInstance: the three tool functions, the lane handlers (QUESTION/EXECUTE/
-    DIALECT), limit clamping, and markdown formatting
+  - IInstance: the three tool functions, the questions lane (every real question
+    type), limit clamping, and markdown formatting
 All driver interaction is faked at the instance level — nothing hits a network.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import json
 import sys
 import types
 from pathlib import Path
@@ -94,7 +93,9 @@ class _StubQuestion:
         self.examples.append(args)
 
 
-_QTYPE = SimpleNamespace(QUESTION='QUESTION', DIALECT='DIALECT', EXECUTE='EXECUTE')
+# The real question types, not a stand-in: a stand-in with kinds the real enum lacks hid a node that failed
+# every question on a kind that does not exist
+from rocketride.schema.question import QuestionType as _QTYPE  # noqa: E402
 
 
 class _StubTable:
@@ -768,27 +769,15 @@ class TestWriteQuestions:
     def _question(self, qtype, text='show users'):
         return SimpleNamespace(type=qtype, questions=[SimpleNamespace(text=text)])
 
-    def test_dialect_emits_arango(self):
-        inst = _make_instance(ig=_fake_ig(), instance=_FakeInstance())
-        inst.writeQuestions(self._question(_QTYPE.DIALECT))
-        assert len(inst.instance.answers) == 1
-        assert json.loads(inst.instance.answers[0].value) == {'dialect': 'arango'}
-
-    def test_execute_disabled_warns_and_skips(self):
-        _reset_logs()
-        inst = _make_instance(ig=_fake_ig(allow_execute=False), instance=_FakeInstance())
-        inst.writeQuestions(self._question(_QTYPE.EXECUTE, text='FOR u IN users RETURN u'))
-        assert inst.instance.answers == []
-        assert any('EXECUTE is disabled' in w for w in _WARNING_CALLS)
-
-    def test_execute_enabled_runs_raw(self):
-        ig = _fake_ig(
-            allow_execute=True,
-            _run_query_raw=lambda aql, *a, **k: {'rows': [{'a': 1}], 'affected_rows': 0},
+    @pytest.mark.parametrize('qtype', list(_QTYPE))
+    def test_every_real_question_type_takes_the_query_path(self, qtype):
+        """A question of each real type is translated and run: none fails on a kind the question type lacks."""
+        ig = _fake_ig(_run_query=lambda aql, *a, **k: [{'name': 'Alice'}])
+        inst = _make_instance(
+            ig=ig,
+            instance=_FakeInstance(invoke_answer={'isValid': 'true', 'query': 'FOR u IN users LIMIT 5 RETURN u'}),
         )
-        inst = _make_instance(ig=ig, instance=_FakeInstance())
-        inst.writeQuestions(self._question(_QTYPE.EXECUTE, text='FOR u IN users RETURN u'))
-        assert inst.instance.tables  # a markdown table was written
+        inst.writeQuestions(self._question(qtype))
         assert inst.instance.answers
 
     def test_question_happy_path_writes_all_lanes(self):
