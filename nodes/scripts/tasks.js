@@ -86,7 +86,7 @@ const PACKAGES_DIR = path.join(DIST_ROOT, 'nodes');
 const REQUIREMENTS_DIR = path.join(DIST_DIR, 'node-requirements');
 
 // The index format the engine reads; bump it when that format changes
-const NODES_CONTRACT = 1;
+const NODES_CONTRACT = 2;
 
 // The node the engine itself needs stays in the server; so do the C++ ones
 const SERVER_NODES = new Set(['core']);
