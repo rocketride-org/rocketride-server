@@ -873,6 +873,112 @@ async def test_add_accepts_the_env_templates(registry, content_store):
         assert f'{home}/source/{name}' in writes
 
 
+# The one table of .npmrc contents every copy of the content check is tested against (both SDK packers and this
+# door), so the copies cannot drift: quoted keys, Unicode whitespace, array keys, comments, environment references
+_NPMRC_CASES = json.loads(
+    (Path(__file__).resolve().parents[5] / 'testdata' / 'contracts' / 'npmrc_content_cases.json').read_text(
+        encoding='utf-8'
+    )
+)['cases']
+
+# The table's contents that hold a credential, and those that do not
+_NPMRC_WITH_TOKEN = [case['content'] for case in _NPMRC_CASES if case['refused']]
+_NPMRC_WITHOUT_TOKEN = [case['content'] for case in _NPMRC_CASES if not case['refused']]
+
+
+def _npmrc_refusal(entry):
+    """The refusal every door and packer words for an upload carrying a token-bearing .npmrc."""
+    return (
+        f'{entry} holds a registry credential (_authToken, _auth or _password): uploads never include one. '
+        'Remove the line, or remove the file or add it to .gitignore. Credentials live in Agent Connections.'
+    )
+
+
+def test_the_shared_npmrc_table_is_read():
+    """The table loads, holds both answers, and is not trimmed to nothing."""
+    assert len(_NPMRC_CASES) > 40
+    assert _NPMRC_WITH_TOKEN and _NPMRC_WITHOUT_TOKEN
+
+
+@pytest.mark.parametrize('case', _NPMRC_CASES, ids=lambda case: repr(case['content']))
+def test_npmrc_holds_token_answers_the_shared_table(case):
+    """npmrc_holds_token gives the table's answer for every content, read as npm's ini parser reads it."""
+    from ai.account.file_store import npmrc_holds_token
+
+    assert npmrc_holds_token(case['content'].encode('utf-8')) is case['refused']
+
+
+def test_npmrc_holds_token_reads_a_4_mb_line_of_comment_markers_in_linear_time():
+    """Text behind any number of comment markers is read in one pass: 4 MB lines take well under the bound."""
+    import time
+
+    from ai.account.file_store import npmrc_holds_token
+
+    started = time.perf_counter()
+    assert npmrc_holds_token(b';' * 4_000_000) is False
+    assert npmrc_holds_token(b'x;' * 2_000_000 + b'_authToken=npm_old') is True
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize(
+    'path, expected',
+    [
+        ('.npmrc', True),
+        ('apps/brandy-ui/.NPMRC. ', True),
+        ('NPMRC~1', True),
+        ('npmrc', False),
+        ('.npmrc.bak', False),
+        ('NPMRC~1.TXT', False),
+    ],
+)
+def test_is_npmrc_file_reads_the_name_as_the_env_rule_does(path, expected):
+    """Any case, trailing dots and spaces dropped, and the 8.3 short name; the content check reads only these."""
+    from ai.account.file_store import is_npmrc_file
+
+    assert is_npmrc_file(path) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('content', _NPMRC_WITH_TOKEN, ids=repr)
+async def test_add_refuses_an_npmrc_holding_a_registry_credential(registry, content_store, content):
+    """A zip whose .npmrc holds a credential is refused whole, naming the entry, before anything is stored."""
+    conn = _FakeConn()
+    data = _app_zip(files={'apps/brandy-ui/.npmrc': content})
+    result = await handle_app_add(conn, _add_request(data=data))
+
+    assert result['success'] is False
+    assert result['message'] == _npmrc_refusal('apps/brandy-ui/.npmrc')
+    assert 'npm_secret' not in result['message']
+    assert registry.publish_calls == []
+    assert _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('content', _NPMRC_WITHOUT_TOKEN, ids=repr)
+async def test_add_accepts_an_npmrc_without_a_credential(registry, content_store, content):
+    """A token-free .npmrc deploys and unpacks like any source file."""
+    conn = _FakeConn()
+    result = await handle_app_add(conn, _add_request(data=_app_zip(files={'.npmrc': content})))
+
+    assert result['success'] is True, result
+    home = 'orgs/org1/files/.deployments/acme.brandy/v000001-shanew00'
+    assert f'{home}/source/.npmrc' in _written(content_store)
+
+
+def test_a_pipe_bundle_carrying_a_token_npmrc_is_refused_by_the_same_guard():
+    """The pipe-bundle door shares ``_zip_guard``, so the .npmrc content check holds there too."""
+    import re
+
+    from ai.account.pipe_bundle import read_pipe_bundle
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('docBrain.pipe', json.dumps({'project_id': 'docBrain', 'name': 'Doc Brain', 'components': []}))
+        archive.writestr('.npmrc', '//registry.npmjs.org/:_authToken=npm_secret\n')
+    with pytest.raises(ValueError, match=f'^{re.escape(_npmrc_refusal(".npmrc"))}$'):
+        read_pipe_bundle(buffer.getvalue())
+
+
 @pytest.mark.asyncio
 async def test_add_ignores_a_manifest_prefix_and_binds_the_deploying_org(registry, content_store):
     """The manifest carries the SLUG; whatever precedes its last dot is ignored.
