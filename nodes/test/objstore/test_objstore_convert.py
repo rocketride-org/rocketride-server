@@ -40,9 +40,20 @@ def _registered():
     for logical_type in _SERVICES:
         definition = rocketlib.getServiceDefinition(logical_type)
         assert definition is not None, f'{logical_type} is not registered with the engine'
-        assert definition.get('credentials') == {'type': 's3', 'scopes': [{'field': 'buckets'}]}, (
-            'the engine reads another tree'
-        )
+        assert {k: v for k, v in definition.get('credentials').items() if k not in ('label', 'description')} == {
+            'type': 's3',
+            'properties': [
+                's3.endpoint',
+                's3.region',
+                's3.accessKeyId',
+                's3.secretAccessKey',
+                's3.sessionToken',
+                's3.caCertificate',
+                's3.verifyCertificate',
+                's3.scopes',
+            ],
+            'scopes': [{'field': 'buckets'}],
+        }, 'the engine reads another tree'
 
 
 def _convert(provider, config):
@@ -191,14 +202,9 @@ def test_an_aws_pipe_names_a_custom_url_ahead_of_the_public_endpoint():
 
 
 def test_the_custom_url_warning_steers_to_an_interface_endpoint_the_connection_takes():
-    # R357: the warning never steers into a refusal. An S3 interface endpoint's bucket host is taken as an
-    # S3 connection's endpoint now (AwsSigV4.check_origin, Proxy's b4b21ce24f), so the warning names it as
-    # the endpoint to choose, with no "not taken yet" clause
-    from ai.egress.signers.aws_sigv4 import AwsSigV4
-
+    # The warning never steers into a refusal: an S3 interface endpoint's bucket host is an S3 connection's
+    # endpoint, so the warning names it as the endpoint to choose, with no "not taken yet" clause
     url = 'https://bucket.vpce-0123-abcd.s3.us-east-1.vpce.amazonaws.com'
-    AwsSigV4().check_origin(url, {})
-
     config = _saved('aws', {'region': 'us-east-1', 'url': url, 'accessKey': 'k', 'secretKey': 's'}, ['b/*'])
     result, _ = _convert('aws', config)
     (message,) = [m for m in _messages(result.warnings) if 'this pipe sent its requests to' in m]

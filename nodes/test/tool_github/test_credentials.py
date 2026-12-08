@@ -19,7 +19,7 @@ from unittest.mock import Mock, patch
 import pytest
 import requests
 
-from ._fake_github import FakeGitHub, app, app_config, claims, dispatch, real_node
+from ._fake_github import CONNECTION_TOKEN, FakeGitHub, app, app_config, claims, dispatch, real_node
 from ._stubs import conn_config, flat_config, scoped_stubs
 
 SENTINEL = 'ghp_sentinel_never_echo_2592pr3'
@@ -457,8 +457,8 @@ def test_keys_that_differ_only_in_case_fail_at_start():
 
 @pytest.mark.parametrize('raw', ['', '   ', {}, [], None])
 def test_an_empty_map_means_the_nodes_connection(github, raw):
-    # Empty as the service's credentials "when" reads a null: the server gave the node its
-    # connection, and the node reads no token
+    # Empty as the service's credentials "when" reads a null: the node fetches its connection's
+    # token, and reads none of its own
     with scoped_stubs({'credentialMap': raw}):
         from tool_github import node_config
 
@@ -469,7 +469,7 @@ def test_an_empty_map_means_the_nodes_connection(github, raw):
     with real_node({'credentialMap': stored, 'token': 'ghp_node'}) as inst:
         assert inst.IGlobal.credential_map is None
         assert inst.IGlobal.on_connection is True
-        assert inst.IGlobal.get_token('a/b') == ''
+        assert inst.IGlobal.get_token('a/b') == CONNECTION_TOKEN
 
 
 def test_a_map_that_parses_to_no_rows_still_needs_the_node_token():

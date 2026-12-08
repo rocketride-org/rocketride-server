@@ -31,9 +31,8 @@ builds the shared SlackClient in it:
   the node uses no connection.
 * bot mode (no webhook URL): the node holds no token. Its service declares a
   ``slack`` credential that applies only when no webhook URL is set
-  (``"when": {"webhookUrl": [null]}``), so the server resolves the connection
-  its caller's levels chose, and the client reaches Slack's Web API through
-  the egress proxy, which writes the connection's bot token into each request.
+  (``"when": {"webhookUrl": [null]}``), and the node fetches its bot token
+  when the pipeline starts.
 """
 
 from __future__ import annotations
@@ -46,7 +45,8 @@ import httpx
 
 from rocketlib import IGlobalBase, NoConnectionError
 
-from ai.egress.client import http_client
+#: Slack's Web API
+SLACK_API_BASE = 'https://slack.com/api'
 
 
 #: What a bot-mode node with no connection says. The server chose its connection from the stored
@@ -61,6 +61,9 @@ _SAVED_EMPTY = (
     'clear the variable reference to use a Slack connection (bot mode) or give the variable a webhook URL; '
     'a webhookUrl saved empty is fixed by saving the pipe again'
 )
+
+#: The code of the server's refusal of a credential the node's stored config does not declare
+_NOT_DECLARED = 'not_declared'
 
 
 def _resolve_webhook_url(cfg: Mapping) -> str:
@@ -87,28 +90,37 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self) -> None:
         """
-        Build the shared SlackClient: on the webhook URL, else on the node's connection at the egress proxy.
+        Build the shared SlackClient: on the webhook URL, else on the bot token of the node's connection.
 
         Raises:
             ValueError: The webhook URL is not valid.
-            GatewayError: Bot mode, and this engine has no egress proxy.
             NoConnectionError: Bot mode, and the node has no connection: its webhook URL read as set
-                where the connection was decided (:data:`_SAVED_EMPTY` says what to do).
+                where the connection was decided, so the server refused the fetch as not declared
+                (:data:`_SAVED_EMPTY` says what to do).
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         self._ensure_dependencies()
         from .slack_client import SlackClient
 
         webhook_url = _resolve_webhook_url(self.config)
         web = None
         if not webhook_url:
-            # The connection's URL and label at the proxy; no token is in either.
-            # The client's base URL is Slack's Web API (/api) at the proxy, and
-            # its hook adds the label and the engine's token to each request
             try:
-                credential = self.server.credential()
-            except NoConnectionError as e:
-                raise NoConnectionError(_SAVED_EMPTY) from e
-            web = http_client(credential)
+                creds = self.server.credentials('slack')
+            except Exception as e:
+                # The server refuses a fetch its stored config does not declare with the code not_declared:
+                # the webhook URL read as set there. Any other refusal is the connection's own and passes as is
+                if isinstance(e, NoConnectionError) or getattr(e, 'code', '') == _NOT_DECLARED:
+                    raise NoConnectionError(_SAVED_EMPTY) from e
+                raise
+            web = httpx.Client(
+                trust_env=False,
+                cookies=no_cookies(),
+                base_url=SLACK_API_BASE,
+                headers={'Authorization': f'Bearer {creds.fields["token"]}'},
+            )
         try:
             self._slack = SlackClient(
                 self.config.node.provider,

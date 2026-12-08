@@ -33,6 +33,7 @@ Two modes of operation:
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 import platform
 import re
@@ -59,7 +60,6 @@ from engLib import debug, monitorStatus, error
 REQUIREMENTS_GLOBS = [
     'requirement*.txt',
     'nodes/**/requirement*.txt',
-    'ai/**/requirement*.txt',
 ]
 
 # Override files: unlike constraints, uv overrides REPLACE what packages
@@ -69,8 +69,20 @@ REQUIREMENTS_GLOBS = [
 OVERRIDES_GLOBS = [
     'overrides.txt',
     'nodes/**/overrides.txt',
-    'ai/**/overrides.txt',
 ]
+
+# ai's files are globbed under the root of the `ai` package this interpreter
+# imports (_ai_root), not under the engine's folder: a dev tree imports ai from
+# packages/ai/src while dist/server/ai may be absent or half-copied, and a compile
+# without ai's pins and overrides poisons every later install (R309). On a
+# deployed server ai ships beside the engine, so this is the same folder.
+AI_REQUIREMENTS_GLOBS = ['**/requirement*.txt']
+AI_OVERRIDES_GLOBS = ['**/overrides.txt']
+
+# rocketlib's own requirements, beside this file (lib/ or lib/python3.12/).
+# rocketlib.types installs them in every engine process; were they not part of
+# the compiled set, adding the installed file to it would recompile every process.
+LIB_REQUIREMENTS_GLOBS = ['rocketlib/requirement*.txt']
 
 # Hook files: discovered the same way, so one can live wherever its policy is
 # actually owned (e.g. ai/common/torch/) rather than only at a shared ancestor
@@ -356,12 +368,14 @@ def _get_overrides_path() -> str:
     return os.path.join(engine_cache_dir(), 'overrides-combined.txt')
 
 
-def _override_args(exe_dir: str) -> list[str]:
+def _override_args(exe_dir: str, overrides_path: Optional[str] = None) -> list[str]:
     """Return uv ``--override`` args if the combined overrides file is non-empty, else ``[]``.
 
     Relative to exe_dir (the subprocess cwd) — uv splits the value on whitespace.
+    ``overrides_path`` names another file than the cached one: the compile reads
+    the one it has just written, before that is swapped in.
     """
-    overrides_path = _get_overrides_path()
+    overrides_path = overrides_path or _get_overrides_path()
     if os.path.exists(overrides_path) and os.path.getsize(overrides_path) > 0:
         return ['--override', os.path.relpath(overrides_path, exe_dir)]
     return []
@@ -704,33 +718,65 @@ def _unpacked(path: str, executable_dir: str) -> bool:
     return False
 
 
-def _find_requirement_files() -> list[str]:
-    """Find all requirement files matching the glob patterns, but an unpacked node's, so the lock's hash keeps."""
+def _imported_ai_root() -> Optional[str]:
+    """Folder of the `ai` package this interpreter imports, found without importing it.
+
+    Importing `ai` here would recurse: ai's own ``__init__`` calls depends().
+    ``find_spec`` on a top-level name executes nothing. While `ai` is mid-import
+    it returns the spec already in ``sys.modules`` (set before the package body
+    runs); otherwise the path finders report where `ai` would load from, the
+    same answer a later ``import ai`` gets. None when no `ai` is reachable.
+    """
+    try:
+        spec = importlib.util.find_spec('ai')
+    except (ImportError, ValueError):
+        # ValueError: an `ai` in sys.modules without a __spec__ (a test stub)
+        return None
+    locations = list(spec.submodule_search_locations or []) if spec else []
+    return os.path.abspath(locations[0]) if locations else None
+
+
+def _ai_root() -> str:
+    """Root of ai's requirement and override files: the imported `ai`, else the engine's own ai/ folder."""
+    return _imported_ai_root() or os.path.join(_get_executable_dir(), 'ai')
+
+
+def _get_lib_dir() -> str:
+    """Folder holding this file and the rocketlib package beside it."""
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _glob_inputs(sources: list[tuple[str, list[str]]]) -> list[str]:
+    """Files matching each (root, patterns) pair, absolute and once each, but an unpacked node's.
+
+    An unpacked node's files are left out so the lock's hash keeps: the server
+    already ships their copy in nodes/node-requirements.
+    """
     executable_dir = _get_executable_dir()
     found = []
-
-    for pattern in REQUIREMENTS_GLOBS:
-        full_pattern = os.path.join(executable_dir, pattern)
-        matches = glob(full_pattern, recursive=True)
-        for path in matches:
-            abs_path = os.path.abspath(path)
-            if os.path.isfile(abs_path) and abs_path not in found and not _unpacked(abs_path, executable_dir):
-                found.append(abs_path)
-
+    for root, patterns in sources:
+        for pattern in patterns:
+            for path in glob(os.path.join(root, pattern), recursive=True):
+                abs_path = os.path.abspath(path)
+                if os.path.isfile(abs_path) and abs_path not in found and not _unpacked(abs_path, executable_dir):
+                    found.append(abs_path)
     return found
+
+
+def _find_requirement_files() -> list[str]:
+    """Requirement files of the engine's folder, the imported ai package and rocketlib."""
+    return _glob_inputs(
+        [
+            (_get_executable_dir(), REQUIREMENTS_GLOBS),
+            (_ai_root(), AI_REQUIREMENTS_GLOBS),
+            (_get_lib_dir(), LIB_REQUIREMENTS_GLOBS),
+        ]
+    )
 
 
 def _find_override_files() -> list[str]:
-    """Find all override files matching OVERRIDES_GLOBS."""
-    executable_dir = _get_executable_dir()
-    found = []
-    for pattern in OVERRIDES_GLOBS:
-        full_pattern = os.path.join(executable_dir, pattern)
-        for path in glob(full_pattern, recursive=True):
-            abs_path = os.path.abspath(path)
-            if os.path.isfile(abs_path) and abs_path not in found and not _unpacked(abs_path, executable_dir):
-                found.append(abs_path)
-    return found
+    """Override files of the engine's folder and the imported ai package."""
+    return _glob_inputs([(_get_executable_dir(), OVERRIDES_GLOBS), (_ai_root(), AI_OVERRIDES_GLOBS)])
 
 
 def _compute_hash(file_paths: list[str]) -> str:
@@ -758,18 +804,69 @@ def _save_hash(hash_file: str, hash_value: str):
         f.write(hash_value)
 
 
+#: A requirements line that includes another file: ``-r``/``-c`` or their long forms, then a path, quoted or bare
+_INCLUDE_LINE = re.compile(r'^(\s*)(-r|-c|--requirement|--constraint)(\s*=\s*|\s+)("[^"]*"|\'[^\']*\'|\S+)(.*)$')
+
+
+def _absolute_include(line: str, base_dir: str) -> str:
+    """
+    Rewrite a relative ``-r``/``-c`` include in ``line`` to an absolute path, resolved from ``base_dir``.
+
+    A requirements file names its includes relative to its OWN folder; once its
+    text is copied into the combined file in the engine cache, uv would resolve
+    them against the cache instead (packages/ai/tests/requirements.txt's
+    ``-r ../src/ai/requirements.txt`` read as cache/../src/...). An absolute
+    path or a URL is left as written, as is every other line. The path is
+    written with forward slashes on every platform: uv reads a backslash in a
+    requirements file as an escape, so ``C:\\dir\\x`` became ``C:dirx`` on
+    Windows; Windows takes ``C:/dir/x`` as the same file. A path in quotes is
+    read without them, as uv reads it, and a rewritten one is written back in
+    the same quotes.
+
+    Args:
+        line: One line of a requirements or overrides file.
+        base_dir: The folder of the file the line came from.
+
+    Returns:
+        The line, its include path absolute when it was relative.
+    """
+    match = _INCLUDE_LINE.match(line)
+    if not match:
+        return line
+    indent, flag, sep, target, rest = match.groups()
+    # Take off one pair of matching quotes, kept to put back around the rewritten path
+    quote = target[0] if len(target) >= 2 and target[0] == target[-1] and target[0] in '"\'' else ''
+    if quote:
+        target = target[1:-1]
+    if '://' in target or os.path.isabs(target):
+        return line
+    absolute = os.path.abspath(os.path.join(base_dir, target)).replace('\\', '/')
+    return f'{indent}{flag}{sep}{quote}{absolute}{quote}{rest}'
+
+
 def _combine_requirements(file_paths: list[str], output_path: str):
-    """Concatenate all requirement files into one."""
+    """
+    Concatenate all requirement files into one, each relative include made absolute from its own file's folder.
+
+    The combined file lives in the engine cache, so an include a file names
+    relative to itself is rewritten before it is copied (``_absolute_include``).
+    """
     with open(output_path, 'w', encoding='utf-8') as out:
         for path in file_paths:
             out.write(f'# Source: {path}\n')
+            base_dir = os.path.dirname(os.path.abspath(path))
             with open(path, 'r', encoding='utf-8') as inp:
-                out.write(inp.read())
+                for line in inp.read().splitlines():
+                    out.write(_absolute_include(line, base_dir) + '\n')
             out.write('\n')
 
 
-def _compile_constraints(constraints_path: str):
-    """Use uv pip compile to generate constraints file."""
+def _compile_constraints(constraints_path: str, combined_path: str, overrides_path: str):
+    """Use uv pip compile to generate the constraints file from combined_path and overrides_path.
+
+    uv writes ``--output-file`` only once the resolve succeeds, so a failed
+    compile leaves the previous constraints in place.
+    """
     if not _uv_available():
         raise RuntimeError('uv executable not found')
 
@@ -780,9 +877,9 @@ def _compile_constraints(constraints_path: str):
         _uv_abs_path(),
         'pip',
         'compile',
-        _get_combined_path(),
+        combined_path,
         '--output-file',
-        _get_constraints_path(),
+        constraints_path,
         '--python',
         sys.executable,  # Explicitly specify Python version to avoid mismatch
         '--index-strategy',
@@ -790,7 +887,7 @@ def _compile_constraints(constraints_path: str):
         '--no-build-isolation',  # Don't create temp venvs (engine.exe can't create venvs)
         '--emit-index-url',  # Preserve --extra-index-url etc. so install/dry-run can find packages (e.g. torch+cu128)
     ]
-    args.extend(_override_args(exe_dir))
+    args.extend(_override_args(exe_dir, overrides_path))
     debug(f'Compile: {args}')
     result = subprocess.run(
         args,
@@ -810,11 +907,27 @@ def _compile_constraints(constraints_path: str):
     debug(f'Constraints compiled: {constraints_path}')
 
 
-def ensure_constraints() -> str:
+def ensure_constraints(requirements: Optional[str] = None) -> str:
     """
     Ensure the constraints file is up to date.
 
-    Returns the path to the constraints file.
+    The compiled set is the engine folder's requirement files, the imported ai
+    package's, rocketlib's, and ``requirements``, the file about to be installed,
+    so the constraints always cover what is installed against them. A set that
+    holds no ai requirements is refused: ai's pins and overrides (mcp>=2 over
+    crewai's cap) would be missing, and the lock compiled from it would fail
+    every later install of ai's requirements (R309).
+
+    Args:
+        requirements: Absolute path of the file being installed, or None.
+
+    Returns:
+        The path to the constraints file.
+
+    Raises:
+        RuntimeError: The input set holds no ai requirements, or the compile failed.
+            Either way the cached combined, overrides and constraints files are
+            left as they were.
     """
     cache_dir = engine_cache_dir()
     os.makedirs(cache_dir, exist_ok=True)
@@ -822,13 +935,41 @@ def ensure_constraints() -> str:
     hash_file = os.path.join(cache_dir, 'requirements.hash')
     combined_path = _get_combined_path()
     constraints_path = _get_constraints_path()
+    overrides_path = _get_overrides_path()
 
     # Find all requirement files
     req_files = _find_requirement_files()
     override_files = _find_override_files()
+
+    # Compared case-folded on Windows: callers pass realpath(__file__), whose
+    # drive letter case may differ from the executable's path the globs start at,
+    # and a found file counted twice would change the hash on every call
+    found = {os.path.normcase(path) for path in req_files}
+
+    # The file being installed is an input too, unless it is an unpacked node's,
+    # whose copy the server already ships in nodes/node-requirements
+    if requirements:
+        installed = os.path.abspath(requirements)
+        if os.path.normcase(installed) not in found and not _unpacked(installed, _get_executable_dir()):
+            req_files.append(installed)
+            found.add(os.path.normcase(installed))
+
     if not req_files:
         debug('No requirement files found')
         return constraints_path
+
+    # Without ai's own requirements the set is partial (dist/server/ai absent or
+    # half-copied): refuse before anything is written, rather than cache a lock
+    # that breaks every later install
+    ai_requirements = os.path.join(_ai_root(), 'requirements.txt')
+    if os.path.normcase(os.path.abspath(ai_requirements)) not in found:
+        message = (
+            f'Refusing to compile constraints: ai requirements {ai_requirements} not found, '
+            f'so the {len(req_files)} requirement file(s) found are a partial set. '
+            'Sync the ai package beside the engine, or import ai from a tree that has its requirements.'
+        )
+        error(message)
+        raise RuntimeError(message)
 
     # Compute current hash
     current_hash = _compute_hash(req_files + override_files)
@@ -839,7 +980,6 @@ def ensure_constraints() -> str:
     # one (partially cleared cache) while override files exist — or a stale
     # non-empty one after overrides were removed — must trigger a rebuild,
     # not be silently reused.
-    overrides_path = _get_overrides_path()
     overrides_cache_nonempty = os.path.exists(overrides_path) and os.path.getsize(overrides_path) > 0
     if (
         current_hash == stored_hash
@@ -852,14 +992,26 @@ def ensure_constraints() -> str:
     debug('Requirements changed, rebuilding constraints...')
     updateProgress('Rebuilding constraints...')
 
-    # Combine all requirements
-    _combine_requirements(req_files, combined_path)
+    # Combine requirements and overrides into side files and compile from those:
+    # installs read the cached overrides file, so it is swapped in only beside
+    # the constraints it was compiled with, never ahead of a compile that fails.
+    # Fixed names are safe: every caller holds install.lock.
+    combined_next = combined_path + '.tmp'
+    overrides_next = overrides_path + '.tmp'
+    try:
+        _combine_requirements(req_files, combined_next)
 
-    # Combine all overrides (empty file list yields a zero-byte file, treated as absent)
-    _combine_requirements(override_files, _get_overrides_path())
+        # An empty override list yields a zero-byte file, treated as absent
+        _combine_requirements(override_files, overrides_next)
 
-    # Compile with uv
-    _compile_constraints(constraints_path)
+        _compile_constraints(constraints_path, combined_next, overrides_next)
+
+        os.replace(combined_next, combined_path)
+        os.replace(overrides_next, overrides_path)
+    finally:
+        for leftover in (combined_next, overrides_next):
+            if os.path.exists(leftover):
+                os.remove(leftover)
 
     # Save new hash
     _save_hash(hash_file, current_hash)
@@ -1370,8 +1522,8 @@ def depends(requirements: Optional[str] = None):
         # Phase 1: Bootstrap
         bootstrap()
 
-        # Phase 2: Ensure constraints
-        constraints_path = ensure_constraints()
+        # Phase 2: Ensure constraints, the file being installed among their inputs
+        constraints_path = ensure_constraints(requirements)
 
         # Phase 3: Install if requirements provided
         if requirements:

@@ -24,49 +24,70 @@
 """
 Deepseek binding for the ChatLLM.
 
-The node reaches the DeepSeek API through the egress proxy, on the connection
-its caller's levels chose (its service declares a ``deepseek`` credential):
-the client is aimed at the connection's proxy URL with a placeholder key, and
-the proxy writes the connection's own key into each request.
+The node's IGlobal fetches its ``deepseek`` connection when the pipeline
+starts and hands the key to this chat, which talks to the DeepSeek API.
 """
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
-from ai.common.egress_chat import EgressChat
-from ai.egress.client import Credential
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
+from openai import DefaultHttpxClient
+from openai import DefaultAsyncHttpxClient
+
+#: The DeepSeek API (OpenAI-compatible).
+DEEPSEEK_URL = 'https://api.deepseek.com/v1'
 
 
-class Chat(EgressChat, ChatBase):
+class Chat(ChatBase):
     """
     Creates an Deepseek chat bot.
 
-    One ``ChatOpenAI`` aimed at the egress proxy for the node's connection;
+    One ``ChatOpenAI`` on the DeepSeek API, built from the connection's key;
     the model and its output window are the call's (``call_kwargs``), so one
-    client serves every model. The chat holds no key: the proxy writes the
-    connection's own in.
+    client serves every model.
     """
 
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str):
         """Initialize the Deepseek chat bot.
 
         Args:
             provider (str): Provider name
             connConfig (Dict[str, Any]): Node configuration
             bag (Dict[str, Any]): The endpoint bag (read-only; the chat lives on the IGlobal)
-            credential (Credential): The node's connection at the egress proxy
-                (``self.server.credential()`` in the IGlobal); its ``url``
-                already ends in the type's ``/v1``.
+            apikey (str): The key of the node's DeepSeek connection, fetched by the IGlobal.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # The client sends to the proxy's URL for the connection, through the
-        # two httpx clients EgressChat builds; the SDK requires a key, so it
-        # gets a placeholder, which the proxy replaces with the connection's own
-        self._egress_begin(credential)
+        # The chat's own HTTP client, closed by close(): without one LangChain hands every
+        # chat on the same URL one shared client.
+        self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+        # Its own async client as well, for the SDK's async calls, which reads nothing from the
+        # environment either; close() closes both clients
+        self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
 
-        # Get the llm: one for every call, each request binds its model and max_tokens
-        self._llm = ChatOpenAI(model=UNBOUND_MODEL, temperature=0, **self._chat_openai_kwargs())
+        # Get the llm: one for every call, each request binds its model and max_tokens;
+        # a stream asks for its usage, so its tokens are counted
+        self._llm = ChatOpenAI(
+            model=UNBOUND_MODEL,
+            base_url=DEEPSEEK_URL,
+            api_key=apikey,
+            temperature=0,
+            stream_usage=True,
+            http_client=self._http_client,
+            http_async_client=self._http_async_client,
+            openai_proxy=None,
+        )
+        # No organization, project or extra header from the engine's environment rides on the key
+        openai_ignores_the_environment(self._llm)
+
+    def close(self) -> None:
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
+        self._http_client.close()
+        close_async_client(self._http_async_client)

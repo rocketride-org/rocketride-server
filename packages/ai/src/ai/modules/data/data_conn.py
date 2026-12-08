@@ -1374,7 +1374,7 @@ class DataConn(DAPConn):
         - close: Close and finalize a pipe, returning processing results (resets activity timer)
         - cancel: Flag a pipe's request so its write unwinds at the next node boundary
         - tool: Invoke a @tool_function on a pipeline node (optionally using an open pipe)
-        - release: End the IGlobals of a global key on every node (sent by the server only)
+        - release: End a control's IGlobals, every caller's, on every node (sent by the server only)
 
         Args:
             request (Dict[str, Any]): The extended command request containing:
@@ -1811,37 +1811,43 @@ class DataConn(DAPConn):
 
     async def _release(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Handle the release command: end the IGlobals of one global key on every node of this engine.
+        Handle the release command: end a control's IGlobals on every node of this engine.
 
-        The server sends it when the last control using the key on this
-        engine ends (a client's ``release`` is refused before it reaches the
-        engine). It names the key and nothing else, needs no pipe and takes
-        no pipe slot: an IGlobal no binding holds ends now, one a binding
-        holds ends at that binding's release, and the next open under the
-        key builds a fresh one. An unknown key does nothing. The engine call
-        takes the slot locks and runs the nodes' ``endGlobal``, so it runs
-        off the event loop, as the pipe calls do.
+        An IGlobal belongs to ONE CALLER, so this ends EVERY caller's slot of
+        the control named, and the configuration the control last sent goes
+        with them.
+
+        The server sends it when the control ends, and on every path that
+        changes the control's resolved configuration or env - otherwise a
+        caller would keep a client, or a credential, built from a
+        configuration that is gone (a client's ``release`` is refused before
+        it reaches the engine). It names the control and nothing else, needs
+        no pipe and takes no pipe slot: a slot no binding holds ends now, one
+        a binding holds ends at that binding's release, and the next frame of
+        that control builds fresh ones. An unknown control does nothing. The
+        engine call takes the slot locks and runs the nodes' ``endGlobal``, so
+        it runs off the event loop, as the pipe calls do.
 
         Args:
             request: The DAP request.
-            args: ``globalKey``: the key whose IGlobals end.
+            args: ``controlId``: the control whose IGlobals end.
 
         Returns:
-            ``{globalKey, released: True}``.
+            ``{controlId, released: True}``.
 
         Raises:
-            ValueError: No ``globalKey``, or one that is not a non-empty string.
+            ValueError: No ``controlId``, or one that is not a non-empty string.
         """
-        # Step 1: the key, and nothing else from the frame
-        global_key = args.get('globalKey')
-        if not isinstance(global_key, str) or not global_key:
-            raise ValueError('No globalKey specified')
+        # Step 1: the control, and nothing else from the frame
+        control_id = args.get('controlId')
+        if not isinstance(control_id, str) or not control_id:
+            raise ValueError('No controlId specified')
 
-        # Step 2: the engine ends or marks the key's slot on every node, off
-        # the event loop: a node's endGlobal may take as long as it likes
-        await asyncio.to_thread(releaseGlobals, global_key)
-        self.debug_message(f'Released the IGlobals {global_key}')
-        return self.build_response(request, body={'globalKey': global_key, 'released': True})
+        # Step 2: the engine ends or marks that control's slots on every node,
+        # off the event loop: a node's endGlobal may take as long as it likes
+        await asyncio.to_thread(releaseGlobals, control_id)
+        self.debug_message(f'Released the IGlobals of the control {control_id}')
+        return self.build_response(request, body={'controlId': control_id, 'released': True})
 
     async def _close(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """

@@ -489,6 +489,9 @@ const CLIENT_POLICY: ClientPolicy = {
 	'credentials.allow': never(CONNECTIONS),
 	'credentials.choose': never(CONNECTIONS),
 
+	// doors: the on-demand Test of a node door (reads; it creates no database), as a credential's Test is
+	'doors.probe': FREE,
+
 	// database: SQL on a database node of a pipeline the agent runs
 	'database.query': ask(async ([o]) => ({ title: 'Run SQL on a pipeline database', detail: brief(field(o, 'sql')) }), { grant: 'sqlQueries' }),
 	'database.beginTransaction': FREE,

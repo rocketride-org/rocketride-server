@@ -30,21 +30,18 @@ Two auth modes; exactly one is in use:
 
 * **bot mode** — the node's Slack connection (Agent Connections) unlocks every
   operation (``check_connection``, ``message_post``, ``channels_list``,
-  ``channel_history``). The node holds no token: each Web API call goes
-  through the control's httpx client on its ``slack`` connection at the
-  egress proxy (``ai.egress.client.http_client``), whose base URL is Slack's
-  Web API under the connection (the type's clientBase is /api, so a path here
-  is ``/auth.test``, not ``/api/auth.test``). The proxy writes the
-  connection's bot token into each request's ``Authorization: Bearer``
-  header. A redirect is never followed (httpx's default; the Web API does not
+  ``channel_history``). Each Web API call goes through the control's httpx
+  client, built from the connection's bot token, whose base URL is Slack's
+  Web API (``https://slack.com/api``, so a path here is ``/auth.test``). A
+  redirect is never followed (httpx's default; the Web API does not
   redirect): it comes back as an error.
 * **webhook mode** — an incoming-webhook URL (the official ``slack_sdk``
   WebhookClient) supports ``message_post`` only; the message always goes to
   the channel the webhook was created for. No connection is used.
 
 Error messages are built exclusively from Slack's structured response fields
-(error code, ``needed`` scope, ``Retry-After`` header) and the egress proxy's
-own refusal sentence — never from raw exception or body text — so no token or
+(error code, ``needed`` scope, ``Retry-After`` header) — never from raw
+exception or body text — so no token or
 webhook URL can leak into an error or log.
 """
 
@@ -56,7 +53,6 @@ from typing import Any, Dict, List, Mapping, Optional
 
 import httpx
 
-from ai.egress.client import proxy_refusal
 from slack_sdk.webhook import WebhookClient
 
 # Hard caps enforced regardless of what the caller requests.
@@ -290,8 +286,8 @@ class SlackClient:
             config: Configuration dict; ``webhookUrl`` selects webhook mode.
             bag: Shared bag for cross-node communication.
             web: Bot mode: the control's httpx client on its ``slack``
-                connection at the egress proxy (``IGlobal`` builds it). The
-                client is the caller's to close.
+                connection's bot token (``IGlobal`` builds it). The client is
+                the caller's to close.
 
         Raises:
             ValueError: If both or neither of the connection's client and a
@@ -338,10 +334,7 @@ class SlackClient:
         The four calls are the ones slack_sdk's WebClient made, with its verbs:
         ``auth.test`` and ``chat.postMessage`` (a JSON body) as POST,
         ``conversations.list`` and ``conversations.history`` as GET with a
-        query. The egress proxy's own refusal (no connection chosen, a call
-        the connection does not allow, Slack unreachable from the proxy) is
-        named in the proxy's words, which name the connection's type and what
-        was refused, never a value. A transport failure sends the call once
+        query. A transport failure sends the call once
         more only when that cannot post twice: a read-only call on any
         transport failure, ``chat.postMessage`` only when nothing was sent.
 
@@ -356,7 +349,7 @@ class SlackClient:
             The answer's JSON object (``ok`` is true).
 
         Raises:
-            SlackError: The proxy or Slack refused the call, or Slack could not be reached.
+            SlackError: Slack refused the call, or could not be reached.
         """
         resp = None
         for attempt in range(_CONNECT_RETRIES + 1):
@@ -368,19 +361,13 @@ class SlackClient:
                 if resendable and attempt < _CONNECT_RETRIES:
                     time.sleep(_CONNECT_RETRY_DELAY)
                     continue
-                # Type name only — the transport's text names the proxy's address.
+                # Type name only — the transport's text names the address.
                 raise SlackServerError(f'Unexpected Slack error ({type(e).__name__})') from e
             except Exception as e:
                 # Type name only — raw exception text could echo request details.
                 raise SlackServerError(f'Unexpected Slack error ({type(e).__name__})') from e
 
         status = resp.status_code
-        refused = proxy_refusal(resp)
-        if refused:
-            message = f'Slack request refused by the egress proxy: {refused}'
-            # The proxy's 5xx is Slack unreachable from it: retryable, as Slack's own 5xx is
-            raise SlackServerError(message) if status >= 500 else SlackBadRequestError(message)
-
         try:
             data = resp.json()
         except ValueError:

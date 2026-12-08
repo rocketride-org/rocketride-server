@@ -1,0 +1,297 @@
+# =============================================================================
+# RocketRide Engine
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# =============================================================================
+
+"""tool_guild opens one HTTP session per caller in beginGlobal, every call rides it, and endGlobal closes it.
+
+Engine-free at the top level: the node is imported inside the tests. The reuse test runs on a stand-in session;
+the cookie and TLS tests run the real ``requests`` against a server on 127.0.0.1, nothing further.
+"""
+
+from __future__ import annotations
+
+import datetime
+import ipaddress
+import ssl
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+_NODES_SRC = Path(__file__).resolve().parents[1] / 'src'
+
+
+class _Response:
+    """A finished Guild session, as GET /api/sessions/{id} answers it."""
+
+    status_code = 200
+    ok = True
+    headers: dict = {}
+    reason = 'OK'
+
+    def json(self):
+        return {'id': 'sess-1', 'root_task': {'status': 'DONE'}}
+
+
+class _Session:
+    """A `requests.Session` stand-in that counts how many are built and records each call."""
+
+    built: list = []
+
+    def __init__(self):
+        self.trust_env = True
+        self.cookies = CookieJar()
+        self.auth = None
+        self.calls = []
+        self.closed = False
+        _Session.built.append(self)
+
+    def request(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        return _Response()
+
+    def mount(self, prefix, adapter):
+        self.mounted = (prefix, adapter)
+
+    def close(self):
+        self.closed = True
+
+
+def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch):
+    import importlib
+
+    monkeypatch.syspath_prepend(str(_NODES_SRC))
+    gmod = importlib.import_module('nodes.tool_guild.IGlobal')
+    imod = importlib.import_module('nodes.tool_guild.IInstance')
+
+    # The node's HTTP client module builds its sessions from this stand-in, never a real one. The
+    # session comes from the engine's helper now, so that is what stands in: the refusing policy on
+    # a stand-in store is all this test needs, since what it reads is one session serving two calls
+    _Session.built = []
+    fake_requests = SimpleNamespace(Session=_Session, RequestException=type('RequestException', (Exception,), {}))
+    monkeypatch.setattr(gmod.guild_client, 'requests', fake_requests)
+
+    def _stand_in_session():
+        session = _Session()
+        session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        return session
+
+    monkeypatch.setattr(gmod.guild_client, 'no_cookie_session', _stand_in_session)
+
+    # Start the caller: one session, Basic auth from the config, nothing read from the environment
+    glb = gmod.IGlobal()
+    glb.glb = SimpleNamespace(
+        logicalType='tool_guild',
+        connConfig={'apiKeyId': 'kid', 'apiKeySecret': 'ksec', 'owner': 'acme', 'workspace': 'ws'},
+    )
+    glb.beginGlobal()
+    assert len(_Session.built) == 1
+    http = _Session.built[0]
+    assert http.auth == ('kid', 'ksec')
+    assert http.trust_env is False
+
+    # Two tool calls on two requests ride the same session; none builds another
+    class _Instance(imod.IInstance):
+        settings = SimpleNamespace(verifyTls=True)
+
+    for session_id in ('sess-1', 'sess-2'):
+        inst = _Instance.__new__(_Instance)
+        inst.IGlobal = glb
+        assert inst.get_session({'session_id': session_id})['status'] == 'completed'
+    assert len(_Session.built) == 1
+    assert [url for _m, url, _k in http.calls] == [
+        'https://app.guild.ai/api/sessions/sess-1',
+        'https://app.guild.ai/api/sessions/sess-2',
+    ]
+
+    # Ending the caller closes the session and lets it go
+    glb.endGlobal()
+    assert http.closed is True
+    assert glb.http is None
+
+
+# ---------------------------------------------------------------------------
+# The real requests, against a server on 127.0.0.1
+# ---------------------------------------------------------------------------
+
+
+class _Handler(BaseHTTPRequestHandler):
+    """``/login`` sets a cookie and redirects to ``/home``; every request's Cookie header is recorded."""
+
+    seen: list = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        type(self).seen.append((self.path, self.headers.get('Cookie')))
+        if self.path == '/login':
+            self.send_response(302)
+            self.send_header('Set-Cookie', 'sid=abc; Path=/')
+            self.send_header('Location', '/home')
+        else:
+            self.send_response(200)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+
+class _Server(ThreadingHTTPServer):
+    """A loopback server that keeps a refused TLS handshake out of the test output."""
+
+    def handle_error(self, request, client_address):
+        pass
+
+
+@contextmanager
+def _serve(tls_context=None):
+    """Serve ``_Handler`` on 127.0.0.1 (over TLS with ``tls_context``); yield its base URL."""
+    _Handler.seen = []
+    server = _Server(('127.0.0.1', 0), _Handler)
+    if tls_context is not None:
+        server.socket = tls_context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        scheme = 'https' if tls_context is not None else 'http'
+        yield f'{scheme}://127.0.0.1:{server.server_address[1]}'
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _private_ca(tmp_path):
+    """A private CA and a 127.0.0.1 certificate it signed: (the CA in PEM, a server TLS context)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    window = (now - datetime.timedelta(minutes=5), now + datetime.timedelta(hours=1))
+    ca_key, key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'private test CA')])
+    ca = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(window[0])
+        .not_valid_after(window[1])
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    leaf = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, '127.0.0.1')]))
+        .issuer_name(ca_name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(window[0])
+        .not_valid_after(window[1])
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    pem = serialization.Encoding.PEM
+    (tmp_path / 'leaf.pem').write_bytes(leaf.public_bytes(pem))
+    (tmp_path / 'leaf.key').write_bytes(
+        key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(tmp_path / 'leaf.pem', tmp_path / 'leaf.key')
+    return ca.public_bytes(pem).decode(), server
+
+
+def _real_guild_client():
+    """guild_client loaded afresh on the real requests, whatever stand-in another test bound the cached one to."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        '_guild_client_on_real_requests', _NODES_SRC / 'nodes' / 'tool_guild' / 'guild_client.py'
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_real_session_keeps_no_cookie_from_one_call_for_the_next():
+    """A cookie set within one call reaches neither that call's next hop nor a later call.
+
+    The redirect is the half the session's own policy never covered: ``requests`` prepares each
+    request with a store of its own under the DEFAULT policy, so a 302's ``Set-Cookie`` was
+    extracted into THAT store and sent to the host the redirect named, while the session's own
+    store stayed empty. ``no_cookie_session`` holds every store it makes to the refusing policy,
+    so the hop carries nothing either.
+    """
+    guild_client = _real_guild_client()
+    http = guild_client.open_http_session('kid', 'ksec')
+    try:
+        with _serve() as base:
+            assert http.get(base + '/login', timeout=5).status_code == 200
+            assert http.get(base + '/home', timeout=5).status_code == 200
+    finally:
+        http.close()
+    assert _Handler.seen == [('/login', None), ('/home', None), ('/home', None)]
+    assert len(http.cookies) == 0
+
+
+@pytest.mark.filterwarnings('ignore::urllib3.exceptions.InsecureRequestWarning')  # the verifyTls-off call, on purpose
+def test_a_real_session_trusts_the_system_store(monkeypatch, tmp_path):
+    """A self-hosted server whose private CA is in the system's store is reached; verifyTls off still works beside it."""
+    import requests
+
+    guild_client = _real_guild_client()
+
+    # The private CA stands in the system's store: every default context trusts it, certifi's bundle does not
+    ca_pem, server_tls = _private_ca(tmp_path)
+    system_context = ssl.create_default_context
+
+    def with_private_ca(*args, **kwargs):
+        context = system_context(*args, **kwargs)
+        context.load_verify_locations(cadata=ca_pem)
+        return context
+
+    monkeypatch.setattr(ssl, 'create_default_context', with_private_ca)
+
+    with _serve(server_tls) as base:
+        # requests on its own verifies against certifi alone, and refuses the server
+        plain = requests.Session()
+        plain.trust_env = False
+        with plain, pytest.raises(requests.exceptions.SSLError):
+            plain.get(base + '/home', timeout=5)
+
+        # The node's session trusts it, and a call with verification off does not disturb the verifying one
+        http = guild_client.open_http_session('kid', 'ksec')
+        try:
+            assert http.get(base + '/home', timeout=5).status_code == 200
+            assert http.get(base + '/home', timeout=5, verify=False).status_code == 200
+            assert http.get(base + '/home', timeout=5).status_code == 200
+        finally:
+            http.close()

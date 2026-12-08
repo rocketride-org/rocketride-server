@@ -44,6 +44,8 @@ def server(tmp_path, monkeypatch):
     monkeypatch.setattr(node_store, '_providers', {})
     monkeypatch.setattr(node_store, '_definitions', {})
     monkeypatch.setattr(node_store, '_schemas', {})
+    # start() marks the process as having read its index: restored after each test, so no other test sees it
+    monkeypatch.setattr(node_store, '_started', False)
     monkeypatch.setattr(node_store, 'getServiceDefinition', lambda p: {'on': 'disk'} if p == 'webhook' else None)
     # The second argument asks the engine for its internal services too (see the schema tests below)
     monkeypatch.setattr(node_store, 'getServiceDefinitions', lambda custom, internal: calls['parsed'].append(custom))
@@ -116,6 +118,112 @@ def test_an_index_it_cannot_use_serves_nothing(server, monkeypatch, broken):
 
     assert node_store.custom() == [] and node_store.place({'components': [{'provider': 'provider_x'}]}) == []
     assert len(server['warnings']) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_services_catalogue_built_before_the_store_read_its_index_is_dropped_by_start(server, monkeypatch):
+    # An installed server's Python nodes are its served nodes: a catalogue built before the store has
+    # read its index (a schedule due during start-up) lists the C++ nodes alone, so start() drops it
+    from ai.modules.task import services_catalog
+
+    built = []
+
+    def definitions(custom):
+        built.append(custom)
+        return {'services': {}, 'version': 1}
+
+    services_catalog.invalidate()
+    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', definitions)
+    try:
+        await services_catalog.get_summary()
+        await services_catalog.get_summary()
+        assert built == [[]]
+
+        node_store.start()
+
+        await services_catalog.get_summary()
+        assert len(built) == 2 and built[-1] == node_store.custom() != []
+    finally:
+        services_catalog.invalidate()
+
+
+@pytest.mark.parametrize('broken', ['contract', 'unavailable', 'unwritable'])
+def test_an_index_the_store_cannot_use_is_final_until_a_restart_and_both_caches_are_dropped_anyway(
+    server, monkeypatch, broken
+):
+    # start() runs once per process: what an unusable index leaves (only the nodes the server carries) stands
+    # until the server is restarted, and nothing built before the store read its index is kept on that path either
+    from ai.egress import credential_types
+    from ai.modules.task import services_catalog
+
+    dropped = []
+    monkeypatch.setattr(credential_types, 'forget_credential_types', lambda: dropped.append('types'))
+    monkeypatch.setattr(services_catalog, 'invalidate', lambda: dropped.append('catalogue'))
+    if broken == 'contract':
+        monkeypatch.setattr(node_store.account, 'node_index', lambda: _index(CONST_NODES_CONTRACT + 1))
+    elif broken == 'unavailable':
+
+        def unavailable():
+            raise OSError('offline')
+
+        monkeypatch.setattr(node_store.account, 'node_index', unavailable)
+    else:
+        monkeypatch.setattr(node_store, '_unwritable', lambda nodes_dir: f'{nodes_dir} is not writable')
+
+    node_store.start()
+
+    assert node_store.started() and node_store.custom() == [] and sorted(dropped) == ['catalogue', 'types']
+    (said,) = server['warnings']
+    prefix = 'NODE_VERSION_MISMATCH: ' if broken == 'contract' else 'NODE_REGISTRY_UNAVAILABLE: '
+    assert said.startswith(prefix) and 'until the server is restarted' in said
+
+
+@pytest.mark.parametrize('index', ['usable', 'unusable'])
+def test_the_store_says_it_has_read_its_index_once_start_has_run_whatever_the_index(server, monkeypatch, index):
+    # Until then, nothing built from the engine's answer for this process's served nodes may be kept
+    monkeypatch.setattr(node_store, '_started', False)
+    if index == 'unusable':
+        monkeypatch.setattr(node_store.account, 'node_index', lambda: _index(CONST_NODES_CONTRACT + 1))
+    assert node_store.started() is False
+
+    node_store.start()
+
+    assert node_store.started() is True
+
+
+def test_a_node_the_engine_refuses_is_left_out_named_and_the_others_are_served(server, monkeypatch):
+    # A second served node, whose connection form the engine refuses (it differs from the server's own)
+    index = _index()
+    bad = {'protocol': 'provider_y://', 'icon': 'y.svg'}
+    index['nodes']['llm_y'] = {
+        'sha256': 'y',
+        'services': {'services.json': json.dumps(bad)},
+        'icons': {'y.svg': '<svg/>'},
+    }
+    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
+    sentence = 'The credential type openai defines the field "apikey" one way in nodes/llm_openai and another in llm_y'
+
+    def engine(custom, internal):
+        server['parsed'].append([definition['protocol'] for definition in custom])
+        if any(definition['protocol'] == 'provider_y://' for definition in custom):
+            raise RuntimeError(sentence)
+
+    monkeypatch.setattr(node_store, 'getServiceDefinitions', engine)
+
+    node_store.start()
+
+    # llm_x is served; llm_y is not, and the warning names it with the engine's sentence
+    assert node_store.custom() == [{**PACKAGED, 'icon': X_ICON}]
+    assert node_store.served('provider_x') is not None and node_store.served('provider_y') is None
+    assert server['warnings'] == [f'NODE_REFUSED: llm_y is not served: {sentence}']
+    # Together first; then the set built a node at a time in name order (llm_x, then llm_x with llm_y);
+    # llm_y is asked again against the grown set, and once a pass takes none it is dropped
+    assert server['parsed'] == [
+        ['provider_x://', 'provider_y://'],
+        ['provider_x://'],
+        ['provider_x://', 'provider_y://'],
+        ['provider_x://', 'provider_y://'],
+    ]
 
 
 def test_a_run_gets_on_disk_only_the_nodes_its_pipeline_names_that_the_server_lacks(server):
@@ -270,8 +378,99 @@ def _unpacked_before(server, name, digest):
         file.write(digest)
 
 
+def test_a_pipeline_naming_a_node_whose_folder_is_another_releases_gets_this_releases_copy(server):
+    # place() replaces a folder whose digest is not this release's (behaviour older than the engine rule
+    # that does not load such a folder; that rule is the engine's own test). Pinned here because the
+    # rule relies on it: a served node whose stale folder the engine left out gets this release's code
+    node_store.start()
+    _unpacked_before(server, 'llm_x', 'older')
+
+    placed = node_store.place({'components': [{'provider': 'provider_x'}]})
+
+    assert placed == ['llm_x']
+    assert server['unpacked'] == [('llm_x', b'llm_x:x', 'x', server['nodes'])]
+
+
+def _refusing(server, monkeypatch, bad: str) -> None:
+    """The engine refuses every call naming ``bad``'s protocol, and takes every other."""
+
+    def engine(custom, internal):
+        server['parsed'].append([definition['protocol'] for definition in custom])
+        if any(definition['protocol'] == bad for definition in custom):
+            raise RuntimeError(f'{bad} is refused')
+
+    monkeypatch.setattr(node_store, 'getServiceDefinitions', engine)
+
+
+def test_a_refused_nodes_package_never_replaces_its_copy_on_disk(server, monkeypatch):
+    # An earlier release's copy of llm_x is on disk; this release's llm_x is refused: written over the old
+    # copy, it would be the folder the next start loads as this release's
+    _unpacked_before(server, 'llm_x', 'older')
+    _refusing(server, monkeypatch, 'provider_x://')
+
+    node_store.start()
+
+    assert node_store.served('provider_x') is None and server['unpacked'] == []
+    assert any(said.startswith('NODE_REFUSED: llm_x ') for said in server['warnings'])
+
+
+def test_a_node_importing_a_refused_node_is_left_out_naming_it(server, monkeypatch):
+    index = _index()
+    index['nodes']['llm_x']['requires'] = ['tool_z']
+    index['nodes']['tool_z'] = {
+        'sha256': 'z',
+        'services': {'services.json': json.dumps({'protocol': 'provider_z://'})},
+        'icons': {},
+    }
+    index['nodes']['llm_w'] = {
+        'sha256': 'w2',
+        'services': {'services.json': json.dumps({'protocol': 'provider_w://'})},
+        'icons': {},
+        'requires': ['llm_x'],
+    }
+    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
+    _refusing(server, monkeypatch, 'provider_z://')
+
+    node_store.start()
+
+    # tool_z is refused; llm_x imports it, and llm_w imports llm_x: both left out, each naming why
+    assert [node_store.served(p) is None for p in ('provider_z', 'provider_x', 'provider_w')] == [True, True, True]
+    assert 'NODE_REFUSED: llm_x is not served: it imports tool_z, which is not served' in server['warnings']
+    assert 'NODE_REFUSED: llm_w is not served: it imports llm_x, which is not served' in server['warnings']
+
+
+def test_the_set_left_after_importers_are_dropped_is_asked_again_until_the_engine_takes_it(server, monkeypatch):
+    # tool_z is refused; llm_x imports it and is left out; embed_e is taken only beside llm_x, so the set
+    # left without llm_x is one the engine refuses: it is asked again, and embed_e is left out with its sentence
+    index = _index()
+    index['nodes']['llm_x']['requires'] = ['tool_z']
+    for name, protocol in (('tool_z', 'provider_z'), ('embed_e', 'provider_e')):
+        index['nodes'][name] = {
+            'sha256': name,
+            'services': {'services.json': json.dumps({'protocol': f'{protocol}://'})},
+            'icons': {},
+        }
+    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
+
+    def engine(custom, internal):
+        protocols = [definition['protocol'] for definition in custom]
+        server['parsed'].append(protocols)
+        if 'provider_z://' in protocols:
+            raise RuntimeError('provider_z is refused')
+        if 'provider_e://' in protocols and 'provider_x://' not in protocols:
+            raise RuntimeError('provider_e needs provider_x')
+
+    monkeypatch.setattr(node_store, 'getServiceDefinitions', engine)
+
+    node_store.start()
+
+    assert node_store.custom() == []
+    assert 'NODE_REFUSED: llm_x is not served: it imports tool_z, which is not served' in server['warnings']
+    assert 'NODE_REFUSED: embed_e is not served: provider_e needs provider_x' in server['warnings']
+
+
 def test_a_copy_an_earlier_release_unpacked_is_replaced_at_start(server):
-    # The scan found webhook on disk: an earlier release's copy, not this index's
+    # webhook's folder on disk holds an earlier release's copy, which the engine does not load: not this index's
     _unpacked_before(server, 'webhook', 'older')
 
     node_store.start()
@@ -407,7 +606,7 @@ def test_node_config_falls_back_to_the_schema_of_a_served_node(server, monkeypat
     assert node_config.node_schema('provider_x') == own
 
 
-def test_an_index_it_cannot_use_keeps_no_schema(server, monkeypatch):
+def test_a_node_the_engine_refuses_keeps_no_schema(server, monkeypatch):
     def refuse(custom, internal):
         raise RuntimeError('InvalidParam: the definition is in the old node format')
 
@@ -415,8 +614,11 @@ def test_an_index_it_cannot_use_keeps_no_schema(server, monkeypatch):
 
     node_store.start()
 
+    # The one served node is refused alone and named; nothing is served and no schema is kept
     assert node_store.custom() == [] and node_store.schema('provider_x') is None
-    assert len(server['warnings']) == 1 and 'NODE_REGISTRY_UNAVAILABLE' in server['warnings'][0]
+    assert server['warnings'] == [
+        'NODE_REFUSED: llm_x is not served: InvalidParam: the definition is in the old node format'
+    ]
 
 
 def test_a_served_node_whose_credentials_block_breaks_a_rule_is_warned_about_once_at_start(server, monkeypatch):
@@ -431,7 +633,8 @@ def test_a_served_node_whose_credentials_block_breaks_a_rule_is_warned_about_onc
     assert 'openai' in table
     monkeypatch.setattr(task_credentials, 'credential_types', lambda: table)
     monkeypatch.setattr(task_credentials, 'load_credential_types', lambda: schemas)
-    service = {**PACKAGED, 'credentials': {'type': 'openai', 'when': {'nope': ['x']}}}
+    # A served node declares the form of its type (a label is enough here: the engine is mocked)
+    service = {**PACKAGED, 'credentials': {'type': 'openai', 'label': 'OpenAI', 'when': {'nope': ['x']}}}
     index = _index()
     index['nodes']['llm_x']['services'] = {'services.json': json.dumps(service)}
     monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
@@ -444,3 +647,136 @@ def test_a_served_node_whose_credentials_block_breaks_a_rule_is_warned_about_onc
     assert node_store.schema('provider_x') == X_SCHEMA
     (said,) = server['warnings']
     assert said.startswith('NODE_CREDENTIALS_INVALID: ') and 'provider_x' in said and '"nope"' in said
+
+
+# ==== An installed server, through the real engine =====================================
+
+
+def _served_node(name: str, kind: str = 'servedonly', declares: bool = True, key: object = None) -> dict:
+    """A served node of a type no node the engine carries declares: it declares the form, or only references it."""
+    definition = key if key is not None else {'type': 'string', 'title': 'Key', 'secret': True}
+    credentials = {'type': kind}
+    if declares:
+        credentials.update({'label': 'Served only', 'properties': [f'{name}.apikey']})
+    return {
+        'title': 'Served Only',
+        'protocol': f'{name}://',
+        'path': f'nodes.{name}',
+        'prefix': name,
+        'register': 'filter',
+        'node': 'python',
+        'classType': ['text'],
+        'capabilities': [],
+        'lanes': {'text': ['text']},
+        'propertyDefinitions': {f'{name}.apikey': definition},
+        'properties': [],
+        'icon': 'x.svg',
+        'credentials': credentials,
+    }
+
+
+@pytest.fixture
+def real_store(tmp_path, monkeypatch):
+    """Serve the given definitions through the real engine's bindings; yields (serve, warnings)."""
+    pytest.importorskip('engLib')
+    from ai.egress import credential_types as types_module
+
+    warnings = []
+    for state in ('_nodes', '_providers', '_definitions', '_schemas'):
+        monkeypatch.setattr(node_store, state, {})
+    monkeypatch.setattr(node_store, '_started', False)
+    monkeypatch.setattr(node_store, 'warning', warnings.append)
+    monkeypatch.setattr(node_store.node_release, 'nodes_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(types_module, '_answer', None)
+    monkeypatch.setattr(types_module, '_built', None)
+
+    def serve(served: dict) -> None:
+        index = {
+            'contract': CONST_NODES_CONTRACT,
+            'nodes': {
+                name: {
+                    'sha256': name,
+                    'services': {'services.json': json.dumps(definition)},
+                    'icons': {'x.svg': '<svg/>'},
+                }
+                for name, definition in served.items()
+            },
+        }
+        monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
+        node_store.start()
+
+    yield serve, warnings
+    types_module.forget_credential_types()
+
+
+def test_an_installed_servers_served_nodes_reach_the_real_engine_and_the_servers_types(real_store):
+    """
+    An installed server walks only the nodes it carries; its build's Python nodes are served, through the real engine.
+
+    Two served nodes of a type only they declare: the store serves both, the server's credential types hold the
+    type, and nothing built before the store read its index is kept.
+    """
+    import rocketlib
+
+    from ai.egress import credential_types as types_module
+
+    serve, warnings = real_store
+    assert 'servedonly' not in types_module.load_credential_types()
+    assert types_module._answer is None
+
+    serve({'served_only_a': _served_node('served_only_a'), 'served_only_b': _served_node('served_only_b')})
+
+    assert node_store.started() and warnings == []
+    assert len(node_store.custom()) == 2
+    listed = rocketlib.IJson.toDict(rocketlib.getServiceDefinitions(node_store.custom(), True))['services']
+    assert {'served_only_a', 'served_only_b'} <= set(listed)
+    types = types_module.load_credential_types()
+    assert 'servedonly' in types and types['servedonly']['label'] == 'Served only'
+    assert 'servedonly' in types_module.credential_types()
+
+
+def test_of_two_served_nodes_defining_a_field_otherwise_the_later_by_name_is_dropped_and_the_rest_served(real_store):
+    serve, warnings = real_store
+    plain = {'type': 'string', 'title': 'Key'}
+    serve(
+        {
+            'served_conflict_a': _served_node('served_conflict_a', 'servedpair'),
+            'served_conflict_b': _served_node('served_conflict_b', 'servedpair', key=plain),
+            'served_other': _served_node('served_other'),
+        }
+    )
+    assert node_store.served('served_conflict_a') is not None and node_store.served('served_other') is not None
+    assert node_store.served('served_conflict_b') is None
+    (said,) = warnings
+    assert said.startswith('NODE_REFUSED: served_conflict_b is not served: ') and '"apikey"' in said
+
+
+def test_a_served_node_that_only_references_a_type_is_refused_and_its_declarer_served(real_store):
+    # Placed by a run, its folder would be walked with no declarer of the type on disk, and no engine would start
+    serve, warnings = real_store
+    serve(
+        {
+            'served_a_ref': _served_node('served_a_ref', 'servedref', declares=False),
+            'served_b_decl': _served_node('served_b_decl', 'servedref'),
+        }
+    )
+    assert node_store.served('served_a_ref') is None and node_store.served('served_b_decl') is not None
+    assert warnings == [
+        'NODE_REFUSED: served_a_ref is not served: its credentials block declares no form for the type it uses '
+        '(servedref)'
+    ]
+
+
+def test_one_malformed_served_node_among_good_ones_is_the_only_one_dropped(real_store):
+    serve, warnings = real_store
+    serve(
+        {
+            'served_good_a': _served_node('served_good_a'),
+            'served_malformed': _served_node('served_malformed', 'servedbroken', key=5),
+            'served_good_b': _served_node('served_good_b'),
+        }
+    )
+    assert node_store.served('served_good_a') is not None and node_store.served('served_good_b') is not None
+    assert node_store.served('served_malformed') is None
+    (said,) = warnings
+    assert said.startswith('NODE_REFUSED: served_malformed is not served: ') and 'is not an object' in said

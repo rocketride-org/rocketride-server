@@ -20,6 +20,12 @@
 	//		field is shared by all models and stored flat.
 	//
 	"propertyDefinitions": {
+		"accessibility_describe.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"model": {
 			"type": "string",
 			"title": "Vision Model",
@@ -87,13 +93,17 @@
 	"properties": ["type", "model", "modelTotalTokens", "systemPrompt", "prompt", "prioritizeHazards", "spatialFormat"],
 	//
 	// Optional:
-	//		The connection this node reaches Gemini with: a keyring connection
-	//		of the shared "gemini" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its key into each request.
+	//		The field of this node's Gemini connection: its API key, the node's
+	//		own field defined above on the shared LLM API key definition. The
+	//		node reads it with self.server.credentials('gemini') when the
+	//		pipeline starts.
 	//
-	"credentials": { "type": "gemini" },
+	"credentials": {
+		"type": "gemini",
+		"label": "Google Gemini",
+		"description": "The Gemini API, with an API key.",
+		"properties": ["accessibility_describe.apikey"]
+	},
 	//
 	//	Test configuration for automated node testing. "profiles" lists model
 	//	selector values; the framework writes the selected one at "model".

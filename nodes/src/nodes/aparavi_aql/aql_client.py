@@ -36,9 +36,35 @@ Validates AQL via:
 from __future__ import annotations
 
 import json
+import ssl
 from typing import Any, Dict, List
 
 import requests
+from requests.adapters import HTTPAdapter
+
+from ai.common.utils import no_cookie_session
+
+
+class _SystemTrustAdapter(HTTPAdapter):
+    """An HTTPS adapter that checks the server against the system's trust store.
+
+    The Aparavi server is the customer's own, often behind a CA its machines
+    trust; requests would check it against its bundled roots alone. Every pool
+    gets ``ssl.create_default_context()`` and no CA file is loaded into it, so
+    the system's store decides. Checking stays on.
+    """
+
+    def init_poolmanager(self, connections: int, maxsize: int, block: bool = False, **pool_kwargs: Any) -> None:
+        """Build the pool manager on a context of the system's trust store."""
+        pool_kwargs['ssl_context'] = ssl.create_default_context()
+        super().init_poolmanager(connections, maxsize, block, **pool_kwargs)
+
+    def cert_verify(self, conn: Any, url: str, verify: Any, cert: Any) -> None:
+        """Keep requests' checks, but load no CA bundle into the system context."""
+        super().cert_verify(conn, url, verify, cert)
+        if url.lower().startswith('https'):
+            conn.ca_certs = None
+            conn.ca_cert_dir = None
 
 
 class AqlClient:
@@ -53,9 +79,23 @@ class AqlClient:
     TIMEOUT = 30
 
     def __init__(self, *, url: str, user: str, password: str) -> None:
-        """Initialize the client with server URL and credentials."""
+        """Initialize the client with server URL and credentials.
+
+        Opens the one HTTP session every query of this client goes through,
+        with the credentials on it; it keeps no cookie. The engine's
+        environment (proxies, netrc) never decides where the credentials go,
+        and the server's certificate is checked against the system's trust
+        store, which holds a customer's own CA where its machines trust one.
+        """
         self._base = url.rstrip('/')
-        self._auth = (user, password)
+        self._session = no_cookie_session()
+        self._session.trust_env = False
+        self._session.mount('https://', _SystemTrustAdapter())
+        self._session.auth = (user, password)
+
+    def close(self) -> None:
+        """Close the HTTP session."""
+        self._session.close()
 
     def execute(self, aql: str, limit: int = DEFAULT_LIMIT) -> Dict[str, Any]:
         """Execute an AQL query and return parsed results.
@@ -67,9 +107,8 @@ class AqlClient:
             RuntimeError on HTTP error or non-JSON response.
         """
         try:
-            resp = requests.post(
+            resp = self._session.post(
                 self._base + self.BASE_PATH,
-                auth=self._auth,
                 json={
                     'select': aql,
                     'options': {'objectOffset': 0, 'objectLimit': limit},
@@ -131,9 +170,8 @@ class AqlClient:
     def validate(self, aql: str) -> bool:
         """Validate an AQL query without executing it."""
         try:
-            resp = requests.get(
+            resp = self._session.get(
                 self._base + self.BASE_PATH,
-                auth=self._auth,
                 params={
                     'select': aql,
                     'options': json.dumps({'validate': True}),

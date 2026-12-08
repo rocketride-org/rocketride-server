@@ -33,22 +33,26 @@ class IGlobal(StoreGlobalBase):
     serverName: str = 'pinecone'
     credential_fields = ('apikey',)
 
-    def beginGlobal(self) -> None:
-        """Check the control's credentials, refuse a blank key, and start the store cache empty.
+    def _build_client(self, creds: Any) -> Any:
+        """Refuse a blank key, then build the caller's one Pinecone client; the base closes it at the end.
+
+        The base has already refused a key that is a ${...} no saved variable filled.
 
         Raises:
-            UnresolvedCredentialError: The key is a ${...} no saved variable filled.
             ValueError: The key is blank; no Pinecone client is built with it.
         """
-        super().beginGlobal()
-
         # A blank key would reach the SDK constructor, whose own complaint does
         # not say which field to fill; refuse it here, before any client exists
-        if not (self.config.get('apikey') or '').strip():
+        key = (self.config.get('apikey') or '').strip()
+        if not key:
             raise ValueError("Pinecone: no API key: set the node's API key.")
 
-    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any]):
-        """Return the driver's Store, imported lazily so the validator path never loads the driver."""
+        from .pinecone import Pinecone
+
+        return Pinecone(api_key=key)
+
+    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
+        """Return the driver's Store on the caller's client, imported lazily so the validator path never loads the driver."""
         from .pinecone import Store
 
-        return Store(logical_type, config, bag)
+        return Store(logical_type, config, bag, client)

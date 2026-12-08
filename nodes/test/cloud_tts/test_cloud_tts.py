@@ -19,6 +19,7 @@ import types
 from pathlib import Path
 
 import pytest
+from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 _DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'cloud_tts'
 
@@ -127,8 +128,16 @@ class TestSharedVoiceSchema:
     @pytest.mark.parametrize('svc, kind', sorted(_CREDENTIALS.items()))
     def test_the_service_declares_its_vendors_credential_and_no_key(self, svc, kind):
         data = parse_service_json(_DIR / svc)
-        assert data['credentials'] == {'type': kind}
-        assert 'apikey' not in json.dumps([data['properties'], data['propertyDefinitions']])
+        key = f'{data["prefix"]}.apikey'
+        assert {k: v for k, v in data['credentials'].items() if k not in ('label', 'description')} == {
+            'type': kind,
+            'properties': [key],
+        }
+        # The node's config holds no key: the key is the connection's form field, a secret (by its base)
+        assert 'apikey' not in json.dumps(data['properties'])
+        assert data['propertyDefinitions'][key]['base'] == 'llm.cloud.apikey'
+        common = parse_service_json(_DIR.parent / 'core' / 'services.common.llm.json')
+        assert common['propertyDefinitions']['llm.cloud.apikey']['secret'] is True
         # A pipe written with a key converts: the key is dropped, never refused
         assert 'apikey' in data['legacy']['dropped']
         assert all('apikey' not in profile for profile in data['legacy']['profiles'].values())
@@ -141,7 +150,7 @@ class TestSharedVoiceSchema:
 # `tts_rime.<model>.voice` enum, every one resolving to the `voice` key.
 # --------------------------------------------------------------------------- #
 
-#: Rime's endpoint under the connection's URL at the proxy (the rime type has no clientBase).
+#: Rime's endpoint under its API base.
 _RIME_PATH = '/v1/rime-tts'
 _RIME_MODELS = ['coda', 'arcana', 'mistv3', 'mistv2']
 
@@ -177,7 +186,7 @@ def fake_client():
 class TestRimeVendorContract:
     """rime_tts.synthesize — Rime's HTTP shape, discriminating an OpenAI/ElevenLabs
     copy-paste left unadapted (Rime uses modelId/speaker + Accept, no
-    response_format). No key is sent: the proxy writes the connection's in.
+    response_format). The key rides on the node's client.
     """
 
     def test_posts_to_rime_endpoint(self, fake_client):
@@ -200,7 +209,7 @@ class TestRimeVendorContract:
         from cloud_tts import rime_tts
 
         rime_tts.synthesize(fake_client, 'hi', 'coda', 'astra')
-        # The only header is the format: the key is the connection's, written in by the proxy
+        # The only header is the format: the key rides on the node's client
         assert fake_client.last.headers == {'Accept': 'audio/mpeg'}
 
     def test_returns_response_bytes(self, fake_client):
@@ -359,3 +368,57 @@ class TestInputLimit:
     def test_elevenlabs_keeps_its_own_cap(self, fake_client):
         with pytest.raises(Exception, match='5000 characters'):
             self._global('elevenlabs', fake_client).synthesize('a' * 5001, 'eleven_multilingual_v2', 'x')
+
+
+# ==== The connection ============================================================
+
+#: Each registration: its credential type, its API base and the header its key rides in.
+_CONNECTIONS = {
+    'tts_openai': ('openai', 'https://api.openai.com/v1/', 'authorization', 'Bearer tts-key'),
+    'tts_elevenlabs': ('elevenlabs', 'https://api.elevenlabs.io', 'xi-api-key', 'tts-key'),
+    'tts_rime': ('rime', 'https://users.rime.ai', 'authorization', 'Bearer tts-key'),
+}
+
+
+class TestConnection:
+    @pytest.fixture(autouse=True)
+    def _no_installer(self, monkeypatch):
+        """``beginGlobal`` declares its requirements; a stand-in ``depends`` keeps the real installer from running."""
+        depends = types.ModuleType('depends')
+        depends.depends = lambda requirements: None
+        monkeypatch.setitem(sys.modules, 'depends', depends)
+
+    @staticmethod
+    def _global(provider: str, server: StandInServer):
+        g = _ig.IGlobal()
+        g.config = types.SimpleNamespace(node=types.SimpleNamespace(provider=provider))
+        g.server = server
+        return g
+
+    @pytest.mark.parametrize('provider', sorted(_CONNECTIONS))
+    def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(self, provider):
+        kind, base, header, value = _CONNECTIONS[provider]
+        server = StandInServer({kind: {'apikey': 'tts-key'}})
+        g = self._global(provider, server)
+
+        g.beginGlobal()
+        client = g._client
+        assert server.fetches == [(kind, ())], 'one fetch, in beginGlobal'
+        assert str(client.base_url).rstrip('/') == base.rstrip('/')
+        assert client.headers[header] == value, "the connection's key reached the client"
+
+        g.endGlobal()
+        assert client.is_closed and g._client is None, 'endGlobal closed the client'
+
+    def test_a_refused_fetch_fails_the_start(self):
+        server = StandInServer({'rime': {'apikey': 'tts-key'}})
+        server.refuse('rime', 'not_chosen', 'No connection is chosen for this node')
+        g = self._global('tts_rime', server)
+        with pytest.raises(CredentialRefused, match='No connection is chosen'):
+            g.beginGlobal()
+        assert g._client is None
+
+    def test_the_node_imports_nothing_of_the_egress_proxy(self):
+        for path in _DIR.glob('*.py'):
+            source = path.read_text(encoding='utf-8')
+            assert 'ai.egress' not in source and 'egress_chat' not in source, path.name

@@ -11,7 +11,7 @@ GLM is Zhipu AI's family of open-weight models, served through the OpenAI-compat
 Provides chat completion using GLM models as an `llm`-class invoke filter. It can be wired directly via lanes or consumed by any agent or node that needs an LLM backend.
 
 Built on **LangChain's `ChatOpenAI`** client (the Z.ai API is OpenAI-compatible), aimed at
-the Z.ai API through the egress proxy on the node's connection (see Authentication).
+the Z.ai API with the key of the node's connection (see Authentication).
 Requests are made with **temperature 0**, and `max_tokens` is capped at the selected
 model's output-token limit.
 
@@ -77,25 +77,11 @@ workspace). The regions, each with its API path in its origin:
 | International, GLM Coding Plan | `https://api.z.ai/api/coding/paas/v4` |
 | China (mainland), GLM Coding Plan | `https://open.bigmodel.cn/api/coding/paas/v4` |
 
-The node reaches the Z.ai API through the egress proxy, which writes the
-connection's key into each request; the node's client carries only a placeholder key.
+The node fetches its key when the pipeline starts.
 A pipeline started with no connection chosen for the node is refused with
 `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 
-A call that fails says so in one sentence naming the cause and where to fix it, never
-a key or a host. Every answer but a 401 carries Z.ai's own message on one line of at
-most 300 characters, with any URL or host replaced by `<url>` / `<host>` and anything
-shaped like a key, whole or masked (such as `sk-...abcd`), by `<redacted>`; the whole
-error stays in the log:
-
-- `GLM (Z.ai): Z.ai refused the key: check the connection chosen for this node in Agent Connections` (a 401), and for a 403 the same followed by ` (<Z.ai's message>)`, which says whether the key, its plan, its region or the account was refused
-- `GLM (Z.ai): the model does not exist at Z.ai: check the node's Model (<Z.ai's message>)`
-- `GLM (Z.ai): could not reach Z.ai (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`
-- `GLM (Z.ai): Z.ai is limiting requests (rate limit): <Z.ai's message>`, or `try again later` when it gave none
-- Any other API error, a 400 or a 5xx, names its HTTP status: `GLM (Z.ai): Z.ai answered with an error (HTTP 400): <Z.ai's message>`, or `the run log holds its message` when it gave none
-
-A refusal by the egress proxy itself is shown as the proxy words it, after `GLM (Z.ai): `.
-Rate-limit and connection errors are retried first; the sentence is shown once the retries
+Rate-limit and connection errors are retried first; the error is shown once the retries
 are spent.
 
 ## Notes

@@ -52,6 +52,12 @@ def node():
     definition = _definition()
     custom = {**definition, 'protocol': f'{_TEST_TYPE}://'}
     custom.pop('icon', None)  # a custom service's icon must be inline
+    # The node's form is already registered: a custom service may only reference its type
+    custom['credentials'] = {
+        key: value
+        for key, value in definition['credentials'].items()
+        if key not in ('label', 'description', 'properties')
+    }
     try:
         listed = IJson.toDict(getServiceDefinitions([custom], True))
     except Exception as error:  # registered by an earlier module in this process

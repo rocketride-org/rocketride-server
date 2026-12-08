@@ -12,12 +12,8 @@ request with the bearer it carried. ``real_node`` builds the node's real IGlobal
 IInstance from a config, so map parsing, installation lookups, token caches and the
 redaction wrapper all run as in the engine. Every credential here is a fake.
 
-A PAT node with no credentialMap reaches GitHub through its connection: ``real_node``
-hands it one at a stand-in proxy address (``PROXY_URL``), and the node's real egress
-session (``ai.egress.sdk.sdk_requests_session``) sends there. ``requests.Session.request``
-is the proxy's hop here: it hands the request to the fake as the proxy would, with the
-Authorization the node sent (none: the proxy writes the connection's token), and the
-fake records it ``proxied``.
+A PAT node with no credentialMap takes its token from its GitHub connection: ``real_node``
+gives it a stand-in server whose credential call serves ``CONNECTION_TOKEN``.
 """
 
 from __future__ import annotations
@@ -34,17 +30,12 @@ from unittest.mock import patch
 
 import requests
 
-# Imported before the stubs replace "ai": the node imports these where it uses them
-import ai.egress.client  # noqa: F401
-import ai.egress.sdk  # noqa: F401
+from rocketlib.testing.credentials import StandInServer
 
 from ._stubs import conn_config, scoped_stubs
 
-#: GitHub's API at the stand-in egress proxy, as the connection's URL names it (no clientBase).
-PROXY_URL = 'http://127.0.0.1:7480/h/github'
-
-#: The real ``requests.request``: the proxy's hop never reaches the network through it.
-_NETWORK = requests.request
+#: The personal access token a PAT node's GitHub connection holds in these tests
+CONNECTION_TOKEN = 'ghp_fake_connection_token'
 
 RATE_HEADERS = {
     'X-RateLimit-Remaining': '4999',
@@ -71,8 +62,6 @@ class Call:
     bearer: str
     params: dict | None
     body: dict | None
-    # Sent by the node's connection, through the egress proxy
-    proxied: bool = False
 
 
 class FakeGitHub:
@@ -90,11 +79,10 @@ class FakeGitHub:
         # Seconds each token request takes, so concurrent calls overlap.
         self.mint_delay = 0.0
 
-    def __call__(self, method, url, headers=None, params=None, json=None, timeout=None, stream=False):
-        proxied = url.startswith(PROXY_URL)
-        path = url.removeprefix(PROXY_URL) if proxied else url.removeprefix('https://api.github.com')
+    def __call__(self, method, url, headers=None, params=None, json=None, timeout=None, stream=False, auth=None):
+        path = url.removeprefix('https://api.github.com')
         bearer = (headers or {}).get('Authorization', '').removeprefix('Bearer ')
-        call = Call(method, path, bearer, params, json, proxied)
+        call = Call(method, path, bearer, params, json)
         self.calls.append(call)
         found = re.fullmatch(r'/repos/([^/]+/[^/]+)/installation', path)
         if method == 'GET' and found:
@@ -134,25 +122,14 @@ class FakeGitHub:
         return [call for call in self.calls if call.path == path][-1].bearer
 
 
-def proxy_hop(session, method, url, headers=None, **kwargs):
-    """``requests.Session.request`` at the stand-in proxy: the request handed on as the proxy would, to the fake."""
-    if requests.request is _NETWORK:
-        raise AssertionError('no fake GitHub is installed: the request would reach the network')
-    if not url.startswith(PROXY_URL):
-        raise AssertionError(f'the node sent a request off the proxy: {url}')
-    return requests.request(method, url, headers=headers, **kwargs)
-
-
 def connection_server():
-    """``self.server`` as the engine gives a node its connection: at the stand-in proxy."""
-    from test._egress import egress_credential
-
-    return SimpleNamespace(credential=lambda: egress_credential(PROXY_URL))
+    """``self.server`` as the engine gives a PAT node its GitHub connection: the credential call serves its token."""
+    return StandInServer({'github': {'pat': CONNECTION_TOKEN}})
 
 
 @contextmanager
 def connected(iglobal_class):
-    """``self.server`` of ``iglobal_class`` hands out the node's connection at ``PROXY_URL``.
+    """``self.server`` of ``iglobal_class`` serves the node's GitHub connection.
 
     ``server`` is a property of the engine's base class: the node's own class shadows it.
     """
@@ -164,23 +141,23 @@ def connected(iglobal_class):
 def real_node(cfg: dict):
     """The node's real IGlobal (beginGlobal on ``cfg``) under a real IInstance.
 
-    A PAT node with no credentialMap gets its connection at ``PROXY_URL``; every other
-    node asks for none (``self.server`` refuses then, as the engine does).
+    A PAT node with no credentialMap gets its connection (``CONNECTION_TOKEN``); every
+    other node asks for none (``self.server`` refuses then).
     """
     with scoped_stubs(cfg):
         from tool_github.IGlobal import IGlobal
         from tool_github.IInstance import IInstance
 
-        def no_connection():
+        def no_connection(*args, **kwargs):
             raise AssertionError('the node asked for a connection its configuration does not use')
 
         glb = IGlobal()
         glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode='open'))
         glb.glb = SimpleNamespace(logicalType='tool_github', connConfig=conn_config())
         on_connection = glb.config.authType == 'pat' and not glb.config.get('credentialMap')
-        server = connection_server() if on_connection else SimpleNamespace(credential=no_connection)
+        server = connection_server() if on_connection else SimpleNamespace(credentials=no_connection)
         # ``server`` is a property of the engine's base class: the node's own class shadows it
-        with patch.object(IGlobal, 'server', server, create=True), patch.object(requests.Session, 'request', proxy_hop):
+        with patch.object(IGlobal, 'server', server, create=True):
             glb.beginGlobal()
             inst = IInstance()
             inst.IGlobal = glb

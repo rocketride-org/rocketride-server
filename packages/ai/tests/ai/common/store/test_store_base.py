@@ -27,6 +27,7 @@ from rocketlib.config import ConfigError
 from ai.common.config import UnresolvedCredentialError
 from ai.common.schema import Doc, DocMetadata
 from ai.common.store.store_global_base import StoreGlobalBase
+from ai.common.targets import TargetRefused
 from ai.common.store.store_instance_base import NO_STORE_MESSAGE, StoreInstanceBase
 
 
@@ -64,9 +65,10 @@ class _TestableGlobal(StoreGlobalBase):
         self.opened = False
         self.opened_with = None
 
-    def _open_store(self, logical_type, config, bag):
+    def _open_store(self, logical_type, config, bag, client=None):
         self.opened = True
         self.opened_with = (logical_type, config, bag)
+        self.opened_on = client
         return self._store_to_return
 
 
@@ -130,8 +132,8 @@ def test_store_for_hands_the_calls_settings_to_the_driver():
 class _CountingGlobal(_TestableGlobal):
     """Opens a new fake store per call of the hook, and counts them."""
 
-    def _open_store(self, logical_type, config, bag):
-        super()._open_store(logical_type, config, bag)
+    def _open_store(self, logical_type, config, bag, client=None):
+        super()._open_store(logical_type, config, bag, client)
         store = _FakeStore()
         store.collection = config['collection']
         self.opened_count = getattr(self, 'opened_count', 0) + 1
@@ -449,3 +451,291 @@ def test_a_driver_without_credential_fields_is_not_checked():
     g.store_for(_call(g))
 
     assert g.opened
+
+
+# ---------------------------------------------------------------------------
+# 5. One client per caller: fetched and built in beginGlobal, closed in endGlobal
+# ---------------------------------------------------------------------------
+
+
+class _FakeClient:
+    """A driver client that records its own close."""
+
+    def __init__(self, creds):
+        self.creds = creds
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class _ClosingStore(_FakeStore):
+    """A store that records its own close, to pin the order endGlobal closes in."""
+
+    def __init__(self, order):
+        super().__init__()
+        self._order = order
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+        self._order.append('store')
+
+
+class _ConnectedGlobal(StoreGlobalBase):
+    """A converted store node: one client per caller, built from the connection the server serves."""
+
+    serverName = 'qdrant'
+    CREDENTIAL_TYPE = 'qdrant'
+
+    # The engine's base makes ``server`` a read-only property built from the
+    # control's config; naming it here lets the test put its stand-in there
+    server = None
+
+    def __init__(self, store=None):
+        self.built = 0
+        self.closed_order = []
+        self.opened_on = []
+
+    def _build_client(self, creds):
+        self.built += 1
+        return _FakeClient(creds)
+
+    def _close_client(self, client):
+        self.closed_order.append('client')
+        client.close()
+
+    def _open_store(self, logical_type, config, bag, client=None):
+        self.opened_on.append(client)
+        return _ClosingStore(self.closed_order)
+
+
+def _connected(**grant):
+    """A converted global whose server serves one qdrant connection."""
+    from rocketlib.testing.credentials import StandInServer
+
+    g = _make({}, cls=_ConnectedGlobal)
+    g.server = StandInServer({'qdrant': grant or {'url': 'https://q.example:6333', 'apikey': 'k'}})
+    return g
+
+
+class _ScopedGlobal(_ConnectedGlobal):
+    """A node whose connection lists the collections its calls may name."""
+
+    CREDENTIAL_TARGET = 'collection'
+
+
+def _scoped(scopes):
+    """A global on a connection listing ``scopes``, past beginGlobal."""
+    from rocketlib.testing.credentials import StandInServer
+
+    g = _make({}, cls=_ScopedGlobal)
+    g.server = StandInServer({'qdrant': {'url': 'https://q.example:6333', 'scopes': list(scopes)}})
+    g.beginGlobal()
+    return g
+
+
+def test_the_credential_is_fetched_once_and_the_client_built_once_per_caller():
+    """The fetch and the build happen once in beginGlobal; every store of that caller is opened on the one client."""
+    g = _connected()
+    g.beginGlobal()
+
+    first = g.store_for(_call(g, collection='docs'))
+    second = g.store_for(_call(g, collection='other'))
+
+    assert g.server.fetches == [('qdrant', ())]
+    assert g.built == 1
+    assert first is not second
+    assert g.opened_on[0] is g.client and g.opened_on[1] is g.client
+
+
+def test_the_client_is_built_from_the_connections_own_fields():
+    """What the connection says reaches the driver's client, and nothing else does."""
+    g = _connected(url='https://q.example:6333', apikey='the-key')
+    g.beginGlobal()
+
+    assert g.client.creds.fields['url'] == 'https://q.example:6333'
+    assert g.client.creds.fields['apikey'] == 'the-key'
+
+
+def test_a_refused_connection_fails_the_start_with_the_servers_own_reason():
+    """A refused fetch is the start's failure, with the server's code: no client, and no store is served."""
+    from rocketlib.testing.credentials import CredentialRefused
+
+    g = _connected()
+    g.server.refuse('qdrant', 'connection_not_chosen', 'No Qdrant connection is chosen for this component')
+
+    with pytest.raises(CredentialRefused) as refusal:
+        g.beginGlobal()
+
+    assert refusal.value.code == 'connection_not_chosen'
+    assert g.client is None and g.built == 0
+
+
+def test_end_global_closes_the_stores_and_then_the_client():
+    """Every store is closed first, then the client they shared: no store outlives its client."""
+    g = _connected()
+    g.beginGlobal()
+    first = g.store_for(_call(g, collection='docs'))
+    second = g.store_for(_call(g, collection='other'))
+    client = g.client
+
+    g.endGlobal()
+
+    assert first.closed and second.closed and client.closed
+    assert g.closed_order == ['store', 'store', 'client']
+    assert g.client is None and g._stores is None
+
+
+def test_a_store_that_will_not_close_does_not_stop_the_rest():
+    """One store's failure to close is reported; the others and the client still close."""
+
+    class _Stubborn(_ClosingStore):
+        def close(self):
+            raise RuntimeError('this store will not close')
+
+    g = _connected()
+    g.beginGlobal()
+    g._stores['stubborn'] = _Stubborn(g.closed_order)
+    good = g.store_for(_call(g, collection='docs'))
+    client = g.client
+
+    g.endGlobal()
+
+    assert good.closed and client.closed
+
+
+def test_a_node_that_names_no_type_fetches_nothing_and_opens_on_no_client():
+    """A node whose secret is a configuration field is served as before: no fetch, and no client of the base's."""
+    g = _make({'tenant': 't1', 'collection': 'docs'})
+    g.beginGlobal()
+
+    g.store_for(_call(g))
+
+    # No client of the base's, and the store was opened on none: nothing was fetched,
+    # which is what a node whose secret is a configuration field expects
+    assert g.client is None
+    assert g.opened_on is None
+    assert g.opened is True
+
+
+# ---------------------------------------------------------------------------
+# 6. A call may only name what the caller's connection lists
+# ---------------------------------------------------------------------------
+
+
+def test_a_collection_the_connection_lists_is_served():
+    g = _scoped(['docs', 'notes'])
+
+    store = g.store_for(_call(g, collection='docs'))
+
+    assert store is not None and len(g.opened_on) == 1
+
+
+def test_a_pattern_the_connection_lists_covers_the_collections_under_it():
+    """The one rule for every type: a list holding logs-* admits logs-2026, and not logbook."""
+    g = _scoped(['logs-*'])
+
+    g.store_for(_call(g, collection='logs-2026'))
+
+    with pytest.raises(TargetRefused):
+        g.store_for(_call(g, collection='logbook'))
+
+
+def test_a_connection_listing_everything_admits_every_collection():
+    g = _scoped(['*'])
+
+    g.store_for(_call(g, collection='anything-at-all'))
+
+    assert len(g.opened_on) == 1
+
+
+def test_a_collection_the_connection_does_not_list_is_refused_before_anything_is_sent():
+    """No store is opened and nothing is sent: the connection says which collections it covers."""
+    g = _scoped(['docs'])
+
+    with pytest.raises(TargetRefused) as refusal:
+        g.store_for(_call(g, collection='private'))
+
+    assert "'private'" in str(refusal.value) and "'docs'" in str(refusal.value)
+    assert refusal.value.code == 'target_not_granted'
+    assert g.opened_on == [] and len(g._stores) == 0
+
+
+def test_a_connection_listing_nothing_admits_nothing():
+    """An empty list covers no collection, which is what a pipeline's start says of such a connection too."""
+    g = _scoped([])
+
+    with pytest.raises(TargetRefused) as refusal:
+        g.store_for(_call(g, collection='docs'))
+
+    assert 'it covers none' in str(refusal.value)
+
+
+def test_a_node_whose_connection_lists_something_its_calls_do_not_name_is_not_checked():
+    """A connection listing tenants or databases is not a list of collections: the base checks no call."""
+    g = _connected()
+    g.beginGlobal()
+
+    g.store_for(_call(g, collection='anything'))
+
+    assert len(g.opened_on) == 1
+
+
+# ---------------------------------------------------------------------------
+# 7. What the node itself names is checked when the control starts
+# ---------------------------------------------------------------------------
+
+
+class _ConfigScopedGlobal(_ConnectedGlobal):
+    """A node whose connection lists what the node itself names: a tenant and a database."""
+
+    CREDENTIAL_CONFIG_TARGETS = ('tenant', 'database')
+
+
+def _config_scoped(scopes, **config):
+    """A global whose config names a tenant and a database, on a connection listing ``scopes``."""
+    from rocketlib.testing.credentials import StandInServer
+
+    g = _make({'tenant': config.get('tenant', 't1'), 'collection': 'docs'}, cls=_ConfigScopedGlobal)
+    g.server = StandInServer({'qdrant': {'url': 'https://q.example:6333', 'scopes': list(scopes)}})
+    return g
+
+
+def test_the_tenant_and_database_the_node_names_must_both_be_listed():
+    """Chroma's shape: the connection lists tenants and databases, and the node names one of each."""
+    g = _config_scoped(['t1', 'default_database'])
+
+    g.beginGlobal()
+
+    assert g.built == 1
+
+
+def test_a_tenant_the_connection_does_not_list_fails_the_start():
+    """It is known before any call, so the pipeline does not start rather than failing every call."""
+    g = _config_scoped(['default_database'], tenant='other')
+
+    with pytest.raises(TargetRefused) as refusal:
+        g.beginGlobal()
+
+    assert "does not cover the tenant 'other'" in str(refusal.value)
+    assert g.built == 0 and g.client is None
+
+
+def test_a_database_the_connection_does_not_list_fails_the_start():
+    g = _config_scoped(['t1'])
+
+    with pytest.raises(TargetRefused) as refusal:
+        g.beginGlobal()
+
+    assert "does not cover the database 'default_database'" in str(refusal.value)
+    assert g.built == 0
+
+
+def test_a_pattern_the_connection_lists_covers_what_the_node_names():
+    """The same one rule as a call's: a list holding t* covers the tenant t1."""
+    g = _config_scoped(['t*', 'default_*'])
+
+    g.beginGlobal()
+
+    assert g.built == 1

@@ -44,7 +44,8 @@ Endpoints used (documented under docs.guild.ai/platform/triggers):
 - ``GET  /api/sessions/{id}/events``                    — session transcript (paginated)
 
 Authentication is HTTP Basic with a Guild *trigger API key*: the key id is the
-username, the key secret the password.
+username, the key secret the password. The key rides on one ``requests.Session``
+per caller (``open_http_session``), which every call here is handed.
 
 VERIFIED AGAINST A LIVE WORKSPACE (2026-07-23)
 ----------------------------------------------
@@ -66,11 +67,16 @@ shapes not seen in that one run, not guesses about the confirmed facts above.
 from __future__ import annotations
 
 import re
+import ssl
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
+import certifi
 import requests
+from requests.adapters import HTTPAdapter
 from requests.status_codes import codes as status_codes
+
+from ai.common.utils import no_cookie_session
 
 # Allowlist for identifiers that become URL path segments (agent, session_id,
 # owner, workspace). Permits only plain-identifier characters — letters,
@@ -183,10 +189,58 @@ def _error_message(resp: requests.Response) -> str:
     return resp.reason or 'request failed'
 
 
+class SystemTrustAdapter(HTTPAdapter):
+    """HTTPS transport that verifies against the system's certificate store as well as certifi's bundle.
+
+    requests alone verifies against certifi's bundle. Guild can be self-hosted,
+    and a self-hosted server behind a private CA is trusted through the
+    system's store, so every verifying connection uses one context holding
+    both. A call that turns verification off gets requests' own unverified
+    pool and never touches that context.
+    """
+
+    def __init__(self) -> None:
+        """Build the verifying context once: the system's store, then certifi's bundle."""
+        self._context = ssl.create_default_context()
+        self._context.load_verify_locations(certifi.where())
+        super().__init__()
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):  # noqa: ANN001, ANN201
+        """The pool key requests builds, with the shared context for a verifying call."""
+        host_params, pool_kwargs = super().build_connection_pool_key_attributes(request, verify, cert)
+        if verify is True:
+            pool_kwargs['ssl_context'] = self._context
+        return host_params, pool_kwargs
+
+    def cert_verify(self, conn, url, verify, cert) -> None:  # noqa: ANN001
+        """The check requests makes, without loading a bundle per connection: the context already holds the trust."""
+        super().cert_verify(conn, url, verify, cert)
+        if verify is True:
+            conn.ca_certs = None
+            conn.ca_cert_dir = None
+
+
+def open_http_session(key_id: str, key_secret: str) -> requests.Session:
+    """Build the one HTTP session a caller's Guild calls share.
+
+    The session carries the trigger API key as HTTP Basic auth (the key id is
+    the username, the key secret the password) and reads nothing from the
+    process environment: no proxy, ``.netrc``, ``REQUESTS_CA_BUNDLE`` or
+    ``CURL_CA_BUNDLE``. HTTPS is verified against the system's certificate
+    store and certifi's bundle (``SystemTrustAdapter``). It keeps no cookie
+    from one call for the next, as the per-call requests it replaces did not.
+    The owner closes it when the pipeline ends.
+    """
+    http = no_cookie_session()
+    http.trust_env = False
+    http.mount('https://', SystemTrustAdapter())
+    http.auth = (key_id, key_secret)
+    return http
+
+
 def call(
+    http: requests.Session,
     base_url: str,
-    key_id: str,
-    key_secret: str,
     method: str,
     path: str,
     *,
@@ -195,12 +249,13 @@ def call(
     verify: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> Any:
-    """Make an authenticated Guild API call and return parsed JSON.
+    """Make an authenticated Guild API call on the caller's session and return parsed JSON.
 
     Raises ``ValueError`` for missing credentials, and ``RuntimeError`` for a
     transport failure or a non-2xx HTTP status. Returns ``{}`` for an empty/204
     response.
     """
+    key_id, key_secret = http.auth or ('', '')
     if not key_id or not key_secret:
         raise ValueError(
             'Guild API key is required. Set the API Key ID and API Key Secret in the node '
@@ -208,7 +263,6 @@ def call(
         )
 
     url = f'{base_url.rstrip("/")}{path}'
-    auth: Tuple[str, str] = (key_id, key_secret)
     headers = {'accept': 'application/json'}
     method_u = method.upper()
     clean_params = {k: v for k, v in (params or {}).items() if v is not None}
@@ -219,10 +273,9 @@ def call(
     resp = None
     while True:
         try:
-            resp = requests.request(
+            resp = http.request(
                 method_u,
                 url,
-                auth=auth,
                 headers=headers,
                 params=clean_params,
                 json=body,
@@ -268,9 +321,8 @@ def call(
 
 
 def start_session(
+    http: requests.Session,
     base_url: str,
-    key_id: str,
-    key_secret: str,
     owner: str,
     workspace: str,
     text: str,
@@ -294,13 +346,12 @@ def start_session(
         # An API trigger is bound to a specific agent, so the selector is usually
         # implied by the key. Sent only when explicitly configured.
         body['agent'] = safe_segment(agent, 'agent')
-    return call(base_url, key_id, key_secret, 'POST', path, body=body, verify=verify, timeout=timeout)
+    return call(http, base_url, 'POST', path, body=body, verify=verify, timeout=timeout)
 
 
 def get_session(
+    http: requests.Session,
     base_url: str,
-    key_id: str,
-    key_secret: str,
     session_id: str,
     *,
     verify: bool = True,
@@ -308,14 +359,13 @@ def get_session(
 ) -> Dict[str, Any]:
     """Fetch a session's current state."""
     path = f'/api/sessions/{safe_segment(session_id, "session_id")}'
-    data = call(base_url, key_id, key_secret, 'GET', path, verify=verify, timeout=timeout)
+    data = call(http, base_url, 'GET', path, verify=verify, timeout=timeout)
     return data if isinstance(data, dict) else {}
 
 
 def get_session_events(
+    http: requests.Session,
     base_url: str,
-    key_id: str,
-    key_secret: str,
     session_id: str,
     *,
     limit: int = DEFAULT_EVENT_LIMIT,
@@ -336,9 +386,8 @@ def get_session_events(
 
     def fetch(offset: int) -> Any:
         return call(
+            http,
             base_url,
-            key_id,
-            key_secret,
             'GET',
             path,
             params={'limit': cap, 'offset': offset},
@@ -399,9 +448,8 @@ def _has_more(data: Any, read: int) -> bool:
 
 
 def wait_for_session(
+    http: requests.Session,
     base_url: str,
-    key_id: str,
-    key_secret: str,
     session_id: str,
     *,
     timeout: float,
@@ -418,7 +466,7 @@ def wait_for_session(
     session: Dict[str, Any] = {}
 
     while True:
-        session = get_session(base_url, key_id, key_secret, session_id, verify=verify)
+        session = get_session(http, base_url, session_id, verify=verify)
         state = session_status(session)
         if state == COMPLETED:
             return session

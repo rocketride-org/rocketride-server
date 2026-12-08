@@ -24,26 +24,30 @@
 #pragma once
 
 //-----------------------------------------------------------------------------
-// EGRESS: this engine's proxy, for the C++ nodes (egress proxy plan §2, §3, §8)
+// EGRESS: what a C++ node needs to reach a provider of its own
 //
-// A C++ node reaches anything outside its engine through the egress proxy, as
-// a Python node does. The task file's `egress` section names the proxy and
-// carries the engine's per-launch token; the server puts each credentialed
-// node's resolved value under the reserved `credential` key of its config.
-// This module reads both, as ai.egress.client does for Python:
+// A C++ node asks the SERVER for its connection and talks to the provider
+// itself, as a Python node does through self.server.credentials():
 //
-//  - Endpoints: the `egress` section, read once per process when the task
-//    starts (install, from executeTask).
-//  - credential(): a node's proxy URL and label, from its resolved value.
-//  - nodeCredential(): all a C++ node builds its client with, from its
-//    service config: the proxy URL, the label, the engine's token and the
-//    hop's TLS settings (ai.egress.client.credential with the token).
-//  - redacted(): the task JSON fit for a log line, every secret under
-//    `egress`, every value of an `env` (the owner's ROCKETRIDE_* values)
-//    and every leaf of each component's config replaced.
+//  - credentialFields(): the connection's own fields, over the engine's
+//    channel. The request names the node from the record the server put in
+//    its config, and the binding when one is current on the thread.
+//  - TrustBundle: a connection's own CA, trusted BESIDE the engine's roots,
+//    in a file an SDK can be pointed at - with chooseRootsFile,
+//    systemRootsCandidates and engineRootsFile deciding which roots those
+//    are, and the file living exactly as long as the client built from it.
+//  - verifyCertificate(): whether the connection asks for the endpoint's
+//    certificate to be checked at all.
+//  - BindingScope / currentBinding(): which control's work is running on
+//    this thread, so a fetch can name it.
+//  - redacted(): the task JSON fit for a log line, with every secret under
+//    `egress` (the doors listener's token among them), every value of an
+//    `env` and every leaf of each component's config replaced.
 //
-// The token is never logged: not by this module, not in an error it returns,
-// and not in the task JSON the engine logs at the Job trace level.
+// A connection's key is never logged: not by this module, not in an error it
+// returns, and not in the task JSON the engine logs at the Job trace level.
+// The proxy this module once spoke to is being removed; what is left of it
+// here goes with the server's own half.
 //-----------------------------------------------------------------------------
 
 namespace engine::store {
@@ -181,6 +185,131 @@ ROCKETRIDE_CORE_API ErrorOr<Credential> credential(
 ROCKETRIDE_CORE_API ErrorOr<NodeCredential> nodeCredential(
     const store::IServiceConfig &config,
     const std::vector<Text> &scopes = {}) noexcept;
+
+/// A C++ node's credential, ASKED FOR from the server: the fields the
+/// node's own credential form declares, as a json object of short name to
+/// value. The node builds its client from them and talks to the provider
+/// itself.
+///
+/// The request names the node from the engine's own record of it (the
+/// component id the server put in its config), and names no binding: a
+/// client is built in beginEndpoint, which is the control's own work rather
+/// than any one request's, and the server answers it as such on a private
+/// engine holding one control. It BLOCKS for one round trip, and takes the
+/// GIL only around that call - never around the client build.
+///
+/// Fails closed, with one message naming what is missing, when the config
+/// holds no credential record, the engine has no channel to its server, or
+/// the server refuses. No error quotes a field value
+ROCKETRIDE_CORE_API ErrorOr<json::Value> credentialFields(
+    const store::IServiceConfig &config, const Text &type,
+    const std::vector<Text> &scopes = {}) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
+///		A TRUST BUNDLE for one connection: the engine's own roots PLUS the
+///		certificate the connection names, in a file an SDK can be pointed
+///		at. A connection's CA is trusted BESIDE the usual roots, never
+///		instead of them, and neither the Azure nor the AWS SDK can be
+///		given extra certificates - one pins to what it is handed, the
+///		other replaces its trust set with the file it is given - so the
+///		bundle is built here and both are pointed at it.
+///
+///		The file lives in the engine's own cache, is written owner-only
+///		where the platform can say so, and is REMOVED when this object
+///		dies: a node holds one for as long as the client built from it.
+///
+///		WINDOWS: "the usual roots" means the ENGINE's roots, not the OS
+///		certificate store, which cannot be concatenated into a PEM. A
+///		Windows engine therefore trusts the engine's roots plus the
+///		connection's certificate and not the store; hosted engines are
+///		Linux, and the node documentation says so for the two types that
+///		take a CA. A Windows engine that ships NO roots file of its own
+///		trusts the connection's certificate ALONE rather than failing
+///		- there is no PEM to add it to, and that is what the SDK would
+///		have done with the certificate anyway.
+///
+///		THAT FALLBACK IS AZURE'S. The object store node on Windows
+///		applies NO bundle at all: its SDK build ships only the WinHTTP
+///		client, where a CA file does nothing, so a store behind a private
+///		CA needs that CA installed in the Windows certificate store and
+///		the node says so when it starts
+//-------------------------------------------------------------------------
+class ROCKETRIDE_CORE_API TrustBundle {
+public:
+    TrustBundle() = default;
+    ~TrustBundle() noexcept;
+
+    TrustBundle(TrustBundle &&other) noexcept : m_path(_mv(other.m_path)) {
+        other.m_path = {};
+    }
+    TrustBundle &operator=(TrustBundle &&other) noexcept;
+    TrustBundle(const TrustBundle &) = delete;
+    TrustBundle &operator=(const TrustBundle &) = delete;
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Write the engine's roots plus this certificate
+    ///	@param[in]	certificate
+    ///		The connection's CA, as PEM text
+    //-----------------------------------------------------------------
+    static ErrorOr<TrustBundle> make(TextView certificate) noexcept;
+
+    /// The file an SDK is pointed at; empty when there is none
+    const file::Path &path() const noexcept { return m_path; }
+    explicit operator bool() const noexcept { return bool(m_path); }
+
+private:
+    file::Path m_path;
+};
+
+//-------------------------------------------------------------------------
+/// @details
+///		WHICH ROOTS a connection's CA is added beside. The
+///		engine's own bundle when it ships one; otherwise the platform's
+///		system bundle, which is the file the transport would have used by
+///		default. Where neither exists the answer is NONE and the CALLER
+///		decides what that means: on Windows the system trust is a store
+///		that cannot be read into a PEM, so a connection's CA is verified
+///		against alone there; anywhere else that would narrow what
+///		the connection reaches to one issuer, which is not what it asked
+///		for, so it fails.
+///
+///		Named here, rather than kept inside the bundle, because the three
+///		states are a decision about PATHS: a test can put each one in
+///		front of it without a network, a container or a provider
+///	@param[in]	engineFile
+///		The engine's own bundle (crypto::commonCertPath())
+///	@param[in]	systemFiles
+///		The platform's candidates, in order of preference
+///	@param[out]	chosen
+///		The file to read the roots from; untouched when none is found
+///	@returns
+///		True when a roots FILE was found
+//-------------------------------------------------------------------------
+ROCKETRIDE_CORE_API bool chooseRootsFile(
+    const file::Path &engineFile, const std::vector<file::Path> &systemFiles,
+    file::Path &chosen) noexcept;
+
+/// The platform's own CA bundle candidates, in order: the files a default
+/// libcurl build looks for, which is what the transport would have trusted
+/// had the connection named no CA. Not read from the environment, because a
+/// trust decision must not be redirectable by one
+ROCKETRIDE_CORE_API std::vector<file::Path> systemRootsCandidates() noexcept;
+
+/// THIS ENGINE's roots: chooseRootsFile over the engine's own bundle and
+/// the platform's candidates. True when a file was found, and `chosen` is
+/// then the file the roots are read from. What TrustBundle::make asks, and
+/// what a caller asks to say which of the three states it is in
+ROCKETRIDE_CORE_API bool engineRootsFile(file::Path &chosen) noexcept;
+
+/// Whether a connection's fields say to verify the endpoint's certificate.
+/// ON unless the value is the boolean false or the text "false": a value
+/// saved before the field was typed (a legacy 0) reads as ON, and an absent
+/// value is ON, which is the form's default. OFF means NO certificate check
+/// at all for that endpoint, which is a man-in-the-middle risk the form
+/// warns about, so a caller that honours it logs one line per client build
+ROCKETRIDE_CORE_API bool verifyCertificate(const json::Value &fields) noexcept;
 
 /// The task JSON for a log line: every secret under `egress`, every value
 /// of each `env` object at any depth, and every leaf of each component's

@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 9147e50e71b2eff55cc6025785a312867599f668
+// Source commit: 171560ebc9d6dc413d135ba2a9bd2e9a822f1808
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -1793,11 +1793,15 @@ export interface CredentialTargetResult {
     scope?: string;
     /** Whether it passed: the provider answered one of the statuses the type expects. */
     ok: boolean;
-    /** The HTTP status the provider or the proxy answered; absent when none came back. */
+    /**
+     * The HTTP status the provider answered, or, from an older server that
+     * refused the request before the provider was reached, the proxy's own
+     * HTTP status, with `refusal` set; absent when none came back.
+     */
     status?: number;
     /** The provider's own error code (`ContainerNotFound`, `NoSuchBucket`, a gRPC status's name such as `NOT_FOUND`, `status_field`), or `timed_out` / `unreachable`. */
     code?: string;
-    /** The proxy's refusal code when the proxy refused it before the provider saw it (`request_not_allowed`; for gRPC, the status's name). */
+    /** A refusal code an older server sent when it refused a request before the provider saw it; never set now. */
     refusal?: string;
     /** What it found, in words a person reads; never a body, a header's value or a secret. */
     message: string;
@@ -2491,6 +2495,66 @@ export interface SchedulePreview {
     error?: string;
     /** Unix timestamps (seconds) of the next occurrences. */
     next?: number[];
+}
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+/**
+ * Types of the doors' on-demand Test (`rrext_doors_probe`, R7 B17).
+ */
+/** The door a probe tests: the database, vector or graph door of the RocketRide cloud database nodes. */
+export type DoorKind = "database" | "vector" | "graph";
+/** What a probe asks: the door, the scope word as the node's settings hold it, and (the graph door) the graph. */
+export interface DoorProbeParams {
+    /** The door to test. */
+    door: DoorKind;
+    /** The scope word (`@org`, `@team`, `@me`, `@<team name>`, or empty for the caller's own); omitted, the server's default, `@org`. */
+    scope?: string;
+    /** The graph whose existence the graph door checks; absent, none is checked. */
+    graph?: string;
+}
+/** One check of a probe, in order: the reach, then pgvector or Apache AGE, then the graph. */
+export interface DoorProbeRow {
+    /** The scope word the check ran for. */
+    scope?: string;
+    /** Whether it passed. */
+    ok: boolean;
+    /** What it found, in words a person reads; never a DSN, host, address, port, role or database name. */
+    message: string;
+}
+/**
+ * The result of a probe: the shape of a credential's test (`CredentialTestResult`),
+ * so the same view shows either.
+ */
+export interface DoorProbeResult {
+    /** Whether every check passed (no verdict when `available` is false). */
+    ok: boolean;
+    /** False only when the server runs no doors listener; absent counts as available. */
+    available?: boolean;
+    /** A one-line summary in words a person reads. */
+    message?: string;
+    /** One per check, in order. */
+    results?: DoorProbeRow[];
 }
 /**
  * MIT License
@@ -3547,7 +3611,7 @@ export interface DashboardTask {
     source: string;
     /** Provider name. */
     provider: string;
-    /** 'launch' or 'execute'. */
+    /** 'execute': every task starts by execute. */
     launchType: string;
     /** Unix timestamp when task was created. */
     startTime: number;
@@ -5606,13 +5670,14 @@ declare class CredentialsApi {
      */
     allow(credentialId: string, scopes: string[]): Promise<CredentialRecord>;
     /**
-     * Runs a credential's test: one cheap request to its provider, through the
-     * egress proxy, for each target (at most ten).
+     * Asks for a credential's test. The current server answers that testing is
+     * not available (`available` false) for every type: a node reaches its
+     * provider itself, with its connection's fields.
      *
      * @param credentialId - An active connection of one of the person's levels.
-     * @param scopes - The targets to test (a node's own); omitted, the connection's own. A pattern among them runs the type's listing test.
-     * @param node - The component the Test runs for (`store_postgres`): a database lacking what it needs (`needs`, pgvector) fails.
-     * @returns Whether the provider accepted it, and why not, per target; `available: false` when its type has no test.
+     * @param scopes - For compatibility only; the current server ignores it. An older server tested these targets (a node's own; omitted, the connection's own), and a pattern among them ran the type's listing test.
+     * @param node - For compatibility only; the current server ignores it. An older server ran the Test for this component (`store_postgres`), and a database lacking what it needed (`needs`, pgvector) failed.
+     * @returns From the current server: `ok` and `available` false and a message that testing is not available, with no provider verdict. An older server answered whether the provider accepted it, and why not, per target.
      */
     test(credentialId: string, scopes?: string[], node?: string): Promise<CredentialTestResult>;
     /**
@@ -5650,6 +5715,21 @@ declare class CredentialsApi {
      * @param credentialId - The credential's id, from {@link list}.
      */
     delete(credentialId: string): Promise<void>;
+}
+declare class DoorsApi {
+    /** @param client - The parent RocketRideClient that owns this namespace. */
+    constructor(client: RocketRideClient);
+    /**
+     * Tests one door for the signed-in person: the scope word is resolved as
+     * their own request (their personal database, home team, org or a team they
+     * are a member of), the target authorized, and the checks run once.
+     *
+     * @param params - The door, the scope word and, for the graph door, the graph.
+     * @returns One row per check in order (reach, then pgvector or Apache AGE, then
+     *          the graph), and `ok` when all passed; a refused scope is one failing row.
+     *          `available: false` when the server runs no doors listener.
+     */
+    probe(params: DoorProbeParams): Promise<DoorProbeResult>;
 }
 /**
  * Constructor shape of the `Sequelize` class, injected by the caller so the
@@ -8633,6 +8713,17 @@ export declare class RocketRideClient extends DAPClient {
      * ```
      */
     get credentials(): CredentialsApi;
+    /**
+     * Lazily-initialised doors API namespace: the on-demand Test of the
+     * RocketRide cloud database nodes' doors, for the signed-in person.
+     *
+     * @example
+     * ```typescript
+     * const result = await client.doors.probe({ door: 'graph', scope: '@org', graph: 'rocketride' });
+     * if (!result.ok) console.log(result.results?.find((row) => !row.ok)?.message);
+     * ```
+     */
+    get doors(): DoorsApi;
     /**
      * Lazily-initialised database API namespace.
      *

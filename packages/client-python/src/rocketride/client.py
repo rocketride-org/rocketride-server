@@ -47,6 +47,7 @@ from .core import DAPClient, CommandException, RocketRideException, CONST_DEFAUL
 from .account import AccountApi
 from .billing import BillingApi
 from .credentials import CredentialsApi
+from .doors import DoorsApi
 from .database import DatabaseApi
 from .deploy import DeployApi
 from .log import LogApi
@@ -439,6 +440,11 @@ class RocketRideClient(
     def credentials(self) -> CredentialsApi:
         """The signed-in person's keyring: the screens (context, types, agents), choosing (choose, allow, test) and managing (create, list, update, delete)."""
         return CredentialsApi(self)
+
+    @cached_property
+    def doors(self) -> DoorsApi:
+        """The on-demand Test of the RocketRide cloud database nodes' doors, for the signed-in person (probe)."""
+        return DoorsApi(self)
 
     @cached_property
     def database(self) -> DatabaseApi:

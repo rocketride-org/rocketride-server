@@ -226,10 +226,9 @@ def _broker_credentials(monkeypatch, service, urlopen, *, token_extra=None):
     pytest.importorskip('google.oauth2.credentials')
     pytest.importorskip('google.auth.exceptions')
     import googleapiclient.discovery
-    import urllib.request
 
-    monkeypatch.setattr(urllib.request, 'urlopen', urlopen)
-    monkeypatch.setattr(googleapiclient.discovery, 'build', lambda *args, credentials, **kwargs: credentials)
+    monkeypatch.setattr(google_client, '_broker_opener', lambda: types.SimpleNamespace(open=urlopen))
+    monkeypatch.setattr(googleapiclient.discovery, 'build', lambda *args, http, **kwargs: http.credentials)
     token = {
         'access_token': 'old-access',
         'refresh_token': 'refresh-token',
@@ -367,8 +366,10 @@ def test_broker_refresh_invalid_expiry_raises_and_keeps_credentials_unchanged(se
         def read(self):
             return b'{"access_token": "fresh", "expiry_date": "not-a-number"}'
 
-    monkeypatch.setattr('urllib.request.urlopen', lambda *a, **k: _Response())
-    monkeypatch.setattr('googleapiclient.discovery.build', lambda *a, **kw: kw['credentials'])
+    monkeypatch.setattr(
+        google_client, '_broker_opener', lambda: types.SimpleNamespace(open=lambda *a, **k: _Response())
+    )
+    monkeypatch.setattr('googleapiclient.discovery.build', lambda *a, **kw: kw['http'].credentials)
     creds = google_client.build_service(
         service,
         'user',
@@ -443,12 +444,16 @@ def test_execute_uses_a_distinct_transport_per_thread(monkeypatch, service):
             self.http = http
 
     fake_google_auth = types.SimpleNamespace(AuthorizedHttp=FakeAuthorizedHttp)
-    fake_httplib2 = types.SimpleNamespace(Http=lambda timeout=None: object())
+    fake_httplib2 = types.SimpleNamespace(Http=lambda **kwargs: object())
     monkeypatch.setitem(sys.modules, 'google_auth_httplib2', fake_google_auth)
     monkeypatch.setitem(sys.modules, 'httplib2', fake_httplib2)
-    monkeypatch.setattr(google_client, '_thread_transport', threading.local())
 
     credentials = object()
+    shared = (
+        google_client.ThreadTransports()
+        .adopt(types.SimpleNamespace(_http=types.SimpleNamespace(credentials=credentials)))
+        ._http
+    )
     per_thread = {}
 
     def run(name):
@@ -456,7 +461,7 @@ def test_execute_uses_a_distinct_transport_per_thread(monkeypatch, service):
         for _ in range(2):
             request = types.SimpleNamespace(
                 method='GET',
-                http=types.SimpleNamespace(credentials=credentials),
+                http=shared,
                 execute=lambda http=None: seen.append(http) or {},
             )
             google_client.execute(service, request)
@@ -511,12 +516,10 @@ def test_execute_does_not_retry_status_less_programming_errors(monkeypatch, serv
 
 
 def test_request_http_evicts_and_closes_beyond_the_cache_bound(monkeypatch):
-    import threading
-
     closed = []
 
     class FakeHttp:
-        def __init__(self, timeout=None):
+        def __init__(self, timeout=None, **kwargs):
             self.timeout = timeout
 
         def close(self):
@@ -529,16 +532,17 @@ def test_request_http_evicts_and_closes_beyond_the_cache_bound(monkeypatch):
 
     monkeypatch.setitem(sys.modules, 'google_auth_httplib2', types.SimpleNamespace(AuthorizedHttp=FakeAuthorizedHttp))
     monkeypatch.setitem(sys.modules, 'httplib2', types.SimpleNamespace(Http=FakeHttp))
-    monkeypatch.setattr(google_client, '_thread_transport', threading.local())
+    transports = google_client.ThreadTransports()
 
     def transport_for(creds):
-        return google_client._request_http(types.SimpleNamespace(http=types.SimpleNamespace(credentials=creds)))
+        shared = transports.adopt(types.SimpleNamespace(_http=types.SimpleNamespace(credentials=creds)))._http
+        return google_client._request_http(types.SimpleNamespace(http=shared))
 
     bound = google_client._TRANSPORT_CACHE_MAX
     credentials = [object() for _ in range(bound)]  # held, so ids stay distinct
     for creds in credentials:
         transport_for(creds)
-    assert len(google_client._thread_transport.by_creds) == bound
+    assert len(transports._local.by_creds) == bound
     assert closed == []
 
     # Touch the oldest so recency, not insertion order, decides what goes: a
@@ -547,7 +551,7 @@ def test_request_http_evicts_and_closes_beyond_the_cache_bound(monkeypatch):
     overflow = object()
     transport_for(overflow)
 
-    cache = google_client._thread_transport.by_creds
+    cache = transports._local.by_creds
     assert len(cache) == bound, 'the per-thread cache must stay bounded'
     assert len(closed) == 1, 'the evicted transport must have its sockets closed'
     assert id(credentials[1]) not in cache, 'the least recently used entry goes first'
@@ -575,10 +579,9 @@ def test_transport_error_types_picks_up_optional_dependencies_lazily(monkeypatch
 
 def test_request_http_preserves_the_service_transport_timeout(monkeypatch):
     """A rebuilt transport must not fall back to httplib2's indefinite default."""
-    import threading
 
     class FakeHttp:
-        def __init__(self, timeout=None):
+        def __init__(self, timeout=None, **kwargs):
             self.timeout = timeout
 
     class FakeAuthorizedHttp:
@@ -588,10 +591,11 @@ def test_request_http_preserves_the_service_transport_timeout(monkeypatch):
 
     monkeypatch.setitem(sys.modules, 'google_auth_httplib2', types.SimpleNamespace(AuthorizedHttp=FakeAuthorizedHttp))
     monkeypatch.setitem(sys.modules, 'httplib2', types.SimpleNamespace(Http=FakeHttp))
-    monkeypatch.setattr(google_client, '_thread_transport', threading.local())
+    transports = google_client.ThreadTransports()
 
     def rebuilt(inner_timeout):
         shared = types.SimpleNamespace(credentials=object(), http=FakeHttp(timeout=inner_timeout))
+        transports.adopt(types.SimpleNamespace(_http=shared))
         return google_client._request_http(types.SimpleNamespace(http=shared))
 
     # googleapiclient's build_http() sets 60s by default; a global socket timeout

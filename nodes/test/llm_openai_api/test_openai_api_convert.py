@@ -31,10 +31,17 @@ REFUSED_NEBIUS = (
 @pytest.fixture(autouse=True)
 def _registered():
     """The engine serves this tree's definitions of both services."""
-    for logical_type, kind in (('llm_openai_api', 'openai_compatible'), ('llm_nebius', 'nebius')):
+    for logical_type, credentials in (
+        (
+            'llm_openai_api',
+            {'type': 'openai_compatible', 'properties': ['llm_openai_api.url', 'llm_openai_api.apikey']},
+        ),
+        ('llm_nebius', {'type': 'nebius', 'properties': ['llm_openai_api.apikey']}),
+    ):
         definition = rocketlib.getServiceDefinition(logical_type)
         assert definition is not None, f'{logical_type} is not registered with the engine'
-        assert definition.get('credentials') == {'type': kind}, 'the engine reads another tree'
+        block = {k: v for k, v in definition.get('credentials').items() if k not in ('label', 'description')}
+        assert block == credentials, 'the engine reads another tree'
 
 
 def _convert(provider, config):

@@ -41,7 +41,7 @@ async def task_Execute(
         - Returns a success response upon successful creation.
 
     Example Request:
-        >>> PUT / task
+        >>> POST / task
         Headers:
             Authorization: Bearer abc123
         Body:

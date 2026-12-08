@@ -192,6 +192,7 @@ class IInstance(IInstanceBase):
                 cik=cik,
                 filters=filters,
                 submission_cache=self.IGlobal.submission_cache_for(cik),
+                session=self.IGlobal.session,
             )
         except Exception as e:
             warning(f'Failed to query {regulator_type} connector: {str(e)}')

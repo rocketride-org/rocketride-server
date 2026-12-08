@@ -730,11 +730,14 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
         }
     }
 
-    // The caller context dies with the binding
+    // The caller context dies with the binding - and with it the key that
+    // says which IGlobal its nodes run on, through the one door that moves
+    // the two together. A pooled pipe taken again for work with NO caller
+    // would otherwise keep this caller's key and bind their IGlobal
     _block() {
         engine::python::LockPython lock;
 
-        pipe->caller = {};
+        pipe->clearCaller();
     }
 
     // And its binding (R396): a call a node's handle still makes from

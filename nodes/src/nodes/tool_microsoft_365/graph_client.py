@@ -31,13 +31,11 @@ outlook calendar) declares a :class:`GraphService` profile and calls through
 these functions. This file owns everything that guards credentials and
 requests:
 
-- credential construction: broker-issued user OAuth with a validated
-  ``token_uri`` (login.microsoftonline.com only) and a validated broker
-  refresh URL (https + trusted broker hosts, plus the server's
-  ``RR_OAUTH_BROKER_URL`` host for self-hosted, handed to the task as
-  ``--oauth-broker``); and app-only through the node's Microsoft 365 users
-  connection (:class:`ConnectionAuth`), where the egress proxy holds the
-  app's tenant, client and secret and the node holds none of them;
+- credential construction (app-only client-credentials and broker-issued
+  user OAuth) with a validated ``token_uri`` (login.microsoftonline.com
+  only) and a validated broker refresh URL (https + trusted broker hosts,
+  plus the server's ``RR_OAUTH_BROKER_URL`` host for self-hosted, handed to
+  the task as ``--oauth-broker``);
 - the broker-backed refresh that fails loud on HTTP rejection, connection
   errors, malformed bodies, and 200s without an access token, and clears a
   stale expiry so a fresh token is never re-refreshed per call;
@@ -60,16 +58,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import Any
 
 from hosting import oauth_broker_url
 from nodes.core.microsoft_access import missing_scopes
 
 GRAPH_BASE = 'https://graph.microsoft.com/v1.0'
-
-# Graph's version path: a connection's proxy URL ends in it (the type's clientBase)
-_CLIENT_BASE = urllib.parse.urlsplit(GRAPH_BASE).path
 
 # Hosts the token-refresh POST may target. The token payload is untrusted (it
 # rides in saved pipes and broker responses); a token-supplied refresh URL is
@@ -124,79 +118,16 @@ class _AuthStrippingRedirectHandler(urllib.request.HTTPRedirectHandler):
         return new_req
 
 
-_opener = urllib.request.build_opener(_AuthStrippingRedirectHandler)
+# An empty ProxyHandler, which is NOT urllib's default: left to itself urllib builds one from
+# HTTP_PROXY, HTTPS_PROXY and NO_PROXY in the engine's environment, so a variable on the host would
+# decide where a request carrying the bearer token goes. Where it goes is the node's and its
+# connection's, as it is for every client a converted node builds (trust_env=False).
+_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _AuthStrippingRedirectHandler)
 
 
 def _urlopen(req, timeout=30):
-    """Seam for tests; all direct HTTP goes through here (redirects strip auth cross-host)."""
+    """Seam for tests; all HTTP goes through here (redirects strip auth cross-host)."""
     return _opener.open(req, timeout=timeout)
-
-
-def _origin_of(url: str) -> tuple[str, str, int] | None:
-    """A URL's origin (scheme, host, port with the scheme's default filled in), or None when it has no host."""
-    parts = urllib.parse.urlsplit(url)
-    scheme = (parts.scheme or '').lower()
-    try:
-        port = parts.port or {'http': 80, 'https': 443}.get(scheme, 0)
-    except ValueError:
-        return None
-    return (scheme, parts.hostname.lower(), port) if parts.hostname else None
-
-
-class _ConnectionRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Follow a redirect on the egress proxy; fetch one off it as before the proxy, with none of its headers.
-
-    The proxy relays Graph's redirects and does not follow them: a
-    ``/content`` download answers 302 to a pre-authorized download host (the
-    OneDrive/SharePoint CDN), which carries no key and is reached directly,
-    as it was before the proxy. That hop goes through :func:`_urlopen` (the
-    direct opener, the one it went through before), as a request built from
-    this one less ``Authorization`` and the proxy's two headers (the
-    connection's label and the engine's token), so neither ever reaches a
-    host other than the proxy. A redirect that stays on the proxy's origin
-    keeps them.
-    """
-
-    def __init__(self, proxy: tuple[str, str, int] | None, strip: tuple[str, ...]) -> None:
-        super().__init__()
-        self._proxy = proxy
-        self._strip = ('Authorization', *strip)
-
-    def http_error_302(self, req, fp, code, msg, headers):
-        location = headers.get('location') or headers.get('uri')
-        target = urllib.parse.urljoin(req.full_url, location) if location else None
-        if target is None or (self._proxy is not None and _origin_of(target) == self._proxy):
-            return super().http_error_302(req, fp, code, msg, headers)
-        if urllib.parse.urlsplit(target).scheme.lower() not in ('http', 'https'):
-            raise urllib.error.HTTPError(
-                target, code, f'{msg} - Redirection to url {target!r} is not allowed', headers, fp
-            )
-        new_req = self.redirect_request(req, fp, code, msg, headers, target)
-        if new_req is None:
-            return None
-        for name in self._strip:
-            # Request stores headers case-normalized (str.capitalize)
-            new_req.remove_header(name.capitalize())
-        fp.read()
-        fp.close()
-        return _urlopen(new_req, timeout=req.timeout)
-
-    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
-
-
-def _connection_opener(credential: Any, strip: tuple[str, ...]) -> urllib.request.OpenerDirector:
-    """The opener a connection's requests go to the proxy on: no environment proxy, the hop's TLS, redirects as above.
-
-    ``ProxyHandler({})`` replaces the default one, which reads ``HTTPS_PROXY``:
-    a request already addressed to the egress proxy is never tunnelled through
-    whatever the environment names. TLS on the hop is the connection's own
-    context (``credential.verify``).
-    """
-    return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        urllib.request.HTTPSHandler(context=credential.verify),
-        _ConnectionRedirectHandler(_origin_of(str(credential.url)), strip),
-    )
 
 
 @dataclass(frozen=True)
@@ -293,61 +224,68 @@ class GraphAuth:
         raise NotImplementedError
 
 
-class ConnectionAuth(GraphAuth):
-    """App-only Graph through the node's Microsoft 365 users connection: the egress proxy holds the app.
+class AppOnlyAuth(GraphAuth):
+    """Client-credentials token, cached in-process until 60s before expiry."""
 
-    The node holds no tenant, client or secret. The proxy trades the
-    connection's client secret for a token (the ``microsoft-client-credentials``
-    flow, scope ``https://graph.microsoft.com/.default``) and writes it into
-    each request, and judges each request against the users the connection
-    lists. So a request here carries no ``Authorization`` header, only the
-    connection's label and the engine's token (``credential.headers()``), and
-    goes to the connection's proxy URL (``credential.url``, ``/v1.0``
-    included) on :func:`_connection_opener`.
-
-    ``base`` replaces :data:`GRAPH_BASE`; :meth:`link` maps a link Graph
-    handed back (``@odata.nextLink``, ``@odata.deltaLink``, which name
-    graph.microsoft.com: the proxy relays bodies as they are) onto the
-    proxy, its path and query kept, so the proxy judges it like any other
-    request.
-    """
-
-    def __init__(self, svc: GraphService, credential: Any) -> None:
-        self._svc = svc
-        self.base = str(credential.url).rstrip('/')
-        # The proxy's address for Graph's root: a link's path (/v1.0/...) goes below it
-        self._root = self.base[: -len(_CLIENT_BASE)] if self.base.endswith(_CLIENT_BASE) else self.base
-        self.headers = dict(credential.headers())
-        self._opener = _connection_opener(credential, tuple(self.headers))
+    def __init__(self, svc, tenant_id, client_id, client_secret):
+        self._svc, self._tenant, self._id, self._secret = svc, tenant_id, client_id, client_secret
+        self._token, self._exp = None, 0.0
 
     def token(self) -> str:
-        raise ValueError(
-            f'{self._svc.product}: App authentication runs on a Microsoft 365 users connection, '
-            'which holds the token; the node has none.'
+        if self._token and _time.time() < self._exp - 60:
+            return self._token
+        body = urllib.parse.urlencode(
+            {
+                'grant_type': 'client_credentials',
+                'client_id': self._id,
+                'client_secret': self._secret,
+                'scope': 'https://graph.microsoft.com/.default',
+            }
+        ).encode()
+        req = urllib.request.Request(
+            f'https://login.microsoftonline.com/{self._tenant}/oauth2/v2.0/token',
+            data=body,
+            headers={'Content-Type': 'application/x-www-form-urlencoded'},
+            method='POST',
         )
-
-    def link(self, url: str) -> str:
-        """A Graph URL (already checked to be https on a Graph host) on the proxy: its path and query kept."""
-        parts = urllib.parse.urlsplit(url)
-        return self._root + parts.path + (f'?{parts.query}' if parts.query else '')
-
-    def open(self, req: urllib.request.Request, timeout: float):
-        """Send one request to the proxy."""
-        return self._opener.open(req, timeout=timeout)
-
-
-def connection_auth(svc: GraphService, credential: Any) -> ConnectionAuth:
-    """
-    Build the app-only auth for ``svc`` on the node's connection (``self.server.credential()``).
-
-    Args:
-        svc: The Graph service profile.
-        credential: The node's Microsoft 365 users connection at the egress proxy.
-
-    Returns:
-        The auth :func:`request` sends through.
-    """
-    return ConnectionAuth(svc, credential)
+        try:
+            with _urlopen(req, timeout=10) as resp:
+                raw = resp.read().decode()
+            data = json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            # HTTPError subclasses URLError: catch it first so a broker
+            # rejection (401/500/...) is not misreported as unreachable.
+            status = exc.code
+            exc.close()
+            raise ValueError(
+                f'{self._svc.product} token acquisition was rejected by Microsoft (HTTP {status}). '
+                'Check the Entra app credentials.'
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise ValueError(
+                f'{self._svc.product} token acquisition failed (Microsoft token endpoint unreachable: {exc}). '
+                'Check the Entra app credentials.'
+            ) from exc
+        except OSError as exc:
+            # e.g. a socket timeout raised from resp.read(); URLError is
+            # a subclass of OSError so this branch must follow it.
+            raise ValueError(
+                f'{self._svc.product} token acquisition failed (connection error: {exc}). '
+                'Check the Entra app credentials.'
+            ) from exc
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f'{self._svc.product} token acquisition returned a malformed response. Check the Entra app credentials.'
+            ) from exc
+        token = data.get('access_token') if isinstance(data, dict) else None
+        if not token:
+            raise ValueError(
+                f'{self._svc.product}: Microsoft token endpoint returned no access token. '
+                'Check the Entra app credentials.'
+            )
+        self._token = token
+        self._exp = _time.time() + float(data.get('expires_in') or 0)
+        return token
 
 
 class BrokerUserAuth(GraphAuth):
@@ -369,8 +307,8 @@ class BrokerUserAuth(GraphAuth):
     def _is_expired(self) -> bool:
         if self._expiry_ms is None:
             return False
-        # A 60s leeway: refresh before the token can expire mid-request,
-        # because request() fails fast on 401 instead of retrying.
+        # Same 60s leeway as AppOnlyAuth: refresh before the token can expire
+        # mid-request, because request() fails fast on 401 instead of retrying.
         return (self._expiry_ms / 1000.0) < (_time.time() + 60)
 
     def token(self) -> str:
@@ -495,13 +433,12 @@ def require_token_scopes(svc: GraphService, cfg: dict, scopes: list[str]) -> Non
 
 
 def build_auth(svc: GraphService, auth_type: str, cfg: dict) -> GraphAuth:
-    """Build the delegated user OAuth :class:`GraphAuth` for ``svc`` from the control's config.
+    """Build a :class:`GraphAuth` for ``svc`` from the control's config.
 
-    ``auth_type`` must be ``user`` (userAuth JSON, broker-refreshed): the
-    app-only mode holds no credential of its own and runs on the node's
-    Microsoft 365 users connection (:func:`connection_auth`). The access
-    tier is not part of the credential: each call checks its own tier
-    against a user grant with :func:`require_token_scopes`.
+    ``auth_type`` selects app-only (tenantId/clientId/clientSecret, client
+    credentials) or delegated user OAuth (userAuth JSON, broker-refreshed).
+    The access tier is not part of the credential: each call checks its own
+    tier against a user grant with :func:`require_token_scopes`.
     """
     if auth_type == 'user':
         info = json.loads(_decode_blob(str(cfg.get('userAuth') or '')))
@@ -533,50 +470,68 @@ def build_auth(svc: GraphService, auth_type: str, cfg: dict) -> GraphAuth:
 
         return BrokerUserAuth(svc, access_token, refresh_token, broker_url, expiry_ms)
 
-    raise ValueError(
-        f'{svc.product}: App authentication runs on a Microsoft 365 users connection '
-        '(Settings > Agent Connections), not on credentials in the node.'
+    for key, title in (('tenantId', 'Tenant ID'), ('clientId', 'Client ID'), ('clientSecret', 'Client Secret')):
+        if not str(cfg.get(key) or '').strip():
+            raise ValueError(f'{svc.product}: {title} ({key}) is required for App authentication.')
+    return AppOnlyAuth(svc, cfg['tenantId'].strip(), cfg['clientId'].strip(), cfg['clientSecret'].strip())
+
+
+#: What an acting user's name may never hold: a character that would leave the path segment or end
+#: the path, and whitespace. No directory writes a name with one of these, so such a name is refused
+#: at start rather than encoded. Everything else a name may legitimately hold -- a guest's "#EXT#"
+#: above all -- is encoded where the path is built, never refused.
+_UPN_REFUSED = frozenset('/?\\')
+
+
+def acting_user(cfg: dict) -> str:
+    """
+    The acting user's name, as both the connection's list is checked against and the path is built from.
+
+    One reading for both, so a name can never be admitted in one form and sent in another. It is
+    stripped (a padded name is the same name), and refused when it holds a character that would
+    leave the ``/users/<name>`` segment.
+
+    Args:
+        cfg: The control's resolved config.
+
+    Returns:
+        The name, stripped; an empty string where the node names none.
+
+    Raises:
+        ValueError: The name holds a character no name holds.
+    """
+    upn = str(cfg.get('userPrincipalName') or '').strip()
+    if not upn:
+        return ''
+    bad = sorted(
+        {
+            character
+            for character in upn
+            if character in _UPN_REFUSED or character.isspace() or ord(character) < 0x20 or ord(character) == 0x7F
+        }
     )
+    if bad:
+        shown = ' '.join(repr(character) for character in bad)
+        raise ValueError(
+            f'Acting User (userPrincipalName) holds characters a user name cannot hold ({shown}). '
+            'Give the account its own name, as it is written in the directory.'
+        )
+    return upn
 
 
 def user_base(cfg: dict) -> str:
     """Return the Graph base path for the acting identity: '/me' (user) or '/users/{upn}' (app-only)."""
     if (str(cfg.get('authType') or 'service')).strip() == 'user':
         return '/me'
-    upn = str(cfg.get('userPrincipalName') or '').strip()
+    upn = acting_user(cfg)
     if not upn:
         raise ValueError(
             'Acting User (userPrincipalName) is required for App authentication: app-only Graph calls target /users/{upn}.'
         )
-    return f'/users/{upn}'
-
-
-def _proxy_refusal(exc: urllib.error.HTTPError) -> str | None:
-    """
-    The egress proxy's own reason when it (not Graph) refused a request; None otherwise.
-
-    The proxy marks its refusals (``x-rr-proxy: refused``) and says what it
-    refused and why, never a key, a label or a value
-    (:func:`ai.egress.client.proxy_refusal`, read here off urllib's error).
-
-    Args:
-        exc: The error the proxy's answer raised.
-
-    Returns:
-        The proxy's sentence, or None when the answer is Graph's.
-    """
-    from ai.egress.client import REFUSED_HEADER, proxy_refusal
-
-    headers = exc.headers
-    if not headers or headers.get(REFUSED_HEADER) != 'refused':
-        return None
-    try:
-        raw = exc.read()
-    except Exception:
-        raw = b''
-    # The answer as proxy_refusal reads one: its headers, status and JSON body
-    answer = SimpleNamespace(headers=headers, status_code=exc.code, json=lambda: json.loads(raw.decode()))
-    return proxy_refusal(answer)
+    # Encoded as one path segment: a guest's UPN holds "#EXT#", which a URL would otherwise read as
+    # the start of a fragment and cut the rest of the path away. "@" is left as it is written, as
+    # Graph and every directory write it.
+    return f'/users/{urllib.parse.quote(upn, safe="@")}'
 
 
 def request(
@@ -612,15 +567,7 @@ def request(
     If-Match) fail fast with a conflict message telling the caller to
     re-read and retry; other HTTP errors fail fast with the status and
     Graph error detail.
-
-    On a :class:`ConnectionAuth` (app-only), every request goes to the
-    connection's proxy URL with the proxy's headers and no Authorization,
-    an absolute link is mapped onto the proxy (:meth:`ConnectionAuth.link`),
-    a refusal by the proxy itself fails at once in the proxy's own words
-    (never retried, never read as Graph's), and Graph's error detail is
-    sanitized before it is quoted.
     """
-    connection = auth if isinstance(auth, ConnectionAuth) else None
     if path.startswith('http'):
         parsed = urllib.parse.urlparse(path)
         host = (parsed.hostname or '').lower()
@@ -629,17 +576,16 @@ def request(
                 f'{svc.product}: refusing to send credentials to a non-Graph URL '
                 f'(expected https and one of: {", ".join(sorted(_GRAPH_HOSTS))}).'
             )
-        url = connection.link(path) if connection else path
+        url = path
     else:
-        url = (connection.base if connection else GRAPH_BASE) + path
+        url = GRAPH_BASE + path
     retry_5xx = method.upper() in _IDEMPOTENT_METHODS
     if params:
         url += ('&' if '?' in url else '?') + urllib.parse.urlencode(params)
     base_delay = 1.0
     for attempt in range(4):
         body = json.dumps(json_body).encode() if json_body is not None else data
-        # Through a connection the proxy writes the token: the node sends its label and the engine's token only
-        headers = dict(connection.headers) if connection else {'Authorization': f'Bearer {auth.token()}'}
+        headers = {'Authorization': f'Bearer {auth.token()}'}
         headers['Content-Type'] = content_type or (
             'application/json' if json_body is not None else 'application/octet-stream'
         )
@@ -647,20 +593,13 @@ def request(
             headers.update(extra_headers)
         req = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
-            opened = connection.open(req, timeout=60) if connection else _urlopen(req, timeout=60)
-            with opened as resp:
+            with _urlopen(req, timeout=60) as resp:
                 raw = resp.read()
             if binary:
                 return raw
             return json.loads(raw.decode()) if raw.strip() else {}
         except urllib.error.HTTPError as exc:
             status = exc.code
-            refused = _proxy_refusal(exc) if connection else None
-            if refused is not None:
-                exc.close()
-                raise GraphError(
-                    f'{svc.product}: the Microsoft 365 users connection refused this request: {refused}'
-                ) from exc
             if status in _RETRY_STATUSES and attempt < 3 and (status == 429 or retry_5xx):
                 try:
                     retry_after = exc.headers.get('Retry-After') if exc.headers else None
@@ -686,10 +625,6 @@ def request(
                     detail = str(exc)
             finally:
                 exc.close()
-            if connection:
-                from ai.common.egress_chat import sanitize_provider_message
-
-                detail = sanitize_provider_message(detail)
             if status in (401, 403):
                 raise GraphError(
                     f'{svc.product}: access denied ({detail}). Check that the granted scopes/'
@@ -710,11 +645,5 @@ def request(
             if retry_5xx and attempt < 3:
                 _time.sleep(base_delay * (2**attempt))
                 continue
-            reason = str(exc)
-            if connection:
-                # The peer is the egress proxy: its host must never reach the pipeline's author
-                from ai.common.egress_chat import sanitize_provider_message
-
-                reason = sanitize_provider_message(reason)
-            raise GraphError(f'{svc.product}: Graph request failed (network error: {reason}). Please retry.') from exc
+            raise GraphError(f'{svc.product}: Graph request failed (network error: {exc}). Please retry.') from exc
     raise RuntimeError('request: retry loop exhausted unexpectedly')  # unreachable

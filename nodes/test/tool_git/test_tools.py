@@ -89,9 +89,24 @@ for _name in ('normalize_tool_input', 'optional_bool', 'optional_int', 'validate
     setattr(_ai_utils_stub, _name, _tool_args[_name])
 _ai_utils_stub.parse_bool = _config_utils['parse_bool']
 
-with patch.dict(
-    sys.modules,
-    {
+_src = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_git'
+sys.path.insert(0, str(_src.parent))
+
+
+def _load_tool_git() -> SimpleNamespace:
+    """Import tool_git's modules against the stand-ins and leave sys.modules exactly as it was.
+
+    patch.dict puts back every entry it found and removes every entry added under it, so the stand-ins
+    and every module built against them (tool_git and its submodules, a rocketlib bound to the engLib
+    stand-in) are gone from sys.modules when the load ends. A tool_git already registered, such as the
+    real package another test imported, is set aside for the load: otherwise the import would hand back
+    that real module instead of building one against the stand-ins, or attach the stub-built submodules
+    to the real package as attributes.
+
+    Returns:
+        SimpleNamespace: the loaded modules, as ``git_repo``, ``IGlobal`` and ``IInstance``.
+    """
+    stand_ins = {
         'engLib': _englib_stub,
         'depends': _depends_stub,
         'pygit2': _pygit2_stub,
@@ -99,25 +114,31 @@ with patch.dict(
         'ai': _ai_stub,
         'ai.common': _ai_common_stub,
         'ai.common.utils': _ai_utils_stub,
-    },
-):
-    _src = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_git'
-    sys.path.insert(0, str(_src.parent))
-    from tool_git.git_repo import (  # noqa: E402
-        GitError,
-        GitRepo,
-        _GIT_MERGE_ANALYSIS_FASTFORWARD,
-        _GIT_MERGE_ANALYSIS_NORMAL,
-        _GIT_MERGE_ANALYSIS_UP_TO_DATE,
-        _GIT_RESET_HARD,
-        _GIT_STATUS_INDEX_MODIFIED,
-        _GIT_STATUS_WT_MODIFIED,
-        _GIT_STATUS_WT_NEW,
-        _conflict_path,
-        _filter_diff_by_path,
-    )
-    from tool_git.IGlobal import IGlobal  # noqa: E402
-    from tool_git.IInstance import IInstance  # noqa: E402
+    }
+    with patch.dict(sys.modules, stand_ins):
+        for name in [name for name in sys.modules if name == 'tool_git' or name.startswith('tool_git.')]:
+            del sys.modules[name]
+        return SimpleNamespace(
+            git_repo=importlib.import_module('tool_git.git_repo'),
+            IGlobal=importlib.import_module('tool_git.IGlobal'),
+            IInstance=importlib.import_module('tool_git.IInstance'),
+        )
+
+
+_tool_git = _load_tool_git()
+GitError = _tool_git.git_repo.GitError
+GitRepo = _tool_git.git_repo.GitRepo
+_GIT_MERGE_ANALYSIS_FASTFORWARD = _tool_git.git_repo._GIT_MERGE_ANALYSIS_FASTFORWARD
+_GIT_MERGE_ANALYSIS_NORMAL = _tool_git.git_repo._GIT_MERGE_ANALYSIS_NORMAL
+_GIT_MERGE_ANALYSIS_UP_TO_DATE = _tool_git.git_repo._GIT_MERGE_ANALYSIS_UP_TO_DATE
+_GIT_RESET_HARD = _tool_git.git_repo._GIT_RESET_HARD
+_GIT_STATUS_INDEX_MODIFIED = _tool_git.git_repo._GIT_STATUS_INDEX_MODIFIED
+_GIT_STATUS_WT_MODIFIED = _tool_git.git_repo._GIT_STATUS_WT_MODIFIED
+_GIT_STATUS_WT_NEW = _tool_git.git_repo._GIT_STATUS_WT_NEW
+_conflict_path = _tool_git.git_repo._conflict_path
+_filter_diff_by_path = _tool_git.git_repo._filter_diff_by_path
+IGlobal = _tool_git.IGlobal.IGlobal
+IInstance = _tool_git.IInstance.IInstance
 
 
 # ---------------------------------------------------------------------------
@@ -1039,16 +1060,32 @@ class TestMergeSafety(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+def _load_real_git_repo(name: str = '_tool_git_merge_safety_real') -> ModuleType:
+    """Load a fresh copy of git_repo.py against the real pygit2, leaving sys.modules exactly as it was.
+
+    The copy is never registered under *name*, and patch.dict removes anything the load adds, so only
+    the depends stand-in is swapped in, and only while the file runs. pygit2 must already be imported
+    (the callers import it first), so its real modules are in place before the load and stay.
+
+    Args:
+        name (str): the module name the copy carries.
+
+    Returns:
+        ModuleType: the loaded copy of git_repo.py.
+    """
+    source = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_git' / 'git_repo.py'
+    spec = importlib.util.spec_from_file_location(name, source)
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    with patch.dict(sys.modules, {'depends': _depends_stub}):
+        spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
 @pytest.fixture(scope='module')
 def real_git_modules():
     """Load real pygit2 and a fresh copy of git_repo.py without its package imports."""
     real_pygit2 = pytest.importorskip('pygit2')
-    source = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_git' / 'git_repo.py'
-    spec = importlib.util.spec_from_file_location('_tool_git_merge_safety_real', source)
-    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
-    with patch.dict(sys.modules, {'depends': _depends_stub}):
-        spec.loader.exec_module(module)  # type: ignore[union-attr]
-    return real_pygit2, module
+    return real_pygit2, _load_real_git_repo()
 
 
 def _commit_files(pygit2_module, repo, workdir: Path, changes: Dict[str, str], message: str):
@@ -1407,20 +1444,7 @@ class TestIntegrationRealRepo(unittest.TestCase):
             self.skipTest('pygit2 not installed — skipping integration tests')
 
         # Load git_repo.py directly to avoid __init__.py pulling in ai.* / rocketlib.
-        import importlib.util
-        from unittest.mock import MagicMock as _MM
-
-        _depends_mock = _MM()
-        _depends_mock.depends = _MM()
-        with patch.dict(sys.modules, {'depends': _depends_mock}):
-            spec = importlib.util.spec_from_file_location(
-                '_git_repo_real',
-                Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_git' / 'git_repo.py',
-            )
-            mod = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
-            spec.loader.exec_module(mod)  # type: ignore[union-attr]
-        _RealGitRepo = mod.GitRepo
-        self._repo = _RealGitRepo(repo_path=_REPO_PATH)
+        self._repo = _load_real_git_repo('_git_repo_real').GitRepo(repo_path=_REPO_PATH)
 
     def test_status_returns_branch(self) -> None:
         """status() returns a branch string from the real repository."""
@@ -1881,6 +1905,32 @@ def test_a_branch_the_remote_refuses_fails_the_push(auth: str) -> None:
     # Step 3: an accepted reference (no message) still reports the push as before
     remote.push.side_effect = lambda specs, callbacks: callbacks.push_update_reference('refs/heads/main', None)
     assert wrapper.push(remote='origin') == {'remote': 'origin', 'branch': 'main', 'status': 'pushed'}
+
+
+def test_end_global_lets_go_of_the_credentials() -> None:
+    """Once the node ends, its IGlobal holds no token, SSH key or passphrase."""
+    # Step 1: a token configuration and an SSH one, as beginGlobal reads them
+    glb = type('_Global', (IGlobal,), {'config': None})()
+    glb.config = _Cfg(repoPath='', authType='token', username='u', token='t0ken', sshKey='KEY', sshPassphrase='pw')
+    glb.beginGlobal()
+    assert (glb.token, glb.ssh_key, glb.ssh_passphrase) == ('t0ken', 'KEY', 'pw')
+
+    # Step 2: endGlobal clears every secret
+    glb.endGlobal()
+    assert (glb.token, glb.ssh_key, glb.ssh_passphrase) == ('', '', '')
+
+
+def test_end_global_lets_go_of_a_repository_url_that_carries_a_token() -> None:
+    """A remote URL with a user name and token in it is a credential too: endGlobal clears it and the user name."""
+    glb = type('_Global', (IGlobal,), {'config': None})()
+    glb.config = _Cfg(
+        repoPath='https://user:t0ken@example.com/org/repo.git', authType='token', username='user', token='t0ken'
+    )
+    glb.beginGlobal()
+    assert glb.repo_path == 'https://user:t0ken@example.com/org/repo.git'
+
+    glb.endGlobal()
+    assert (glb.repo_path, glb.username, glb.token) == ('', '', '')
 
 
 def test_the_node_passes_its_lints() -> None:

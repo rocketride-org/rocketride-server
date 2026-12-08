@@ -35,8 +35,9 @@ def _registered():
     """The engine serves this tree's definition of the node."""
     definition = rocketlib.getServiceDefinition('chroma')
     assert definition is not None, 'chroma is not registered with the engine'
-    assert definition.get('credentials') == {
+    assert {k: v for k, v in definition.get('credentials').items() if k not in ('label', 'description')} == {
         'type': 'chroma',
+        'properties': ['chroma.url', 'chroma.apikey', 'chroma.bearerToken', 'chroma.caCertificate', 'chroma.scopes'],
         'scopes': [{'field': 'tenant'}, {'field': 'database'}],
     }, 'the engine reads another tree'
 

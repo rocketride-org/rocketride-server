@@ -5,10 +5,9 @@
 
 """Unit tests for the xtrace_memory node.
 
-No server, no live xTrace. The node reaches xTrace through its ``xtrace``
-connection at the egress proxy: ``IGlobal.beginGlobal`` builds one httpx
-client on ``self.server.credential()`` (``ai.egress.client.http_client``), and
-every request goes through it. The tool tests patch the module's
+No server, no live xTrace. ``IGlobal.beginGlobal`` fetches the node's
+``xtrace`` connection and builds one httpx client from its key, org id and
+endpoint, and every request goes through it. The tool tests patch the module's
 ``_request_with_retry``; the request layer itself is run for real against a
 stand-in upstream on an ``httpx.MockTransport``.
 
@@ -17,9 +16,8 @@ Covers:
 * ``_coerce_messages`` — messages array, ``content`` fallback, role default.
 * ``remember`` — payload shape, scope/conv defaults, terminal vs missing user.
 * ``recall`` — payload shape, scope requirement, response shaping.
-* the request layer — the paths under the connection's URL, the label and the
-  engine's token, no key and no org id (the proxy writes the connection's),
-  the retry policy (ingest retries a 429 only), and each failure as one
+* the request layer — the paths under the connection's URL, the key and the
+  org id on each request, the retry policy (ingest retries a 429 only), and each failure as one
   sentence that names no key, org id, host or xTrace text.
 * the declaration, the control's life and the conversion of a pipe saved
   with a key, an org id and an endpoint.
@@ -35,22 +33,24 @@ from pathlib import Path
 
 import httpx
 import pytest
-from rocketlib import GatewayError
 from rocketlib.config import ConfigError
 
-from ai.egress.client import http_client
-from ai.egress.http_relay import CREDENTIAL_HEADER, ENGINE_HEADER
+from rocketlib.testing.credentials import CredentialRefused, StandInServer
+
 from ai.modules.task.task_convert import convert_pipeline
 
-from test._egress import ENGINE_TOKEN, LABEL, egress_credential
 from test.framework.discovery import _parse_service_json
 
 _NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'tool_xtrace_memory'
 
 _LOGICAL_TYPE = 'tool_xtrace_memory'
 
-#: The connection's path at the proxy: the type's name (it has no clientBase).
-_BASE = '/h/xtrace'
+#: xTrace's production API, the default region's
+_ORIGIN = 'https://api.production.xtrace.ai'
+
+#: The key and org id of the node's xTrace connection, as the stand-in server serves them
+_KEY = 'xtk_test_connection_key'  # gitleaks:allow
+_ORG = 'org_test'
 
 #: The sentence for a key (or org id) xTrace refuses.
 _KEY_REFUSED = 'xTrace Memory: xTrace refused the key: check the connection chosen for this node in Agent Connections'
@@ -142,7 +142,7 @@ def _instance(glb):
 
 def _upstream_client(replies):
     """
-    The proxy's client on a stand-in upstream answering each attempt with the next reply (the last repeats).
+    The node's client on a stand-in upstream answering each attempt with the next reply (the last repeats).
 
     A reply is an int status (answered with an empty JSON object), an
     ``httpx.Response`` (answered as a fresh copy each time), an exception to
@@ -161,25 +161,27 @@ def _upstream_client(replies):
             return httpx.Response(reply.status_code, headers=reply.headers, content=reply.content)
         return httpx.Response(200, json=reply)
 
-    proxy_client = http_client(
-        egress_credential(f'http://127.0.0.1:7480{_BASE}'), transport=httpx.MockTransport(upstream)
+    client = httpx.Client(
+        base_url=_ORIGIN,
+        headers={'x-api-key': _KEY, 'X-Org-Id': _ORG},
+        transport=httpx.MockTransport(upstream),
     )
-    return proxy_client, seen
+    return client, seen
 
 
 #: The httpx form of the 35-second timeout each request is sent with.
 _THIRTY_FIVE = {'connect': 35, 'read': 35, 'write': 35, 'pool': 35}
 
 
-def _search(proxy_client):
-    """One idempotent request (a recall's search) through ``proxy_client``."""
-    return IInstanceMod._request_with_retry('POST', '/v1/memories/search', proxy_client, payload={'query': 'q'})
+def _search(client):
+    """One idempotent request (a recall's search) through ``client``."""
+    return IInstanceMod._request_with_retry('POST', '/v1/memories/search', client, payload={'query': 'q'})
 
 
-def _ingest(proxy_client):
-    """One non-idempotent request (a remember's ingest) through ``proxy_client``."""
+def _ingest(client):
+    """One non-idempotent request (a remember's ingest) through ``client``."""
     return IInstanceMod._request_with_retry(
-        'POST', '/v1/memories', proxy_client, payload={'messages': []}, params={'wait': 'true'}, idempotent=False
+        'POST', '/v1/memories', client, payload={'messages': []}, params={'wait': 'true'}, idempotent=False
     )
 
 
@@ -191,7 +193,15 @@ def _ingest(proxy_client):
 def test_the_service_declares_an_xtrace_credential_and_no_key_org_or_endpoint():
     service = _parse_service_json(str(_NODE_DIR / 'services.json'))
 
-    assert service['credentials'] == {'type': 'xtrace'}
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'xtrace',
+        'properties': [
+            'xtrace_memory.apikey',
+            'xtrace_memory.region',
+            'xtrace_memory.orgId',
+            'xtrace_memory.customEndpoint',
+        ],
+    }
     declared = json.dumps([service['properties'], service['propertyDefinitions']])
     for gone in ('api_key', 'org_id', 'base_url'):
         assert gone not in declared
@@ -240,9 +250,7 @@ def _endpoint_notice(endpoint):
     return (
         f'this pipe used the xTrace endpoint {endpoint}: choose an xTrace connection for it in Settings > '
         'Agent Connections, of the Production region for https://api.production.xtrace.ai, of the Staging '
-        'region for https://api.staging.xtrace.ai, or with that endpoint as its custom endpoint for any other, '
-        'which must be https://, or plain http:// only to a private address on a RocketRide server whose '
-        'egress.allow_private is on'
+        'region for https://api.staging.xtrace.ai, or with that endpoint as its custom endpoint for any other'
     )
 
 
@@ -287,21 +295,28 @@ def test_a_pipe_saved_with_a_key_only_converts_with_one_warning():
 # ---------------------------------------------------------------------------
 
 
+def _serve(monkeypatch, **fields):
+    """``self.server`` is a stand-in serving the node's xtrace connection with ``fields`` over the key and org id."""
+    server = StandInServer({'xtrace': {'apikey': _KEY, 'orgId': _ORG, **fields}})
+    # ``server`` is a property of the engine's base class: the node's own class shadows it
+    monkeypatch.setattr(IGlobal, 'server', server)
+    return server
+
+
 @pytest.fixture
 def connection(monkeypatch):
-    """``self.server`` hands the node its connection at a stand-in proxy address."""
-    credential = egress_credential(f'http://127.0.0.1:7480{_BASE}')
-    # ``server`` is a property of the engine's base class: the node's own class shadows it
-    monkeypatch.setattr(IGlobal, 'server', types.SimpleNamespace(credential=lambda: credential))
-    return credential
+    """``self.server`` hands the node its connection: the key and org id, no region (production)."""
+    return _serve(monkeypatch)
 
 
 def test_begin_global_builds_the_client_on_the_connection_and_the_call_reads_its_options(connection):
-    """Starting the node builds the client at the connection's URL; the scope and the options are each call's."""
+    """Starting the node builds the client from the connection's key; the scope and the options are each call's."""
     glb = _configured_global({'group_ids': 'grp_a, grp_b', 'wait': False, 'search_limit': 5})
     glb.beginGlobal()
+    assert connection.fetches == [('xtrace', ())], 'one fetch, in beginGlobal'
     assert isinstance(glb.client, httpx.Client)
-    assert str(glb.client.base_url) == f'http://127.0.0.1:7480{_BASE}/'
+    assert str(glb.client.base_url).rstrip('/') == _ORIGIN
+    assert (glb.client.headers['x-api-key'], glb.client.headers['x-org-id']) == (_KEY, _ORG)
 
     # The scope and the options are a call's settings, read by the instance
     inst = IInstance()
@@ -325,12 +340,36 @@ def test_begin_global_builds_the_client_on_the_connection_and_the_call_reads_its
     glb.endGlobal()
 
 
-def test_a_node_with_no_connection_is_refused():
-    """No credential in the node's config: ``self.server`` has nothing to build the client from."""
+@pytest.mark.parametrize(
+    ('fields', 'origin'),
+    [
+        ({'region': 'staging'}, 'https://api.staging.xtrace.ai'),
+        (
+            {'region': 'staging', 'customEndpoint': 'https://xtrace.internal.example/'},
+            'https://xtrace.internal.example',
+        ),
+    ],
+    ids=['staging', 'custom-endpoint'],
+)
+def test_the_client_goes_to_the_connections_region_or_its_custom_endpoint(monkeypatch, fields, origin):
+    _serve(monkeypatch, **fields)
     glb = _configured_global({})
-    with pytest.raises(GatewayError):
+    glb.beginGlobal()
+    assert str(glb.client.base_url).rstrip('/') == origin
+    glb.endGlobal()
+
+
+def test_a_refused_fetch_fails_begin_global(connection):
+    connection.refuse('xtrace', 'not_chosen', 'No connection is chosen for this node')
+    glb = _configured_global({})
+    with pytest.raises(CredentialRefused, match='No connection is chosen'):
         glb.beginGlobal()
     assert glb.client is None
+
+
+def test_the_node_imports_nothing_of_the_egress_proxy():
+    for path in _NODE_DIR.glob('*.py'):
+        assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
 
 
 def test_a_stored_value_off_the_schema_stops_the_node_before_its_connection_is_read():
@@ -348,23 +387,19 @@ def test_ending_the_control_closes_its_client(connection):
 
 
 # ---------------------------------------------------------------------------
-# The request layer, through a stand-in upstream at the proxy
+# The request layer, through a stand-in upstream
 # ---------------------------------------------------------------------------
 
 
-def test_an_ingest_goes_to_the_connections_url_with_the_label_and_no_key_or_org():
-    proxy_client, seen = _upstream_client([{'id': 'job_1', 'status': 'succeeded'}])
-    with proxy_client:
-        assert _ingest(proxy_client) == {'id': 'job_1', 'status': 'succeeded'}
+def test_an_ingest_goes_to_the_connections_url_with_the_key_and_org():
+    client, seen = _upstream_client([{'id': 'job_1', 'status': 'succeeded'}])
+    with client:
+        assert _ingest(client) == {'id': 'job_1', 'status': 'succeeded'}
 
     (request,) = seen
     assert request.method == 'POST'
-    assert request.url.path == f'{_BASE}/v1/memories'
-    assert dict(request.url.params) == {'wait': 'true'}
-    assert request.headers[CREDENTIAL_HEADER] == LABEL
-    assert request.headers[ENGINE_HEADER] == ENGINE_TOKEN
-    # No key and no org id of the node's: the proxy writes the connection's into x-api-key and X-Org-Id
-    assert not {'x-api-key', 'x-org-id', 'authorization'} & set(request.headers)
+    assert str(request.url) == f'{_ORIGIN}/v1/memories?wait=true'
+    assert (request.headers['x-api-key'], request.headers['x-org-id']) == (_KEY, _ORG)
     assert request.headers['accept'] == 'application/json'
     assert request.headers['content-type'] == 'application/json'
     assert request.extensions['timeout'] == _THIRTY_FIVE
@@ -372,13 +407,13 @@ def test_an_ingest_goes_to_the_connections_url_with_the_label_and_no_key_or_org(
 
 
 def test_a_job_poll_is_a_get_of_the_job_and_an_empty_body_reads_as_none():
-    proxy_client, seen = _upstream_client([httpx.Response(200, content=b'')])
-    with proxy_client:
-        assert IInstanceMod._request_with_retry('GET', '/v1/memories/jobs/job_1', proxy_client) == {}
+    client, seen = _upstream_client([httpx.Response(200, content=b'')])
+    with client:
+        assert IInstanceMod._request_with_retry('GET', '/v1/memories/jobs/job_1', client) == {}
 
     (request,) = seen
     assert request.method == 'GET'
-    assert request.url.path == f'{_BASE}/v1/memories/jobs/job_1'
+    assert request.url.path == '/v1/memories/jobs/job_1'
     assert request.content == b''
 
 
@@ -388,31 +423,31 @@ def test_a_job_poll_is_a_get_of_the_job_and_an_empty_body_reads_as_none():
     ids=['429', '503', 'timeout'],
 )
 def test_an_idempotent_request_retries_a_429_a_5xx_and_a_timeout(transient, waits):
-    proxy_client, seen = _upstream_client([transient, transient, transient, {'data': []}])
-    with proxy_client:
-        assert _search(proxy_client) == {'data': []}
+    client, seen = _upstream_client([transient, transient, transient, {'data': []}])
+    with client:
+        assert _search(client) == {'data': []}
 
     assert len(seen) == 4
     assert waits == [2, 4, 8]
 
 
 def test_an_ingest_retries_a_429_only(waits):
-    proxy_client, seen = _upstream_client([429, {'id': 'job_1'}])
-    with proxy_client:
-        assert _ingest(proxy_client) == {'id': 'job_1'}
+    client, seen = _upstream_client([429, {'id': 'job_1'}])
+    with client:
+        assert _ingest(client) == {'id': 'job_1'}
     assert len(seen) == 2
 
     for ambiguous in (503, httpx.ReadTimeout('timed out')):
-        proxy_client, seen = _upstream_client([ambiguous])
-        with proxy_client, pytest.raises(RuntimeError):
-            _ingest(proxy_client)
+        client, seen = _upstream_client([ambiguous])
+        with client, pytest.raises(RuntimeError):
+            _ingest(client)
         assert len(seen) == 1
 
 
 def test_a_connection_failure_is_not_retried(waits):
-    proxy_client, seen = _upstream_client([httpx.ConnectError('sentinel-secret refused')])
-    with proxy_client, pytest.raises(RuntimeError) as error:
-        _search(proxy_client)
+    client, seen = _upstream_client([httpx.ConnectError('sentinel-secret refused')])
+    with client, pytest.raises(RuntimeError) as error:
+        _search(client)
 
     assert len(seen) == 1
     assert str(error.value) == (
@@ -422,18 +457,18 @@ def test_a_connection_failure_is_not_retried(waits):
 
 
 def test_four_attempts_at_most_then_the_failure_names_the_status_only(waits):
-    proxy_client, seen = _upstream_client([httpx.Response(503, text='sentinel-secret')])
-    with proxy_client, pytest.raises(RuntimeError) as error:
-        _search(proxy_client)
+    client, seen = _upstream_client([httpx.Response(503, text='sentinel-secret')])
+    with client, pytest.raises(RuntimeError) as error:
+        _search(client)
 
     assert len(seen) == 4
     assert str(error.value) == 'xtrace_memory: request failed (HTTP 503): HTTPError'
 
 
 def test_timeouts_on_every_attempt_name_the_classification(waits):
-    proxy_client, seen = _upstream_client([httpx.ReadTimeout('sentinel-secret')])
-    with proxy_client, pytest.raises(RuntimeError) as error:
-        _search(proxy_client)
+    client, seen = _upstream_client([httpx.ReadTimeout('sentinel-secret')])
+    with client, pytest.raises(RuntimeError) as error:
+        _search(client)
 
     assert len(seen) == 4
     assert str(error.value) == (
@@ -444,36 +479,20 @@ def test_timeouts_on_every_attempt_name_the_classification(waits):
 
 @pytest.mark.parametrize('status', [401, 403])
 def test_a_refused_key_names_the_connection_and_is_not_retried(status, waits):
-    proxy_client, seen = _upstream_client([httpx.Response(status, json={'detail': 'sentinel-secret'})])
-    with proxy_client, pytest.raises(RuntimeError) as error:
-        _search(proxy_client)
+    client, seen = _upstream_client([httpx.Response(status, json={'detail': 'sentinel-secret'})])
+    with client, pytest.raises(RuntimeError) as error:
+        _search(client)
 
     assert len(seen) == 1
     assert str(error.value) == _KEY_REFUSED
 
 
-def test_a_refusal_by_the_egress_proxy_names_the_proxys_reason(waits):
-    refusal = httpx.Response(
-        403,
-        headers={'x-rr-proxy': 'refused'},
-        json={'error': 'request_not_allowed', 'message': 'The xtrace credential does not allow this request'},
-    )
-    proxy_client, seen = _upstream_client([refusal])
-    with proxy_client, pytest.raises(RuntimeError) as error:
-        _search(proxy_client)
-
-    assert len(seen) == 1
-    assert str(error.value) == (
-        'xTrace request refused by the egress proxy: The xtrace credential does not allow this request'
-    )
-
-
 def test_a_tls_failure_on_the_hop_is_named_as_such():
     failure = httpx.ConnectError('handshake failed')
     failure.__cause__ = ssl.SSLError('sentinel-secret')
-    proxy_client, _ = _upstream_client([failure])
-    with proxy_client, pytest.raises(RuntimeError) as error:
-        _search(proxy_client)
+    client, _ = _upstream_client([failure])
+    with client, pytest.raises(RuntimeError) as error:
+        _search(client)
 
     assert str(error.value) == (
         'xTrace Memory: could not reach xTrace (TLS refused): check the connection chosen for this node in '
@@ -482,9 +501,9 @@ def test_a_tls_failure_on_the_hop_is_named_as_such():
 
 
 def test_a_redirect_is_not_followed(waits):
-    proxy_client, seen = _upstream_client([httpx.Response(302, headers={'location': 'https://elsewhere.example/'})])
-    with proxy_client, pytest.raises(RuntimeError) as error:
-        _search(proxy_client)
+    client, seen = _upstream_client([httpx.Response(302, headers={'location': 'https://elsewhere.example/'})])
+    with client, pytest.raises(RuntimeError) as error:
+        _search(client)
 
     assert len(seen) == 1
     assert str(error.value) == 'xtrace_memory: request failed (HTTP 302): HTTPError'
@@ -493,20 +512,20 @@ def test_a_redirect_is_not_followed(waits):
 def test_the_log_names_the_failures_type_and_its_sanitized_text(monkeypatch, waits):
     logged = []
     monkeypatch.setattr(IInstanceMod, 'debug', logged.append)
-    proxy_client, _ = _upstream_client([httpx.Response(400, json={})])
-    with proxy_client, pytest.raises(RuntimeError):
-        _search(proxy_client)
+    client, _ = _upstream_client([httpx.Response(400, json={})])
+    with client, pytest.raises(RuntimeError):
+        _search(client)
 
     (line,) = logged
     assert line.startswith('xtrace_memory: POST /v1/memories/search failed: HTTPStatusError: ')
-    # httpx's text names the proxy's URL: the log carries it sanitized
-    assert '<url>' in line and '127.0.0.1' not in line
+    # httpx's text names xTrace's URL: the log carries it sanitized
+    assert '<url>' in line and 'api.production.xtrace.ai' not in line
 
 
 def test_a_body_that_is_not_json_fails_as_before():
-    proxy_client, _ = _upstream_client([httpx.Response(200, text='<html>not json</html>')])
-    with proxy_client, pytest.raises(RuntimeError) as error:
-        _search(proxy_client)
+    client, _ = _upstream_client([httpx.Response(200, text='<html>not json</html>')])
+    with client, pytest.raises(RuntimeError) as error:
+        _search(client)
 
     assert str(error.value) == 'xtrace_memory: request failed: JSONDecodeError'
 
@@ -532,22 +551,22 @@ def test_a_control_with_no_client_fails_the_tools_without_raising():
 
 
 def test_a_failed_recall_carries_the_sentence_in_its_error_field(waits):
-    proxy_client, _ = _upstream_client([httpx.Response(401, json={})])
-    with proxy_client:
-        out = _instance(_make_global(client=proxy_client)).recall({'query': 'q'})
+    client, _ = _upstream_client([httpx.Response(401, json={})])
+    with client:
+        out = _instance(_make_global(client=client)).recall({'query': 'q'})
 
     assert out == {'success': False, 'context': '', 'results': [], 'count': 0, 'error': _KEY_REFUSED}
 
 
 def test_a_remember_polls_its_job_through_the_same_client(waits):
-    proxy_client, seen = _upstream_client(
+    client, seen = _upstream_client(
         [
             {'id': 'job_1', 'status': 'running'},
             {'id': 'job_1', 'status': 'succeeded', 'result': {'memories_created': [{'id': 'm1'}]}},
         ]
     )
-    with proxy_client:
-        out = _instance(_make_global(client=proxy_client)).remember({'content': 'I am vegetarian'})
+    with client:
+        out = _instance(_make_global(client=client)).remember({'content': 'I am vegetarian'})
 
     assert out == {
         'success': True,
@@ -557,8 +576,8 @@ def test_a_remember_polls_its_job_through_the_same_client(waits):
         'error': '',
     }
     assert [(request.method, request.url.path) for request in seen] == [
-        ('POST', f'{_BASE}/v1/memories'),
-        ('GET', f'{_BASE}/v1/memories/jobs/job_1'),
+        ('POST', '/v1/memories'),
+        ('GET', '/v1/memories/jobs/job_1'),
     ]
 
 

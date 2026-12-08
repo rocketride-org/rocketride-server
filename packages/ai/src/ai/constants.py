@@ -290,4 +290,4 @@ CONST_SCALE_DOWN_DELAY_S = 300  # ...sustained for this long (5 min)
 CONST_REPLICA_MANAGER_INTERVAL_S = 10  # seconds between auto-scaling checks
 
 # The node index format this engine reads (nodes/scripts/tasks.js NODES_CONTRACT)
-CONST_NODES_CONTRACT = 1
+CONST_NODES_CONTRACT = 2

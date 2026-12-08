@@ -151,9 +151,7 @@ def test_a_block_without_when_reads_as_it_did_before_when_existed():
     decl = credential_decl(SERVICE, SCHEMA)
 
     assert decl.when == ()
-    assert decl == CredentialDecl(
-        decl.type, decl.scopes, decl.rule, decl.login, decl.matches, decl.patterns, decl.needs
-    )
+    assert decl == CredentialDecl(decl.type, decl.scopes, decl.rule, decl.login, decl.matches, decl.needs)
     assert credential_decl({'credentials': {'type': 'openai'}}, SCHEMA) == CredentialDecl('openai')
 
 

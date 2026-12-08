@@ -100,8 +100,6 @@ def test_a_credentials_block_is_listed_with_its_fields_resolved_like_the_propert
         'type': 'listing_cred',
         'label': 'Listing',
         'properties': ['listing_cred.url', 'listing_cred.apikey'],
-        'origin': '$url',
-        'auth': [{'type': 'header', 'name': 'api-key', 'value': '$apikey'}],
         'scopes': [{'field': 'collection'}],
     }
 
@@ -109,8 +107,7 @@ def test_a_credentials_block_is_listed_with_its_fields_resolved_like_the_propert
 
     block = listed['listing_cred']['credentials']
     assert block['type'] == 'listing_cred' and block['scopes'] == [{'field': 'collection'}]
-    assert (block['label'], block['origin']) == ('Listing', '$url')
-    assert block['auth'] == [{'type': 'header', 'name': 'api-key', 'value': '$apikey'}]
+    assert block['label'] == 'Listing' and 'origin' not in block and 'auth' not in block
     url, apikey = block['properties']
     assert (url['name'], url['path'], url['type'], url['title']) == ('url', 'url', 'string', 'Server')
     assert (apikey['path'], apikey['secret']) == ('apikey', True)
@@ -120,7 +117,7 @@ def test_a_credentials_block_is_listed_with_its_fields_resolved_like_the_propert
 
 
 def test_a_credentials_block_that_references_a_shared_type_is_listed_with_the_type_resolved():
-    """`{type, scopes}` names a type of services.credentials.json: the listing carries the whole type for the UI and server."""
+    """`{type, scopes}` names a type another node declares: the listing carries the type's form for the UI and server."""
     referencing = _custom('listing_ref')
     referencing['propertyDefinitions'] = {'listing_ref.collection': {'type': 'string', 'title': 'Collection'}}
     referencing['properties'] = ['listing_ref.collection']
@@ -129,8 +126,7 @@ def test_a_credentials_block_that_references_a_shared_type_is_listed_with_the_ty
     block = _listed([referencing])['listing_ref']['credentials']
 
     assert block['type'] == 'qdrant' and block['scopes'] == [{'field': 'collection'}]
-    assert block['label'] == 'Qdrant' and block['origin'] == '$url'
+    assert block['label'] == 'Qdrant'
     assert [field['path'] for field in block['properties']] == ['url', 'apikey', 'scopes', 'caCertificate']
-    assert block['auth'] == [{'type': 'header', 'name': 'api-key', 'value': '$apikey', 'optional': True}]
-    # its collections, and the root a version check reads (R121 A1)
-    assert block['allow'] == [{'url': '^/collections/($scopes)(/|$)'}, {'method': 'GET', 'url': '^/$'}]
+    # The form alone: where its key goes is the node's own
+    assert not {'origin', 'auth', 'allow', 'deny'} & set(block)
