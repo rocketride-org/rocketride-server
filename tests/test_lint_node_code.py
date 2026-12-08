@@ -487,6 +487,32 @@ def test_a_call_on_the_nodes_own_object_is_not_a_sessionless_request(tmp_path):
     assert rules(node) == []
 
 
+def test_the_lower_case_session_factory_is_a_session_too(tmp_path):
+    """``requests.session()`` returns the same class ``requests.Session()`` does.
+
+    A rule that read only the capital would be answered by six characters, so both spellings are
+    read -- the attribute on the module, and the name imported from it.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'factory.py': """
+                import requests
+
+                def build():
+                    return requests.session()
+            """,
+            'imported.py': """
+                from requests import session
+
+                def build():
+                    return session()
+            """,
+        },
+    )
+    assert rules(node) == ['http-client', 'http-client']
+
+
 def test_a_subclass_of_a_requests_session_is_still_a_session(tmp_path):
     """A node's own subclass builds a session, so it takes the session rule like any other."""
     node = write_node(

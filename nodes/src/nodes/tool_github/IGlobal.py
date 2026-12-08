@@ -97,21 +97,30 @@ class IGlobal(IGlobalBase):
         # calls, which the session requests builds for a single call does neither of.
         self.session = no_cookie_session()
         self.on_connection = bool(auth.get('connection'))
-        if self.on_connection:
-            # The connection's fields, as stored: its personal access token
-            creds = self.server.credentials('github')
-            self.token = creds.fields['pat']
-            self._credential = credentials.PatCredential(self.token)
-        elif 'appId' in auth:
-            self.app_id = auth['appId']
-            self.private_key_pem = auth['privateKeyPem']
-            self.installation_id = auth['installationId']
-            self._credential = credentials.AppCredential(
-                self.app_id, self.private_key_pem, self.installation_id, auth['rawKey'], self.session
-            )
-        elif 'token' in auth:
-            self.token = auth['token']
-            self._credential = credentials.PatCredential(self.token)
+        # What follows can raise -- the credential call reaches the server, and a connection whose
+        # fields are not what this node expects raises on the lookup. A start that raises never
+        # reaches endGlobal, so the session opened above would be left for the interpreter to
+        # collect, holding its connections until it did.
+        try:
+            if self.on_connection:
+                # The connection's fields, as stored: its personal access token
+                creds = self.server.credentials('github')
+                self.token = creds.fields['pat']
+                self._credential = credentials.PatCredential(self.token)
+            elif 'appId' in auth:
+                self.app_id = auth['appId']
+                self.private_key_pem = auth['privateKeyPem']
+                self.installation_id = auth['installationId']
+                self._credential = credentials.AppCredential(
+                    self.app_id, self.private_key_pem, self.installation_id, auth['rawKey'], self.session
+                )
+            elif 'token' in auth:
+                self.token = auth['token']
+                self._credential = credentials.PatCredential(self.token)
+        except BaseException:
+            session, self.session = self.session, None
+            session.close()
+            raise
 
     def endGlobal(self) -> None:
         self.auth_type = 'pat'

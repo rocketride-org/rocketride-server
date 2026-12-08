@@ -207,6 +207,11 @@ CREDENTIAL_HEADERS = ('api-key', 'apikey', 'api_key', 'x-api', 'token', 'secret'
 #: one gets neither of the two rules a node's client follows, and gets no session to set them on.
 REQUESTS_VERBS = {'get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'request'}
 
+#: How a ``requests`` session is built. ``requests.session()`` is the lower-case factory the
+#: library still exports, and it returns the same class as ``requests.Session()`` -- so a rule that
+#: read only the capital would be answered by six characters.
+REQUESTS_SESSIONS = {'Session', 'session'}
+
 #: The caller's identity fields (plan 4.1 rule 7): who a call is for. Whatever a
 #: node persists by identity is keyed by the SERVER (self.state / self.files).
 IDENTITY_FIELDS = {'userId', 'teamId', 'orgId', 'address', 'controlId'}
@@ -565,7 +570,7 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
                     bound[name] = 'httpx-client'
                 elif module in HTTPX_MODULES and alias.name in HTTPX_CLIENTS:
                     bound[name] = 'httpx-client'
-                elif module == 'requests' and alias.name == 'Session':
+                elif module == 'requests' and alias.name in REQUESTS_SESSIONS:
                     bound[name] = 'requests-session'
                 elif module == 'requests' and alias.name in REQUESTS_VERBS:
                     bound[name] = 'requests-verb'
@@ -579,7 +584,7 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
                     bound[stmt.name] = 'requests-session'
                 elif (
                     isinstance(base, ast.Attribute)
-                    and base.attr == 'Session'
+                    and base.attr in REQUESTS_SESSIONS
                     and bound.get(root_name(base.value) or '') == 'requests-module'
                 ):
                     bound[stmt.name] = 'requests-session'
@@ -1969,7 +1974,7 @@ class FileLint:
                 tag = bound.get(base) if base else None
                 if tag == 'httpx-module' and target.attr in HTTPX_CLIENTS:
                     return 'httpx'
-                if tag == 'requests-module' and target.attr == 'Session':
+                if tag == 'requests-module' and target.attr in REQUESTS_SESSIONS:
                     return 'requests'
                 if tag == 'requests-module' and target.attr in REQUESTS_VERBS:
                     return 'sessionless'
