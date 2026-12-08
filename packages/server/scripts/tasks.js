@@ -1247,7 +1247,7 @@ function makeSetupTestDepsAction() {
 			// engine installs it on its run path, and the test harness imports nodes
 			// without that path
 			const nodesReq = path.join(PACKAGES_DIR, '..', 'nodes', 'src', 'nodes', 'requirements.txt');
-			// The SERVER's own runtime requirements as well (R353). These install when a server
+			// The SERVER's own runtime requirements as well. These install when a server
 			// first starts, through the same depends() the engine runs on its own path -- so a
 			// dist where a server has started once passes, and a FRESH dist fails six tests with
 			// ModuleNotFoundError on things the server itself declares: psutil from ai, google-re2
