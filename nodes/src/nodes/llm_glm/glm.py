@@ -30,6 +30,7 @@ hands its key and region to this chat, which talks to that region's Z.ai API.
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.provider_errors import first_use_error
 from langchain_openai import ChatOpenAI
 from openai import DefaultHttpxClient
 
@@ -91,3 +92,24 @@ class Chat(ChatBase):
     def close(self) -> None:
         """Close the chat's own HTTP client, and nothing another chat shares."""
         self._http_client.close()
+
+    def map_exception(self, error: Exception) -> Exception:
+        """
+        Name what went wrong on a call in one sentence, and where to fix it.
+
+        The sentence is ``ai.common.provider_errors.first_use_error``'s: a
+        refused key, a model that does not exist, an unreachable / timed-out /
+        TLS-refused API, a rate limit, or any other answer named by its HTTP
+        status; every answer but a 401 adds the provider's own message,
+        sanitized; never a host, URL or key. It is asked for only after the
+        base's retries are spent. An error that is not an answer from the API
+        keeps the base's handling.
+
+        Args:
+            error: The exception the call raised.
+
+        Returns:
+            A ``ValueError`` with the sentence, caused by ``error``; else what
+            ``ChatBase.map_exception`` returns.
+        """
+        return first_use_error(error, 'GLM (Z.ai)', 'Z.ai') or super().map_exception(error)
