@@ -4389,6 +4389,3 @@ def test_an_old_splitter_separator_is_the_one_the_node_runs_on(stored, separator
     assert result.errors == []
     view = _runs_on('preprocessor_langchain', config)
     assert (view['splitter'], view['separator']) == ('CharacterTextSplitter', separator)
-
-
-# ==== H1: a conditional key the pipe holds encrypted (secureParameters) =================================

@@ -16,6 +16,11 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
     unwrapped — the engine dispatches on a root-level ``component`` key
     (#2263). Full pipelines are wrapped in the ``{'pipeline': ...}`` envelope.
 
+    The reply answers the component or pipeline handed to the engine, never
+    the engine's echo of it: the echo carries every secret moved into a
+    sealed ``secureParameters`` block, which the conversion removes unread at
+    the next start, so a caller that stored the echo would lose those values.
+
     Args:
         pipeline (Dict[str, Any]): The configuration for the pipeline to validate,
             or the single-component form ``{'version', 'component'}``.
@@ -32,6 +37,8 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
         # that key and the engine answers "'pipeline.components' must be an array".
         if 'component' in pipeline and 'components' not in pipeline:
             data = validatePipeline(pipeline, node_store.custom())
+            if isinstance(data, dict) and 'component' in data:
+                data = {**data, 'component': pipeline['component']}
             return response(data)
 
         # Resolve source: explicit param > pipeline field > implied from components
@@ -50,6 +57,8 @@ async def pipe_Validate(request: Request, pipeline: Dict[str, Any], source: Opti
             inner['source'] = resolved_source
 
         data = validatePipeline({'pipeline': inner}, node_store.custom())
+        if isinstance(data, dict) and 'pipeline' in data:
+            data = {**data, 'pipeline': inner}
         return response(data)
 
     except Exception as e:

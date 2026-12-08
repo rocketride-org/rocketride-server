@@ -50,6 +50,36 @@ async def test_pipe_validate_uses_explicit_source_param(monkeypatch):
     assert captured['payload']['pipeline']['version'] == 1
 
 
+def _sealing_validate(payload, custom):
+    """Stand in for the engine's validator: its echo moves each non-empty apikey into a sealed root block."""
+    import copy
+
+    echo = copy.deepcopy(payload)
+    configs = (
+        [c['config'] for c in echo['pipeline']['components']] if 'pipeline' in echo else [echo['component']['config']]
+    )
+    for config in configs:
+        if config.get('apikey'):
+            config.pop('apikey')
+            config['secureParameters'] = {'secure': ['apikey'], 'token': 'sealed'}
+    return {'errors': [], 'warnings': [], **echo}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('form', ['pipeline', 'component'])
+async def test_pipe_validate_answers_what_was_sent_never_the_engines_sealed_echo(monkeypatch, form):
+    """The reply carries the secret where the caller wrote it: a stored reply never loses it to a sealed block."""
+    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', _sealing_validate)
+    component = {'id': 'llm_1', 'provider': 'llm_openai', 'config': {'apikey': 'sk-plain'}}
+    pipeline = {'components': [component]} if form == 'pipeline' else {'version': 1, 'component': component}
+
+    result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
+
+    body = result.body.decode()
+    assert 'secureParameters' not in body
+    assert 'sk-plain' in body
+
+
 @pytest.mark.asyncio
 async def test_pipe_validate_uses_pipeline_field_source(monkeypatch):
     """If no explicit param, the ``source`` field on the pipeline is used."""
