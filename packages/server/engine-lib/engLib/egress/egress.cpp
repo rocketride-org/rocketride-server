@@ -160,12 +160,25 @@ bool chooseRootsFile(const file::Path &engineFile,
 ///		the environment: a trust decision must not be redirectable by one
 //-------------------------------------------------------------------------
 std::vector<file::Path> systemRootsCandidates() noexcept {
+#if ROCKETRIDE_PLAT_WIN
+    // NONE ON WINDOWS, and that is the rule rather than an omission: the
+    // system trust there is a certificate STORE, not a file, and a
+    // connection's CA is verified against alone. These are POSIX paths,
+    // and a leading-slash path on Windows is drive-relative - so asking
+    // for them asked about C:\etc\ssl\..., a place an ordinary user can
+    // usually create under the drive root. A file planted there would
+    // have become "the engine's roots" and been trusted beside the
+    // connection's CA, which is neither what the code says nor what the
+    // node's documentation promises
+    return {};
+#else
     return {
         file::Path{"/etc/ssl/certs/ca-certificates.crt"},   // Debian, Ubuntu
         file::Path{"/etc/pki/tls/certs/ca-bundle.crt"},      // RHEL, Fedora
         file::Path{"/etc/ssl/ca-bundle.pem"},                // SUSE
         file::Path{"/etc/ssl/cert.pem"},                     // Alpine, macOS
     };
+#endif
 }
 
 //-------------------------------------------------------------------------
@@ -650,8 +663,8 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
     //  - AZURE on Windows: the system trust is a STORE that cannot be read
     //    into a PEM, so a connection that names a CA is verified against
     //    THAT CA ALONE. That is what the SDK does, and what the rule is; the
-    //    field's help text, the node's documentation and its own comment
-    //    say so. It is not a failure.
+    //    node's documentation and this comment say so. It is not a
+    //    failure.
     //  - OBJECT STORE on Windows: a connection's CA is NEVER applied,
     //    whether or not the engine file exists - this SDK build has only
     //    the WinHTTP client, where caFile does nothing. The node says so
@@ -692,8 +705,20 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
     // but a file name is read by anything that lists the directory
     static std::atomic<uint64_t> counter{0};
     const auto folder = config::paths().cache / "trust";
-    if (!file::exists(folder))
+    if (!file::exists(folder)) {
         if (auto ccode = file::mkdir(folder)) return ccode;
+
+        // OWNER-ONLY, like the files in it: the certificates are not
+        // secret, but the directory's listing names one file per live
+        // connection and nothing outside this engine has business reading
+        // it. The files a killed engine leaves behind are a separate
+        // matter, with their own policy
+#if !ROCKETRIDE_PLAT_WIN
+        if (::chmod(folder.gen().c_str(), S_IRWXU) != 0)
+            return APERRT(errno,
+                          "The trust folder's permissions could not be set");
+#endif
+    }
 
     TrustBundle made;
     made.m_path = folder / _ts("conn-", async::processId(), "-",
@@ -807,8 +832,9 @@ ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config,
             if (const auto binding = currentBinding(); !binding.empty())
                 arguments["correlationId"] = std::string(binding);
 
-            // No correlationId: see the header. The server answers a fetch
-            // with no binding as the control's own work
+            // A fetch with no binding current is the control's own work,
+            // and the server answers it as such on an engine holding one
+            // control; a shared engine refuses it (no_binding)
             const py::object doors =
                 py::module_::import("rocketlib").attr("doors");
             const py::object answer =

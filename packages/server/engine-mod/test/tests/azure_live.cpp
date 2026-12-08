@@ -38,7 +38,7 @@
 // OPT IN, because it needs a container engine and a server on a port:
 //
 //     RR_LIVE_AZURITE=https://127.0.0.1:11000/devstoreaccount1
-//     RR_LIVE_AZURITE_CA=C:/tmp/rr-live/certs/cert.pem
+//     RR_LIVE_AZURITE_CA=<the CA that issued the endpoint's certificate>
 //     RR_LIVE_AZURITE_KEY=<Azurite's published development key>
 //     cd dist/server && ./nodetest.exe "azure-live*"
 //

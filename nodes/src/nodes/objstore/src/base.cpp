@@ -68,19 +68,19 @@ bool ProxySigner::SignRequest(Aws::Http::HttpRequest &request) const {
 
 //-----------------------------------------------------------------
 /// @details
-///		This function will take the service config and return a new
-///		aws client aimed at the egress proxy. The store, its keys and
-///		its region are the node's S3 connection's: the client sends
-///		every request to the connection's proxy URL (<proxy>/h/s3) in
-///		path style, with the node's label and the engine's token, and
-///		the proxy signs it with the connection's key. Fails closed when
-///		the config holds no credential or the task named no proxy
+///		A NEW S3 CLIENT FROM THE NODE'S OWN CONNECTION, asked for from
+///		the server: the store's endpoint, its keys and its region are
+///		the connection's, the client signs each request itself, and it
+///		sends them to that endpoint in path style. Fails closed when
+///		the config holds no credential record, when the server refuses
+///		the fetch, or when the connection names no host.
+///
+///		THE CLIENT OWNS ITS CA FILE where the connection names a CA:
+///		what comes back is an aliasing pointer holding the bundle, so
+///		the file lives exactly as long as the last holder of this
+///		client
 ///	@param[in]	config
-///		The endpoint's config, the credential's resolved value in it
-///	@param[out]	trust
-///		Takes the connection's own CA bundle, where it names one. The
-///		CALLER owns it, because the SDK reads the file for as long as
-///		the client lives and the client outlives this call
+///		The endpoint's config, with the server's credential record in it
 ///	@returns
 ///		Error or the new client
 //-----------------------------------------------------------------
@@ -99,6 +99,56 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         return APERR(Ec::InvalidParam,
                      "This node's connection is missing its endpoint, access "
                      "key id or secret");
+
+    // THE SCHEME IS HTTPS UNLESS THE CONNECTION SAYS http, read
+    // without case because a URL's scheme is case-insensitive. This
+    // used to be a literal "https://" prefix test, so an endpoint
+    // saved as "HTTPS://host" - which the server's own check takes,
+    // since it parses the scheme rather than matching text - ran in
+    // CLEAR: the object data and the session token header with it.
+    //
+    // The scheme is also taken OFF the override, because the SDK
+    // parses that string itself and does not read a capitalised
+    // scheme: the override becomes host[:port][/base path] and the
+    // scheme above is what decides. An endpoint naming no scheme at
+    // all is refused by the server before a run starts (bad_origin),
+    // and is read as https here rather than as clear
+    Text address = endpoint;
+    bool clear = false;
+    if (const auto mark = address.find("://"); mark != Text::npos) {
+        const iText named = address.substr(0, mark);
+
+        // A SCHEME IS LETTERS, and only a prefix of letters is one: an
+        // endpoint that names no scheme but holds "://" later
+        // ("host/a?b=x://y") would otherwise be cut to whatever
+        // follows, which is a different host
+        bool letters = !named.empty();
+        for (const auto c : named)
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')))
+                letters = false;
+
+        if (letters) {
+            clear = named == "http";
+            address.erase(0, mark + 3);
+        }
+    }
+
+    // AN ENDPOINT THAT IS NOTHING BUT A SCHEME IS REFUSED, and this is
+    // the one that matters: an EMPTY override is the SDK's "no
+    // override", which resolves Amazon's own regional endpoint - so
+    // "http://" alone would have signed this connection's requests,
+    // session token header and all, and sent them to Amazon S3 in
+    // clear. Before the scheme was stripped here, that string reached
+    // the SDK whole and failed for want of a host; it fails here now,
+    // with a sentence, and names the field rather than the value
+    address.trim();
+    if (address.empty())
+        return APERR(Ec::InvalidParam,
+                     "This node's S3 connection names no host in its "
+                     "endpoint: give the store's address as "
+                     "https://host[:port], or http://host[:port] for a "
+                     "local emulator");
+
 
     // A connection's own CA is the certificate TEXT, trusted BESIDE the
     // usual roots: the SDK replaces its trust set with the file it is
@@ -130,13 +180,21 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
     // connection shared with Linux engines may name a CA the Windows store
     // already trusts, and refusing would break a case that works
     const bool applyCaFile = false;
+    // ONCE FOR THE PROCESS, not once per client: a client is built per pipe
+    // instance and again after every error, and the node's documentation
+    // says this is said "once when it starts". A person reading a log for
+    // the reason their CA is not working needs it to be findable, not
+    // repeated a hundred times
+    static std::once_flag windowsNotice;
     if (held)
-        LOG(Always,
-            "This connection names its own CA certificate, and on Windows "
-            "this node cannot apply it: an s3 endpoint is verified against "
-            "the Windows certificate store. Install that CA in the Windows "
-            "certificate store for this engine to trust the store's "
-            "certificate");
+        std::call_once(windowsNotice, [] {
+            LOG(Always,
+                "This connection names its own CA certificate, and on "
+                "Windows this node cannot apply it: an s3 endpoint is "
+                "verified against the Windows certificate store. Install "
+                "that CA in the Windows certificate store for this engine "
+                "to trust the store's certificate");
+        });
 #else
     const bool applyCaFile = true;
 #endif
@@ -166,26 +224,6 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         // Step 4: the PROVIDER's own address, its TLS verified unless the
         // connection says otherwise, and no redirect followed: a redirect
         // would carry the signature to wherever it pointed
-        // THE SCHEME IS HTTPS UNLESS THE CONNECTION SAYS http, read
-        // without case because a URL's scheme is case-insensitive. This
-        // used to be a literal "https://" prefix test, so an endpoint
-        // saved as "HTTPS://host" - which the server's own check takes,
-        // since it parses the scheme rather than matching text - ran in
-        // CLEAR: the object data and the session token header with it.
-        //
-        // The scheme is also taken OFF the override, because the SDK
-        // parses that string itself and does not read a capitalised
-        // scheme: the override becomes host[:port][/base path] and the
-        // scheme above is what decides. An endpoint naming no scheme at
-        // all is refused by the server before a run starts (bad_origin),
-        // and is read as https here rather than as clear
-        Text address = endpoint;
-        bool clear = false;
-        if (const auto mark = address.find("://"); mark != Text::npos) {
-            const iText named = address.substr(0, mark);
-            clear = named == "http";
-            address.erase(0, mark + 3);
-        }
         clientCfg.endpointOverride = address;
         clientCfg.scheme =
             clear ? Aws::Http::Scheme::HTTP : Aws::Http::Scheme::HTTPS;
@@ -196,12 +234,16 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         // http at all, and a person reading the log should see which of
         // their connections is sending its data unencrypted. It names no
         // value, as every line here does
+        // ONCE FOR THE PROCESS, like the notice above
+        static std::once_flag clearNotice;
         if (clear)
-            LOG(Always,
-                "This connection's endpoint is http, so this s3 node's "
-                "requests - their object data, and the session token when "
-                "the connection holds one - are sent unencrypted. Only a "
-                "local emulator should be reached this way");
+            std::call_once(clearNotice, [] {
+                LOG(Always,
+                    "This connection's endpoint is http, so this s3 node's "
+                    "requests - their object data, and the session token "
+                    "when the connection holds one - are sent unencrypted. "
+                    "Only a local emulator should be reached this way");
+            });
         if (!clientCfg.verifySSL)
             LOG(Always, "This connection's certificate verification is OFF "
                         "for an s3 endpoint: its traffic can be intercepted");
@@ -392,9 +434,19 @@ Error IBaseEndpoint::extractBucketAndKeyFromPath(TextView path, Text &bucket,
 
     Path fullPath{prefixOrKey};
     if (!fullPath.count()) {
+        // A PATH WITH NO SEGMENT NAMES NO BUCKET, and it used to be
+        // answered with success and an empty one - which every caller
+        // then put in a request. Under path style a request with no
+        // bucket and no key is the SERVICE ROOT, whose answer on S3 is
+        // the account's bucket list: the one request this node never
+        // makes. The root of a SCAN is handled before this is called
+        // (scan.cpp lists the node's own buckets with no request), so
+        // nothing legitimate arrives here with nothing in it
         bucket.clear();
         prefixOrKey.clear();
-        return {};
+        return APERR(Ec::InvalidParam,
+                     "This path names no bucket, so there is nothing for "
+                     "the node to reach");
     }
 
     // fullPath[0] is a bucket's name, the rest is the key

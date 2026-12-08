@@ -648,15 +648,26 @@ TEST_CASE("egress: which roots a connection's CA is trusted beside") {
     }
 
     SECTION("the candidates are the platform's own, and fixed") {
-        // The files a default libcurl build looks for, in that order. NOT
-        // from the environment: a trust decision must not be redirectable
-        // by one, so the list is the same with SSL_CERT_FILE set
-        const std::vector<file::Path> expected{
-            file::Path{"/etc/ssl/certs/ca-certificates.crt"},
-            file::Path{"/etc/pki/tls/certs/ca-bundle.crt"},
-            file::Path{"/etc/ssl/ca-bundle.pem"},
-            file::Path{"/etc/ssl/cert.pem"},
-        };
+        // The files a default libcurl build looks for, in that order -
+        // and NONE on Windows, where the system trust is a certificate
+        // store rather than a file. These are POSIX paths, and a
+        // leading-slash path on Windows is DRIVE-RELATIVE, so asking for
+        // them there asked about C:\etc\ssl\..., which an ordinary user
+        // can usually create: a file planted there would have become
+        // "the engine's roots" and been trusted beside a connection's CA.
+        //
+        // NOT from the environment either: a trust decision must not be
+        // redirectable by one, so the answer is the same with
+        // SSL_CERT_FILE and CURL_CA_BUNDLE set
+        const bool windows = ROCKETRIDE_PLAT_WIN != 0;
+        const std::vector<file::Path> expected =
+            windows ? std::vector<file::Path>{}
+                    : std::vector<file::Path>{
+                          file::Path{"/etc/ssl/certs/ca-certificates.crt"},
+                          file::Path{"/etc/pki/tls/certs/ca-bundle.crt"},
+                          file::Path{"/etc/ssl/ca-bundle.pem"},
+                          file::Path{"/etc/ssl/cert.pem"},
+                      };
         REQUIRE(egress::systemRootsCandidates() == expected);
 
         // PUT BACK WHAT WAS THERE, on the failing path too: setting them
@@ -667,9 +678,22 @@ TEST_CASE("egress: which roots a connection's CA is trusted beside") {
         const auto saved = std::vector<std::pair<Text, Opt<Text>>>{
             {"SSL_CERT_FILE", plat::env("SSL_CERT_FILE")},
             {"CURL_CA_BUNDLE", plat::env("CURL_CA_BUNDLE")}};
+        //  ... and one that was UNSET is put back unset, which an empty
+        // string is not: on Linux an empty SSL_CERT_FILE is a value, and
+        // a value is what OpenSSL would then read
         util::Guard restore{[] {}, [&] {
-                                for (const auto &[name, was] : saved)
-                                    plat::setEnv(name, was ? *was : Text{});
+                                for (const auto &[name, was] : saved) {
+                                    if (was) {
+                                        plat::setEnv(name, *was);
+                                        continue;
+                                    }
+#if ROCKETRIDE_PLAT_WIN
+                                    ::SetEnvironmentVariableA(name.c_str(),
+                                                              nullptr);
+#else
+                                    ::unsetenv(name.c_str());
+#endif
+                                }
                             }};
         for (const auto &[name, was] : saved) plat::setEnv(name, decoy);
         REQUIRE(egress::systemRootsCandidates() == expected);

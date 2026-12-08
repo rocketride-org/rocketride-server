@@ -24,26 +24,30 @@
 #pragma once
 
 //-----------------------------------------------------------------------------
-// EGRESS: this engine's proxy, for the C++ nodes (egress proxy plan §2, §3, §8)
+// EGRESS: what a C++ node needs to reach a provider of its own
 //
-// A C++ node reaches anything outside its engine through the egress proxy, as
-// a Python node does. The task file's `egress` section names the proxy and
-// carries the engine's per-launch token; the server puts each credentialed
-// node's resolved value under the reserved `credential` key of its config.
-// This module reads both, as ai.egress.client does for Python:
+// A C++ node asks the SERVER for its connection and talks to the provider
+// itself, as a Python node does through self.server.credentials():
 //
-//  - Endpoints: the `egress` section, read once per process when the task
-//    starts (install, from executeTask).
-//  - credential(): a node's proxy URL and label, from its resolved value.
-//  - nodeCredential(): all a C++ node builds its client with, from its
-//    service config: the proxy URL, the label, the engine's token and the
-//    hop's TLS settings (ai.egress.client.credential with the token).
-//  - redacted(): the task JSON fit for a log line, every secret under
-//    `egress`, every value of an `env` (the owner's ROCKETRIDE_* values)
-//    and every leaf of each component's config replaced.
+//  - credentialFields(): the connection's own fields, over the engine's
+//    channel. The request names the node from the record the server put in
+//    its config, and the binding when one is current on the thread.
+//  - TrustBundle: a connection's own CA, trusted BESIDE the engine's roots,
+//    in a file an SDK can be pointed at - with chooseRootsFile,
+//    systemRootsCandidates and engineRootsFile deciding which roots those
+//    are, and the file living exactly as long as the client built from it.
+//  - verifyCertificate(): whether the connection asks for the endpoint's
+//    certificate to be checked at all.
+//  - BindingScope / currentBinding(): which control's work is running on
+//    this thread, so a fetch can name it.
+//  - redacted(): the task JSON fit for a log line, with every secret under
+//    `egress` (the doors listener's token among them), every value of an
+//    `env` and every leaf of each component's config replaced.
 //
-// The token is never logged: not by this module, not in an error it returns,
-// and not in the task JSON the engine logs at the Job trace level.
+// A connection's key is never logged: not by this module, not in an error it
+// returns, and not in the task JSON the engine logs at the Job trace level.
+// The proxy this module once spoke to is being removed; what is left of it
+// here goes with the server's own half.
 //-----------------------------------------------------------------------------
 
 namespace engine::store {

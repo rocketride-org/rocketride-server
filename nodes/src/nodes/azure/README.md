@@ -77,6 +77,11 @@ connection's two fields that settle it: **CA certificate (optional)**, for an
 account behind a private CA, and **Verify the storage account's certificate**,
 to turn off only for a self-signed one whose CA cannot be given.
 
+A connection that names **no** CA is verified against whatever its SDK's
+transport trusts by default - the platform's own roots - and the engine's
+bundle is not involved at all. The rules below are about a connection that
+names one.
+
 A connection's CA is trusted **beside** the usual roots, never instead of them:
 the node writes the engine's roots plus that certificate to one file of its own
 and points the SDK at it. Where the engine ships no roots file and the platform

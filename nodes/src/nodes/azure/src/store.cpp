@@ -155,12 +155,17 @@ Error IFilterInstance::close() noexcept {
             // Upload the block.
             Azure::Core::IO::MemoryBodyStream m_Stream(m_targetObjectDataBuffer,
                                                        copySize);
-            try {
-                m_client.m_blobBlockClient->StageBlock(blockId, m_Stream);
-            } catch (std::exception &e) {
-                return MONERR(warning, Ec::Warning, "Could not upload",
-                              e.what());
-            }
+            // THROUGH THE ONE MAPPING, as every other call in this node
+            // is: this built its own Ec::Warning from the SDK's text, so
+            // a refusal or an untrusted CA on the last block said neither
+            // what it was nor what to do about it
+            if (auto ccode = callAndCatch(
+                    _location, "Uploading the Azure block",
+                    [&]() {
+                        m_client.m_blobBlockClient->StageBlock(blockId,
+                                                               m_Stream);
+                    }))
+                return MONERR(warning, ccode.code(), ccode.message());
             blockIds.push_back(blockId);
         }
 

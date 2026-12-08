@@ -72,6 +72,10 @@ instance metadata from its environment and ignores the engine's system proxy.
 Its own log stops at Warn. The node drops a key's leading `/` (so `/x` is the
 key `x`); any other key S3 takes reaches the store as it is.
 
+A connection that names **no** CA is verified against whatever the SDK's
+transport trusts by default - the platform's own roots - and nothing the engine
+writes is involved.
+
 A connection may name its own CA, trusted **beside** the usual roots rather
 than instead of them. On Windows this SDK build ships only the WinHTTP client,
 which verifies against the Windows certificate store and ignores a CA file, so

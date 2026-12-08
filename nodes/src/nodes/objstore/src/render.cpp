@@ -98,9 +98,15 @@ Error IBaseInstance::renderStandardFile(ServicePipe &target,
     if (ccode = ensureClient()) return ccode;
     auto objectsResp = m_streamClient->GetObject(objectsReq);
     if (!objectsResp.IsSuccess()) {
-        object.completionCode(
-            APERR(Ec::Error, objectsResp.GetError().GetExceptionName().c_str(),
-                  objectsResp.GetError().GetMessage().c_str()));
+        // THROUGH THE ONE MAPPING, like every other call. This built its
+        // own Ec::Error from the SDK's exception name, so a key that may
+        // list but not read gave Ec::Error for the store's 403 instead of
+        // NoPermissions, and a store behind a CA the engine does not
+        // trust gave the SDK's raw text with no sentence naming the CA
+        // field - which is the one thing a person can act on. It also
+        // left the client in place where every other failure drops it
+        object.completionCode(errorFromS3Error(
+            m_streamClient, _location, objectsResp.GetError(), bucket));
         return {};
     }
 

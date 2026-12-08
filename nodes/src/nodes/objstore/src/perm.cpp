@@ -122,11 +122,11 @@ Error IBaseInstance::getPermissions(Entry &entry) noexcept {
 
     auto permissionsResp = m_streamClient->GetObjectAcl(*requestOr);
     if (!permissionsResp.IsSuccess()) {
-        // Fail only one object
-        auto ccode = APERR(
-            Ec::Error, permissionsResp.GetError().GetExceptionName().c_str(),
-            permissionsResp.GetError().GetMessage().c_str());
-        entry.completionCode(ccode);
+        // THROUGH THE ONE MAPPING, and still failing only this object:
+        // the code now comes from the store's status, as it does for
+        // every other call, rather than being Ec::Error whatever happened
+        entry.completionCode(errorFromS3Error(m_streamClient, _location,
+                                              permissionsResp.GetError()));
         return {};
     }
 

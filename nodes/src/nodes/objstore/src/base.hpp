@@ -443,8 +443,9 @@ inline Aws::SDKOptions &AwsOptions() noexcept {
 
 //-------------------------------------------------------------------------
 // Global AWS init - done in store::init. The SDK's own log stops at Warn:
-// its Debug and Trace lines write request headers, and every request
-// carries the engine's token (x-rr-engine), which is never logged
+// its Debug and Trace lines write request headers, and a request the node
+// signs carries the connection's own access key id in its Authorization
+// header, which is never logged
 //-------------------------------------------------------------------------
 inline auto init() noexcept {
     Aws::InitAPI(AwsOptions());

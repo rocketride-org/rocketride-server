@@ -18,7 +18,7 @@ connection names, which is the point of the TLS cases.
 
 ```sh
 docker run -d --name rr_azurite -p 127.0.0.1:11000:10000 \
-  -v /c/tmp/rr-live/certs:/certs \
+  -v <certs>:/certs \
   mcr.microsoft.com/azure-storage/azurite:latest \
   azurite-blob --blobHost 0.0.0.0 --blobPort 10000 \
   --cert /certs/cert.pem --key /certs/key.pem
@@ -44,10 +44,10 @@ which links the engine and the nodes but not the Azure SDK.
 ```sh
 cd dist/server
 ./engine.exe -I ../../nodes/test/live/seed_azurite.py \
-  https://127.0.0.1:11000/devstoreaccount1 /c/tmp/rr-live/certs/cert.pem "$KEY"
+  https://127.0.0.1:11000/devstoreaccount1 <certs>/cert.pem "$KEY"
 
 RR_LIVE_AZURITE=https://127.0.0.1:11000/devstoreaccount1 \
-RR_LIVE_AZURITE_CA=/c/tmp/rr-live/certs/cert.pem \
+RR_LIVE_AZURITE_CA=<certs>/cert.pem \
 RR_LIVE_AZURITE_KEY="$KEY" \
   ./nodetest.exe "azure-live*"
 ```

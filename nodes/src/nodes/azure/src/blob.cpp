@@ -75,12 +75,12 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
     // at all
     if (m_blobConfig.deleted) return {};
 
-    // The connection, through the egress proxy: its URL, the label and the
-    // engine's token. With none there is no client: never around the proxy.
-    // A save or a pipeline validation opens the node in CONFIG mode, where
-    // the server has resolved no credential and the engine may have no
-    // proxy: it checks the settings only (validateConfig is syntax only)
-    // and builds no client, so no request can leave
+    // THE CONNECTION, ASKED FOR FROM THE SERVER: its endpoint, the
+    // account and the key the client signs with. With none there is no
+    // client at all. A save or a pipeline validation opens the node in
+    // CONFIG mode, where the server has resolved no connection: it checks
+    // the settings only (validateConfig is syntax only) and builds no
+    // client, so no request can leave
     if (openMode_ != OPEN_MODE::CONFIG) {
         // The connection's own fields, asked for from the server. CONFIG
         // mode (a save, a pipeline validation) asks nobody and builds no
@@ -177,22 +177,24 @@ Error IFilterEndpoint::beginEndpoint(OPEN_MODE openMode_) noexcept {
 ///		form WinHTTP's expected roots take). A bundle of several is normal
 ///		(a chain, or more than one root), so each is trusted; one with no
 ///		block, or a block with no body, is refused, since it would set no
-///		root at all and the client would trust the system's roots in place
-///		of the proxy's CA (R344 A11)
-///	@param[in]	path
-///		The CA bundle's path
+///		root at all and the client would trust the system's roots in
+///		place of the connection's CA
+///	@param[in]	bundle
+///		The trust bundle's text
 
 //-------------------------------------------------------------------------
 /// @details
-///		The Blob client's options for the proxy: the egress headers on
-///		every request, every proxy off (so libcurl ignores the engine's
-///		HTTPS_PROXY: the server's own proxy, inherited, until E8 (R77)
-///		points it at the CONNECT listener), TLS
-///		verification on (the SDK's default, never turned off) with the
-///		proxy's CA under k8s, and a retry policy that never retries the
-///		proxy's 400 or 403 refusal
-///	@param[in]	credential
-///		The node's credential
+///		THE BLOB CLIENT'S OPTIONS, from the connection's own fields: every
+///		proxy off (so neither transport takes the engine's HTTPS_PROXY,
+///		since the node talks to the account itself), the connection's CA
+///		trusted beside the engine's roots where it names one, its
+///		verification switch honoured with one line saying what that means
+///		on this platform, and a retry policy that never retries a refusal
+///	@param[in]	fields
+///		The connection's fields
+///	@param[in]	trust
+///		The bundle to verify against, empty when the connection names no
+///		CA
 //-------------------------------------------------------------------------
 ErrorOr<Azure::Storage::Blobs::BlobClientOptions>
 IFilterEndpoint::clientOptions(const json::Value &fields,
@@ -258,8 +260,16 @@ IFilterEndpoint::clientOptions(const json::Value &fields,
                              "This connection's CA certificate could not be "
                              "read, so nothing would be trusted");
         }
-        options.Transport.Transport =
-            std::make_shared<Azure::Core::Http::WinHttpTransport>(transport);
+        // IN A TRY, because this function is noexcept and a transport's
+        // constructor can fail (the WinHTTP session cannot be opened, an
+        // allocation fails): terminating the engine is not the answer to
+        // a connection that cannot build a client
+        if (auto ccode = callAndCatch(
+                _location, "Building the Azure transport", [&]() {
+                    options.Transport.Transport = std::make_shared<
+                        Azure::Core::Http::WinHttpTransport>(transport);
+                }))
+            return ccode;
 #else
         Azure::Core::Http::CurlTransportOptions transport;
         transport.Proxy = std::string{};
@@ -280,15 +290,22 @@ IFilterEndpoint::clientOptions(const json::Value &fields,
         // The bundle is the engine's roots WITH this certificate added, so
         // CAInfo is the whole trust set rather than a pinned one
         if (verify) transport.CAInfo = trust->path().gen();
-        options.Transport.Transport =
-            std::make_shared<Azure::Core::Http::CurlTransport>(transport);
+
+        // IN A TRY, for the same reason as the Windows branch above
+        if (auto ccode = callAndCatch(
+                _location, "Building the Azure transport", [&]() {
+                    options.Transport.Transport = std::make_shared<
+                        Azure::Core::Http::CurlTransport>(transport);
+                }))
+            return ccode;
 #endif
     }
 
     // A connection's own CA is the certificate TEXT, and the form promises
-    // it is trusted BESIDE the usual roots rather than instead of them.
-    // ExpectedTlsRootCertificates PINS to what it is given, which is a
-    // different promise, so this is refused rather than guessed
+    // it is trusted BESIDE the usual roots rather than instead of them -
+    // which is why the bundle written for it holds the engine's roots as
+    // well, and why an empty set of certificates is refused above rather
+    // than left to pin nothing
     // The SDK's own retries, named here so a refusal is never among them:
     // a 400 or 403 from the provider is final, so it fails at once
     options.Retry.MaxRetries = 3;
@@ -548,8 +565,16 @@ IFilterEndpoint::getAccessPolicy(Path &path) noexcept {
     });
 
     if (ccode) {
-        MONERR(error, Ec::Error, "Permissions are not found", path);
-        return {};
+        // THE MAPPED ERROR IS WHAT THE CALLER GETS. It used to be
+        // swallowed and replaced with Ec::Error "Permissions are not
+        // found", so a refusal on a permissions read was neither
+        // NoPermissions nor a transport failure to anyone - and an
+        // account behind a CA the engine does not trust said nothing
+        // about the CA field here, although every other call does. It is
+        // still recorded as this object's own error by the caller
+        MONERR(error, ccode.code(), "Reading the container's access policy",
+               path);
+        return ccode;
     }
     m_accessPolicies.insert(std::make_pair(Text(path.at(1)), permsValue));
     return permsValue;

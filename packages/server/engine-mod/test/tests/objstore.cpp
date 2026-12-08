@@ -672,7 +672,8 @@ TEST_CASE("objstore: a connection's CA and its verification switch are read, "
 TEST_CASE("objstore: the credential request names the binding when one is "
           "current, and is refused without one") {
     using namespace objstoreTest;
-    // R1's OTHER HALF, in the ordinary suite: it needs no store, because
+    // THE OTHER HALF OF THE CREDENTIAL CALL, in the ordinary suite: it
+    // needs no store, because
     // the fetch happens before any request. A shared engine's server
     // cannot resolve a control from a fetch that names no binding and
     // answers no_binding; the stand-in behaves that way, so the engine's
@@ -906,6 +907,89 @@ TEST_CASE("objstore: the endpoint's scheme decides whether traffic is "
     }
 }
 
+TEST_CASE("objstore: an endpoint that names no host is refused, and so is a "
+          "path that names no bucket") {
+    using namespace objstoreTest;
+    // TWO WAYS TO END UP WITH NOTHING, each of which used to become a
+    // request. An endpoint that is only a scheme left the SDK with an
+    // EMPTY override, which is its "no override" - so it resolved
+    // Amazon's own endpoint and, for http, sent this connection's signed
+    // requests and its session token there in clear. A path with no
+    // segment named no bucket and was answered with success and an empty
+    // one, which under path style is the SERVICE ROOT: the account's
+    // bucket list, the one request this node never makes
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    engine::store::Path path{"photos/2024"};
+    const auto noObject = [](Entry &) -> Error { return {}; };
+
+    SECTION("an endpoint that is only a scheme, or only space") {
+        for (const auto *where : {"http://", "https://", "HTTP://", "   ",
+                                  "http:// ", "https://   "}) {
+            INFO(where);
+            provider.clear();
+            test::CredentialStandIn served{
+                {{ConnectionType, s3Connection(where)}}};
+
+            auto job = jobFor(objstoreService("source"));
+            auto endpoint = sourceEndpoint(job);
+            REQUIRE_NO_ERROR(endpoint);
+
+            const auto refused = (*endpoint)->scanObjects(path, noObject);
+            REQUIRE(refused);
+            INFO(refused.message());
+            REQUIRE(refused.message().find("names no host") != Text::npos);
+            REQUIRE(provider.requests().empty());
+        }
+    }
+
+    SECTION("a scheme and a slash, which names no host either") {
+        // "http:///" leaves "/" - not empty, but no host: the SDK is left
+        // to refuse it, and nothing may reach the stand-in
+        test::CredentialStandIn served{
+            {{ConnectionType, s3Connection("http:///")}}};
+        auto job = jobFor(objstoreService("source"));
+        auto endpoint = sourceEndpoint(job);
+        REQUIRE_NO_ERROR(endpoint);
+        const auto refused = (*endpoint)->scanObjects(path, noObject);
+        REQUIRE(refused);
+        INFO(refused.message());
+        REQUIRE(provider.requests().empty());
+    }
+
+    SECTION("a path with no bucket, on every operation that takes one") {
+        test::CredentialStandIn served{
+            {{ConnectionType, s3Connection(provider.url())}}};
+        auto job = jobFor(objstoreService("source"));
+        auto endpoint = sourceEndpoint(job);
+        REQUIRE_NO_ERROR(endpoint);
+        auto pipe = (*endpoint)->getPipe();
+        REQUIRE_NO_ERROR(pipe);
+
+        // An entry whose url has no path segment at all
+        Url url;
+        REQUIRE_NO_ERROR(
+            Url::toUrl("objstore"_itv, engine::store::Path{""}, url));
+        Entry empty{url};
+
+        auto stat = (*pipe)->stat(empty);
+        REQUIRE(stat.hasCcode());
+        INFO(stat.ccode().message());
+        REQUIRE(stat.ccode().message().find("names no bucket") != Text::npos);
+
+        auto changed = (*pipe)->checkChanged(empty);
+        REQUIRE(changed);
+        REQUIRE(changed.message().find("names no bucket") != Text::npos);
+
+        const auto removed = (*pipe)->removeObject(empty);
+        REQUIRE(removed);
+        REQUIRE(removed.message().find("names no bucket") != Text::npos);
+
+        // NOTHING LEFT for any of them
+        REQUIRE(provider.requests().empty());
+    }
+}
+
 TEST_CASE("objstore: one mapping for every call, over status, body and a "
           "transport failure") {
     using namespace objstoreTest;
@@ -981,6 +1065,44 @@ TEST_CASE("objstore: one mapping for every call, over status, body and a "
         REQUIRE(changed);
         INFO(changed.message());
         REQUIRE(changed.code() == answer.code);
+
+        // A READ. Like the write, this node fails the ONE OBJECT on a
+        // refused read (the entry's completion code, the call returning
+        // success), and the code is what the mapping decides. It used to
+        // build its own Ec::Error from the SDK's exception name, so a key
+        // that could list but not read gave "an error" for the store's
+        // 403 - and a store behind an untrusted CA gave the SDK's raw
+        // text with no sentence naming the CA field
+        {
+            auto nullJob = jobFor(json::parse(R"({"type": "null",
+                "mode": "target", "key": "null://Null", "name": "Null",
+                "parameters": {}})")
+                                      .value());
+            auto nullTarget = IServiceEndpoint::getTargetEndpoint(
+                {.jobConfig = nullJob,
+                 .taskConfig = nullJob["config"],
+                 .serviceConfig = nullJob["config"]["service"],
+                 .openMode = OPEN_MODE::TARGET});
+            REQUIRE_NO_ERROR(nullTarget);
+            auto nullPipe = (*nullTarget)->getPipe();
+            REQUIRE_NO_ERROR(nullPipe);
+
+            auto read = objectEntry("photos/2024/a.txt");
+            REQUIRE_NO_ERROR((*pipe)->renderObject(*nullPipe, read));
+            REQUIRE(read.objectFailed());
+            INFO(read.completionCode().message());
+            REQUIRE(read.completionCode().code() == answer.code);
+        }
+
+        // THE PERMISSIONS READ, the other call that used to build its own
+        // error: it fails one object too
+        {
+            auto acl = objectEntry("photos/2024/a.txt");
+            REQUIRE_NO_ERROR((*pipe)->getPermissions(acl));
+            REQUIRE(acl.objectFailed());
+            INFO(acl.completionCode().message());
+            REQUIRE(acl.completionCode().code() == answer.code);
+        }
 
         // A WRITE. The object store node fails the ONE OBJECT rather
         // than the task on a refused request (store.cpp: the entry's
