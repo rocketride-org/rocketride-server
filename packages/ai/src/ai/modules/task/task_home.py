@@ -21,13 +21,20 @@
 # SOFTWARE.
 
 """
-A launch's own home folder: what a hosted or shared-host engine's task gets in place of the operator's.
+A launch's own home folder: what a hosted engine's task gets in place of the operator's.
+
+Which engines: those ``TaskEngine._build_subprocess_env`` builds the hosted
+environment for, ``_is_saas_engine() or self._shares_host()``. Today
+``TaskEngine._shares_host()`` answers ``_is_saas_engine()`` (spawn is the only
+runtime, so every hosted task shares the engine's host), so ONLY a hosted
+server's tasks get a home of their own; a self-hosted server's keep the
+operator's. "Hosted" below means exactly that condition.
 
 The engine process runs as the operator's service account, and its HOME,
 USERPROFILE, APPDATA, LOCALAPPDATA and XDG_* values name that account's home,
 where credential files live (``~/.aws``, ``~/.config/gcloud``, ``~/.netrc``,
 ``~/.docker/config.json``, ``~/.git-credentials``, a token a CLI cached). A task
-of a hosted engine, or one on the engine's host, runs a tenant's pipeline code,
+of a hosted engine runs a tenant's pipeline code,
 so its environment never carries those values (task_engine
 ``_passing_subprocess_env``): ``TaskEngine._build_subprocess_env`` makes a
 fresh, empty folder for the launch instead (``make_task_home``) and points the
@@ -62,7 +69,9 @@ reading the home by that path is what the ops half closes.
 
 from __future__ import annotations
 
+import ntpath
 import os
+import posixpath
 import shutil
 import stat
 import sys
@@ -75,13 +84,13 @@ from rocketlib import warning
 
 # ==== Constants ==================================================================
 
-#: The names that tell a process where its user's home is, compared case-insensitively. On a hosted or
-#: shared-host engine none of the operator's values passes, by default or by any opt-in (task_engine
+#: The names that tell a process where its user's home is, compared case-insensitively. On a hosted engine
+#: none of the operator's values passes, by default or by any opt-in (task_engine
 #: ``_passing_subprocess_env``); the launch's own take their place (``task_home_env``).
 CONST_TASK_HOME_NAMES = frozenset({'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'APPDATA', 'LOCALAPPDATA'})
 
 #: The name prefixes of the same kind: the XDG base directories, which default to folders under the home. On a
-#: hosted or shared-host engine no operator's XDG_* value passes (XDG_RUNTIME_DIR, XDG_SESSION_TYPE and the rest
+#: hosted engine no operator's XDG_* value passes (XDG_RUNTIME_DIR, XDG_SESSION_TYPE and the rest
 #: included: they describe the operator's login session, which is no task's); the launch's own
 #: XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_CACHE_HOME and XDG_STATE_HOME take their place.
 CONST_TASK_HOME_PREFIXES = ('XDG_',)
@@ -113,7 +122,7 @@ _TASK_HOME_WINDOWS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ('LOCALAPPDATA', ('AppData', 'Local')),
 )
 
-#: The model-cache variables a hosted or shared-host launch always carries (``model_cache_env``), a closed list:
+#: The model-cache variables a hosted launch always carries (``model_cache_env``), a closed list:
 #: each names the folder its library downloads models into, and each library defaults it to a folder under the
 #: home. Downloaded models, not credentials: the launch keeps each where it is today, under the OPERATOR's home,
 #: so launches in one container share what any of them downloaded. Each default, as its library derives it:
@@ -121,18 +130,25 @@ _TASK_HOME_WINDOWS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
 #: - ``EASYOCR_MODULE_PATH``: ``~/.EasyOCR`` (easyocr/config.py; its generic fallback name, MODULE_PATH, does
 #:   not pass: EASYOCR_MODULE_PATH, always set, comes first)
 #: - ``DOCTR_CACHE_DIR``: ``~/.cache/doctr`` (doctr/utils/data.py; not XDG_CACHE_HOME)
-#: - ``NLTK_DATA``: ``~/nltk_data``, on Windows ``%APPDATA%\nltk_data`` (where nltk's downloader puts its data
-#:   when no folder on its search path exists; nltk skips a NLTK_DATA folder that does not exist, so the launch's
-#:   default is made)
+#: - ``NLTK_DATA``: ``~/nltk_data``; on Windows ``~\nltk_data`` when that folder exists, else
+#:   ``%APPDATA%\nltk_data``. nltk.data.path lists NLTK_DATA, then ``~/nltk_data``, then folders under sys.prefix,
+#:   then (Windows) ``%APPDATA%\nltk_data``; its downloader writes to the first of those that exists and is
+#:   writable, else to ``%APPDATA%\nltk_data`` on Windows and ``~/nltk_data`` elsewhere. nltk skips a NLTK_DATA
+#:   folder that does not exist, so the launch's default is made
 #: - ``HF_HOME``: ``$XDG_CACHE_HOME/huggingface``, ``~/.cache/huggingface`` without it (huggingface_hub constants)
 #: - ``TORCH_HOME``: ``$XDG_CACHE_HOME/torch``, ``~/.cache/torch`` without it (torch.hub)
 #: - ``UV_CACHE_DIR``: ``$XDG_CACHE_HOME/uv``, ``~/.cache/uv`` without it; on Windows ``%LOCALAPPDATA%\uv\cache``
 #:   (uv; the wheels ``depends()`` installs, torch-sized among them, which the engine image does not pre-set)
-#: - ``PIP_CACHE_DIR``: ``$XDG_CACHE_HOME/pip``, ``~/.cache/pip`` without it; on Windows
-#:   ``%LOCALAPPDATA%\pip\Cache`` (pip, as ``depends()`` bootstraps it)
+#: - ``PIP_CACHE_DIR``: ``$XDG_CACHE_HOME/pip``, ``~/.cache/pip`` without it; on macOS ``~/Library/Caches/pip``
+#:   (platformdirs ignores XDG there); on Windows ``%LOCALAPPDATA%\pip\Cache`` (pip, as ``depends()`` bootstraps it)
 #:
 #: The last two are package caches rather than model caches; they hold downloaded wheels, not credentials, and
 #: are kept for the same reason.
+#:
+#: A value the operator sets passes as given, a relative one included (the task resolves it against its working
+#: folder, the engine's, as before). An empty one counts as unset. A value starting with ``~`` is expanded against
+#: the OPERATOR's home for the tools that expand it themselves (``_EXPANDS_TILDE``), which would otherwise read the
+#: launch's home there; the others take ``~`` literally, as before, and get it as given.
 CONST_MODEL_CACHE_NAMES = (
     'EASYOCR_MODULE_PATH',
     'DOCTR_CACHE_DIR',
@@ -142,6 +158,12 @@ CONST_MODEL_CACHE_NAMES = (
     'UV_CACHE_DIR',
     'PIP_CACHE_DIR',
 )
+
+#: The model-cache variables whose tool expands a leading ``~`` in the value itself: huggingface_hub
+#: (``os.path.expanduser`` on HF_HOME), torch.hub (on TORCH_HOME) and pip (its cache-dir option is
+#: ``expanduser``-normalised). nltk, EasyOCR and DocTR use the value as written; uv is not counted, as its
+#: expansion of an environment value is not confirmed here, so its value passes as given
+_EXPANDS_TILDE = frozenset({'HF_HOME', 'TORCH_HOME', 'PIP_CACHE_DIR'})
 
 
 # ==== The folder ==================================================================
@@ -247,47 +269,89 @@ def operator_home(environ: Optional[Mapping[str, str]] = None, *, windows: Optio
     return environ.get('USERPROFILE' if _is_windows(windows) else 'HOME') or os.path.expanduser('~')
 
 
+def _is_macos(macos: Optional[bool]) -> bool:
+    """
+    Whether to derive defaults as on macOS.
+
+    Args:
+        macos: The caller's answer, or None for this process's platform.
+
+    Returns:
+        ``macos``, or ``sys.platform == 'darwin'`` when it is None.
+    """
+    return sys.platform == 'darwin' if macos is None else macos
+
+
 def model_cache_defaults(
-    environ: Optional[Mapping[str, str]] = None, *, windows: Optional[bool] = None
+    environ: Optional[Mapping[str, str]] = None, *, windows: Optional[bool] = None, macos: Optional[bool] = None
 ) -> Dict[str, str]:
     """
     The folder each model cache (``CONST_MODEL_CACHE_NAMES``) defaults to under the operator's home.
 
-    Derived as each library derives it, from the server's own environment
-    (``operator_home``, its XDG_CACHE_HOME and, on Windows, its APPDATA and
-    LOCALAPPDATA, each falling back to where a Windows profile keeps it), so
-    the path is the one a task found before its launch had a home of its own.
-    On Windows uv's and pip's caches sit under LOCALAPPDATA and ignore
-    XDG_CACHE_HOME, as those tools do there.
+    Derived as each library derives it (the table at ``CONST_MODEL_CACHE_NAMES``),
+    from the server's own environment (``operator_home``, its XDG_CACHE_HOME
+    and, on Windows, its APPDATA and LOCALAPPDATA, LOCALAPPDATA falling back to
+    where a Windows profile keeps it), so the path is the one a task found
+    before its launch had a home of its own. Paths are joined with the target
+    platform's own rules (``ntpath`` for Windows, ``posixpath`` otherwise),
+    whatever platform runs this. The only filesystem read is whether the
+    operator's ``~\\nltk_data`` exists, on Windows.
 
     Args:
         environ: The server's environment (default: this process's).
         windows: Derive them as on Windows; None for this process's platform.
+        macos: Derive them as on macOS; None for this process's platform.
 
     Returns:
         ``{name: folder}`` for every name in ``CONST_MODEL_CACHE_NAMES``.
     """
     environ = os.environ if environ is None else environ
     windows = _is_windows(windows)
+    macos = not windows and _is_macos(macos)
+    path = ntpath if windows else posixpath
     home = operator_home(environ, windows=windows)
-    cache = environ.get('XDG_CACHE_HOME') or os.path.join(home, '.cache')
-    nltk_parent = (environ.get('APPDATA') if windows else None) or home
+    cache = environ.get('XDG_CACHE_HOME') or path.join(home, '.cache')
+    nltk = path.join(home, 'nltk_data')
     if windows:
-        local = environ.get('LOCALAPPDATA') or os.path.join(home, 'AppData', 'Local')
-        uv_cache = os.path.join(local, 'uv', 'cache')
-        pip_cache = os.path.join(local, 'pip', 'Cache')
+        # nltk downloads to ~\nltk_data when it exists (it comes first on its path), else to %APPDATA%\nltk_data
+        roaming = environ.get('APPDATA')
+        if roaming and not os.path.isdir(nltk):
+            nltk = path.join(roaming, 'nltk_data')
+        local = environ.get('LOCALAPPDATA') or path.join(home, 'AppData', 'Local')
+        uv_cache = path.join(local, 'uv', 'cache')
+        pip_cache = path.join(local, 'pip', 'Cache')
     else:
-        uv_cache = os.path.join(cache, 'uv')
-        pip_cache = os.path.join(cache, 'pip')
+        uv_cache = path.join(cache, 'uv')
+        pip_cache = path.join(home, 'Library', 'Caches', 'pip') if macos else path.join(cache, 'pip')
     return {
-        'EASYOCR_MODULE_PATH': os.path.join(home, '.EasyOCR'),
-        'DOCTR_CACHE_DIR': os.path.join(home, '.cache', 'doctr'),
-        'NLTK_DATA': os.path.join(nltk_parent, 'nltk_data'),
-        'HF_HOME': os.path.join(cache, 'huggingface'),
-        'TORCH_HOME': os.path.join(cache, 'torch'),
+        'EASYOCR_MODULE_PATH': path.join(home, '.EasyOCR'),
+        'DOCTR_CACHE_DIR': path.join(home, '.cache', 'doctr'),
+        'NLTK_DATA': nltk,
+        'HF_HOME': path.join(cache, 'huggingface'),
+        'TORCH_HOME': path.join(cache, 'torch'),
         'UV_CACHE_DIR': uv_cache,
         'PIP_CACHE_DIR': pip_cache,
     }
+
+
+def _expand_operator_tilde(value: str, home: str, *, windows: bool) -> str:
+    """
+    A value's leading ``~`` expanded against the OPERATOR's home, as its tool would have before the launch's home.
+
+    Args:
+        value: The operator's value, starting with ``~``.
+        home: The operator's home (``operator_home``).
+        windows: Expand as on Windows (``\\`` is a separator too).
+
+    Returns:
+        ``~`` or ``~/rest`` under ``home``; ``~user/rest`` as ``os.path.expanduser`` reads it (that account's
+        home, which no HOME names).
+    """
+    separators = '/\\' if windows else '/'
+    if value == '~' or value[1] in separators:
+        rest = value[1:].lstrip(separators)
+        return (ntpath if windows else posixpath).join(home, rest) if rest else home
+    return os.path.expanduser(value)
 
 
 def _make_cache_folder(path: str) -> None:
@@ -303,33 +367,47 @@ def _make_cache_folder(path: str) -> None:
         warning(f'The model cache {path} could not be made ({type(error).__name__}: {error}); its library will skip it')
 
 
-def model_cache_env(environ: Optional[Mapping[str, str]] = None, *, windows: Optional[bool] = None) -> Dict[str, str]:
+def model_cache_env(
+    environ: Optional[Mapping[str, str]] = None, *, windows: Optional[bool] = None, macos: Optional[bool] = None
+) -> Dict[str, str]:
     """
-    The model-cache variables a hosted or shared-host launch gets set, so each cache stays where it is today.
+    The model-cache variables a hosted launch gets set, so each cache stays where it is today.
 
-    A variable the server's environment sets (to anything but an empty
-    value) is not returned: it passes to the task unchanged, through the
-    task's filter. Each other one is returned set to its library's default
-    under the operator's home (``model_cache_defaults``), so the task reads
-    and fills the folder it did before its launch had a home of its own,
-    never the launch's fresh one. Of those defaults only NLTK_DATA's folder is
-    made here (nltk skips a search folder that does not exist; the other
-    libraries make their own), best effort.
+    A variable the server's environment sets passes to the task unchanged,
+    through the task's filter, and is not returned: a relative value too (the
+    task resolves it against its working folder, the engine's, as before),
+    and one starting with ``~`` for a tool that takes ``~`` literally. A
+    ``~`` value for a tool that expands it itself (``_EXPANDS_TILDE``) is
+    returned expanded against the OPERATOR's home, which the tool would
+    otherwise read as the launch's. A variable unset or set empty is returned
+    set to its library's default under the operator's home
+    (``model_cache_defaults``), so the task reads and fills the folder it did
+    before its launch had a home of its own, never the launch's fresh one. Of
+    those defaults only NLTK_DATA's folder is made here (nltk skips a search
+    folder that does not exist; the other libraries make their own), best
+    effort.
 
     Args:
         environ: The server's environment (default: this process's).
         windows: Derive the defaults as on Windows; None for this process's platform.
+        macos: Derive the defaults as on macOS; None for this process's platform.
 
     Returns:
-        ``{name: folder}`` for the names the server's environment leaves unset.
+        ``{name: folder}`` for the names to set over what the filter passed.
     """
     environ = os.environ if environ is None else environ
-    unset = {
-        name: folder for name, folder in model_cache_defaults(environ, windows=windows).items() if not environ.get(name)
-    }
-    if 'NLTK_DATA' in unset:
-        _make_cache_folder(unset['NLTK_DATA'])
-    return unset
+    windows = _is_windows(windows)
+    home = operator_home(environ, windows=windows)
+    env: Dict[str, str] = {}
+    for name, folder in model_cache_defaults(environ, windows=windows, macos=macos).items():
+        value = environ.get(name)
+        if not value:
+            env[name] = folder
+        elif name in _EXPANDS_TILDE and value.startswith('~'):
+            env[name] = _expand_operator_tilde(value, home, windows=windows)
+    if 'NLTK_DATA' in env:
+        _make_cache_folder(env['NLTK_DATA'])
+    return env
 
 
 def _is_link_status(status: os.stat_result) -> bool:

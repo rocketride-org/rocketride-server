@@ -330,8 +330,8 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         # The model caches no prefix below admits: EasyOCR's and DocTR's
         # download folders (the others, HF_HOME, TORCH_HOME, NLTK_DATA,
         # UV_CACHE_DIR and PIP_CACHE_DIR, pass by their prefixes). Downloaded
-        # models and wheels, not credentials; a hosted or shared-host launch
-        # always carries all seven, at the
+        # models and wheels, not credentials; a hosted launch always carries
+        # all seven, at the
         # operator's folders when the engine sets none
         # (task_home.CONST_MODEL_CACHE_NAMES). Not EasyOCR's generic
         # MODULE_PATH fallback, which EASYOCR_MODULE_PATH comes before
@@ -386,7 +386,7 @@ CONST_SUBPROCESS_ENV_PREFIXES = (
     'UV_',
     'PIP_',
     'VIRTUAL_ENV',
-    # Locale and XDG base dirs. On a hosted or shared-host engine no operator's
+    # Locale and XDG base dirs. On a hosted engine no operator's
     # XDG_* value passes, nor HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA or
     # LOCALAPPDATA (task_home.CONST_TASK_HOME_NAMES): the launch gets a home of
     # its own instead (TaskEngine._build_subprocess_env)
@@ -1789,10 +1789,10 @@ class TaskEngine(DAPBase):
         _status_update_task (Optional[Task]): Background status broadcasting
         _is_terminating (bool): Termination state flag
         _termination_lock (asyncio.Lock): Atomic termination operations
-        _task_home (Optional[str]): This launch's own home folder on a hosted or shared-host engine
+        _task_home (Optional[str]): This launch's own home folder on a hosted engine
     """
 
-    # None until a hosted or shared-host launch makes its home (_build_subprocess_env), and again once its end
+    # None until a hosted launch makes its home (_build_subprocess_env), and again once its end
     # removed it (_terminated); on the class too, so an end that finds none set removes nothing
     _task_home: Optional[str] = None
 
@@ -2115,7 +2115,7 @@ class TaskEngine(DAPBase):
         # Guard against _terminated() being called more than once
         self._terminated_called = False
 
-        # This launch's own home folder on a hosted or shared-host engine
+        # This launch's own home folder on a hosted engine
         # which _build_subprocess_env makes and _terminated() removes
         self._task_home = None
 
@@ -2370,8 +2370,11 @@ class TaskEngine(DAPBase):
         identity (plan 7.2): its child gets this baseline and nothing of a
         user's, and its task file carries no environment.
 
-        On a hosted engine, or for a task on the engine's host, the operator's
-        home does not reach the child either: the filter passes none of
+        On a hosted engine the operator's home does not reach the child
+        either. The condition is the one just below,
+        ``_is_saas_engine() or self._shares_host()``, and ``_shares_host()``
+        answers ``_is_saas_engine()`` today, so this is ONLY a hosted server's
+        task; a self-hosted server's never takes this path. The filter passes none of
         HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA, LOCALAPPDATA or any
         XDG_* name, and this makes a fresh, empty home folder for the launch
         (``task_home.make_task_home``) and points HOME, USERPROFILE and the XDG
@@ -2395,7 +2398,7 @@ class TaskEngine(DAPBase):
             The child's environment.
 
         Raises:
-            ValueError: On a hosted or shared-host engine, for an opt-in it
+            ValueError: On a hosted engine, for an opt-in it
                 would have to narrow or a credentialed URL
                 (``filter_subprocess_env``).
             OSError: If the launch's home folder cannot be made.
@@ -2419,9 +2422,10 @@ class TaskEngine(DAPBase):
             subprocess_env.update(task_home_env(self._task_home))
             # But the model caches keep their folders, read from this process's
             # own environment: a variable it sets passed the filter above as it
-            # is, and each it leaves unset names its library's default under the
-            # operator's home, not the launch's (downloaded models, shared by
-            # the launches of one container as before)
+            # is (a leading ~ that its tool would expand is expanded against the
+            # operator's home here), and each it leaves unset or empty names its
+            # library's default under the operator's home, not the launch's
+            # (downloaded models, shared by the launches of one container as before)
             subprocess_env.update(model_cache_env(os.environ))
 
         # No library in the child reads a .env into it (CONST_DOTENV_DISABLED_ENV):

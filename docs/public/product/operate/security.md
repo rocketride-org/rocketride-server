@@ -105,11 +105,14 @@ whatever `RR_SUBPROCESS_ENV` says:
   `UV_CACHE_DIR` and `PIP_CACHE_DIR` pass as you set them, and each one you
   leave unset is set to its tool's default under the engine account's home
   (`~/.cache/huggingface` or `$XDG_CACHE_HOME/huggingface`, `~/.cache/torch`
-  or `$XDG_CACHE_HOME/torch`, `~/nltk_data` or `%APPDATA%\nltk_data` on
-  Windows, which the engine creates, `~/.EasyOCR`, `~/.cache/doctr`,
-  `~/.cache/uv` or `$XDG_CACHE_HOME/uv` or `%LOCALAPPDATA%\uv\cache` on
-  Windows, `~/.cache/pip` or `$XDG_CACHE_HOME/pip` or
-  `%LOCALAPPDATA%\pip\Cache` on Windows). These folders hold downloaded
+  or `$XDG_CACHE_HOME/torch`, `~/nltk_data` or, on Windows when that does
+  not exist, `%APPDATA%\nltk_data`, which the engine creates, `~/.EasyOCR`,
+  `~/.cache/doctr`, `~/.cache/uv` or `$XDG_CACHE_HOME/uv` or
+  `%LOCALAPPDATA%\uv\cache` on Windows, `~/.cache/pip` or
+  `$XDG_CACHE_HOME/pip` or `~/Library/Caches/pip` on macOS or
+  `%LOCALAPPDATA%\pip\Cache` on Windows). A value starting with `~` for
+  `HF_HOME`, `TORCH_HOME` or `PIP_CACHE_DIR`, whose tools expand it, is
+  expanded against the engine account's home. These folders hold downloaded
   models and wheels, not credentials; keep no credential in them (a Hugging
   Face token file under `HF_HOME` included). This keeps a task from being
   told where the engine account's home is, but for these caches' paths;
