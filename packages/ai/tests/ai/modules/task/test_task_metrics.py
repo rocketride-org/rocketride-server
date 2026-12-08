@@ -4813,7 +4813,7 @@ def test_a_bindings_tree_is_final_when_the_server_ends_the_binding():
 
     engine = TaskEngine.__new__(TaskEngine)
     engine.engine_id = 1  # every engine has its launch id (end_binding ends its door handles by it)
-    engine._server = SimpleNamespace(node_id='n1', egress_forget_control=lambda key: None)
+    engine._server = SimpleNamespace(node_id='n1')
     engine.engine_id = 3
     engine._bindings = {}
     engine._holds = {'c-a': True}

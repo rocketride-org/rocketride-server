@@ -56,25 +56,6 @@ _const auto BucketsField = "buckets"_tv;
 _const auto StateKeyField = "stateKey"_tv;
 
 //-------------------------------------------------------------------------
-///  @details
-///    The region every request is made for. The proxy signs each request
-///    again for the connection's own region, so this one only has to be
-///    fixed: the SDK then never asks the environment, a profile or the
-///    instance metadata service for one
-//-------------------------------------------------------------------------
-_const auto ProxyRegion = "us-east-1"_tv;
-
-//-------------------------------------------------------------------------
-///  @details
-///    The payload hashes the node sends in x-amz-content-sha256: a body
-///    not hashed, and an aws-chunked body with unsigned chunks and a
-///    trailing checksum. The proxy takes both; a body signed chunk by
-///    chunk it refuses, so none is ever sent
-//-------------------------------------------------------------------------
-_const auto UnsignedPayload = "UNSIGNED-PAYLOAD"_tv;
-_const auto UnsignedTrailer = "STREAMING-UNSIGNED-PAYLOAD-TRAILER"_tv;
-
-//-------------------------------------------------------------------------
 // Define our configuration info. The store, its keys and its region are
 // the node's S3 connection's (Settings > Agent Connections), which the
 // egress proxy signs each request with; the node holds none of them
@@ -199,42 +180,6 @@ struct AWSConfig {
 
 //-------------------------------------------------------------------------
 ///  @details
-///    The node's signer: it signs nothing. Each request carries the
-///    node's label and the engine's token to the proxy, which checks them,
-///    drops them and signs the request with the connection's key. No
-///    Authorization, session token or signing date leaves the node, and
-///    the body is never hashed (the proxy signs it unsigned, as given)
-//-------------------------------------------------------------------------
-class ProxySigner : public Aws::Client::AWSAuthSigner {
-public:
-    ProxySigner(Text label, Text token) noexcept
-        : m_label(_mv(label)), m_token(_mv(token)) {}
-
-    bool SignRequest(Aws::Http::HttpRequest &request) const override;
-    bool PresignRequest(Aws::Http::HttpRequest &,
-                        long long) const override {
-        return false;
-    }
-    bool PresignRequest(Aws::Http::HttpRequest &, const char *,
-                        long long) const override {
-        return false;
-    }
-    bool PresignRequest(Aws::Http::HttpRequest &, const char *, const char *,
-                        long long) const override {
-        return false;
-    }
-    const char *GetName() const override { return Aws::Auth::SIGV4_SIGNER; }
-
-private:
-    /// <control>~<node>~<scopes>: not a secret
-    Text m_label;
-
-    /// The engine's per-launch token. Never logged
-    Text m_token;
-};
-
-//-------------------------------------------------------------------------
-///  @details
 ///    The client's executor (R396): each task the SDK hands its own
 ///    threads (an async call) runs with the binding that was current where
 ///    it was submitted, read at submit, so the proxy signer names that
@@ -265,36 +210,6 @@ protected:
 
 private:
     std::shared_ptr<Aws::Utils::Threading::Executor> m_inner;
-};
-
-//-------------------------------------------------------------------------
-///  @details
-///    Gives the client the proxy signer whatever signer an operation
-///    names, and credentials that are empty, so nothing ever reads the
-///    environment, a profile or the instance metadata service for keys
-//-------------------------------------------------------------------------
-class ProxySignerProvider : public Aws::Auth::AWSAuthSignerProvider {
-public:
-    explicit ProxySignerProvider(
-        std::shared_ptr<Aws::Client::AWSAuthSigner> signer) noexcept
-        : m_signer(_mv(signer)),
-          m_credentials(
-              Aws::MakeShared<Aws::Auth::AnonymousAWSCredentialsProvider>(
-                  "ObjectStoreClient")) {}
-
-    std::shared_ptr<Aws::Client::AWSAuthSigner> GetSigner(
-        const Aws::String &) const override {
-        return m_signer;
-    }
-    void AddSigner(std::shared_ptr<Aws::Client::AWSAuthSigner> &) override {}
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> GetCredentialsProvider()
-        const override {
-        return m_credentials;
-    }
-
-private:
-    std::shared_ptr<Aws::Client::AWSAuthSigner> m_signer;
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> m_credentials;
 };
 
 //-------------------------------------------------------------------------

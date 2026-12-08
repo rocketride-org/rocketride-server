@@ -45,7 +45,9 @@ def _section(**overrides):
     section = {
         'runtime': 'spawn',
         'host': '127.0.0.1',
-        'ports': {'http': 7480, 'connect': 7489, 'postgres': 7481},
+        # 'doors' is the only listener: the proxy's other eleven names went
+        # with it, and from_task_file refuses a name that is not one
+        'ports': {'doors': 7480},
         'token': TOKEN,
     }
     section.update(overrides)
@@ -54,14 +56,14 @@ def _section(**overrides):
 
 def test_the_task_files_section_is_read():
     endpoints = ProxyEndpoints.from_task_file(_section())
-    assert endpoints.address('connect') == '127.0.0.1:7489'
+    assert endpoints.address('doors') == '127.0.0.1:7480'
     assert endpoints.scheme == 'http'
     assert TOKEN not in repr(endpoints)
 
 
 def test_an_ipv6_host_is_bracketed():
     endpoints = ProxyEndpoints.from_task_file(_section(host='fd00::5'))
-    assert endpoints.address('http') == '[fd00::5]:7480'
+    assert endpoints.address('doors') == '[fd00::5]:7480'
 
 
 @pytest.mark.parametrize(
@@ -70,9 +72,10 @@ def test_an_ipv6_host_is_bracketed():
         {'runtime': 'vm'},
         {'host': ''},
         {'token': ''},
-        {'ports': {'nope': 1}},
-        {'ports': {'http': 0}},
-        {'ports': ['http']},  # not a mapping: dict() raises ValueError
+        {'ports': {'nope': 1}},  # not a listener the gateway knows
+        {'ports': {'http': 1}},  # a listener the removed proxy had
+        {'ports': {'doors': 0}},  # a listener, but no usable port
+        {'ports': ['doors']},  # not a mapping: dict() raises ValueError
         {'runtime': 'k8s'},  # k8s needs its CA
         {'ca': '/etc/ca.pem'},  # and only k8s has one
     ],
