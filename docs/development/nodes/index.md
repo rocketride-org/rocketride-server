@@ -429,7 +429,9 @@ standalone catalog nodes.
    either way, and a named team's allow whose second record cannot be written
    is refused (`audit_unavailable`). A file handle (`fs_open`) belongs to the call (binding) that opened
    it: no other call can read, write or close it, and it closes when that
-   call ends (a write handle keeps what was written). Its reads and writes
+   call ends. A write handle still open then is discarded: the file keeps its
+   old content, so a node commits a write with `close_write` before its call
+   ends. Its reads and writes
    ride the open's decision, so the next call opens the file again, which is
    decided again. A membership change takes effect at the next request, the
    next open, or the end of the call holding a handle, whichever comes first.
@@ -549,7 +551,7 @@ standalone catalog nodes.
    |---|---|
    | `ensure(collection, *, dims, metric='cosine', model='', index=None)` | `{created, dims, metric, model}`. Creates the table and its index when absent (`index` = `{m, ef_construction}`); refuses an existing collection whose dims or model differ |
    | `info(collection, *, count=False)` | `{exists, dims, model, metric, setupRows}`, plus `count` (every row, by a scan) only when `count=True` |
-   | `upsert(collection, chunks)` | `{written}`. Replaces every chunk of each `objectId` named |
+   | `upsert(collection, chunks)` | `{written}`. An object whose chunk 0 is in the batch is replaced whole: its old chunks are deleted first. Chunks of an object whose chunk 0 is not in the batch are added beside the ones it has, so send chunk 0 with any rewrite of an object, or the old chunks stay |
    | `search(collection, embedding, *, limit=10, filter=None, min_score=None, ef_search=None)` | chunks, each with `score` |
    | `keyword(collection, text, *, limit=10, filter=None)` | chunks |
    | `get(collection, *, filter=None, limit=100, offset=0)` | chunks |
