@@ -104,10 +104,29 @@ def _replace_in_paragraph(paragraph, find: str, replace: str) -> int:
         if found == 0:
             continue
         count += found
-        runs[0].text = original.replace(find, replace)
+        _set_run_text(runs[0], original.replace(find, replace))
         for run in runs[1:]:
-            run.text = ''
+            _set_run_text(run, '')
     return count
+
+
+def _set_run_text(run, text: str) -> None:
+    """Replace a run's text, keeping its pictures and page breaks.
+
+    ``Run.text = ...`` clears every child but ``w:rPr``; only the elements ``Run.text`` reads are removed here.
+    """
+    from docx.oxml import OxmlElement
+
+    r = run._r
+    old = [e for e in r.xpath('w:br | w:cr | w:noBreakHyphen | w:ptab | w:t | w:tab') if str(e)]
+    # The new text goes where the old text started, so it stays on the same side of a break
+    at = r.index(old[0]) if old else len(r)
+    for e in old:
+        r.remove(e)
+    scratch = OxmlElement('w:r')
+    scratch.text = text
+    for i, e in enumerate(list(scratch)):
+        r.insert(at + i, e)
 
 
 def _run_groups(paragraph) -> list[list]:
@@ -317,10 +336,11 @@ class IInstance(MicrosoftToolInstanceBase):
             },
         },
         description=(
-            'Find and replace text throughout a .docx: every body paragraph and every table cell. Each '
-            'matching paragraph is replaced as a whole (single pass over its original text, so a '
-            'replacement that itself contains the search text is never re-matched). Paragraphs with no '
-            'match are untouched; a paragraph made of multiple text runs loses its intra-paragraph '
+            'Find and replace text throughout a .docx: every body paragraph and every top-level table '
+            'cell. A paragraph is matched per run group: its contiguous plain text, and each hyperlink '
+            'on its own, so a match that crosses a hyperlink edge is not replaced (single pass over the '
+            "group's original text, so a replacement that itself contains the search text is never "
+            're-matched). Groups with no match are untouched; a group made of multiple text runs loses its '
             'formatting boundaries when it does match. Re-uploads with an If-Match precondition. Returns '
             '{replacements: <count>}. Requires the write tier.'
         ),
