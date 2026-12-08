@@ -2023,6 +2023,40 @@ async def test_a_connection_holding_one_way_in_is_kept_and_an_update_keeps_it_to
 
 
 @pytest.mark.asyncio
+async def test_a_connection_whose_only_group_is_its_scopes_is_saved_on_update_as_on_create(keyring, monkeypatch):
+    """A scoped type's scopes are the row's, not a field: they count as held on update as on create."""
+    from ....egress.types_fixture import BEARER, kind
+
+    schemas = {
+        'scopedone': {
+            **kind(BEARER, names=('url', 'token'), scoped=True, oneOf=[['token'], ['scopes']]),
+            'type': 'scopedone',
+        }
+    }
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    conn = _conn()
+    url = 'https://scoped.example.com'
+
+    # Created holding only its scopes: held
+    await _call(
+        conn, 'create', **_create_args(type='scopedone', fields={'url': url, 'scopes': ['logs']}, secretFields={})
+    )
+    (created,) = keyring.created
+    row_id = created.get('id') or 'new-1'
+
+    # An update of its fields keeping a scopes list, with no key: held, as on create
+    await _call(conn, 'update', credentialId=row_id, fields={'url': url, 'scopes': ['logs', 'docs']})
+    assert [call['row_id'] for call in keyring.updated] == [row_id]
+
+    # One that empties the list holds no group
+    with pytest.raises(TaskError) as refused:
+        await _call(conn, 'update', credentialId=row_id, fields={'url': url, 'scopes': []})
+    assert (refused.value.field, 'holds none of token or scopes' in str(refused.value)) == ('fields', True)
+
+
+@pytest.mark.asyncio
 async def test_a_oneof_group_is_held_as_the_grant_reads_it_a_blank_user_or_kept_token_holding_none(
     keyring, monkeypatch
 ):
