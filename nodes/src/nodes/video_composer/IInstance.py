@@ -29,9 +29,21 @@ import base64
 import subprocess
 from typing import ClassVar
 
+from hosting import bundled_ffmpeg, media_ffmpeg
 from rocketlib import IInstanceBase, AVI_ACTION, Entry, debug, warning
 
 from .IGlobal import IGlobal
+
+
+def _ffmpeg_exe() -> str:
+    """
+    Return the FFmpeg executable: the server's RR_MEDIA_FFMPEG (``--media-ffmpeg``), else the bundled one, else ``ffmpeg``.
+
+    ``IMAGEIO_FFMPEG_EXE`` is never read: only the server's own setting chooses another binary. With no
+    bundled binary the bare name is resolved on PATH when the process starts.
+    """
+    return media_ffmpeg() or bundled_ffmpeg() or 'ffmpeg'
+
 
 # Maps MIME type to the FFmpeg image2pipe input codec name
 _MIME_CODEC: dict[str, str] = {
@@ -184,16 +196,8 @@ class IInstance(IInstanceBase):
             debug(f'video_composer _encode_video: fps={self._fps} out of valid range (0, 240]')
             return None
 
-        # The bundled ffmpeg when imageio_ffmpeg provides one, else the one on PATH
-        try:
-            import imageio_ffmpeg as iff
-        except ImportError:
-            ffmpeg = 'ffmpeg'
-        else:
-            try:
-                ffmpeg = iff.get_ffmpeg_exe()
-            except AttributeError:
-                ffmpeg = 'ffmpeg'
+        # The server's RR_MEDIA_FFMPEG, else the bundled ffmpeg, else the one on PATH
+        ffmpeg = _ffmpeg_exe()
 
         # Frames go in on stdin in their own image codec; MP4 comes out on stdout
         input_codec = _MIME_CODEC.get(self._image_mime, 'png')
