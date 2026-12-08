@@ -638,7 +638,7 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
     // already claimed the binding, which refuses every other driver). Only
     // while the put runs: once it returns, a handle of this binding is
     // refused on this thread as on any other (EndingScope)
-    EndingScope ending{pipe.get(), pipe->generation.load()};
+    EndingScope endingScope{pipe.get(), pipe->generation.load()};
 
     // If the caller forgot to close the entry, do so now
     if (pipe->currentEntry) {
