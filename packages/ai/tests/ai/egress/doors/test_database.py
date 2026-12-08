@@ -6194,24 +6194,37 @@ def test_live_postgres_the_guards_cost_at_most_twice_the_raw_read(live_pg_backen
     backend, schema = live_pg_backend
     admin, _ = live_pg_admin
     query = "SELECT g AS a, g * 2 AS b, md5(g::text) AS c, 'x' || g AS d, g % 7 AS e FROM generate_series(1, 25000) g"
-    with admin.cursor() as cur:
-        started = time.perf_counter()
-        cur.execute(query)
-        assert len(cur.fetchall()) == 25000
-        raw = time.perf_counter() - started
-    started = time.perf_counter()
-    assert len(_call(backend, 'read', sql=query, maxRows=25000)['rows']) == 25000
-    read = time.perf_counter() - started
-    opened = _call(backend, 'cursor_open', sql=query)
-    started = time.perf_counter()
-    count = 0
-    while True:
-        page = _call(backend, 'cursor_fetch', cursorId=opened['cursorId'])
-        count += len(page['rows'])
-        if page['done']:
-            break
-    paged = time.perf_counter() - started
-    assert count == 25000
+
+    def raw_read():
+        with admin.cursor() as cur:
+            cur.execute(query)
+            assert len(cur.fetchall()) == 25000
+
+    def door_read():
+        assert len(_call(backend, 'read', sql=query, maxRows=25000)['rows']) == 25000
+
+    def door_paged():
+        opened = _call(backend, 'cursor_open', sql=query)
+        count = 0
+        while True:
+            page = _call(backend, 'cursor_fetch', cursorId=opened['cursorId'])
+            count += len(page['rows'])
+            if page['done']:
+                break
+        assert count == 25000
+
+    def best_of_three(run):
+        # One untimed run first: the first read on a fresh pool pays one-time costs (connection, plan, imports)
+        # that are not the guards'. Then the fastest of three, so a busy host's one slow run does not decide it
+        run()
+        timings = []
+        for _ in range(3):
+            started = time.perf_counter()
+            run()
+            timings.append(time.perf_counter() - started)
+        return min(timings)
+
+    raw, read, paged = best_of_three(raw_read), best_of_three(door_read), best_of_three(door_paged)
     # The door's own work (shaping rows as JSON) is outside the guard: the bound is on the server's added cost,
     # allowed a fixed second for the door's shaping on top of twice the raw read
     assert read < 2 * raw + 1.0 and paged < 2 * raw + 1.0, (raw, read, paged)
