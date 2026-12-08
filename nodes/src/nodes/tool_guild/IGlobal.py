@@ -46,14 +46,16 @@ class IGlobal(IGlobalBase):
     base_url: str = DEFAULT_BASE_URL
     owner: str = ''
     workspace: str = ''
+    #: Whether every request verifies the server's TLS certificate (the node's setting)
+    verify_tls: bool = True
     #: The caller's one ``requests.Session``, carrying the trigger key as Basic auth
     http: Any = None
 
     def beginGlobal(self) -> None:
         # The resolved config: the key halves, owner and workspace required by the
-        # schema (agent, resultMode, timeout, maxSessions and verifyTls are per call),
-        # no process-env fallback (the
-        # credentials arrive as ${ROCKETRIDE_GUILD_*} references resolved per call)
+        # schema, and the TLS switch (agent, resultMode, timeout and maxSessions are
+        # per call), no process-env fallback (the credentials arrive as
+        # ${ROCKETRIDE_GUILD_*} references resolved per call)
         cfg = self.config
 
         # NOTE: deliberately NOT validated via validate_public_url - Guild offers
@@ -73,6 +75,11 @@ class IGlobal(IGlobalBase):
         self.workspace = cfg.workspace.strip()
         if not self.workspace:
             raise ValueError('tool_guild: workspace must not be blank')
+
+        # TLS verification is the node's setting, not a param: a call cannot turn it off. Fail safe:
+        # only an explicit false turns it off; an absent or None value (a config the schema's default
+        # did not fill) verifies
+        self.verify_tls = cfg.verifyTls is not False
 
         # Guild bills per automation (100/month on the free tier), so the node
         # caps how many sessions one REQUEST may start (the instance keeps the

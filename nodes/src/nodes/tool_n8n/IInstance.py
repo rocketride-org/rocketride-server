@@ -79,7 +79,7 @@ class IInstance(IInstanceBase):
 
     IGlobal: IGlobal
 
-    # This call's run options, read from its settings on first use (see _run_options)
+    # This call's run options, read from its settings and the control on first use (see _run_options)
     _call_options: SimpleNamespace | None = None
 
     # True while the object holds lane input no flush has sent. open() sets it, so an
@@ -104,12 +104,13 @@ class IInstance(IInstanceBase):
         This call's run options: the default workflow, the result mode and its timeouts,
         the payload mode, TLS verification and the read-only gate.
 
-        The control holds the instance URL and the credentials; these are each
+        The control holds the instance URL, the credentials and TLS verification
+        (the node's setting, which a call cannot turn off); the rest are each
         call's settings. Only the selected result mode's timeout is in the view;
         the other keeps its schema default.
 
         Returns:
-            The options, read once per call from its settings.
+            The options, read once per call from its settings and the control.
         """
         if self._call_options is None:
             settings = self.settings
@@ -119,7 +120,7 @@ class IInstance(IInstanceBase):
                 payload_mode=settings.payloadMode,
                 sync_timeout=settings.get('syncTimeout', 30),
                 async_timeout=settings.get('asyncTimeout', 120),
-                verify_tls=settings.verifyTls,
+                verify_tls=self.IGlobal.verify_tls,
                 read_only=settings.readOnly,
             )
         return self._call_options
