@@ -21,7 +21,7 @@
 # SOFTWARE.
 
 """
-A launch's own home folder: what a hosted or shared-host engine's task gets in place of the operator's (R455).
+A launch's own home folder: what a hosted or shared-host engine's task gets in place of the operator's.
 
 The engine process runs as the operator's service account, and its HOME,
 USERPROFILE, APPDATA, LOCALAPPDATA and XDG_* values name that account's home,
@@ -40,8 +40,9 @@ named ``task-home-<task id>-<random>``; ``mkdtemp`` makes it owner-only on
 POSIX. The environment keeps a task from being TOLD where the operator's home
 is, but for the model caches below; it does not keep it from looking: a process
 running as the same account can still open the home by its path. That is the
-ops half of R455 (the service account's own home, file permissions, the
-container's layout), which is the operator's, not the server's.
+ops half of keeping a task out of that home (the service account's own
+home, file permissions, the container's layout), which is the operator's,
+not the server's.
 
 The model caches are the exception (``CONST_MODEL_CACHE_NAMES``,
 ``model_cache_env``). EasyOCR, DocTR, nltk, Hugging Face and torch download

@@ -52,7 +52,7 @@ XDG_*) are read from the engine's own environment, never from the server's, so
 the program gets the home its engine has: on a self-hosted engine the
 operator's, and on a hosted or shared-host one the launch's own fresh folder,
 which the engine's end removes; none of the operator's values reaches such an
-engine at all (R455, ``ai.modules.task.task_home``).
+engine at all (``ai.modules.task.task_home``).
 """
 
 import os

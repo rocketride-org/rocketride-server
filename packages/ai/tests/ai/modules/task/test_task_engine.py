@@ -156,7 +156,7 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
 @pytest.fixture(autouse=True)
 def _launch_homes_in_tmp_path(monkeypatch, tmp_path):
     """
-    A hosted or shared-host environment built here makes its launch home (R455) under the test's own folder.
+    A hosted or shared-host environment built here makes its launch home under the test's own folder.
 
     Most tests build the environment without ending the launch, so the home is never removed by an end;
     under ``tmp_path`` it goes with the test's folder instead of staying in the system temp folder. Nor does
@@ -2205,7 +2205,7 @@ def test_a_hosted_engine_drops_a_prefixed_name_that_looks_like_a_secret():
 
     env = filter_subprocess_env(environ, hosted_or_shared_host=True)
 
-    # XDG_SESSION_TYPE is no secret, but no operator's XDG_* name passes there: the launch gets a home of its own (R455)
+    # XDG_SESSION_TYPE is no secret, but no operator's XDG_* name passes there: the launch gets a home of its own
     assert set(env) == set(_NOT_SECRETS) - {'XDG_SESSION_TYPE'} | {'GH_HOST', 'SLACK_BOT_TOKEN'}
 
     # A self-hosted engine passes them all, as before

@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""A launch's own home on a hosted or shared-host engine (R455).
+"""A launch's own home on a hosted or shared-host engine.
 
 The operator's HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA, LOCALAPPDATA
 and XDG_* values never reach such a task, by default or by any opt-in; the

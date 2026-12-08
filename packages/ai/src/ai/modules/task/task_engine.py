@@ -332,8 +332,8 @@ CONST_SUBPROCESS_ENV_NAMES = frozenset(
         # UV_CACHE_DIR and PIP_CACHE_DIR, pass by their prefixes). Downloaded
         # models and wheels, not credentials; a hosted or shared-host launch
         # always carries all seven, at the
-        # operator's folders when the engine sets none (R455,
-        # task_home.CONST_MODEL_CACHE_NAMES). Not EasyOCR's generic
+        # operator's folders when the engine sets none
+        # (task_home.CONST_MODEL_CACHE_NAMES). Not EasyOCR's generic
         # MODULE_PATH fallback, which EASYOCR_MODULE_PATH comes before
         'EASYOCR_MODULE_PATH',
         'DOCTR_CACHE_DIR',
@@ -389,7 +389,7 @@ CONST_SUBPROCESS_ENV_PREFIXES = (
     # Locale and XDG base dirs. On a hosted or shared-host engine no operator's
     # XDG_* value passes, nor HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA or
     # LOCALAPPDATA (task_home.CONST_TASK_HOME_NAMES): the launch gets a home of
-    # its own instead (R455, TaskEngine._build_subprocess_env)
+    # its own instead (TaskEngine._build_subprocess_env)
     'LC_',
     'XDG_',
     # No 'AWS_': boto3's environment chain (static keys, or the web-identity
@@ -733,7 +733,7 @@ def filter_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host: 
     names passes either (HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA,
     LOCALAPPDATA and every XDG_* name: ``task_home.CONST_TASK_HOME_NAMES``,
     ``CONST_TASK_HOME_PREFIXES``), for the launch's own home takes their
-    place (``TaskEngine._build_subprocess_env``, R455); a name admitted only by a prefix
+    place (``TaskEngine._build_subprocess_env``); a name admitted only by a prefix
     does not pass when it looks like a secret (``_looks_like_a_secret``); and
     the start is refused while an opt-in prefix would have to be narrowed, or
     a variable the task would get (or a URL-valued name,
@@ -795,7 +795,7 @@ def _passing_subprocess_env(environ: Mapping[str, str], *, hosted_or_shared_host
             continue
         if hosted_or_shared_host and key.startswith(CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES):
             continue
-        # The operator's home, by name or opt-in, never: the launch's own takes its place (R455)
+        # The operator's home, by name or opt-in, never: the launch's own takes its place
         if hosted_or_shared_host and (key in CONST_TASK_HOME_NAMES or key.startswith(CONST_TASK_HOME_PREFIXES)):
             continue
         if key in CONST_SUBPROCESS_ENV_HF_TOKENS:
@@ -1789,7 +1789,7 @@ class TaskEngine(DAPBase):
         _status_update_task (Optional[Task]): Background status broadcasting
         _is_terminating (bool): Termination state flag
         _termination_lock (asyncio.Lock): Atomic termination operations
-        _task_home (Optional[str]): This launch's own home folder on a hosted or shared-host engine (R455)
+        _task_home (Optional[str]): This launch's own home folder on a hosted or shared-host engine
     """
 
     # None until a hosted or shared-host launch makes its home (_build_subprocess_env), and again once its end
@@ -2116,7 +2116,7 @@ class TaskEngine(DAPBase):
         self._terminated_called = False
 
         # This launch's own home folder on a hosted or shared-host engine
-        # (R455): made by _build_subprocess_env, removed by _terminated()
+        # which _build_subprocess_env makes and _terminated() removes
         self._task_home = None
 
         # Set when _terminated() has finished its teardown: the final status,
@@ -2371,7 +2371,7 @@ class TaskEngine(DAPBase):
         user's, and its task file carries no environment.
 
         On a hosted engine, or for a task on the engine's host, the operator's
-        home does not reach the child either (R455): the filter passes none of
+        home does not reach the child either: the filter passes none of
         HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA, LOCALAPPDATA or any
         XDG_* name, and this makes a fresh, empty home folder for the launch
         (``task_home.make_task_home``) and points HOME, USERPROFILE and the XDG
@@ -2408,7 +2408,7 @@ class TaskEngine(DAPBase):
         hosted_or_shared_host = _is_saas_engine() or self._shares_host()
         subprocess_env = filter_subprocess_env(os.environ, hosted_or_shared_host=hosted_or_shared_host)
 
-        # Nor does the operator's home (R455): such a launch gets a fresh home
+        # Nor does the operator's home: such a launch gets a fresh home
         # folder of its own, which its end removes (_terminated). One still
         # recorded from an earlier launch goes first, so no engine holds two.
         # Made in this thread (a few mkdir calls), so no cancel can land
@@ -2455,7 +2455,7 @@ class TaskEngine(DAPBase):
 
     async def _remove_task_home(self) -> None:
         """
-        Remove this launch's own home folder, if it has one (R455); never raises but for a cancel.
+        Remove this launch's own home folder, if it has one; never raises but for a cancel.
 
         The record is cleared first, so a second call removes nothing. The
         removal runs off the event loop (a task may have filled its home's
@@ -3512,7 +3512,7 @@ class TaskEngine(DAPBase):
         Manages subprocess termination, resource cleanup, connection management,
         and final status updates. The run's channel token is dropped here, and
         the egress service revokes the launch's token. The launch's own home
-        folder (R455) is removed once the teardown is through, the process
+        folder is removed once the teardown is through, the process
         waited for, whether the teardown completed or raised.
 
         Idempotent: safe to call multiple times (only the first call performs
@@ -3531,7 +3531,7 @@ class TaskEngine(DAPBase):
         # registered would outlive the engine it proves
         self._server.egress_revoke(self)
 
-        # Run the teardown, then remove the launch's home (R455; after the
+        # Run the teardown, then remove the launch's home (after the
         # teardown waited for the process, so nothing is writing to it), then
         # signal anyone waiting in wait_terminated(), even when a teardown step
         # raised: every end of a run comes through here
