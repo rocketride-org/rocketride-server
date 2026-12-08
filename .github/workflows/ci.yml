@@ -7,9 +7,9 @@ concurrency:
 
 on:
   push:
-    branches: [develop, stage, main, 'release/**']
+    branches: [develop, stage, main, 'release/**', feat/named-pipes-v3]
   pull_request:
-    branches: [develop, stage, main, 'release/**']
+    branches: [develop, stage, main, 'release/**', feat/named-pipes-v3]
   merge_group:
     types: [checks_requested]
   schedule:
