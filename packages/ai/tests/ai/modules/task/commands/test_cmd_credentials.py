@@ -4349,6 +4349,18 @@ async def test_create_and_update_trim_every_text_value_but_a_field_kept_exactly(
     assert keyring.rows[body['id']].fields['url'] == 'https://q.example.com'
     assert 'secret' not in keyring.updated[-1]
 
+    # A rotation's padded key is stored trimmed; the multi-line field it resends is still kept exactly
+    await _call(
+        _conn(),
+        'update',
+        credentialId=body['id'],
+        fields={**fields, 'url': 'https://q.example.com \t'},
+        secretFields={'apikey': f' {ROTATED}\r\n'},
+        destination={'url': 'https://q.example.com', 'caCertificate': pem},
+    )
+    assert json.loads(keyring.updated[-1]['secret']) == {'apikey': ROTATED}
+    assert keyring.rows[body['id']].fields == {'url': 'https://q.example.com', 'caCertificate': pem}
+
 
 # =============================================================================
 # A SECRET'S SURROUNDING WHITESPACE (R376)
