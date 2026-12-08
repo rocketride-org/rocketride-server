@@ -893,6 +893,31 @@ test('a value a file already shows to a new run, hidden now only because another
 	assert.equal(ws.files.get('deploy/notes.ini'), `NOTE=${password}\nDEBUG=1\n`);
 });
 
+test('the write cap counts the text as the model wrote it, markers in place: write_file and edit_file at the cap are accepted though the saved file is longer, and one byte over is refused', async () => {
+	const cap = 4 * 1024 * 1024;
+	const bytes = (text: string): number => new TextEncoder().encode(text).length;
+	// 64 characters, longer than its 19-byte marker
+	const key = `sk-proj-canary-env-${'e'.repeat(45)}`;
+	const ws = new MemoryWorkspace({ 'deploy/big.ini': `API_KEY=${key}\n` });
+	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/big.ini' }));
+	const head = `API_KEY=${marker}\n`;
+	// short comment lines, so no field pattern scans one long line
+	const pad = (n: number): string => '#\n'.repeat(Math.floor(n / 2)) + (n % 2 ? '#' : '');
+	const atCap = head + pad(cap - bytes(head));
+	assert.equal(bytes(atCap), cap);
+
+	await assert.rejects(run(ws, 'write_file', { path: 'deploy/big.ini', content: `${atCap}#` }), { message: `write_file caps at ${cap} bytes per file (got ${cap + 1}).` });
+	await run(ws, 'write_file', { path: 'deploy/big.ini', content: atCap });
+	const saved = ws.files.get('deploy/big.ini') ?? '';
+	assert.equal(saved, atCap.replace(marker, key));
+	assert.ok(bytes(saved) > cap, 'the saved file holds the value, longer than its marker');
+
+	await assert.rejects(run(ws, 'edit_file', { path: 'deploy/big.ini', oldString: 'API_KEY=', newString: 'API_KEYS=' }), { message: `edit_file result exceeds the ${cap}-byte file cap.` });
+	await run(ws, 'edit_file', { path: 'deploy/big.ini', oldString: 'API_KEY=', newString: 'APIKEY=' });
+	await run(ws, 'edit_file', { path: 'deploy/big.ini', oldString: 'APIKEY=', newString: 'API_KEY=' });
+	assert.equal(ws.files.get('deploy/big.ini'), saved);
+});
+
 test('write_file reports the bytes of the content as the model wrote it, markers in place, so the count does not give away a secret value length', async () => {
 	const key = `sk-proj-canary-env-${'e'.repeat(24)}`;
 	const ws = new MemoryWorkspace({ 'deploy/prod.ini': `OPENAI_API_KEY=${key}\n` });
