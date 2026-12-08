@@ -578,18 +578,23 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
                     bound[name] = 'other'
         elif isinstance(stmt, ast.ClassDef):
             # class Ours(requests.Session) builds a session as surely as requests.Session does, and
-            # a rule that read only the library's own name would be answered by a subclass
-            bound[stmt.name] = 'other'
+            # a rule that read only the library's own name would be answered by a subclass.
+            #
+            # The bases are resolved BEFORE the class's own name is bound, because a class may be
+            # named after what it extends: `class Session(Session)` is a subclass of the imported
+            # one, and binding the word first made the base resolve to the class being defined.
+            tag = 'other'
             for base in stmt.bases:
                 if isinstance(base, ast.Name) and bound.get(base.id) == 'requests-session':
-                    bound[stmt.name] = 'requests-session'
+                    tag = 'requests-session'
                 elif (
                     isinstance(base, ast.Attribute)
                     and base.attr in REQUESTS_SESSIONS
                     # the same receiver test the call check uses, so the two cannot disagree
                     and bound.get(module_receiver(base.value) or '') == 'requests-module'
                 ):
-                    bound[stmt.name] = 'requests-session'
+                    tag = 'requests-session'
+            bound[stmt.name] = tag
         else:
             # Anything else that binds a name SHADOWS an import of that name, and the shadow is
             # what the call site means: `from requests import get` beside a `def get(...)`, or a

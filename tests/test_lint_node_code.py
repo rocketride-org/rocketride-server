@@ -666,6 +666,57 @@ def test_an_import_guard_does_not_silence_the_module(tmp_path):
     assert rules(node) == ['http-client', 'http-client', 'http-client']
 
 
+def test_a_class_named_after_what_it_extends_is_still_a_subclass(tmp_path):
+    """``class Session(Session)`` extends the imported one, and binding the word first hid that.
+
+    The class's own name was bound before its bases were resolved, so the base lookup found the
+    class being defined rather than the import it was named after, and the constructor below went
+    unreported. The bases are resolved first now.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                from requests import Session
+
+                class Session(Session):
+                    pass
+
+                def build():
+                    return Session()
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_a_binding_does_not_shadow_the_name_its_own_value_reads(tmp_path):
+    """``Client = Client()`` calls the imported one and then rebinds the word to the result.
+
+    A binding shadows an import for the lines after it, but not for its own right-hand side --
+    which is where the call is. A class body holding ``Client = Client()`` builds the library's
+    client, and so does ``session = session()`` at module level.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'in_a_class.py': """
+                from httpx import Client
+
+                class Provider:
+                    Client = Client()
+            """,
+            'at_module_level.py': """
+                from requests import session
+
+                session = session()
+            """,
+        },
+    )
+    # the httpx client's two rules, and the requests session once
+    assert rules(node) == ['http-client', 'http-client', 'http-client']
+
+
 def test_the_librarys_submodules_carry_its_api_too(tmp_path):
     """``requests.api.get`` and ``requests.sessions.Session`` are the library's, by another road.
 
