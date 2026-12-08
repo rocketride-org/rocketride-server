@@ -30,8 +30,7 @@
           "auth": "secure",
           "secureParameters": {
             "readonly": [],
-            "secure": [],
-            "token": "ToIyPoSGQk2sB2Mw+p3jh3R0L2Xdwltcgj4bZln2dHV7/huJ"
+            "secure": []
           }
         },
         "sync": false,
