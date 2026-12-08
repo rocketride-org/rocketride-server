@@ -109,14 +109,23 @@ def test_a_retried_request_rides_the_same_session(sessions):
 
 
 def test_the_session_is_let_go_when_the_control_ends():
-    """``endGlobal`` closes the session and drops it, as it does the pattern store."""
+    """``endGlobal`` closes the session and drops it, as it does the pattern store.
+
+    Closing is read by recording the call, not by looking at the session afterwards: ``close()``
+    closes each adapter and leaves the mapping in place, so a session that was closed looks
+    exactly like one that was not.
+    """
     with real_node({'authType': 'pat'}) as inst:
         session = inst.IGlobal.session
         assert session is not None
+        closed: list = []
+        original = session.close
+        session.close = lambda: (closed.append(True), original())[1]
+
         inst.IGlobal.endGlobal()
-        assert inst.IGlobal.session is None
-        # requests marks a closed session by emptying its adapters
-        assert not session.adapters
+
+        assert inst.IGlobal.session is None, 'the session was left on the IGlobal'
+        assert closed == [True], 'the session was dropped without being closed'
 
 
 def test_a_failed_start_does_not_leave_the_session_open():
@@ -139,9 +148,13 @@ def test_a_failed_start_does_not_leave_the_session_open():
         import tool_github.IGlobal as module
 
         real_helper = module.no_cookie_session
+        closed: list = []
 
         def remember():
+            """The real helper's session, with its close recorded: a closed one looks unchanged."""
             session = real_helper()
+            original = session.close
+            session.close = lambda: (closed.append(True), original())[1]
             opened.append(session)
             return session
 
@@ -155,7 +168,7 @@ def test_a_failed_start_does_not_leave_the_session_open():
 
     assert opened, 'the start did not get as far as opening a session'
     assert glb.session is None, 'the session was left on the IGlobal'
-    assert not opened[0].adapters, 'the session was left open'
+    assert closed == [True], 'the session was left open by a start that raised'
 
 
 def test_a_redirect_to_another_host_carries_neither_cookie_nor_credential(monkeypatch, tmp_path):

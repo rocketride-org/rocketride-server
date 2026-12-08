@@ -15,7 +15,7 @@ limit. ``search_issues``/``search_code`` retry once with the relaxed query when
 the first pass returns no items.
 
 These tests stub the node's heavy imports (``rocketlib``, ``ai.common.*``) and
-monkeypatch ``mod.call`` so nothing touches the network.
+monkeypatch ``mod.github_client.call`` so nothing touches the network.
 """
 
 from __future__ import annotations
@@ -181,7 +181,9 @@ def _queue_calls(monkeypatch, responses):
         calls.append({'path': path, 'q': (params or {}).get('q')})
         return seq.pop(0)
 
-    monkeypatch.setattr(mod, 'call', _fake)
+    # The node reaches the client through IInstance._call now, which names the control's session,
+    # so the place to stand in is the client's own function rather than a name in this module
+    monkeypatch.setattr(mod.github_client, 'call', _fake)
     return calls
 
 

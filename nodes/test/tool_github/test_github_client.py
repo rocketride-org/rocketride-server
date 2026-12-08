@@ -27,7 +27,7 @@ def test_file_get_404_ambiguous():
     inst._token.return_value = 'token'
     inst._repo.return_value = 'owner/repo'
 
-    with patch('tool_github.IInstance.call') as mock_call:
+    with patch.object(inst, '_call') as mock_call:
         # 1. Missing file or inaccessible repository
         mock_call.side_effect = GitHubAPIError(404, 'Not Found')
         result = IInstance.file_get(inst, {'path': 'missing.txt'})
@@ -45,7 +45,7 @@ def test_file_get_token_error_is_not_reported_as_missing_file():
     inst._token.side_effect = GitHubAPIError(404, 'Integration not found')
     inst._repo.return_value = 'owner/repo'
 
-    with patch('tool_github.IInstance.call') as mock_call:
+    with patch.object(inst, '_call') as mock_call:
         with pytest.raises(GitHubAPIError, match='Integration not found'):
             IInstance.file_get(inst, {'path': 'README.md'})
         mock_call.assert_not_called()
@@ -62,7 +62,7 @@ def _repos_instance(auth_type: str) -> Mock:
 
 def test_user_get_repos_without_username_under_app_auth_lists_installation_repos():
     inst = _repos_instance('app')
-    with patch('tool_github.IInstance.call') as mock_call:
+    with patch.object(inst, '_call') as mock_call:
         mock_call.return_value = {'total_count': 1, 'repositories': [{'full_name': 'o/r', 'name': 'r'}]}
         result = IInstance.user_get_repos(inst, {})
 
@@ -74,7 +74,7 @@ def test_user_get_repos_without_username_under_app_auth_lists_installation_repos
 
 def test_user_get_repos_without_username_under_pat_lists_own_repos():
     inst = _repos_instance('pat')
-    with patch('tool_github.IInstance.call') as mock_call:
+    with patch.object(inst, '_call') as mock_call:
         mock_call.return_value = [{'full_name': 'me/r', 'name': 'r'}]
         result = IInstance.user_get_repos(inst, {})
 
@@ -84,7 +84,7 @@ def test_user_get_repos_without_username_under_pat_lists_own_repos():
 
 def test_user_get_repos_with_username_under_app_auth_uses_users_endpoint():
     inst = _repos_instance('app')
-    with patch('tool_github.IInstance.call') as mock_call:
+    with patch.object(inst, '_call') as mock_call:
         mock_call.return_value = []
         IInstance.user_get_repos(inst, {'username': 'octocat'})
 
