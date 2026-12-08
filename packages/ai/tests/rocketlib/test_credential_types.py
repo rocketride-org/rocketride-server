@@ -24,10 +24,10 @@
 
 """``getCredentialTypes(custom)``: the credential types, resolved by the engine, the one parser of them.
 
-The egress proxy and the server read the types here: the shared ones of
-``nodes/src/nodes/core/services.credentials.json``, the ones a node declares
-for itself, and those of a call's custom services. These run inside the
-engine (``engine.exe -m pytest``), against the real registry.
+The server reads the types here: the ones a node declares for itself in its
+own services.json, and those of a call's custom services. Each is its
+connection's form: ``{type, label, description?, properties, oneOf?}``. These
+run inside the engine (``engine.exe -m pytest``), against the real registry.
 """
 
 from __future__ import annotations
@@ -40,6 +40,9 @@ import pytest
 pytest.importorskip('engLib')
 
 from rocketlib import IJson, getCredentialTypes  # noqa: E402
+
+#: The members a type holds: its connection's form, and nothing else.
+FORM = {'type', 'label', 'description', 'properties', 'oneOf'}
 
 #: The engine's types as the egress tests read them outside the engine (``types_fixture.py``).
 SNAPSHOT = Path(__file__).resolve().parents[1] / 'ai' / 'egress' / 'credential_types.json'
@@ -106,8 +109,6 @@ def _declared(name: str, kind: str) -> dict:
             'type': kind,
             'label': 'Own',
             'properties': [f'{name}.url', f'{name}.apikey'],
-            'origin': '$url',
-            'auth': [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
         },
     )
 
@@ -116,8 +117,8 @@ def test_the_egress_tests_snapshot_is_what_the_engine_resolves():
     """
     The snapshot the egress tests run on cannot drift from ``services.credentials.json``.
 
-    It is exactly what the engine answers with no custom services: the
-    shared types, and none a node declares for itself yet. Rewritten with
+    It is exactly what the engine answers with no custom services: every
+    registered type's form. Rewritten with
     ``json.dumps(types, indent='\\t', sort_keys=True) + '\\n'`` (LF) from
     this test's ``_types()``.
     """
@@ -125,15 +126,12 @@ def test_the_egress_tests_snapshot_is_what_the_engine_resolves():
     assert snapshot == _types(), f'{SNAPSHOT.name} differs from what the engine resolves: rewrite it'
 
 
-def test_every_ported_provider_is_a_type():
+def test_every_ported_provider_is_a_type_and_every_type_is_its_form_alone():
     types = _types()
     assert set(PORTED) <= set(types)
-    for name in PORTED:
-        kind = types[name]
+    for name, kind in types.items():
         assert kind['type'] == name
-        assert kind['label'] and isinstance(kind['description'], str)
-        # An origin, or the regions a connection picks among (R269)
-        assert (kind.get('origin') or kind.get('regions')) and kind['auth']
+        assert set(kind) <= FORM and kind['label'] and isinstance(kind.get('description', ''), str)
         # Every field is expanded: a name and the path its value is kept under
         assert all(field['name'] and field['path'] for field in kind['properties'])
 
@@ -141,61 +139,30 @@ def test_every_ported_provider_is_a_type():
 def test_a_type_comes_back_resolved():
     types = _types()
 
-    openai = types['openai']
-    assert openai['origin'] == 'https://api.openai.com'
-    assert openai['auth'] == [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}]
-    assert (openai['clientBase'], openai['usage'], openai['includeUsage']) == ('/v1', 'openai', True)
-    (apikey,) = openai['properties']
+    (apikey,) = types['openai']['properties']
     assert (apikey['name'], apikey['path'], apikey['type'], apikey['secret']) == ('apikey', 'apikey', 'string', True)
     assert apikey['required'] is True
 
-    # An OpenAI-compatible server may take no key: its own apikey, not required, in a placement left out without one
-    compatible = types['openai_compatible']
-    assert compatible['auth'] == [
-        {'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey', 'optional': True}
-    ]
-    url, key = compatible['properties']
+    # An OpenAI-compatible server may take no key: its own apikey, not required
+    url, key = types['openai_compatible']['properties']
     assert (url['path'], url['required']) == ('url', True)
     assert (key['name'], key['path'], key['secret'], key['title']) == ('apikey', 'apikey', True, 'API key')
     assert 'required' not in key
 
     qdrant = types['qdrant']
-    assert qdrant['origin'] == '$url'
     assert [field['path'] for field in qdrant['properties']] == ['url', 'apikey', 'scopes', 'caCertificate']
     assert qdrant['properties'][2]['type'] == 'array'
-    # A keyless Qdrant: the key is not required, and its placement is left out without one
     assert qdrant['properties'][1]['secret'] is True and 'required' not in qdrant['properties'][1]
-    assert qdrant['auth'] == [{'type': 'header', 'name': 'api-key', 'value': '$apikey', 'optional': True}]
-    # A private CA, trusted beside the usual roots; no switch that turns the check off
-    assert qdrant['tls'] == {'ca': '$caCertificate'}
-    # Its own collections only (the cluster's listing would name every collection on it), and the version at /
-    assert qdrant['allow'] == [{'url': '^/collections/($scopes)(/|$)'}, {'url': '^/$', 'method': 'GET'}]
-    assert qdrant['deny'] == [
-        {'url': '^/collections/[^/]+/points/(recommend|discover)(/|$)'},
-        {'url': '^/collections/[^/]+/points/(search/groups|query/batch|query/groups)(/|$)'},
-        {'url': '^/collections/[^/]+/(shards/[^/]+/)?snapshots(/|$)'},
-        {'url': '^/collections/[^/]+/[^%]*%'},
-    ]
-    assert 'usage' not in qdrant
-
-    assert types['discord_gateway']['auth'] == [
-        {'type': 'frame', 'pointer': '/d/token', 'value': '$token', 'when': {'/op': [2, 6]}}
-    ]
-    # Pipedrive's token goes in a header, never the URL; its host is the company's own (R269)
-    assert types['pipedrive']['auth'] == [{'type': 'header', 'name': 'x-api-token', 'value': '$apikey'}]
-    assert (types['pipedrive']['origin'], types['pipedrive']['hostLabels']) == ('https://$company.pipedrive.com', 1)
-    assert types['anthropic']['auth'] == [{'type': 'header', 'name': 'x-api-key', 'value': '$apikey'}]
+    # A CA's PEM text is many lines, kept exactly as given
+    assert qdrant['properties'][3]['format'] == 'textarea'
 
 
 def test_the_login_types_come_back_resolved():
-    """The database login types (plan §18 R75): a protocol, a host and port, a user and a read-only one."""
+    """The database types: a host and port, a user and a read-only one, each password kept exactly."""
     types = _types()
     for name in ('postgres', 'mysql', 'mariadb'):
         kind = types[name]
-        assert (kind['type'], kind['protocol']) == (name, name)
-        assert kind['origin'] == {'host': '$host', 'port': '$port'}
-        assert kind['auth'] == [{'type': 'login', 'user': '$user', 'password': '$password'}]
-        assert kind['tiers'] == {'read': {'user': '$readUser', 'password': '$readPassword'}}
+        assert set(kind) <= FORM
         # postgres alone takes options (libpq's PGOPTIONS; MySQL has no startup options)
         assert [field['path'] for field in kind['properties']] == [
             'host',
@@ -212,8 +179,8 @@ def test_the_login_types_come_back_resolved():
             *(['options', 'targetSessionAttrs'] if name == 'postgres' else []),
             'scopes',
         ]
-        # None of the HTTP lane's members
-        assert not {'allow', 'deny', 'bodyTargets', 'usage', 'includeUsage', 'clientBase'} & set(kind)
+        by_path = {field['path']: field for field in kind['properties']}
+        assert by_path['password']['secret'] is True and by_path['password']['trim'] is False
     assert [types[name]['label'] for name in ('postgres', 'mysql', 'mariadb')] == ['PostgreSQL', 'MySQL', 'MariaDB']
 
 
@@ -225,101 +192,94 @@ def test_a_type_a_custom_service_declares_is_seen_by_its_call_only():
     assert 'types_own' not in _types()
 
 
-def test_an_optional_placement_reading_a_required_field_is_refused_by_the_engine():
-    declared = _declared('types_optional', 'types_optional')
-    declared['propertyDefinitions']['types_optional.apikey']['required'] = True
-    declared['credentials']['auth'][0]['optional'] = True
-    with pytest.raises(Exception, match='reads \\$apikey, a field the type requires'):
-        getCredentialTypes([declared])
-
-    # Not required, it loads
-    loose = _declared('types_loose', 'types_loose')
-    loose['credentials']['auth'][0]['optional'] = True
-    assert _types([loose])['types_loose']['auth'][0]['optional'] is True
-
-
-def test_a_type_with_regions_carries_the_region_field_the_engine_adds():
-    """R269: the regions in place of an origin, and the connection's region field after the type's own."""
-    regions = [
-        {'id': 'eu', 'label': 'Europe', 'origin': 'https://eu.example.com/v1'},
-        {'id': 'us', 'label': 'United States', 'origin': 'https://us.example.com/v1'},
-    ]
-    regional = _custom(
-        'types_regional',
-        {
-            'type': 'types_regional',
-            'label': 'Regional',
-            'properties': ['types_regional.apikey'],
-            'regions': regions,
-            'auth': [{'type': 'header', 'name': 'authorization', 'value': 'Bearer $apikey'}],
-        },
-    )
-    kind = _types([regional])['types_regional']
-    assert 'origin' not in kind and kind['regions'] == regions
-    assert [field['path'] for field in kind['properties']] == ['apikey', 'region']
-    assert kind['properties'][1] == {
-        'name': 'region',
-        'path': 'region',
-        'type': 'string',
-        'title': 'Region',
-        'enum': [['eu', 'Europe'], ['us', 'United States']],
-        'default': 'eu',
-    }
-
-
-def test_a_grpc_type_reaches_the_proxy_with_its_transport_services_and_encoding():
-    declared = _declared('types_grpc', 'types_grpc')
-    declared['credentials']['transport'] = 'grpc'
-    declared['credentials']['grpcServices'] = ['milvus.proto.milvus.MilvusService']
-    declared['credentials']['auth'] = [
-        {'type': 'header', 'name': 'authorization', 'value': '$apikey', 'encoding': 'base64'}
-    ]
-    resolved = _types([declared])['types_grpc']
-    assert resolved['transport'] == 'grpc'
-    assert resolved['grpcServices'] == ['milvus.proto.milvus.MilvusService']
-    assert resolved['auth'][0]['encoding'] == 'base64'
-
-    # and the proxy serves it as the engine resolved it
-    from ai.egress.credential_types import parse_type
-
-    ctype = parse_type('types_grpc', resolved)
-    assert (ctype.transport, ctype.grpc_services, ctype.auth[0].encoding) == (
-        'grpc',
-        ('milvus.proto.milvus.MilvusService',),
-        'base64',
-    )
-
-
-@pytest.mark.parametrize(
-    'change, match',
-    [
-        ({'transport': 'grpc'}, 'lists no "grpcServices"'),
-        ({'grpcServices': ['pkg.S']}, 'only a type whose transport is grpc has'),
-        (
-            {
-                'transport': 'grpc',
-                'grpcServices': ['pkg.S'],
-                'auth': [{'type': 'query', 'name': 'k', 'value': '$apikey'}],
-            },
-            'takes its credential in headers only',
-        ),
-    ],
-)
-def test_a_grpc_type_the_relay_cannot_serve_is_refused_by_the_engine(change, match):
-    declared = _declared('types_badgrpc', 'types_badgrpc')
-    declared['credentials'].update(change)
-    with pytest.raises(Exception, match=match):
+def test_a_declaration_holding_a_member_beyond_the_form_is_refused_by_the_engine():
+    declared = _declared('types_extra', 'types_extra')
+    declared['credentials']['origin'] = '$url'
+    with pytest.raises(Exception, match='has the unknown member "origin"'):
         getCredentialTypes([declared])
 
 
-def test_a_custom_service_that_redeclares_a_shared_type_is_refused():
-    with pytest.raises(Exception, match='declared by the shared file'):
+def test_a_type_with_regions_carries_its_region_field():
+    """A type whose provider serves several regions: the connection picks one in its region field."""
+    region = next(field for field in _types()['zai']['properties'] if field['path'] == 'region')
+    assert region['type'] == 'string' and region['enum'] and region['default'] == region['enum'][0][0]
+
+
+def _served_copy(provider: str, name: str) -> dict:
+    """A node the engine carries, as an installed server serves it: its own definition, as a custom service named ``name``."""
+    from rocketlib import getServiceDefinition
+
+    definition = json.loads(json.dumps(getServiceDefinition(provider)))
+    definition['protocol'] = f'{name}://'
+    definition['icon'] = 'data:image/svg+xml;base64,PHN2Zy8+'
+    return definition
+
+
+def test_the_served_nodes_of_a_type_the_engine_carries_settle_with_it_for_the_call():
+    """
+    The mixed state of an installed server: one node of a type unpacked and walked, its siblings served.
+
+    The forms merge as a walk of all of them would; the type is the one the engine registered.
+    """
+    served = [
+        _served_copy('embedding_openai', 'types_embedding_copy'),
+        _served_copy('image_vision_openai', 'types_vision_copy'),
+        _served_copy('tts_openai', 'types_tts_copy'),
+        _served_copy('llm_openai', 'types_llm_copy'),
+    ]
+    assert all(definition['credentials']['type'] == 'openai' for definition in served)
+    assert _types(served)['openai'] == _types()['openai']
+
+
+def test_a_custom_service_whose_form_defines_a_field_otherwise_refuses_the_call_naming_it():
+    # Its "apikey" is not the registered type's
+    with pytest.raises(Exception, match='defines the field "apikey"'):
         getCredentialTypes([_declared('types_again', 'openai')])
 
 
-def test_two_custom_services_declaring_one_type_are_both_refused_naming_both():
-    with pytest.raises(Exception, match='types_a and the custom service types_b'):
-        getCredentialTypes([_declared('types_a', 'types_twice'), _declared('types_b', 'types_twice')])
+def test_two_custom_services_declaring_one_type_settle_it_together():
+    alone = _types([_declared('types_a', 'types_twice')])['types_twice']
+    assert _types([_declared('types_a', 'types_twice'), _declared('types_b', 'types_twice')])['types_twice'] == alone
+
+    # A field the second defines otherwise refuses the call, naming it
+    other = _declared('types_b', 'types_twice')
+    other['propertyDefinitions']['types_b.apikey']['secret'] = False
+    with pytest.raises(Exception, match='defines the field "apikey"'):
+        getCredentialTypes([_declared('types_a', 'types_twice'), other])
+
+
+def test_every_node_declares_the_form_of_the_type_it_uses():
+    """
+    No node only references a type: every node's credentials block declares its connection's form.
+
+    An installed server walks only the C++ nodes and the folders a run placed; its other Python nodes
+    arrive as custom services of each call. A walked node that only referenced a type would find no
+    walked declarer and refuse the start, while a development tree (which walks every node) would
+    start, and the server refuses to serve a node that only references one. And no Python node
+    declares a type a C++ node declares: in an installed server a call's served node may not change a
+    type the walked nodes declare, so one that did would be held to their form.
+    """
+    from rocketlib import getServiceDefinition, getServiceDefinitions
+
+    listed = IJson.toDict(getServiceDefinitions([], True))
+    services = listed.get('services', listed)
+    walked, served = {}, {}
+    for name in services:
+        definition = getServiceDefinition(name) or {}
+        block = definition.get('credentials')
+        if not isinstance(block, dict):
+            continue
+        assert FORM & set(block) - {'type'}, f'{name} only references the type {block.get("type")}'
+        if definition.get('node') == 'cpp':
+            walked.setdefault(block['type'], []).append(name)
+        else:
+            served.setdefault(block['type'], []).append(name)
+    if not walked:
+        pytest.skip('this engine carries no C++ node with a connection (no node tree beside it)')
+    types = _types()
+    for kind in walked:
+        assert kind in types, f'{kind}, declared by {walked[kind]}, is not registered'
+        assert kind not in served, f'{kind} is declared by the C++ nodes {walked[kind]} and by {served[kind]}'
 
 
 def test_a_reference_carries_no_declaration_of_its_own():

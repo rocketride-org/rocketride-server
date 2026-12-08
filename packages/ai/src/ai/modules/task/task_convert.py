@@ -842,9 +842,8 @@ def store_pattern(address: str) -> str:
     only the host and an explicit other port say which store it is. A base
     path stays, as written, its trailing slashes trimmed and a root path
     dropped: an S3 store off AWS may sit at one (MinIO behind a proxy at
-    ``/live``), and the relay sends every request under it
-    (``AwsSigV4Signer.check_origin``), so ``/archive`` on the same host is
-    another store (CodeRabbit T24 on #3745). The query and fragment go.
+    ``/live``), and every request goes under it, so ``/archive`` on the
+    same host is another store. The query and fragment go.
 
     Args:
         address: A URL (``https://s3.example.com:9000/``), or a bare host or ``host:port``.

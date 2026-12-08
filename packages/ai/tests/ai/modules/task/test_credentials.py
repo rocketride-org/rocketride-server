@@ -54,8 +54,7 @@ from rocketride.types.task import TASK_STATE
 from ai.common import node_config
 from ai.egress.credential_types import CredentialTypes, load_credential_types
 from ai.egress.keyring import AccountRef, set_keyring_backend
-from ai.egress.label import Label
-from ai.egress.rules import target_refusal
+from ai.common.scopes import target_refusal
 from ai.modules.task import task_engine
 from ai.modules.task.launcher.base import LaunchLine
 from ai.modules.task.task_engine import TaskEngine
@@ -250,22 +249,6 @@ class _Egress:
     def __init__(self) -> None:
         self.forgotten: List[str] = []
 
-    def credential_value(self, control_id, node_id, provider, scopes=(), runtime='spawn'):
-        # A node whose id or scopes no label carries, refused as the service refuses it
-        Label.for_control(control_id, node_id, tuple(scopes))
-        if provider not in self.SERVED:
-            raise ValueError(f'The egress proxy knows no {provider!r} credential type')
-        return {
-            'node': node_id,
-            'control': control_id,
-            'url': f'http://127.0.0.1:7480/h/{provider}',
-            'host': '127.0.0.1',
-            'port': 7480,
-            'user': '',
-            'verify': None,
-            'scopes': list(scopes),
-        }
-
     def forget_control(self, control_id):
         self.forgotten.append(control_id)
 
@@ -392,10 +375,10 @@ def test_a_block_declaring_a_type_of_its_own_is_read_for_its_type_and_scopes_onl
     )
 
 
-def test_a_type_the_proxy_cannot_serve_is_refused_saying_why():
-    types = CredentialTypes(refused={'qdrant': 'Credential type qdrant needs the aws-sigv4 signer'})
+def test_a_type_the_server_cannot_read_is_refused_saying_why():
+    types = CredentialTypes(refused={'qdrant': 'Credential type qdrant names a field twice'})
 
-    with pytest.raises(ValueError, match='cannot serve: .*aws-sigv4'):
+    with pytest.raises(ValueError, match='cannot read: .*names a field twice'):
         credential_decl(SERVICE, SCHEMA, types)
 
 
@@ -411,7 +394,7 @@ def _breaking(**changes: Any) -> Dict[str, Any]:
     'service, error',
     [
         ({'credentials': [BLOCK, BLOCK]}, 'at most one credential'),
-        (_breaking(type='nosuch'), 'no credential type the egress proxy knows'),
+        (_breaking(type='nosuch'), 'no credential type the server knows'),
         (_breaking(type='Qdrant'), 'lowercase'),
         (_breaking(scopes=['Read.All']), 'lowercase'),
         (_breaking(scopes=[{'field': 'access', 'map': {'readonly': ['Bad-Name'], 'write': []}}]), 'lowercase'),
@@ -542,18 +525,6 @@ def test_a_per_call_nodes_requirement_and_refusal_say_any_target_its_connection_
     assert requirement('store_1', decl, scopes, 'Store', 'Pipe')['scopes'] == ['read', PER_CALL_SCOPE]
     entry = CredentialMissing('store_1', 'qdrant', REASON_NOT_CHOSEN).asking(scopes)
     assert entry['scopes'] == ['read', PER_CALL_SCOPE]
-
-
-@pytest.mark.asyncio
-async def test_a_per_call_node_starts_and_the_proxy_reads_no_targets_of_its_own(
-    catalog, engines, stores, keyring, monkeypatch
-):
-    """Its targets are None: the proxy grants every target its connection lists."""
-    monkeypatch.setitem(BLOCK, 'scopes', ['read', {'field': 'collection', 'perCall': True}])
-    ts = _proxied()
-    control = await _start(ts, _stored())
-    assert control.credentials['store_1'].scopes == NodeScopes(('read',), (), True)
-    assert ts._egress_credential(control.control_id, 'store_1') == (ROW, ('read',), None)
 
 
 @pytest.mark.asyncio
@@ -870,31 +841,19 @@ async def test_a_by_reference_run_whose_app_key_is_too_long_is_refused_before_an
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'origin, usable',
-    [('https://elsewhere.example.com', False), ('https://api.openai.com', True), ('', True)],
-    ids=['an address of its own', 'the type origin', 'none'],
+    'origin', ['https://elsewhere.example.com', 'https://api.openai.com', ''], ids=['its own', 'the old one', 'none']
 )
-async def test_a_chosen_connection_saved_with_an_address_its_fixed_origin_type_does_not_take_is_unusable(
-    keyring, origin, usable
-):
-    """A row saved before its type with another address: its key was given for that address, never sent elsewhere."""
+async def test_a_chosen_connection_is_usable_whatever_address_it_was_saved_with(keyring, origin):
+    """A row's own saved address is not read: the node reads the connection's fields itself."""
     decl = CredentialDecl('openai')
     keyring.rows['row-9'] = AccountRef('row-9', 'user', 'openai', 'llm', origin, {}, ())
     keyring.choose('user', 'user-a', 'llm_1', 'row-9')
 
-    if usable:
-        assert (await select_account(_control(), 'llm_1', decl)).row_id == 'row-9'
-        return
-    with pytest.raises(CredentialMissing) as missing:
-        await select_account(_control(), 'llm_1', decl)
-    assert missing.value.entry == {'node': 'llm_1', 'type': 'openai', 'reason': REASON_CHOICE_UNUSABLE}
-
-    # A validation walks the same ladder (check_credentials' V4) and says the same
-    with pytest.raises(CredentialMissing) as missing:
-        await ladder_account(
-            org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, node_id='llm_1', decl=decl
-        )
-    assert missing.value.entry['reason'] == REASON_CHOICE_UNUSABLE
+    assert (await select_account(_control(), 'llm_1', decl)).row_id == 'row-9'
+    found = await ladder_account(
+        org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, node_id='llm_1', decl=decl
+    )
+    assert found.row_id == 'row-9'
 
 
 def test_choices_are_kept_under_the_registry_name_of_a_publication_and_the_dev_form_of_any_other_run():
@@ -1351,8 +1310,9 @@ async def test_the_node_carries_its_resolved_value_and_the_stored_config_never_d
     control = await _start(ts, _stored(_node(collection='stinky')))
     index = control.index_map.to_index('store_1')
 
-    # The row, the scopes and the value, by node id, as one record
-    value = ts._egress.credential_value(control.control_id, 'store_1', 'qdrant', ('read', 'points_read'))
+    # The row, the scopes and the value, by node id, as one record; the value names the node, its control,
+    # its type and its scope names, and nothing more (never the row nor the targets kept for the rules)
+    value = {'node': 'store_1', 'control': control.control_id, 'type': 'qdrant', 'scopes': ['read', 'points_read']}
     scopes = NodeScopes(('read', 'points_read'), ('stinky',))
     assert control.credentials == {'store_1': NodeCredential(ROW, scopes, value)}
 
@@ -1725,21 +1685,16 @@ def test_a_pin_kept_from_a_variable_is_derived_from_the_value_the_run_resolves(m
         assert fill_state_key(run(forged, env), minio, S3_STATE_RULE) is None, forged
 
 
-#: A secure parameter's value once the deployment secret decrypts it: what no task file may ever hold.
-PLAIN_SECRET = 'decrypted-api-key-5ec7e7-never-in-a-task-file'
-
-
 @pytest.mark.asyncio
 async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_descriptor_only(
     catalog, engines, stores, keyring, monkeypatch, tmp_path
 ):
-    """R57: a self-driven engine's file carries the node's resolved value, the proxy descriptor, and nothing of its row.
+    """A self-driven engine's file carries the node's resolved value and nothing of its row.
 
-    The value is what the proxy URL and label are built from (node, control,
-    url, host, port, user, verify, scope names); the keyring row it runs on
-    (its id, name and fields) and the targets kept for the proxy's rules stay
-    on the control. The launch's own token rides the launch line only, never
-    the file's ``egress`` block (R294).
+    The value names the node, its control, its type and its scope names; the
+    keyring row it runs on (its id, name and fields) and the targets kept for
+    the type's rules stay on the control. The launch's own token rides the
+    launch line only, never the file's ``egress`` block.
     """
     monkeypatch.setattr(task_engine, 'CONST_TASK_DATA_PATH', str(tmp_path))
     ts = _proxied()
@@ -1756,18 +1711,9 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
     written = {component['id']: component['config'] for component in task['config']['pipeline']['components']}
 
     # Exactly the descriptor, key for key, under the reserved key of the credentialed node alone
-    value = ts._egress.credential_value(control.control_id, 'store_1', 'qdrant', ('read', 'points_read'))
+    value = {'node': 'store_1', 'control': control.control_id, 'type': 'qdrant', 'scopes': ['read', 'points_read']}
     assert written['store_1'] == {'collection': 'stinky', 'credential': value}
-    assert sorted(written['store_1']['credential']) == [
-        'control',
-        'host',
-        'node',
-        'port',
-        'scopes',
-        'url',
-        'user',
-        'verify',
-    ]
+    assert sorted(written['store_1']['credential']) == ['control', 'node', 'scopes', 'type']
     assert all('credential' not in config for node, config in written.items() if node != 'store_1')
     assert task['egress'] == {key: value for key, value in egress.items() if key != 'token'}
     assert b'launch-tok' not in data and task['launchLine'] == 1
@@ -1776,6 +1722,10 @@ async def test_the_credential_value_in_a_self_driven_engines_task_file_is_the_de
     # Nothing of the keyring row: not its id, its name nor any of its fields
     for kept in (ROW.row_id, ROW.name, *ROW.fields.values()):
         assert str(kept).encode('utf-8') not in data, kept
+
+
+#: A secure parameter's value once the deployment secret decrypts it: what no task file may ever hold.
+PLAIN_SECRET = 'decrypted-api-key-5ec7e7-never-in-a-task-file'
 
 
 @pytest.mark.asyncio
@@ -1845,15 +1795,6 @@ async def test_a_pipeline_that_writes_the_credential_key_is_refused(catalog, eng
             await _start(ts, spec)
         assert refused.value.code == TaskError.INVALID_ARGUMENT and refused.value.field == node_id
     assert len(ts._task_control) == 0
-
-
-@pytest.mark.asyncio
-async def test_without_an_egress_proxy_a_node_with_a_credential_cannot_start(catalog, engines, stores, keyring):
-    with pytest.raises(ValueError, match="this server's egress proxy is turned off"):
-        await _start(_server(), _stored())
-
-    # A pipeline with no credential starts as it always did
-    assert (await _start(_server(), _pipeline())).credentials == {}
 
 
 @pytest.mark.asyncio
@@ -1975,9 +1916,7 @@ async def test_two_callers_without_a_credential_still_share_one_key(catalog, eng
 
 
 @pytest.mark.asyncio
-async def test_a_restart_resolves_the_credentials_again_and_the_proxy_forgets_the_control(
-    catalog, engines, stores, keyring, released
-):
+async def test_a_restart_resolves_the_credentials_again(catalog, engines, stores, keyring, released):
     ts = _proxied()
     control = await _start(ts, _stored())
     plain = await _start(ts, _pipeline(project_id='plain'))
@@ -1988,12 +1927,11 @@ async def test_a_restart_resolves_the_credentials_again_and_the_proxy_forgets_th
     await _restart(ts, plain, _pipeline(project_id='plain', instructions=['x']))
     await global_key_tests._drain(ts)
 
-    # The new choice and scopes are the control's, its values still name it, and only it was forgotten
+    # The new choice and scopes are the control's, and its values still name it
     credential = control.credentials['store_1']
     assert list(control.credentials) == ['store_1'] and credential.account == SECOND_ROW
     assert credential.scopes.targets == ('other',)
     assert credential.value['control'] == control.control_id
-    assert ts._egress.forgotten == [control.control_id]
 
 
 @pytest.mark.asyncio
@@ -2011,45 +1949,6 @@ async def test_a_spec_checked_on_another_control_names_this_one_once_put_on_it(c
     assert mine.value['control'] == live.control_id
     assert theirs.value['control'] == checked.control_id
     assert live.global_key == global_key_of(live.resolved_caller_config()) != checked.global_key
-
-
-@pytest.mark.asyncio
-async def test_a_spec_swap_never_pairs_one_specs_row_with_the_others_scopes(
-    catalog, engines, stores, keyring, monkeypatch
-):
-    """The proxy reads a node's row and scope names from its own thread: after every assignment put_spec makes, it reads one spec's pair."""
-    ts = _proxied()
-    live = await _start(ts, _stored())
-    keyring.rows['row-2'] = SECOND_ROW
-    keyring.choose('user', 'user-a', 'store_1', 'row-2', key='dev:docBrainCopy')
-    checked = await _start(ts, _stored(_node(access='write'), project_id='docBrainCopy'))
-    before = (ROW, ('read', 'points_read'), ('docs',))
-    after = (SECOND_ROW, ('read', 'points_read', 'points_write'), ('docs',))
-    assert ts._egress_credential(live.control_id, 'store_1') == before
-
-    # What the proxy would read between any two of put_spec's statements
-    seen = []
-    assign = TaskControl.__setattr__
-
-    def watched(control, name, value):
-        assign(control, name, value)
-        if control is live:
-            seen.append(ts._egress_credential(live.control_id, 'store_1'))
-
-    monkeypatch.setattr(TaskControl, '__setattr__', watched)
-    live.put_spec(checked)
-
-    assert seen and all(pair in (before, after) for pair in seen) and seen[-1] == after
-
-
-@pytest.mark.asyncio
-async def test_the_proxy_reads_a_live_controls_row_scope_names_and_targets_by_node(catalog, engines, stores, keyring):
-    ts = _proxied()
-    control = await _start(ts, _stored())
-
-    assert ts._egress_credential(control.control_id, 'store_1') == (ROW, ('read', 'points_read'), ('docs',))
-    assert ts._egress_credential(control.control_id, 'prompt_1') is None
-    assert ts._egress_credential('=control/' + 'f' * 32, 'store_1') is None
 
 
 # =============================================================================
@@ -2194,22 +2093,6 @@ async def test_a_start_and_a_validation_refuse_a_target_the_proxy_could_never_ma
 
 
 @pytest.mark.asyncio
-async def test_a_start_and_a_validation_refuse_a_node_id_no_label_carries_alike(catalog, engines, stores, keyring):
-    """The egress label names the node, up to 64 characters: a longer id, a valid address segment, could never be served."""
-    node_id = 'x' * 65
-    node = _node(node_id, collection='stinky')
-
-    with pytest.raises(ValueError) as refused:
-        await _start(_proxied(), _stored(node))
-    errors = (await check_credentials([node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)).errors
-
-    assert f'Node "{node_id}" cannot use a credential' in str(refused.value)
-    assert errors == [{'id': node_id, 'message': str(refused.value)}]
-    # Refused before the person's connection is read for it
-    assert not keyring.named('choice')
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize('changed', [True, False], ids=['the session changed', 'the same session'])
 async def test_a_validation_whose_keyring_fails_answers_what_it_found_only_while_the_session_holds(
     stores, keyring, changed
@@ -2342,41 +2225,12 @@ async def test_one_scope_field_set_from_the_environment_stops_every_keyring_read
 
 
 @pytest.mark.asyncio
-async def test_a_dotted_node_id_is_refused_by_a_start_and_by_a_validation(catalog, engines, stores, keyring):
-    """Start refuses it as an address segment before any credential is resolved; validate's own check refuses it too."""
+async def test_a_dotted_node_id_is_refused_by_a_start(catalog, engines, stores, keyring):
+    """Start refuses it as an address segment before the node runs (a validation refuses it in its own pass)."""
     node = _node('qdrant.store', collection='stinky')
 
     with pytest.raises(TaskError, match='not a valid address segment'):
         await _start(_proxied(), _stored(node))
-    errors = (await check_credentials([node], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY)).errors
-
-    assert [entry['id'] for entry in errors] == ['qdrant.store']
-    assert errors[0]['message'].startswith('Node "qdrant.store" cannot use a credential')
-    assert not keyring.named('choice')
-
-
-@pytest.mark.asyncio
-async def test_a_literal_scope_field_runs_end_to_end_beside_a_field_no_scope_reads_set_from_the_environment(
-    catalog, engines, stores, keyring, monkeypatch
-):
-    """The literal is the scope everywhere: the requirement, the grant the proxy reads, and an access request."""
-    _caller_env(monkeypatch, {'ROCKETRIDE_K': '5'})
-    pipeline = _stored(_node(collection='stinky', k='${ROCKETRIDE_K}'))
-
-    # A connection that allows stinky runs on stinky; k still comes from the environment
-    ts = _proxied()
-    control = await _start(ts, pipeline)
-    assert control.env == {'ROCKETRIDE_K': '5'}
-    assert control.credentials['store_1'].scopes == NodeScopes(('read', 'points_read'), ('stinky',))
-    assert ts._egress_credential(control.control_id, 'store_1') == (ROW, ('read', 'points_read'), ('stinky',))
-    assert keyring.needs[('org-1', DEV_KEY, 'user-a')][0]['scopes'] == ['read', 'points_read', 'stinky']
-
-    # One that allows the schema's default (docs) and not stinky is asked to allow stinky
-    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read', 'docs'))
-    with pytest.raises(TaskError) as refused:
-        await _start(_proxied(), pipeline, user='user-b')
-    assert refused.value.code == TaskError.AUTH_REQUIRED
-    assert refused.value.wire_fields()['missing'][0]['scopes'] == ['stinky']
 
 
 # =============================================================================
@@ -2744,52 +2598,69 @@ async def test_a_connection_whose_value_agrees_is_bound(matched, keyring):
     assert [entry['status'] for entry in check.bindings] == ['bound']
 
 
-# ==== Scope patterns: a node's buckets, and its connection's ===========================
+# ==== Targets are names ==============================================================
 
 
-def _buckets_type():
+def test_a_connection_admits_a_target_by_its_name_or_a_pattern_it_lists():
     from ai.egress.credential_types import parse_type
 
     from ...egress.types_fixture import bearer
 
-    return parse_type(
-        'buckets',
-        bearer(
-            scoped=True, allow=[{'url': '^/c/($scopes)/.'}], objectPaths=['/c/{scope}/{object*}'], scopePatterns=True
-        ),
+    ctype = parse_type('buckets', bearer(scoped=True))
+    decl = CredentialDecl('buckets', (ScopeField('bucket'),), None, False)
+    assert node_scopes(decl, {'bucket': ['logs-*', 'logs-[a']}, 'store_1').targets == ('logs-*', 'logs-[a')
+    # A connection allows a target by its name, or by a pattern it lists (the same rule for every type)
+    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-a', 'logs-*'))) == []
+    assert needs_beyond(ctype, ['*'], NodeScopes((), ('logs-a',))) == []
+    assert needs_beyond(ctype, ['docs'], NodeScopes((), ('logs-a', 'docs'))) == ['logs-a']
+
+
+def _acting_user_scopes(user):
+    """What a Microsoft 365 node in app mode asks of its users connection: its acting user."""
+    decl = CredentialDecl('microsoft_users', (ScopeField('userPrincipalName'),), None, False)
+    return node_scopes(decl, {'userPrincipalName': user}, 'excel_1')
+
+
+def test_a_microsoft_users_connection_listing_a_pattern_admits_the_acting_users_it_matches():
+    from ...egress.types_fixture import fixture_types
+
+    users = fixture_types().get('microsoft_users')
+    # A users connection's list is read with the one rule, as every type's: *@contoso.com admits
+    # an acting user of that domain and no other, and a listed name admits that user alone
+    assert needs_beyond(users, ['*@contoso.com'], _acting_user_scopes('alice@contoso.com')) == []
+    assert needs_beyond(users, ['*@contoso.com'], _acting_user_scopes('bob@fabrikam.com')) == ['bob@fabrikam.com']
+    assert needs_beyond(users, ['alice@contoso.com'], _acting_user_scopes('alice@contoso.com')) == []
+    assert needs_beyond(users, ['alice@contoso.com'], _acting_user_scopes('eve@contoso.com')) == ['eve@contoso.com']
+
+
+@pytest.fixture
+def acting_user(stores, keyring, monkeypatch):
+    """STORE as a Microsoft 365 node in app mode, on a users connection listing ``*@contoso.com``."""
+    block = {'type': 'microsoft_users', 'scopes': [{'field': 'userPrincipalName'}]}
+    monkeypatch.setitem(SERVICE, 'credentials', block)
+    monkeypatch.setitem(
+        SCHEMA, 'properties', [{'name': 'userPrincipalName', 'path': 'userPrincipalName', 'type': 'string'}]
     )
+    monkeypatch.setitem(SCHEMA, 'params', [])
+    monkeypatch.setitem(sharing.DEFAULTS, STORE, {'userPrincipalName': ''})
+    fields = {'tenantId': 'contoso.onmicrosoft.com', 'clientId': 'app-1'}
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'microsoft_users', 'contoso', '', fields, ('*@contoso.com',))
 
 
-def test_a_run_starts_with_a_bucket_its_connections_pattern_names_and_names_one_it_does_not():
-    ctype = _buckets_type()
-    scopes = NodeScopes((), ('logs-a', 'logs-*', 'other'))
-    assert needs_beyond(ctype, ['logs-*'], scopes) == ['other']
-    assert needs_beyond(ctype, ['*'], scopes) == []
-    # a node's pattern within another is not judged: only the same one or "*" covers it
-    assert needs_beyond(ctype, ['logs-*'], NodeScopes((), ('logs-b*',))) == ['logs-b*']
+@pytest.mark.asyncio
+async def test_a_run_starts_a_node_whose_acting_user_its_users_connections_pattern_matches(acting_user):
+    check = await _bindings([_node('store_1', userPrincipalName='alice@contoso.com')])
+
+    assert check.errors == []
+    assert [entry['status'] for entry in check.bindings] == ['bound']
 
 
-def test_a_nodes_pattern_is_checked_where_its_type_takes_them_and_is_a_name_elsewhere():
-    taking = CredentialDecl('buckets', (ScopeField('bucket'),), None, False, (), True)
-    assert node_scopes(taking, {'bucket': ['logs-*', 'plain']}, 'store_1').targets == ('logs-*', 'plain')
-    with pytest.raises(TaskError) as refused:
-        node_scopes(taking, {'bucket': 'logs-[a'}, 'store_1')
-    assert 'bucket holds a pattern where a "[" opens a class it never closes' in str(refused.value)
-    # a type that takes none: "logs-[a" is the name it spells
-    plain = CredentialDecl('qdrant', (ScopeField('collection'),), None, False)
-    assert node_scopes(plain, {'collection': 'logs-[a'}, 'store_1').targets == ('logs-[a',)
+@pytest.mark.asyncio
+async def test_a_run_refuses_a_node_whose_acting_user_its_users_connections_pattern_does_not_match(acting_user):
+    check = await _bindings([_node('store_1', userPrincipalName='bob@fabrikam.com')])
 
-
-def test_a_declaration_carries_whether_its_type_takes_patterns():
-    from ai.egress.credential_types import CredentialTypes
-
-    service = {'credentials': {'type': 'buckets', 'scopes': [{'field': 'bucket'}]}, 'properties': []}
-    schema = {'properties': [{'name': 'bucket', 'path': 'bucket', 'type': 'string'}]}
-    # the type as the engine resolves it: a scopes field, so the node's bucket field may name one
-    scopes = {'name': 'scopes', 'path': 'scopes', 'type': 'array', 'item': {'name': 'bucket', 'type': 'string'}}
-    schemas = {'buckets': {'properties': [scopes]}}
-    decl = credential_decl(service, schema, CredentialTypes([_buckets_type()]), schemas=schemas)
-    assert decl.patterns is True
+    [error] = check.errors
+    assert 'needs additional access' in error['message'] and 'bob@fabrikam.com' in error['message']
 
 
 # ==== What a node needs of its database ("needs", postgres item 14) ==================
@@ -2834,9 +2705,12 @@ def test_a_database_node_whose_connection_does_not_list_its_database_needs_addit
     scopes = _database_node_scopes('sales')
     # The run start refuses it: the database is not among those the connection lists
     assert needs_beyond(postgres, ['write', 'reports'], scopes) == ['sales']
-    # Listed by name, it starts; a login type lists databases by name, so a pattern covers none
+    # Listed by name, it starts. A pattern in the connection's database list admits the names it
+    # matches, as on every type: sa* admits sales and not reports, and * admits any database
     assert needs_beyond(postgres, ['write', 'sales'], scopes) == []
-    assert needs_beyond(postgres, ['write', 'sa*'], scopes) == ['sales']
+    assert needs_beyond(postgres, ['write', 'sa*'], scopes) == []
+    assert needs_beyond(postgres, ['write', 'sa*'], _database_node_scopes('reports')) == ['reports']
+    assert needs_beyond(postgres, ['write', '*'], scopes) == []
 
 
 def test_a_read_only_connection_cannot_start_a_node_that_declares_write():

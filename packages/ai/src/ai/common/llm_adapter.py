@@ -596,8 +596,7 @@ class LangChainAdapter:
                         'retrying with include_usage off (this call is unmetered).'
                     )
                     # Off, not absent: langchain-openai reads the call's value first and
-                    # falls back to the model's own, which a client aimed at the egress
-                    # proxy turns on (ai.egress.sdk.chat_openai_kwargs)
+                    # falls back to the model's own, which a node's client may turn on
                     skw['stream_usage'] = False
                     dropped_usage = True
                 else:
