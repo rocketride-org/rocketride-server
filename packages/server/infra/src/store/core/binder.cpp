@@ -332,15 +332,14 @@ static bool isStreamDescriptorEnabled() noexcept {
  * Producer side of the descriptor wire contract (consumer: descriptor_from_payload()
  * in ai/common/avi/descriptor.py; see stream_descriptor.hpp). Fault-tolerant: on any
  * failure or missing currentEntry it returns the original streamData, so the media
- * flow is never broken. Holds the GIL and runs only on BEGIN, not the hot WRITE path.
+ * flow is never broken. Runs only on BEGIN, not the hot WRITE path.
  *
  * @param streamIndexCounter The per-object index for this lane.
  * @param streamData The original BEGIN payload (empty, or a partial enrichment JSON).
  * @return The descriptor bytes, or streamData on failure.
  */
-static pybind11::bytes buildBeginPayload(IServiceFilterInstance *pInstance, const char *streamType, Text &mimeType,
-                                         uint32_t &streamIndexCounter, const pybind11::bytes &streamData) {
-    python::LockPython lock;
+static Bytes buildBeginPayload(IServiceFilterInstance *pInstance, const char *streamType, Text &mimeType,
+                               uint32_t &streamIndexCounter, const Bytes &streamData) noexcept {
     try {
         if (!pInstance || !pInstance->currentEntry) return streamData;
 
@@ -350,32 +349,18 @@ static pybind11::bytes buildBeginPayload(IServiceFilterInstance *pInstance, cons
 
         // A non-empty payload is partial enrichment to merge.
         json::Value enrich;
-        if (PyBytes_GET_SIZE(streamData.ptr()) > 0) {
-            std::string in = streamData;
+        if (!streamData.empty()) {
+            std::string in{streamData.view()};
             enrich.parse(in);  // best-effort; a bad payload just skips enrichment
         }
 
         json::Value desc = buildStreamDescriptor(*pInstance->currentEntry, streamType, mimeType, nodeId, idx, enrich);
         Text jsonStr = desc.stringify(false);
-        return pybind11::bytes(jsonStr.data(), jsonStr.length());
+        return Bytes(std::string(jsonStr.data(), jsonStr.length()));
     } catch (...) {
         // Descriptor is an enhancement; its failure degrades to "no descriptor".
         return streamData;
     }
-}
-
-/**
- * @brief Frees a descriptor payload (built by buildBeginPayload) under the GIL.
- *
- * writeVideo/writeAudio/writeImage run with the GIL *released* (cb_writeX wraps the
- * call in UnlockPython). The descriptor py::bytes was built under a brief LockPython,
- * so its destructor must also run under the GIL — otherwise the optional frees a
- * Python object without the GIL (_PyObject_Free access violation). No-op when empty.
- */
-static void freeBeginPayload(std::optional<pybind11::bytes> &descriptor) noexcept {
-    if (!descriptor) return;
-    python::LockPython lock;
-    descriptor.reset();
 }
 
 /**
@@ -386,16 +371,10 @@ static void freeBeginPayload(std::optional<pybind11::bytes> &descriptor) noexcep
  * @param streamData The audio stream data.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept {
+Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept {
     // Forward streamData as-is, except on BEGIN where we swap in the descriptor.
-    // The descriptor py::bytes is built under the GIL (in buildBeginPayload) and
-    // must be freed under the GIL too — this function runs GIL-released, so the
-    // optional is reset via freeBeginPayload() before returning, never by its own
-    // destructor at scope exit.
-    const pybind11::bytes *payload = &streamData;
-    std::optional<pybind11::bytes> descriptor;
-
-    auto guard = util::Guard{[&]() noexcept { freeBeginPayload(descriptor); }};
+    const Bytes *payload = &streamData;
+    std::optional<Bytes> descriptor;
 
     if (action == AVI_ACTION::BEGIN && isStreamDescriptorEnabled()) {
         descriptor.emplace(
@@ -409,9 +388,7 @@ Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType, const pybind11
         if (level >= PIPELINE_TRACE_LEVEL::METADATA) {
             out["action"] = (int)action;
             out["mimeType"] = mimeType;
-
-            python::LockPython lock;
-            out["bufferSize"] = (int)PyBytes_GET_SIZE(payload->ptr());
+            out["bufferSize"] = (int)payload->size();
         }
     };
 
@@ -428,16 +405,10 @@ Error Binder::writeAudio(const AVI_ACTION action, Text &mimeType, const pybind11
  * @param streamData The video stream data.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept {
+Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept {
     // Forward streamData as-is, except on BEGIN where we swap in the descriptor.
-    // The descriptor py::bytes is built under the GIL (in buildBeginPayload) and
-    // must be freed under the GIL too — this function runs GIL-released, so the
-    // optional is reset via freeBeginPayload() before returning, never by its own
-    // destructor at scope exit.
-    const pybind11::bytes *payload = &streamData;
-    std::optional<pybind11::bytes> descriptor;
-
-    auto guard = util::Guard{[&]() noexcept { freeBeginPayload(descriptor); }};
+    const Bytes *payload = &streamData;
+    std::optional<Bytes> descriptor;
 
     if (action == AVI_ACTION::BEGIN && isStreamDescriptorEnabled()) {
         descriptor.emplace(
@@ -451,9 +422,7 @@ Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType, const pybind11
         if (level >= PIPELINE_TRACE_LEVEL::METADATA) {
             out["action"] = (int)action;
             out["mimeType"] = mimeType;
-
-            python::LockPython lock;
-            out["bufferSize"] = (int)PyBytes_GET_SIZE(payload->ptr());
+            out["bufferSize"] = (int)payload->size();
         }
     };
 
@@ -470,16 +439,10 @@ Error Binder::writeVideo(const AVI_ACTION action, Text &mimeType, const pybind11
  * @param streamData The image stream data.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeImage(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept {
+Error Binder::writeImage(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept {
     // Forward streamData as-is, except on BEGIN where we swap in the descriptor.
-    // The descriptor py::bytes is built under the GIL (in buildBeginPayload) and
-    // must be freed under the GIL too — this function runs GIL-released, so the
-    // optional is reset via freeBeginPayload() before returning, never by its own
-    // destructor at scope exit.
-    const pybind11::bytes *payload = &streamData;
-    std::optional<pybind11::bytes> descriptor;
-
-    auto guard = util::Guard{[&]() noexcept { freeBeginPayload(descriptor); }};
+    const Bytes *payload = &streamData;
+    std::optional<Bytes> descriptor;
 
     if (action == AVI_ACTION::BEGIN && isStreamDescriptorEnabled()) {
         descriptor.emplace(
@@ -493,9 +456,7 @@ Error Binder::writeImage(const AVI_ACTION action, Text &mimeType, const pybind11
         if (level >= PIPELINE_TRACE_LEVEL::METADATA) {
             out["action"] = (int)action;
             out["mimeType"] = mimeType;
-
-            python::LockPython lock;
-            out["bufferSize"] = (int)PyBytes_GET_SIZE(payload->ptr());
+            out["bufferSize"] = (int)payload->size();
         }
     };
 
@@ -507,17 +468,14 @@ Error Binder::writeImage(const AVI_ACTION action, Text &mimeType, const pybind11
 /**
  * @brief Writes questions to all bound service filter instances.
  *
- * @param questions A Python object containing the questions.
+ * @param questions The questions.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeQuestions(const pybind11::object &question) noexcept {
+Error Binder::writeQuestions(const Payload &question) noexcept {
     auto call = localfcn(auto pInstance)->Error { return pInstance->writeQuestions(question); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
-        if (level >= PIPELINE_TRACE_LEVEL::FULL) {
-            python::LockPython lock;
-            out["questions"] = python::pyjson::dictToJson(question.attr("model_dump")());
-        }
+        if (level >= PIPELINE_TRACE_LEVEL::FULL && question) out["questions"] = question->toJson();
     };
 
     return callMethods(this, "questions", call, serializeTrace);
@@ -526,17 +484,14 @@ Error Binder::writeQuestions(const pybind11::object &question) noexcept {
 /**
  * @brief Writes answers to all bound service filter instances.
  *
- * @param answers A Python object containing the answers.
+ * @param answers The answers.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeAnswers(const pybind11::object &answers) noexcept {
+Error Binder::writeAnswers(const Payload &answers) noexcept {
     auto call = localfcn(auto pInstance)->Error { return pInstance->writeAnswers(answers); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
-        if (level >= PIPELINE_TRACE_LEVEL::FULL) {
-            python::LockPython lock;
-            out["answers"] = python::pyjson::dictToJson(answers.attr("model_dump")());
-        }
+        if (level >= PIPELINE_TRACE_LEVEL::FULL && answers) out["answers"] = answers->toJson();
     };
 
     return callMethods(this, "answers", call, serializeTrace);
@@ -580,24 +535,16 @@ Error Binder::writeClassificationContext(const json::Value &classifications) noe
 /**
  * @brief Writes documents to all bound service filter instances.
  *
- * @param documents A Python object containing the documents.
+ * @param documents The documents.
  * @return Error Returns an error code if any instance fails, otherwise success.
  */
-Error Binder::writeDocuments(const pybind11::object &documents) noexcept {
+Error Binder::writeDocuments(const Payload &documents) noexcept {
     auto call = localfcn(auto pInstance)->Error { return pInstance->writeDocuments(documents); };
 
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
-        if (level >= PIPELINE_TRACE_LEVEL::METADATA) {
-            try {
-                python::LockPython lock;
-                out["count"] = (int)py::len(documents);
-                if (level >= PIPELINE_TRACE_LEVEL::FULL) {
-                    py::list docDicts;
-                    for (auto doc : documents) docDicts.append(doc.attr("toDict")());
-                    out["documents"] = python::pyjson::dictToJson(docDicts);
-                }
-            } catch (...) {
-            }
+        if (level >= PIPELINE_TRACE_LEVEL::METADATA && documents) {
+            out["count"] = (int)documents->count();
+            if (level >= PIPELINE_TRACE_LEVEL::FULL) out["documents"] = documents->toJson();
         }
     };
 

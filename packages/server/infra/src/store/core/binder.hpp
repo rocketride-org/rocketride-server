@@ -103,15 +103,15 @@ public:
     virtual Error writeTable(const Utf16View &text) noexcept;
     virtual Error writeWords(const WordVector &textWords) noexcept;
     virtual Error writeJson(const json::Value &jsonData) noexcept;
-    virtual Error writeAudio(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept;
-    virtual Error writeVideo(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept;
-    virtual Error writeImage(const AVI_ACTION action, Text &mimeType, const pybind11::bytes &streamData) noexcept;
-    virtual Error writeQuestions(const pybind11::object &question) noexcept;
-    virtual Error writeAnswers(const pybind11::object &answers) noexcept;
+    virtual Error writeAudio(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept;
+    virtual Error writeVideo(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept;
+    virtual Error writeImage(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept;
+    virtual Error writeQuestions(const Payload &question) noexcept;
+    virtual Error writeAnswers(const Payload &answers) noexcept;
     virtual Error writeClassifications(const json::Value &classifications, const json::Value &classificationPolicy,
                                        const json::Value &classificationRules) noexcept;
     virtual Error writeClassificationContext(const json::Value &classifications) noexcept;
-    virtual Error writeDocuments(const pybind11::object &documents) noexcept;
+    virtual Error writeDocuments(const Payload &documents) noexcept;
     virtual Error closing() noexcept;
     virtual Error close() noexcept;
 };

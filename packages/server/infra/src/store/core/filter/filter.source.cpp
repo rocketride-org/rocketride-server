@@ -202,7 +202,7 @@ Error IServiceFilterInstance::sendJson(ServicePipe &target, const json::Value &j
 }
 
 Error IServiceFilterInstance::sendAudio(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
-                                        const pybind11::bytes &streamData) noexcept {
+                                        const Bytes &streamData) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -212,7 +212,7 @@ Error IServiceFilterInstance::sendAudio(ServicePipe &target, const AVI_ACTION ac
 }
 
 Error IServiceFilterInstance::sendVideo(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
-                                        const pybind11::bytes &streamData) noexcept {
+                                        const Bytes &streamData) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -222,7 +222,7 @@ Error IServiceFilterInstance::sendVideo(ServicePipe &target, const AVI_ACTION ac
 }
 
 Error IServiceFilterInstance::sendImage(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
-                                        const pybind11::bytes &streamData) noexcept {
+                                        const Bytes &streamData) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -231,7 +231,7 @@ Error IServiceFilterInstance::sendImage(ServicePipe &target, const AVI_ACTION ac
     return pDown->sendImage(target, action, mimeType, streamData);
 }
 
-Error IServiceFilterInstance::sendQuestions(ServicePipe &target, const pybind11::object &question) noexcept {
+Error IServiceFilterInstance::sendQuestions(ServicePipe &target, const Payload &question) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -240,7 +240,7 @@ Error IServiceFilterInstance::sendQuestions(ServicePipe &target, const pybind11:
     return pDown->sendQuestions(target, question);
 }
 
-Error IServiceFilterInstance::sendAnswers(ServicePipe &target, const pybind11::object &answers) noexcept {
+Error IServiceFilterInstance::sendAnswers(ServicePipe &target, const Payload &answers) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");
@@ -270,7 +270,7 @@ Error IServiceFilterInstance::sendClassificationContext(ServicePipe &target,
     return pDown->sendClassificationContext(target, classifications);
 }
 
-Error IServiceFilterInstance::sendDocuments(ServicePipe &target, const pybind11::object &documents) noexcept {
+Error IServiceFilterInstance::sendDocuments(ServicePipe &target, const Payload &documents) noexcept {
     // Check the mode
     if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         return APERR(Ec::InvalidParam, "This function requires source mode");

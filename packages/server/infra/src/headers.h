@@ -86,14 +86,6 @@
 
 #include <signal.h>
 
-// Python
-#define WITH_THREAD
-#include <Python.h>          // The python interpreter
-#include <pybind11/embed.h>  // everything needed for embedding
-#include <pybind11/pytypes.h>
-#include <pybind11/numpy.h>
-#include <pybind11/stl.h>
-
 #if ROCKETRIDE_PLAT_WIN
 #include "plat/win/headers.h"
 #elif ROCKETRIDE_PLAT_UNX

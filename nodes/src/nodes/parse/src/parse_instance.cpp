@@ -413,144 +413,118 @@ Error IFilterInstance::pumpTikaCallbacks() noexcept {
     while (!callbacks.empty()) {
         auto &callback = callbacks.front();
 
-        ccode =
-            ccode ||
-            std::visit(
-                overloaded{
-                    // onText
-                    [&](const TextData &data) noexcept -> Error {
-                        Utf16View text(data.text);
+        ccode = ccode ||
+                std::visit(overloaded{// onText
+                                      [&](const TextData &data) noexcept -> Error {
+                                          Utf16View text(data.text);
 
-                        // Do a check to see if we even need to normalize it
-                        // (most likely)
-                        if (m_normalizer->isNormalized(text)) {
-                            // Nope, send it is as
-                            return binder.writeText(text);
-                        } else {
-                            // Attempt to normalize it
-                            auto normalized = m_normalizer->normalize(text);
+                                          // Do a check to see if we even need to normalize it
+                                          // (most likely)
+                                          if (m_normalizer->isNormalized(text)) {
+                                              // Nope, send it is as
+                                              return binder.writeText(text);
+                                          } else {
+                                              // Attempt to normalize it
+                                              auto normalized = m_normalizer->normalize(text);
 
-                            // If we couldn't just write it out as is
-                            if (!normalized)
-                                return binder.writeText(text);
-                            else
-                                return binder.writeText(*normalized);
-                        }
-                    },
-                    [&](const TableData &data) noexcept -> Error {
-                        Utf16View table(data.text);
+                                              // If we couldn't just write it out as is
+                                              if (!normalized)
+                                                  return binder.writeText(text);
+                                              else
+                                                  return binder.writeText(*normalized);
+                                          }
+                                      },
+                                      [&](const TableData &data) noexcept -> Error {
+                                          Utf16View table(data.text);
 
-                        // Do a check to see if we even need to normalize it
-                        // (most likely)
-                        if (m_normalizer->isNormalized(table)) {
-                            // Nope, send it is as
-                            return binder.writeTable(table);
-                        } else {
-                            // Attempt to normalize it
-                            auto normalized = m_normalizer->normalize(table);
+                                          // Do a check to see if we even need to normalize it
+                                          // (most likely)
+                                          if (m_normalizer->isNormalized(table)) {
+                                              // Nope, send it is as
+                                              return binder.writeTable(table);
+                                          } else {
+                                              // Attempt to normalize it
+                                              auto normalized = m_normalizer->normalize(table);
 
-                            // If we couldn't just write it out as is
-                            if (!normalized)
-                                return binder.writeTable(table);
-                            else
-                                return binder.writeTable(*normalized);
-                        }
-                    },
-                    [&](const ImageData &imageData) noexcept -> Error {
-                        // Ensure the current thread is attached to the Python
-                        // interpreter
-                        rocketride::python::LockPython lock;
+                                              // If we couldn't just write it out as is
+                                              if (!normalized)
+                                                  return binder.writeTable(table);
+                                              else
+                                                  return binder.writeTable(*normalized);
+                                          }
+                                      },
+                                      [&](const ImageData &imageData) noexcept -> Error {
+                                          Bytes streamData(imageData.binaryData.data(), imageData.binaryData.size());
 
-                        // Convert the vector of image data to a pybind11::bytes
-                        // object
-                        pybind11::bytes streamData("");
-                        if (imageData.binaryData.size() > 0) {
-                            streamData = pybind11::bytes(reinterpret_cast<const char *>(imageData.binaryData.data()),
-                                                         imageData.binaryData.size());
-                        }
+                                          // Create a mutable copy of the MIME type
+                                          Text mimeType = imageData.mimeType;
+                                          return binder.writeImage(imageData.action, mimeType, streamData);
+                                      },
+                                      [&](const AudioData &audioData) noexcept -> Error {
+                                          Bytes streamData(audioData.binaryData.data(), audioData.binaryData.size());
 
-                        // Create a mutable copy of the MIME type
-                        Text mimeType = imageData.mimeType;
-                        return binder.writeImage(imageData.action, mimeType, streamData);
-                    },
-                    [&](const AudioData &audioData) noexcept -> Error {
-                        // Ensure the current thread is attached to the Python
-                        // interpreter
-                        rocketride::python::LockPython lock;
+                                          // Create a mutable copy of the MIME type
+                                          Text mimeType = audioData.mimeType;
+                                          return binder.writeAudio(audioData.action, mimeType, streamData);
+                                      },
+                                      [&](const VideoData &videoData) noexcept -> Error {
+                                          Bytes streamData(videoData.binaryData.data(), videoData.binaryData.size());
 
-                        pybind11::bytes streamData("");
-                        if (audioData.binaryData.size() > 0) {
-                            streamData = pybind11::bytes(reinterpret_cast<const char *>(audioData.binaryData.data()),
-                                                         audioData.binaryData.size());
-                        }
+                                          // Create a mutable copy of the MIME type
+                                          Text mimeType = videoData.mimeType;
+                                          return binder.writeVideo(videoData.action, mimeType, streamData);
+                                      },
+                                      // onMetadata
+                                      [&](const Metadata &metadata) noexcept -> Error {
+                                          // Pick up the creating user from the metadata
+                                          if (auto value = metadata.get("dc:creator")) currentEntry->docCreator(value);
 
-                        // Create a mutable copy of the MIME type
-                        Text mimeType = audioData.mimeType;
-                        return binder.writeAudio(audioData.action, mimeType, streamData);
-                    },
-                    [&](const VideoData &videoData) noexcept -> Error {
-                        // Ensure the current thread is attached to the Python
-                        // interpreter
-                        rocketride::python::LockPython lock;
+                                          // Pick up the modifing user from the metadata
+                                          if (auto value = metadata.get("dc:modifier"))
+                                              currentEntry->docModifier(value);
 
-                        pybind11::bytes streamData("");
-                        if (videoData.binaryData.size() > 0) {
-                            streamData = pybind11::bytes(reinterpret_cast<const char *>(videoData.binaryData.data()),
-                                                         videoData.binaryData.size());
-                        }
+                                          // Pick up the creation date from the metadata
+                                          if (auto value = metadata.get("dcterms:created"))
+                                              currentEntry->docCreateTime(value);
 
-                        // Create a mutable copy of the MIME type
-                        Text mimeType = videoData.mimeType;
-                        return binder.writeVideo(videoData.action, mimeType, streamData);
-                    },
-                    // onMetadata
-                    [&](const Metadata &metadata) noexcept -> Error {
-                        // Pick up the creating user from the metadata
-                        if (auto value = metadata.get("dc:creator")) currentEntry->docCreator(value);
+                                          // Pick up the modification date from the metadata
+                                          if (auto value = metadata.get("dcterms:modified"))
+                                              currentEntry->docModifyTime(value);
 
-                        // Pick up the modifing user from the metadata
-                        if (auto value = metadata.get("dc:modifier")) currentEntry->docModifier(value);
+                                          // Convert the metadata into a json object in the entry
+                                          auto jsonMetadata = _tj(metadata);
 
-                        // Pick up the creation date from the metadata
-                        if (auto value = metadata.get("dcterms:created")) currentEntry->docCreateTime(value);
+                                          // Save the encyption setting
+                                          if (metadata.isEncrypted()) jsonMetadata["isEncrypted"] = true;
 
-                        // Pick up the modification date from the metadata
-                        if (auto value = metadata.get("dcterms:modified")) currentEntry->docModifyTime(value);
+                                          // Merge (not overwrite) the metadata into the entry
+                                          currentEntry->metadata(currentEntry->metadata.get().merge(jsonMetadata));
+                                          return {};
+                                      },
+                                      [&](Error ccode) -> Error {
+                                          // If no error happened - process the OCR_DONE flag
+                                          if (currentEntry->flags() & Entry::FLAGS::OCR) {
+                                              // If OCR is enabled: update the flags - set
+                                              // OCR_DONE flag
+                                              currentEntry->flags(currentEntry->flags() | Entry::FLAGS::OCR_DONE);
+                                          } else {
+                                              // If OCR is disabled: update the flags - explicitly
+                                              // reset OCR_DONE flag
+                                              currentEntry->flags(currentEntry->flags() & ~Entry::FLAGS::OCR_DONE);
+                                          }
 
-                        // Convert the metadata into a json object in the entry
-                        auto jsonMetadata = _tj(metadata);
-
-                        // Save the encyption setting
-                        if (metadata.isEncrypted()) jsonMetadata["isEncrypted"] = true;
-
-                        // Merge (not overwrite) the metadata into the entry
-                        currentEntry->metadata(currentEntry->metadata.get().merge(jsonMetadata));
-                        return {};
-                    },
-                    [&](Error ccode) -> Error {
-                        // If no error happened - process the OCR_DONE flag
-                        if (currentEntry->flags() & Entry::FLAGS::OCR) {
-                            // If OCR is enabled: update the flags - set
-                            // OCR_DONE flag
-                            currentEntry->flags(currentEntry->flags() | Entry::FLAGS::OCR_DONE);
-                        } else {
-                            // If OCR is disabled: update the flags - explicitly
-                            // reset OCR_DONE flag
-                            currentEntry->flags(currentEntry->flags() & ~Entry::FLAGS::OCR_DONE);
-                        }
-
-                        // Now, we pretty much ignore any parsing errors here.
-                        // Just because we can't parse the file does not mean we
-                        // should fail it, it just won't have any content
-                        // indexing or classification info. It will have a
-                        // signature since the hasher still worked, file
-                        // metadata is still valid, but we will not be calling
-                        // the writeText or writeWords interfaces
-                        if (ccode) return endpoint->taskWriteWarning(*currentEntry, ccode);
-                        return {};
-                    },
-                    [&](std::monostate) { return APERR(Ec::NotSupported, "invalid Tika callback"); }},
-                callback);
+                                          // Now, we pretty much ignore any parsing errors here.
+                                          // Just because we can't parse the file does not mean we
+                                          // should fail it, it just won't have any content
+                                          // indexing or classification info. It will have a
+                                          // signature since the hasher still worked, file
+                                          // metadata is still valid, but we will not be calling
+                                          // the writeText or writeWords interfaces
+                                          if (ccode) return endpoint->taskWriteWarning(*currentEntry, ccode);
+                                          return {};
+                                      },
+                                      [&](std::monostate) { return APERR(Ec::NotSupported, "invalid Tika callback"); }},
+                           callback);
 
         callbacks.pop();
     }

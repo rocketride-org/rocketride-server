@@ -24,8 +24,6 @@
 #pragma once
 
 namespace rocketride::store {
-namespace py = pybind11;
-
 // Static member definitions
 std::mutex Debugger::s_registryMutex;
 std::unordered_map<std::string, ServiceEndpointWeak> Debugger::s_debuggerRegistry;

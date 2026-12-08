@@ -101,7 +101,7 @@ private:
     ///		Declare our metrics object - this is used to notify the
     ///		metrics manager that we have started/ended an object
     //-----------------------------------------------------------------
-    py::object m_metrics{};
+    Payload m_metrics;
 };
 
 //-------------------------------------------------------------------------

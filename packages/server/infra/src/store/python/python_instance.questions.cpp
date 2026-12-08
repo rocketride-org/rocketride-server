@@ -21,10 +21,10 @@
 // SOFTWARE.
 // =============================================================================
 
-#include <infra.h>
+#include <infra_python.h>
 
 namespace rocketride::store::python_base {
-Error IPythonInstanceBase::writeQuestions(const pybind11::object &question) noexcept {
+Error IPythonInstanceBase::writeQuestions(const Payload &question) noexcept {
     py::object result;
     Error ccode;
 
@@ -36,7 +36,7 @@ Error IPythonInstanceBase::writeQuestions(const pybind11::object &question) noex
     // Define the Python lambda that needs to be called
     auto python = localfcn()->Error {
         // Call it
-        m_pyInstance.attr("writeQuestions")(question);
+        m_pyInstance.attr("writeQuestions")(python::fromPayload(question));
         return {};
     };
 
@@ -50,7 +50,7 @@ Error IPythonInstanceBase::writeQuestions(const pybind11::object &question) noex
     return ccode;
 }
 
-Error IPythonInstanceBase::writeAnswers(const pybind11::object &answers) noexcept {
+Error IPythonInstanceBase::writeAnswers(const Payload &answers) noexcept {
     py::object result;
     Error ccode;
 
@@ -62,7 +62,7 @@ Error IPythonInstanceBase::writeAnswers(const pybind11::object &answers) noexcep
     // Define the Python lambda that needs to be called
     auto python = localfcn()->Error {
         // Call it
-        m_pyInstance.attr("writeAnswers")(answers);
+        m_pyInstance.attr("writeAnswers")(python::fromPayload(answers));
         return {};
     };
 

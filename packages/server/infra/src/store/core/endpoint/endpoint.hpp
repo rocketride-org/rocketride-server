@@ -31,10 +31,8 @@ namespace rocketride::store {
 //-------------------------------------------------------------------------
 /// Declare our types
 //-------------------------------------------------------------------------
-namespace py = pybind11;
 using ScanPaths = std::function<Error(std::vector<Path> &)>;
 using ScanAddObject = std::function<Error(Entry &)>;
-using IDict = python::IDict;
 
 struct ENDPOINT_PARAM {
     std::optional<std::reference_wrapper<const json::Value>> jobConfig;
@@ -374,9 +372,9 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		Our configuration bag passed to/from all filters
+    ///		Our configuration bag passed to/from all Python filters
     //-----------------------------------------------------------------
-    IDict bag;
+    Payload bag;
 
     //-----------------------------------------------------------------
     /// @details

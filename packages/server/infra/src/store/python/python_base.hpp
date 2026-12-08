@@ -238,7 +238,7 @@ public:
     // Public API	: python_instance.target.cpp
     //		Supports target mode open/close
     //-----------------------------------------------------------------
-    virtual Error control(py::object &control) noexcept override;
+    virtual Error control(const Payload &control) noexcept override;
     virtual Error open(Entry &object) noexcept override;
     virtual Error closing() noexcept override;
     virtual Error close() noexcept override;
@@ -272,12 +272,9 @@ public:
     // Public API	: python_instance.avi.cpp
     //		Supports avi lanes
     //-----------------------------------------------------------------
-    virtual Error writeAudio(const AVI_ACTION action, Text &mimeType,
-                             const pybind11::bytes &streamData) noexcept override;
-    virtual Error writeVideo(const AVI_ACTION action, Text &mimeType,
-                             const pybind11::bytes &streamData) noexcept override;
-    virtual Error writeImage(const AVI_ACTION action, Text &mimeType,
-                             const pybind11::bytes &streamData) noexcept override;
+    virtual Error writeAudio(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept override;
+    virtual Error writeVideo(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept override;
+    virtual Error writeImage(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept override;
 
     //-----------------------------------------------------------------
     // Public API	: python_instance.classification.cpp
@@ -291,14 +288,14 @@ public:
     // Public API	: python-instance.question.cpp
     //		Supports the question/answer lane
     //-----------------------------------------------------------------
-    virtual Error writeQuestions(const pybind11::object &question) noexcept override;
-    virtual Error writeAnswers(const pybind11::object &answers) noexcept override;
+    virtual Error writeQuestions(const Payload &question) noexcept override;
+    virtual Error writeAnswers(const Payload &answers) noexcept override;
 
     //-----------------------------------------------------------------
     // Public API	: python_instance.documents.cpp
     //		Supports documents lane
     //-----------------------------------------------------------------
-    virtual Error writeDocuments(const pybind11::object &documents) noexcept override;
+    virtual Error writeDocuments(const Payload &documents) noexcept override;
 
     //-----------------------------------------------------------------
     // Public API	: Utilities

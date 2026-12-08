@@ -185,12 +185,7 @@ function(rocketride_add_node targetName)
     target_compile_definitions(${targetName} PRIVATE ${ROCKETRIDE_ENGINE_DEFINITIONS})
 
     # Third-party libraries engine_abi does not re-export, so the node links its
-    # own copy. Python/pybind11 are required even for a node holding no python
-    # code - filter.hpp puts pybind11 types on its virtual interface
-    find_package(Python3 COMPONENTS Development REQUIRED)
-    find_package(pybind11 REQUIRED)
-    target_link_libraries(${targetName} PRIVATE Python3::Python pybind11::embed)
-
+    # own copy
     find_package(ICU REQUIRED COMPONENTS i18n)
     target_link_libraries(${targetName} PRIVATE ICU::i18n)
 

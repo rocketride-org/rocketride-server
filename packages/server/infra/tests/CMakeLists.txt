@@ -30,7 +30,7 @@ rocketride_configure_jvm_linkage(infra_tests)
 # Process its precompiled headers
 rocketride_pch(infra_tests
 	UNITY_EXCLUDES main.cpp
-	PCH ../src/headers.h
+	PCH ../src/python/headers.h
 )
 
 # Note: Test datasets and engine dependencies are copied by scripts/tasks.js (test:server)

@@ -21,54 +21,56 @@
 // SOFTWARE.
 // =============================================================================
 
-#include <infra.h>
+#include <infra_python.h>
 
-namespace rocketride::store {
+namespace rocketride::store::python_base {
+using PyPayload = python::PyPayload;
+
 //-------------------------------------------------------------------------
 // These are callbacks from python. If the endpoint is in target mode,
 // we forward off to the next binder. If we are in source mode, we call
 // the target pipe
 //-------------------------------------------------------------------------
-void IServiceFilterInstance::cb_sendOpen(Entry &object) noexcept(false) {
+void FilterCallbacks::sendOpen(Self &self, Entry &object) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendOpen");
 
     // Unlock python and sent it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = sendOpen(*m_pTarget, object)) throw ccode;
+        if (auto ccode = self.sendOpen(*self.m_pTarget, object)) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_sendTagMetadata(py::dict &metadata) noexcept(false) {
+void FilterCallbacks::sendTagMetadata(Self &self, py::dict &metadata) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendTagMetadata");
 
     // Make sure we have not written our metadata
-    if (m_metadataWritten) throw APERR(Ec::InvalidCommand, "Metadata has already been written");
+    if (self.m_metadataWritten) throw APERR(Ec::InvalidCommand, "Metadata has already been written");
 
     // Get the metadata passed into a json
     auto value = python::pyjson::dictToJson(metadata);
 
     // Merge it into the metdata values
     const auto members = value.getMemberNames();
-    for (const auto &member : members) m_metadata[member] = value[member];
+    for (const auto &member : members) self.m_metadata[member] = value[member];
 
     // Unlock python and sent it along
     _block() {
         python::UnlockPython unlock;
 
         // Write it
-        if (auto ccode = sendTagMetadata(*m_pTarget, m_metadata)) throw ccode;
+        if (auto ccode = self.sendTagMetadata(*self.m_pTarget, self.m_metadata)) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_sendTagBeginObject() noexcept(false) {
+void FilterCallbacks::sendTagBeginObject(Self &self) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendTagBeginObject");
 
     // Unlock python and sent it along
@@ -76,13 +78,13 @@ void IServiceFilterInstance::cb_sendTagBeginObject() noexcept(false) {
         python::UnlockPython unlock;
 
         // Write it
-        if (auto ccode = sendTagBeginObject(*m_pTarget)) throw ccode;
+        if (auto ccode = self.sendTagBeginObject(*self.m_pTarget)) throw ccode;
     }
 };
 
-void IServiceFilterInstance::cb_sendTagBeginStream() noexcept(false) {
+void FilterCallbacks::sendTagBeginStream(Self &self) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendTagBeginStream");
 
     // Unlock python and sent it along
@@ -90,13 +92,13 @@ void IServiceFilterInstance::cb_sendTagBeginStream() noexcept(false) {
         python::UnlockPython unlock;
 
         // Write it
-        if (auto ccode = sendTagBeginStream(*m_pTarget)) throw ccode;
+        if (auto ccode = self.sendTagBeginStream(*self.m_pTarget)) throw ccode;
     }
 };
 
-void IServiceFilterInstance::cb_sendTagData(py::object &data) noexcept(false) {
+void FilterCallbacks::sendTagData(Self &self, py::object &data) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendTagData");
 
     // Send it
@@ -105,7 +107,7 @@ void IServiceFilterInstance::cb_sendTagData(py::object &data) noexcept(false) {
         python::UnlockPython unlock;
 
         // Send the data, throw an error if it fails
-        if (auto ccode = sendTagData(*m_pTarget, size, pData)) throw ccode;
+        if (auto ccode = self.sendTagData(*self.m_pTarget, size, pData)) throw ccode;
     };
 
     // @@HACK We should not be looking at metadata. The python driver should
@@ -114,27 +116,31 @@ void IServiceFilterInstance::cb_sendTagData(py::object &data) noexcept(false) {
     // before any calls to sendTagData, which is essentially incorrect and not a
     // requirement of a drive to do
     // Send the metadata if we need to
-    if (!m_metadataWritten) {
+    if (!self.m_metadataWritten) {
         // Unlock python and sent it along
         python::UnlockPython unlock;
 
-        if (auto ccode = sendTagMetadata(*m_pTarget, m_metadata)) throw ccode;
+        if (auto ccode = self.sendTagMetadata(*self.m_pTarget, self.m_metadata)) throw ccode;
 
-        if (currentEntry->objectFailed()) return;
+        if (self.currentEntry->objectFailed()) return;
 
         // Update current object with metadata
-        if (m_metadata.isMember("accessTime")) currentEntry->accessTime(m_metadata["accessTime"].asInt64());
-        if (m_metadata.isMember("createTime")) currentEntry->createTime(m_metadata["createTime"].asInt64());
-        if (m_metadata.isMember("changeTime")) currentEntry->changeTime(m_metadata["changeTime"].asInt64());
-        if (m_metadata.isMember("modifyTime")) currentEntry->modifyTime(m_metadata["modifyTime"].asInt64());
-        if (m_metadata.isMember("size")) currentEntry->size(m_metadata["size"].asInt64());
-        if (m_metadata.isMember("size")) currentEntry->storeSize(m_metadata["size"].asInt64());
+        if (self.m_metadata.isMember("accessTime"))
+            self.currentEntry->accessTime(self.m_metadata["accessTime"].asInt64());
+        if (self.m_metadata.isMember("createTime"))
+            self.currentEntry->createTime(self.m_metadata["createTime"].asInt64());
+        if (self.m_metadata.isMember("changeTime"))
+            self.currentEntry->changeTime(self.m_metadata["changeTime"].asInt64());
+        if (self.m_metadata.isMember("modifyTime"))
+            self.currentEntry->modifyTime(self.m_metadata["modifyTime"].asInt64());
+        if (self.m_metadata.isMember("size")) self.currentEntry->size(self.m_metadata["size"].asInt64());
+        if (self.m_metadata.isMember("size")) self.currentEntry->storeSize(self.m_metadata["size"].asInt64());
         // all that is inside `metadata` JSON node - is assigned to the
         // `metadata` field of current entry
-        if (m_metadata.isMember("metadata") && m_metadata["metadata"].isObject())
-            currentEntry->metadata(m_metadata["metadata"]);
+        if (self.m_metadata.isMember("metadata") && self.m_metadata["metadata"].isObject())
+            self.currentEntry->metadata(self.m_metadata["metadata"]);
 
-        m_metadataWritten = true;
+        self.m_metadataWritten = true;
     }
 
     // Get the raw data ptr
@@ -142,7 +148,7 @@ void IServiceFilterInstance::cb_sendTagData(py::object &data) noexcept(false) {
 
     // If this is a string object
     if (PyUnicode_Check(object)) {
-        LOGT("Sending string");
+        LOG(ServiceFilter, "Sending string");
 
         // Get the string as a utf-8 string and it's size
         Py_ssize_t size;
@@ -158,7 +164,7 @@ void IServiceFilterInstance::cb_sendTagData(py::object &data) noexcept(false) {
 
     // If this is a numeric object
     if (PyLong_Check(object)) {
-        LOGT("Sending long");
+        LOG(ServiceFilter, "Sending long");
 
         // Get the value
         long value = PyLong_AsLong(object);
@@ -170,7 +176,7 @@ void IServiceFilterInstance::cb_sendTagData(py::object &data) noexcept(false) {
 
     // If this is a dictonary object
     if (PyDict_Check(object)) {
-        LOGT("Sending dict");
+        LOG(ServiceFilter, "Sending dict");
 
         auto str = python::pyjson::dictToJson(data).stringify();
         send(str.size(), str.c_str());
@@ -179,7 +185,7 @@ void IServiceFilterInstance::cb_sendTagData(py::object &data) noexcept(false) {
 
     // If this is a list object
     if (PyList_Check(object)) {
-        LOGT("Sending list");
+        LOG(ServiceFilter, "Sending list");
 
         auto str = python::pyjson::dictToJson(data).stringify();
         send(str.size(), str.c_str());
@@ -188,7 +194,7 @@ void IServiceFilterInstance::cb_sendTagData(py::object &data) noexcept(false) {
 
     // If this is a bytes object
     if (PyBytes_Check(object)) {
-        LOGT("Sending bytes");
+        LOG(ServiceFilter, "Sending bytes");
 
         auto size = PyBytes_Size(object);
         auto pBuffer = PyBytes_AsString(object);
@@ -200,159 +206,162 @@ void IServiceFilterInstance::cb_sendTagData(py::object &data) noexcept(false) {
     throw APERR(Ec::InvalidParam, "Invalid sendTagData type");
 }
 
-void IServiceFilterInstance::cb_sendText(const std::u16string &text) noexcept(false) {
+void FilterCallbacks::sendText(Self &self, const std::u16string &text) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendText");
 
     // Unlock python and sent it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = sendText(*m_pTarget, text)) throw ccode;
+        if (auto ccode = self.sendText(*self.m_pTarget, text)) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_sendTable(const std::u16string &text) noexcept(false) {
+void FilterCallbacks::sendTable(Self &self, const std::u16string &text) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendTable");
 
     // Unlock python and sent it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = sendTable(*m_pTarget, text)) throw ccode;
+        if (auto ccode = self.sendTable(*self.m_pTarget, text)) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_sendJson(python::IJson json) noexcept(false) {
+void FilterCallbacks::sendJson(Self &self, python::IJson json) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendJson");
 
     // Unlock python and sent it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = sendJson(*m_pTarget, *json.getJsonValue())) throw ccode;
+        if (auto ccode = self.sendJson(*self.m_pTarget, *json.getJsonValue())) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_sendAudio(const AVI_ACTION action, Text &mimeType,
-                                          const pybind11::bytes &streamData) noexcept(false) {
+void FilterCallbacks::sendAudio(Self &self, const AVI_ACTION action, Text &mimeType, const Bytes &streamData) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendAudio");
 
     // Unlock python and sent it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = sendAudio(*m_pTarget, action, mimeType, streamData)) throw ccode;
+        if (auto ccode = self.sendAudio(*self.m_pTarget, action, mimeType, streamData)) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_sendVideo(const AVI_ACTION action, Text &mimeType,
-                                          const pybind11::bytes &streamData) noexcept(false) {
+void FilterCallbacks::sendVideo(Self &self, const AVI_ACTION action, Text &mimeType, const Bytes &streamData) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendVideo");
 
     // Unlock python and sent it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = sendVideo(*m_pTarget, action, mimeType, streamData)) throw ccode;
+        if (auto ccode = self.sendVideo(*self.m_pTarget, action, mimeType, streamData)) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_sendImage(const AVI_ACTION action, Text &mimeType,
-                                          const pybind11::bytes &streamData) noexcept(false) {
+void FilterCallbacks::sendImage(Self &self, const AVI_ACTION action, Text &mimeType, const Bytes &streamData) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendImage");
 
     // Unlock python and sent it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = sendImage(*m_pTarget, action, mimeType, streamData)) throw ccode;
+        if (auto ccode = self.sendImage(*self.m_pTarget, action, mimeType, streamData)) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_sendQuestions(const pybind11::object &question) noexcept(false) {
+void FilterCallbacks::sendQuestions(Self &self, const py::object &question) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendQuestions");
 
+    const auto payload = python::toPayload(question, PyPayload::Kind::Model);
+
     // Unlock python and sent it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = sendQuestions(*m_pTarget, question)) throw ccode;
+        if (auto ccode = self.sendQuestions(*self.m_pTarget, payload)) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_sendAnswers(const pybind11::object &answers) noexcept(false) {
+void FilterCallbacks::sendAnswers(Self &self, const py::object &answers) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendAnswers");
 
+    const auto payload = python::toPayload(answers, PyPayload::Kind::Model);
+
     // Unlock python and sent it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = sendAnswers(*m_pTarget, answers)) throw ccode;
+        if (auto ccode = self.sendAnswers(*self.m_pTarget, payload)) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_sendClassifications(const json::Value &classifications,
-                                                    const json::Value &classificationsPolicies,
-                                                    const json::Value &classificationsRules) noexcept(false) {
+void FilterCallbacks::sendClassifications(Self &self, const json::Value &classifications,
+                                          const json::Value &classificationsPolicies,
+                                          const json::Value &classificationsRules) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendClassifications");
 
     // Unlock python and sent it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode =
-                sendClassifications(*m_pTarget, classifications, classificationsPolicies, classificationsRules))
+        if (auto ccode = self.sendClassifications(*self.m_pTarget, classifications, classificationsPolicies,
+                                                  classificationsRules))
             throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_sendClassificationContext(const json::Value &classifications) noexcept(false) {
+void FilterCallbacks::sendClassificationContext(Self &self, const json::Value &classifications) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendClassificationContext");
 
     // Unlock python and sent it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = sendClassificationContext(*m_pTarget, classifications)) throw ccode;
+        if (auto ccode = self.sendClassificationContext(*self.m_pTarget, classifications)) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_sendDocuments(const pybind11::object &documents) noexcept(false) {
+void FilterCallbacks::sendDocuments(Self &self, const py::object &documents) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendDocuments");
+
+    const auto payload = python::toPayload(documents, PyPayload::Kind::Documents);
 
     // Unlock python and sent it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = sendDocuments(*m_pTarget, documents)) throw ccode;
+        if (auto ccode = self.sendDocuments(*self.m_pTarget, payload)) throw ccode;
     }
 }
 
-void IServiceFilterInstance::cb_sendTagEndStream() noexcept(false) {
+void FilterCallbacks::sendTagEndStream(Self &self) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendTagEndStream");
 
     // Unlock python and sent it along
@@ -360,13 +369,13 @@ void IServiceFilterInstance::cb_sendTagEndStream() noexcept(false) {
         python::UnlockPython unlock;
 
         // Write it
-        if (auto ccode = sendTagEndStream(*m_pTarget)) throw ccode;
+        if (auto ccode = self.sendTagEndStream(*self.m_pTarget)) throw ccode;
     }
 };
 
-void IServiceFilterInstance::cb_sendTagEndObject() noexcept(false) {
+void FilterCallbacks::sendTagEndObject(Self &self) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendTagEndObject");
 
     // Unlock python and sent it along
@@ -374,30 +383,30 @@ void IServiceFilterInstance::cb_sendTagEndObject() noexcept(false) {
         python::UnlockPython unlock;
 
         // Write it
-        if (auto ccode = sendTagEndObject(*m_pTarget, currentEntry->completionCode())) throw ccode;
+        if (auto ccode = self.sendTagEndObject(*self.m_pTarget, self.currentEntry->completionCode())) throw ccode;
     }
 };
 
-void IServiceFilterInstance::cb_sendClose() noexcept(false) {
+void FilterCallbacks::sendClose(Self &self) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use sendClose");
 
     // Unlock python and sent it along
     _block() {
         python::UnlockPython unlock;
 
-        if (auto ccode = sendClose(*m_pTarget)) throw ccode;
+        if (auto ccode = self.sendClose(*self.m_pTarget)) throw ccode;
     }
 }
 
-int IServiceFilterInstance::cb_addPermissions(py::dict &dict, bool throwOnError) noexcept(false) {
+int FilterCallbacks::addPermissions(Self &self, py::dict &dict, bool throwOnError) {
     //
     // NOTE: This does not unlock python so make it quick!!!
     //
 
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use addPermissions");
 
     // Get the permissions passed into a json
@@ -406,7 +415,7 @@ int IServiceFilterInstance::cb_addPermissions(py::dict &dict, bool throwOnError)
     perms::PermissionSet permissionSet;
     Error err = _fja(perms, permissionSet);
     if (err.code()) {
-        LOGT(err.message());
+        LOG(ServiceFilter, err.message());
         if (throwOnError) throw err;
         return -1;
     }
@@ -415,13 +424,12 @@ int IServiceFilterInstance::cb_addPermissions(py::dict &dict, bool throwOnError)
     _block() {
         python::UnlockPython unlock;
 
-        return endpoint->permissionInfo.add(std::move(permissionSet));
+        return self.endpoint->permissionInfo.add(std::move(permissionSet));
     }
 }
 
-bool IServiceFilterInstance::cb_addUserGroupInfo(bool isUser, py::object &id, py::object &authority, py::object &name,
-                                                 py::object &local,
-                                                 py::object groupMembers /* = py::none() */) noexcept(false) {
+bool FilterCallbacks::addUserGroupInfo(Self &self, bool isUser, py::object &id, py::object &authority, py::object &name,
+                                       py::object &local, py::object groupMembers /* = py::none() */) {
     //
     // NOTE: This does not unlock python so make it quick!!!
     //
@@ -429,14 +437,14 @@ bool IServiceFilterInstance::cb_addUserGroupInfo(bool isUser, py::object &id, py
     bool status = false;
 
     // Check to make sure source mode
-    if (endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use addUserGroupInfo");
 
     do {
         const auto convertToString = [&](TextView what, py::object &pythonObject, auto &result) -> bool {
             if (!py::isinstance<py::str>(pythonObject)) {
-                LOGT(what, "is of type", py::cast<std::string>(py::str(pythonObject.get_type())),
-                     "while string is expected");
+                LOG(ServiceFilter, what, "is of type", py::cast<std::string>(py::str(pythonObject.get_type())),
+                    "while string is expected");
                 return false;
             }
             result = py::cast<std::string>(pythonObject);
@@ -445,8 +453,8 @@ bool IServiceFilterInstance::cb_addUserGroupInfo(bool isUser, py::object &id, py
 
         const auto convertToBool = [&](TextView what, py::object &pythonObject, bool &result) -> bool {
             if (!py::isinstance<py::bool_>(pythonObject)) {
-                LOGT(what, "is of type", py::cast<std::string>(py::str(pythonObject.get_type())),
-                     "while boolean is expected");
+                LOG(ServiceFilter, what, "is of type", py::cast<std::string>(py::str(pythonObject.get_type())),
+                    "while boolean is expected");
                 return false;
             }
             result = py::cast<bool>(pythonObject);
@@ -495,7 +503,7 @@ bool IServiceFilterInstance::cb_addUserGroupInfo(bool isUser, py::object &id, py
                     .authority = authorityValue,
                     .name = nameValue,
                 };
-                endpoint->permissionInfo.add(userRecord);
+                self.endpoint->permissionInfo.add(userRecord);
             } else {
                 perms::GroupRecord groupRecord{
                     .id = idValue,
@@ -504,7 +512,7 @@ bool IServiceFilterInstance::cb_addUserGroupInfo(bool isUser, py::object &id, py
                     .name = nameValue,
                     .memberIds = memberIds,
                 };
-                endpoint->permissionInfo.add(groupRecord);
+                self.endpoint->permissionInfo.add(groupRecord);
             }
 
             // Set the status
@@ -516,22 +524,22 @@ bool IServiceFilterInstance::cb_addUserGroupInfo(bool isUser, py::object &id, py
     return status;
 }
 
-bool IServiceFilterInstance::cb_addUserInfo(py::object &id, py::object &authority, py::object &name,
-                                            py::object &local) noexcept(false) {
+bool FilterCallbacks::addUserInfo(Self &self, py::object &id, py::object &authority, py::object &name,
+                                  py::object &local) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use addUserInfo");
 
-    return cb_addUserGroupInfo(true, id, authority, name, local);
+    return addUserGroupInfo(self, true, id, authority, name, local);
 }
 
-bool IServiceFilterInstance::cb_addGroupInfo(py::object &id, py::object &authority, py::object &name, py::object &local,
-                                             py::object groupMembers /* = py::none() */) noexcept(false) {
+bool FilterCallbacks::addGroupInfo(Self &self, py::object &id, py::object &authority, py::object &name,
+                                   py::object &local, py::object groupMembers /* = py::none() */) {
     // Check to make sure source mode
-    if (this->endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
+    if (self.endpoint->config.endpointMode != ENDPOINT_MODE::SOURCE)
         throw APERR(Ec::InvalidParam, "You must be in source mode to use addGroupInfo");
 
-    return cb_addUserGroupInfo(false, id, authority, name, local, groupMembers);
+    return addUserGroupInfo(self, false, id, authority, name, local, groupMembers);
 }
 
-}  // namespace rocketride::store
+}  // namespace rocketride::store::python_base

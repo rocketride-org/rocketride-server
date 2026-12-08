@@ -21,7 +21,7 @@
 // SOFTWARE.
 // =============================================================================
 
-#include <infra.h>
+#include <infra_python.h>
 
 namespace rocketride::store::python_base {
 using rocketride::python::IJson;
@@ -30,8 +30,7 @@ using rocketride::python::IJson;
 /// @details
 ///		Notify the filter of incoming audio data
 //-------------------------------------------------------------------------
-Error IPythonInstanceBase::writeAudio(const AVI_ACTION action, Text &mimeType,
-                                      const pybind11::bytes &streamData) noexcept {
+Error IPythonInstanceBase::writeAudio(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept {
     Error ccode;
 
     LOGPIPE();
@@ -59,8 +58,7 @@ Error IPythonInstanceBase::writeAudio(const AVI_ACTION action, Text &mimeType,
 /// @details
 ///		Notify the filter of incoming video data
 //-------------------------------------------------------------------------
-Error IPythonInstanceBase::writeVideo(const AVI_ACTION action, Text &mimeType,
-                                      const pybind11::bytes &streamData) noexcept {
+Error IPythonInstanceBase::writeVideo(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept {
     Error ccode;
 
     LOGPIPE();
@@ -88,8 +86,7 @@ Error IPythonInstanceBase::writeVideo(const AVI_ACTION action, Text &mimeType,
 /// @details
 ///		Notify the filter of incoming image data
 //-------------------------------------------------------------------------
-Error IPythonInstanceBase::writeImage(const AVI_ACTION action, Text &mimeType,
-                                      const pybind11::bytes &streamData) noexcept {
+Error IPythonInstanceBase::writeImage(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept {
     Error ccode;
 
     LOGPIPE();

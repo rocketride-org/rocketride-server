@@ -47,7 +47,7 @@
 //	I
 //=============================================================================
 
-#include <infra.h>
+#include <infra_python.h>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -651,7 +651,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		access to the currentEntry object on the endpoint
     ///		instance
     ///------------------------------------------------------------
-    py::class_<Entry>(engLib, "Entry")
+    py::class_<Entry, std::shared_ptr<Entry>>(engLib, "Entry")
         .PYINIT(py::init<>())
         .PYINIT(py::init([](const std::string &url) { return Entry(std::move(Url(static_cast<TextView>(url)))); }))
 
@@ -807,7 +807,12 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         .PYBIND_PROP_READONLY(IServiceEndpoint, IJson, serviceConfig, config.serviceConfig)
         .PYBIND_PROP_READONLY(IServiceEndpoint, IJson, parameters, config.parameters)
         .PYBIND_PROP_READONLY(IServiceEndpoint, ServiceEndpoint, target, target)
-        .PYBIND_PROP_READONLY(IServiceEndpoint, IDict, bag, bag)
+        .PYBIND_PROP_READONLY_CUSTOM(bag,
+                                     [](IServiceEndpoint &self) -> py::object {
+                                         // Created on first use, under the GIL
+                                         if (!self.bag) self.bag = toPayload(py::dict());
+                                         return fromPayload(self.bag);
+                                     })
 
         .PYBIND_FUNCTION(
             getPipe,
@@ -895,64 +900,62 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                                          return pySelf ? pySelf->getPythonInstance() : py::none();
                                      })
 
-        .PYBIND(sendOpen, &IServiceFilterInstance::cb_sendOpen)
-        .PYBIND(sendTagMetadata, &IServiceFilterInstance::cb_sendTagMetadata)
-        .PYBIND(sendTagBeginObject, &IServiceFilterInstance::cb_sendTagBeginObject)
-        .PYBIND(sendTagBeginStream, &IServiceFilterInstance::cb_sendTagBeginStream)
-        .PYBIND(sendTagData, &IServiceFilterInstance::cb_sendTagData)
-        .PYBIND(sendTagEndStream, &IServiceFilterInstance::cb_sendTagEndStream)
-        .PYBIND(sendTagEndObject, &IServiceFilterInstance::cb_sendTagEndObject)
-        .PYBIND(sendText, &IServiceFilterInstance::cb_sendText)
-        .PYBIND(sendTable, &IServiceFilterInstance::cb_sendTable)
-        .PYBIND(sendJson, &IServiceFilterInstance::cb_sendJson)
-        .PYBIND(sendAudio, &IServiceFilterInstance::cb_sendAudio, py::arg("action"), py::arg("mimeType"),
+        .PYBIND(sendOpen, &FilterCallbacks::sendOpen)
+        .PYBIND(sendTagMetadata, &FilterCallbacks::sendTagMetadata)
+        .PYBIND(sendTagBeginObject, &FilterCallbacks::sendTagBeginObject)
+        .PYBIND(sendTagBeginStream, &FilterCallbacks::sendTagBeginStream)
+        .PYBIND(sendTagData, &FilterCallbacks::sendTagData)
+        .PYBIND(sendTagEndStream, &FilterCallbacks::sendTagEndStream)
+        .PYBIND(sendTagEndObject, &FilterCallbacks::sendTagEndObject)
+        .PYBIND(sendText, &FilterCallbacks::sendText)
+        .PYBIND(sendTable, &FilterCallbacks::sendTable)
+        .PYBIND(sendJson, &FilterCallbacks::sendJson)
+        .PYBIND(sendAudio, &FilterCallbacks::sendAudio, py::arg("action"), py::arg("mimeType"),
                 py::arg("streamData") = py::bytes())
-        .PYBIND(sendVideo, &IServiceFilterInstance::cb_sendVideo, py::arg("action"), py::arg("mimeType"),
+        .PYBIND(sendVideo, &FilterCallbacks::sendVideo, py::arg("action"), py::arg("mimeType"),
                 py::arg("streamData") = py::bytes())
-        .PYBIND(sendImage, &IServiceFilterInstance::cb_sendImage, py::arg("action"), py::arg("mimeType"),
+        .PYBIND(sendImage, &FilterCallbacks::sendImage, py::arg("action"), py::arg("mimeType"),
                 py::arg("streamData") = py::bytes())
-        .PYBIND(sendQuestions, &IServiceFilterInstance::cb_sendQuestions, py::arg("questions"))
-        .PYBIND(sendAnswers, &IServiceFilterInstance::cb_sendAnswers)
-        .PYBIND(sendDocuments, &IServiceFilterInstance::cb_sendDocuments)
-        .PYBIND(sendClassifications, &IServiceFilterInstance::cb_sendClassifications)
-        .PYBIND(sendClassificationContext, &IServiceFilterInstance::cb_sendClassificationContext)
-        .PYBIND(sendClose, &IServiceFilterInstance::cb_sendClose)
+        .PYBIND(sendQuestions, &FilterCallbacks::sendQuestions, py::arg("questions"))
+        .PYBIND(sendAnswers, &FilterCallbacks::sendAnswers)
+        .PYBIND(sendDocuments, &FilterCallbacks::sendDocuments)
+        .PYBIND(sendClassifications, &FilterCallbacks::sendClassifications)
+        .PYBIND(sendClassificationContext, &FilterCallbacks::sendClassificationContext)
+        .PYBIND(sendClose, &FilterCallbacks::sendClose)
 
-        .PYBIND(addPermissions, &IServiceFilterInstance::cb_addPermissions, py::arg("dict"),
-                py::arg("throw_on_error") = false)
-        .PYBIND(addUserGroupInfo, &IServiceFilterInstance::cb_addUserGroupInfo)
-        .PYBIND(addUserInfo, &IServiceFilterInstance::cb_addUserInfo)
-        .PYBIND(addGroupInfo, &IServiceFilterInstance::cb_addGroupInfo, py::arg("id"), py::arg("authority"),
-                py::arg("name"), py::arg("local"), py::arg("groupMembers") = py::none())
+        .PYBIND(addPermissions, &FilterCallbacks::addPermissions, py::arg("dict"), py::arg("throw_on_error") = false)
+        .PYBIND(addUserGroupInfo, &FilterCallbacks::addUserGroupInfo)
+        .PYBIND(addUserInfo, &FilterCallbacks::addUserInfo)
+        .PYBIND(addGroupInfo, &FilterCallbacks::addGroupInfo, py::arg("id"), py::arg("authority"), py::arg("name"),
+                py::arg("local"), py::arg("groupMembers") = py::none())
 
-        .PYBIND(hasListener, &IServiceFilterInstance::cb_hasListener)
-        .PYBIND(getListeners, &IServiceFilterInstance::cb_getListeners)
-        .PYBIND(getControllerNodeIds, &IServiceFilterInstance::cb_getControllerNodeIds)
-        .PYBIND(control, &IServiceFilterInstance::cb_control, py::arg("classType"), py::arg("control"),
-                py::arg("nodeId") = "")
-        .PYBIND(open, &IServiceFilterInstance::cb_open)
-        .PYBIND(writeTagBeginObject, &IServiceFilterInstance::cb_writeTagBeginObject)
-        .PYBIND(writeTagBeginStream, &IServiceFilterInstance::cb_writeTagBeginStream)
-        .PYBIND(writeTagData, &IServiceFilterInstance::cb_writeTagData)
-        .PYBIND(writeTag, &IServiceFilterInstance::cb_writeTag)
-        .PYBIND(writeText, &IServiceFilterInstance::cb_writeText)
-        .PYBIND(writeTable, &IServiceFilterInstance::cb_writeTable)
-        .PYBIND(writeJson, &IServiceFilterInstance::cb_writeJson)
-        .PYBIND(writeAudio, &IServiceFilterInstance::cb_writeAudio, py::arg("action"), py::arg("mimeType"),
+        .PYBIND(hasListener, &FilterCallbacks::hasListener)
+        .PYBIND(getListeners, &FilterCallbacks::getListeners)
+        .PYBIND(getControllerNodeIds, &FilterCallbacks::getControllerNodeIds)
+        .PYBIND(control, &FilterCallbacks::control, py::arg("classType"), py::arg("control"), py::arg("nodeId") = "")
+        .PYBIND(open, &FilterCallbacks::open)
+        .PYBIND(writeTagBeginObject, &FilterCallbacks::writeTagBeginObject)
+        .PYBIND(writeTagBeginStream, &FilterCallbacks::writeTagBeginStream)
+        .PYBIND(writeTagData, &FilterCallbacks::writeTagData)
+        .PYBIND(writeTag, &FilterCallbacks::writeTag)
+        .PYBIND(writeText, &FilterCallbacks::writeText)
+        .PYBIND(writeTable, &FilterCallbacks::writeTable)
+        .PYBIND(writeJson, &FilterCallbacks::writeJson)
+        .PYBIND(writeAudio, &FilterCallbacks::writeAudio, py::arg("action"), py::arg("mimeType"),
                 py::arg("streamData") = py::bytes())
-        .PYBIND(writeVideo, &IServiceFilterInstance::cb_writeVideo, py::arg("action"), py::arg("mimeType"),
+        .PYBIND(writeVideo, &FilterCallbacks::writeVideo, py::arg("action"), py::arg("mimeType"),
                 py::arg("streamData") = py::bytes())
-        .PYBIND(writeImage, &IServiceFilterInstance::cb_writeImage, py::arg("action"), py::arg("mimeType"),
+        .PYBIND(writeImage, &FilterCallbacks::writeImage, py::arg("action"), py::arg("mimeType"),
                 py::arg("streamData") = py::bytes())
-        .PYBIND(writeQuestions, &IServiceFilterInstance::cb_writeQuestions, py::arg("questions"))
-        .PYBIND(writeAnswers, &IServiceFilterInstance::cb_writeAnswers)
-        .PYBIND(writeDocuments, &IServiceFilterInstance::cb_writeDocuments)
-        .PYBIND(writeClassifications, &IServiceFilterInstance::cb_writeClassifications)
-        .PYBIND(writeClassificationContext, &IServiceFilterInstance::cb_writeClassificationContext)
-        .PYBIND(writeTagEndStream, &IServiceFilterInstance::cb_writeTagEndStream)
-        .PYBIND(writeTagEndObject, &IServiceFilterInstance::cb_writeTagEndObject)
-        .PYBIND(close, &IServiceFilterInstance::cb_close)
-        .PYBIND(closing, &IServiceFilterInstance::cb_closing)
+        .PYBIND(writeQuestions, &FilterCallbacks::writeQuestions, py::arg("questions"))
+        .PYBIND(writeAnswers, &FilterCallbacks::writeAnswers)
+        .PYBIND(writeDocuments, &FilterCallbacks::writeDocuments)
+        .PYBIND(writeClassifications, &FilterCallbacks::writeClassifications)
+        .PYBIND(writeClassificationContext, &FilterCallbacks::writeClassificationContext)
+        .PYBIND(writeTagEndStream, &FilterCallbacks::writeTagEndStream)
+        .PYBIND(writeTagEndObject, &FilterCallbacks::writeTagEndObject)
+        .PYBIND(close, &FilterCallbacks::close)
+        .PYBIND(closing, &FilterCallbacks::closing)
 
         .PYBIND_PROP_READONLY_CUSTOM(currentObject, [](IServiceFilterInstance &obj) -> py::object {
             if (obj.currentEntry)

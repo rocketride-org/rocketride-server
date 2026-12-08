@@ -52,6 +52,7 @@
 #include "./core/config.hpp"
 #include "./core/iobuffer.hpp"
 #include "./core/memory.hpp"
+#include "./core/payload.hpp"
 #include "./core/binder.hpp"
 #include "./core/stream_descriptor.hpp"
 #include "./core/debugger.hpp"
@@ -61,15 +62,12 @@
 #include "./core/virtual_buffer.hpp"
 #include "./core/memory_buffer.hpp"
 #include "./core/scan.hpp"
-#include "./core/loader.hpp"
 #include "./filters/pipe/pipe.hpp"
-#include "./python/python_base.hpp"
 
 #include "./endpoints/filesys/filesys/filesys.hpp"
 #include "./endpoints/filesys/smb/smb.hpp"
 #include "./endpoints/null/null.hpp"
 #include "./endpoints/zip/zip.hpp"
-#include "./endpoints/python/python.hpp"
 
 #include "./filters/bottom/bottom.hpp"
 

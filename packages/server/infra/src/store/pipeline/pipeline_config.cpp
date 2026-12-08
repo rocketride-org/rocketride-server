@@ -21,9 +21,10 @@
 // SOFTWARE.
 // =============================================================================
 
-#include <infra.h>
+#include <infra_python.h>
 
 namespace rocketride::store::pipeline {
+namespace py = pybind11;
 
 PipelineConfig::PipelineConfig(json::Value root) noexcept : m_root(std::move(root)) {}
 

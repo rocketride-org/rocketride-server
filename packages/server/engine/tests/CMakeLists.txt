@@ -33,16 +33,9 @@ find_package(Catch2 CONFIG REQUIRED)
 target_link_libraries(engine_tests PRIVATE Catch2::Catch2)
 
 # Windows needs an import library for what the module does not export, the same
-# set rocketride_add_node gives a node. Python/pybind11 come in even with no
-# python code here, since filter.hpp puts pybind11 types on its virtual
-# interface. On ELF/Mach-O the module's own copies serve, and a second copy of
-# python in the executable is actively harmful - the engine re-invokes this
-# binary as its interpreter and the executable's symbols interpose
+# set rocketride_add_node gives a node. On ELF/Mach-O the module's own copies
+# serve
 if(ROCKETRIDE_PLAT_WIN)
-    find_package(Python3 COMPONENTS Development REQUIRED)
-    find_package(pybind11 REQUIRED)
-    target_link_libraries(engine_tests PRIVATE Python3::Python pybind11::embed)
-
     find_package(ICU REQUIRED COMPONENTS i18n)
     target_link_libraries(engine_tests PRIVATE ICU::i18n)
 

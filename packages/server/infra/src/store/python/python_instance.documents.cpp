@@ -21,10 +21,10 @@
 // SOFTWARE.
 // =============================================================================
 
-#include <infra.h>
+#include <infra_python.h>
 
 namespace rocketride::store::python_base {
-Error IPythonInstanceBase::writeDocuments(const pybind11::object &documents) noexcept {
+Error IPythonInstanceBase::writeDocuments(const Payload &documents) noexcept {
     py::object result;
     Error ccode;
 
@@ -36,7 +36,7 @@ Error IPythonInstanceBase::writeDocuments(const pybind11::object &documents) noe
     // Define the Python lambda that needs to be called
     auto python = localfcn()->Error {
         // Call it
-        m_pyInstance.attr("writeDocuments")(documents);
+        m_pyInstance.attr("writeDocuments")(python::fromPayload(documents));
         return {};
     };
 

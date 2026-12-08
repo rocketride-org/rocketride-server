@@ -21,9 +21,11 @@
 // SOFTWARE.
 // =============================================================================
 
-#include <infra.h>
+#include <infra_python.h>
 
 namespace rocketride::store::filter::pipe {
+namespace py = pybind11;
+
 //-------------------------------------------------------------------------
 /// @details
 ///     In the PIPELINE mode, Loads the Python module 'ai.web.metrics',
@@ -41,7 +43,7 @@ Error IFilterGlobal::beginFilterGlobal() noexcept {
         LOGT("Task metrics load");
         auto python = localfcn {
             // Import and store the Python metrics module
-            m_metrics = py::module::import("ai.web.metrics");
+            m_metrics = ::rocketride::python::toPayload(py::module::import("ai.web.metrics"));
         };
         if (auto ccode = callPython(python)) return ccode;
 
@@ -127,7 +129,7 @@ Error IFilterGlobal::callMetrics(const Text &hookName, size_t pipeId, Entry *ent
         if (!m_metrics) return;
 
         // Get the hook function
-        py::function hook = m_metrics.attr(hookName);
+        py::function hook = ::rocketride::python::fromPayload(m_metrics).attr(hookName);
         if (!hook) return;
 
         // Call the hook with the task ID and pipeId, entry if specified

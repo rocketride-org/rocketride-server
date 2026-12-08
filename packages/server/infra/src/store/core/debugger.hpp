@@ -24,8 +24,6 @@
 #pragma once
 
 namespace rocketride::store {
-namespace py = pybind11;
-
 class IServiceFilterInstance;
 
 struct Breakpoint {

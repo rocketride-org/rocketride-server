@@ -134,21 +134,21 @@ public:
         return target->writeJson(jsonData);
     }
     virtual Error sendAudio(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
-                            const pybind11::bytes &streamData) noexcept override {
+                            const Bytes &streamData) noexcept override {
         return target->writeAudio(action, mimeType, streamData);
     }
     virtual Error sendVideo(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
-                            const pybind11::bytes &streamData) noexcept override {
+                            const Bytes &streamData) noexcept override {
         return target->writeVideo(action, mimeType, streamData);
     }
     virtual Error sendImage(ServicePipe &target, const AVI_ACTION action, Text &mimeType,
-                            const pybind11::bytes &streamData) noexcept override {
+                            const Bytes &streamData) noexcept override {
         return target->writeImage(action, mimeType, streamData);
     }
-    virtual Error sendQuestions(ServicePipe &target, const pybind11::object &question) noexcept override {
+    virtual Error sendQuestions(ServicePipe &target, const Payload &question) noexcept override {
         return target->writeQuestions(question);
     }
-    virtual Error sendAnswers(ServicePipe &target, const pybind11::object &answers) noexcept override {
+    virtual Error sendAnswers(ServicePipe &target, const Payload &answers) noexcept override {
         return target->writeAnswers(answers);
     }
     virtual Error sendClassifications(ServicePipe &target, const json::Value &classifications,
@@ -159,7 +159,7 @@ public:
     virtual Error sendClassificationContext(ServicePipe &target, const json::Value &classifications) noexcept override {
         return target->writeClassificationContext(classifications);
     }
-    virtual Error sendDocuments(ServicePipe &target, const pybind11::object &documents) noexcept override {
+    virtual Error sendDocuments(ServicePipe &target, const Payload &documents) noexcept override {
         return target->writeDocuments(documents);
     }
     virtual Error sendClose(ServicePipe &target) noexcept override { return target->close(); }
@@ -167,28 +167,25 @@ public:
     //-----------------------------------------------------------------
     // Target interface
     //-----------------------------------------------------------------
-    virtual Error control(py::object &control) noexcept override { return {}; }
+    virtual Error control(const Payload &control) noexcept override { return {}; }
     virtual Error open(Entry &entry) noexcept override { return {}; }
     virtual Error writeTag(const TAG *pTag) noexcept override { return {}; }
     virtual Error writeText(const Utf16View &text) noexcept override { return {}; }
     virtual Error writeTable(const Utf16View &text) noexcept override { return {}; }
     virtual Error writeWords(const WordVector &textWords) noexcept override { return {}; }
     virtual Error writeJson(const json::Value &jsonData) noexcept override { return {}; }
-    virtual Error writeAudio(const AVI_ACTION action, Text &mimeType,
-                             const pybind11::bytes &streamData) noexcept override {
+    virtual Error writeAudio(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept override {
         return {};
     }
-    virtual Error writeVideo(const AVI_ACTION action, Text &mimeType,
-                             const pybind11::bytes &streamData) noexcept override {
+    virtual Error writeVideo(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept override {
         return {};
     }
-    virtual Error writeImage(const AVI_ACTION action, Text &mimeType,
-                             const pybind11::bytes &streamData) noexcept override {
+    virtual Error writeImage(const AVI_ACTION action, Text &mimeType, const Bytes &streamData) noexcept override {
         return {};
     }
-    virtual Error writeQuestions(const pybind11::object &question) noexcept override { return {}; }
-    virtual Error writeAnswers(const pybind11::object &answers) noexcept override { return {}; }
-    virtual Error writeDocuments(const pybind11::object &documents) noexcept override { return {}; }
+    virtual Error writeQuestions(const Payload &question) noexcept override { return {}; }
+    virtual Error writeAnswers(const Payload &answers) noexcept override { return {}; }
+    virtual Error writeDocuments(const Payload &documents) noexcept override { return {}; }
     virtual Error writeClassifications(const json::Value &classifications, const json::Value &classificationPolicy,
                                        const json::Value &classificationRules) noexcept override {
         return {};

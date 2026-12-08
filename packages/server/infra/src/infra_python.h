@@ -21,29 +21,23 @@
 // SOFTWARE.
 // =============================================================================
 
+// infra.h plus the Python host, for engine sources only
 #pragma once
 
-namespace rocketride::python {
-namespace py = pybind11;
+#include <infra.h>
 
-// IDict class that inherits from py::object (will be an py::dict)
-class IDict : public py::object {
-public:
-    // Constructor
-    IDict() {
-        LockPython lock;
-        py::object::operator=(py::dict());
-    }
+#include "python/headers.h"
 
-    // Destructor
-    ~IDict() {
-        if (Py_IsInitialized() && PyGILState_Check()) {
-            LockPython lock;
-            py::object::operator=(py::none());
-        } else {
-            this->release();  // ✔️ Safe: disables ref counting and avoids
-                              // dec_ref
-        }
-    }
-};
-}  // namespace rocketride::python
+// Python support
+#include "python/lock.hpp"
+#include "python/init.hpp"
+#include "python/call.hpp"
+#include "python/pyjson.hpp"
+#include "python/ijson.hpp"
+#include "python/payload.hpp"
+#include "python/casters.hpp"
+
+#include "store/core/loader.hpp"
+#include "store/python/python_base.hpp"
+#include "store/python/callbacks.hpp"
+#include "store/endpoints/python/python.hpp"
