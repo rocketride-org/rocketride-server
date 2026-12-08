@@ -224,7 +224,8 @@ def test_the_served_nodes_of_a_type_the_engine_carries_settle_with_it_for_the_ca
     """
     served = [
         _served_copy('embedding_openai', 'types_embedding_copy'),
-        _served_copy('llm_vision_openai', 'types_vision_copy'),
+        _served_copy('image_vision_openai', 'types_vision_copy'),
+        _served_copy('tts_openai', 'types_tts_copy'),
         _served_copy('llm_openai', 'types_llm_copy'),
     ]
     assert all(definition['credentials']['type'] == 'openai' for definition in served)

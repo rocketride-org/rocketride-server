@@ -573,7 +573,9 @@ def test_an_installed_servers_served_nodes_reach_the_real_engine_and_the_servers
 
     from ai.egress import credential_types as types_module
 
-    if any(rocketlib.getServiceDefinition(p) is None for p in ('llm_openai', 'embedding_openai', 'llm_vision_openai')):
+    if any(
+        rocketlib.getServiceDefinition(p) is None for p in ('llm_openai', 'embedding_openai', 'image_vision_openai')
+    ):
         pytest.skip('this engine carries no openai node (a production-layout engine; the probe covers it)')
 
     def copy_of(provider: str, name: str) -> dict:
@@ -584,7 +586,7 @@ def test_an_installed_servers_served_nodes_reach_the_real_engine_and_the_servers
 
     served = {
         'served_embedding': copy_of('embedding_openai', 'served_embedding'),
-        'served_vision': copy_of('llm_vision_openai', 'served_vision'),
+        'served_vision': copy_of('image_vision_openai', 'served_vision'),
         'served_llm': copy_of('llm_openai', 'served_llm'),
         'served_only_a': _served_only('served_only_a'),
         'served_only_b': _served_only('served_only_b'),
