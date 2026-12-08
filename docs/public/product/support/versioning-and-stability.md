@@ -1,15 +1,16 @@
 ---
 title: Versioning and Stability
-description: How RocketRide numbers releases, where every change is recorded, and how security fixes are handled.
+description: How RocketRide numbers releases, where every change is recorded, and how to report a security issue.
 ---
 
 # Versioning and stability
 
 ## Semantic versioning
 
-RocketRide follows [Semantic Versioning](https://semver.org/)
+We aim to follow [Semantic Versioning](https://semver.org/)
 (MAJOR.MINOR.PATCH), as set out in
-[RELEASE.md](https://github.com/rocketride-org/rocketride-server/blob/develop/RELEASE.md):
+[RELEASE.md](https://github.com/rocketride-org/rocketride-server/blob/develop/RELEASE.md);
+the CHANGELOG lists every breaking change. The numbers are meant as:
 
 - MAJOR for breaking API changes.
 - MINOR for new features that are backward compatible.
@@ -32,7 +33,7 @@ the previous one). Stable releases cut by the current release workflow carry the
 same notes as the CHANGELOG; older ones, such as 1.0.3, may differ. Pipelines can change between releases, so check the CHANGELOG before
 you upgrade an engine that runs pipelines you depend on.
 
-## Security fixes
+## Security issues
 
 Report vulnerabilities privately, as described in the
 [Security policy](/support/security-policy). The triage and remediation windows
