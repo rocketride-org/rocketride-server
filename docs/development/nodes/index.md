@@ -573,7 +573,7 @@ standalone catalog nodes.
    |---|---|
    | `graphs()` | the graph names |
    | `ensure(graph)` | `{created}` |
-   | `query(cypher, params=None, *, graph='rocketride', read_only=True, max_rows=1000, timeout=30)` | `{columns, rows, more}`. A read is cut at `max_rows` and answers `more: true`, so check `more` before treating the rows as complete; a write over `max_rows` fails before its commit. `read_only` makes it a READ ONLY transaction; `read_only=False` allows the write clauses (CREATE, MERGE, SET, DELETE, REMOVE) and nothing more: on both, a query calls only the Cypher functions, and `CALL` or a Postgres function (schema-qualified or not) is refused before anything is sent; `timeout` is at most 300 seconds |
+   | `query(cypher, params=None, *, graph='rocketride', read_only=True, max_rows=1000, timeout=30)` | `{columns, rows, more}`. A read is cut at `max_rows` and answers `more: true`, so check `more` before treating the rows as complete; a write over `max_rows` fails before its commit. `read_only` makes it a READ ONLY transaction; `read_only=False` allows the write clauses (CREATE, MERGE, SET, DELETE, REMOVE) and nothing more: on both, a query calls only the Cypher functions, and `CALL` or a Postgres function (schema-qualified or not) is refused before anything is sent; `timeout` is at most 600 seconds |
    | `explain(cypher, *, graph='rocketride')` | `{valid, error}` |
    | `schema(graph='rocketride', *, refresh=False)` | `{nodes, edges}` with property types |
    | `info()` | `{engine: 'age', version}` |

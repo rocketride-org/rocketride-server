@@ -495,20 +495,70 @@ def test_a_chunk_carries_exactly_the_doors_fields(door):
 def test_a_producers_own_model_name_and_vector_size_are_stored_as_given(door):
     """A document whose metadata holds modelName or vectorSize sends them, as the driver stored them.
 
-    One without them sends neither, so the server's defaults (the embedding's width and '') stay.
+    One without them sends neither, so the server's defaults (the embedding's width and '') stay. The values here
+    match the collection (the embedding's width, the batch's model), as the server requires: it refuses a chunk
+    whose size or model differs from the collection's.
 
     Fails before this change: both were dropped, and the server stored its defaults instead.
     """
     store = Store(door, SETTINGS)
-    given = _doc('given', [1.0, 0.0], modelName='upstream-model', vectorSize=5)
+    given = _doc('given', [1.0, 0.0], modelName='test-model', vectorSize=2)
     plain = _doc('plain', [0.0, 1.0])
 
     store.addChunks([given, plain])
 
     (_, chunks), _ = door.last('upsert')
-    assert (chunks[0]['modelName'], chunks[0]['vectorSize']) == ('upstream-model', 5)
+    assert (chunks[0]['modelName'], chunks[0]['vectorSize']) == ('test-model', 2)
     assert tuple(chunks[1]) == CHUNK_FIELDS
     assert driver.OPTIONAL_CHUNK_FIELDS == ('vectorSize', 'modelName')
+
+
+@pytest.mark.parametrize(
+    'meta',
+    [
+        {'vectorSize': '5', 'modelName': 7},
+        {'vectorSize': 5.0, 'modelName': b'm'},
+        {'vectorSize': True, 'modelName': ['m']},
+        {'vectorSize': -1, 'modelName': None},
+        # A document read back from this store, where the row held nothing: the read path's defaults
+        {'vectorSize': 0, 'modelName': ''},
+    ],
+    ids=['strings-and-int', 'float-and-bytes', 'bool-and-list', 'negative-and-none', 'read-back-defaults'],
+)
+def test_a_model_name_or_vector_size_of_another_type_or_empty_is_left_out(door, meta):
+    """A vectorSize that is no whole number above 0, or a modelName that is no non-empty string, is not sent.
+
+    The server then stores its defaults (the embedding's width and ''), so a producer whose metadata holds them as
+    another type writes as it did when both were dropped, and a document read back with 0 and '' is written again
+    with the width.
+
+    Fails before this change: every value but None was sent, and the server refused the batch for the wrong type
+    or stored 0 as the width.
+    """
+    store = Store(door, SETTINGS)
+
+    store.addChunks([_doc('odd', [1.0, 0.0], **meta)])
+
+    (_, chunks), _ = door.last('upsert')
+    assert tuple(chunks[0]) == CHUNK_FIELDS
+
+
+@pytest.mark.parametrize('check_collection', [True, False])
+def test_a_document_under_the_setup_record_id_is_refused_before_any_write(door, check_collection):
+    """A document whose objectId is the setup record's id is refused, and nothing reaches the door.
+
+    That object holds the collection's model and width, which only ensure writes; a document under it would
+    replace them.
+
+    Fails before this change: the batch was ensured and upserted, the setup record replaced by the document.
+    """
+    store = Store(door, SETTINGS)
+    batch = [_doc('a', [1.0, 0.0]), _doc(document_store.CONTROL_OBJECT_ID, [0.0, 1.0], vectorSize=5)]
+
+    with pytest.raises(ValueError, match="objectId 'schema' is reserved for the collection's setup record"):
+        store.addChunks(batch, checkCollection=check_collection)
+
+    assert door.calls == [] and door.collections == {}
 
 
 def test_a_numpy_embedding_reaches_the_door_as_it_is(door):

@@ -60,7 +60,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from rocketlib import warning
 from ai.common.schema import Doc, DocFilter, QuestionText
-from ai.common.store import DocumentStoreBase
+from ai.common.store import CONTROL_OBJECT_ID, DocumentStoreBase
 from ai.common.store.pgvector_store import MIN_SIMILARITY_SCORE
 
 from .IValidator import table_problem
@@ -88,9 +88,10 @@ CHUNK_FIELDS = (
     'isDeleted',
 )
 
-# The chunk fields sent only when the document's metadata holds them (DocMetadata extras): the psycopg2 driver
-# stored a producer's own vectorSize and modelName as given; without them the server writes the embedding's
-# width and ''.
+# The chunk fields sent only when the document's metadata holds a usable value (DocMetadata extras): the psycopg2
+# driver stored a producer's own vectorSize and modelName as given. A vectorSize is sent only as a whole number above
+# 0 and a modelName only as a non-empty string; any other value (absent, None, another type, or the 0 and '' a
+# document read back from this store carries) is left out, and the server writes the embedding's width and ''.
 OPTIONAL_CHUNK_FIELDS = ('vectorSize', 'modelName')
 
 # The most chunks the server's backend takes in one upsert (ai.egress.doors.vector
@@ -710,9 +711,14 @@ class Store(DocumentStoreBase):
         trashed document, and None (also a metadata without it) is the NULL
         the driver stored, which no read returns as active.
 
-        ``vectorSize`` and ``modelName`` are sent only when the metadata holds
-        them (not None), so a producer's own values are stored as the driver
-        stored them; otherwise the server writes the embedding's width and ``''``.
+        ``vectorSize`` is sent only when the metadata holds a whole number
+        above 0 (a bool is no number here), and ``modelName`` only when it
+        holds a non-empty string, so a producer's own values are stored as
+        the driver stored them. Any other value is left out and the server
+        writes the embedding's width and ``''``: a producer whose metadata
+        holds them as another type writes as it did when they were dropped,
+        and a document read back from this store (0 and ``''`` where the row
+        held nothing) is written again with the server's values.
 
         Args:
             doc: The document chunk.
@@ -733,10 +739,12 @@ class Store(DocumentStoreBase):
             'tableId': meta.tableId,
             'isDeleted': meta.isDeleted,
         }
-        for key in OPTIONAL_CHUNK_FIELDS:
-            value = getattr(meta, key, None)
-            if value is not None:
-                chunk[key] = value
+        size = getattr(meta, 'vectorSize', None)
+        if isinstance(size, int) and not isinstance(size, bool) and size > 0:
+            chunk['vectorSize'] = size
+        model = getattr(meta, 'modelName', None)
+        if isinstance(model, str) and model:
+            chunk['modelName'] = model
         return chunk
 
     def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> None:
@@ -759,12 +767,25 @@ class Store(DocumentStoreBase):
         takes one of the target's open transaction slots only for a sliced
         batch; a batch that fits is its own unit, as before.
 
+        A document whose objectId is the collection's setup record id is
+        refused before anything is written: that object holds the
+        collection's model and width, which only ``ensure`` writes.
+
         Args:
             chunks: The batch to write.
             checkCollection: Whether to create or check the collection first.
+
+        Raises:
+            ValueError: A document's objectId is the setup record's id.
         """
         if not chunks:
             return
+        for chunk in chunks:
+            if chunk.metadata.objectId == CONTROL_OBJECT_ID:
+                raise ValueError(
+                    f"objectId '{CONTROL_OBJECT_ID}' is reserved for the collection's setup record; "
+                    'a document cannot be written under it'
+                )
         if checkCollection and not self.createCollection(chunks):
             return
         rows = [self._chunk(chunk) for chunk in chunks]

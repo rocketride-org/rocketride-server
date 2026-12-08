@@ -31,6 +31,7 @@ caller, and ``TaskEngine``'s own binding records.
 """
 
 import asyncio
+import re
 import shutil
 import tempfile
 import time
@@ -47,8 +48,10 @@ from ai.account.state_store import MemoryStateStore, install_state_store, state_
 from ai.account.store import Store
 from ai.account.store_providers.filesystem import FilesystemStore
 from ai.account.store_providers.memory import MemoryStore
+from ai.common.door_scope_words import SCOPE_PATTERN, SCOPE_WORD
 from ai.constants import CONST_STATE_MAX_KEYS_PER_SCOPE, CONST_STATE_MAX_TTL_SECONDS
 from ai.modules.task import node_doors, task_channel
+from ai.modules.task.door_scope import ScopeRefused, scope_word
 from ai.modules.task.task_channel import ChannelStreams, handle
 from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_engine import TaskEngine
@@ -368,6 +371,30 @@ async def test_a_handle_of_a_door_bound_to_a_team_id_is_let_go_when_the_persons_
     # Its word is still checked as a word
     with pytest.raises(RuntimeError, match='fs_discard: .*is not a scope word'):
         await _ask(engine, 'fs_discard', scope='nonsense', handle=write)
+    await node_doors.release_engine(engine)
+
+
+async def test_a_write_handle_of_a_door_bound_to_a_team_id_commits_when_the_persons_teams_cannot_be_read(
+    files, alice_teams, monkeypatch
+):
+    # The pair of the test above for the commit: a close of a write handle reads no teams either, so the bytes
+    # written before the account went unreadable reach the file and the path's lock is let go
+    engine = _Engine({'': (ALICE_RUN, None)}, engine_id=19)
+    write = (await _ask(engine, 'fs_open', scope='=team/team-ops', path='scan.json', mode='w'))[0]['handle']
+    await _ask(engine, 'fs_write', b'written', handle=write, scope='=team/team-ops')
+
+    async def unreadable(org_id, user_id):
+        raise ConnectionError('the account is down')
+
+    monkeypatch.setattr(alice_teams, 'person_teams', unreadable)
+    # A write on the handle still reads the teams live, and is refused
+    with pytest.raises(RuntimeError, match="fs_write: =team/team-ops: the person's teams could not be read"):
+        await _ask(engine, 'fs_write', b' more', handle=write, scope='=team/team-ops')
+    # The close reads nothing: the write commits with the bytes written before
+    assert (await _ask(engine, 'fs_close', scope='=team/team-ops', handle=write, mode='w'))[0] == {}
+    assert not files._shared_handles and not files._shared_write_locks
+    assert _on_disk(files) == ['teams/team-ops/files/.node-storage/scan.json']
+    assert (files.disk / 'teams/team-ops/files/.node-storage/scan.json').read_bytes() == b'written'
     await node_doors.release_engine(engine)
 
 
@@ -1636,3 +1663,176 @@ def test_a_binding_whose_control_is_gone_has_no_owner():
     engine = _task_engine(['c-play'], shared=True)
     engine.admit_binding('cid', 'c-gone', ALICE)
     assert engine.binding_control('cid') is None
+
+
+# ==== Scope words: the setting's pattern against the server's reading ==============
+
+
+#: The characters ECMAScript's \s matches (its white space and line terminators), as a class body: what the
+#: node panel means by \s when it checks the setting. Python's \s differs at U+001C to U+001F and U+0085 (spaces
+#: to Python only) and at U+FEFF (a space to ECMAScript only).
+_ECMA_SPACE = '\t\n\x0b\x0c\r \xa0  -     　﻿'
+
+
+def _ecma_reading(pattern: str) -> 're.Pattern[str]':
+    """The pattern as the panel's ECMAScript reads it, compiled in Python: every \\s is ECMAScript's set."""
+    out, in_class = [], False
+    for token in re.findall(r'\\.|.', pattern, re.S):
+        if token == '\\s':
+            token = _ECMA_SPACE if in_class else f'[{_ECMA_SPACE}]'
+        elif token == '[':
+            in_class = True
+        elif token == ']':
+            in_class = False
+        out.append(token)
+    return re.compile(''.join(out))
+
+
+def _server_takes(word: str) -> bool:
+    """Whether the server's parse of a scope word takes it (any other error is no answer and is raised)."""
+    try:
+        scope_word(word)
+    except ScopeRefused:
+        return False
+    return True
+
+
+#: A fixed list of words around every edge of the grammar.
+_COMPARED_WORDS = (
+    # The unscoped door and the three root words, in any case and with spaces around the name
+    '',
+    '@me',
+    '@ME',
+    '@Me',
+    '@team',
+    '@TEAM',
+    '@Team',
+    '@org',
+    '@ORG',
+    '@oRg',
+    '@me ',
+    '@ me',
+    '@ me ',
+    '@ TEAM ',
+    '@\tOrg\t',
+    '@　org',
+    ' @me',
+    'me',
+    '@me/x',
+    # The words that are no storage scope
+    '@spec',
+    '@SPEC',
+    '@ spec',
+    '@spec ',
+    '@public',
+    '@ Public ',
+    '@user',
+    '@User',
+    '@spec x',
+    '@specs',
+    # Dots, blanks and lone @
+    '@',
+    '@ ',
+    '@\t',
+    '@　',
+    '@.',
+    '@..',
+    '@ . ',
+    '@ .. ',
+    '@...',
+    '@.x',
+    # Control characters inside, before and after a name
+    '@de\x00v',
+    '@de\x01v',
+    '@de\nv',
+    '@de\x1fv',
+    '@dev\x01',
+    '@\x01dev',
+    '@de\x7fv',
+    '@dev\n',
+    # Paths
+    '@dev/x',
+    '@dev\\x',
+    '@/',
+    '/dev',
+    'dev',
+    '@dev/',
+    # Words after the @ that are grammar
+    '@ =x',
+    '@ @x',
+    '@=x',
+    '@@x',
+    # A team by id, valid and malformed
+    '=team/abc',
+    '=TEAM/abc',
+    '=Team/a b',
+    '=team/ x',
+    '=team/x ',
+    '=team/',
+    '=team',
+    '=team/a/b',
+    '=team/a\\b',
+    '=team/.x',
+    '=team/@x',
+    '=team/=x',
+    '=team/a\x00b',
+    '=teams/x',
+    '= team/x',
+    '=user/u1',
+    '=org/o1',
+    '=control/c1',
+    '=',
+    # Ordinary and long team names
+    '@Sales Team',
+    '@ Sales Team ',
+    '@Data & Analytics',
+    '@\xa0Dev',
+    '@' + 'n' * 300,
+    # The known disagreements below
+    '@ſpec',
+    '@uſer',
+    '@\x1cDev',
+    '@Dev\x1f',
+    '@\x85spec',
+    '@\x85',
+    '@﻿',
+    '@﻿spec',
+)
+
+#: The words a reading of the pattern judges otherwise than the server, each harmless, with the server's answer.
+#: The long s (U+017F) casefolds to s, so the server reads @<long s>pec as @spec and @u<long s>er as @user and
+#: refuses both; the pattern's [Ss] does not match it and takes them. The word addresses nothing (no team may be
+#: named so: the reserved check compares casefolded names), and the server refuses it at the first call.
+_LONG_S = {'@ſpec': False, '@uſer': False}
+
+#: The whitespace that ECMAScript and Python disagree on, in the panel's reading only (the Python validator reads
+#: \s as the server's strip does). U+001C to U+001F and U+0085 are spaces to the server's strip but not to the
+#: panel: a name with one around it is a team to the server and no word to the panel (the panel only warns
+#: wrongly), and a reserved word or blank behind one is no word to the server but passes the panel (the server
+#: refuses it at the first call). U+FEFF is a space to the panel but not to the server: the panel refuses a lone
+#: one, and takes it before a reserved word, which the server reads as a team of that name (a name with a
+#: leading U+FEFF, which addresses only such a team of the caller's own).
+_ECMA_WHITESPACE = {
+    '@\x1cDev': True,
+    '@Dev\x1f': True,
+    '@\x85spec': False,
+    '@\x85': False,
+    '@﻿': True,
+    '@﻿spec': True,
+}
+
+
+def test_the_settings_scope_pattern_takes_a_word_exactly_when_the_server_does():
+    # The pattern each database node's services.json carries for its scope setting, read in Python (the
+    # validator) and as ECMAScript reads it (the node panel), against the server's parse, over fixed words
+    ecma = _ecma_reading(SCOPE_PATTERN)
+    python_differs, ecma_differs = {}, {}
+    for word in _COMPARED_WORDS:
+        server = _server_takes(word)
+        if bool(SCOPE_WORD.fullmatch(word)) != server:
+            python_differs[word] = server
+        if bool(ecma.fullmatch(word)) != server:
+            ecma_differs[word] = server
+
+    assert python_differs == _LONG_S
+    assert ecma_differs == {**_LONG_S, **_ECMA_WHITESPACE}
