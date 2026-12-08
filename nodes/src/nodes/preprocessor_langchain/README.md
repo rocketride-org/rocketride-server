@@ -49,6 +49,13 @@ conservative estimate rather than a tokenizer's count. Choose token mode when
 a downstream model or embedding service has a token budget, and lower the size
 when chunks are rejected for being too long.
 
+Every splitter honours this size, with no overlap, measured in the chosen
+mode. Before this was fixed, every splitter chunked at 4,000 characters with an
+overlap of 200, measured in characters, whatever the node was set to. Documents
+chunked after the fix therefore differ from those chunked before (usually more,
+smaller chunks): rebuild an index built before it if its chunks must be
+consistent.
+
 ### Split separators
 
 For the recursive splitter, write a comma-separated sequence of quoted Python

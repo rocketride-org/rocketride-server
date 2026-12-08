@@ -113,6 +113,67 @@ def test_every_chunk_honours_a_small_chunk_size(splitter):
     assert max(len(chunk) for chunk in chunks) <= _SIZE
 
 
+#: Each splitter's own options as the node's form sets them: the node turns them into the class's arguments
+_OPTIONS = {
+    'RecursiveCharacterTextSplitter': {'separators': "'\\n\\n', ' '"},
+    'CharacterTextSplitter': {'separator': "'\\n'"},
+    'MarkdownTextSplitter': {},
+    'LatexTextSplitter': {},
+    'NLTKTextSplitter': {'language': 'spanish'},
+    'SpacyTextSplitter': {'model': 'en_core_web_sm'},
+}
+
+
+def _accepted(cls) -> set:
+    """Every argument ``cls`` can take by name: the named parameters of each constructor up its chain to TextSplitter."""
+    import inspect
+
+    module = _module()
+    names = set()
+    for klass in cls.__mro__:
+        if '__init__' in vars(klass) and issubclass(klass, langchain_text_splitters.TextSplitter):
+            names |= module._named_parameters(inspect.signature(klass.__init__))
+    return names
+
+
+@pytest.mark.parametrize('splitter', _SPLITTERS)
+def test_everything_the_node_builds_a_splitter_with_is_taken_by_its_class(splitter):
+    """The node's full arguments for each splitter, its own options included, all reach a constructor that takes them.
+
+    Nothing the node builds is dropped, and nothing reaches ``TextSplitter.__init__`` that it does not take: every
+    argument is a named parameter of the class or of a constructor it passes ``**kwargs`` up to. The sizes are the
+    node's.
+    """
+    module = _module()
+    preprocessor = module.PreProcessor.__new__(module.PreProcessor)
+    preprocessor._mode, preprocessor._splitSize = 'strlen', _SIZE
+    cls = getattr(langchain_text_splitters, splitter)
+
+    kwargs = preprocessor._splitter_kwargs(splitter, _OPTIONS[splitter])
+    passed = preprocessor._filter_kwargs_for(cls, kwargs)
+
+    assert passed == kwargs
+    assert set(passed) <= _accepted(cls), set(passed) - _accepted(cls)
+    assert (passed['chunk_size'], passed['chunk_overlap']) == (_SIZE, 0)
+
+
+@pytest.mark.parametrize('splitter', _BUILT_HERE)
+def test_each_splitter_builds_with_its_options_and_the_nodes_size(splitter):
+    """The real class is built with everything the node gives it, its own options included, at the node's size."""
+    module = _module()
+    built = module.PreProcessor(
+        'preprocessor_langchain',
+        {'splitter': splitter, 'mode': 'strlen', 'strlen': _SIZE, 'tokens': _SIZE, **_OPTIONS[splitter]},
+    )._preprocessor
+
+    assert isinstance(built, getattr(langchain_text_splitters, splitter))
+    assert (built._chunk_size, built._chunk_overlap) == (_SIZE, 0)
+    if splitter == 'RecursiveCharacterTextSplitter':
+        assert built._separators == ['\n\n', ' ']
+    if splitter == 'CharacterTextSplitter':
+        assert built._separator == '\n'
+
+
 @pytest.mark.parametrize('splitter', _BUILT_HERE)
 def test_the_splitter_measures_with_the_nodes_mode(splitter):
     """In token mode the splitter measures with the node's token estimate, not ``len``."""
