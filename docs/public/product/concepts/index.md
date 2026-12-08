@@ -28,12 +28,11 @@ and [Advanced agents](/guides/advanced-agents).
 
 Pipelines execute on a multithreaded **C++ engine** (the runtime). It loads the `.pipe`
 definition, instantiates the nodes, and streams data through the graph. Every node in a
-run writes to the same run log, so the whole run lands on one timeline. Runs of
-the same published pipeline can share one engine process, so do not count on
-operating-system isolation between them. The same engine runs
-locally, on-premises, and on RocketRide Cloud. A run that stops is started
-again, not resumed: the engine keeps no checkpoints. See
-[Runtime & engine](/concepts/runtime-engine).
+run writes to the same run log, so the whole run lands on one timeline. Each
+pipeline runs in its own engine process, separate from other pipelines. Callers
+of the same pipeline share it. The same engine runs locally, on-premises, and
+on RocketRide Cloud. A run that stops is started again, not resumed: the
+engine keeps no checkpoints. See [Runtime & engine](/concepts/runtime-engine).
 
 ## The pipeline
 
@@ -62,7 +61,7 @@ documents for a question (RAG), or behind a Pipeline Tool the agent calls. See t
 
 ## Talking to the engine
 
-You start and feed pipelines through one of two protocols:
+You start and feed pipelines mainly through two protocols:
 
 - **[MCP](/connect/mcp/http)**: the engine's built-in MCP server, to build, run and
   observe agents and pipelines from a coding agent or any MCP client.
@@ -97,9 +96,9 @@ A **meta-harness** works one level up: instead of running one agent loop, it
 runs and coordinates several agent harnesses. In RocketRide, that means several
 agents, from different frameworks, run in one runtime and can call each other as
 tools, next to the parts that are not agents (models, tools, vector, graph and
-SQL stores, OCR, anonymization). All of it shares one run log and one way to
-deploy. RocketRide also has limits a reader should
-know: a run that stops is re-run, not resumed, and there is no built-in node
+SQL stores, OCR, anonymization). All of it shares one run log, process
+isolation per pipeline and one way to deploy. RocketRide also has limits a
+reader should know: a run that stops is re-run, not resumed, and there is no built-in node
 that pauses a run to wait for a person's approval.
 
 |               | Agent harness                                                       | Meta-harness (RocketRide's sense)                                                                      |
@@ -116,8 +115,7 @@ page means:
 - [metaharness.tools](https://metaharness.tools) is an explainer about tools that
   coordinate coding-agent harnesses. Its idea of orchestration covers work across
   repositories, session memory, swapping one harness for another, and enforcing
-  policy. In December 2026 it listed Polygraph (Nx), Omnigent (Databricks) and
-  metaharness (SuperagenticAI).
+  policy.
 - The [Gradually.ai meta-harness directory](https://gradually.ai/en/meta-harnesses)
   lists tools that ship no coding agent of their own and instead launch, run in
   parallel and supervise existing ones such as Claude Code or Codex.

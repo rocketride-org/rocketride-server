@@ -20,7 +20,7 @@
 </p>
 
 <p>
- RocketRide gives you one place to build, run, debug and deploy AI agents, alone or as multi-agent systems, from the tools you already use: your coding agent over MCP, your terminal, your code or your IDE. Use any model, any tool, any framework, with zero vendor lock-in. Equipped with deep observability and backed by a battle-tested, high-throughput C++ engine, what you build is production-ready the moment it runs. <strong>It harnesses the whole stack behind your AI applications, not only the agents.</strong>
+ RocketRide gives you one place to build, run, debug and deploy AI agents, alone or as multi-agent systems, from the tools you already use: your coding agent over MCP, your terminal, your code or your IDE. Use any model, any tool, any framework. Equipped with deep observability and backed by a battle-tested, high-throughput C++ engine, what you build is production-ready the moment it runs. <strong>It harnesses the whole stack behind your AI applications, not only the agents.</strong>
 </p>
 
 <p>
@@ -97,7 +97,7 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 
 ### From a coding agent (MCP)
 
-Claude Code: the `claude mcp add` command above. Codex, Cursor and other clients: [Connect a Client](https://docs.rocketride.ai/connect/mcp/http/connect/).
+Claude Code: the `claude mcp add` command above. Cursor, VS Code and other clients: [Connect a Client](https://docs.rocketride.ai/connect/mcp/http/connect/).
 
 ### From the terminal (CLI)
 
@@ -155,9 +155,9 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 **Three steps, one Anthropic API key:**
 
-1. **Run it locally.** Follow the [Quick Start](#quick-start) and pick **Local** when asked. That's the whole install.
+1. **Run it locally.** Clone this repo and open it in your IDE. Follow the [Quick Start](#quick-start) and pick **Local** when asked. With Docker, connect the IDE to it as **On-Premises**.
 
-2. **Start from a tested agent.** [`support-triage.pipe`](examples/agent-templates/support-triage.pipe) routes a support ticket to a billing or technical specialist agent. The key is a connection, not part of the file: add an Anthropic connection in Settings > Agent Connections and choose it for each LLM node. [More templates](https://docs.rocketride.ai/examples/agent-templates/).
+2. **Start from a tested agent.** [`support-triage.pipe`](examples/agent-templates/support-triage.pipe) routes a support ticket to a billing or technical specialist agent. Open `support-triage.pipe` and press ▶. When it asks, click **Choose connections**, add an Anthropic connection and pick it for `llm_1`. The key is a connection, not part of the file. [More templates](https://docs.rocketride.ai/examples/agent-templates/).
 
 3. **Call it from your code.**
 
@@ -165,7 +165,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
    pip install rocketride   # Python 3.10 or newer; older Pythons get an outdated 1.0 release
    ```
 
-   Open the clone as the IDE workspace and run it from the clone's root. The IDE's **Local** engine writes `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env`; for Docker, export `ROCKETRIDE_URI=ws://localhost:5565` and `ROCKETRIDE_APIKEY=rr_local`.
+   Run it from the clone's root. The IDE's **Local** engine writes `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env`; for Docker, export `ROCKETRIDE_URI=ws://localhost:5565` and `ROCKETRIDE_APIKEY=rr_local`.
 
    ```python
    import asyncio
@@ -194,9 +194,9 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 **Next steps, one at a time:**
 
-- **Add a model.** Drop an `llm_*` node between the source and the response and add one API key. Same pipeline, now with an LLM in the loop.
-- **Search by meaning.** [`examples/rag-pipeline.pipe`](examples/rag-pipeline.pipe) is the standard "ask questions about my documents" pattern. Needs one LLM key and a vector database ([Qdrant](https://qdrant.tech/) can run locally).
-- **Give it tools.** An **agent** node is an LLM allowed to call other nodes in a loop until it's done. [`examples/agent-workflow.pipe`](examples/agent-workflow.pipe) shows the shape.
+- **Try another agent.** The [agent templates](https://docs.rocketride.ai/examples/agent-templates/) page lists the other agents in [`examples/agent-templates/`](examples/agent-templates/) and the connections each one needs.
+- **Give it tools.** An **agent** node is an LLM allowed to call tools and other nodes in a loop until it's done. [`examples/agent-workflow.pipe`](examples/agent-workflow.pipe) shows the shape.
+- **Search by meaning.** [`examples/rag-pipeline.pipe`](examples/rag-pipeline.pipe) is the standard "ask questions about my documents" pattern. Needs an LLM connection and a vector database ([Qdrant](https://qdrant.tech/) can run locally).
 
 <details>
 <summary><strong>Words you'll see, translated</strong></summary>
@@ -220,7 +220,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 2. All pipelines begin with a source node: _webhook_, _chat_, or _dropper_. For specific usage, examples, and inspiration on how to build pipelines, check out our [guides and documentation](https://docs.rocketride.ai/).
 
-3. Connect input and output lanes by type. One agent can call another as a tool, as below:
+3. Connect input and output lanes by type. One agent can hand work to another agent, as below:
 
    <p align="center">
      <img src="docs/public/assets/agent-canvas.png" alt="Canvas: a Discord agent with memory and tools that hands work to a second agent" width="100%">
@@ -230,17 +230,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 5. Deploy the pipeline - pick the path that fits:
 
-   - **Docker** - Download the RocketRide server image and create a container. Requires [Docker](https://docs.docker.com/get-docker/) to be installed.
-
-     ```bash
-     docker pull ghcr.io/rocketride-org/rocketride-engine:latest
-     docker create --name rocketride-engine -p 127.0.0.1:5565:5565 ghcr.io/rocketride-org/rocketride-engine:latest
-     docker start rocketride-engine
-     ```
-
-     The image is amd64 only. On Apple Silicon, add `--platform linux/amd64` to both `docker pull` and `docker create`.
-
-     Clients need a non-empty key, and an engine started without one accepts any value (for example `export ROCKETRIDE_APIKEY=rr_local`). To use the engine's built-in MCP server, start it with `-e RR_APIKEY=rr_...` (the engine's own key; a client sends the same value as `ROCKETRIDE_APIKEY`); the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/) has the full MCP setup.
+   - **Docker** - Run the engine with the `docker run` command in [With Docker](#with-docker). Requires [Docker](https://docs.docker.com/get-docker/) to be installed. The image is amd64 only, so the command sets `--platform linux/amd64`. The [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/) has the full MCP setup.
 
    - **Local Deployment** - Download your preferred runtime as a standalone process from the **Deploy** page in the `Connection Manager`.
 
