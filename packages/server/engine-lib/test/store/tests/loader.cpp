@@ -192,3 +192,60 @@ TEST_CASE("store::ILoader::a handle kept past endLoad refuses instead of crashin
     // rather than reliably wrong; that would want a sanitiser build
     REQUIRE(py::cast<std::string>(py::str(keptConfig)) == configText);
 }
+
+//-----------------------------------------------------------------------------
+// A SNAPSHOT SAYS SO WHEN IT IS WRITTEN TO.
+//
+// The config a handle hands out is an owning copy, which is what keeps a
+// caller from reading freed memory. The cost of a copy is that a write to it
+// changes the copy alone - and a write that vanishes with no error is worse
+// than no copy at all, because the caller's next read of the real config shows
+// their change missing and nothing anywhere explains it.
+//
+// So every mutator refuses, with a sentence naming what to do instead. The
+// endpoint's own config is untouched by the attempt, which is the half that
+// matters: a refusal that had already written something would be no better.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost") {
+    engine::python::LockPython lock;
+    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+
+    ILoader loader;
+    loader.beginLoad(pipes);
+    REQUIRE(loader.endpoint());
+
+    py::object handle = py::cast(LoaderHandle{loader.handle()});
+    py::object config = handle.attr("jobConfig");
+
+    // Reading is fine, and is what the snapshot is for
+    REQUIRE_FALSE(py::cast<py::dict>(config.attr("toDict")()).empty());
+
+    // Every way Python can write to it is refused
+    REQUIRE_THROWS(config.attr("__setitem__")("writeProbe", "value"));
+    REQUIRE_THROWS(config.attr("append")("value"));
+    REQUIRE_THROWS(config.attr("clear")());
+
+    // The refusal says what to do instead, rather than only that it failed
+    try {
+        config.attr("__setitem__")("writeProbe", "value");
+        FAIL("a write to a snapshot must be refused");
+    } catch (const py::error_already_set &raised) {
+        const std::string said = py::str(raised.value());
+        REQUIRE(said.find("snapshot") != std::string::npos);
+        REQUIRE(said.find("toDict") != std::string::npos);
+    }
+
+    // And nothing was written anywhere: not into the copy, and not into the
+    // endpoint's own config
+    REQUIRE_FALSE(
+        py::cast<py::dict>(config.attr("toDict")()).contains("writeProbe"));
+    REQUIRE_FALSE(loader.endpoint()->config.jobConfig.isMember("writeProbe"));
+
+    // A LIVE view is still writable: the mark belongs to the snapshot, not to
+    // IJson as such, and the ordinary binding must keep working
+    py::object live = py::cast(IJson(&loader.endpoint()->config.jobConfig));
+    live.attr("__setitem__")("liveProbe", "value");
+    REQUIRE(loader.endpoint()->config.jobConfig.isMember("liveProbe"));
+
+    loader.endLoad();
+}
