@@ -50,7 +50,7 @@ from typing import Any, Mapping
 
 from rocketlib import IGlobalBase
 
-from .graph_client import GraphService, build_auth
+from .graph_client import GraphService, acting_user, build_auth
 
 
 class MicrosoftToolGlobalBase(IGlobalBase):
@@ -94,9 +94,15 @@ class MicrosoftToolGlobalBase(IGlobalBase):
             creds = self.server.credentials('microsoft_users')
             # The connection lists the users the app may act as: the node's acting user must be one.
             # Read by the one rule every type's list is read by, so a list of "*" or "*@example.com"
-            # admits as the server would admit it; an acting user the node does not name is refused
-            # whatever the list says.
-            if not scopes_admit(creds.fields.get('scopes') or (), cfg.get('userPrincipalName') or ''):
+            # admits as the server would admit it.
+            #
+            # The name CHECKED here is the name the Graph path is built from (acting_user: the same
+            # stripping, the same refusals), so a name can never be admitted in one form and sent in
+            # another. Without that, a list of "*@example.com" would admit
+            # "victim@example-other.com#@example.com" and the path, cut at the "#", would reach a
+            # user the list does not cover. A name the node does not give is refused here too.
+            upn = acting_user(cfg)
+            if not upn or not scopes_admit(creds.fields.get('scopes') or (), upn):
                 raise ValueError("The Microsoft 365 users connection does not list this node's acting user")
             # The connection's fields alone: unpacking the config would read every one of its keys,
             # and the engine's view of it refuses a per-call parameter ("access") to an IGlobal.
