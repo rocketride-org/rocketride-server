@@ -299,8 +299,23 @@ _ENV_FILE_PREFIXES = ('.env.', '.env-', '.env_', '.env~')
 # Whole names that are .env files without the `.env` stem's prefixes or suffix
 _ENV_FILE_NAMES = frozenset({'.env', '.envrc', '.flaskenv'})
 
+# A .env file's name without its leading dot, followed by one or more known mode suffixes (`env.local`,
+# `env.production`, `env.development.local`); `env.ts` and `env.example` are not (R469)
+_BARE_ENV_NAME = re.compile(
+    r'env(?:\.(?:local|dev|development|prod|production|stage|staging|test|testing|ci|qa|uat|preview|preprod))+'
+)
+
+# The name suffix of a JSON env file (`x.env.json`, `prod.env.json`) (R469)
+_ENV_JSON_SUFFIX = '.env.json'
+
 # Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins (R469)
 _CREDENTIALS_FILE_NAMES = frozenset({'.dev.vars', '.netrc'})
+
+# A registry credential in an `.npmrc`: an `_authToken`, `_auth` or `_password` key on any line, bare or
+# under a registry scope (`//registry.npmjs.org/:_authToken=...`), in any case, commented out or not (R469)
+_NPMRC_AUTH_LINE = re.compile(
+    rb'(?:^|[^A-Za-z0-9_])(?:_authtoken|_auth|_password)[ \t]*=', re.IGNORECASE | re.MULTILINE
+)
 
 # The conventionally secret-free templates a project commits beside its .env files
 _ENV_FILE_TEMPLATES = frozenset({'.env.example', '.env.sample', '.env.template'})
@@ -324,6 +339,9 @@ _ENV_SHORT_STEM = re.compile(r'env|flaske|(?:en|fl)[0-9a-f]{4}$')
 # Short-name stems of the credentials files: `NETRC~1` (`.netrc`), and `DEV~1.VAR` (`.dev.vars`) with its extension
 _NETRC_SHORT_STEM = re.compile(r'netrc|ne[0-9a-f]{4}$')
 _DEV_VARS_SHORT_STEM = re.compile(r'dev|de[0-9a-f]{4}')
+
+# Short-name stem of `.npmrc` (`NPMRC~1`), whose content check reads it by that name too (R469)
+_NPMRC_SHORT_STEM = re.compile(r'npmrc|np[0-9a-f]{4}$')
 
 
 def _clean_segment(segment: str) -> str:
@@ -357,6 +375,8 @@ def _is_env_name(name: str) -> bool:
         name in _ENV_FILE_NAMES
         or name.startswith(_ENV_FILE_PREFIXES)
         or name.endswith('.env')
+        or name.endswith(_ENV_JSON_SUFFIX)
+        or _BARE_ENV_NAME.fullmatch(name) is not None
         or _is_env_short_name(name)
     )
 
@@ -388,7 +408,8 @@ def is_credentials_file(path: str) -> bool:
     dots and spaces dropped). :func:`is_env_file` refuses these too; this
     test only picks the wording, since neither is a ``.env`` file. A
     token-free ``.npmrc`` is legitimate registry config and is not refused
-    by name; a token-bearing one is a follow-up content check.
+    by name; a token-bearing one is refused by its content
+    (:func:`is_npmrc_file`, :func:`npmrc_holds_token`).
 
     Args:
         path: A file path, relative or absolute, with either separator.
@@ -398,6 +419,54 @@ def is_credentials_file(path: str) -> bool:
     """
     segments = _path_segments(path)
     return bool(segments) and any(_is_credentials_name(read) for read in segments[-1])
+
+
+def is_npmrc_file(path: str) -> bool:
+    """
+    Whether a path's file name is ``.npmrc``, the one file an upload is refused for by its content (R469).
+
+    Read as :func:`is_env_file` reads a name (any case, either reading of the
+    name, without leading whitespace or trailing dots and whitespace), and by
+    its 8.3 short name (``NPMRC~1``). The name alone refuses nothing: an
+    ``.npmrc`` is refused only when :func:`npmrc_holds_token` finds a
+    registry credential in it.
+
+    Args:
+        path: A file path, relative or absolute, with either separator.
+
+    Returns:
+        True when the file name is ``.npmrc``.
+    """
+    segments = _path_segments(path)
+    if not segments:
+        return False
+    for read in segments[-1]:
+        if read == '.npmrc':
+            return True
+        short = _SHORT_NAME.fullmatch(read)
+        if short is not None and short.group(2) is None and _NPMRC_SHORT_STEM.match(short.group(1)):
+            return True
+    return False
+
+
+def npmrc_holds_token(content: bytes) -> bool:
+    """
+    Whether an ``.npmrc``'s content holds a registry credential, which refuses the upload carrying it (R469).
+
+    A credential is an ``_authToken``, ``_auth`` or ``_password`` key on any
+    line, bare or under a registry scope
+    (``//registry.npmjs.org/:_authToken=...``), in any case, commented out or
+    not. An ``.npmrc`` without one is plain registry config and ships. The
+    bytes are read as they are (no decoding), so the SDK packers' copies,
+    which read the same bytes, answer alike.
+
+    Args:
+        content: The file's bytes.
+
+    Returns:
+        True when a line sets one of the credential keys.
+    """
+    return _NPMRC_AUTH_LINE.search(content) is not None
 
 
 def is_env_file(path: str) -> bool:
@@ -414,11 +483,14 @@ def is_env_file(path: str) -> bool:
     trailing dots and spaces (a Windows store drops them, so ``.env `` and
     ``.env.`` open ``.env``) and in any case. The name matches when it is
     ``.env``, ``.envrc`` or ``.flaskenv``, starts with ``.env.``, ``.env-``,
-    ``.env_`` or ``.env~``, or ends with ``.env`` (``prod.env``); any folder
-    segment named ``.env`` matches the whole path. The secret-free templates
-    ``.env.example``, ``.env.sample`` and ``.env.template`` are not env files
-    (outside a ``.env`` folder). ``.environment``, ``.envoy.yaml`` and
-    ``environment.ts`` are not env files either.
+    ``.env_`` or ``.env~``, ends with ``.env`` (``prod.env``) or ``.env.json``
+    (``x.env.json``), or is ``env.`` without the leading dot followed by known
+    mode suffixes (``env.local``, ``env.production``, ``env.development.local``;
+    R469); any folder segment named ``.env`` matches the whole path. The
+    secret-free templates ``.env.example``, ``.env.sample`` and
+    ``.env.template`` are not env files (outside a ``.env`` folder).
+    ``.environment``, ``.envoy.yaml``, ``environment.ts``, ``env.ts`` and
+    ``env.example`` are not env files either.
 
     Each segment is read twice (R464), each time without leading whitespace
     or trailing dots and whitespace: as written (a POSIX store, where a colon
@@ -432,8 +504,9 @@ def is_env_file(path: str) -> bool:
 
     The credentials files ``.dev.vars`` and ``.netrc`` are refused too (exact
     names, R469; :func:`is_credentials_file` words their refusal). A token-free
-    ``.npmrc`` is legitimate registry config and is not refused by name; a
-    token-bearing one is a follow-up content check.
+    ``.npmrc`` is legitimate registry config and is not refused by name; one
+    holding a registry credential is refused by its content where the bytes
+    are read (:func:`is_npmrc_file`, :func:`npmrc_holds_token`).
 
     Args:
         path: A file path, relative or absolute, with either separator.

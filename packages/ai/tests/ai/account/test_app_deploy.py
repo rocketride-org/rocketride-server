@@ -873,6 +873,108 @@ async def test_add_accepts_the_env_templates(registry, content_store):
         assert f'{home}/source/{name}' in writes
 
 
+# .npmrc contents that hold a registry credential (R469): the same list in both SDK packers' tests
+_NPMRC_WITH_TOKEN = (
+    '//registry.npmjs.org/:_authToken=npm_secret\n',
+    '@acme:registry=https://npm.acme.dev/\n//npm.acme.dev/:_authToken=npm_secret\n',
+    '_auth = dXNlcjpwYXNz\n',
+    'registry=https://r.example/\n//r.example/:username=dev\n//r.example/:_password=c2VjcmV0\n',
+    '; an old token, commented out\n; //registry.npmjs.org/:_authToken=npm_old\n',
+    'registry=https://r.example/\r\n//r.example/:_AUTHTOKEN=npm_secret\r\n',
+)
+
+# .npmrc contents that hold registry settings and no credential: plain config, never refused
+_NPMRC_WITHOUT_TOKEN = (
+    'registry=https://registry.npmjs.org/\n',
+    '@acme:registry=https://npm.acme.dev/\nalways-auth=true\nsave-exact=true\n',
+    'strict-ssl=false\nemail=dev@acme.dev\n',
+    '',
+)
+
+
+def _npmrc_refusal(entry):
+    """The refusal every door and packer words for an upload carrying a token-bearing .npmrc (R469)."""
+    return (
+        f'{entry} holds a registry credential (_authToken, _auth or _password): uploads never include one. '
+        'Remove the line, or remove the file or add it to .gitignore. Credentials live in Agent Connections.'
+    )
+
+
+@pytest.mark.parametrize('content', _NPMRC_WITH_TOKEN)
+def test_npmrc_holds_token_finds_a_credential_on_any_line(content):
+    """``_authToken``, ``_auth`` or ``_password``, bare or registry-scoped, any case, commented or not (R469)."""
+    from ai.account.file_store import npmrc_holds_token
+
+    assert npmrc_holds_token(content.encode('utf-8')) is True
+
+
+@pytest.mark.parametrize('content', _NPMRC_WITHOUT_TOKEN)
+def test_npmrc_holds_token_passes_plain_registry_config(content):
+    """An .npmrc with registry settings and no credential key is legitimate config (R469)."""
+    from ai.account.file_store import npmrc_holds_token
+
+    assert npmrc_holds_token(content.encode('utf-8')) is False
+
+
+@pytest.mark.parametrize(
+    'path, expected',
+    [
+        ('.npmrc', True),
+        ('apps/brandy-ui/.NPMRC. ', True),
+        ('NPMRC~1', True),
+        ('npmrc', False),
+        ('.npmrc.bak', False),
+        ('NPMRC~1.TXT', False),
+    ],
+)
+def test_is_npmrc_file_reads_the_name_as_the_env_rule_does(path, expected):
+    """Any case, trailing dots and spaces dropped, and the 8.3 short name; the content check reads only these."""
+    from ai.account.file_store import is_npmrc_file
+
+    assert is_npmrc_file(path) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('content', _NPMRC_WITH_TOKEN)
+async def test_add_refuses_an_npmrc_holding_a_registry_credential(registry, content_store, content):
+    """A zip whose .npmrc holds a credential is refused whole, naming the entry, before anything is stored (R469)."""
+    conn = _FakeConn()
+    data = _app_zip(files={'apps/brandy-ui/.npmrc': content})
+    result = await handle_app_add(conn, _add_request(data=data))
+
+    assert result['success'] is False
+    assert result['message'] == _npmrc_refusal('apps/brandy-ui/.npmrc')
+    assert 'npm_secret' not in result['message']
+    assert registry.publish_calls == []
+    assert _written(content_store) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('content', _NPMRC_WITHOUT_TOKEN)
+async def test_add_accepts_an_npmrc_without_a_credential(registry, content_store, content):
+    """A token-free .npmrc deploys and unpacks like any source file (R469)."""
+    conn = _FakeConn()
+    result = await handle_app_add(conn, _add_request(data=_app_zip(files={'.npmrc': content})))
+
+    assert result['success'] is True, result
+    home = 'orgs/org1/files/.deployments/acme.brandy/v000001-shanew00'
+    assert f'{home}/source/.npmrc' in _written(content_store)
+
+
+def test_a_pipe_bundle_carrying_a_token_npmrc_is_refused_by_the_same_guard():
+    """The pipe-bundle door shares ``_zip_guard``, so the .npmrc content check holds there too (R469)."""
+    import re
+
+    from ai.account.pipe_bundle import read_pipe_bundle
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        archive.writestr('docBrain.pipe', json.dumps({'project_id': 'docBrain', 'name': 'Doc Brain', 'components': []}))
+        archive.writestr('.npmrc', _NPMRC_WITH_TOKEN[0])
+    with pytest.raises(ValueError, match=f'^{re.escape(_npmrc_refusal(".npmrc"))}$'):
+        read_pipe_bundle(buffer.getvalue())
+
+
 @pytest.mark.asyncio
 async def test_add_ignores_a_manifest_prefix_and_binds_the_deploying_org(registry, content_store):
     """The manifest carries the SLUG; whatever precedes its last dot is ignored.

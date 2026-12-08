@@ -282,3 +282,95 @@ def test_pack_carries_the_template_and_a_gitignored_env_stays_out(tmp_path):
         names = archive.namelist()
     assert 'apps/clock/.env.example' in names
     assert 'apps/clock/.env.local' not in names
+
+
+# The .npmrc content check (R469): the server's deploy door and the TS packer are tested on the same contents
+
+_NPMRC_WITH_TOKEN = (
+    '//registry.npmjs.org/:_authToken=npm_secret\n',
+    '@acme:registry=https://npm.acme.dev/\n//npm.acme.dev/:_authToken=npm_secret\n',
+    '_auth = dXNlcjpwYXNz\n',
+    'registry=https://r.example/\n//r.example/:username=dev\n//r.example/:_password=c2VjcmV0\n',
+    '; an old token, commented out\n; //registry.npmjs.org/:_authToken=npm_old\n',
+    'registry=https://r.example/\r\n//r.example/:_AUTHTOKEN=npm_secret\r\n',
+)
+
+_NPMRC_WITHOUT_TOKEN = (
+    'registry=https://registry.npmjs.org/\n',
+    '@acme:registry=https://npm.acme.dev/\nalways-auth=true\nsave-exact=true\n',
+    'strict-ssl=false\nemail=dev@acme.dev\n',
+    '',
+)
+
+
+def _npmrc_refusal(path):
+    """The refusal the packer and the server's deploy door both word for a token-bearing .npmrc (R469)."""
+    return (
+        f'{path} holds a registry credential (_authToken, _auth or _password): uploads never include one. '
+        'Remove the line, or remove the file or add it to .gitignore. Credentials live in Agent Connections.'
+    )
+
+
+def _write_npmrc(folder, content):
+    """Write an .npmrc into the app folder, byte for byte (no newline translation)."""
+    with open(os.path.join(folder, '.npmrc'), 'wb') as f:
+        f.write(content.encode('utf-8'))
+
+
+@pytest.mark.parametrize('content', _NPMRC_WITH_TOKEN)
+def test_npmrc_holds_token_finds_a_credential_on_any_line(content):
+    """``_authToken``, ``_auth`` or ``_password``, bare or registry-scoped, any case, commented or not."""
+    assert _app_pack.npmrc_holds_token(content.encode('utf-8')) is True
+
+
+@pytest.mark.parametrize('content', _NPMRC_WITHOUT_TOKEN)
+def test_npmrc_holds_token_passes_plain_registry_config(content):
+    """An .npmrc with registry settings and no credential key is legitimate config."""
+    assert _app_pack.npmrc_holds_token(content.encode('utf-8')) is False
+
+
+@pytest.mark.parametrize(
+    ('path', 'expected'),
+    [
+        ('.npmrc', True),
+        ('apps/clock/.NPMRC. ', True),
+        ('NPMRC~1', True),
+        ('npmrc', False),
+        ('.npmrc.bak', False),
+        ('NPMRC~1.TXT', False),
+    ],
+)
+def test_is_npmrc_file_reads_the_name_as_the_env_rule_does(path, expected):
+    """Any case, trailing dots and spaces dropped, and the 8.3 short name."""
+    assert _app_pack.is_npmrc_file(path) is expected
+
+
+@pytest.mark.parametrize('content', _NPMRC_WITH_TOKEN)
+async def test_add_app_refuses_an_npmrc_holding_a_registry_credential(sent, tmp_path, content):
+    """The pack refuses naming the .npmrc, add never runs, and verify reports the same refusal."""
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock'})
+    _write_npmrc(folder, content)
+
+    with pytest.raises(ValueError) as refused:
+        await DeployApi(_FakeClient({})).add_app('apps/clock', workspace_root=str(tmp_path))
+
+    assert str(refused.value) == _npmrc_refusal('apps/clock/.npmrc')
+    assert sent == {}
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    assert report.ok is False
+    assert any(
+        c.id == 'env-files' and not c.ok and c.note == _npmrc_refusal('apps/clock/.npmrc') for c in report.checks
+    )
+
+
+@pytest.mark.parametrize('content', _NPMRC_WITHOUT_TOKEN)
+def test_pack_carries_an_npmrc_without_a_credential(tmp_path, content):
+    """A token-free .npmrc packs like any source file, and verify raises no env-files check."""
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock'})
+    _write_npmrc(folder, content)
+
+    packed = _app_pack.pack_app_source(str(tmp_path), 'apps/clock')
+
+    with zipfile.ZipFile(io.BytesIO(packed.data)) as archive:
+        assert 'apps/clock/.npmrc' in archive.namelist()
+    assert not any(c.id == 'env-files' for c in _app_pack.verify_app_source(str(tmp_path), 'apps/clock').checks)

@@ -34,21 +34,7 @@ import ignore from 'ignore';
 import * as os from 'os';
 import * as path from 'path';
 import { ensureGitignore, GITIGNORE_ENTRIES } from '../../client-common/typescript/src/provision';
-import {
-	createAppWorkspace,
-	ensureProjectId,
-	ensureWorkspaceFile,
-	ensureWorkspaceGitignore,
-	envFileRefusal,
-	isEnvFile,
-	packAppSource,
-	preflightApp,
-	readAppListing,
-	readProjectIdAt,
-	saveAppListing,
-	scanAppMarkers,
-	verifyAppSource,
-} from '../src/app-pack/index';
+import { createAppWorkspace, ensureProjectId, ensureWorkspaceFile, ensureWorkspaceGitignore, envFileRefusal, isEnvFile, isNpmrcFile, npmrcHoldsToken, packAppSource, preflightApp, readAppListing, readProjectIdAt, saveAppListing, scanAppMarkers, verifyAppSource } from '../src/app-pack/index';
 import { isCredentialsFile } from '../src/app-pack/env-files';
 import { RocketRideClient } from '../src/client/client';
 
@@ -80,7 +66,15 @@ function writeApp(rel: string, manifest: Record<string, unknown>, options: { mar
 	fs.mkdirSync(folder, { recursive: true });
 	fs.writeFileSync(path.join(folder, 'package.json'), `${JSON.stringify({ name: 'x', ...options.extra, appManifest: manifest }, null, '\t')}\n`);
 	if (options.marker !== false) {
-		fs.writeFileSync(path.join(folder, `${String(manifest.id ?? 'x').split('.').pop()}.rrapp`), '{}\n');
+		fs.writeFileSync(
+			path.join(
+				folder,
+				`${String(manifest.id ?? 'x')
+					.split('.')
+					.pop()}.rrapp`
+			),
+			'{}\n'
+		);
 	}
 	return folder;
 }
@@ -160,7 +154,6 @@ describe('createAppWorkspace', () => {
 
 		await expect(createAppWorkspace(ws, 'clock', { install: false })).rejects.toThrow(/"apps\/clock-ui" already exists/);
 	});
-
 });
 
 describe('client.deploy.createApp', () => {
@@ -378,6 +371,51 @@ describe('packAppSource .env refusal', () => {
 	});
 });
 
+describe('packAppSource .npmrc content check (R469)', () => {
+	// The same contents the Python SDK's packer and the server's deploy door are tested on.
+	const withToken = ['//registry.npmjs.org/:_authToken=npm_secret\n', '@acme:registry=https://npm.acme.dev/\n//npm.acme.dev/:_authToken=npm_secret\n', '_auth = dXNlcjpwYXNz\n', 'registry=https://r.example/\n//r.example/:username=dev\n//r.example/:_password=c2VjcmV0\n', '; an old token, commented out\n; //registry.npmjs.org/:_authToken=npm_old\n', 'registry=https://r.example/\r\n//r.example/:_AUTHTOKEN=npm_secret\r\n'];
+	const withoutToken = ['registry=https://registry.npmjs.org/\n', '@acme:registry=https://npm.acme.dev/\nalways-auth=true\nsave-exact=true\n', 'strict-ssl=false\nemail=dev@acme.dev\n', ''];
+	const refusal = (name: string): string => `${name} holds a registry credential (_authToken, _auth or _password): uploads never include one. Remove the line, or remove the file or add it to .gitignore. Credentials live in Agent Connections.`;
+
+	it.each(withToken)('npmrcHoldsToken finds the credential in %j', (content) => {
+		expect(npmrcHoldsToken(new TextEncoder().encode(content))).toBe(true);
+	});
+
+	it.each(withoutToken)('npmrcHoldsToken passes the plain registry config %j', (content) => {
+		expect(npmrcHoldsToken(new TextEncoder().encode(content))).toBe(false);
+	});
+
+	it.each<[string, boolean]>([
+		['.npmrc', true],
+		['apps/clock/.NPMRC. ', true],
+		['NPMRC~1', true],
+		['npmrc', false],
+		['.npmrc.bak', false],
+		['NPMRC~1.TXT', false],
+	])('isNpmrcFile(%j) is %s', (name, expected) => {
+		expect(isNpmrcFile(name)).toBe(expected);
+	});
+
+	it.each(withToken)('refuses an app whose .npmrc holds %j, naming it', (content) => {
+		writeApp('apps/clock', { id: 'clock', name: 'Clock' });
+		fs.writeFileSync(path.join(ws, 'apps', 'clock', '.npmrc'), content);
+
+		expect(() => packAppSource(ws, 'apps/clock')).toThrow(refusal('apps/clock/.npmrc'));
+		const verify = verifyAppSource(ws, 'apps/clock');
+		expect(verify.ok).toBe(false);
+		expect(verify.checks).toContainEqual({ id: 'env-files', ok: false, note: refusal('apps/clock/.npmrc') });
+	});
+
+	it.each(withoutToken)('packs an .npmrc holding %j', (content) => {
+		writeApp('apps/clock', { id: 'clock', name: 'Clock' });
+		fs.writeFileSync(path.join(ws, 'apps', 'clock', '.npmrc'), content);
+
+		// package.json, clock.rrapp, .npmrc
+		expect(packAppSource(ws, 'apps/clock').fileCount).toBe(3);
+		expect(verifyAppSource(ws, 'apps/clock').checks.some((c) => c.id === 'env-files')).toBe(false);
+	});
+});
+
 describe('scanAppMarkers', () => {
 	it('keeps the shallowest binding per app id and skips non-apps', async () => {
 		const shallow = writeApp('apps/clock', { id: 'acme.clock', name: 'Clock' });
@@ -387,11 +425,7 @@ describe('scanAppMarkers', () => {
 		fs.writeFileSync(path.join(notApp, 'stray.rrapp'), '{}');
 		fs.writeFileSync(path.join(notApp, 'package.json'), '{"name":"plain"}');
 
-		const markers = [
-			path.join(ws, 'vendor/copy/apps/clock/clock.rrapp'),
-			path.join(notApp, 'stray.rrapp'),
-			path.join(shallow, 'clock.rrapp'),
-		];
+		const markers = [path.join(ws, 'vendor/copy/apps/clock/clock.rrapp'), path.join(notApp, 'stray.rrapp'), path.join(shallow, 'clock.rrapp')];
 		const apps = await scanAppMarkers(markers);
 
 		expect(apps).toHaveLength(1);

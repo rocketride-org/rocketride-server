@@ -44,7 +44,8 @@ canonical statement of them; keep the two in sync):
   server refuses larger uploads at receipt).
 - A ``.env`` file that survives the filtering (:func:`is_env_file`)
   refuses the whole pack, naming the file: an upload never carries one
-  (R456).
+  (R456). So does an ``.npmrc`` holding a registry credential
+  (:func:`npmrc_holds_token`, R469).
 """
 
 from __future__ import annotations
@@ -113,8 +114,23 @@ _ENV_FILE_PREFIXES = ('.env.', '.env-', '.env_', '.env~')
 # Whole names that are .env files without the `.env` stem's prefixes or suffix
 _ENV_FILE_NAMES = frozenset({'.env', '.envrc', '.flaskenv'})
 
+# A .env file's name without its leading dot, followed by one or more known mode suffixes (`env.local`,
+# `env.production`, `env.development.local`); `env.ts` and `env.example` are not (R469)
+_BARE_ENV_NAME = re.compile(
+    r'env(?:\.(?:local|dev|development|prod|production|stage|staging|test|testing|ci|qa|uat|preview|preprod))+'
+)
+
+# The name suffix of a JSON env file (`x.env.json`, `prod.env.json`) (R469)
+_ENV_JSON_SUFFIX = '.env.json'
+
 # Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins (R469)
 _CREDENTIALS_FILE_NAMES = frozenset({'.dev.vars', '.netrc'})
+
+# A registry credential in an `.npmrc`: an `_authToken`, `_auth` or `_password` key on any line, bare or
+# under a registry scope (`//registry.npmjs.org/:_authToken=...`), in any case, commented out or not (R469)
+_NPMRC_AUTH_LINE = re.compile(
+    rb'(?:^|[^A-Za-z0-9_])(?:_authtoken|_auth|_password)[ \t]*=', re.IGNORECASE | re.MULTILINE
+)
 
 # The conventionally secret-free templates a project commits beside its .env files
 _ENV_FILE_TEMPLATES = frozenset({'.env.example', '.env.sample', '.env.template'})
@@ -138,6 +154,9 @@ _ENV_SHORT_STEM = re.compile(r'env|flaske|(?:en|fl)[0-9a-f]{4}$')
 # Short-name stems of the credentials files: `NETRC~1` (`.netrc`), and `DEV~1.VAR` (`.dev.vars`) with its extension
 _NETRC_SHORT_STEM = re.compile(r'netrc|ne[0-9a-f]{4}$')
 _DEV_VARS_SHORT_STEM = re.compile(r'dev|de[0-9a-f]{4}')
+
+# Short-name stem of `.npmrc` (`NPMRC~1`), whose content check reads it by that name too (R469)
+_NPMRC_SHORT_STEM = re.compile(r'npmrc|np[0-9a-f]{4}$')
 
 
 def _is_env_short_name(segment: str) -> bool:
@@ -190,6 +209,8 @@ def _is_env_name(name: str) -> bool:
         name in _ENV_FILE_NAMES
         or name.startswith(_ENV_FILE_PREFIXES)
         or name.endswith('.env')
+        or name.endswith(_ENV_JSON_SUFFIX)
+        or _BARE_ENV_NAME.fullmatch(name) is not None
         or _is_env_short_name(name)
     )
 
@@ -202,7 +223,8 @@ def is_credentials_file(path: str) -> bool:
     dots and spaces dropped). :func:`is_env_file` refuses these too; this
     test only picks the wording, since neither is a ``.env`` file. A
     token-free ``.npmrc`` is legitimate registry config and is not refused
-    by name; a token-bearing one is a follow-up content check. Mirrors the
+    by name; a token-bearing one is refused by its content
+    (:func:`is_npmrc_file`, :func:`npmrc_holds_token`). Mirrors the
     TypeScript ``isCredentialsFile`` and the server's ``is_credentials_file``.
 
     Args:
@@ -213,6 +235,66 @@ def is_credentials_file(path: str) -> bool:
     """
     segments = _path_segments(path)
     return bool(segments) and any(_is_credentials_name(read) for read in segments[-1])
+
+
+def is_npmrc_file(path: str) -> bool:
+    """
+    Whether a path's file name is ``.npmrc``, the one file a pack is refused for by its content (R469).
+
+    Read as :func:`is_env_file` reads a name (any case, either reading of the
+    name, without leading whitespace or trailing dots and whitespace), and by
+    its 8.3 short name (``NPMRC~1``). The name alone refuses nothing: an
+    ``.npmrc`` is refused only when :func:`npmrc_holds_token` finds a
+    registry credential in it. Mirrors the TypeScript ``isNpmrcFile`` and the
+    server's ``is_npmrc_file``.
+
+    Args:
+        path: A file path, relative or absolute, with either separator.
+
+    Returns:
+        True when the file name is ``.npmrc``.
+    """
+    segments = _path_segments(path)
+    if not segments:
+        return False
+    for read in segments[-1]:
+        if read == '.npmrc':
+            return True
+        short = _SHORT_NAME.fullmatch(read)
+        if short is not None and short.group(2) is None and _NPMRC_SHORT_STEM.match(short.group(1)):
+            return True
+    return False
+
+
+def npmrc_holds_token(content: bytes) -> bool:
+    """
+    Whether an ``.npmrc``'s content holds a registry credential, which refuses the pack carrying it (R469).
+
+    A credential is an ``_authToken``, ``_auth`` or ``_password`` key on any
+    line, bare or under a registry scope
+    (``//registry.npmjs.org/:_authToken=...``), in any case, commented out or
+    not. An ``.npmrc`` without one is plain registry config and packs. The
+    bytes are read as they are (no decoding), as the server's door reads them.
+    Mirrors the TypeScript ``npmrcHoldsToken`` and the server's
+    ``npmrc_holds_token``.
+
+    Args:
+        content: The file's bytes.
+
+    Returns:
+        True when a line sets one of the credential keys.
+    """
+    return _NPMRC_AUTH_LINE.search(content) is not None
+
+
+def _token_npmrc(files: list[tuple[str, str]]) -> Optional[str]:
+    """The first packed ``.npmrc`` (zip path) holding a registry credential, or None; reads only ``.npmrc`` files."""
+    for zip_path, abs_path in files:
+        if is_npmrc_file(zip_path):
+            with open(abs_path, 'rb') as f:
+                if npmrc_holds_token(f.read()):
+                    return zip_path
+    return None
 
 
 def is_env_file(path: str) -> bool:
@@ -229,11 +311,14 @@ def is_env_file(path: str) -> bool:
     trailing dots and spaces (a Windows store drops them, so ``.env `` and
     ``.env.`` open ``.env``) and in any case. The name matches when it is
     ``.env``, ``.envrc`` or ``.flaskenv``, starts with ``.env.``, ``.env-``,
-    ``.env_`` or ``.env~``, or ends with ``.env`` (``prod.env``); any folder
-    segment named ``.env`` matches the whole path. The secret-free templates
-    ``.env.example``, ``.env.sample`` and ``.env.template`` are not env files
-    (outside a ``.env`` folder). ``.environment``, ``.envoy.yaml`` and
-    ``environment.ts`` are not env files either.
+    ``.env_`` or ``.env~``, ends with ``.env`` (``prod.env``) or ``.env.json``
+    (``x.env.json``), or is ``env.`` without the leading dot followed by known
+    mode suffixes (``env.local``, ``env.production``, ``env.development.local``;
+    R469); any folder segment named ``.env`` matches the whole path. The
+    secret-free templates ``.env.example``, ``.env.sample`` and
+    ``.env.template`` are not env files (outside a ``.env`` folder).
+    ``.environment``, ``.envoy.yaml``, ``environment.ts``, ``env.ts`` and
+    ``env.example`` are not env files either.
 
     Each segment is read twice (R464), each time without leading whitespace
     or trailing dots and whitespace: as written (a POSIX store, where a colon
@@ -247,8 +332,9 @@ def is_env_file(path: str) -> bool:
 
     The credentials files ``.dev.vars`` and ``.netrc`` are refused too (exact
     names, R469; :func:`is_credentials_file` words their refusal). A token-free
-    ``.npmrc`` is legitimate registry config and is not refused by name; a
-    token-bearing one is a follow-up content check.
+    ``.npmrc`` is legitimate registry config and is not refused by name; one
+    holding a registry credential refuses the pack by its content
+    (:func:`is_npmrc_file`, :func:`npmrc_holds_token`).
 
     Args:
         path: A file path, relative or absolute, with either separator.
@@ -287,6 +373,24 @@ def env_file_refusal(path: str) -> str:
         f'{path} is a .env file: uploads never include .env files. Remove it or add it to .gitignore. '
         'Credentials live in Agent Connections; public build-time settings do not come from .env files; '
         "put them in the app's own source (a config module)."
+    )
+
+
+def npmrc_token_refusal(path: str) -> str:
+    """
+    The refusal for a pack that would carry an ``.npmrc`` holding a registry credential (R469).
+
+    Worded as the server's deploy door words its own.
+
+    Args:
+        path: The packed path whose content ``npmrc_holds_token`` refuses.
+
+    Returns:
+        The message, naming the file.
+    """
+    return (
+        f'{path} holds a registry credential (_authToken, _auth or _password): uploads never include one. '
+        'Remove the line, or remove the file or add it to .gitignore. Credentials live in Agent Connections.'
     )
 
 
@@ -671,8 +775,11 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
         file_count = len(files)
         uncompressed = sum(os.path.getsize(abs_path) for _, abs_path in files)
         env_file = next((zip_path for zip_path, _ in files if is_env_file(zip_path)), None)
+        token_file = None if env_file is not None else _token_npmrc(files)
         if env_file is not None:
             add('env-files', False, env_file_refusal(env_file))
+        elif token_file is not None:
+            add('env-files', False, npmrc_token_refusal(token_file))
         if file_count == 0:
             add('pack', False, f'nothing to pack under "{app_root_rel or "."}" - empty or fully ignored')
         elif uncompressed > MAX_PACK_BYTES:
@@ -712,7 +819,8 @@ def pack_app_source(
     :param on_progress: Optional per-step narration (include checks,
         per-file adds, totals) for hosts that surface pack progress.
     :raises ValueError: on a missing folder, an invalid include entry, a
-        ``.env`` file in the packed tree, or a breached size cap.
+        ``.env`` file or a credential-bearing ``.npmrc`` in the packed tree,
+        or a breached size cap.
     """
     ws_abs, app_abs, app_root_rel = _resolve_app_root(workspace_root, app_root)
 
@@ -729,6 +837,13 @@ def pack_app_source(
         if on_progress:
             on_progress(f'pack ABORTED - {env_file} is a .env file')
         raise ValueError(env_file_refusal(env_file))
+    # step: refuse an .npmrc holding a registry credential (R469): only the
+    # .npmrc files are read here, and the server reads the same bytes again
+    token_file = _token_npmrc(files)
+    if token_file is not None:
+        if on_progress:
+            on_progress(f'pack ABORTED - {token_file} holds a registry credential')
+        raise ValueError(npmrc_token_refusal(token_file))
     if on_progress:
         extras = f', include={",".join(includes)}' if includes else ''
         on_progress(f'packing {len(files)} files (appRoot={app_root_rel or "."}{extras})')
