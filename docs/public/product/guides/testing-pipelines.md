@@ -38,20 +38,25 @@ from rocketride.schema import Question
 
 URI = os.environ.get('ROCKETRIDE_URI', 'ws://127.0.0.1:5565')
 APIKEY = os.environ.get('ROCKETRIDE_APIKEY', 'rr_local')
+RUN_ENGINE_TESTS = os.environ.get('RUN_ENGINE_TESTS') == '1'
 RUN_MODEL_TESTS = os.environ.get('RUN_MODEL_TESTS') == '1'
+
+# Fixed, so the connection you choose for llm_1 in Settings > Agent Connections
+# applies on every run: the choice is kept per project_id and node.
+PROJECT_ID = 'pipeline-tests-chat'
 
 
 def build_pipeline(model='claude-haiku-4-5'):
     """The pipeline under test: chat in, one LLM, answer out."""
     return {
-        'project_id': str(uuid.uuid4()),
+        'project_id': PROJECT_ID,
         'source': 'chat_1',
         'components': [
             {'id': 'chat_1', 'provider': 'chat', 'config': {}},
             {
                 'id': 'llm_1',
                 'provider': 'llm_anthropic',
-                'config': {'profile': model, model: {}},
+                'config': {'model': model},
                 'input': [{'lane': 'questions', 'from': 'chat_1'}],
             },
             {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'llm_1'}]},
@@ -74,15 +79,8 @@ def test_every_wire_points_at_a_real_node():
 def test_changing_the_model_is_one_change():
     diff = diff_pipes(load_pipe(build_pipeline('claude-haiku-4-5')), load_pipe(build_pipeline('claude-sonnet-4-5')))
     assert [(n.id, n.kind) for n in diff.node_changes] == [('llm_1', 'config')]
-    assert {(f.path, f.kind) for f in diff.node_changes[0].field_changes} == {
-        ('config.profile', 'changed'),
-        ('config.claude-haiku-4-5', 'removed'),
-        ('config.claude-sonnet-4-5', 'added'),
-    }
+    assert [(f.path, f.kind) for f in diff.node_changes[0].field_changes] == [('config.model', 'changed')]
     assert diff.edge_changes == []
-    assert (
-        build_pipeline('claude-haiku-4-5')['source'] == build_pipeline('claude-sonnet-4-5')['source']
-    )  # diff_pipes does not compare source
 
 
 # 3. Behavior: run the pipeline on an engine and assert on the answer.
@@ -126,6 +124,16 @@ ECHO = {
 }
 
 
+@pytest.mark.skipif(not RUN_ENGINE_TESTS, reason='RUN_ENGINE_TESTS not set')
+def test_engine_accepts_the_echo_pipeline():
+    async def check():
+        async with RocketRideClient(uri=URI, auth=APIKEY) as client:
+            return await client.validate(pipeline=ECHO)
+
+    assert asyncio.run(check())['errors'] == []
+
+
+@pytest.mark.skipif(not RUN_ENGINE_TESTS, reason='RUN_ENGINE_TESTS not set')
 def test_echo_pipeline_returns_the_text():
     async def run():
         async with RocketRideClient(uri=URI, auth=APIKEY) as client:
@@ -139,15 +147,38 @@ def test_echo_pipeline_returns_the_text():
     assert asyncio.run(run()) == 'hello'
 ```
 
-Run the two structure tests with no engine. For the others, start an engine (the
-VS Code extension runs one, or see [Run the engine in Docker](/operate/self-hosting/docker))
-and set `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`. The model tests need an
-Anthropic connection chosen for the model node in Settings > Agent Connections;
-set `RUN_MODEL_TESTS=1` to run them.
+The structure test and the diff test need no engine, so a plain
+`pytest -v test_pipelines.py` runs those two and skips the rest; it prints
+`2 passed, 4 skipped`.
 
-A run of this file against a local engine, with a small Claude model answering the
-two model questions, printed `5 passed`. With one wire pointed at a node that
-does not exist, the structure test fails and names it:
+For the engine tests, start an engine (the VS Code extension runs one, or see
+[Run the engine in Docker](/operate/self-hosting/docker)), set
+`ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`, and set `RUN_ENGINE_TESTS=1`.
+
+The model tests also need an Anthropic connection for `llm_1`. Set it up once:
+
+1. Validate the pipeline, so the engine records what its nodes need:
+
+   ```bash
+   python -c "import json, test_pipelines; json.dump(test_pipelines.build_pipeline(), open('chat.pipe', 'w'))"
+   rocketride validate chat.pipe
+   ```
+
+   The first validate reports that `llm_1` needs a connection and exits with
+   `1`. That is expected.
+2. In Settings > Agent Connections (in the VS Code extension or the RocketRide
+   web app connected to the same engine, including one running in Docker),
+   add an Anthropic connection and choose it for `llm_1` of this pipeline.
+3. Validate again; it now reports `valid`.
+4. Set `RUN_MODEL_TESTS=1` and run the file.
+
+The choice is kept for the pipeline's `project_id` and the node, which is why
+`build_pipeline()` uses a fixed `PROJECT_ID`. A new `project_id` on each run
+would never have a connection, and `llm_1` would fail with a missing
+credential.
+
+With one wire pointed at a node that does not exist, the structure test fails
+and names it:
 
 ```text
 AssertionError: response_1 reads from unknown node llm_typo
@@ -158,7 +189,7 @@ AssertionError: response_1 reads from unknown node llm_typo
 `rocketride diff` compares two versions of a `.pipe` file and ignores canvas
 positions, so a review sees only what changed in behavior. It needs no engine
 and exits with `1` when it finds a semantic change, so it works as a CI gate. It
-does not compare the top-level `source` key, so check that separately, as test 2
+does not compare the top-level `source` key, so check that separately, as test 1
 does:
 
 ```bash
@@ -170,9 +201,7 @@ Pipeline diff: 1 node changed
 
 Config
   llm_1
-    - config.claude-haiku-4-5 = {}
-    + config.claude-sonnet-4-5 = {}
-    ~ config.profile: claude-haiku-4-5 -> claude-sonnet-4-5
+    ~ config.model: claude-haiku-4-5 -> claude-sonnet-4-5
 ```
 
 The same engine is importable as `rocketride.pipediff` (used in test 2 above).
@@ -197,7 +226,7 @@ given shape (valid JSON with the keys you need). Use short questions with one
 checkable answer, a small model, and short outputs, so the tests stay cheap.
 
 A pipeline with no model in it (parse, chunk, filter, route) is deterministic,
-and an exact assertion is fine, as in test 4.
+and an exact assertion is fine, as in the echo test.
 
 Keep the behavior tests in their own file, or select them with `-k`, and run
 them in a separate CI job from the tests that need nothing.
@@ -212,7 +241,8 @@ Node logic is Python, so it can be unit-tested directly. Nodes also have a
 
 Start with the earliest node whose output is wrong or empty, because errors
 downstream are usually consequences. Re-run with `pipelineTraceLevel='full'`
-to read each node's output (text is cut at 2,000 characters; audio, image and video
+(terminate the earlier run first, or `use()` returns its live control at the old
+level; the result's `reused` must be false) to read each node's output (text is cut at 2,000 characters; audio, image and video
 show only type and size, classifications only a count); `summary` only shows
 sizes. See [Debug a pipeline](/guides/debugging) and
 [Observability](/guides/observability).
