@@ -1335,6 +1335,67 @@ async def test_a_release_for_a_slot_the_engine_reaped_and_gave_to_another_reques
     assert control.open_pipes[other_slot] == [kept]
 
 
+async def _a_session_ends_on_an_engine_that_never_answers(monkeypatch, timeout: float):
+    """Deauth one connection whose engine takes every frame and never answers; (the connection, its log, its slot)."""
+    from ai.modules.task.commands import cmd_data
+
+    ts = _server()
+    control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
+
+    async def hung(self, request):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(TaskEngine, '_send_data', hung)
+    monkeypatch.setattr(cmd_data, 'CONST_DATA_SHUTDOWN_TIMEOUT', timeout)
+    logged: List[str] = []
+    monkeypatch.setattr(mine, 'debug_message', logged.append)
+    await TaskConn.on_receive(mine, {'type': 'request', 'command': 'deauth', 'seq': 9, 'arguments': {}})
+    assert mine._authenticated is False
+    return mine, logged, my_slot
+
+
+@pytest.mark.asyncio
+async def test_a_release_whose_engine_never_answers_gives_up_each_frame_in_its_bound_and_ends(
+    catalog, engines, engine_log, session_end, monkeypatch
+):
+    """The data client has no timeout of its own: each frame is bounded, so a hung engine (a node's close hook that
+    never returns) holds neither the release nor its record past the bound. Both frames are given up, logged as such,
+    and no release is left.
+    """
+    from ai.modules.task.commands import cmd_data
+
+    mine, logged, my_slot = await _a_session_ends_on_an_engine_that_never_answers(monkeypatch, 0.05)
+    await asyncio.wait_for(_engine_releases(), 5)
+
+    assert cmd_data._ENGINE_RELEASES == set()
+    released = [line for line in logged if f'Pipe {my_slot}, whose session ended' in line]
+    assert released == [
+        f'Pipe {my_slot}, whose session ended: the engine did not answer its cancel within 0.05s',
+        f'Pipe {my_slot}, whose session ended: the engine did not answer its close within 0.05s',
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_release_still_waiting_when_the_server_stops_ends_cancelled_and_is_forgotten(
+    catalog, engines, engine_log, session_end, monkeypatch
+):
+    """The server's loop ending cancels what is still pending: the release does not swallow the cancel, ends
+    cancelled (nothing is left pending to be destroyed), and leaves no release behind.
+    """
+    from ai.modules.task.commands import cmd_data
+
+    await _a_session_ends_on_an_engine_that_never_answers(monkeypatch, 3600)
+    pending = list(cmd_data._ENGINE_RELEASES)
+    assert len(pending) == 1
+    await asyncio.sleep(0)
+
+    pending[0].cancel()
+    outcome = await asyncio.gather(*pending, return_exceptions=True)
+
+    assert isinstance(outcome[0], asyncio.CancelledError) and pending[0].cancelled()
+    assert cmd_data._ENGINE_RELEASES == set()
+
+
 @pytest.mark.asyncio
 async def test_an_open_answered_while_the_session_ends_is_closed_once_the_next_person_is_in(
     catalog, engines, engine_log, session_end, monkeypatch
