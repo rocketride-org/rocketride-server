@@ -220,6 +220,8 @@ HOST_ONLY_ENV_NAMES = frozenset(
         'TIKTOKEN_CACHE_DIR',
         'NLTK_DATA',
         'EASYOCR_MODULE_PATH',
+        # EasyOCR's fallback name for its folder, which an operator's opt-in passes (task_home.model_cache_env)
+        'MODULE_PATH',
         'DOCTR_CACHE_DIR',
         # torch's debug and log output, the CUDA toolkit (torch looks for it at CUDA_HOME, then
         # CUDA_PATH) and the CUDA JIT cache

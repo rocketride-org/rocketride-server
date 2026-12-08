@@ -1551,6 +1551,7 @@ def test_parse_size_and_percent_reject_junk():
         'APPDATA',
         'LOCALAPPDATA',
         'EASYOCR_MODULE_PATH',
+        'MODULE_PATH',
         'DOCTR_CACHE_DIR',
         'PIP_CACHE_DIR',
         # Windows system and shared folders
