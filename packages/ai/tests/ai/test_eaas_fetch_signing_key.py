@@ -111,6 +111,7 @@ def test_store_url_expands_before_the_scheme_is_read(monkeypatch, warned, env, r
         {'RR_STORE_URL': ''},  # empty: refused at boot, as Store.create refuses it
         {'RR_STORE_URL': '/srv/secret-path'},  # no scheme
         {'RR_STORE_URL': 'ftp://user:secret@host/x'},  # no backend serves it
+        {'RR_STORE_URL': 'FILESYSTEM:///srv/secret-path'},  # a scheme the filesystem backend refuses as written
         {'RR_STORE_URL': '${UNSET_PLACEHOLDER_FOR_TEST}:///x'},  # unresolved placeholder
         {'RR_STORE_URL': None, 'STORE_URL': 'filesystem:///legacy-secret-path'},  # only the retired name
     ],

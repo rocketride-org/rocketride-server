@@ -947,8 +947,14 @@ class Store:
             EnvironmentError: If only the LEGACY ``STORE_URL`` is set.
             ValueError: If the URL has no scheme or no backend serves it.
         """
-        scheme = Store._parse_scheme(Store._resolve_url(url))
+        resolved = Store._resolve_url(url)
+        scheme = Store._parse_scheme(resolved)
         Store._require_known_scheme(scheme)
+        # The filesystem backend matches its scheme as written (FilesystemStore
+        # refuses FILESYSTEM://), so a check that passes here must not let it
+        # fail on first use. The message names no part of the URL.
+        if scheme == 'filesystem' and not resolved.startswith('filesystem://'):
+            raise ValueError('Invalid storage URL: write the filesystem scheme in lower case')
         return scheme
 
     @staticmethod

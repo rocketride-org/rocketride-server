@@ -52,14 +52,16 @@ reads.
 On the default filesystem store, the engine signs the download and streaming
 links it hands out (`/task/fetch` URLs) with `RR_SIGNING_KEY`:
 
-- Without the variable, the engine signs with a random key it makes at
-  startup. Links keep working until the engine restarts, then stop.
+- Without the variable, or with it empty, the engine signs with a random key
+  it makes at startup. A link works until it expires (at most an hour) or
+  the engine restarts, whichever comes first.
 - To keep links working across restarts, set a random value of at least
   32 bytes, for example
   `python -c "import secrets; print(secrets.token_urlsafe(32))"`. Store it the
   way you store provider credentials.
-- A value that is shorter, blank or not valid UTF-8 stops the engine at
-  startup with an error that names the variable.
+- A value that is shorter, only spaces or not valid UTF-8 stops the engine
+  at startup with an error that names the variable. A set key does not make
+  a link last longer than its expiry.
 - S3 and Azure stores with credentials presign their own links and do not use
   it.
 - Pipeline tasks never receive it.
