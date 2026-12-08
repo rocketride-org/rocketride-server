@@ -26,6 +26,7 @@ import json as jsonlib
 
 import httpx
 import pytest
+import requests
 
 import ai.common.utils.http_retry as hr
 from ai.common.utils import get_with_retry, post_with_retry
@@ -561,8 +562,10 @@ def test_without_a_client_requests_is_sent_exactly_what_it_always_was(monkeypatc
         sent.append((url, kwargs))
         return _Ok()
 
-    monkeypatch.setattr(hr.requests, 'post', fake)
-    monkeypatch.setattr(hr.requests, 'get', fake)
+    # The helper sends on a session of its own when no client is passed, so the stand-in belongs
+    # on the class's methods; the bound session is dropped so `fake` keeps its signature
+    monkeypatch.setattr(requests.Session, 'post', lambda _self, *a, **k: fake(*a, **k))
+    monkeypatch.setattr(requests.Session, 'get', lambda _self, *a, **k: fake(*a, **k))
     post_with_retry('https://api.example.com/search', headers={'h': '1'}, json={'q': 1}, base_delay=0)
     get_with_retry('https://api.example.com/status', headers={'h': '1'}, params={'p': 2}, timeout=7, base_delay=0)
 
