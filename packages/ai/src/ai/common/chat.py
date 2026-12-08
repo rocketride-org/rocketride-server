@@ -23,6 +23,7 @@ ONE object built from the environment and binds the call's values onto it per
 request (``ChatBase.bound_llm``).
 """
 
+import re
 import ssl
 import time
 import json
@@ -163,6 +164,16 @@ def _stop_kwargs() -> dict:
     """
     stop = STOP_SEQUENCES_VAR.get()
     return {'stop': stop} if stop else {}
+
+
+#: 401 or 403 where a status is actually being reported: after "error code", "status",
+#: "status code", "http", "http status" or "code", with an optional separator, and as a WHOLE
+#: number. The lookarounds are the point: "port 4010" and "timed out after 4031 ms" contain the
+#: digits and are transient, and a refusal to retry them would be a worse defect than the one
+#: this check is for.
+_STATUS_REFUSAL = re.compile(
+    r'(?:error\s*code|status(?:\s*code)?|http(?:\s*status)?|code)\s*[:=]?\s*[\(\[]?(?<![0-9])(?:401|403)(?![0-9])'
+)
 
 
 class ChatBase:
@@ -589,9 +600,21 @@ class ChatBase:
         #
         # Deliberately narrow: only the verdicts where retrying re-sends a credential are moved
         # ahead. The rest of the order below is untouched, so no other verdict changes.
+        # The status is read as a STATUS, from the exception where it carries one. Reading '401'
+        # as a substring of the message was wrong in the other direction: a connection reset on
+        # port 4010, "timed out after 4031 ms", or a 503 whose body quotes a request id with 401
+        # in it all contain those digits, and every one of them is transient. Before this check
+        # existed the retryable words won those cases, and a substring test took that away.
+        for attribute in ('status_code', 'code'):
+            value = getattr(error, attribute, None)
+            if isinstance(value, int) and value in (401, 403):
+                return False
+        response_status = getattr(getattr(error, 'response', None), 'status_code', None)
+        if isinstance(response_status, int) and response_status in (401, 403):
+            return False
+
+        # The worded refusals are unambiguous, so they are read as they were
         credential_refusals = [
-            '401',
-            '403',
             'unauthorized',
             'forbidden',
             'authentication',
@@ -601,6 +624,12 @@ class ChatBase:
             'access denied',
         ]
         if any(pattern in error_str for pattern in credential_refusals):
+            return False
+
+        # And in the text, only in a status POSITION and only as a whole number: "error code:
+        # 401", "status 403", "HTTP 401". Never as digits that happen to sit inside another
+        # number, which is what the four examples above are.
+        if _STATUS_REFUSAL.search(error_str):
             return False
 
         # Network-related errors (typically retryable)

@@ -20,6 +20,7 @@ pattern runs, and runs in linear time; every chat's failure warning
 (``ChatBase._with_retries``) goes through it too.
 """
 
+import types
 import re
 import time
 
@@ -576,3 +577,49 @@ def test_a_transient_failure_is_still_attempted_more_than_once():
         chat._with_retries(call)
 
     assert len(sent) == CONST_CHAT_MAX_RETRIES, f'a transient error was attempted {len(sent)} times'
+
+
+def test_digits_that_merely_contain_401_or_403_are_still_retryable():
+    """A status is matched as a status, never as digits sitting inside another number.
+
+    The first version of this check read '401' and '403' as substrings of the message, which made
+    every one of these non-retryable -- a transient failure that had been retried before, and
+    would no longer be. The verdict has to come from a status in a status position, or from the
+    exception's own status attribute, not from four characters appearing anywhere in the text.
+    """
+    chat = _chat()
+
+    assert chat.is_retryable_error(Exception('Connection reset by peer on port 4010')) is True
+    assert chat.is_retryable_error(Exception('Request timed out after 4031 ms')) is True
+    assert chat.is_retryable_error(Exception('503 Service Unavailable (request id req_401abc)')) is True
+    assert chat.is_retryable_error(Exception('502 Bad Gateway from upstream 10.4.0.3 after 4030 ms')) is True
+
+
+def test_a_status_in_a_status_position_is_a_refusal():
+    """The spellings a provider actually uses, each as a whole number after a status word."""
+    chat = _chat()
+
+    for message in ('Error code: 401 - bad key', 'status 403', 'HTTP 401 returned', 'status code: 403'):
+        assert chat.is_retryable_error(Exception(message)) is False, message
+
+
+def test_the_exceptions_own_status_decides_when_it_carries_one():
+    """An SDK error object says 401 in a field; the text need not say it at all."""
+    chat = _chat()
+
+    class _WithStatus(Exception):
+        status_code = 401
+
+    class _WithResponse(Exception):
+        def __init__(self):
+            super().__init__('the provider refused')
+            self.response = types.SimpleNamespace(status_code=403)
+
+    assert chat.is_retryable_error(_WithStatus('refused')) is False
+    assert chat.is_retryable_error(_WithResponse()) is False
+
+    # The control: the same shapes with a transient status are still retried
+    class _Transient(Exception):
+        status_code = 503
+
+    assert chat.is_retryable_error(_Transient('overloaded')) is True
