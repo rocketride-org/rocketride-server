@@ -44,6 +44,8 @@ import asyncio
 import os
 import shutil
 import stat
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -716,6 +718,143 @@ def test_a_junction_inside_the_home_is_removed_as_the_link_and_its_target_is_unt
     assert (target / 'keep.txt').read_text() == 'keep'
     # Its read-only attribute was not cleared through the junction
     assert not os.access(target / 'keep.txt', os.W_OK)
+
+
+# ---------------------------------------------------------------------------
+# The start-up sweep: the homes a previous server left behind
+# ---------------------------------------------------------------------------
+
+#: A pid the sweep's tests treat as a server that is gone (``psutil.pid_exists`` is patched per test)
+_GONE_PID = 4_000_001
+_DAY = 24 * 3600
+
+
+def _left_home(root, name, *, age, deep_age=None):
+    """
+    A launch home a previous server left: a file two folders down, every entry last changed ``age`` seconds ago.
+
+    Args:
+        root: The folder it is made in.
+        name: Its folder name.
+        age: How long ago everything in it changed.
+        deep_age: When given, how long ago the file deep inside changed instead (the folders keep ``age``).
+
+    Returns:
+        Its path.
+    """
+    home = os.path.join(str(root), name)
+    deep = os.path.join(home, '.cache', 'deep')
+    os.makedirs(deep)
+    with open(os.path.join(deep, 'file.bin'), 'wb') as handle:
+        handle.write(b'x')
+    now = time.time()
+    for folder, _, names in os.walk(home, topdown=False):
+        for entry in names:
+            path = os.path.join(folder, entry)
+            when = now - (deep_age if deep_age is not None else age)
+            os.utime(path, (when, when))
+        os.utime(folder, (now - age, now - age))
+    return home
+
+
+@pytest.fixture
+def servers_gone(monkeypatch):
+    """Every pid but this process's reads as no running process, unless a test says otherwise."""
+    import psutil
+
+    running = set()
+    monkeypatch.setattr(psutil, 'pid_exists', lambda pid: pid in running)
+    return running
+
+
+def test_the_sweep_removes_an_old_home_whose_server_is_gone(homes_root, servers_gone):
+    """A day old by everything in it, its server's pid not running: removed, and named in the result."""
+    home = _left_home(homes_root, f'task-home-t1-{_GONE_PID}-abcd1234', age=2 * _DAY)
+
+    assert task_home.sweep_stale_task_homes(str(homes_root)) == [home]
+    assert not os.path.lexists(home)
+
+
+@pytest.mark.parametrize(
+    'case',
+    ['recent', 'changed deep inside lately', 'its server still runs', 'this server', 'not a launch home'],
+)
+def test_the_sweep_keeps_what_may_still_be_in_use_or_is_not_a_launch_home(homes_root, servers_gone, case):
+    """Recent by any entry in it, a running server's (this one's included), or another name: kept."""
+    pid = os.getpid() if case == 'this server' else _GONE_PID
+    name = f'task-home-t1-{pid}-abcd1234' if case != 'not a launch home' else f'app-build-{_GONE_PID}-x'
+    if case == 'its server still runs':
+        servers_gone.add(_GONE_PID)
+    home = _left_home(
+        homes_root,
+        name,
+        age=60 if case == 'recent' else 2 * _DAY,
+        deep_age=60 if case == 'changed deep inside lately' else None,
+    )
+
+    assert task_home.sweep_stale_task_homes(str(homes_root)) == []
+    assert os.path.isfile(os.path.join(home, '.cache', 'deep', 'file.bin'))
+
+
+def test_the_sweep_removes_an_old_home_whose_name_carries_no_pid(homes_root, servers_gone):
+    """A name without a server's pid has no server to wait for: removed once old."""
+    home = _left_home(homes_root, 'task-home-t1-abcd1234', age=2 * _DAY)
+
+    assert task_home.sweep_stale_task_homes(str(homes_root)) == [home]
+
+
+@_POSIX_ONLY
+def test_the_sweep_never_follows_a_link(tmp_path, homes_root, servers_gone):
+    """A link named as a launch home is left, and a link inside an old home goes as the link: neither target is touched."""
+    target = tmp_path / 'elsewhere'
+    target.mkdir()
+    (target / 'keep.txt').write_text('keep')
+    named = os.path.join(str(homes_root), f'task-home-t2-{_GONE_PID}-linklink')
+    os.symlink(str(target), named)
+    home = _left_home(homes_root, f'task-home-t1-{_GONE_PID}-abcd1234', age=2 * _DAY)
+    inner = os.path.join(home, 'link')
+    os.symlink(str(target), inner)
+    old = time.time() - 2 * _DAY
+    os.utime(inner, (old, old), follow_symlinks=False)
+    os.utime(home, (old, old))
+
+    assert task_home.sweep_stale_task_homes(str(homes_root)) == [home]
+    assert os.path.islink(named)
+    assert (target / 'keep.txt').read_text() == 'keep'
+
+
+def test_the_sweep_never_raises_and_logs_what_it_could_not_remove(monkeypatch, homes_root, servers_gone):
+    """A home whose removal fails is logged and left; an unreadable root is logged; neither raises."""
+    home = _left_home(homes_root, f'task-home-t1-{_GONE_PID}-abcd1234', age=2 * _DAY)
+    logged = []
+    monkeypatch.setattr(task_home, 'warning', logged.append)
+    monkeypatch.setattr(task_home, 'remove_task_home', lambda path: False)
+
+    assert task_home.sweep_stale_task_homes(str(homes_root)) == []
+    assert os.path.isdir(home)
+
+    assert task_home.sweep_stale_task_homes(str(homes_root / 'missing')) == []
+    assert any('could not be read' in line for line in logged)
+
+
+def test_a_launch_home_carries_its_servers_pid(homes_root):
+    """The name the sweep reads the server from: task-home-<task id>-<pid>-<random>."""
+    home = make_task_home('task-x')
+
+    assert os.path.basename(home).startswith(f'task-home-task-x-{os.getpid()}-')
+    assert task_home._owner_pid(os.path.basename(home)) == os.getpid()
+
+
+def test_the_sweep_runs_once_on_a_daemon_thread_of_its_own(monkeypatch):
+    """The server's start does not wait on it."""
+    calls = []
+    monkeypatch.setattr(task_home, 'sweep_stale_task_homes', lambda: calls.append(threading.current_thread()))
+
+    thread = task_home.start_task_home_sweep()
+    thread.join(timeout=5)
+
+    assert thread.daemon and thread.name == 'rr-task-home-sweep'
+    assert calls == [thread]
 
 
 def test_a_failed_removal_is_logged_and_never_raises(monkeypatch, homes_root):

@@ -36,8 +36,10 @@ home names at it (``task_home_env``), and the launch's end removes it
 
 The folder sits beside the launch's task file, under the system temp folder
 the server already writes each task file to (``launcher.subprocess.write_task_file``),
-named ``task-home-<task id>-<random>``; ``mkdtemp`` makes it owner-only on
-POSIX. The environment keeps a task from being TOLD where the operator's home
+named ``task-home-<task id>-<server pid>-<random>``; ``mkdtemp`` makes it
+owner-only on POSIX. A home whose removal failed, or one a killed server
+left, is removed by the next server's start-up sweep once it is a day old and
+its server is gone (``sweep_stale_task_homes``). The environment keeps a task from being TOLD where the operator's home
 is, but for the model caches below; it does not keep it from looking: a process
 running as the same account can still open the home by its path. That is the
 ops half of keeping a task out of that home (the service account's own
@@ -65,7 +67,9 @@ import shutil
 import stat
 import sys
 import tempfile
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple
+import threading
+import time
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from rocketlib import warning
 
@@ -82,8 +86,17 @@ CONST_TASK_HOME_NAMES = frozenset({'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH
 #: XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_CACHE_HOME and XDG_STATE_HOME take their place.
 CONST_TASK_HOME_PREFIXES = ('XDG_',)
 
-#: The start of a launch home's folder name: ``task-home-<task id>-<random>``, beside the task file's ``task-<task id>-``
+#: The start of a launch home's folder name: ``task-home-<task id>-<server pid>-<random>``, beside the task file's
+#: ``task-<task id>-``. The server's pid lets the start-up sweep tell a live server's home from a leftover
 CONST_TASK_HOME_PREFIX = 'task-home-'
+
+#: How old a launch home must be, by the newest change anywhere in it, before the start-up sweep removes it
+#: (``sweep_stale_task_homes``): a day, as the app builder's scratch sweep. A launch home a live server still uses is
+#: skipped whatever its age when its server's pid is running
+CONST_TASK_HOME_STALE_SECONDS = 24 * 3600
+
+#: How many entries the sweep reads in one home to find its newest change; a home with more counts as recent
+_SWEEP_ENTRY_LIMIT = 100_000
 
 #: The XDG base directories a launch gets, at the folders the XDG specification defaults them to under the home,
 #: so a program that reads ``~/.cache`` without asking XDG_CACHE_HOME lands in the same folder as one that asks
@@ -205,7 +218,7 @@ def make_task_home(task_id: str, *, windows: Optional[bool] = None) -> str:
     Raises:
         OSError: If the folder or one inside it cannot be made; what was made is removed first.
     """
-    home = tempfile.mkdtemp(prefix=f'{CONST_TASK_HOME_PREFIX}{task_id}-', dir=task_home_root())
+    home = tempfile.mkdtemp(prefix=f'{CONST_TASK_HOME_PREFIX}{task_id}-{os.getpid()}-', dir=task_home_root())
     folders = _TASK_HOME_XDG + (_TASK_HOME_WINDOWS if _is_windows(windows) else ())
     try:
         for _, parts in folders:
@@ -445,7 +458,9 @@ def remove_task_home(home: str) -> bool:
     descending through a link (``_open_up_tree``), and a removal a permission
     still refuses is retried once (``_retry_removal``); no chmod ever goes
     through a link. A folder that is already gone counts as removed. A
-    failure is logged, naming the folder, and the folder left.
+    failure is logged, naming the folder, and the folder left (the next
+    server's start-up sweep, ``sweep_stale_task_homes``, tries again once it
+    is old).
 
     Args:
         home: The folder ``make_task_home`` made.
@@ -476,3 +491,157 @@ def remove_task_home(home: str) -> bool:
     except Exception as error:
         warning(f'The launch home {home} could not be removed ({type(error).__name__}: {error}); it is left behind')
         return False
+
+
+# ==== The start-up sweep ==========================================================
+
+
+def _owner_pid(name: str) -> Optional[int]:
+    """
+    The pid of the server that made a launch home, read from its name (``task-home-<task id>-<pid>-<random>``).
+
+    Args:
+        name: The folder's name.
+
+    Returns:
+        The pid, or None when the name carries none.
+    """
+    parts = name.rsplit('-', 2)
+    return int(parts[1]) if len(parts) == 3 and parts[1].isdigit() else None
+
+
+def _server_running(pid: Optional[int]) -> bool:
+    """
+    Whether the server that made a launch home may still be using it.
+
+    Args:
+        pid: Its pid (``_owner_pid``), or None.
+
+    Returns:
+        True for this process and for a running process of that pid (a pid
+        reused by another process reads as running, which only keeps the home
+        longer); False when the name carries no pid or no such process runs.
+    """
+    if pid is None:
+        return False
+    if pid == os.getpid():
+        return True
+    try:
+        import psutil
+
+        return psutil.pid_exists(pid)
+    except Exception:
+        return True
+
+
+def _newest_change(home: str) -> float:
+    """
+    When anything in a launch home last changed: the newest mtime of the folder and every entry under it.
+
+    A folder's own mtime changes only when an entry directly in it is added,
+    removed or renamed, so a home whose task writes only deep inside it would
+    look old by its top folder alone; every entry is read instead, on
+    ``lstat`` results, never through a link. A home with more entries than
+    ``_SWEEP_ENTRY_LIMIT`` counts as changed now, so it is kept.
+
+    Args:
+        home: The launch home, a real folder.
+
+    Returns:
+        The newest mtime, in seconds since the epoch.
+
+    Raises:
+        OSError: If the home itself cannot be read.
+    """
+    newest = os.lstat(home).st_mtime
+    pending = [home]
+    seen = 0
+    while pending:
+        folder = pending.pop()
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > _SWEEP_ENTRY_LIMIT:
+                        return float('inf')
+                    try:
+                        status = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    newest = max(newest, status.st_mtime)
+                    if stat.S_ISDIR(status.st_mode) and not _is_link_status(status):
+                        pending.append(entry.path)
+        except OSError:
+            continue
+    return newest
+
+
+def sweep_stale_task_homes(
+    root: Optional[str] = None, *, max_age: float = CONST_TASK_HOME_STALE_SECONDS, now: Optional[float] = None
+) -> List[str]:
+    """
+    Remove the launch homes a previous server left behind; never raises.
+
+    A home is left when its server was killed before the launch ended, or when
+    its removal failed (on Windows, a file a process that outlived the task
+    still holds open: the runtime ends only the task's own process). Only the
+    root launch homes are made under (``task_home_root``) is read, and in it
+    only real folders whose name starts with ``CONST_TASK_HOME_PREFIX``; a
+    link of that name is no home of this server's and is left, and on POSIX
+    so is a folder another account owns. Such a folder is removed when its
+    server is gone (``_server_running``) AND nothing in it has changed for
+    ``max_age`` (``_newest_change``), by ``remove_task_home``, which never
+    descends through a link. Each removal, and each failure, is logged.
+
+    Args:
+        root: The folder to sweep (default: ``task_home_root()``).
+        max_age: How long, in seconds, a home must be unchanged.
+        now: The time to measure age from (default: now).
+
+    Returns:
+        The homes removed.
+    """
+    root = task_home_root() if root is None else root
+    now = time.time() if now is None else now
+    removed: List[str] = []
+    try:
+        with os.scandir(root) as listing:
+            candidates = [entry for entry in listing if entry.name.startswith(CONST_TASK_HOME_PREFIX)]
+    except OSError as error:
+        warning(f'The launch homes under {root} could not be read for the start-up sweep ({type(error).__name__})')
+        return removed
+
+    for entry in candidates:
+        try:
+            # Step 1: a real folder of this account's, never a link of that name
+            status = entry.stat(follow_symlinks=False)
+            if not stat.S_ISDIR(status.st_mode) or _is_link_status(status):
+                continue
+            if hasattr(os, 'getuid') and status.st_uid != os.getuid():
+                continue
+
+            # Step 2: its server gone, and nothing in it changed for max_age
+            if _server_running(_owner_pid(entry.name)):
+                continue
+            if now - _newest_change(entry.path) < max_age:
+                continue
+
+            # Step 3: removed as any launch home is
+            if remove_task_home(entry.path):
+                removed.append(entry.path)
+                warning(f'Removed the launch home {entry.path}, which a previous server left behind')
+        except Exception as error:
+            warning(f'The launch home {entry.path} was not swept ({type(error).__name__}: {error})')
+    return removed
+
+
+def start_task_home_sweep() -> threading.Thread:
+    """
+    Run ``sweep_stale_task_homes`` once, on a daemon thread of its own, so the server's start never waits on it.
+
+    Returns:
+        The thread, started.
+    """
+    thread = threading.Thread(target=sweep_stale_task_homes, name='rr-task-home-sweep', daemon=True)
+    thread.start()
+    return thread
