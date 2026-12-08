@@ -1553,6 +1553,76 @@ def test_parse_size_and_percent_reject_junk():
         'EASYOCR_MODULE_PATH',
         'DOCTR_CACHE_DIR',
         'PIP_CACHE_DIR',
+        # Windows system and shared folders
+        'PROGRAMDATA',
+        'PROGRAMFILES',
+        'PROGRAMFILES(X86)',
+        'PROGRAMW6432',
+        'COMMONPROGRAMFILES',
+        'COMMONPROGRAMFILES(X86)',
+        'COMMONPROGRAMW6432',
+        'ALLUSERSPROFILE',
+        'PUBLIC',
+        # Python's own folders and files
+        'PYTHONSTARTUP',
+        'PYTHONUSERBASE',
+        'PYTHONPYCACHEPREFIX',
+        'PYTHONEXECUTABLE',
+        'PYTHON_HISTORY',
+        'PYTHONDUMPREFSFILE',
+        'PYTHON_EGG_CACHE',
+        # uv's folders and files
+        'UV_CONFIG_FILE',
+        'UV_ENV_FILE',
+        'UV_CREDENTIALS_DIR',
+        'UV_INSTALL_DIR',
+        'UV_UNMANAGED_INSTALL',
+        'UV_PROJECT',
+        'UV_PROJECT_ENVIRONMENT',
+        'UV_WORKING_DIR',
+        'UV_WORKING_DIRECTORY',
+        'UV_PYTHON_BIN_DIR',
+        'UV_PYTHON_CACHE_DIR',
+        'UV_PYTHON_INSTALL_DIR',
+        'UV_PYTHON_SEARCH_PATH',
+        'UV_TOOL_BIN_DIR',
+        'UV_TOOL_DIR',
+        # pip's folders and files, by each of an option's names
+        'PIP_CONFIG_FILE',
+        'PIP_CERT',
+        'PIP_CLIENT_CERT',
+        'PIP_LOG',
+        'PIP_LOG_FILE',
+        'PIP_LOCAL_LOG',
+        'PIP_PYTHON',
+        'PIP_TARGET',
+        'PIP_PREFIX',
+        'PIP_ROOT',
+        'PIP_SRC',
+        'PIP_SOURCE',
+        'PIP_SOURCE_DIR',
+        'PIP_SOURCE_DIRECTORY',
+        'PIP_DEST',
+        'PIP_DESTINATION_DIR',
+        'PIP_DESTINATION_DIRECTORY',
+        'PIP_WHEEL_DIR',
+        'PIP_PATH',
+        # The engine's crash-reporting overrides
+        'ROCKETRIDE_CRASHPAD_HANDLER',
+        'ROCKETRIDE_CRASHDB_DIR',
+        # datasets' folders, torch's debug and log output, the CUDA toolkit and its JIT cache
+        'HF_DATASETS_DOWNLOADED_DATASETS_PATH',
+        'HF_DATASETS_EXTRACTED_DATASETS_PATH',
+        'TORCH_COMPILE_DEBUG_DIR',
+        'TORCH_LOGS_OUT',
+        'TORCH_TRACE',
+        'TORCH_DTRACE',
+        'TORCH_NCCL_DEBUG_INFO_TEMP_FILE',
+        'TORCH_NCCL_DEBUG_INFO_PIPE_FILE',
+        'CUDA_HOME',
+        'CUDA_PATH',
+        'CUDA_PATH_V12_4',
+        'CUDA_CACHE_PATH',
     ],
 )
 def test_host_only_names(name):
@@ -1574,7 +1644,26 @@ def test_no_home_or_model_cache_name_reaches_a_container():
     assert [name for name in _LAUNCH_HOME_NAMES if not is_host_only(name)] == []
 
 
-@pytest.mark.parametrize('name', ['LANG', 'OPENAI_API_KEY', 'ROCKETRIDE_DB_DSNS', 'AWS_REGION', 'HTTP_PROXY'])
+@pytest.mark.parametrize(
+    'name',
+    [
+        'LANG',
+        'OPENAI_API_KEY',
+        'ROCKETRIDE_DB_DSNS',
+        'AWS_REGION',
+        'HTTP_PROXY',
+        'CUDA_VISIBLE_DEVICES',
+        # What the engine sets in every task's environment
+        'PYTHON_DOTENV_DISABLED',
+        'HF_HUB_DISABLE_IMPLICIT_TOKEN',
+        # A value that may be a URL, which works in a container too
+        'PIP_INDEX_URL',
+        'PIP_FIND_LINKS',
+        'PIP_CONSTRAINT',
+        'UV_FIND_LINKS',
+        'UV_CONSTRAINT',
+    ],
+)
 def test_task_names_pass(name):
     """Variables a task needs reach its container."""
     assert not is_host_only(name)

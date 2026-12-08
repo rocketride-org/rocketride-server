@@ -104,13 +104,27 @@ rewritten in its single-host URL form only
 A task container gets the variables a child process would get (see
 [Security](/operate/security)), except the ones that describe the engine's
 host: `PATH`, the home names (`HOME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`,
-`APPDATA`, `LOCALAPPDATA`, `XDG_*`), temporary and certificate paths,
-`UV_CACHE_DIR` and `PIP_CACHE_DIR`, the model and data caches (`HF_HOME`,
+`APPDATA`, `LOCALAPPDATA`, `XDG_*`), the Windows system folders
+(`PROGRAMFILES`, `PROGRAMDATA`, `PUBLIC` and their kin), temporary and
+certificate paths, Python's own paths (`PYTHONPATH`, `PYTHONUSERBASE`,
+`PYTHONSTARTUP` and their kin), uv's and pip's folders, logs, config and
+certificate files (`UV_CACHE_DIR`, `UV_TOOL_DIR`, `UV_PYTHON_INSTALL_DIR`,
+`UV_CONFIG_FILE`, `PIP_CACHE_DIR`, `PIP_TARGET`, `PIP_CERT` and their kin), the
+engine's crash-reporting overrides (`ROCKETRIDE_CRASHPAD_HANDLER`,
+`ROCKETRIDE_CRASHDB_DIR`), the model and data caches (`HF_HOME`,
 `HF_HUB_CACHE`, `TRANSFORMERS_CACHE`, `TORCH_HOME`, `NLTK_DATA`,
-`EASYOCR_MODULE_PATH`, `DOCTR_CACHE_DIR` and their kin) and similar. The task
-keeps the image's own home, new with each container. A task whose
-`RR_DOCKER_MOUNTS` or `RR_K8S_MOUNTS` names one of these is not started. Values
-reach the container by name, never on a command line.
+`EASYOCR_MODULE_PATH`, `DOCTR_CACHE_DIR` and their kin), torch's debug and log
+output (`TORCH_COMPILE_DEBUG_DIR`, `TORCH_LOGS_OUT`, `TORCH_TRACE` and their
+kin), the CUDA toolkit's folders (`CUDA_HOME`, `CUDA_PATH`, `CUDA_PATH_V*`,
+`CUDA_CACHE_PATH`) and similar. A package index or find-links location
+(`PIP_INDEX_URL`, `PIP_FIND_LINKS`, `UV_INDEX`, `UV_FIND_LINKS`) and the
+requirement and constraint files (`PIP_REQUIREMENT`, `PIP_CONSTRAINT`,
+`UV_CONSTRAINT` and their kin) pass as they are, since their value may be a
+URL; a host directory among them reaches the task only when `RR_DOCKER_MOUNTS`
+or `RR_K8S_MOUNTS` names it. The task keeps the image's own home, new with each
+container. A task whose `RR_DOCKER_MOUNTS` or `RR_K8S_MOUNTS` names one of the
+variables that stay out is not started. Values reach the container by name,
+never on a command line.
 
 Every variable a task gets is visible to anyone who can run `docker inspect` on
 its container. Treat access to the Docker daemon as access to those values.

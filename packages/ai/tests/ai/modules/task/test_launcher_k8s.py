@@ -1194,12 +1194,29 @@ async def test_host_only_variables_stay_out():
     spec = _spec()
     # Every home and model-cache name task_home knows: a pod keeps the image's home
     spec.env.update({name: f'/home/eas/{name}' for name in _LAUNCH_HOME_NAMES})
+    # Other host paths, one of each kind, and an index URL, which passes. Not PROGRAMFILES(X86): the
+    # shell cannot hold that name, so env_file leaves it out whatever the filter says
+    host_paths = (
+        'PROGRAMDATA',
+        'PYTHONUSERBASE',
+        'UV_TOOL_DIR',
+        'PIP_TARGET',
+        'ROCKETRIDE_CRASHDB_DIR',
+        'HF_DATASETS_EXTRACTED_DATASETS_PATH',
+        'TORCH_COMPILE_DEBUG_DIR',
+        'CUDA_PATH',
+        'CUDA_PATH_V12_4',
+    )
+    spec.env.update({name: f'/host/{name}' for name in host_paths})
+    spec.env['PIP_INDEX_URL'] = 'https://pypi.example.com/simple'
     cli = FakeKubectl()
     await _launcher(cli).start(spec)
     env = cli.task_environment()
     for host_only in ('PATH', 'HOME', 'UV_CACHE_DIR', 'XDG_CACHE_HOME'):
         assert host_only not in env
     assert [name for name in _LAUNCH_HOME_NAMES if name in env] == []
+    assert [name for name in host_paths if name in env] == []
+    assert env['PIP_INDEX_URL'] == 'https://pypi.example.com/simple'
     assert env['LANG'] == 'C.UTF-8'
 
 
