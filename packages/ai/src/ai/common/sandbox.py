@@ -175,7 +175,7 @@ _WITHHELD_MEMBERS: Dict[str, frozenset[str]] = {
     'collections': frozenset({'UserDict'}),
     'csv': frozenset({'register_dialect', 'unregister_dialect', 'field_size_limit'}),
     'decimal': frozenset({'DefaultContext'}),
-    'enum': frozenset({'global_enum'}),
+    'enum': frozenset({'global_enum', 'pickle_by_enum_name'}),
     'functools': frozenset({'singledispatch', 'singledispatchmethod', 'update_wrapper', 'wraps'}),
     'operator': frozenset({'attrgetter', 'methodcaller'}),
     'string': frozenset({'Formatter'}),

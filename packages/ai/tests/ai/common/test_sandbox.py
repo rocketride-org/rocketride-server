@@ -288,6 +288,7 @@ _WITHHELD = [
     ('csv', 'unregister_dialect'),
     ('decimal', 'DefaultContext'),
     ('enum', 'global_enum'),
+    ('enum', 'pickle_by_enum_name'),
     ('functools', 'singledispatch'),
     ('functools', 'singledispatchmethod'),
     ('functools', 'update_wrapper'),
