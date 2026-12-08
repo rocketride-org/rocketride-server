@@ -123,6 +123,10 @@ class IGlobal(IGlobalBase):
                 self._credential = credentials.PatCredential(self.token)
         except BaseException:
             session, self.session = self.session, None
+            # The map's rows were handed this session above; say so explicitly rather than leave
+            # them holding one that is about to be closed
+            if self.credential_map is not None:
+                self.credential_map.send_on(None)
             session.close()
             raise
 
