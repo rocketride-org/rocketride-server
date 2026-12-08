@@ -328,7 +328,7 @@ def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[
         The fields by short name; None when the row is gone, inactive, of another type, or its secret is not in
         the form every keyring keeps.
     """
-    from ai.egress.credential_types import credential_types
+    from ai.egress.credential_types import LOGIN_TYPES, credential_types
     from ai.egress.credentials_file import CredentialsError
     from ai.egress.keyring import keyring_backend, secret_fields
 
@@ -364,7 +364,7 @@ def _read_row(row_id: str, type_name: str, *, hosted: bool = False) -> Optional[
     if (
         hosted
         and ctype is not None
-        and ctype.protocol
+        and ctype.name in LOGIN_TYPES
         and 'sslmode' in ctype.fields
         and _reaches_a_public_address(fields)
     ):
