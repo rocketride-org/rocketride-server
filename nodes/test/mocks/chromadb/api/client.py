@@ -46,6 +46,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from .. import HttpClient, MockCollection, Settings
+from . import fastapi
 from ..config import DEFAULT_DATABASE, DEFAULT_TENANT
 
 #: The server version every mock client reports: above store_chroma's floor (0.6).
@@ -57,7 +58,8 @@ class _MockServer:
 
     def __init__(self) -> None:
         self.http_limits = httpx.Limits()
-        self._session = httpx.Client(limits=self.http_limits)
+        # Built from the API module's httpx, as chromadb builds it, so the node's hold on that module reaches it
+        self._session = fastapi.httpx.Client(limits=self.http_limits)
 
     def get_user_identity(self, tenant: str, database: str) -> Any:
         """The identity a server answers a client with no auth provider: no user, the tenant and database named."""
