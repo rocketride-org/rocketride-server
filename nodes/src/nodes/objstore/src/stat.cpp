@@ -80,11 +80,12 @@ ErrorOr<bool> IBaseInstance::stat(Entry &entry) noexcept {
     const auto status = error.GetResponseCode();
     const auto type = error.GetErrorType();
 
-    // Step 1: errors whatever the status: the proxy's refusal (its 404 is
-    // one), no response at all, and a missing bucket, which would mark
-    // every object in it deleted
-    if (refusedByProxy(error) ||
-        status == Aws::Http::HttpResponseCode::REQUEST_NOT_MADE ||
+    // Step 1: errors whatever the status: no response at all, and a
+    // missing bucket, which would mark every object in it deleted. The
+    // proxy's own refusal used to be first in this list - its 404 was one -
+    // and there is no proxy now, so every 404 with a response is the
+    // store's own answer
+    if (status == Aws::Http::HttpResponseCode::REQUEST_NOT_MADE ||
         type == Aws::S3::S3Errors::NO_SUCH_BUCKET)
         return errorFromS3Error(m_streamClient, _location, error, bucket);
 
@@ -122,10 +123,6 @@ ErrorOr<bool> IBaseInstance::stat(Entry &entry) noexcept {
     const auto &getError = getResp.GetError();
     const auto getStatus = getError.GetResponseCode();
     const auto getType = getError.GetErrorType();
-
-    // The proxy's refusal is never the store's answer: an error
-    if (refusedByProxy(getError))
-        return errorFromS3Error(m_streamClient, _location, getError, bucket);
 
     // 416 (InvalidRange): an empty object, which has no first byte, so it
     // is there. bytes=0-0 is satisfiable for any object of a byte or more

@@ -663,6 +663,18 @@ ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config,
             arguments["scopes"] = _mv(names);
             arguments["node"] = std::string(node);
 
+            // WHO IS ASKING, when a request is. A client built in
+            // beginEndpoint belongs to the control rather than to any one
+            // request, and the server answers such a fetch as the control's
+            // own work - but a shared engine holding more than one control
+            // cannot resolve a control from nothing, so engine-level work
+            // there is refused (no_binding). Where a binding IS current on
+            // this thread, naming it is what lets the server resolve the
+            // control, exactly as rocketlib's BindingServer does: sent when
+            // present, left out when not, never sent empty
+            if (const auto binding = currentBinding(); !binding.empty())
+                arguments["correlationId"] = std::string(binding);
+
             // No correlationId: see the header. The server answers a fetch
             // with no binding as the control's own work
             const py::object doors =
@@ -681,6 +693,19 @@ ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config,
             failure = APERR(Ec::InvalidParam, "This node's credential was not "
                                               "served:",
                             e.what());
+        } catch (const std::exception &e) {
+            // NOT ONLY Python's. This function is noexcept, and the block
+            // above also casts and converts: py::cast throws cast_error and
+            // pyjson::dictToJson ends with a bare std::runtime_error for a
+            // type it does not know. Either would have terminated the
+            // engine rather than failed the open
+            failure = APERR(Ec::InvalidParam,
+                            "This node's credential could not be read:",
+                            e.what());
+        } catch (...) {
+            // Nothing escapes a noexcept function, whatever it is
+            failure = APERR(Ec::InvalidParam,
+                            "This node's credential could not be read");
         }
     }
     if (failure) return failure;

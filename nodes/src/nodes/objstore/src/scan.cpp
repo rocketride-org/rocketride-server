@@ -42,7 +42,7 @@ namespace engine::store::filter::baseObjectStore {
 ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseEndpoint::getScanClient() noexcept {
     auto guard = m_scanClientLock.acquire();
     if (!m_scanClient) {
-        auto client = IBaseInstance::getClient(config, m_trust);
+        auto client = IBaseInstance::getClient(config);
         if (!client) return client.ccode();
         m_scanClient = _mv(*client);
     }

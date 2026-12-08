@@ -221,6 +221,16 @@ TEST_CASE("azure-live: the direct client writes, lists, reads and deletes") {
         REQUIRE(served.asked()[0].type == "azure_blob");
         REQUIRE(served.asked()[0].node == "azure_1");
 
+        // WHETHER A BINDING RODE WITH IT, reported rather than asserted.
+        // A client built in beginEndpoint is the control's own work and
+        // names no binding; whether one is CURRENT on the thread that runs
+        // beginEndpoint is the question the shared-engine case exists to
+        // answer, and this harness creates its endpoints directly rather
+        // than through a task, so what it sees here is evidence about this
+        // path only
+        WARN("beginEndpoint's credential request carried a binding: "
+             << (served.asked()[0].hasBinding ? "yes" : "no"));
+
         // LIST what is there now
         std::vector<Text> found;
         engine::store::Path path{_ts(Account, "/", Listed, "/live")};

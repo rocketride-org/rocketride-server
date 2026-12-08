@@ -64,70 +64,7 @@ bool ProxySigner::SignRequest(Aws::Http::HttpRequest &request) const {
     return true;
 }
 
-//-----------------------------------------------------------------
-/// @details
-///		A proxy refusal's text, fit for an error message: printable
-///		ASCII only, at most 300 characters
-///	@param[in]	text
-///		The text as the response held it
-//-----------------------------------------------------------------
-static Text refusalText(TextView text) noexcept {
-    Text out;
-    for (const auto chr : text) {
-        if (out.size() >= 300) break;
-        if (chr >= 0x20 && chr < 0x7f) out += chr;
-    }
-    return out;
-}
 
-//-----------------------------------------------------------------
-/// @details
-///		The error of a response: the proxy's own refusal read from its
-///		JSON, any other error as S3's XML error reader reads it
-///	@param[in]	response
-///		The response
-//-----------------------------------------------------------------
-Aws::Client::AWSError<Aws::Client::CoreErrors> ProxyS3Client::BuildAWSError(
-    const std::shared_ptr<Aws::Http::HttpResponse> &response) const {
-    // The store's error, or no response at all: as S3 reads it
-    if (!response || !response->HasHeader("x-rr-proxy") ||
-        response->GetHeader("x-rr-proxy") != "refused")
-        return Aws::Client::AWSXMLClient::BuildAWSError(response);
-
-    // The proxy's: its JSON body, read before S3's reader, which reads
-    // nothing it can use from it
-    Text body;
-    auto &stream = response->GetResponseBody();
-    body.assign(std::istreambuf_iterator<char>(stream),
-                std::istreambuf_iterator<char>());
-    auto error = Aws::Client::AWSXMLClient::BuildAWSError(response);
-
-    Text code, message;
-    if (auto parsed = json::parse(body); parsed && parsed->isObject()) {
-        if ((*parsed)["error"].isString())
-            code = refusalText((*parsed)["error"].asString());
-        if ((*parsed)["message"].isString())
-            message = refusalText((*parsed)["message"].asString());
-    }
-    // A HEAD's answer has no body (a stat): the proxy names its code and
-    // sentence in a header too, "<code>: <sentence>"
-    if (!code && !message && response->HasHeader("x-rr-proxy-error")) {
-        const auto reason = refusalText(response->GetHeader("x-rr-proxy-error"));
-        const auto colon = reason.find(": ");
-        if (colon == Text::npos)
-            message = reason;
-        else {
-            code = reason.substr(0, colon);
-            message = reason.substr(colon + 2);
-        }
-    }
-    error.SetExceptionName(code ? code : Text{"refused"});
-    error.SetMessage(message);
-
-    // A refusal is the proxy's decision: asking again gets the same one
-    error.SetRetryableType(Aws::Client::RetryableType::NOT_RETRYABLE);
-    return error;
-}
 
 //-----------------------------------------------------------------
 /// @details
@@ -148,7 +85,7 @@ Aws::Client::AWSError<Aws::Client::CoreErrors> ProxyS3Client::BuildAWSError(
 ///		Error or the new client
 //-----------------------------------------------------------------
 ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
-    const IServiceConfig &config, egress::TrustBundle &trust) noexcept {
+    const IServiceConfig &config) noexcept {
     // Step 1: the connection's own fields, asked for from the server
     auto fields = egress::credentialFields(config, "s3"_tv);
     if (!fields) return fields.ccode();
@@ -167,18 +104,42 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
     // usual roots: the SDK replaces its trust set with the file it is
     // given, so the bundle is the engine's roots PLUS this certificate, and
     // it is held for as long as the client built from it
-    // DROPPED FIRST, so a client built without a CA cannot inherit a bundle
-    // from an earlier build of the same holder, and built only when
-    // verification is ON: with it off a CA beside it is IGNORED, which is
-    // the documented rule, so parsing one would make a damaged certificate
-    // fail a start that the off switch says should not care
-    trust = {};
+    // Built per CLIENT, not per holder, and only when verification is ON:
+    // with it off a CA beside it is IGNORED, which is the documented rule,
+    // so parsing one would make a damaged certificate fail a start that the
+    // off switch says should not care. Nothing is kept on this object, so
+    // there is no slot for a stale bundle to sit in either
+    Opt<egress::TrustBundle> held;
     if (const Text ca = fields->lookup<Text>("caCertificate", "");
         !ca.empty() && egress::verifyCertificate(*fields)) {
         auto bundle = egress::TrustBundle::make(ca);
         if (!bundle) return bundle.ccode();
-        trust = _mv(*bundle);
+        held = _mv(*bundle);
     }
+
+    // WHETHER caFile CAN BE APPLIED, decided here rather than inside the
+    // lambda below: _call is a macro, so the whole lambda is one of its
+    // arguments and no preprocessor directive may appear inside it
+#if ROCKETRIDE_PLAT_WIN
+    // WINDOWS: caFile does NOTHING. This SDK build ships the WinHTTP client
+    // only (there is no curl client in the tree) and the SDK's own header
+    // says caFile is for clients not using the default trust store - so the
+    // connection's CA cannot be applied and verification goes to the
+    // Windows certificate store. Said once, plainly, rather than left to
+    // look as though the field had taken effect. NOT refused (D106): a
+    // connection shared with Linux engines may name a CA the Windows store
+    // already trusts, and refusing would break a case that works
+    const bool applyCaFile = false;
+    if (held)
+        LOG(Always,
+            "This connection names its own CA certificate, and on Windows "
+            "this node cannot apply it: an s3 endpoint is verified against "
+            "the Windows certificate store. Install that CA in the Windows "
+            "certificate store for this engine to trust the store's "
+            "certificate");
+#else
+    const bool applyCaFile = true;
+#endif
 
     return _call([&] {
         // Step 2: a client that reads nothing from its environment. With
@@ -213,9 +174,9 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         if (!clientCfg.verifySSL)
             LOG(Always, "This connection's certificate verification is OFF "
                         "for an s3 endpoint: its traffic can be intercepted");
-        else if (trust)
+        else if (held && applyCaFile)
             // Its own CA beside the engine's roots, never instead of them
-            clientCfg.caFile = trust.path();
+            clientCfg.caFile = held->path();
         clientCfg.followRedirects =
             Aws::Client::FollowRedirectsPolicy::NEVER;
 
@@ -246,6 +207,23 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
             AllocTag, _mv(keys), clientCfg,
             Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
             /*useVirtualAddressing*/ false);
+
+        // THE CLIENT OWNS ITS CA FILE. The SDK reads caFile on every
+        // request rather than at build, and the bundle's destructor unlinks
+        // it, so the file has to outlive the LAST holder of this client -
+        // not the holder of whichever bundle slot happened to be current.
+        // A scan client handed to a worker thread, then rebuilt after an
+        // error, would otherwise have its file deleted underneath it.
+        //
+        // An aliasing shared_ptr does it: every copy of what is returned
+        // keeps the pair alive, so the file goes when the last user of THIS
+        // client does and a rebuild cannot touch it
+        if (held) {
+            auto pair = std::make_shared<
+                std::pair<SharedPtr<Aws::S3::S3Client>, egress::TrustBundle>>(
+                _mv(client), _mv(*held));
+            return SharedPtr<Aws::S3::S3Client>(pair, pair->first.get());
+        }
         return client;
     });
 }
@@ -272,7 +250,7 @@ Error IBaseInstance::beginFilterInstance() noexcept {
 Error IBaseInstance::ensureClient() noexcept {
     if (m_streamClient) return {};
 
-    auto clientOr = getClient(endpoint.config, m_trust);
+    auto clientOr = getClient(endpoint.config);
     if (!clientOr) return clientOr.ccode();
 
     m_streamClient = _mv(*clientOr);

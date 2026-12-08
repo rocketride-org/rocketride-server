@@ -181,15 +181,16 @@ public:
         auto response = next.Send(request, context);
 
         // A failure the SDK cannot read as a storage error must not become
-        // another exception: the proxy's refusal is JSON of its own
-        // ({error, message}, which the SDK reads as {error: {code}}), and a
-        // HEAD's failure has no body to parse at all. Read as plain text,
-        // the SDK raises a StorageException with the status and headers
-        // intact, which providerNotFound and requestError classify by the
-        // status and x-rr-proxy alone
+        // another exception: a HEAD's failure has no body to parse at all.
+        // Read as plain text, the SDK raises a StorageException with the
+        // status and headers intact, which providerNotFound and
+        // requestError classify by the status alone.
+        //
+        // It used to catch the PROXY's refusals here too - JSON of its own
+        // shape ({error, message}, which the SDK read as {error: {code}}) -
+        // and there is no proxy now, so an empty body is the whole of it
         if (response && static_cast<int>(response->GetStatusCode()) >= 300 &&
-            (response->GetHeaders().count(ProxyRefusalHeader) != 0 ||
-             response->GetBody().empty()))
+            response->GetBody().empty())
             response->SetHeader("Content-Type", "text/plain");
         return response;
     }
@@ -253,7 +254,10 @@ IFilterEndpoint::clientOptions(const json::Value &fields,
 #if ROCKETRIDE_PLAT_WIN
         LOG(Always, "This connection's certificate verification is OFF for "
                     "an azure_blob endpoint: its traffic can be intercepted. "
-                    "The certificate and the host name both go unchecked");
+                    "The issuer and the host name go unchecked; the "
+                    "certificate's VALIDITY DATES are still checked, which "
+                    "this transport cannot turn off, so an expired "
+                    "certificate still fails");
 #else
         LOG(Always, "This connection's certificate verification is OFF for "
                     "an azure_blob endpoint: its traffic can be intercepted. "

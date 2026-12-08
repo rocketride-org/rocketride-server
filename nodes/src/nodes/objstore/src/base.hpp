@@ -298,50 +298,6 @@ private:
 };
 
 //-------------------------------------------------------------------------
-///  @details
-///    An S3 client whose every request goes to the proxy through the
-///    proxy signer: the SDK's client with its signer provider replaced
-///    once it is built, before any request is made
-//-------------------------------------------------------------------------
-class ProxyS3Client : public Aws::S3::S3Client {
-public:
-    ProxyS3Client(const Aws::Client::ClientConfiguration &conf,
-                  std::shared_ptr<Aws::Client::AWSAuthSigner> signer)
-        : Aws::S3::S3Client(
-              Aws::Auth::AWSCredentials{}, conf,
-              Aws::Client::AWSAuthV4Signer::PayloadSigningPolicy::Never,
-              false) {
-        m_signerProvider = Aws::MakeShared<ProxySignerProvider>(
-            "ObjectStoreClient", _mv(signer));
-    }
-
-protected:
-    //-----------------------------------------------------------------
-    /// @details
-    ///		The error of a response. The proxy's own refusal (x-rr-proxy:
-    ///		refused) is JSON, {"error": <code>, "message": <sentence>},
-    ///		which S3's XML error reader cannot read: its code becomes the
-    ///		error's name and its sentence the error's message, and it is
-    ///		never retried. Any other error is the store's, as S3 writes it
-    //-----------------------------------------------------------------
-    Aws::Client::AWSError<Aws::Client::CoreErrors> BuildAWSError(
-        const std::shared_ptr<Aws::Http::HttpResponse> &response)
-        const override;
-};
-
-//-------------------------------------------------------------------------
-/// @details
-///		Whether an S3 error is the egress proxy's own refusal, never the
-///		store's: the proxy marks each with x-rr-proxy
-//-------------------------------------------------------------------------
-template <typename Type>
-inline bool refusedByProxy(const Aws::Client::AWSError<Type> &e) noexcept {
-    const auto &headers = e.GetResponseHeaders();
-    auto found = headers.find("x-rr-proxy");
-    return found != headers.end() && found->second == "refused";
-}
-
-//-------------------------------------------------------------------------
 // Handles converting AWS errors to our errors
 //-------------------------------------------------------------------------
 template <typename Type>
@@ -355,58 +311,38 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     Ec errorCode = Ec::RequestFailed;
     Text msg;
 
-    // The egress proxy's own refusal names what the connection does not
-    // grant (a bucket it does not list, an operation its rules refuse) or
-    // why a key cannot be sent safely (R261: it climbs above its bucket
-    // with "..", it holds an escaped NUL), never the store's error
-    if (refusedByProxy(e)) {
-        // Its sentence (its code when it gave none), as the proxy wrote it
-        // (ProxyS3Client::BuildAWSError): worded as the Python nodes word
-        // it (ai.egress.client.proxy_refusal), never the transport's text
-        const Text code = e.GetExceptionName();
-        Text detail = e.GetMessage().empty() ? code : Text{e.GetMessage()};
-
-        // The connection's scope is the cause only when the proxy's code
-        // says so: a request its rules refuse (request_not_allowed: a bucket
-        // the connection does not list, an operation) or a scope it does not
-        // grant. An unreachable or slow store, a refused destination, TLS or
-        // a missing credential is the proxy's sentence alone, never a hint
-        // that points at the bucket (R344 O16)
-        const bool aboutScope =
-            code == "request_not_allowed" || code == "scope_not_granted";
-
-        // A store the proxy could not reach, or that did not answer in time,
-        // was never refused: said so, with the proxy's cause (O16: a TLS
-        // check, DNS, a refused connection, a timeout). A failed TLS check
-        // names the connection's two fields that settle it (O7)
-        if (code == "upstream_unreachable" || code == "upstream_timeout") {
-            const bool tls = detail.find("TLS") != Text::npos;
-            return APERRLL(
-                ServiceObjectStore, Ec::RequestFailed, _location,
-                _ts("The S3 store could not be reached through the egress "
-                    "proxy (HTTP ",
-                    _cast<int>(e.GetResponseCode()),
-                    detail ? _ts(", ", detail) : Text{}, ")",
-                    tls ? _ts(". For a store behind a private CA, give that "
-                              "CA in its S3 connection's CA certificate "
-                              "(optional) field in Settings > Agent "
-                              "Connections; only for a self-signed store, "
-                              "turn off Verify the store's certificate")
-                        : Text{}));
-        }
-
-        return APERRLL(
-            ServiceObjectStore, Ec::RequestFailed, _location,
-            _ts("The egress proxy refused the request (HTTP ",
-                _cast<int>(e.GetResponseCode()),
-                detail ? _ts(", ", detail) : Text{}, ")",
-                aboutScope
-                    ? _ts(". The node reaches only what its S3 connection in "
-                          "Settings > Agent Connections allows",
-                          bucketName ? _ts(": check that it lists the bucket '",
-                                           bucketName, "'")
-                                     : Text{})
-                    : Text{}));
+    // NOTHING CAME BACK from the store: not a refusal, a connectivity
+    // failure (the SDK makes no request, so there is no status). A private
+    // CA the engine does not trust lands here, and it is the one cause a
+    // person can act on, so it is named with the connection's two fields
+    // and no value. The proxy used to report this as its own
+    // upstream_unreachable with a sentence of its own; there is no proxy
+    // now, so the store's silence is the whole of what is known
+    if (_cast<int>(e.GetResponseCode()) == 0) {
+        const Text detail = Text{e.GetMessage()};
+        // The advice is chosen BEFORE the macro: a preprocessor directive
+        // cannot sit inside a macro's argument list
+#if ROCKETRIDE_PLAT_WIN
+        // WINDOWS: the connection's CA certificate field cannot be applied
+        // by this SDK build (it verifies against the Windows certificate
+        // store), so the advice is the one that works here (D106)
+        const TextView advice =
+            ". For a store behind a private CA, install that CA in the "
+            "Windows certificate store for this engine: on Windows this "
+            "node cannot use its S3 connection's CA certificate (optional) "
+            "field. For a self-signed store, turn off Verify the store's "
+            "certificate";
+#else
+        const TextView advice =
+            ". For a store behind a private CA, give that CA in its S3 "
+            "connection's CA certificate (optional) field in Settings > "
+            "Agent Connections; only for a self-signed store, turn off "
+            "Verify the store's certificate";
+#endif
+        return APERRLL(ServiceObjectStore, Ec::RequestFailed, _location,
+                       _ts("The S3 store could not be reached",
+                           detail ? _ts(" (", detail, ")") : Text{},
+                           advice));
     }
 
     // See https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html
@@ -562,11 +498,6 @@ private:
     ///    so the next scan re-connects
     //-----------------------------------------------------------------
     SharedPtr<Aws::S3::S3Client> m_scanClient;
-    //-----------------------------------------------------------------
-    /// The connection's own CA beside the engine's roots, for as long as
-    /// the client built from it: the file goes when this does
-    //-----------------------------------------------------------------
-    egress::TrustBundle m_trust;
     mutable async::MutexLock m_scanClientLock;
 };
 
@@ -675,7 +606,7 @@ public:
     ///    node's credential
     //-----------------------------------------------------------------
     static ErrorOr<SharedPtr<Aws::S3::S3Client>> getClient(
-        const IServiceConfig &config, egress::TrustBundle &trust) noexcept;
+        const IServiceConfig &config) noexcept;
 
 protected:
     //-----------------------------------------------------------------
@@ -718,13 +649,6 @@ private:
     ///     client, gets reset on error for re-connect
     //-----------------------------------------------------------------
     std::shared_ptr<Aws::S3::S3Client> m_streamClient;
-    //-----------------------------------------------------------------
-    /// The connection's own CA beside the engine's roots, held for as
-    /// long as the client built from it: the SDK reads the FILE on every
-    /// request, so it must outlive m_streamClient, and the file goes when
-    /// this does. The endpoint holds its own for the scan client
-    //-----------------------------------------------------------------
-    egress::TrustBundle m_trust;
 
     //-----------------------------------------------------------------
     /// @details
