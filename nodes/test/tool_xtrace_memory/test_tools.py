@@ -91,14 +91,15 @@ _CLIENT = object()
 
 
 def _make_global(**overrides):
-    """An IGlobal holding a stand-in client, carrying the scope and options its calls bind."""
+    """An IGlobal holding a stand-in client and the node's memory scope, carrying the options its calls bind."""
     glb = IGlobal()
     glb.client = overrides.pop('client', _CLIENT)
+    # The user id and the group ids are the node's settings, held by the control
+    glb.user_id = overrides.pop('user_id', 'alice')
+    glb.group_ids = tuple(overrides.pop('group_ids', ()))
     glb.call_settings = {
-        'user_id': 'alice',
         'agent_id': '',
         'app_id': '',
-        'group_ids': [],
         'wait': True,
         'ingest_timeout': 30,
         'extract_artifacts': False,
@@ -310,7 +311,7 @@ def connection(monkeypatch):
 
 
 def test_begin_global_builds_the_client_on_the_connection_and_the_call_reads_its_options(connection):
-    """Starting the node builds the client from the connection's key; the scope and the options are each call's."""
+    """Starting the node builds the client from the connection's key and reads the scope; the options are each call's."""
     glb = _configured_global({'group_ids': 'grp_a, grp_b', 'wait': False, 'search_limit': 5})
     glb.beginGlobal()
     assert connection.fetches == [('xtrace', ())], 'one fetch, in beginGlobal'
@@ -318,14 +319,12 @@ def test_begin_global_builds_the_client_on_the_connection_and_the_call_reads_its
     assert str(glb.client.base_url).rstrip('/') == _ORIGIN
     assert (glb.client.headers['x-api-key'], glb.client.headers['x-org-id']) == (_KEY, _ORG)
 
-    # The scope and the options are a call's settings, read by the instance
+    # The user id and group ids are the node's (none configured for the user here); the options are a call's
     inst = IInstance()
     inst.IGlobal = glb
     inst._settings = types.SimpleNamespace(
-        user_id=' alice ',
         agent_id='',
         app_id='',
-        group_ids='grp_a, grp_b',
         wait=False,
         ingest_timeout=45,
         extract_artifacts=True,
@@ -333,7 +332,7 @@ def test_begin_global_builds_the_client_on_the_connection_and_the_call_reads_its
         search_limit=5,
     )
     call = inst._call_options()
-    assert call.user_id == 'alice'
+    assert call.user_id == ''
     assert call.group_ids == ['grp_a', 'grp_b']
     assert (call.wait, call.extract_artifacts) == (False, True)
     assert (call.ingest_timeout, call.search_mode, call.search_limit) == (45, 'retrieve', 5)
@@ -660,7 +659,7 @@ def test_remember_requires_user_id(captured):
     inst = _instance(_make_global(user_id=''))
     out = inst.remember({'content': 'hello'})
     assert out['success'] is False
-    assert 'user_id' in out['error']
+    assert "the node's User id" in out['error']
     assert captured['calls'] == []  # never hit the network
 
 
@@ -719,10 +718,10 @@ def test_recall_requires_scope(captured):
     assert captured['calls'] == []
 
 
-def test_recall_group_scope_from_args(captured):
+def test_recall_group_scope_from_the_node(captured):
     captured['response'] = {'mode': 'retrieve', 'context': None, 'data': []}
-    inst = _instance(_make_global(user_id=''))
-    out = inst.recall({'query': 'trip', 'group_ids': ['grp_tokyo'], 'mode': 'retrieve'})
+    inst = _instance(_make_global(user_id='', group_ids=['grp_tokyo']))
+    out = inst.recall({'query': 'trip', 'mode': 'retrieve'})
     assert out['success'] is True
     assert out['context'] == ''
     p = captured['calls'][-1]['payload']
@@ -731,18 +730,86 @@ def test_recall_group_scope_from_args(captured):
     assert 'user_id' not in p
 
 
-def test_one_control_serves_two_calls_with_their_own_scope_and_mode(captured):
-    """The default scope and the search options are each call's: one control, two calls, two bodies."""
+def test_one_control_serves_two_calls_with_their_own_mode_in_the_nodes_scope(captured):
+    """The search options are each call's, the scope the node's: one control, two calls, two bodies, one user."""
     captured['response'] = {'mode': 'compose', 'context': '', 'data': []}
     glb = _make_global()
     first = _instance(glb)
     second = _instance(glb)
-    second._settings = types.SimpleNamespace(
-        **{**glb.call_settings, 'user_id': 'bob', 'search_mode': 'retrieve', 'search_limit': 4}
-    )
+    second._settings = types.SimpleNamespace(**{**glb.call_settings, 'search_mode': 'retrieve', 'search_limit': 4})
 
     first.recall({'query': 'q'})
     second.recall({'query': 'q'})
 
     bodies = [call['payload'] for call in captured['calls']]
-    assert [(p['user_id'], p['mode'], p['limit']) for p in bodies] == [('alice', 'compose', 10), ('bob', 'retrieve', 4)]
+    assert [(p['user_id'], p['mode'], p['limit']) for p in bodies] == [
+        ('alice', 'compose', 10),
+        ('alice', 'retrieve', 4),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# The memory scope is the node's: neither a call nor the model names it
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('tool', 'args'),
+    [
+        ('remember', {'content': 'note', 'user_id': 'bob'}),
+        ('remember', {'content': 'note', 'group_ids': ['grp_other']}),
+        ('recall', {'query': 'q', 'user_id': 'bob'}),
+        ('recall', {'query': 'q', 'group_ids': ['grp_other']}),
+        ('recall', {'query': 'q', 'user_id': 'alice'}),
+    ],
+)
+def test_a_tool_call_that_names_the_scope_is_refused_and_sends_nothing(captured, tool, args):
+    """A user id or group ids in a tool call are refused, even the node's own value: no request goes out."""
+    inst = _instance(_make_global(group_ids=['grp_mine']))
+
+    out = getattr(inst, tool)(args)
+
+    assert out['success'] is False
+    assert 'set on the node, not by a call' in out['error']
+    assert captured['calls'] == []
+
+
+def test_neither_tool_offers_the_scope_and_neither_takes_other_arguments():
+    """The tool schemas list no user id or group ids, and allow no argument they do not list."""
+    for name in ('remember', 'recall'):
+        schema = getattr(IInstance, name).__tool_meta__['input_schema']
+        assert not {'user_id', 'group_ids'} & set(schema['properties']), name
+        assert schema['additionalProperties'] is False, name
+
+
+def test_the_scope_is_the_controls_config_and_a_call_cannot_send_it():
+    """The control's config holds user_id and group_ids (no longer params), and a call's params cannot set them."""
+    from rocketlib.config import ConfigError
+    from test.framework.controls import control_config, resolved_config
+
+    config = control_config(_LOGICAL_TYPE, {'user_id': 'alice', 'group_ids': 'grp_a, grp_b'})
+    assert (config.user_id, config.group_ids) == ('alice', 'grp_a, grp_b')
+    for key, value in (('user_id', 'bob'), ('group_ids', 'grp_other')):
+        with pytest.raises(ConfigError):
+            resolved_config(_LOGICAL_TYPE).overlay({key: value})
+
+
+def test_begin_global_reads_the_scope_from_the_config_and_every_call_uses_it(connection, captured):
+    """The started control holds the configured scope, and remember and recall send only it."""
+    captured['response'] = {'id': 'job_1', 'status': 'succeeded', 'result': {}}
+    glb = _configured_global({'user_id': ' alice ', 'group_ids': 'grp_a, grp_b'})
+    glb.beginGlobal()
+    try:
+        assert (glb.user_id, glb.group_ids) == ('alice', ('grp_a', 'grp_b'))
+        inst = IInstance()
+        inst.IGlobal = glb
+        inst._settings = types.SimpleNamespace(**_make_global().call_settings)
+        inst._conv_id = 'conv_fixed'
+        inst.remember({'content': 'note'})
+        captured['response'] = {'mode': 'compose', 'context': '', 'data': []}
+        inst.recall({'query': 'q'})
+    finally:
+        glb.endGlobal()
+
+    bodies = [call['payload'] for call in captured['calls']]
+    assert [(p['user_id'], p['group_ids']) for p in bodies] == [('alice', ['grp_a', 'grp_b'])] * 2
