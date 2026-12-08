@@ -551,7 +551,7 @@ standalone catalog nodes.
    |---|---|
    | `ensure(collection, *, dims, metric='cosine', model='', index=None)` | `{created, dims, metric, model}`. Creates the table and its index when absent (`index` = `{m, ef_construction}`); refuses an existing collection whose dims or model differ |
    | `info(collection, *, count=False)` | `{exists, dims, model, metric, setupRows}`, plus `count` (every row, by a scan) only when `count=True` |
-   | `upsert(collection, chunks)` | `{written}`. An object whose chunk 0 is in the batch is replaced whole: its old chunks are deleted first. Chunks of an object whose chunk 0 is not in the batch are added beside the ones it has, so send chunk 0 with any rewrite of an object, or the old chunks stay |
+   | `upsert(collection, chunks, *, model=None)` | `{written}`. An object whose chunk 0 is in the batch is replaced whole: its old chunks are deleted first. Chunks of an object whose chunk 0 is not in the batch are added beside the ones it has, so send chunk 0 with any rewrite of an object, or the old chunks stay. With `model`, refused when the collection holds another model |
    | `search(collection, embedding, *, limit=10, filter=None, min_score=None, ef_search=None)` | chunks, each with `score` |
    | `keyword(collection, text, *, limit=10, filter=None)` | chunks |
    | `get(collection, *, filter=None, limit=100, offset=0)` | chunks |

@@ -867,7 +867,7 @@ class DoorMemory:
         """
         return max(0.0, self.pool_wait - holder.waited)
 
-    def try_reserve(self, holder: Holder, size: int) -> bool:
+    def try_reserve(self, holder: Holder, size: int, *, note: bool = True) -> bool:
         """
         Reserve at once when the bytes fit the pool and the holder's caps and no waiter of its parties is ahead (rules 1, 2).
 
@@ -876,18 +876,21 @@ class DoorMemory:
         Args:
             holder: The holder.
             size: Bytes.
+            note: Whether a refusal records on the holder which limit held it. False for an ask whose refusal
+                no caller sees (a larger step tried at once before a smaller one is waited for), so a later
+                refusal never names a limit that held only that ask.
 
         Returns:
             True when reserved; never for an ended holder, nor for a request larger than the cap or the pool
-            (:data:`LIMIT_OVERSIZE`). A refusal records on the holder which limit held it (:attr:`Holder.limit`,
-            rule 8).
+            (:data:`LIMIT_OVERSIZE`). A refusal with ``note`` records on the holder which limit held it
+            (:attr:`Holder.limit`, rule 8).
         """
         size = max(0, int(size))
-        if self._oversize(holder, size):
+        if self._oversize(holder, size) if note else size > min(self.cap, self.capacity):
             return False
         with self._lock:
             if not self._may_take(holder, size):
-                if not holder.dead:
+                if note and not holder.dead:
                     holder.limit = self._limit(self._cap_held(holder.party, holder.person, holder.owner, size), size)
                 return False
             self._grant(holder, size)

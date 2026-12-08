@@ -73,11 +73,12 @@ from .test_service import FakeAccount, FakeEngine, FakeIdentity, _control
 
 PG_DSN = os.environ.get('RR_TEST_PG_DSN')
 
-#: One xdist group: under ``--dist loadgroup`` one worker runs every cell, one at a time, on one listener, so at
-#: most one 50 MB value is in memory at once.
+#: Every test here opens the shared tenant (``live_pg``), so the doors' conftest puts each in the doors-live-shared
+#: xdist group: under ``--dist loadgroup`` one worker runs every cell, one at a time, on one listener, so at most one
+#: 50 MB value is in memory at once, and no other live doors test runs beside them.
 pytestmark = [
     pytest.mark.skipif(not PG_DSN, reason='Set RR_TEST_PG_DSN to run the door end to end on PostgreSQL'),
-    pytest.mark.xdist_group('doors_end_to_end'),
+    pytest.mark.live_pg,
 ]
 
 #: The binding the node's door sends under, alice's on engine e1 (token-1 in test_service's TOKENS).
