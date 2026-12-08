@@ -92,6 +92,10 @@ from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
 from ..types import SessionChanged, require_standing, session_standing, standing_holds
 
+#: The history actions that set an audience's pointer (``deployments_deploy``): the only rows that say who
+#: pointed a team at a project, for the artifact read (``_may_read_artifact``)
+_POINTER_SETTING_ACTIONS = frozenset({'deploy', 'rollback'})
+
 #: The refusal of a deploy request whose session was replaced while it awaited, before it changed anything (R314)
 _DEPLOY_SESSION_CHANGED = 'The session changed while the request ran, so nothing was changed: send it again'
 
@@ -1119,6 +1123,10 @@ class DeployCommands(_DeployBase):
                 return False
             for row in rows:
                 if not isinstance(row, dict) or row.get('teamId') not in audiences:
+                    continue
+                # Only a row that SET a pointer (a deploy or a rollback) says who pointed the team here; a state
+                # change (disable, enable, remove) by someone else never turns the caller's own pointer into theirs
+                if row.get('action') not in _POINTER_SETTING_ACTIONS:
                     continue
                 actor = row.get('actor')
                 actor_id = str(actor.get('userId') or '') if isinstance(actor, dict) else ''

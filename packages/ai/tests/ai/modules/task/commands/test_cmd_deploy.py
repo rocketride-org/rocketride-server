@@ -1151,18 +1151,32 @@ class TestArtifactReaders:
         await self._refused(account_stub, _caller({'team-1': MONITOR}))
 
     @pytest.mark.asyncio
-    async def test_a_monitor_reads_once_someone_else_pointed_their_team_now_or_before(self, account_stub):
-        # The pointer moved on and was removed: the team's rows still say someone else pointed it here
+    @pytest.mark.parametrize('action', ['deploy', 'rollback'])
+    async def test_a_monitor_reads_once_someone_else_pointed_their_team_now_or_before(self, account_stub, action):
+        # Someone else set the team's pointer (a deploy or a rollback); it moved on and was removed since. The
+        # removal is the caller's own row, and the rows of another team say nothing
         _trail(
             account_stub,
             [
-                _row(team_audience('team-1'), action='remove'),
+                _row(team_audience('team-1'), actor='user-1', action='remove'),
                 _row(team_audience('team-2')),
-                _row(team_audience('team-1'), actor='user-7'),
+                _row(team_audience('team-1'), actor='user-7', action=action),
             ],
         )
         result = await self._read(_caller({'team-1': MONITOR}))
         assert result['body']['project_id'] == 'proj-1'
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('state', ['disable', 'enable', 'remove', 'disabled', 'enabled', 'removed'])
+    async def test_someone_elses_state_change_on_the_callers_own_pointer_admits_nobody(self, account_stub, state):
+        # Alice points her team at the project and is refused; Bob disables, enables or removes that pointer,
+        # which writes a row on the team with Bob as actor. Alice is still refused: only a row that SET a
+        # pointer says someone else pointed the team here
+        rows = [_row(team_audience('team-1'), actor='user-1', action='deploy')]
+        _trail(account_stub, rows)
+        await self._refused(account_stub, _caller({'team-1': CONTROL}))
+        rows.append(_row(team_audience('team-1'), actor='user-5', action=state))
+        await self._refused(account_stub, _caller({'team-1': CONTROL}))
 
     @pytest.mark.asyncio
     async def test_a_control_holder_who_points_an_unrelated_team_is_refused_until_someone_else_does(self, account_stub):
