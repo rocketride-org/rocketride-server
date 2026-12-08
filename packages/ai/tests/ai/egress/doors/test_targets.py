@@ -44,6 +44,7 @@ from ai.egress.doors.targets import (
     TargetNotCreated,
     TargetResolver,
     broker_configured,
+    provisioner_key,
     store_root,
     to_sqlalchemy_url,
 )
@@ -253,6 +254,55 @@ def test_another_provisioner_failure_is_raised_as_the_servers_own():
     resolver = TargetResolver(environ=BROKER, clock=Clock())
     with pytest.raises(RuntimeError):
         _resolve(resolver, FakeProvisioner(RuntimeError('DB broker unreachable: timed out')), '=org/org-1')
+
+
+# ==== The provisioner's key ======================================================
+
+
+@pytest.mark.parametrize(
+    'kind, org, owner, key',
+    [
+        pytest.param('user', 'org-1', 'u1', 'user:org-1:u1', id='user'),
+        pytest.param('team', 'org-1', 't1', 'team:t1', id='team'),
+        pytest.param('team', '', 't1', 'team:t1', id='team-without-its-org'),
+        pytest.param('org', 'org-1', '', 'org-1', id='org'),
+        pytest.param('org', 'org-1', 'not-read', 'org-1', id='org-owner-not-read'),
+    ],
+)
+def test_the_provisioner_key_of_each_kind(kind, org, owner, key):
+    assert provisioner_key(kind, org, owner) == key
+
+
+@pytest.mark.parametrize(
+    'kind, org, owner',
+    [
+        pytest.param('user', '', 'u1', id='user-without-its-org'),
+        pytest.param('user', 'org-1', '', id='user-without-its-id'),
+        pytest.param('team', 'org-1', '', id='team-without-its-id'),
+        pytest.param('org', '', 'x', id='org-without-its-id'),
+        pytest.param('group', 'org-1', 'g1', id='unknown-kind'),
+        pytest.param('', 'org-1', 'u1', id='no-kind'),
+    ],
+)
+def test_the_provisioner_key_refuses_an_unknown_kind_or_a_missing_id(kind, org, owner):
+    with pytest.raises(ValueError):
+        provisioner_key(kind, org, owner)
+
+
+@pytest.mark.parametrize(
+    'owner, kind, owner_id',
+    [
+        pytest.param('=user/u1', 'user', 'u1', id='user'),
+        pytest.param('=team/t1', 'team', 't1', id='team'),
+        pytest.param('=org/org-1', 'org', '', id='org'),
+    ],
+)
+def test_a_broker_target_is_named_by_the_one_key_rule_a_retirement_uses(tmp_path, owner, kind, owner_id):
+    # The key an open caches its DSN under, and the key the account's retirement ends the handles of, are one
+    resolver = TargetResolver(environ=BROKER, root=lambda: tmp_path)
+    target = _resolve(resolver, FakeProvisioner(), owner)
+    assert target.kind == kind
+    assert target.key == provisioner_key(kind, 'org-1', owner_id)
 
 
 @pytest.mark.parametrize(

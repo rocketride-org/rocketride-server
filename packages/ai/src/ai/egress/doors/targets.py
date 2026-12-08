@@ -304,6 +304,46 @@ def _safe(value: str, what: str) -> str:
     return value
 
 
+# ==== The provisioner's key ======================================================
+
+
+def provisioner_key(kind: str, org_id: str, owner_id: str) -> str:
+    """
+    The key of an owner's database the provisioner serves: the one rule, for an open and for a retirement alike.
+
+    ``user:<org>:<uid>`` for a user (the org in it, so nothing crosses an
+    org), ``team:<tid>`` for a team, and the org's own id for an org.
+    :meth:`TargetResolver._provisioned` names its targets by it, and the
+    account's retirement of a database names the handles to end by it
+    (``deploy_events.retire_door_targets``), so the two never drift.
+
+    Args:
+        kind: ``user``, ``team`` or ``org``.
+        org_id: The org; required for a user and an org.
+        owner_id: The user's or team's id; required for a user and a team,
+            not read for an org.
+
+    Returns:
+        The target's key (:attr:`Target.key` of a broker target).
+
+    Raises:
+        ValueError: The kind is none of the three, or an id the key needs is empty.
+    """
+    if kind == 'user':
+        if not org_id or not owner_id:
+            raise ValueError('a user database is named by its org and its user')
+        return f'user:{org_id}:{owner_id}'
+    if kind == 'team':
+        if not owner_id:
+            raise ValueError('a team database is named by its team')
+        return f'team:{owner_id}'
+    if kind == 'org':
+        if not org_id:
+            raise ValueError('an org database is named by its org')
+        return org_id
+    raise ValueError('a database belongs to a user, a team or an org')
+
+
 # ==== The resolver ===============================================================
 
 
@@ -401,13 +441,10 @@ class TargetResolver:
             RuntimeError: The provisioner failed otherwise.
             TargetNotCreated: ``create`` is False and no fresh DSN is cached (``known`` False).
         """
-        # Step 1: the provisioner's key and the call that names it (provisioner.py:214-224)
-        if kind == 'user':
-            key, scope, owner = f'user:{org_id}:{owner_id}', 'user', owner_id
-        elif kind == 'team':
-            key, scope, owner = f'team:{owner_id}', 'team', owner_id
-        else:
-            key, scope, owner = org_id, 'org', ''
+        # Step 1: the provisioner's key and the call that names it (provisioner.py:214-224); the key by
+        # the one rule a retirement names its target by too
+        key = provisioner_key(kind, org_id, owner_id)
+        scope, owner = kind, ('' if kind == 'org' else owner_id)
 
         # Step 2: a DSN still fresh in the cache
         now = self._clock()
@@ -525,6 +562,7 @@ __all__ = [
     'TargetResolver',
     'broker_configured',
     'forget',
+    'provisioner_key',
     'store_root',
     'target_for',
     'to_sqlalchemy_url',

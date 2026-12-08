@@ -2601,6 +2601,21 @@ class DoorsService:
             self._unregister(handle)
         self._shut_later(doomed, _WHY_RETIRED)
 
+    def forget_target(self, target_key: str) -> None:
+        """
+        Drop a target's cached DSN from this service's resolver; safe from any thread.
+
+        The account retired the database: its next open asks the provisioner
+        again and meets the retirement there, rather than reaching the
+        retired database through a DSN still cached. The resolver takes its
+        own lock, so this needs no hop to the core's loop; the handles
+        already open on the target end with :meth:`end_target_now`, on it.
+
+        Args:
+            target_key: The retired target's key (:attr:`Target.key`).
+        """
+        self._target_resolver().forget(target_key)
+
     async def sweep(self) -> None:
         """
         Close every handle idle for longer than the bound (C14), rolling back, and drop pages kept past PAGE_TTL.

@@ -2145,6 +2145,31 @@ def test_a_retirement_met_when_a_handle_is_decided_again_ends_the_other_handles_
     asyncio.run(run())
 
 
+def test_a_retirement_the_account_pushes_drops_the_dsn_and_ends_every_handle_on_the_database(tmp_path):
+    # The account says the team's database is retired before any open meets the 409: its cached DSN is dropped
+    # from the service's own resolver, and the end on the core's loop closes every handle on it, rolling back
+    async def run():
+        rig = Rig(tmp_path, environ=BROKER)
+        h1 = await rig.open(cid='c1', scope='=team/team-dev')
+        await rig.ask('e1', 'gw.db.begin', {'correlationId': 'c1', 'handle': h1})
+        mine = await rig.open(cid='c1', instance='i2')
+        team, own = rig.made
+
+        rig.service.forget_target('team:team-dev')
+        rig.service.end_target_now('team:team-dev')
+        await rig.settle()
+
+        assert rig.forgotten == ['team:team-dev']
+        assert team.closed and not own.closed
+        body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': 'c1', 'handle': h1})
+        error = _error(body)
+        assert error['kind'] == KIND_HANDLE_GONE and 'rolled the transaction back' in error['message']
+        body, _ = await rig.ask('e1', 'gw.db.read', {'correlationId': 'c1', 'handle': mine})
+        assert body == {'op': 'read'}
+
+    asyncio.run(run())
+
+
 def test_an_unknown_command_and_a_second_hello_are_refused(tmp_path):
     async def run():
         rig = Rig(tmp_path)

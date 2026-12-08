@@ -57,11 +57,12 @@ subscription above cannot serve the reviewer audience.
 
 import asyncio
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 
-from rocketlib import error
+from rocketlib import error, warning
 
 from ai.account.server_bus import (
+    TOPIC_DOORS_RETIRE_TARGET,
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_TEAM,
@@ -143,7 +144,17 @@ CONST_RELEASE_PUBLISH_ATTEMPTS = 3
 CONST_RELEASE_PUBLISH_BACKOFF = 0.1
 
 
-async def _publish_release(server: Any, topic: str, payload: Dict[str, str], what: str) -> None:
+async def _publish_release(
+    server: Any,
+    topic: str,
+    payload: Dict[str, str],
+    what: str,
+    *,
+    left: str = (
+        'each keeps its runs of it until the run completes, is stopped, or its control idles past its own ttl '
+        '(a ttl-0 control never does)'
+    ),
+) -> None:
     """Tell every other server process to release what this one just released.
 
     The local release has already run: this only carries it on the server
@@ -167,9 +178,12 @@ async def _publish_release(server: Any, topic: str, payload: Dict[str, str], wha
     Args:
         server: The task server (its ``bus_sender_id`` lets its own
             subscription skip the message), or None.
-        topic: One of the ``holds.*`` topics of ``server_bus.TOPICS``.
+        topic: One of the ``holds.*`` topics of ``server_bus.TOPICS``, or
+            ``doors.retire_target``.
         payload: Exactly the topic's fields.
         what: What was released, for the log line.
+        left: What the other processes keep when the publish fails, for the
+            log line (a hold release's runs by default).
     """
     # Step 1: this process's id on the bus; a server without one (a stand-in) sends under the process's
     mint = getattr(server, 'bus_sender_id', None)
@@ -194,8 +208,7 @@ async def _publish_release(server: Any, topic: str, payload: Dict[str, str], wha
     # Step 3: given up: said once, by the type only
     error(
         f'[DEPLOY] {what}: the server bus did not carry the release to the other server processes: '
-        f'{type(failure).__name__}; each keeps its runs of it until the run completes, is stopped, or its '
-        'control idles past its own ttl (a ttl-0 control never does)'
+        f'{type(failure).__name__}; {left}'
     )
 
 
@@ -298,6 +311,95 @@ async def release_org_holds(server: Any, org_id: str) -> None:
         except Exception as e:
             error(f'[DEPLOY] org {org_id}: releasing the holds of the deleted org failed: {e}')
     await _publish_release(server, TOPIC_HOLDS_RELEASE_ORG, {'org_id': org_id}, f'org {org_id}')
+
+
+def _door_target_key(target: Any) -> Optional[str]:
+    """The key of one retired database the account names, or None (logged) for one that names none.
+
+    Args:
+        target: ``{'scope': 'user' | 'team' | 'org', 'org_id': ..., 'owner_id': ...}``
+            (``owner_id`` '' for an org).
+
+    Returns:
+        The database's key by the doors' one rule (``targets.provisioner_key``),
+        or None for a target of another shape, an unknown scope or an empty
+        id the key needs.
+    """
+    # Deferred: the doors load with the egress service, never with this module
+    from ai.egress.doors.targets import provisioner_key
+
+    # Step 1: three strings, as the account sends them
+    if not isinstance(target, Mapping):
+        warning('[DEPLOY] a retired database was skipped: it is not a scope, org_id and owner_id')
+        return None
+    scope, org_id, owner_id = (target.get(name, '') for name in ('scope', 'org_id', 'owner_id'))
+    if not all(isinstance(value, str) for value in (scope, org_id, owner_id)):
+        warning('[DEPLOY] a retired database was skipped: its scope, org_id and owner_id are not strings')
+        return None
+
+    # Step 2: the key, by the rule the doors name their targets by
+    try:
+        return provisioner_key(scope, org_id, owner_id)
+    except ValueError as e:
+        warning(f'[DEPLOY] a retired database was skipped: {e}')
+        return None
+
+
+async def retire_door_targets(server: Any, targets: Iterable[Mapping[str, str]]) -> None:
+    """After an owner's database was retired: end the door handles open on it, in every server process.
+
+    The account calls it once a retirement has committed: a team's
+    deletion retires the team's database, and a user leaving an org retires
+    the user's database in that org. Until now a server process learned of a
+    retirement only when the provisioner answered 409 for the database, at
+    its next open or decision on it (a DSN is cached ``DSN_TTL``), so a
+    handle could stay open on a retired database meanwhile.
+
+    For each target, this process drops the database's cached DSN and ends
+    every door handle open on it (``TaskServer.retire_door_target``: the
+    handles close on the doors' loop, rolling back, and their next request
+    is answered ``handle_gone``); then one message per target is published
+    on the server bus (``TOPIC_DOORS_RETIRE_TARGET``), so every other
+    process does the same, each on its own time. Published even when the
+    local half failed, and with no task server, as the hold releases are.
+    A target of an unknown scope, or missing an id its key needs, is skipped
+    and logged. Best-effort like every deploy event: a failure is logged and
+    never raised into the retirement.
+
+    Args:
+        server: The task server, or None in a process with none (no handle
+            is open here; the other processes are still told).
+        targets: Each ``{'scope': 'user' | 'team' | 'org', 'org_id': <its org>,
+            'owner_id': <the user's or team's id, '' for an org>}``.
+    """
+    # Step 1: each target's key; one the doors cannot name is skipped
+    keys: List[str] = []
+    try:
+        for target in targets:
+            key = _door_target_key(target)
+            if key is not None:
+                keys.append(key)
+    except Exception as e:
+        error(f'[DEPLOY] the retired databases could not be read: {type(e).__name__}; none of them is ended')
+        return
+
+    # Step 2: this process's handles on each, when it runs the doors
+    if server is not None:
+        for key in keys:
+            try:
+                server.retire_door_target(key)
+            except Exception as e:
+                error(f'[DEPLOY] door target {key}: ending the handles open on the retired database failed: {e}')
+
+    # Step 3: every other process's
+    for key in keys:
+        await _publish_release(
+            server,
+            TOPIC_DOORS_RETIRE_TARGET,
+            {'target_key': key},
+            f'door target {key}',
+            left='their handles open on it stay open until one meets the retirement at the provisioner',
+        )
 
 
 async def broadcast_app_changed(server: Any, org_id: str, app_id: str, action: str) -> None:

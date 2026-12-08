@@ -140,6 +140,7 @@ from ai.account.roots import KIND_CONTROL, KIND_ME, KIND_NONE, KIND_ORG, KIND_PU
 from ai.account.file_store import declared_roots
 from ai.account.store import Store
 from ai.account.server_bus import (
+    TOPIC_DOORS_RETIRE_TARGET,
     TOPIC_HOLDS_RELEASE_DEPLOYMENT,
     TOPIC_HOLDS_RELEASE_ORG,
     TOPIC_HOLDS_RELEASE_TEAM,
@@ -4139,6 +4140,28 @@ class TaskServer(DAPBase):
         except Exception as e:
             warning(f'The egress service did not revoke engine {engine_id}: {e!r}')
 
+    def retire_door_target(self, target_key: str) -> bool:
+        """
+        An owner's database was retired: this process's doors drop its DSN and end every handle open on it.
+
+        Called by ``deploy_events.retire_door_targets`` on the server's loop
+        (the account's retirement) and by the server bus's handler on the
+        bus's thread (another process's retirement): it only drops a cached
+        DSN under the resolver's lock and posts the end to the doors' own
+        loop, so it is safe from either and never waits.
+
+        Args:
+            target_key: The retired database's key (``doors.targets.provisioner_key``).
+
+        Returns:
+            True when the doors run in this process and the end was posted;
+            False when no egress service or doors listener runs here.
+        """
+        service = self._egress
+        if service is None:
+            return False
+        return service.retire_door_target(target_key)
+
     def _revoked_after(self, control: TaskControl, epoch: float) -> Optional[str]:
         """
         Whether the kill switch landed on ``control`` after ``epoch``, and why.
@@ -4354,12 +4377,14 @@ class TaskServer(DAPBase):
         command is served, so the subscriptions are on the bus every process
         shares. On OSS the bus is the in-process one: a single process hears
         only its own messages, and skips them. A second call replaces the
-        first. All three subscriptions or none: when one cannot be taken,
+        first. All four subscriptions or none: when one cannot be taken,
         those already taken are ended, so the log's "not subscribed" is
         exactly true. A bus that cannot subscribe is a loud error, never a
         stopped boot: this process then keeps a run another process
         unpublishes or deletes as before the bus carried releases
-        (``CONST_KEPT_HOLD``).
+        (``CONST_KEPT_HOLD``). The fourth subscription carries a database's
+        retirement (``TOPIC_DOORS_RETIRE_TARGET``), whose handles this
+        process's doors end (``_on_bus_retire_target``).
 
         Raises:
             RuntimeError: Not called on a running event loop.
@@ -4369,12 +4394,16 @@ class TaskServer(DAPBase):
         self.unsubscribe_server_bus()
         self._bus_loop = loop
 
-        # Step 2: one subscription per topic, each with the gap hook
+        # Step 2: one subscription per topic, each with the gap hook; a database's
+        # retirement, which this process's doors let go of, last
         bus = server_bus()
         subscribed: List[Callable[[], None]] = []
         try:
             for topic in (TOPIC_HOLDS_RELEASE_DEPLOYMENT, TOPIC_HOLDS_RELEASE_TEAM, TOPIC_HOLDS_RELEASE_ORG):
                 subscribed.append(bus.subscribe(topic, self._on_bus_release, on_gap=self._on_bus_gap))
+            subscribed.append(
+                bus.subscribe(TOPIC_DOORS_RETIRE_TARGET, self._on_bus_retire_target, on_gap=self._on_bus_retire_gap)
+            )
         except Exception as e:
             # Step 3: none, then: the ones taken end (a partial set would release some kinds and not others)
             self._bus_unsubscribes = tuple(subscribed)
@@ -4382,7 +4411,9 @@ class TaskServer(DAPBase):
             # its type only: a transport's error text is not ours to log
             error(
                 'The task server is not subscribed to the hold releases of the other server processes: '
-                f'{type(e).__name__}; a run they unpublish or delete keeps its hold here {CONST_KEPT_HOLD}'
+                f'{type(e).__name__}; a run they unpublish or delete keeps its hold here {CONST_KEPT_HOLD}, '
+                'and a door handle open here on a database they retire stays open until it meets the '
+                'retirement at the provisioner'
             )
             return
         self._bus_unsubscribes = tuple(subscribed)
@@ -4504,6 +4535,49 @@ class TaskServer(DAPBase):
             loop.call_soon_threadsafe(self._start_gap_recheck)
         except RuntimeError as e:
             warning(f'The server bus reconnected after the stop; no deployment is re-checked: {e}')
+
+    def _on_bus_retire_target(self, message: BusMessage) -> None:
+        """
+        A server process retired a database: this process's doors drop its DSN and end the handles open on it.
+
+        Runs on the bus's thread: ``retire_door_target`` only drops a cached
+        DSN under the resolver's lock and posts the end to the doors' own
+        loop, so it runs here, with no hop through the server's loop. The
+        message was validated by the bus (exactly ``target_key``, a bounded
+        string). One this process sent itself is skipped: its retirement ran
+        here before it was published. Never raises.
+
+        Args:
+            message: The bus's message on ``TOPIC_DOORS_RETIRE_TARGET``.
+        """
+        # Step 1: our own message; this process already ended its handles
+        if message.sender == self._bus_sender:
+            return
+
+        # Step 2: this process's doors, if it runs them
+        target_key = message.payload['target_key']
+        try:
+            self.retire_door_target(target_key)
+        except Exception as e:  # noqa: BLE001 - a bus message never raises into the bus
+            warning(f'Ending the door handles on {target_key} for another server process failed: {e}')
+
+    def _on_bus_retire_gap(self, topic: str) -> None:
+        """
+        The server bus reconnected after a gap: a database retired meanwhile may never have been heard here.
+
+        Nothing can be replayed. A handle open here on such a database stays
+        open until an open or a decision on it meets the retirement at the
+        provisioner (its cached DSN expires within ``DSN_TTL``), which then
+        ends every handle on it. That is said in the log. Never raises.
+
+        Args:
+            topic: The subscription's topic.
+        """
+        warning(
+            f'The server bus reconnected after a gap: {topic} messages sent meanwhile may be lost, so a door handle '
+            'open here on a database retired on another server process stays open until it meets the retirement '
+            'at the provisioner'
+        )
 
     def _start_gap_recheck(self) -> None:
         """Start, on the server's loop, the re-check of the held deployments after a bus gap, in the background."""
