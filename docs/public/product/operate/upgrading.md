@@ -6,7 +6,7 @@ description: Upgrade the RocketRide engine, the Python and TypeScript SDKs and t
 
 # Upgrade the engine, SDKs and CLI
 
-The engine, the Python SDK and the TypeScript SDK are separate packages with their own version numbers. The repository's `package.json` and the two client packages show the current numbers (as of this page, engine 3.6.0, Python and TypeScript clients 1.6.0). Upgrade each one the way you installed it, then check the result and re-validate your pipelines. This page covers each step, and ends with `rocketride diff`, which shows what changed in a `.pipe` file between two versions.
+The engine, the Python SDK and the TypeScript SDK are separate packages with their own version numbers. The repository's `package.json` and the two client packages show the current numbers (as of this page, engine 4.0.0, Python and TypeScript clients 2.0.0). Upgrade each one the way you installed it, then check the result and re-validate your pipelines. This page covers each step, and ends with `rocketride diff`, which shows what changed in a `.pipe` file between two versions.
 
 The project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and keeps a [CHANGELOG](https://github.com/rocketride-org/rocketride-server/blob/develop/CHANGELOG.md) in the Keep a Changelog format. Read it, or the release notes on the [releases page](https://github.com/rocketride-org/rocketride-server/releases), before each upgrade.
 
@@ -23,7 +23,7 @@ pip show rocketride
 npm ls rocketride
 ```
 
-The engine answers `{"status":"OK","data":{"version":"3.6.0.38",...}}` (the number is your build's). `pip show` prints `Version: 1.6.0` and `npm ls` prints `rocketride@1.6.0`.
+The engine answers `{"status":"OK","data":{"version":"<version>",...}}` with your build's number. `pip show` prints the installed `Version:` and `npm ls` prints `rocketride@<version>`.
 
 ## 2. Upgrade the Python SDK and CLI
 
@@ -34,7 +34,7 @@ pip install --upgrade rocketride
 pip show rocketride
 ```
 
-`pip install rocketride==1.4.0` followed by `pip install --upgrade rocketride` moves an environment to the latest release, 1.6.0 at the time of writing. The CLI is part of the same package, so it upgrades with it. A new subcommand shows up right away. For example, `rocketride diff` is not in 1.4.0 (it answers `invalid choice: 'diff'`) and is in 1.5.0 and later.
+`pip install rocketride==1.4.0` followed by `pip install --upgrade rocketride` moves an environment to the latest release. The CLI is part of the same package, so it upgrades with it. A new subcommand shows up right away. For example, `rocketride diff` is not in 1.4.0 (it answers `invalid choice: 'diff'`) and is in 1.5.0 and later.
 
 The Python package needs Python 3.10 or newer. The `python3` that ships with macOS is 3.9; use a newer interpreter to create the environment.
 
@@ -51,7 +51,7 @@ npm ls rocketride
 
 How you upgrade depends on how you run it:
 
-- **Docker:** pull the new image, remove the old container and start it again with the same `docker run` command. Task data lives in the volume. Deploy versions, their history and schedules live in the engine's file store at `/home/rocketride/.rocketlib/store` inside the container, not on the `/opt/data` volume, so a recreated container loses them unless that path is also mounted. To keep them, add a second mount to the same command, `-v rocketride-store:/home/rocketride/.rocketlib/store`, or for Compose `- rocketride-store:/home/rocketride/.rocketlib/store` under `volumes:` plus a `rocketride-store:` entry in the top-level `volumes:`. This second mount is not yet tested. Adding it does not carry over records already in the old container. Before you remove it, copy them out with `docker cp <old-container>:/home/rocketride/.rocketlib/store ./store-backup`, or re-add and re-publish your versions after the upgrade. The image has no folder at that path, so Docker creates the new volume owned by root; set its owner once before you start the engine: `docker run --rm -v rocketride-store:/store alpine chown 1000:1000 /store`. [Run the Engine in Docker](/operate/self-hosting/docker#health-and-upgrades) has the commands and the one-time volume ownership fix for images older than uid 1000.
+- **Docker:** pull the new image, remove the old container and start it again with the same `docker run` command. Task data lives in the volume. Deploy versions, their history and schedules live in the engine's file store at `/home/rocketride/.rocketlib/store` inside the container, not on the `/opt/data` volume, so a recreated container loses them unless that path is also mounted. To keep them, add a second mount to the same command, `-v rocketride-store:/home/rocketride/.rocketlib/store`, or for Compose `- rocketride-store:/home/rocketride/.rocketlib/store` under `volumes:` plus a `rocketride-store:` entry in the top-level `volumes:`. This second mount is not yet tested. Connections (Settings > Agent Connections) are not in either place: a self-hosted engine keeps them in `credentials.json` and `credentials.key` in the engine's own directory, which no volume covers, so add them again after the container is recreated. Adding it does not carry over records already in the old container. Before you remove it, copy them out with `docker cp <old-container>:/home/rocketride/.rocketlib/store ./store-backup`, or re-add and re-publish your versions after the upgrade. The image has no folder at that path, so Docker creates the new volume owned by root; set its owner once before you start the engine: `docker run --rm -v rocketride-store:/store alpine chown 1000:1000 /store`. [Run the Engine in Docker](/operate/self-hosting/docker#health-and-upgrades) has the commands and the one-time volume ownership fix for images older than uid 1000.
 - **Native download:** extract the new release into a new, empty runtime directory and put its node archive beside it. [Self-hosting](/operate/self-hosting) explains which nodes to carry over.
 - **VS Code extension:** the extension manages its local engine. See [VS Code Extension](/clients/vscode).
 - **RocketRide Cloud:** nothing to upgrade on your side. Upgrade the SDKs and the CLI you use against it.
@@ -78,10 +78,11 @@ Summary: 1 file(s), 1 valid, 0 invalid
 
 When an upgrade, or a teammate, edits a `.pipe` file, a plain `git diff` is mostly canvas coordinates. `rocketride diff` compares nodes, wiring and config and leaves layout out. It runs locally and needs no engine or key.
 
-This example changes the model and the loop cap of an agent, then diffs the working file against the last commit. Save this as `agent.pipe`. It is a complete agent: a chat source, an agent, an Anthropic model, in-run memory and an answers response.
+This example changes the model and the loop cap of an agent, then diffs the working file against the last commit. Save this as `agent.pipe`. It is a complete agent: a chat source, an agent, an Anthropic model, in-run memory and an answers response. The model key is not in it: choose an Anthropic connection for `llm_1` in Settings > Agent Connections.
 
 ```json
 {
+  "project_id": "agent",
   "components": [
     { "id": "chat_1", "provider": "chat", "config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "chat" } },
     {
@@ -93,11 +94,7 @@ This example changes the model and the loop cap of an agent, then diffs the work
     {
       "id": "llm_1",
       "provider": "llm_anthropic",
-      "config": {
-        "profile": "claude-haiku-4-5",
-        "claude-haiku-4-5": { "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}" },
-        "parameters": {}
-      },
+      "config": { "profile": "claude-haiku-4-5", "parameters": {} },
       "control": [{ "classType": "llm", "from": "agent_1" }]
     },
     {
@@ -139,8 +136,6 @@ Config
   agent_1
     ~ config.max_waves: 5 -> 8
   llm_1
-    - config.claude-haiku-4-5 = {"apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"}
-    + config.claude-sonnet-4-6 = {"apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"}
     ~ config.profile: claude-haiku-4-5 -> claude-sonnet-4-6
 exit code: 1
 ```

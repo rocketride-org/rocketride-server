@@ -11,7 +11,7 @@ A RocketRide agent's model is a node. To run the agent on open-weight models you
 - [`llm_ollama`](/nodes/llm_ollama) for [Ollama](https://docs.ollama.com/), with presets for Llama, Qwen, DeepSeek-R1, Mistral and Phi models.
 - [`llm_openai_api`](/nodes/llm_openai_api) for any server that speaks the OpenAI chat API, including `llama-server` from [llama.cpp](https://github.com/ggml-org/llama.cpp), and LM Studio.
 
-> **What was tested.** Ollama and llama.cpp were not installed on the machine this guide was written on, so no real local model was run. The configuration below was run against a stand-in OpenAI-compatible HTTP server on the host, with the engine in Docker (image `ghcr.io/rocketride-org/rocketride-engine`, engine 3.6.0.38, CLI and SDK 1.6.0). That proves the node config, the address the engine calls and the request parameters. It does not prove how well any specific model plans tool calls; see [What to expect from small models](#what-to-expect-from-small-models).
+> **What was tested.** Ollama and llama.cpp were not installed on the machine this guide was written on, so no real local model was run. The configuration below was run against a stand-in OpenAI-compatible HTTP server on the host, with the engine in Docker (image `ghcr.io/rocketride-org/rocketride-engine`, engine 3.6.0.38, CLI and SDK 1.6.0). That proves the node config, the address the engine calls and the request parameters. It does not prove how well any specific model plans tool calls; see [What to expect from small models](#what-to-expect-from-small-models). The `llm_openai_api` connection setup below follows the 4.0 node's documentation and was not run.
 
 ## Ollama
 
@@ -79,27 +79,22 @@ Start `llama-server` with a GGUF model, an explicit port and a context size, as 
 llama-server -m model.gguf --port 8080 -c 8192
 ```
 
-Then point `llm_openai_api` at it. Set `base_url` to the server's API root including `/v1`, `model` to the name the server expects, and `modelTotalTokens` to the context size you started it with:
+Then point `llm_openai_api` at it. The server's address is not in the pipeline: add an OpenAI-compatible server connection in Settings > Agent Connections with the server's API root including `/v1` as its URL (`http://localhost:8080/v1`) and no key, and choose it for the node. In the node, set `model` to the name the server expects and `modelTotalTokens` to the context size you started it with:
 
 ```json
 {
   "id": "llm_1",
   "provider": "llm_openai_api",
   "config": {
-    "profile": "custom",
-    "custom": {
-      "model": "local-model",
-      "base_url": "http://localhost:8080/v1",
-      "modelTotalTokens": 8192,
-      "apikey": "none"
-    },
+    "model": "local-model",
+    "modelTotalTokens": 8192,
     "parameters": {}
   },
   "control": [{ "classType": "llm", "from": "agent_1" }]
 }
 ```
 
-When a configuration is saved, this node validates it with a 1-token request to the endpoint, so a wrong address or model name shows up as a warning right away. In the test the stand-in server received that request (`max_tokens: 1`) and then the run's request (`temperature: 0.0`).
+When a configuration is saved, this node checks it against its schema only; it does not call the server. Test the connection in Agent Connections.
 
 `rocketride diff` shows exactly what changed between the two agents, so a model swap is a reviewable change:
 
@@ -107,7 +102,7 @@ When a configuration is saved, this node validates it with a 1-token request to 
 rocketride diff ollama-agent.pipe llamacpp-agent.pipe
 ```
 
-(The files in this test pointed at the stand-in server on host.docker.internal:11999.)
+(The Ollama file in this test pointed at the stand-in server on host.docker.internal:11999. The llama.cpp server's URL is in its connection, so it is not in the diff.)
 
 ```text
 Pipeline diff: 1 node changed
@@ -117,16 +112,15 @@ Nodes
 
 Config
   llm_1
-    + config.custom.apikey = none
-    + config.custom.base_url = http://host.docker.internal:11999/v1
-    ~ config.custom.model: qwen2.5:7b -> local-model
-    ~ config.custom.modelTotalTokens: 32768 -> 8192
-    - config.custom.serverbase = http://host.docker.internal:11999
+    - config.custom = {"model": "qwen2.5:7b", "modelTotalTokens": 32768, "serverbase": "http://host.docker.internal:11999"}
+    + config.model = local-model
+    + config.modelTotalTokens = 8192
+    - config.profile = custom
 ```
 
 ## Reach the model server from a Docker engine
 
-If the engine runs in Docker and the model server runs on the host, `localhost` inside the container is the container itself. Use `host.docker.internal` as the host name in `serverbase` or `base_url` (the diff above uses it). On Docker Desktop for Mac and Windows this name resolves to the host. In the test the engine container reached a server on the host at `http://host.docker.internal:11999`. On Linux you may need to add it with `--add-host=host.docker.internal:host-gateway` to `docker run`; that flag was not tested here. Also make sure the model server listens on an interface the container can reach, not only on `127.0.0.1` (check the listen-address setting in the server's documentation).
+If the engine runs in Docker and the model server runs on the host, `localhost` inside the container is the container itself. Use `host.docker.internal` as the host name in `serverbase` or in the connection's URL (the diff above uses it). On Docker Desktop for Mac and Windows this name resolves to the host. In the test the engine container reached a server on the host at `http://host.docker.internal:11999`. On Linux you may need to add it with `--add-host=host.docker.internal:host-gateway` to `docker run`; that flag was not tested here. Also make sure the model server listens on an interface the container can reach, not only on `127.0.0.1` (check the listen-address setting in the server's documentation).
 
 ## Settings that matter for agents
 

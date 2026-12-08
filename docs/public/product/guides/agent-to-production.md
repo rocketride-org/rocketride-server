@@ -10,7 +10,7 @@ This guide follows a single agent from the first edit to a deployed, observable 
 
 The agent is the one from the [Upgrade page](/operate/upgrading#6-review-what-changed-with-rocketride-diff): a chat source, a RocketRide agent, an Anthropic model and in-run memory. Save it as `agent.pipe` first.
 
-The commands below were run against an engine in Docker (image `ghcr.io/rocketride-org/rocketride-engine`, engine 3.6.0.38) with Python SDK and CLI 1.6.0. The deploy steps ran against that self-hosted engine, not against RocketRide Cloud.
+The commands below were run against an engine in Docker (image `ghcr.io/rocketride-org/rocketride-engine`, engine 3.6.0.38) with Python SDK and CLI 1.6.0. The deploy steps ran against that self-hosted engine, not against RocketRide Cloud. The model key steps follow the 4.0 engine's connections and were not run.
 
 ## 1. Build it in the IDE on a local engine
 
@@ -19,10 +19,9 @@ Install the [VS Code extension](/clients/vscode). It downloads and manages a loc
 ```bash
 export ROCKETRIDE_URI=ws://localhost:5565
 export ROCKETRIDE_APIKEY=rr_local
-export ROCKETRIDE_ANTHROPIC_KEY=<your Anthropic key>
 ```
 
-The pipeline file only names the key, as `${ROCKETRIDE_ANTHROPIC_KEY}`. The key itself stays in your environment.
+The model key is not in the pipeline file or your shell: it is a connection. Add an Anthropic connection in Settings > Agent Connections and choose it for `llm_1`.
 
 ## 2. Check and run it from the CLI
 
@@ -33,7 +32,7 @@ rocketride list
 rocketride stop --token <token>
 ```
 
-`validate` prints `agent.pipe: valid`. `start` prints `Pipeline started.` and a task token, and the run keeps going on the engine. `list` shows the active task with `Status: Chat ready - system is ready to accept questions`. If `ROCKETRIDE_ANTHROPIC_KEY` is not set, `start` stops with `apikey is set to ${ROCKETRIDE_ANTHROPIC_KEY}, but no variable named ROCKETRIDE_ANTHROPIC_KEY was found`. See the [CLI reference](/connect/cli) for every command.
+`validate` prints `agent.pipe: valid`. `start` prints `Pipeline started.` and a task token, and the run keeps going on the engine. `list` shows the active task with `Status: Chat ready - system is ready to accept questions`. If no connection is chosen for `llm_1`, the start is refused with `TASK_AUTH_REQUIRED` naming the node. See the [CLI reference](/connect/cli) for every command.
 
 ## 3. Call it from code
 
@@ -95,7 +94,7 @@ export ROCKETRIDE_DEPLOY_URI=ws://localhost:5565
 export ROCKETRIDE_DEPLOY_APIKEY=rr_local
 ```
 
-Without them, `rocketride deploy add` stops with `No deployment target configured`. Deploying also needs a pipeline `name` and a `project_id` in the file; without a name it stops with `pipeline.name is required`. Add both at the top level of `agent.pipe`, for example `"name": "quick-agent"` and a UUID in `"project_id"`.
+Without them, `rocketride deploy add` stops with `No deployment target configured`. Deploying also needs a pipeline `name` in the file; without one it stops with `pipeline.name is required`. Add it at the top level of `agent.pipe`, for example `"name": "quick-agent"`. The `project_id` is already there: every run needs one.
 
 ```bash
 rocketride deploy add agent.pipe --comment "v1"
@@ -134,16 +133,11 @@ Sun Dec  6 22:43:19 2026  publish v1
   v1
 ```
 
-Put a schedule on a source with `rocketride deploy schedule set <project_id> <source> "0 9 * * 1-5" --team @me`. `rocketride deploy schedule preview "0 9 * * 1-5"` first lists the next five firings so you can check the cron expression. Run a deployed source on demand with `rocketride deploy run <project_id> <source> --team @me`. The full table is in the [CLI reference](/connect/cli#deploy). A scheduled run without `--ttl` lasts until the pipeline exits, and the scheduler skips a firing while the previous run is still active. The chat source in `agent.pipe` waits for questions and never exits by itself, so give it a run window, for example `--ttl 3600`. A schedule only starts the run; questions still have to be sent to it.
+The chat source in `agent.pipe` is a request source: its callers start it, so it takes no schedule and `rocketride deploy run` refuses it. For a source that runs on its own, put a schedule on it with `rocketride deploy schedule set <project_id> <source> "0 9 * * 1-5" --team @me`. `rocketride deploy schedule preview "0 9 * * 1-5"` first lists the next five firings so you can check the cron expression. Run such a source on demand with `rocketride deploy run <project_id> <source> --team @me`. The full table is in the [CLI reference](/connect/cli#deploy). A scheduled run without `--ttl` lasts until the pipeline exits, and the scheduler skips a firing while the previous run is still active.
 
 ### Keys for deployed runs
 
-A deployed run does not read your shell, so the model key has to be where the engine looks for it:
-
-- **Self-hosted engine** (what this guide used): the engine reads its own environment. Start it with the key, for example `-e ROCKETRIDE_ANTHROPIC_KEY=...` for Docker (see [Run the Engine in Docker](/operate/self-hosting/docker)).
-- **RocketRide Cloud**: save `ROCKETRIDE_ANTHROPIC_KEY` as an org or team variable before the first scheduled or manual run. A user variable is read only by runs you own, such as a `--team @me` deploy; a deploy to a team skips it.
-
-Do not paste the key into the `.pipe` file. If the key is missing, the run stops with `execute failed: llm_anthropic: apikey is set to ${ROCKETRIDE_ANTHROPIC_KEY}, but no variable named ROCKETRIDE_ANTHROPIC_KEY was found.` (the rest of that message names the Cloud stores).
+A deployed run takes the model key from the Anthropic connection chosen for `llm_1`, not from your shell. In Settings > Agent Connections, choose it for the level that runs the agent: yourself, the team or the workspace. A run with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node.
 
 For where to run the engine itself, see [Self-hosting](/operate/self-hosting), [Production](/operate/self-hosting/production) and [RocketRide Cloud](/operate/cloud). The same deploy commands apply; the connection pair points at the engine you chose.
 

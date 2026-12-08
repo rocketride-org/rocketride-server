@@ -19,8 +19,7 @@ docker run -d --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 \
   -v rocketride-data:/opt/data \
   -e RR_APIKEY=rr_local \
-  -e ROCKETRIDE_APIKEY=rr_local \
-  -e ROCKETRIDE_URI=ws://127.0.0.1:5565 \
+  -e RR_MCP_ENGINE_URI=ws://127.0.0.1:5565 \
   ghcr.io/rocketride-org/rocketride-engine:latest
 
 curl http://localhost:5565/version
@@ -74,7 +73,7 @@ rocketride validate agent.pipe
 
 ## 5. Run the agent
 
-The model's API key goes in your shell, not in the file. The pipeline names it as `${ROCKETRIDE_ANTHROPIC_KEY}`, and the Python client forwards `ROCKETRIDE_*` variables from its environment to the engine for that run.
+The model's API key is not in the file or your shell: it is a connection. Add an Anthropic connection in Settings > Agent Connections and choose it for the model node.
 
 ```python
 import asyncio
@@ -101,7 +100,6 @@ asyncio.run(main())
 ```bash
 export ROCKETRIDE_URI=ws://localhost:5565
 export ROCKETRIDE_APIKEY=rr_local
-export ROCKETRIDE_ANTHROPIC_KEY=<your Anthropic key>
 python run.py
 ```
 
