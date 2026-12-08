@@ -117,6 +117,7 @@ from ai.account.audience import org_audience, team_audience, user_audience
 from ai.account.base import OutOfCreditsError
 from ai.account.models import (
     AccountInfo,
+    home_team,
     resolve_org_permissions,
     resolve_run_permissions,
     resolve_task_permissions,
@@ -172,6 +173,7 @@ from .task_engine import (
     hosted_pipeline_args_refusal,
     hosted_refusal,
 )
+from .node_credentials import _speaks_for_control
 from .launcher import Launcher, create_launcher
 from .types import LAUNCH_TYPE, EngineState, TaskError, TaskPermissionDenied
 from .task_credentials import resolve_credentials
@@ -1552,7 +1554,7 @@ class TaskServer(DAPBase):
 
     @staticmethod
     def _env_chain(
-        org_id: str, team_id: str, user_id: str, overrides: Optional[Dict[str, str]] = None
+        org_id: str, team_id: Optional[str], user_id: str, overrides: Optional[Dict[str, str]] = None
     ) -> Callable[[], Awaitable[Dict[str, str]]]:
         """
         THE environment chain (plan 6.2): org, then a team layer, then a user layer, then a ``@spec`` call's overrides.
@@ -1565,7 +1567,7 @@ class TaskServer(DAPBase):
 
         Args:
             org_id: The org layer.
-            team_id: The team layer ('' for none).
+            team_id: The team layer ('' or None for none).
             user_id: The user layer ('' for none: a run with no caller never
                 borrows one).
             overrides: A ``@spec`` call's own ``ROCKETRIDE_*`` values, on top.
@@ -1596,6 +1598,33 @@ class TaskServer(DAPBase):
         any pipe; with no caller, the publication's (``Attribution``).
         """
         return self._env_chain(control.orgId, control.env_team, control.userId, overrides)
+
+    async def binding_env(self, control: TaskControl, account_info: Optional[AccountInfo]) -> Optional[Dict[str, str]]:
+        """
+        The ``ROCKETRIDE_*`` values one request through ``control`` runs with, by the rule ``credential.get`` keeps.
+
+        The control's own person (the same user in the same org) and every
+        request on a run with no person get the run's values. Any other caller
+        gets their OWN chain: their org, their home team and their user layer,
+        through the provider's ``get_merged_env`` (``_env_chain``), limited to
+        the names the pipeline references (``_resolve_control_env``), exactly
+        as a start of theirs would resolve it. A name their chain does not
+        define is absent, as at a start.
+
+        Args:
+            control: The control the request resolved to.
+            account_info: The request's account.
+
+        Returns:
+            None for the run's own values (``control.env``), else the caller's.
+        """
+        if not control.caller_id or _speaks_for_control(control, account_info):
+            return None
+        organization = getattr(account_info, 'organization', None) or {}
+        org_id = str(organization.get('id') or '') if isinstance(organization, dict) else ''
+        user_id = str(getattr(account_info, 'userId', '') or '')
+        chain = self._env_chain(org_id, home_team(account_info) or None, user_id)
+        return await self._resolve_control_env(control, chain)
 
     def _owner_chain(
         self, control: TaskControl, overrides: Optional[Dict[str, str]] = None

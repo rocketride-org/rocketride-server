@@ -2290,6 +2290,54 @@ async def test_on_rrext_validate_by_reference_names_no_value_the_publishers_pipe
 
 
 @pytest.mark.asyncio
+async def test_on_rrext_validate_by_reference_answers_a_credential_error_without_the_scope_it_quotes(monkeypatch):
+    """A credential error may quote a scope literal of the publisher's pipe (a private host): by reference it names
+    the component and says its credentials declaration is not valid for this caller; the caller's own bindings
+    report stays out, and the same pipe sent by its owner keeps the check's own text.
+    """
+    from ai.modules.task.task_control import AppPipeRef
+
+    private_host = 'pg.corp.internal:5432'
+    loaded = {
+        'name': 'P',
+        'source': 'db_1',
+        'components': [{'id': 'db_1', 'provider': 'qdrant', 'name': 'DB', 'config': {}}],
+    }
+
+    async def resolve(conn, args):
+        return copy.deepcopy(loaded), AppPipeRef('store.viewer', 3, 'pipelines/doc.pipe', 'docBrain', 'org-pub')
+
+    async def check(components, **_):
+        found = task_credentials.CredentialCheck()
+        found.errors.append({'id': 'db_1', 'message': f'the connection does not reach the scope {private_host}'})
+        found.bindings = [{'id': 'db_1', 'provider': 'qdrant', 'type': 'qdrant', 'status': 'insufficient'}]
+        return found
+
+    async def record(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
+    monkeypatch.setattr(cmd_misc, 'resolve_app_pipe', resolve)
+    monkeypatch.setattr(cmd_misc, 'check_credentials', check)
+    monkeypatch.setattr(cmd_misc, 'record_requirements', record)
+    monkeypatch.setattr(cmd_misc, 'pipeline_requirements', lambda pipeline: [])
+    app = {'appId': 'store.viewer', 'pipe': 'pipelines/doc.pipe', 'version': 3}
+    # Sent by its owner, the check's own text is answered, scope and all
+    sent = (await MiscCommands.on_rrext_validate(_make_conn(), {'arguments': {'pipeline': copy.deepcopy(loaded)}}))[
+        'body'
+    ]
+    assert private_host in json.dumps(sent['errors'])
+
+    body = (await MiscCommands.on_rrext_validate(_make_conn(), {'arguments': {'app': app}}))['body']
+
+    assert private_host not in json.dumps(body), "no scope literal of the publisher's pipe"
+    assert 'credentials' not in body
+    assert body['errors'] == [
+        {'id': 'db_1', 'message': cmd_misc._CREDENTIALS_VALUE_FREE.format(component='db_1')},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_on_rrext_validate_converted_text_keeps_its_secret_through_a_start(monkeypatch):
     """The round trip a caller makes: store `converted`, then start it. The start's conversion keeps the url."""
     from ai.modules.task import task_convert

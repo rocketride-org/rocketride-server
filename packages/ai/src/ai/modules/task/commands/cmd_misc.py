@@ -89,26 +89,45 @@ _DIAGNOSTICS = ('errors', 'warnings')
 _DIAGNOSTICS_ONLY = ('errors', 'warnings', 'conversion')
 
 
-def _diagnostics_only(data: Dict[str, Any], conversion: Any) -> Dict[str, Any]:
+# What a by-reference reply says of a credential error: the component, never the check's own text, which may
+# quote what the publisher's pipe holds (a scope's bucket or host)
+_CREDENTIALS_VALUE_FREE = '{component}: its credentials declaration is not valid for this caller'
+
+
+def _diagnostics_only(data: Dict[str, Any], conversion: Any, credential_errors: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
-    A by-reference reply: the diagnostics only, each conversion entry value-free.
+    A by-reference reply: the diagnostics only, each entry that could quote the pipe rebuilt value-free.
 
     Args:
         data: The reply as built.
         conversion: The conversion's result, or None.
+        credential_errors: The credential check's error entries, as added to ``data['errors']``.
 
     Returns:
-        Only errors, warnings and conversion of data; a
-        conversion notice and every converter error among the errors
-        rebuilt by task_convert.value_free_entries.
+        Only ``errors``, ``warnings`` and ``conversion`` of ``data``. A
+        conversion notice and every converter error among the errors are
+        rebuilt by ``task_convert.value_free_entries``; every credential
+        error names its component and says its credentials declaration is not
+        valid for this caller. The caller's bindings report (``credentials``)
+        is not among them.
     """
     kept = {key: data[key] for key in _DIAGNOSTICS_ONLY if key in data}
+    rebuilt: Dict[int, Dict[str, Any]] = {}
     if conversion is not None:
         errors, warnings = value_free_entries(conversion)
+        rebuilt.update(errors)
         if 'conversion' in kept:
             kept['conversion'] = warnings
-        if 'errors' in kept:
-            kept['errors'] = [errors.get(id(entry), entry) for entry in kept['errors']]
+    for entry in credential_errors:
+        component = entry.get('id')
+        message = (
+            _CREDENTIALS_VALUE_FREE.format(component=component)
+            if component
+            else 'a credentials declaration is not valid for this caller'
+        )
+        rebuilt[id(entry)] = {**({'id': component} if component else {}), 'message': message}
+    if 'errors' in kept:
+        kept['errors'] = [rebuilt.get(id(entry), entry) for entry in kept['errors']]
     return kept
 
 
@@ -449,8 +468,9 @@ class MiscCommands(DAPConn):
         in a block a start removes unread. A pipe named by app reference was
         not sent by the caller, so its reply carries the diagnostics only
         (``errors``, ``warnings``, ``conversion``), and its conversion notices
-        and converter errors name components and settings, never a value. When anything was substituted,
-        diagnostics use fixed messages listing the submitted references, with
+        and converter errors, and its credential errors, name components and
+        settings, never a value. When anything was substituted, diagnostics
+        use fixed messages listing the submitted references, with
         numeric codes and submitted component ids retained. For a whole
         pipeline, a message a second pass over the caller's own config gives
         too keeps its text.
@@ -812,7 +832,7 @@ class MiscCommands(DAPConn):
             # is rebuilt to name components and settings only, never a value the
             # pipe holds (task_convert.value_free_entries)
             if by_reference:
-                data = _diagnostics_only(data, conversion)
+                data = _diagnostics_only(data, conversion, credentials.errors)
 
             # Return the results
             return self.build_response(request, body=data)
