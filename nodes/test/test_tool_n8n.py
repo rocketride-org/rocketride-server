@@ -1090,6 +1090,28 @@ def test_verify_tls_is_the_controls_config():
     assert _begin({'verifyTls': False}).verify_tls is False
 
 
+def test_tls_verification_is_on_unless_the_config_turns_it_off(monkeypatch):
+    """Only an explicit false turns verification off; a config without the key, or one that gives None, verifies."""
+    assert _begin({}).verify_tls is True
+    assert _begin({'verifyTls': None}).verify_tls is True
+    assert _begin({'verifyTls': False}).verify_tls is False
+
+    # A config view that hands back None, as one the schema's default never filled would
+    class _NoneTls:
+        def __init__(self, view):
+            self._view = view
+
+        def __getattr__(self, name):
+            return None if name == 'verifyTls' else getattr(self._view, name)
+
+        def __getitem__(self, key):
+            return self._view[key]
+
+    real = global_mod.IGlobal.config
+    monkeypatch.setattr(global_mod.IGlobal, 'config', property(lambda self: _NoneTls(real.fget(self))))
+    assert _begin({}).verify_tls is True
+
+
 def test_a_call_cannot_change_tls_verification(monkeypatch):
     """Every n8n request takes verify from the IGlobal; the call's settings saying otherwise change nothing."""
     from .framework.controls import resolved_config

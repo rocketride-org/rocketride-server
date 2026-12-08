@@ -73,8 +73,10 @@ class IGlobal(IGlobalBase):
         self.api_key = str(cfg.apiKey or '').strip()
         self.webhook_auth = self._build_webhook_auth(cfg)
 
-        # TLS verification is the node's setting, not a param: a call cannot turn it off
-        self.verify_tls = bool(cfg.verifyTls)
+        # TLS verification is the node's setting, not a param: a call cannot turn it off. Fail safe:
+        # only an explicit false turns it off; an absent or None value (a config the schema's default
+        # did not fill) verifies
+        self.verify_tls = cfg.verifyTls is not False
 
         # One HTTP session for every call this caller makes, to the API and the webhooks alike
         self.http = n8n_client.open_http_session()
