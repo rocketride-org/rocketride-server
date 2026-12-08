@@ -345,6 +345,27 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
                            advice));
     }
 
+    // A REFUSAL WITH NO BODY TO EXPLAIN IT. A HEAD's answer carries none,
+    // so the store names neither a code nor a reason and the SDK's own
+    // message is ": No response body." The proxy used to supply a sentence
+    // in a header of its own; with it gone the node says what the status
+    // means itself, rather than handing the person "request failed" and
+    // nothing to act on. No second request is made to find out more
+    if (e.GetExceptionName().empty()) {
+        if (e.GetResponseCode() == Aws::Http::HttpResponseCode::UNAUTHORIZED ||
+            e.GetResponseCode() == Aws::Http::HttpResponseCode::FORBIDDEN)
+            return APERRLL(ServiceObjectStore, Ec::NoPermissions, _location,
+                           _ts("The store refused this request (HTTP ",
+                               _cast<int>(e.GetResponseCode()),
+                               "); check the connection's key and its "
+                               "permissions on this bucket"));
+        if (_cast<int>(e.GetResponseCode()) != 0)
+            return APERRLL(ServiceObjectStore, Ec::RequestFailed, _location,
+                           _ts("The store answered HTTP ",
+                               _cast<int>(e.GetResponseCode()),
+                               " with no response body"));
+    }
+
     // See https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html
     if (auto &exceptionName = e.GetExceptionName(); !exceptionName.empty()) {
         // Get the exception code

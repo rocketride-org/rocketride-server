@@ -94,6 +94,28 @@ inline Error requestError(
 
     const bool refused = failure.StatusCode == HttpStatusCode::Unauthorized ||
                          failure.StatusCode == HttpStatusCode::Forbidden;
+
+    // A REFUSAL WITH NO BODY TO EXPLAIN IT. A HEAD's answer carries none,
+    // so the account names neither a code nor a reason. The proxy used to
+    // supply a sentence in a header of its own; with it gone the node says
+    // what the status means itself, rather than handing the person a bare
+    // status and nothing to act on. No second request is made to find out
+    // more, and the wording is the shape the object store node uses for
+    // the same case
+    if (failure.RawResponse->GetBody().empty()) {
+        if (refused)
+            return APERRLL(
+                Error, Ec::NoPermissions, location, desc,
+                _ts(": the storage account refused this request (HTTP ",
+                    _cast<int>(failure.StatusCode),
+                    "); check the connection's key and its permissions on "
+                    "this container"));
+        return APERRLL(Error, Ec::Exception, location, desc,
+                       _ts(": the storage account answered HTTP ",
+                           _cast<int>(failure.StatusCode),
+                           " with no response body"));
+    }
+
     return APERRLL(Error, refused ? Ec::NoPermissions : Ec::Exception, location,
                    desc, failure.what());
 }

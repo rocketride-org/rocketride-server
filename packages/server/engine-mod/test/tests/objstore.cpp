@@ -70,13 +70,27 @@
 namespace objstoreTest {
 
 //-------------------------------------------------------------------------
-// The node's credential, as the server resolves it, and the engine's token
-// (set apart, so no line of this file holds a token value)
+// The node's credential record, as the server writes it into the config:
+// the control it belongs to and the node the server answers for. The node
+// reads only the node name out of it now - the connection itself arrives
+// over the credentials channel, from the stand-in below
 //-------------------------------------------------------------------------
 const Text TestControl = "0123456789abcdef0123456789abcdef";
 const Text TestNode = "objstore_1";
-const Text TestLabel = TestControl + "~" + TestNode + "~";
-const Text TestToken = "objstore-node-test-token";
+
+//-------------------------------------------------------------------------
+// The credential type the node asks for (base.hpp's CredentialType)
+//-------------------------------------------------------------------------
+constexpr const char *ConnectionType = "s3";
+
+//-------------------------------------------------------------------------
+// The keys the connection carries. Deliberately NOT shaped like Amazon's
+// own: the node signs with whatever the connection holds, nothing here is
+// a secret, and no line of this file should read like one to a scanner
+//-------------------------------------------------------------------------
+const Text TestAccessKeyId = "objstore-node-test-key-id";
+const Text TestSecretAccessKey = "objstore-node-test-secret";
+const Text TestSessionToken = "objstore-node-test-session-token";
 
 //-------------------------------------------------------------------------
 // The S3 XML the stand-in answers with
@@ -135,12 +149,10 @@ test::StandInReply s3Reply(const test::StandInRequest &request) {
 }
 
 //-------------------------------------------------------------------------
-// Installs the task's egress section, the stand-in as its proxy
-//-------------------------------------------------------------------------
-//-------------------------------------------------------------------------
 // Uninstalls the egress section when it goes: on a passing test and on a
-// failed assertion alike. Declared after the stand-in it names, it goes
-// first, so the section never outlives its listener (R333)
+// failed assertion alike. Only the hidden real-proxy case at the end of
+// this file installs one now - a node that talks to the provider itself
+// needs no proxy, and the ordinary cases install none
 //-------------------------------------------------------------------------
 struct InstalledProxy {
     InstalledProxy() = default;
@@ -149,31 +161,34 @@ struct InstalledProxy {
     ~InstalledProxy() { egress::uninstall(); }
 };
 
-[[nodiscard]] InstalledProxy installProxy(int port) {
-    egress::uninstall();
-    auto task = json::parse(
-        _ts(R"({"egress": {"runtime": "spawn", "host": "127.0.0.1",
-                           "ports": {"http": )",
-            port, R"(, "connect": )", port, "}}}"));
-    REQUIRE_NO_ERROR(task);
-    (*task)["egress"]["token"] = TestToken;
-    REQUIRE_NO_ERROR(egress::install(*task));
-    return InstalledProxy{};
+//-------------------------------------------------------------------------
+// The s3 connection as the server serves it over the credentials channel:
+// the stand-in server IS the provider, so its own URL is the endpoint, and
+// the node signs with the keys below itself
+//-------------------------------------------------------------------------
+json::Value s3Connection(TextView endpoint, bool withSessionToken = false) {
+    json::Value fields = json::ValueType::objectValue;
+    fields["endpoint"] = Text{endpoint};
+    // Fixed, so the signature the SDK makes names one store's region rather
+    // than whatever the machine running the test would default to
+    fields["region"] = "us-east-1";
+    fields["accessKeyId"] = TestAccessKeyId;
+    fields["secretAccessKey"] = TestSecretAccessKey;
+    if (withSessionToken) fields["sessionToken"] = TestSessionToken;
+    return fields;
 }
 
 //-------------------------------------------------------------------------
-// The node's service config, its credential the resolved value the server
-// writes, aimed at proxyUrl (<proxy>/h/s3)
+// The node's service config. Its credential record names the control and
+// the node, and nothing else: no proxy URL, no label, no token
 //-------------------------------------------------------------------------
-json::Value objstoreService(TextView mode, TextView proxyUrl,
-                            TextView extra = "{}") {
+json::Value objstoreService(TextView mode, TextView extra = "{}") {
     auto service = json::parse(_ts(
         R"({"type": "objstore", "name": "S3", "mode": ")", mode,
         R"(", "parameters": {}, "buckets": ["photos", "docs"],
             "include": ["photos/2024/*", "docs/*"],
             "credential": {"control": "=control/)",
-        TestControl, R"(", "node": ")", TestNode, R"(", "url": ")", proxyUrl,
-        R"("}})"));
+        TestControl, R"(", "node": ")", TestNode, R"("}})"));
     REQUIRE_NO_ERROR(service);
     auto overrides = json::parse(Text{extra});
     REQUIRE_NO_ERROR(overrides);
@@ -204,28 +219,28 @@ ErrorOr<ServiceEndpoint> sourceEndpoint(const json::Value &job) {
 }
 
 //-------------------------------------------------------------------------
-// What every request to the proxy carries, and what none does
+// What every request to the provider carries, and what none does
 //-------------------------------------------------------------------------
-void requireProxied(const test::StandInRequest &request) {
+void requireProvider(const test::StandInRequest &request) {
     INFO((request.method + " " + request.target).c_str());
 
-    // Path style under the proxy's /h/s3 prefix, no empty segment
-    REQUIRE(request.path.starts_with("/h/s3/"));
+    // Path style at the provider's own root: the bucket is the first
+    // segment, there is no relay prefix, and no empty segment anywhere
+    REQUIRE(request.path.starts_with("/"));
+    REQUIRE(!request.path.starts_with("/h/"));
     REQUIRE(request.path.find("//") == Text::npos);
 
-    // The label and the token, in the proxy's headers
-    REQUIRE(request.header(egress::CredentialHeader) == TestLabel);
-    REQUIRE(request.header(egress::EngineHeader) == TestToken);
+    // The node signs with the connection's OWN key now. The signature is
+    // the SDK's, so what is asserted is that one was made and dated, never
+    // its value: pinning it would test the SDK
+    REQUIRE(request.header("authorization").starts_with("AWS4-HMAC-SHA256"));
+    REQUIRE(request.has("x-amz-date"));
 
-    // No signature, session token or signing date: the proxy signs
-    REQUIRE(!request.has("authorization"));
-    REQUIRE(!request.has("x-amz-security-token"));
-    REQUIRE(!request.has("x-amz-date"));
-    for (const auto &[name, value] : request.headers)
-        REQUIRE(value.find("AWS4-HMAC-SHA256") == Text::npos);
+    // Nothing of the egress proxy's: no credential label, no engine token
+    REQUIRE(!request.has(egress::CredentialHeader));
+    REQUIRE(!request.has(egress::EngineHeader));
 
-    // The body unhashed, never aws-chunked
-    REQUIRE(request.header("x-amz-content-sha256") == "UNSIGNED-PAYLOAD");
+    // Never an aws-chunked body: a checksum is a header or nothing
     REQUIRE(!request.has("x-amz-trailer"));
     REQUIRE(request.header("content-encoding").find("aws-chunked") ==
             Text::npos);
@@ -247,10 +262,10 @@ bool hasChecksum(const test::StandInRequest &request) {
 // The requests of one kind, in arrival order
 //-------------------------------------------------------------------------
 std::vector<test::StandInRequest> requestsWhere(
-    const test::StandInProxy &proxy,
+    const test::StandInProxy &provider,
     const std::function<bool(const test::StandInRequest &)> &match) {
     std::vector<test::StandInRequest> found;
-    for (const auto &request : proxy.requests())
+    for (const auto &request : provider.requests())
         if (match(request)) found.push_back(request);
     return found;
 }
@@ -289,7 +304,7 @@ bool unverifiedRequest(int port) {
         auto ssl = SSL_new(ctx);
         SSL_set_fd(ssl, (int)client);
         const char request[] =
-            "GET /h/s3/photos HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+            "GET /photos HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
         char reply[256];
         sent = SSL_connect(ssl) == 1 &&
                SSL_write(ssl, request, (int)sizeof(request) - 1) > 0 &&
@@ -348,70 +363,36 @@ Entry objectEntry(TextView path) {
     return entry;
 }
 
-TEST_CASE("objstore: a key the proxy cannot send safely is named with why") {
-    // R261: the proxy refuses a key that climbs above its bucket, naming
-    // why; the node shows that sentence, and no blanket limit of its own
-    using namespace objstoreTest;
-    test::StandInProxy proxy{[](const test::StandInRequest &) {
-        return test::StandInReply{
-            403,
-            {{"Content-Type", "application/json"}, {"x-rr-proxy", "refused"}},
-            R"({"error": "object_name_refused", "message": "The object name climbs above its bucket with '..'; such a name cannot be sent safely: the s3 credential is not used for it"})"};
-    }};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
-
-    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
-    auto endpoint = sourceEndpoint(job);
-    REQUIRE_NO_ERROR(endpoint);
-
-    engine::store::Path path{"docs"};
-    auto ccode =
-        (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
-    REQUIRE(ccode);
-    REQUIRE(ccode.message().find("HTTP 403, The object name climbs above "
-                                 "its bucket with '..'") != Text::npos);
-    REQUIRE(ccode.message().find("is refused too") == Text::npos);
-    REQUIRE(proxy.requests().size() == 1);
-
-    egress::uninstall();
+//-------------------------------------------------------------------------
+/// @details
+///		A reply with a status and no body, as a store answers a HEAD and as
+///		one in front of a store answers anything it will not pass on
+//-------------------------------------------------------------------------
+test::StandInReply statusReply(int status) {
+    return test::StandInReply{status};
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		A reply with a status and no body, the proxy's refusal marker on
-///		it when refused, its JSON body then
-//-------------------------------------------------------------------------
-test::StandInReply statusReply(int status, bool refused = false) {
-    if (!refused) return test::StandInReply{status};
-    return test::StandInReply{
-        status,
-        {{"Content-Type", "application/json"}, {"x-rr-proxy", "refused"}},
-        R"({"error": "request_not_allowed", "message": "not granted"})"};
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		Whether a request is a HeadBucket: HEAD on /h/s3/<bucket>, with
-///		nothing after the bucket but an optional "/"
+///		Whether a request is a HeadBucket: HEAD on /<bucket>, with nothing
+///		after the bucket but an optional "/"
 //-------------------------------------------------------------------------
 bool isHeadBucket(const test::StandInRequest &request) {
-    if (request.method != "HEAD" || !request.path.starts_with("/h/s3/"))
+    if (request.method != "HEAD" || !request.path.starts_with("/"))
         return false;
-    Text rest = request.path.substr(6);
+    Text rest = request.path.substr(1);
     if (rest.ends_with("/")) rest.pop_back();
     return !rest.empty() && rest.find('/') == Text::npos;
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		Whether a request is a GetObject: GET on /h/s3/<bucket>/<key>,
-///		a key after the bucket
+///		Whether a request is a GetObject: GET on /<bucket>/<key>, a key
+///		after the bucket
 //-------------------------------------------------------------------------
 bool isGetObject(const test::StandInRequest &request) {
-    if (request.method != "GET" || !request.path.starts_with("/h/s3/"))
-        return false;
-    const Text rest = request.path.substr(6);
+    if (request.method != "GET" || !request.path.starts_with("/")) return false;
+    const Text rest = request.path.substr(1);
     const auto slash = rest.find('/');
     return slash != Text::npos && slash > 0 && slash + 1 < rest.size();
 }
@@ -449,10 +430,10 @@ test::StandInProxy::Handler storeReply(test::StandInReply getReply) {
 /// @details
 ///		The GetObjects the stand-in received for an object (bucket/key)
 //-------------------------------------------------------------------------
-std::vector<test::StandInRequest> getObjects(const test::StandInProxy &proxy,
+std::vector<test::StandInRequest> getObjects(const test::StandInProxy &provider,
                                              TextView object) {
-    const Text path = _ts("/h/s3/", object);
-    return requestsWhere(proxy, [&](const test::StandInRequest &request) {
+    const Text path = _ts("/", object);
+    return requestsWhere(provider, [&](const test::StandInRequest &request) {
         return isGetObject(request) && request.path == path;
     });
 }
@@ -461,22 +442,23 @@ std::vector<test::StandInRequest> getObjects(const test::StandInProxy &proxy,
 /// @details
 ///		How many HeadBuckets the stand-in received, for any bucket
 //-------------------------------------------------------------------------
-size_t headBuckets(const test::StandInProxy &proxy) {
+size_t headBuckets(const test::StandInProxy &provider) {
     size_t count = 0;
-    for (const auto &request : proxy.requests())
+    for (const auto &request : provider.requests())
         if (isHeadBucket(request)) ++count;
     return count;
 }
 
 }  // namespace objstoreTest
 
-TEST_CASE("objstore: lists a bucket through the proxy, path style") {
+TEST_CASE("objstore: lists a bucket at the provider, path style") {
     using namespace objstoreTest;
-    test::StandInProxy proxy{s3Reply};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url())}}};
 
-    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
+    auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
 
@@ -492,30 +474,36 @@ TEST_CASE("objstore: lists a bucket through the proxy, path style") {
     REQUIRE(found[0] == std::pair<Text, bool>{"sub", true});
     REQUIRE(found[1] == std::pair<Text, bool>{"a.txt", false});
 
-    // One ListObjectsV2, on the bucket under /h/s3. Its prefix is what
-    // proves the leading-slash MUST: the objstore service kept a key's
-    // leading "/" before, so it listed prefix=/2024/ (a key's empty
-    // path segment the SDK drops itself, so a GET never showed it)
-    auto requests = proxy.requests();
+    // One ListObjectsV2, on the bucket as the path's first segment. Its
+    // prefix is what proves the leading-slash MUST: the objstore service
+    // kept a key's leading "/" before, so it listed prefix=/2024/ (a key's
+    // empty path segment the SDK drops itself, so a GET never showed it)
+    auto requests = provider.requests();
     REQUIRE(requests.size() == 1);
-    requireProxied(requests[0]);
+    requireProvider(requests[0]);
     REQUIRE(requests[0].method == "GET");
-    REQUIRE((requests[0].path == "/h/s3/photos" ||
-             requests[0].path == "/h/s3/photos/"));
+    REQUIRE((requests[0].path == "/photos" || requests[0].path == "/photos/"));
     auto params = requests[0].params();
     REQUIRE(params["list-type"] == "2");
     REQUIRE((params["prefix"] == "2024%2F" || params["prefix"] == "2024/"));
     REQUIRE(!hasChecksum(requests[0]));
+
+    // The connection was asked for over the credentials channel, by type,
+    // and the request named the node the server put in the config
+    REQUIRE(served.asked().size() == 1);
+    REQUIRE(served.asked()[0].type == ConnectionType);
+    REQUIRE(served.asked()[0].node == TestNode.c_str());
 }
 
 TEST_CASE("objstore: the root lists the node's buckets, and no ListBuckets "
           "leaves") {
     using namespace objstoreTest;
-    test::StandInProxy proxy{s3Reply};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url())}}};
 
-    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
+    auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
 
@@ -536,19 +524,20 @@ TEST_CASE("objstore: the root lists the node's buckets, and no ListBuckets "
     }));
 
     // Nothing left the node: no GET / (ListBuckets), no other bucket
-    REQUIRE(proxy.requests().empty());
+    REQUIRE(provider.requests().empty());
 }
 
 TEST_CASE("objstore: an include path outside its buckets is refused before "
           "anything leaves") {
     using namespace objstoreTest;
-    test::StandInProxy proxy{s3Reply};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url())}}};
 
     // An include path in a bucket buckets does not list
-    auto outside = jobFor(objstoreService(
-        "source", proxy.url("/h/s3"), R"({"include": ["private/*"]})"));
+    auto outside = jobFor(
+        objstoreService("source", R"({"include": ["private/*"]})"));
     auto refused = sourceEndpoint(outside);
     REQUIRE(refused.hasCcode());
     REQUIRE(refused.ccode().message().find(
@@ -556,8 +545,8 @@ TEST_CASE("objstore: an include path outside its buckets is refused before "
                 "which is not in buckets") != Text::npos);
 
     // A pattern names no bucket
-    auto pattern = jobFor(objstoreService(
-        "source", proxy.url("/h/s3"), R"({"include": ["*/folder/*"]})"));
+    auto pattern = jobFor(
+        objstoreService("source", R"({"include": ["*/folder/*"]})"));
     refused = sourceEndpoint(pattern);
     REQUIRE(refused.hasCcode());
     REQUIRE(refused.ccode().message().find(
@@ -565,118 +554,32 @@ TEST_CASE("objstore: an include path outside its buckets is refused before "
             Text::npos);
 
     // No buckets listed at all
-    auto none = jobFor(objstoreService("source", proxy.url("/h/s3"),
-                                       R"({"buckets": [], "include": []})"));
+    auto none = jobFor(
+        objstoreService("source", R"({"buckets": [], "include": []})"));
     refused = sourceEndpoint(none);
     REQUIRE(refused.hasCcode());
     REQUIRE(refused.ccode().message().find("No bucket is listed in buckets") !=
             Text::npos);
 
-    REQUIRE(proxy.requests().empty());
-}
-
-TEST_CASE("objstore: a proxy refusal is named as the proxy's") {
-    using namespace objstoreTest;
-    test::StandInProxy proxy{[](const test::StandInRequest &) {
-        return test::StandInReply{
-            403,
-            {{"Content-Type", "application/json"}, {"x-rr-proxy", "refused"}},
-            R"({"error": "request_not_allowed", "message": "not granted"})"};
-    }};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
-
-    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
-    auto endpoint = sourceEndpoint(job);
-    REQUIRE_NO_ERROR(endpoint);
-
-    engine::store::Path path{"docs"};
-    auto ccode = (*endpoint)->scanObjects(path, [](Entry &) -> Error {
-        return {};
-    });
-    REQUIRE(ccode);
-    REQUIRE(ccode.message().find("egress proxy refused") != Text::npos);
-    REQUIRE(ccode.message().find("HTTP 403") != Text::npos);
-    REQUIRE(ccode.message().find("HTTP 403, not granted") != Text::npos);
-    REQUIRE(ccode.message().find("'docs'") != Text::npos);
-
-    // A 403 is never retried
-    REQUIRE(proxy.requests().size() == 1);
+    REQUIRE(provider.requests().empty());
 }
 
 TEST_CASE(
-    "objstore: only a refusal about scope points at the bucket, and a "
-    "refused signature names key and region") {
-    // R344 O16 and O3: an unreachable store, a refused destination or a
-    // timeout is the proxy's sentence alone; the store's own
-    // SignatureDoesNotMatch names the region as well as the key
+    "objstore: a refused signature names the key and region, and a store "
+    "nothing answers from names the CA field") {
+    // R344 O3 and O7. The node signs with the connection's own values now,
+    // so the store's SignatureDoesNotMatch names the access key, the secret
+    // and the region the store checks a signature against. And a store that
+    // answers nothing has no status to report, so what the error carries is
+    // the one cause a person can act on: a private CA the engine does not
+    // trust, named with the connection's own two fields.
+    //
+    // The proxy's own refusals (upstream_unreachable, upstream_timeout,
+    // destination_refused, request_not_allowed) used to arrive here as
+    // sentences of its own, read out of its JSON body; the node no longer
+    // reads them (#3844) and there is no proxy to send them
     using namespace objstoreTest;
-    test::StandInProxy proxy{s3Reply};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
-    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
-    auto endpoint = sourceEndpoint(job);
-    REQUIRE_NO_ERROR(endpoint);
-
-    auto scan = [&] {
-        engine::store::Path path{"docs"};
-        return (*endpoint)->scanObjects(path,
-                                        [](Entry &) -> Error { return {}; });
-    };
-    auto proxyRefusal = [](int status, TextView code) {
-        return [status, code = Text{code}](const test::StandInRequest &) {
-            return test::StandInReply{
-                status,
-                {{"Content-Type", "application/json"},
-                 {"x-rr-proxy", "refused"}},
-                _ts(R"({"error": ")", code, R"(", "message": "said so"})")};
-        };
-    };
-
-    for (const auto &[status, code] :
-         std::vector<std::pair<int, Text>>{{502, "upstream_unreachable"},
-                                           {504, "upstream_timeout"},
-                                           {403, "destination_refused"}}) {
-        INFO(code);
-        proxy.reply(proxyRefusal(status, code));
-        auto ccode = scan();
-        REQUIRE(ccode);
-        REQUIRE(ccode.message().find(_ts("(HTTP ", status, ", said so)").c_str()) !=
-                Text::npos);
-        REQUIRE(ccode.message().find("check that it lists the bucket") ==
-                Text::npos);
-        // A store not reached was never refused (O16)
-        REQUIRE((ccode.message().find("could not be reached through the "
-                                      "egress proxy") != Text::npos) ==
-                (status != 403));
-        REQUIRE(ccode.message().find("CA certificate") == Text::npos);
-    }
-
-    // A failed TLS check passes the proxy's cause on, and names the
-    // connection's two fields that settle it (O7)
-    proxy.reply([](const test::StandInRequest &) {
-        return test::StandInReply{
-            502,
-            {{"Content-Type", "application/json"}, {"x-rr-proxy", "refused"}},
-            R"({"error": "upstream_unreachable", "message": "s3 could not be )"
-            R"(reached: the TLS check of its certificate failed: its )"
-            R"(certificate is self-signed and no CA given for it trusts it"})"};
-    });
-    auto tls = scan();
-    REQUIRE(tls);
-    REQUIRE(tls.message().find("its certificate is self-signed") != Text::npos);
-    REQUIRE(tls.message().find("CA certificate (optional)") != Text::npos);
-    REQUIRE(tls.message().find("Verify the store's certificate") != Text::npos);
-
-    // A refusal about scope still names the bucket
-    proxy.reply(proxyRefusal(403, "request_not_allowed"));
-    auto scoped = scan();
-    REQUIRE(scoped);
-    REQUIRE(scoped.message().find("check that it lists the bucket 'docs'") !=
-            Text::npos);
-
-    // The store's own refusal of the signature
-    proxy.reply([](const test::StandInRequest &) {
+    test::StandInProxy provider{[](const test::StandInRequest &) {
         return test::StandInReply{
             403,
             {{"Content-Type", "application/xml"}},
@@ -684,22 +587,64 @@ TEST_CASE(
             R"(<Code>SignatureDoesNotMatch</Code>)"
             R"(<Message>The request signature we calculated does not match)"
             R"(</Message></Error>)"};
-    });
-    auto signature = scan();
-    REQUIRE(signature);
-    REQUIRE(signature.message().find("SignatureDoesNotMatch") != Text::npos);
-    REQUIRE(signature.message().find("access key and secret") != Text::npos);
-    REQUIRE(signature.message().find("its region") != Text::npos);
-    REQUIRE(signature.message().find("InvalidSecretKey") == Text::npos);
+    }};
+    REQUIRE(provider);
+
+    const auto noObject = [](Entry &) -> Error { return {}; };
+
+    // The store's own refusal of the signature
+    {
+        test::CredentialStandIn served{
+            {{ConnectionType, s3Connection(provider.url())}}};
+        auto job = jobFor(objstoreService("source"));
+        auto endpoint = sourceEndpoint(job);
+        REQUIRE_NO_ERROR(endpoint);
+        engine::store::Path path{"docs"};
+        auto signature = (*endpoint)->scanObjects(path, noObject);
+        REQUIRE(signature);
+        REQUIRE(signature.message().find("SignatureDoesNotMatch") !=
+                Text::npos);
+        REQUIRE(signature.message().find("access key and secret") !=
+                Text::npos);
+        REQUIRE(signature.message().find("its region") != Text::npos);
+        REQUIRE(signature.message().find("InvalidSecretKey") == Text::npos);
+        REQUIRE(provider.requests().size() == 1);
+    }
+
+    // A store nothing answers from: the connection's endpoint is a port
+    // nothing listens on, so the SDK makes no request and there is no
+    // status. A second stand-in, because the endpoint a connection serves
+    // is read once per client
+    {
+        test::CredentialStandIn silent{
+            {{ConnectionType,
+              s3Connection(_ts("http://127.0.0.1:", closedPort()))}}};
+        auto deadJob = jobFor(objstoreService("source"));
+        auto deadEndpoint = sourceEndpoint(deadJob);
+        REQUIRE_NO_ERROR(deadEndpoint);
+        engine::store::Path path{"docs"};
+        auto unreachable = (*deadEndpoint)->scanObjects(path, noObject);
+        REQUIRE(unreachable);
+        REQUIRE(unreachable.message().find("The S3 store could not be "
+                                           "reached") != Text::npos);
+        REQUIRE(unreachable.message().find("For a store behind a private CA") !=
+                Text::npos);
+        REQUIRE(unreachable.message().find("Verify the store's certificate") !=
+                Text::npos);
+    }
 }
 
-TEST_CASE("objstore: gets an object through the proxy") {
+TEST_CASE("objstore: gets an object from the provider, its session token "
+          "signed in") {
     using namespace objstoreTest;
-    test::StandInProxy proxy{s3Reply};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    // This connection carries a session token, so the request must too:
+    // temporary keys are useless without it
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url(), true)}}};
 
-    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
+    auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
 
@@ -713,7 +658,7 @@ TEST_CASE("objstore: gets an object through the proxy") {
          .openMode = OPEN_MODE::TARGET});
     REQUIRE_NO_ERROR(target);
 
-    // The key travels as written, under /h/s3/<bucket>. (The leading-slash
+    // The key travels as written, under /<bucket>. (The leading-slash
     // MUST is proved by the list test's prefix: the SDK drops an empty path
     // segment itself, so a GET passed on the old code too)
     Url url;
@@ -733,24 +678,28 @@ TEST_CASE("objstore: gets an object through the proxy") {
     (*endpoint)->putPipe(*sourcePipe);
     REQUIRE(!entry.objectFailed());
 
-    auto gets = requestsWhere(proxy, [](const test::StandInRequest &r) {
+    auto gets = requestsWhere(provider, [](const test::StandInRequest &r) {
         return r.method == "GET";
     });
     REQUIRE(gets.size() == 1);
-    requireProxied(gets[0]);
-    REQUIRE(gets[0].path == "/h/s3/photos/2024/a.txt");
+    requireProvider(gets[0]);
+    REQUIRE(gets[0].path == "/photos/2024/a.txt");
     REQUIRE(!hasChecksum(gets[0]));
+
+    // The connection's session token rode with its keys
+    REQUIRE(gets[0].header("x-amz-security-token") == TestSessionToken);
 }
 
-TEST_CASE("objstore: puts and tags an object through the proxy") {
+TEST_CASE("objstore: puts and tags an object at the provider") {
     using namespace objstoreTest;
-    test::StandInProxy proxy{s3Reply};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url())}}};
 
     // A target endpoint storing into the bucket archive
     auto service = objstoreService(
-        "target", proxy.url("/h/s3"),
+        "target",
         R"({"parameters": {"storePath": "archive"}, "buckets": ["archive"],
             "include": []})");
     json::Value config;
@@ -766,25 +715,25 @@ TEST_CASE("objstore: puts and tags an object through the proxy") {
     REQUIRE_NO_ERROR(filter.writeTagEndStream(*pipe));
     REQUIRE_NO_ERROR(filter.closeObject(*pipe));
 
-    for (const auto &request : proxy.requests()) requireProxied(request);
+    for (const auto &request : provider.requests()) requireProvider(request);
 
     // One PutObject: a plain body, exactly the object, with no checksum
-    auto puts = requestsWhere(proxy, [](const test::StandInRequest &r) {
+    auto puts = requestsWhere(provider, [](const test::StandInRequest &r) {
         return r.method == "PUT" && !r.params().count("tagging");
     });
     REQUIRE(puts.size() == 1);
-    REQUIRE(puts[0].path.starts_with("/h/s3/archive/"));
+    REQUIRE(puts[0].path.starts_with("/archive/"));
     REQUIRE(puts[0].path.ends_with("report.txt"));
     REQUIRE(puts[0].body == body);
     REQUIRE(!hasChecksum(puts[0]));
 
     // Its tags read, then written. PutObjectTagging requires a checksum:
     // sent as a header over the plain XML body, never in a trailer
-    auto tagReads = requestsWhere(proxy, [](const test::StandInRequest &r) {
+    auto tagReads = requestsWhere(provider, [](const test::StandInRequest &r) {
         return r.method == "GET" && r.params().count("tagging");
     });
     REQUIRE(tagReads.size() == 1);
-    auto tagWrites = requestsWhere(proxy, [](const test::StandInRequest &r) {
+    auto tagWrites = requestsWhere(provider, [](const test::StandInRequest &r) {
         return r.method == "PUT" && r.params().count("tagging");
     });
     REQUIRE(tagWrites.size() == 1);
@@ -793,14 +742,15 @@ TEST_CASE("objstore: puts and tags an object through the proxy") {
     REQUIRE(hasChecksum(tagWrites[0]));
 }
 
-TEST_CASE("objstore: a multipart upload through the proxy") {
+TEST_CASE("objstore: a multipart upload to the provider") {
     using namespace objstoreTest;
-    test::StandInProxy proxy{s3Reply};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url())}}};
 
     auto service = objstoreService(
-        "target", proxy.url("/h/s3"),
+        "target",
         R"({"parameters": {"storePath": "archive"}, "buckets": ["archive"],
             "include": []})");
     json::Value config;
@@ -824,16 +774,16 @@ TEST_CASE("objstore: a multipart upload through the proxy") {
     REQUIRE_NO_ERROR(filter.closeObject(*pipe));
     REQUIRE(!entry.objectFailed());
 
-    for (const auto &request : proxy.requests()) requireProxied(request);
+    for (const auto &request : provider.requests()) requireProvider(request);
 
     // Started, two parts, completed
-    auto starts = requestsWhere(proxy, [](const test::StandInRequest &r) {
+    auto starts = requestsWhere(provider, [](const test::StandInRequest &r) {
         return r.method == "POST" && r.params().count("uploads");
     });
     REQUIRE(starts.size() == 1);
-    REQUIRE(starts[0].path.starts_with("/h/s3/archive/"));
+    REQUIRE(starts[0].path.starts_with("/archive/"));
 
-    auto parts = requestsWhere(proxy, [](const test::StandInRequest &r) {
+    auto parts = requestsWhere(provider, [](const test::StandInRequest &r) {
         return r.method == "PUT" && r.params().count("partNumber");
     });
     REQUIRE(parts.size() == 2);
@@ -848,7 +798,7 @@ TEST_CASE("objstore: a multipart upload through the proxy") {
         REQUIRE(!hasChecksum(part));
     }
 
-    auto completes = requestsWhere(proxy, [](const test::StandInRequest &r) {
+    auto completes = requestsWhere(provider, [](const test::StandInRequest &r) {
         return r.method == "POST" && r.params().count("uploadId");
     });
     REQUIRE(completes.size() == 1);
@@ -858,14 +808,17 @@ TEST_CASE("objstore: a multipart upload through the proxy") {
     REQUIRE(completes[0].body.find("\"part-2\"") != Text::npos);
 }
 
-TEST_CASE("objstore: the proxy's TLS is verified") {
+TEST_CASE("objstore: the store's TLS is verified") {
     using namespace objstoreTest;
     UntrustedTls tls;
     REQUIRE(tls);
 
-    // The proxy over TLS (as under k8s), with a certificate nobody trusts
-    auto installed = installProxy(tls.port());
-    auto job = jobFor(objstoreService("source", tls.url("/h/s3")));
+    // The store over TLS, with a certificate nobody trusts, and a
+    // connection that names no CA of its own and asks for verification (the
+    // field's default)
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(tls.url())}}};
+    auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
 
@@ -889,11 +842,12 @@ TEST_CASE("objstore: the proxy's TLS is verified") {
 TEST_CASE("objstore: stat calls an object deleted only on the store's own "
           "404") {
     using namespace objstoreTest;
-    test::StandInProxy proxy{s3Reply};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url())}}};
 
-    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
+    auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
     auto pipe = (*endpoint)->getPipe();
@@ -908,18 +862,18 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
     // The store names each key missing: deleted. A HeadObject's 404 has no
     // body, so the node asks the same key again after each one (a GET of
     // its first byte), never trusting an earlier answer
-    proxy.reply(storeReply(s3Error(404, "NoSuchKey")));
+    provider.reply(storeReply(s3Error(404, "NoSuchKey")));
     for (const auto &name : {"docs/a.txt", "docs/b.txt", "docs/c/d.txt"}) {
         auto gone = objectEntry(name);
         result = (*pipe)->stat(gone);
         REQUIRE_NO_ERROR(result);
         REQUIRE(result.value() == true);
-        REQUIRE(getObjects(proxy, name).size() == 1);
+        REQUIRE(getObjects(provider, name).size() == 1);
     }
 
     // The bucket is deleted mid-run: the next bare 404 in it is an error,
     // although the store named a key in it missing a moment ago
-    proxy.reply(storeReply(s3Error(404, "NoSuchBucket")));
+    provider.reply(storeReply(s3Error(404, "NoSuchBucket")));
     auto afterDelete = objectEntry("docs/e.txt");
     result = (*pipe)->stat(afterDelete);
     REQUIRE(result.hasCcode());
@@ -928,30 +882,27 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
 
     // The same bare 404 in a bucket that is gone: an error, never every
     // object in it deleted, asked for each object
-    proxy.clear();
+    provider.clear();
     for (const auto &name : {"photos/a.txt", "photos/b.txt"}) {
         auto inMissing = objectEntry(name);
         result = (*pipe)->stat(inMissing);
         REQUIRE(result.hasCcode());
         REQUIRE(result.ccode().message().find("'photos' was not found") !=
                 Text::npos);
-        REQUIRE(getObjects(proxy, name).size() == 1);
+        REQUIRE(getObjects(provider, name).size() == 1);
     }
 
     // No HeadBucket is asked: a bucket that answers says nothing about the
     // key (R335)
-    REQUIRE(headBuckets(proxy) == 0);
+    REQUIRE(headBuckets(provider) == 0);
 
-    // Anything else is an error, never a deletion: the proxy's refusals
-    // (its 404 and 400 too), an authorization failure, the store's 5xx
-    for (const auto &[status, refused] : std::vector<std::pair<int, bool>>{
-             {404, true}, {400, true}, {403, true}, {401, false},
-             {403, false}, {503, false}}) {
-        INFO(_ts("HTTP ", status, refused ? " refused by the proxy" : "")
-                 .c_str());
-        proxy.reply([status = status, refused = refused](
-                        const test::StandInRequest &) {
-            return statusReply(status, refused);
+    // Anything else is an error, never a deletion: a bare 404 or 400 from
+    // something in front of the store, an authorization failure, the
+    // store's 5xx
+    for (const auto status : {404, 400, 401, 403, 503}) {
+        INFO(_ts("HTTP ", status).c_str());
+        provider.reply([status](const test::StandInRequest &) {
+            return statusReply(status);
         });
         result = (*pipe)->stat(entry);
         REQUIRE(result.hasCcode());
@@ -959,21 +910,26 @@ TEST_CASE("objstore: stat calls an object deleted only on the store's own "
 
     // The GET that follows a bare 404 fails (a 5xx): an error, not a
     // deletion
-    proxy.reply(storeReply(s3Error(503, "ServiceUnavailable")));
+    provider.reply(storeReply(s3Error(503, "ServiceUnavailable")));
     result = (*pipe)->stat(entry);
     REQUIRE(result.hasCcode());
     (*endpoint)->putPipe(*pipe);
 
-    // No response at all: an error too
-    auto deadJob = jobFor(objstoreService(
-        "source", _ts("http://127.0.0.1:", closedPort(), "/h/s3")));
-    auto deadEndpoint = sourceEndpoint(deadJob);
-    REQUIRE_NO_ERROR(deadEndpoint);
-    auto deadPipe = (*deadEndpoint)->getPipe();
-    REQUIRE_NO_ERROR(deadPipe);
-    result = (*deadPipe)->stat(entry);
-    REQUIRE(result.hasCcode());
-    (*deadEndpoint)->putPipe(*deadPipe);
+    // No response at all: an error too. The connection's endpoint is a
+    // port nothing listens on, served by a stand-in of its own
+    {
+        test::CredentialStandIn silent{
+            {{ConnectionType,
+              s3Connection(_ts("http://127.0.0.1:", closedPort()))}}};
+        auto deadJob = jobFor(objstoreService("source"));
+        auto deadEndpoint = sourceEndpoint(deadJob);
+        REQUIRE_NO_ERROR(deadEndpoint);
+        auto deadPipe = (*deadEndpoint)->getPipe();
+        REQUIRE_NO_ERROR(deadPipe);
+        result = (*deadPipe)->stat(entry);
+        REQUIRE(result.hasCcode());
+        (*deadEndpoint)->putPipe(*deadPipe);
+    }
 }
 
 TEST_CASE(
@@ -985,29 +941,30 @@ TEST_CASE(
     // bucket check asked before R335 did: on it every one of these stats
     // was "deleted"
     using namespace objstoreTest;
-    test::StandInProxy proxy{s3Reply};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url())}}};
 
-    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
+    auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
     auto pipe = (*endpoint)->getPipe();
     REQUIRE_NO_ERROR(pipe);
     auto entry = objectEntry("docs/a.txt");
 
-    // One GET of the same key, through the proxy, asking for its first
-    // byte only, and no HeadBucket
+    // One GET of the same key at the provider, asking for its first byte
+    // only, and no HeadBucket
     auto requireOneRangedGet = [&] {
-        auto gets = getObjects(proxy, "docs/a.txt");
+        auto gets = getObjects(provider, "docs/a.txt");
         REQUIRE(gets.size() == 1);
-        requireProxied(gets[0]);
+        requireProvider(gets[0]);
         REQUIRE(gets[0].header("range") == "bytes=0-0");
-        REQUIRE(headBuckets(proxy) == 0);
+        REQUIRE(headBuckets(provider) == 0);
     };
 
     SECTION("206, its first byte: there, not deleted") {
-        proxy.reply(storeReply(test::StandInReply{
+        provider.reply(storeReply(test::StandInReply{
             206,
             {{"Content-Type", "text/plain"},
              {"ETag", "\"e1\""},
@@ -1020,7 +977,7 @@ TEST_CASE(
     }
 
     SECTION("416, an empty object: there, not deleted") {
-        proxy.reply(storeReply(s3Error(416, "InvalidRange")));
+        provider.reply(storeReply(s3Error(416, "InvalidRange")));
         auto result = (*pipe)->stat(entry);
         REQUIRE_NO_ERROR(result);
         REQUIRE(result.value() == false);
@@ -1028,7 +985,7 @@ TEST_CASE(
     }
 
     SECTION("NoSuchKey: deleted") {
-        proxy.reply(storeReply(s3Error(404, "NoSuchKey")));
+        provider.reply(storeReply(s3Error(404, "NoSuchKey")));
         auto result = (*pipe)->stat(entry);
         REQUIRE_NO_ERROR(result);
         REQUIRE(result.value() == true);
@@ -1036,7 +993,7 @@ TEST_CASE(
     }
 
     SECTION("NoSuchBucket: an error, never a deletion") {
-        proxy.reply(storeReply(s3Error(404, "NoSuchBucket")));
+        provider.reply(storeReply(s3Error(404, "NoSuchBucket")));
         auto result = (*pipe)->stat(entry);
         REQUIRE(result.hasCcode());
         REQUIRE(result.ccode().message().find("'docs' was not found") !=
@@ -1045,13 +1002,13 @@ TEST_CASE(
     }
 
     SECTION("another answer: an error, never a deletion") {
-        // The store's refusal, a 404 that names nothing (no body), and the
-        // proxy's own refusal of the GET
-        for (const auto &reply : {s3Error(403, "AccessDenied"),
-                                  statusReply(404), statusReply(403, true)}) {
+        // The store's own refusal, and a 404 that names nothing (no body,
+        // so it comes from something in front of the store)
+        for (const auto &reply :
+             {s3Error(403, "AccessDenied"), statusReply(404)}) {
             INFO(_ts("HTTP ", reply.status, " ", reply.body).c_str());
-            proxy.clear();
-            proxy.reply(storeReply(reply));
+            provider.clear();
+            provider.reply(storeReply(reply));
             auto result = (*pipe)->stat(entry);
             REQUIRE(result.hasCcode());
             requireOneRangedGet();
@@ -1063,26 +1020,28 @@ TEST_CASE(
 
 TEST_CASE("objstore: a refused call, then the next call on the same pipe") {
     using namespace objstoreTest;
-    test::StandInProxy proxy{
-        [](const test::StandInRequest &) { return statusReply(403, true); }};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
+    test::StandInProxy provider{[](const test::StandInRequest &) {
+        return s3Error(403, "AccessDenied");
+    }};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url())}}};
 
-    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
+    auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
     auto pipe = (*endpoint)->getPipe();
     REQUIRE_NO_ERROR(pipe);
     auto entry = objectEntry("docs/a.txt");
 
-    // A refused DeleteObject drops the pipe's client, with the proxy's
-    // own words in the error
+    // A refused DeleteObject drops the pipe's client, with the STORE's own
+    // words in the error - there is no proxy to refuse it now
     auto ccode = (*pipe)->removeObject(entry);
     REQUIRE(ccode);
-    REQUIRE(ccode.message().find("HTTP 403, not granted") != Text::npos);
+    REQUIRE(ccode.message().find("AccessDenied") != Text::npos);
 
     // The next call makes its client again rather than use none
-    proxy.reply(s3Reply);
+    provider.reply(s3Reply);
     auto result = (*pipe)->stat(entry);
     REQUIRE_NO_ERROR(result);
     REQUIRE(result.value() == false);
@@ -1090,18 +1049,19 @@ TEST_CASE("objstore: a refused call, then the next call on the same pipe") {
 }
 
 TEST_CASE("objstore: a target's store bucket must be in buckets") {
-    // The proxy grants the buckets the server reads from the node's saved
-    // buckets, so a store path outside them is named before anything is sent
-    // (R333)
+    // The node reaches only the buckets it lists, which are the ones its S3
+    // connection was chosen for, so a store path outside them is named
+    // before anything is sent (R333)
     using namespace objstoreTest;
-    test::StandInProxy proxy{s3Reply};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url())}}};
 
     for (const auto *buckets : {R"([])", R"(["other"])"}) {
         INFO("buckets " << buckets);
         auto service = objstoreService(
-            "target", proxy.url("/h/s3"),
+            "target",
             _ts(R"({"parameters": {"storePath": "archive"}, "buckets": )",
                 buckets, R"(, "include": []})"));
         json::Value config;
@@ -1114,7 +1074,7 @@ TEST_CASE("objstore: a target's store bucket must be in buckets") {
                     "in buckets: list it there, and in the node's S3 "
                     "connection") != Text::npos);
     }
-    REQUIRE(proxy.requests().empty());
+    REQUIRE(provider.requests().empty());
 }
 
 TEST_CASE("objstore: an aws bucket's name is one Amazon S3 takes") {
@@ -1123,13 +1083,14 @@ TEST_CASE("objstore: an aws bucket's name is one Amazon S3 takes") {
     // included; an S3-compatible store (objstore) keeps its looser check
     // (R333)
     using namespace objstoreTest;
-    test::StandInProxy proxy{s3Reply};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url())}}};
 
     auto validate = [&](TextView type, TextView bucket) {
         auto job = jobFor(objstoreService(
-            "source", proxy.url("/h/s3"),
+            "source",
             _ts(R"({"type": ")", type, R"(", "buckets": [")", bucket,
                 R"("], "include": [")", bucket, R"(/*"]})")));
         auto endpoint = sourceEndpoint(job);
@@ -1156,37 +1117,41 @@ TEST_CASE("objstore: an aws bucket's name is one Amazon S3 takes") {
         REQUIRE_NO_ERROR(validate("aws", bucket));
     }
     REQUIRE_NO_ERROR(validate("objstore", "logs with space"));
-    REQUIRE(proxy.requests().empty());
+    REQUIRE(provider.requests().empty());
 }
 
 TEST_CASE(
-    "objstore: a change check's failure is the proxy's, and its result is "
+    "objstore: a change check's failure drops the client, and its result is "
     "read once") {
     using namespace objstoreTest;
-    test::StandInProxy proxy{
-        [](const test::StandInRequest &) { return statusReply(403, true); }};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
+    test::StandInProxy provider{
+        [](const test::StandInRequest &) { return statusReply(403); }};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url())}}};
 
-    auto job = jobFor(objstoreService("source", proxy.url("/h/s3")));
+    auto job = jobFor(objstoreService("source"));
     auto endpoint = sourceEndpoint(job);
     REQUIRE_NO_ERROR(endpoint);
     auto pipe = (*endpoint)->getPipe();
     REQUIRE_NO_ERROR(pipe);
     auto entry = objectEntry("docs/a.txt");
 
-    // A refused HeadObject is named as the proxy's (a HEAD's answer has no
-    // body, so its status, not its reason), and drops the client (R333)
+    // A refused HeadObject is an error that says something, and drops the
+    // client (R333). A HEAD's answer carries no body, so the store names
+    // neither a code nor a reason in it: all the node can report is that
+    // the request failed, which is what the proxy's own refusal header used
+    // to turn into a sentence (#3844 deleted that reader)
     auto ccode = (*pipe)->checkChanged(entry);
     REQUIRE(ccode);
-    REQUIRE(ccode.message().find("egress proxy refused") != Text::npos);
-    REQUIRE(ccode.message().find("HTTP 403") != Text::npos);
+    REQUIRE(ccode.code() == Ec::RequestFailed);
+    REQUIRE_FALSE(ccode.message().empty());
 
     // The next call makes its client again; an object of the same size and
     // time is unchanged. Its time is the response's own: a second
     // GetResultWithOwnership read what the first had moved out, so every
     // object looked changed
-    proxy.reply([](const test::StandInRequest &) {
+    provider.reply([](const test::StandInRequest &) {
         return test::StandInReply{
             200,
             {{"Content-Type", "text/plain"},
@@ -1247,7 +1212,14 @@ void objectsUnder(ServiceEndpoint &endpoint, const Text &path,
 }  // namespace objstoreTest
 
 // Named apart from the "objstore: " cases: a name wildcard ("objstore:*")
-// runs a hidden case too, and this one needs the rig
+// runs a hidden case too, and this one needs the rig.
+//
+// NOT CONVERTED with the rest of this file: it is driven by
+// packages/ai/tests/ai/egress/test_e5_real_proxy.py, which writes the rig
+// and puts the resolved credential in it, so its shape is that test's to
+// change and not this one's. A node that asks for its connection over the
+// credentials channel has no use for the relay the rig starts, so this case
+// holds until the Python half is moved with it
 TEST_CASE(
     "real egress proxy (objstore): an object is written, listed, "
     "read, removed and then seen deleted",
@@ -1386,10 +1358,10 @@ json::Value stateKeyCases() {
 // The endpoint key a node of the service makes: a source over its buckets,
 // or a target writing to storePath
 //-------------------------------------------------------------------------
-Text endpointKeyOf(TextView service, TextView proxyUrl, bool target,
+Text endpointKeyOf(TextView service, bool target,
                    const json::Value &stateKey) {
     auto config = objstoreService(
-        target ? "target" : "source", proxyUrl,
+        target ? "target" : "source",
         target ? R"({"parameters": {"storePath": "archive/2024"},
                     "buckets": ["archive"], "include": []})"
                : "{}");
@@ -1418,9 +1390,10 @@ TEST_CASE(
     // stateKey the server filled makes exactly the key the old node made from
     // the same pipe; a node with none keys by its buckets, as before
     using namespace objstoreTest;
-    test::StandInProxy proxy{s3Reply};
-    REQUIRE(proxy);
-    auto installed = installProxy(proxy.port());
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url())}}};
 
     size_t checked = 0;
     for (const auto &one : stateKeyCases()) {
@@ -1431,11 +1404,9 @@ TEST_CASE(
         const auto url = one["old"]["url"].asString();
         const auto accessKey = one["old"]["accessKey"].asString();
 
-        REQUIRE(endpointKeyOf(service, proxy.url("/h/s3"), false,
-                              one["stateKey"]) ==
+        REQUIRE(endpointKeyOf(service, false, one["stateKey"]) ==
                 oldEndpointKey(SERVICE_MODE::SOURCE, url, accessKey, {}));
-        REQUIRE(endpointKeyOf(service, proxy.url("/h/s3"), true,
-                              one["stateKey"]) ==
+        REQUIRE(endpointKeyOf(service, true, one["stateKey"]) ==
                 oldEndpointKey(SERVICE_MODE::TARGET, url, accessKey,
                                "archive/2024"));
         ++checked;
@@ -1443,7 +1414,6 @@ TEST_CASE(
     REQUIRE(checked >= 6);
 
     // A node never converted keys by its buckets, as before
-    REQUIRE(endpointKeyOf("objstore", proxy.url("/h/s3"), false, {}) ==
-            "s3/docs,photos");
-    REQUIRE(proxy.requests().empty());
+    REQUIRE(endpointKeyOf("objstore", false, {}) == "s3/docs,photos");
+    REQUIRE(provider.requests().empty());
 }

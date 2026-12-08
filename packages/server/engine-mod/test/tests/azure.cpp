@@ -22,21 +22,28 @@
 // =============================================================================
 
 //-----------------------------------------------------------------------------
-// The azure node (E5 T3) against the stand-in egress proxy: every Blob
-// request goes to the proxy's /h/azure_blob prefix with the label and the
-// engine's token, and no key, signature or Authorization ever leaves the
-// node; a container the node does not list, and the account's own container
-// list, never leave at all; a proxy refusal (400 or 403) is not retried; and
-// HTTPS_PROXY / HTTP_PROXY in the environment are ignored (E5's MUST:
-// TransportOptions.HttpProxy is empty). The node library is loaded from
+// The azure node (E5 T3) against a stand-in STORAGE ACCOUNT: the node asks
+// the server for its connection over the credentials channel (a
+// test::CredentialStandIn answers it), builds its own client from the
+// connection's endpoint, account and key, and talks to the account itself -
+// so every Blob request goes to the account's own paths, signed with the
+// connection's key; a container the node does not list, and the account's own
+// container list, never leave at all; the account's 401, 403 and 400 are not
+// retried; and HTTPS_PROXY / HTTP_PROXY in the environment are ignored (E5's
+// MUST: TransportOptions.HttpProxy is empty). The node library is loaded from
 // dist/server/nodes/azure, as the engine loads it.
+//
+// test::StandInProxy plays the PROVIDER throughout: there is no egress proxy
+// between this node and its account any more. The one exception is the hidden
+// [.azure-real-proxy] case at the end, which is driven by - and belongs to -
+// packages/ai/tests/ai/egress/test_e5_real_proxy.py.
 //-----------------------------------------------------------------------------
 
 #include "../test.h"
 #include "../tls_standin.hpp"
+#include "egress/credential_standin.hpp"
 #include "egress/standin.hpp"
 
-#include <filesystem>
 #include <fstream>
 #include <optional>
 #include <tuple>
@@ -45,15 +52,20 @@
 // unity source, where another test's helpers of the same name would collide
 namespace azure_test {
 
-/// The control the label names, and the node
+/// The control the node's credential record names
 const Text Control = "=control/0123456789abcdef0123456789abcdef";
-const Text Label = "0123456789abcdef0123456789abcdef~azure_1~";
-
-/// The engine's token (never a real one)
-const Text Token = "azure-node-test-token";
 
 /// The account label the node's paths start with
 const Text Account = "acct";
+
+/// The key the CONNECTION carries, which the node signs its own requests
+/// with. Never a real one, and kept SHORT on purpose: base64 of "test-key",
+/// which is all the SDK's shared-key credential needs to decode. A longer
+/// made-up key reads to a secret scanner as a real one - gitleaks refused
+/// an earlier version of this line - and a repository should not hold a
+/// string a scanner cannot tell from the genuine article. The stand-in
+/// checks no signature; test_e5_real_proxy.py's Blob stand-in does that
+const Text AccountKey = "dGVzdC1rZXk=";
 
 /// A blob's bytes as the stand-in serves them
 const Text Body = "hello";
@@ -61,8 +73,13 @@ const Text Body = "hello";
 //-------------------------------------------------------------------------
 /// @details
 ///		Sets HTTPS_PROXY, HTTP_PROXY and ALL_PROXY for its lifetime, as the
-///		engine's environment has them (pointing at the CONNECT listener),
-///		and puts back what was there
+///		engine's environment has them (pointing at a trap), and puts back
+///		what was there.
+///
+///		No longer part of the rig: a node that talks to the provider itself
+///		needs no proxy variable set for it. The two cases that still set
+///		them are the ones whose subject they are - that the node's
+///		transport ignores them (E5's MUST) - and the hidden real-proxy case
 //-------------------------------------------------------------------------
 class EnvironmentProxy {
 public:
@@ -121,9 +138,9 @@ std::vector<std::pair<Text, Text>> blobHeaders() {
 
 //-------------------------------------------------------------------------
 /// @details
-///		What the stand-in answers, as the Blob service would through the
-///		proxy: a listing, properties, a ranged read, the block upload
-///		calls, metadata, a delete and a container's access policy
+///		What the stand-in answers, as the Blob service itself would: a
+///		listing, properties, a ranged read, the block upload calls,
+///		metadata, a delete and a container's access policy
 //-------------------------------------------------------------------------
 test::StandInReply blobService(const test::StandInRequest &request) {
     auto params = request.params();
@@ -176,49 +193,89 @@ test::StandInReply blobService(const test::StandInRequest &request) {
 
 //-------------------------------------------------------------------------
 /// @details
-///		The proxy's refusal of a request its rules do not allow
+///		The storage account's own refusal of a request: a status with no
+///		body, as a HEAD's answer has none anyway, and the error code Azure
+///		names it with
 ///	@param[in]	status
-///		403 (not granted) or 400 (a request it cannot read)
+///		401 or 403 (a refusal) or 400 (a request it cannot read)
+///	@param[in]	code
+///		Its x-ms-error-code, empty for none
 //-------------------------------------------------------------------------
-test::StandInProxy::Handler refusal(int status) {
-    return [status](const test::StandInRequest &) {
-        return test::StandInReply{
-            status,
-            {{"Content-Type", "application/json"}, {"x-rr-proxy", "refused"}},
-            R"({"error": "request_not_allowed"})"};
+test::StandInProxy::Handler accountStatus(int status, TextView code) {
+    return [status, code = Text{code}](const test::StandInRequest &) {
+        auto headers = blobHeaders();
+        if (!code.empty()) headers.emplace_back("x-ms-error-code", code);
+        return test::StandInReply{status, headers, {}};
     };
 }
 
 //-------------------------------------------------------------------------
 /// @details
-///		The stand-in proxy, a trap the environment's proxy points at, and
-///		this process's egress section naming the stand-in, for one test
+///		The connection the SERVER serves for this node's azure_blob
+///		credential: everything the node builds its client from, and nothing
+///		of any proxy's
+///	@param[in]	endpoint
+///		The account's own address - the stand-in's, which plays it
+//-------------------------------------------------------------------------
+json::Value connection(TextView endpoint) {
+    json::Value fields = json::ValueType::objectValue;
+    fields["endpoint"] = Text{endpoint};
+    fields["account"] = Account;
+    fields["accountKey"] = AccountKey;
+    return fields;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The stand-in STORAGE ACCOUNT and the server end of the credentials
+///		channel that hands the node its address, for one test. No egress
+///		section and no environment proxy: the node reaches the account
+///		itself, so neither is in its way or in its path
 //-------------------------------------------------------------------------
 struct Rig {
-    test::StandInProxy proxy{blobService};
-    test::StandInProxy trap{[](const test::StandInRequest &) {
-        return test::StandInReply{502, {}, "the environment's proxy"};
-    }};
-    EnvironmentProxy environment{trap.url()};
+    /// The stand-in HTTP server, playing the storage account
+    test::StandInProxy provider{blobService};
 
-    Rig() {
-        REQUIRE(proxy);
-        REQUIRE(trap);
+    /// The server end of the credential door, answering credential.get.
+    /// Optional only so a case can replace what is served (serve())
+    std::optional<test::CredentialStandIn> served;
 
-        egress::uninstall();
-        auto section = json::parse(
-            _ts(R"({"egress": {"runtime": "spawn", "host": "127.0.0.1",
-                               "ports": {"http": )",
-                proxy.port(), "}}}"));
-        REQUIRE_NO_ERROR(section);
-        (*section)["egress"]["token"] = Token;
-        REQUIRE_NO_ERROR(egress::install(*section));
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Serve a connection naming the stand-in, or the fields given
+    ///	@param[in]	fields
+    ///		The connection to serve; null for the stand-in's own address
+    //-----------------------------------------------------------------
+    explicit Rig(json::Value fields = {}) {
+        REQUIRE(provider);
+        serve(fields.isObject() ? _mv(fields) : connection(provider.url()));
     }
 
-    ~Rig() { egress::uninstall(); }
+    /// Serve this connection as the node's azure_blob one, in place of what
+    /// was served
+    void serve(json::Value fields) { serveType("azure_blob", _mv(fields)); }
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Serve one credential type ALONE: any other is refused, as the
+    ///		server refuses a type the run holds no connection of
+    ///	@param[in]	type
+    ///		The only type served
+    ///	@param[in]	fields
+    ///		The connection to serve for it
+    //-----------------------------------------------------------------
+    void serveType(const char *type, json::Value fields) {
+        // The old door goes first: each stand-in removes the channel when
+        // it dies, so a new one installed before that would be the one
+        // taken away
+        served.reset();
+        served.emplace(
+            std::map<std::string, json::Value>{{type, _mv(fields)}});
+    }
 
     /// The node's service config, as the server writes it for a run: the
-    /// account label, the containers and the credential's resolved value
+    /// account label, the containers and the credential record, which the
+    /// node reads nothing but the node name out of now
     json::Value settings(TextView mode) const {
         json::Value node = json::ValueType::objectValue;
         node["type"] = "azure";
@@ -230,7 +287,6 @@ struct Rig {
         node["containers"].append("beta");
         node["credential"]["control"] = Control;
         node["credential"]["node"] = "azure_1";
-        node["credential"]["url"] = proxy.url("/h/azure_blob");
         return node;
     }
 
@@ -263,20 +319,28 @@ struct Rig {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Every request reached the stand-in through its prefix with the
-///		label and the token, and none carried a key, a signature or an
-///		Authorization
+///		Every request reached the ACCOUNT ITSELF: at a path of the
+///		account's own root rather than a relay's, signed with the
+///		connection's key, and carrying nothing of a proxy's.
+///
+///		The Authorization's SCHEME and account are asserted and its
+///		signature is not: the signature is the SDK's, and pinning it here
+///		would test the SDK. That it is there at all is the point - the node
+///		signs now, where the proxy used to
 //-------------------------------------------------------------------------
-void requireEgress(const std::vector<test::StandInRequest> &requests) {
+void requireProvider(const std::vector<test::StandInRequest> &requests) {
     for (const auto &request : requests) {
         INFO(request.method << " " << request.target);
-        REQUIRE(request.path.starts_with("/h/azure_blob/"));
-        REQUIRE(request.header(egress::CredentialHeader) == Label);
-        REQUIRE(request.header(egress::EngineHeader) == Token);
-        REQUIRE(!request.has("authorization"));
+        REQUIRE(request.path.starts_with("/"));
+        REQUIRE_FALSE(request.path.starts_with("/h/"));
+        REQUIRE(request.header("authorization")
+                    .starts_with(_ts("SharedKey ", Account, ":")));
         REQUIRE(request.has("x-ms-version"));
-        for (const auto &[name, value] : request.headers)
-            REQUIRE(value.find("SharedKey") == Text::npos);
+        // The label and the engine's token are the proxy's, and there is no
+        // proxy: neither may reach a provider
+        REQUIRE_FALSE(request.has(egress::CredentialHeader));
+        REQUIRE_FALSE(request.has(egress::EngineHeader));
+        // Shared key in the Authorization, never a SAS in the query
         REQUIRE(request.query.find("sig=") == Text::npos);
     }
 }
@@ -296,7 +360,8 @@ Entry blobEntry(TextView path) {
 
 // The test cases sit in the namespace too, so its names need no qualifier
 
-TEST_CASE("azure: a scan lists a listed container's blobs through the proxy") {
+TEST_CASE(
+    "azure: a scan lists a listed container's blobs at the account itself") {
     Rig rig;
     auto endpoint = rig.source();
     REQUIRE_NO_ERROR(endpoint);
@@ -318,16 +383,21 @@ TEST_CASE("azure: a scan lists a listed container's blobs through the proxy") {
     REQUIRE(std::get<0>(found[1]) == "sub");
     REQUIRE(std::get<1>(found[1]));
 
-    auto requests = rig.proxy.requests();
+    auto requests = rig.provider.requests();
     REQUIRE(requests.size() == 1);
     REQUIRE(requests[0].method == "GET");
-    REQUIRE(requests[0].path == "/h/azure_blob/alpha");
+    REQUIRE(requests[0].path == "/alpha");
     auto params = requests[0].params();
     REQUIRE(params["restype"] == "container");
     REQUIRE(params["comp"] == "list");
     REQUIRE((params["prefix"] == "docs%2F" || params["prefix"] == "docs/"));
-    requireEgress(requests);
-    REQUIRE(rig.trap.requests().empty());
+    requireProvider(requests);
+
+    // The connection came over the credentials channel, asked for once, for
+    // this node's own type and the node the server named in its config
+    REQUIRE(rig.served->asked().size() == 1);
+    REQUIRE(rig.served->asked()[0].type == "azure_blob");
+    REQUIRE(rig.served->asked()[0].node == "azure_1");
 }
 
 TEST_CASE(
@@ -346,8 +416,10 @@ TEST_CASE(
     }));
 
     REQUIRE(containers == std::vector<Text>{"alpha", "beta"});
-    // GET /?comp=list is the proxy's refusal: it is never asked for
-    REQUIRE(rig.proxy.requests().empty());
+    // The account's own container list (GET /?comp=list) is never asked for:
+    // the node answers the root from what it lists, so a container the node
+    // does not list is not even learned about
+    REQUIRE(rig.provider.requests().empty());
 }
 
 TEST_CASE("azure: a container the node does not list never leaves") {
@@ -386,8 +458,7 @@ TEST_CASE("azure: a container the node does not list never leaves") {
                       "A path names its container, not a pattern:");
     }
 
-    REQUIRE(rig.proxy.requests().empty());
-    REQUIRE(rig.trap.requests().empty());
+    REQUIRE(rig.provider.requests().empty());
 }
 
 TEST_CASE(
@@ -426,7 +497,7 @@ TEST_CASE(
         REQUIRE_ERROR(rig.source(service), Ec::InvalidParam, message);
     }
 
-    REQUIRE(rig.proxy.requests().empty());
+    REQUIRE(rig.provider.requests().empty());
 }
 
 TEST_CASE(
@@ -451,95 +522,73 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "azure: a CA bundle of several certificates is trusted whole, an empty one "
-    "refused") {
-    // Under k8s the hop is TLS with the proxy's CA bundle. Several
-    // certificates (a chain, or more than one root) are normal and each is
-    // trusted, through the platform's transport (R344 A11); a bundle with no
-    // certificate, or an empty block, would set no root at all, so the
-    // client would trust the system's roots in place of the proxy's CA
+    "azure: a connection's CA certificate of several certificates is trusted "
+    "whole, one that holds none refused") {
+    // The CA is the CONNECTION's now, as certificate TEXT in its
+    // caCertificate field, rather than a bundle file the egress section
+    // named. Several certificates (a chain, or more than one root) are normal
+    // and each is trusted (R344 A11); a text that holds no certificate that
+    // could be READ would set no root at all, so the client would trust the
+    // system's roots in place of the connection's CA, and is refused.
+    //
+    // Real certificates, because the connection's text now has to decode
+    // rather than merely begin with a PEM line: a BEGIN line with rubbish
+    // after it used to pass the build and surface as a TLS error on the
+    // first provider call
     Rig rig;
-    const auto open = [&](TextView contents) {
-        const auto bundle = std::filesystem::temp_directory_path() /
-                            _ts("azure-nodetest-ca-", ::rand(), ".pem").c_str();
-        {
-            std::ofstream file{bundle};
-            file << contents;
-        }
-
-        egress::uninstall();
-        json::Value section = json::ValueType::objectValue;
-        section["egress"]["runtime"] = "k8s";
-        section["egress"]["host"] = "127.0.0.1";
-        section["egress"]["ports"]["http"] = rig.proxy.port();
-        section["egress"]["token"] = Token;
-        section["egress"]["ca"] = Text{bundle.string()};
-        REQUIRE_NO_ERROR(egress::install(section));
-
-        auto opened = rig.source();
-        std::filesystem::remove(bundle);
-        return opened;
+    const auto open = [&](TextView certificate) {
+        auto fields = connection(rig.provider.url());
+        fields["caCertificate"] = Text{certificate};
+        rig.serve(_mv(fields));
+        return rig.source();
     };
 
-    REQUIRE_NO_ERROR(
-        open("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
-             "-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----\n"));
+    const auto first = test::TlsStandIn::unrelatedRootPem();
+    const auto second = test::TlsStandIn::unrelatedRootPem();
+    REQUIRE(!first.empty());
+    REQUIRE(!second.empty());
+    REQUIRE_NO_ERROR(open(_ts(first, second)));
 
-    for (const auto *contents :
-         {"-----BEGIN CERTIFICATE-----\n \n\t\n-----END CERTIFICATE-----\n",
-          "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
-          "-----BEGIN CERTIFICATE-----\n\n-----END CERTIFICATE-----\n",
-          "no PEM here\n"}) {
-        INFO("bundle " << contents);
-        REQUIRE_ERROR(open(contents), Ec::InvalidParam, "holds no certificate");
+    for (const auto &contents : std::vector<Text>{
+             "-----BEGIN CERTIFICATE-----\n \n\t\n-----END CERTIFICATE-----\n",
+             "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+             "no PEM here\n"}) {
+        INFO("certificate " << contents);
+        REQUIRE_ERROR(open(contents), Ec::InvalidParam,
+                      "holds no certificate that could be read");
     }
+
     // A block cut short after a whole one is a damaged bundle, never the
     // first certificate alone (CodeRabbit on #3705)
-    REQUIRE_ERROR(
-        open("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"
-             "-----BEGIN CERTIFICATE-----\nBBBB\n"),
-        Ec::InvalidParam, "with no END CERTIFICATE line");
-    REQUIRE(rig.proxy.requests().empty());
+    REQUIRE_ERROR(open(_ts(first, "-----BEGIN CERTIFICATE-----\nBBBB\n")),
+                  Ec::InvalidParam, "is damaged after its first certificate");
+    REQUIRE(rig.provider.requests().empty());
 }
 
 TEST_CASE(
-    "azure: under k8s a TLS handshake trusts the bundle's second "
-    "certificate, through the platform's transport") {
-    // R344 A11, proved with a handshake (R357): the proxy's certificate is
-    // issued by the bundle's SECOND root. WinHTTP on Windows and curl on
-    // Linux must trust every certificate of the bundle, so the request
-    // reaches the listener; a bundle without that root never gets there
+    "azure: a TLS handshake with the account trusts the connection's CA "
+    "whole, its second certificate included") {
+    // R344 A11, proved with a handshake (R357): the ACCOUNT's certificate is
+    // issued by the second certificate of the connection's CA text. WinHTTP
+    // on Windows and curl on Linux must trust every certificate of the trust
+    // bundle the node builds, so the request reaches the listener; a
+    // connection without that issuer never gets there
     Rig rig;
     test::TlsStandIn tls{test::TlsStandIn::Issuer::OwnCa};
     REQUIRE(tls);
 
-    const auto scanWith = [&](const Text &contents) {
-        const auto bundle = std::filesystem::temp_directory_path() /
-                            _ts("azure-nodetest-ca-", ::rand(), ".pem").c_str();
-        {
-            std::ofstream file{bundle};
-            file << contents;
-        }
+    const auto scanWith = [&](const Text &certificate) {
+        // The TLS listener IS the account here, so it is what the connection
+        // names as its endpoint
+        auto fields = connection(tls.url());
+        fields["caCertificate"] = certificate;
+        rig.serve(_mv(fields));
 
-        egress::uninstall();
-        json::Value section = json::ValueType::objectValue;
-        section["egress"]["runtime"] = "k8s";
-        section["egress"]["host"] = "127.0.0.1";
-        section["egress"]["ports"]["http"] = tls.port();
-        section["egress"]["token"] = Token;
-        section["egress"]["ca"] = Text{bundle.string()};
-        REQUIRE_NO_ERROR(egress::install(section));
-
-        auto service = rig.settings("source");
-        service["credential"]["url"] = tls.url("/h/azure_blob");
-        auto endpoint = rig.source(service);
+        auto endpoint = rig.source();
         REQUIRE_NO_ERROR(endpoint);
         engine::store::Path path{_ts(Account, "/alpha/docs")};
-        auto scanned =
-            (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; });
-        egress::uninstall();
-        std::filesystem::remove(bundle);
-        return scanned;
+        return (*endpoint)->scanObjects(path,
+                                        [](Entry &) -> Error { return {}; });
     };
 
     // The issuer second: trusted, so the request reaches the listener (its
@@ -553,16 +602,15 @@ TEST_CASE(
     const auto reached = tls.requests();
     REQUIRE(scanWith(test::TlsStandIn::unrelatedRootPem()));
     REQUIRE(tls.requests() == reached);
-    REQUIRE(rig.trap.requests().empty());
 }
 
 TEST_CASE(
     "azure: a save or a validation opens the node with no credential and "
     "sends nothing") {
-    // CONFIG mode: the server resolved no credential and the engine has no
-    // proxy, as at a pipeline validation; the settings are still checked
+    // CONFIG mode: the config holds no credential record, as at a save or a
+    // pipeline validation, so the node asks the server for nothing and
+    // builds no client; the settings are still checked
     Rig rig;
-    egress::uninstall();
 
     auto service = rig.settings("source");
     service.removeMember("credential");
@@ -590,31 +638,42 @@ TEST_CASE(
                                              .openMode = OPEN_MODE::CONFIG}),
         Ec::InvalidParam, "The account label can only contain lowercase");
 
-    REQUIRE(rig.proxy.requests().empty());
-    REQUIRE(rig.trap.requests().empty());
-}
-
-TEST_CASE("azure: with no credential or no proxy there is no client") {
-    Rig rig;
-
-    SECTION("no credential in the config") {
-        auto service = rig.settings("source");
-        service.removeMember("credential");
-        REQUIRE_ERROR(rig.source(service), Ec::InvalidParam,
-                      "no egress credential");
-    }
-
-    SECTION("no egress proxy in the task file") {
-        egress::uninstall();
-        REQUIRE_ERROR(rig.source(), Ec::InvalidParam, "no egress proxy");
-    }
-
-    REQUIRE(rig.proxy.requests().empty());
-    REQUIRE(rig.trap.requests().empty());
+    REQUIRE(rig.provider.requests().empty());
+    // Nothing was even asked of the server: CONFIG mode asks nobody
+    REQUIRE(rig.served->asked().empty());
 }
 
 TEST_CASE(
-    "azure: a blob is read through the proxy: properties, then a ranged "
+    "azure: with no credential record, or a credential call the server "
+    "refuses, there is no client") {
+    Rig rig;
+
+    SECTION("no credential record in the config") {
+        // Nothing to ask WITH: the record is how the node names itself to
+        // the server, so the call is never made
+        auto service = rig.settings("source");
+        service.removeMember("credential");
+        REQUIRE_ERROR(rig.source(service), Ec::InvalidParam,
+                      "no credential record");
+        REQUIRE(rig.served->asked().empty());
+    }
+
+    SECTION("the server refuses the credential call") {
+        // The run holds no azure_blob connection for this node: the server's
+        // own refusal, in its own words, is the node's error - it never goes
+        // on to build a client without one
+        rig.serveType("s3", connection(rig.provider.url()));
+        REQUIRE_ERROR(rig.source(), Ec::InvalidParam,
+                      "This node's credential was not served");
+        REQUIRE(rig.served->asked().size() == 1);
+        REQUIRE(rig.served->asked()[0].type == "azure_blob");
+    }
+
+    REQUIRE(rig.provider.requests().empty());
+}
+
+TEST_CASE(
+    "azure: a blob is read at the account: properties, then a ranged "
     "download") {
     Rig rig;
     auto endpoint = rig.source();
@@ -629,11 +688,11 @@ TEST_CASE(
         REQUIRE_NO_ERROR(missing);
         REQUIRE(!missing.value());
 
-        auto requests = rig.proxy.requests();
+        auto requests = rig.provider.requests();
         REQUIRE(requests.size() == 1);
         REQUIRE(requests[0].method == "HEAD");
-        REQUIRE(requests[0].path == "/h/azure_blob/alpha/docs/a.txt");
-        requireEgress(requests);
+        REQUIRE(requests[0].path == "/alpha/docs/a.txt");
+        requireProvider(requests);
     }
 
     SECTION("render") {
@@ -657,42 +716,41 @@ TEST_CASE(
         REQUIRE_NO_ERROR((*targetPipe)->close());
         REQUIRE(!entry.objectFailed());
 
-        auto requests = rig.proxy.requests();
+        auto requests = rig.provider.requests();
         REQUIRE(requests.size() == 2);
         REQUIRE(requests[0].method == "HEAD");
         REQUIRE(requests[1].method == "GET");
-        REQUIRE(requests[1].path == "/h/azure_blob/alpha/docs/a.txt");
+        REQUIRE(requests[1].path == "/alpha/docs/a.txt");
         REQUIRE(requests[1].header("x-ms-range") ==
                 _ts("bytes=0-", Body.size() - 1));
-        requireEgress(requests);
+        requireProvider(requests);
         REQUIRE_NO_ERROR((*target)->putPipe(*targetPipe));
     }
 
     SECTION("permissions read the container's access policy") {
         REQUIRE_NO_ERROR((*pipe)->getPermissions(entry));
 
-        auto requests = rig.proxy.requests();
+        auto requests = rig.provider.requests();
         REQUIRE(requests.size() == 1);
         REQUIRE(requests[0].method == "GET");
-        REQUIRE(requests[0].path == "/h/azure_blob/alpha");
+        REQUIRE(requests[0].path == "/alpha");
         auto params = requests[0].params();
         REQUIRE(params["restype"] == "container");
         REQUIRE(params["comp"] == "acl");
-        requireEgress(requests);
+        requireProvider(requests);
     }
 
     SECTION("remove") {
         REQUIRE_NO_ERROR((*pipe)->removeObject(entry));
 
-        auto requests = rig.proxy.requests();
+        auto requests = rig.provider.requests();
         REQUIRE(requests.size() == 1);
         REQUIRE(requests[0].method == "DELETE");
-        REQUIRE(requests[0].path == "/h/azure_blob/alpha/docs/a.txt");
-        requireEgress(requests);
+        REQUIRE(requests[0].path == "/alpha/docs/a.txt");
+        requireProvider(requests);
     }
 
     REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
-    REQUIRE(rig.trap.requests().empty());
 }
 
 TEST_CASE(
@@ -711,11 +769,11 @@ TEST_CASE(
     REQUIRE_NO_ERROR(
         filter.writeTagData("src/a.txt", {"hello "_tv, "world"_tv}));
 
-    auto requests = rig.proxy.requests();
+    auto requests = rig.provider.requests();
     REQUIRE(requests.size() == 4);
     for (const auto &request : requests) {
         REQUIRE(request.method == "PUT");
-        REQUIRE(request.path == "/h/azure_blob/alpha/src/a.txt");
+        REQUIRE(request.path == "/alpha/src/a.txt");
     }
 
     // Each block staged with its own id, then the list of both committed
@@ -729,13 +787,12 @@ TEST_CASE(
     REQUIRE(requests[2].body.find("<BlockList>") != Text::npos);
     REQUIRE(requests[3].params()["comp"] == "metadata");
     REQUIRE(requests[3].has("x-ms-meta-_originalmetadata"));
-    requireEgress(requests);
-    REQUIRE(rig.trap.requests().empty());
+    requireProvider(requests);
 }
 
 TEST_CASE(
-    "azure: a refusal fails at once, never retried, never read as a deleted "
-    "blob") {
+    "azure: the account's refusal fails at once, never retried, never read as "
+    "a deleted blob") {
     Rig rig;
     auto endpoint = rig.source();
     REQUIRE_NO_ERROR(endpoint);
@@ -743,22 +800,27 @@ TEST_CASE(
     REQUIRE_NO_ERROR(pipe);
     auto entry = blobEntry("alpha/docs/a.txt");
 
-    SECTION("the proxy's 401, 403, 404 and 400, and the account's own 401") {
-        std::vector<std::pair<Text, test::StandInProxy::Handler>> refusals{
-            {"proxy 401", refusal(401)},
-            {"proxy 403", refusal(403)},
-            {"proxy 404", refusal(404)},
-            {"proxy 400", refusal(400)},
-            {"account 401", [](const test::StandInRequest &) {
-                 return test::StandInReply{401, blobHeaders(), {}};
-             }}};
-        for (const auto &[what, handler] : refusals) {
+    SECTION("the account's own 401, 403 and 400") {
+        // THE ACCOUNT'S STATUSES, and only those: there is no proxy in front
+        // of it to refuse anything of its own. A 401 or a 403 is a refusal
+        // (NoPermissions); a 400 is the account unable to read the request,
+        // which is an error of another kind and never a deletion. A 404 is
+        // not here: it is the one status that can mean a deleted blob, and
+        // the four sections below are what decide it
+        std::vector<std::tuple<Text, test::StandInProxy::Handler, Ec>> refusals{
+            {"401", accountStatus(401, "AuthenticationFailed"),
+             Ec::NoPermissions},
+            {"403", accountStatus(403, "AuthorizationFailure"),
+             Ec::NoPermissions},
+            {"400", accountStatus(400, "InvalidQueryParameterValue"),
+             Ec::Exception}};
+        for (const auto &[what, handler, code] : refusals) {
             INFO(what);
-            rig.proxy.clear();
-            rig.proxy.reply(handler);
+            rig.provider.clear();
+            rig.provider.reply(handler);
 
             // An error, never "the blob is gone"
-            REQUIRE_ERROR((*pipe)->stat(entry), Ec::NoPermissions,
+            REQUIRE_ERROR((*pipe)->stat(entry), code,
                           "Checking the Azure blob");
 
             // A refused delete is the object's error, not a crash
@@ -766,78 +828,16 @@ TEST_CASE(
                           "Removing Azure object");
 
             // Each sent once
-            auto requests = rig.proxy.requests();
+            auto requests = rig.provider.requests();
             REQUIRE(requests.size() == 2);
-            requireEgress(requests);
+            requireProvider(requests);
         }
-    }
-
-    SECTION("the proxy's reason for a refused blob name is the node's") {
-        // R261: a name that climbs above its container is refused naming
-        // why, and the node shows that sentence, not the SDK's status line
-        rig.proxy.reply([](const test::StandInRequest &) {
-            return test::StandInReply{
-                403,
-                {{"Content-Type", "application/json"},
-                 {"x-rr-proxy", "refused"},
-                 // A stat is a HEAD: its answer has no body, so the proxy
-                 // names the reason in this header too
-                 {"x-rr-proxy-error",
-                  "object_name_refused: The object name climbs above its "
-                  "bucket with '..'; such a name cannot be sent safely: the "
-                  "azure_blob credential is not used for it"}},
-                R"({"error": "object_name_refused", "message": "The object name climbs above its bucket with '..'; such a name cannot be sent safely: the azure_blob credential is not used for it"})"};
-        });
-        REQUIRE_ERROR((*pipe)->stat(entry), Ec::NoPermissions,
-                      "refused by the egress proxy: The object name climbs "
-                      "above its bucket with '..'");
-    }
-
-    SECTION("an account the proxy could not reach is said so, with its cause") {
-        // O16: a 502 or 504 of the proxy's was never a refusal; a failed TLS
-        // check names the connection's two fields that settle it (O7)
-        const auto unreachable = [](int status, TextView message) {
-            return [status,
-                    message = Text{message}](const test::StandInRequest &) {
-                return test::StandInReply{
-                    status,
-                    {{"Content-Type", "application/json"},
-                     {"x-rr-proxy", "refused"},
-                     {"x-rr-proxy-error",
-                      _ts(status == 502 ? "upstream_unreachable: "
-                                        : "upstream_timeout: ",
-                          message)}},
-                    {}};
-            };
-        };
-        rig.proxy.reply(unreachable(
-            502,
-            "azure_blob could not be reached: the TLS check of its "
-            "certificate failed: its certificate is self-signed and no CA "
-            "given for it trusts it"));
-        auto tls = (*pipe)->stat(entry);
-        REQUIRE(tls.hasCcode());
-        REQUIRE(tls.ccode().code() == Ec::RequestFailed);
-        const Text said = tls.ccode().message();
-        REQUIRE(said.find("could not be reached through the egress proxy") !=
-                Text::npos);
-        REQUIRE(said.find("its certificate is self-signed") != Text::npos);
-        REQUIRE(said.find("CA certificate (optional)") != Text::npos);
-        REQUIRE(said.find("refused by the egress proxy") == Text::npos);
-
-        rig.proxy.reply(unreachable(504, "azure_blob did not answer in time"));
-        auto slow = (*pipe)->stat(entry);
-        REQUIRE(slow.hasCcode());
-        REQUIRE(slow.ccode().message().find(
-                    "could not be reached through the egress proxy: "
-                    "azure_blob did not answer in time") != Text::npos);
-        REQUIRE(slow.ccode().message().find("CA certificate") == Text::npos);
     }
 
     SECTION(
         "only the storage account's own 404 for the blob is a deleted blob") {
         // BlobNotFound in a container that is there
-        rig.proxy.reply([](const test::StandInRequest &) {
+        rig.provider.reply([](const test::StandInRequest &) {
             auto headers = blobHeaders();
             headers.emplace_back("x-ms-error-code", "BlobNotFound");
             return test::StandInReply{404, headers, {}};
@@ -845,12 +845,12 @@ TEST_CASE(
         auto missing = (*pipe)->stat(entry);
         REQUIRE_NO_ERROR(missing);
         REQUIRE(missing.value());
-        REQUIRE(rig.proxy.requests().size() == 1);
+        REQUIRE(rig.provider.requests().size() == 1);
     }
 
     SECTION("a missing container is an error, never its blobs deleted") {
         // ContainerNotFound: a deleted, renamed or mistyped container
-        rig.proxy.reply([](const test::StandInRequest &) {
+        rig.provider.reply([](const test::StandInRequest &) {
             auto headers = blobHeaders();
             headers.emplace_back("x-ms-error-code", "ContainerNotFound");
             return test::StandInReply{404, headers, {}};
@@ -858,34 +858,34 @@ TEST_CASE(
         REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception,
                       "Checking the Azure blob");
         // Its code decides: the container is not asked about
-        REQUIRE(rig.proxy.requests().size() == 1);
+        REQUIRE(rig.provider.requests().size() == 1);
     }
 
     SECTION("a 404 with no code is decided by the container, asked once") {
         // The container is gone too: an error
-        rig.proxy.reply([](const test::StandInRequest &) {
+        rig.provider.reply([](const test::StandInRequest &) {
             return test::StandInReply{404, blobHeaders(), {}};
         });
         REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception,
                       "Checking the Azure blob");
-        auto requests = rig.proxy.requests();
+        auto requests = rig.provider.requests();
         REQUIRE(requests.size() == 2);
         // The SDK asks a container's properties with GET ?restype=container
         REQUIRE(requests[1].method == "GET");
-        REQUIRE(requests[1].path == "/h/azure_blob/alpha");
+        REQUIRE(requests[1].path == "/alpha");
         REQUIRE(requests[1].params()["restype"] == "container");
-        requireEgress(requests);
+        requireProvider(requests);
 
         // Known for the endpoint's life: the next 404 asks no more
-        rig.proxy.clear();
+        rig.provider.clear();
         REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception,
                       "Checking the Azure blob");
-        REQUIRE(rig.proxy.requests().size() == 1);
+        REQUIRE(rig.provider.requests().size() == 1);
     }
 
     SECTION(
         "a 404 with no code in a container that is there is a deleted blob") {
-        rig.proxy.reply([](const test::StandInRequest &request) {
+        rig.provider.reply([](const test::StandInRequest &request) {
             if (request.params().count("restype"))
                 return test::StandInReply{200, blobHeaders(), {}};
             return test::StandInReply{404, blobHeaders(), {}};
@@ -893,53 +893,71 @@ TEST_CASE(
         auto missing = (*pipe)->stat(entry);
         REQUIRE_NO_ERROR(missing);
         REQUIRE(missing.value());
-        REQUIRE(rig.proxy.requests().size() == 2);
+        REQUIRE(rig.provider.requests().size() == 2);
     }
 
     SECTION("a server error is retried, then is an error") {
         // The retry policy in effect: a 503 three times more, a refusal never
-        rig.proxy.reply([](const test::StandInRequest &) {
+        rig.provider.reply([](const test::StandInRequest &) {
             return test::StandInReply{503, blobHeaders(), {}};
         });
         REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception,
                       "Checking the Azure blob");
-        REQUIRE(rig.proxy.requests().size() == 4);
+        REQUIRE(rig.provider.requests().size() == 4);
     }
 
     REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
-    REQUIRE(rig.trap.requests().empty());
 }
 
-TEST_CASE("azure: a transport failure is an error, never a deleted blob") {
+TEST_CASE(
+    "azure: a transport failure is an error, never a deleted blob, and says "
+    "where the CA goes") {
     Rig rig;
 
-    // A port nothing listens on any more
+    // A port nothing listens on any more: the connection names it as the
+    // account's address, so nothing answers the node at all
     int closed = 0;
     {
         test::StandInProxy gone;
         closed = gone.port();
     }
-    auto service = rig.settings("source");
-    service["credential"]["url"] =
-        _ts("http://127.0.0.1:", closed, "/h/azure_blob");
-    auto endpoint = rig.source(service);
+    rig.serve(connection(_ts("http://127.0.0.1:", closed)));
+    auto endpoint = rig.source();
     REQUIRE_NO_ERROR(endpoint);
     auto pipe = (*endpoint)->getPipe();
     REQUIRE_NO_ERROR(pipe);
     auto entry = blobEntry("alpha/docs/a.txt");
 
-    REQUIRE_ERROR((*pipe)->stat(entry), Ec::Exception,
-                  "Checking the Azure blob");
+    // A failure with NO answer at all is the account unreached - never a
+    // status, so never a deletion - and the one cause a person can act on is
+    // a certificate the engine does not trust, so the message names the two
+    // connection fields that settle it (O7)
+    auto failed = (*pipe)->stat(entry);
+    REQUIRE(failed.hasCcode());
+    REQUIRE(failed.ccode().code() == Ec::RequestFailed);
+    const Text said = failed.ccode().message();
+    REQUIRE(said.find("Checking the Azure blob") != Text::npos);
+    REQUIRE(said.find("the storage account could not be reached") !=
+            Text::npos);
+    REQUIRE(said.find("CA certificate (optional)") != Text::npos);
+    REQUIRE(said.find("Verify the storage account's certificate") !=
+            Text::npos);
 
     REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
-    REQUIRE(rig.trap.requests().empty());
 }
 
 TEST_CASE("azure: HTTPS_PROXY and HTTP_PROXY in the environment are ignored") {
-    // The rig points every proxy variable at a trap before the client is
-    // built and while it sends; the request reaches the stand-in directly
+    // E5's MUST, and the node's own (TransportOptions.HttpProxy is set
+    // empty): every proxy variable points at a trap before the client is
+    // built and while it sends, and the request reaches the account directly.
+    // The one case that still sets them, because they ARE its subject
+    test::StandInProxy trap{[](const test::StandInRequest &) {
+        return test::StandInReply{502, {}, "the environment's proxy"};
+    }};
+    REQUIRE(trap);
+    EnvironmentProxy environment{trap.url()};
     Rig rig;
-    REQUIRE(Text{std::getenv("HTTPS_PROXY")} == rig.trap.url());
+    REQUIRE(Text{std::getenv("HTTPS_PROXY")} == trap.url());
 
     auto endpoint = rig.source();
     REQUIRE_NO_ERROR(endpoint);
@@ -950,8 +968,8 @@ TEST_CASE("azure: HTTPS_PROXY and HTTP_PROXY in the environment are ignored") {
     REQUIRE_NO_ERROR(missing);
     REQUIRE(!missing.value());
 
-    REQUIRE(rig.proxy.requests().size() == 1);
-    REQUIRE(rig.trap.requests().empty());
+    REQUIRE(rig.provider.requests().size() == 1);
+    REQUIRE(trap.requests().empty());
     REQUIRE_NO_ERROR((*endpoint)->putPipe(*pipe));
 }
 
@@ -979,17 +997,16 @@ TEST_CASE(
     }));
     REQUIRE(containers == std::vector<Text>{"$root", "$web", "$logs"});
 
-    // A scan of one goes to the proxy under its own name, as the SDK writes it
+    // A scan of one goes to the account under its own name, as the SDK
+    // writes it
     engine::store::Path path{_ts(Account, "/$web/site")};
     REQUIRE_NO_ERROR(
         (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }));
-    auto requests = rig.proxy.requests();
+    auto requests = rig.provider.requests();
     REQUIRE(requests.size() == 1);
-    REQUIRE((requests[0].path == "/h/azure_blob/$web" ||
-             requests[0].path == "/h/azure_blob/%24web"));
+    REQUIRE((requests[0].path == "/$web" || requests[0].path == "/%24web"));
     REQUIRE(requests[0].params()["restype"] == "container");
-    requireEgress(requests);
-    REQUIRE(rig.trap.requests().empty());
+    requireProvider(requests);
 
     // A target writes into one; a name that only looks like one is refused
     auto target = rig.settings("target");
@@ -1035,7 +1052,7 @@ TEST_CASE("azure: a target with no containers is named, with what to do") {
             "Blob Storage connection");
     }
 
-    REQUIRE(rig.proxy.requests().empty());
+    REQUIRE(rig.provider.requests().empty());
 }
 
 //-------------------------------------------------------------------------
@@ -1047,6 +1064,14 @@ TEST_CASE("azure: a target with no containers is named, with what to do") {
 ///		node's resolved credential>, "account": <the account label>,
 ///		"container": <the granted container>, "expect": "served" or
 ///		"refused"}
+///
+///		NOT CONVERTED with the rest of this file, and the only proxy left
+///		in it: the case belongs to test_e5_real_proxy.py, which starts the
+///		proxy, writes this rig file and runs this case by its tag. It is
+///		hidden ([.azure-real-proxy]), so no ordinary run reaches it, and a
+///		node that talks to its provider directly has nothing left for it to
+///		prove - but the case cannot go while that Python test still names
+///		it, and that test is not this file's to change
 //-------------------------------------------------------------------------
 json::Value realProxyRig() {
     const auto *path = std::getenv("RR_TEST_EGRESS_RIG");
@@ -1281,7 +1306,7 @@ TEST_CASE(
 
     // A node never converted keys by its account label and node, as before
     REQUIRE(keyOf(false, {}) == _ts(Account, "/azure_1"));
-    REQUIRE(rig.proxy.requests().empty());
+    REQUIRE(rig.provider.requests().empty());
 }
 
 }  // namespace azure_test
