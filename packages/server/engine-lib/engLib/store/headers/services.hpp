@@ -152,17 +152,13 @@ public:
 
     //-----------------------------------------------------------------
     ///	@details
-    ///		A credential type: its resolved form (every declaring node's
-    ///		form of it merged, mergeForm), the first file that declares
-    ///		it, and each declaring node's own resolved form by logical
-    ///		type, so a call's custom services settle the type with the
-    ///		same declarers, in the same order, as a walk of every node
-    ///		would (settleCallTypes)
+    ///		A credential type: its resolved form (the one form every node
+    ///		of the type declares, settleCredentialTypes) and the first
+    ///		file that declares it
     //-----------------------------------------------------------------
     struct CredentialType {
         json::Value schema;
         Path definitionPath;
-        std::map<iText, std::pair<json::Value, Path>> forms;
     };
     using CredentialTypes = std::map<Text, CredentialType>;
 
