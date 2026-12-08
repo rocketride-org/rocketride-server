@@ -487,8 +487,17 @@ protected:
     //-------------------------------------------------------------------------
     std::shared_ptr<MsConfig> m_msConfig;
 
+    /// @param codes
+    ///		The statuses this caller ACCEPTS, so they reach it instead of
+    ///		being retried as failures. The default is the listing pair, 200
+    ///		and 410. A caller that MEANS something by a 404 - a site's drive
+    ///		list that simply is not there - must say so here, or the 404 is
+    ///		retried to exhaustion and arrives as a plain failure with the
+    ///		status lost, and the caller's own check for it never runs
     ErrorOr<MsContainer> requestValues(
         const method &, Text url, const http_headers &header = http_headers(),
+        const std::vector<web::http::status_code> &codes =
+            CODE_FOR_OK_WITH_DELTA,
         const Text deltaKey = DELTA_KEY) noexcept;
     ErrorOr<MsContainer> requestValuesWithCallBack(
         const method &, Text url, const ScanCallBack &callback,

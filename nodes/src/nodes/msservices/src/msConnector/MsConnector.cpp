@@ -166,7 +166,18 @@ Error MsNode::requestToken() noexcept {
                             "Credential failed, please check, error code: ",
                             response.status_code());
 
-                    waitBeforeNextRequest();
+                    // THROTTLED: the service's own Retry-After decides the
+                    // wait, here as in requestWithCallBack. The sign-in does
+                    // not go through that loop - it counts its own tries - so
+                    // moving the throttle rule there left this path waiting a
+                    // flat interval and giving up in about two and a half
+                    // minutes on a 429 that asked for longer. A tenant under
+                    // throttling then could not sign in at all, which is
+                    // worse than the long retry it replaced
+                    if (response.status_code() == status_codes::TooManyRequests)
+                        waitBeforeNextRequestThrottled(response);
+                    else
+                        waitBeforeNextRequest();
                     continue;
                 }
                 break;
@@ -735,17 +746,20 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
 ///	@returns
 ///		values
 //------------------------------------------------------------------
-ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
-                                           const http_headers &header,
-                                           const Text deltaKey) noexcept {
+ErrorOr<MsContainer> MsNode::requestValues(
+    const method &mtd, Text url, const http_headers &header,
+    const std::vector<web::http::status_code> &codes,
+    const Text deltaKey) noexcept {
     MsContainer msContainer;
     const RequestCallBack requestCallBack =
         [this, &mtd, &url, &header]() -> ErrorOr<const http_response> {
         return request(mtd, url, header);
     };
 
-    auto ccode = requestWithCallBack(requestCallBack, CODE_FOR_OK_WITH_DELTA,
-                                     MS_MAX_RETRIES);
+    // The caller's accepted statuses, not a fixed pair: a status this caller
+    // MEANS something by has to arrive here, rather than be retried as a
+    // failure with the status lost on the way
+    auto ccode = requestWithCallBack(requestCallBack, codes, MS_MAX_RETRIES);
     if (ccode.hasCcode())
         return MONERR(warning, Ec::Warning, "Items not found",
                       redactedUrl(url));

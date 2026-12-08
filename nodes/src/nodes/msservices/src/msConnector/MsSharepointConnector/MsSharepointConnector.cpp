@@ -277,6 +277,21 @@ ErrorOr<std::vector<unsigned char>> MsSharepointNode::downloadInChunksFile(
         if (!(statusCode == status_codes::OK ||
               statusCode == status_codes::PartialContent)) {
             retries++;
+
+            // AND IT WAITS BEFORE TRYING AGAIN. This branch counted a try and
+            // looped straight back, which was survivable only while the
+            // overload retried underneath it and waited there. With the
+            // overload making one attempt, ten throttled answers burned the
+            // whole budget in the time of ten round trips and the download
+            // failed - so a throttled Graph refused every part rather than
+            // slowing down. Retry-After decides the wait where the service
+            // sent one, as it does in requestWithCallBack
+            if (retries < SHAREPOINT_MAX_RETRIES) {
+                if (statusCode == status_codes::TooManyRequests)
+                    waitBeforeNextRequestThrottled(response);
+                else
+                    waitBeforeNextRequest();
+            }
         } else {
             m_startOfByte = m_endOfByte;
 
@@ -839,8 +854,13 @@ ErrorOr<const std::list<DriveInfo>> MsSharepointNode::getAllDrives(
     http_headers header;
     header.add(U_STRING_T("Prefer"), U_STRING_T("odata.maxpagesize=1000"));
 
-    auto ccode = requestValues(methods::GET,
-                               Text("sites/" + siteId + "/drives"), header);
+    // A 404 is ACCEPTED here, so it reaches the check below. Without that it
+    // was retried ten times as a failure and arrived as a plain error with
+    // the status gone, and the NotFound branch below - the whole point of
+    // this fix - could never run
+    auto ccode =
+        requestValues(methods::GET, Text("sites/" + siteId + "/drives"), header,
+                      CODE_FOR_OK_OR_NOT_FOUND_WITH_DELTA);
     if (ccode.hasCcode()) return ccode.ccode();
 
     MsContainer values = ccode.value();
