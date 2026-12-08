@@ -210,13 +210,15 @@ names, a prefix such as `RR_*` and a bare `*` included: `RR_APIKEY`,
 `RR_MCP_ENGINE_AUTH`, `RR_DATACORE_GRANT_KEY`, `RR_DB_BROKER_TOKEN`,
 `RR_DB_BROKER_URL`, `RR_STORE_URL` and `RR_DB_URL` (a URL may carry
 credentials), `RR_STORE_SECRET_KEY`, `RR_SIGNING_KEY`,
-`RR_PARAM_TOKEN_SECRET`, and the hosted server's `RR_ENCRYPTION_KEY`,
+and the hosted server's `RR_ENCRYPTION_KEY`,
 `RR_REDIS_URL`, `RR_STRIPE_SECRET_KEY`, `RR_STRIPE_WEBHOOK_SECRET`,
 `RR_STRIPE_CONNECT_WEBHOOK_SECRET`, `RR_MCP_PROXY_CLIENT_SECRET`,
 `RR_ZITADEL_SERVICE_TOKEN`, `RR_LAMBDA_SERVICE_TOKEN` and
 `RR_MODEL_SERVER_AUTH_TOKEN`. The broker's retired
 `ROCKETRIDE_DB_BROKER_URL` and `ROCKETRIDE_DB_BROKER_TOKEN` spellings never
-reach a task either. On a hosted engine, and for a task that shares the
+reach a task either, nor does `RR_PARAM_TOKEN_SECRET`: the engine no longer
+seals a pipeline's parameters, so nothing reads it, but a deployment that
+still sets it keeps the same guarantee. On a hosted engine, and for a task that shares the
 engine's host, the same holds for the cloud identity and Hugging Face
 variables listed above.
 
