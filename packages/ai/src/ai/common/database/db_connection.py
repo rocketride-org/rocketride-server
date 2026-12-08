@@ -37,6 +37,7 @@ refuses it, and its plan, before anything is sent.
 """
 
 import json
+import math
 import re
 import threading
 from contextlib import contextmanager
@@ -695,7 +696,7 @@ def sanitize_value(val: Any) -> Any:
         # that JSON.parse driver values.
         return json.dumps(val, default=str)
     if hasattr(val, '__float__'):
-        return float(val)
+        return _as_number(val)
     if hasattr(val, 'isoformat'):
         return val.isoformat()
     if isinstance(val, (bytes, bytearray, memoryview)):
@@ -703,6 +704,46 @@ def sanitize_value(val: Any) -> Any:
         # address shown; its bytes are decoded as any binary value is
         return bytes(val).decode('utf-8', errors='replace')
     return str(val)
+
+
+def _finite_itself(val: Any) -> bool:
+    """Whether the value is a finite number, asked of the value and not of its float.
+
+    A ``Decimal`` says so itself; an ``int`` always is, however many digits it has. Anything else
+    whose ``float()`` is infinite is taken to BE infinite -- a genuine infinity keeps the answer it
+    has always had, which is what distinguishes a value out of float's range from one that is out
+    of every range.
+    """
+    is_finite = getattr(val, 'is_finite', None)
+    if callable(is_finite):
+        try:
+            return bool(is_finite())
+        except (ArithmeticError, TypeError, ValueError):
+            return False
+    return isinstance(val, int)
+
+
+def _as_number(val: Any) -> Any:
+    """A numeric value as JSON can carry it: a float, or its exact digits when a float cannot.
+
+    ``float()`` of a value beyond float's range is ``inf``, and ``inf`` is not JSON: ``json.dumps``
+    writes the bare word ``Infinity``, which a strict parser refuses outright and Python's own
+    reads back as ``inf``. So the magnitude was lost AND the answer was not valid JSON. A finite
+    value that no float can hold is carried as its exact digits in a string instead: nothing is
+    lost, the answer parses anywhere, and a consumer that wants a number back gets ``inf`` from
+    ``float()`` exactly as before or the exact value from ``Decimal()``.
+
+    Everything inside float's range is untouched, which is every value anything has ever read.
+    """
+    try:
+        number = float(val)
+    except (OverflowError, ValueError):
+        # An int of four hundred digits raises here rather than returning inf. It is finite
+        # whatever its size, so its digits are the answer for the same reason as below.
+        return str(val)
+    if math.isinf(number) and _finite_itself(val):
+        return str(val)
+    return number
 
 
 def sanitize_row(row: Any) -> Any:

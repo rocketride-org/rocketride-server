@@ -20,8 +20,11 @@ subclass that supplies SQLite-compatible stubs, then exercise:
 
 from __future__ import annotations
 
+import json
+import math
 import time
 from datetime import datetime
+from decimal import Decimal
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -1642,3 +1645,72 @@ def test_begin_global_opens_one_engine_and_end_global_disposes_it():
     assert iglobal.engine is None
     iglobal.endGlobal()
     assert opened[0][1] == [True]
+
+
+# ---------------------------------------------------------------------------
+# A numeric beyond float's range (R398)
+# ---------------------------------------------------------------------------
+
+
+def _refuse_constant(word):
+    """A strict JSON parser: `Infinity`, `-Infinity` and `NaN` are not JSON and are refused."""
+    raise ValueError(f'not JSON: {word}')
+
+
+def test_a_numeric_beyond_floats_range_reaches_the_node_exactly():
+    """Its digits, not ``inf``: nothing is lost, and both kinds of consumer still get an answer.
+
+    A NUMERIC wider than a double is what a database hands the driver, and ``float()`` of it is
+    ``inf`` -- the magnitude gone. It travels as its exact digits now, so a consumer that wants
+    the number back gets ``inf`` from ``float()`` exactly as it did before, or the value itself
+    from ``Decimal()``, which was not possible at all.
+    """
+    row = DatabaseInstanceBase._sanitize_row({'huge': Decimal('1e400'), 'ordinary': Decimal('3.5')})
+
+    assert row['huge'] == '1E+400'
+    assert Decimal(row['huge']) == Decimal('1e400')
+    assert math.isinf(float(row['huge']))
+    # Everything a float can hold is untouched, which is every value anything has read until now
+    assert row['ordinary'] == 3.5
+    assert isinstance(row['ordinary'], float)
+
+
+def test_a_genuine_infinity_still_answers_as_it_always_did():
+    """Out of float's range and out of every range are different, and only the first is carried."""
+    row = DatabaseInstanceBase._sanitize_row({'inf': Decimal('Infinity'), 'nan': Decimal('NaN')})
+
+    assert math.isinf(row['inf'])
+    assert math.isnan(row['nan'])
+
+
+def test_the_answer_is_valid_json_where_it_used_to_be_the_word_infinity():
+    """``json.dumps(inf)`` writes ``Infinity``, which is not JSON: a strict reader refused the row.
+
+    This is why nothing that works today is changed by carrying the digits instead -- what the row
+    used to be was already unreadable to anything but Python's own parser.
+    """
+    row = DatabaseInstanceBase._sanitize_row({'huge': Decimal('1e400')})
+    text = json.dumps(row)
+
+    assert 'Infinity' not in text
+    assert json.loads(text, parse_constant=_refuse_constant) == {'huge': '1E+400'}
+
+    # The shape it had before, for the contrast: the same dump is refused by the same reader
+    with pytest.raises(ValueError, match='not JSON'):
+        json.loads(json.dumps({'huge': float('inf')}), parse_constant=_refuse_constant)
+
+
+def test_the_row_formats_in_every_lane_that_shows_rows():
+    """table, text and answers: none of them crashes, and the digits are what they show.
+
+    The three lanes differ in where they write, not in how they format: the table and answers
+    lanes both go through ``_formatResultAsMarkdown`` and the text lane writes ``str(result)``.
+    Both are driven here on the sanitized row.
+    """
+    rows = [DatabaseInstanceBase._sanitize_row({'huge': Decimal('1e400'), 'name': 'wide'})]
+
+    markdown = DatabaseInstanceBase._formatResultAsMarkdown(None, rows)
+    assert '1E+400' in markdown
+    assert 'inf' not in markdown.lower()
+
+    assert '1E+400' in str(rows)
