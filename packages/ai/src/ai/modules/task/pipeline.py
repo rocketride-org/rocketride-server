@@ -183,7 +183,7 @@ def engine_env_macro_errors(pipeline: Dict[str, Any]) -> list:
     The engine expands every string of a task's JSON, so a value starting with ``$ENV[NAME]`` would become
     the task process's value of NAME: on a hosted engine, whatever the platform left in a task's
     environment. Keys and values are both read, at any depth, in the whole pipeline (components, their
-    config and secure parameters, and the pipeline's own fields), each named by its component and path,
+    config, and the pipeline's own fields), each named by its component and path,
     never by its text: a key that holds the macro is named ``<key N>`` (its 0-based position in its
     mapping), in its own entry and in the path of everything under it.
 

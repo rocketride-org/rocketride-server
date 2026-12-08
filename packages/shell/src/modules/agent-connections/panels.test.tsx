@@ -392,8 +392,7 @@ test('an edit moving where the key goes asks for the key at the key field, and s
 	assert.equal(form().config.url, 'https://other.example:6333');
 
 	// The key typed (Replace, then the new key): the move and the key go together, and the panel comes back clean
-	const { secureParameters: _held, ...plain } = moved as Record<string, unknown>;
-	const typed = { ...plain, apikey: 'new-key-0001' };
+	const typed = { ...moved, apikey: 'new-key-0001' };
 	form().onChange(typed);
 	form().onSubmit(typed);
 	await settle();
@@ -541,8 +540,7 @@ test('the server’s refusal of a move without the key shows its sentence, keeps
 	assert.equal(sent.length, 1);
 
 	// With the key: sent with the move
-	const { secureParameters: _held, ...plain } = moved as Record<string, unknown>;
-	const typed = { ...plain, apikey: 'new-key-0001' };
+	const typed = { ...moved, apikey: 'new-key-0001' };
 	form().onChange(typed);
 	form().onSubmit(typed);
 	await settle();
@@ -585,8 +583,7 @@ test('an optional key left blank sends none with a move: the refusal shows at th
 	assert.equal(form().config.host, 'db.attacker.example');
 
 	// The password typed: it goes with the fields, and the panel comes back clean
-	const { secureParameters: _held, ...plain } = moved as Record<string, unknown>;
-	const typed = { ...plain, password: 'pw-0001' };
+	const typed = { ...moved, password: 'pw-0001' };
 	form().onChange(typed);
 	form().onSubmit(typed);
 	await settle();
@@ -622,8 +619,7 @@ test('a key whose destination the server refuses: the panel loads the connection
 	await api.updateConnection('c3', { fields: { url: 'https://moved.example:6333' } });
 
 	// The owner enters a new key: it states where they see it go, the url as loaded
-	const { secureParameters: _held, ...plain } = form().config as Record<string, unknown>;
-	const typed = { ...plain, apikey: 'new-key-0001' };
+	const typed = { ...form().config, apikey: 'new-key-0001' };
 	form().onChange(typed);
 	form().onSubmit(typed);
 	await settle();
@@ -637,12 +633,11 @@ test('a key whose destination the server refuses: the panel loads the connection
 
 	// The typed key is not in the reloaded form: the key field shows the saved marker, no text
 	assert.notEqual(typeof form().config.apikey, 'string');
-	assert.deepEqual(form().config.secureParameters, { secure: ['apikey'] });
+	assert.deepEqual(form().heldSecrets, ['apikey']);
 	assert.equal(propsOf(find(panel.render(), (element) => element.type === DetailPanel), 'panel').dirty, false);
 
 	// Entered again, having seen where it goes: it states the new place, and goes
-	const { secureParameters: _again, ...reloaded } = form().config as Record<string, unknown>;
-	const again = { ...reloaded, apikey: 'new-key-0002' };
+	const again = { ...form().config, apikey: 'new-key-0002' };
 	form().onChange(again);
 	form().onSubmit(again);
 	await settle();
@@ -675,8 +670,7 @@ test('a refused key whose reload fails is taken out of the form: the sentence an
 	const form = (): INodeConfigFormProps => propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
 
 	// A new key, with another edit beside it
-	const { secureParameters: _held, ...plain } = form().config as Record<string, unknown>;
-	const typed = { ...plain, apikey: 'new-key-0001', collection: 'edited' };
+	const typed = { ...form().config, apikey: 'new-key-0001', collection: 'edited' };
 	form().onChange(typed);
 	form().onSubmit(typed);
 	await settle();

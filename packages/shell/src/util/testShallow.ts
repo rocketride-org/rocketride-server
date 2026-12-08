@@ -144,8 +144,10 @@ export function shallow<P extends object>(component: (props: P) => React.ReactEl
 		useLayoutEffect: effectHook,
 		useContext: (context: { _currentValue: unknown }) => context._currentValue,
 		useDebugValue: () => undefined,
-		// No ref is attached in a shallow render (the node-config form's submit handle)
-		useImperativeHandle: () => undefined,
+		// A ref object handed to the component itself gets its handle (the node-config form's submit); a child's is never drawn
+		useImperativeHandle: (ref: unknown, create: () => unknown) => {
+			if (ref !== null && typeof ref === 'object' && 'current' in ref) (ref as { current: unknown }).current = create();
+		},
 		// The store's snapshot as it is now: the test draws again after the store changes
 		useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
 	};

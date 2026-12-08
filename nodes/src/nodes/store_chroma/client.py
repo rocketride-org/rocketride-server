@@ -127,8 +127,10 @@ def settings_for(server_url: str, headers: Optional[dict] = None, ca_file: Optio
     Args:
         server_url: The connection's URL.
         headers: The headers every request carries, or None for none.
-        ca_file: A file holding the connection's CA certificate, which the
-            server's certificate is checked against, or None for the usual roots.
+        ca_file: A file holding the roots the server's certificate is checked
+            against (the connection's own CA and the server's outbound CA,
+            or the usual roots and the server's CA for a connection naming
+            none), or None for chromadb's own roots.
 
     Returns:
         The settings.
@@ -173,8 +175,16 @@ def connect(creds: Any, tenant: str, database: str) -> Client:
         headers['x-chroma-token'] = str(fields['apikey'])
     if fields.get('bearerToken'):
         headers['authorization'] = f'Bearer {fields["bearerToken"]}'
+    # deferred: an engine-path import
+    from ai.common.utils.outbound import current, roots_pem
+
+    # chromadb's httpx reads its roots from this file INSTEAD of its own. A connection that names a CA stays
+    # pinned to it, with the server's outbound CA beside it and no public root; one that names none gets the
+    # usual roots (certifi's) and the server's CA
     ca = str(fields.get('caCertificate') or '').strip()
-    ca_file = pem_file(ca, prefix='rr-chroma-ca-') if ca else None
+    operator = current()
+    trusted = ca or (operator is not None and operator.ca_pem)
+    ca_file = pem_file(roots_pem(extra_pem=ca, public=not ca), prefix='rr-chroma-ca-') if trusted else None
 
     try:
         # chromadb builds the session its client sends on and takes none from the node: no proxy from

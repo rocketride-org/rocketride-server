@@ -204,6 +204,173 @@ class TestPublish:
 
 
 # ============================================================================
+# Publish — a pipe saved with a sealed block from an earlier version
+# ============================================================================
+
+#: A graph node on token sign-in, saved by an earlier version: its required token sealed in the block.
+SEALED_GRAPH = {
+    'project_id': 'graph',
+    'name': 'Graph',
+    'source': 'graph_1',
+    'components': [
+        {
+            'id': 'graph_1',
+            'provider': 'graph_neo4j',
+            'name': 'Graph',
+            'config': {
+                'auth_method': 'token',
+                'uri': 'neo4j+s://graph.example.com',
+                'secureParameters': {'secure': ['token.token'], 'token': 'c2VhbGVk'},  # gitleaks:allow (a fixture)
+            },
+        }
+    ],
+}
+
+
+def _needs_graph_neo4j():
+    """Skip unless the engine's catalog carries graph_neo4j (the conversion and the resolver read it there)."""
+    from ai.common import node_config
+
+    if node_config.node_schema('graph_neo4j') is None:
+        pytest.skip('graph_neo4j service definition is not loaded')
+
+
+class TestPublishOfASealedBlock:
+    @pytest.mark.asyncio
+    async def test_the_publisher_is_told_which_setting_the_version_is_frozen_without(self, backend, store):
+        """Not refused: the version is frozen without the block, and the entry returned says what it lost."""
+        from ai.modules.task import task_convert
+
+        _needs_graph_neo4j()
+
+        entry = await backend.publish('org-1', 'acme.graph', SEALED_GRAPH, ACTOR)
+
+        assert entry['conversion'] == [
+            {
+                'id': 'graph_1',
+                'message': task_convert.SEALED_UNPUBLISHED.format(component='Graph', settings='required: token.token'),
+            }
+        ]
+        assert (
+            'Enter them again in the node, or choose a connection that holds them' in entry['conversion'][0]['message']
+        )
+        # The artifact holds no block, and the registry row stored holds no notice
+        artifact = await backend.artifact('org-1', 'acme.graph', entry['version'])
+        assert 'secureParameters' not in json.dumps(artifact)
+        assert artifact['components'][0]['config'] == {'auth_method': 'token', 'uri': 'neo4j+s://graph.example.com'}
+        (stored,) = await backend.versions('org-1', 'acme.graph')
+        assert 'conversion' not in stored
+
+    @pytest.mark.asyncio
+    async def test_a_pipe_the_conversion_says_nothing_of_returns_the_entry_as_stored(self, backend):
+        entry = await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+
+        assert 'conversion' not in entry
+
+    @pytest.mark.asyncio
+    async def test_a_version_published_without_a_required_setting_is_refused_at_start_by_name(self, backend):
+        """
+        A REQUIRED setting: a start of the version refuses it with the node's own sentence naming the setting.
+
+        The start's own steps on the artifact: its conversion door
+        (``_require_converted``), then the resolve the start makes of each
+        component's stored config before it computes the global key
+        (``TaskControl.resolved_caller_config``), whose ``ConfigError`` the
+        start does not catch.
+        """
+        from rocketlib import ConfigError
+
+        from ai.common import node_config
+        from ai.modules.task.task_server import _require_converted
+
+        _needs_graph_neo4j()
+        entry = await backend.publish('org-1', 'acme.graph', SEALED_GRAPH, ACTOR)
+        artifact = await backend.artifact('org-1', 'acme.graph', entry['version'])
+
+        started = _require_converted(artifact)
+        assert started.warnings == [], 'the artifact converts as it is: nothing is left to say'
+        (component,) = started.pipeline['components']
+        with pytest.raises(ConfigError, match='"token.token" is required'):
+            node_config.resolve_node_config(component['provider'], component['config'])
+
+    @pytest.mark.asyncio
+    async def test_a_version_published_without_an_optional_setting_starts_without_it(self, backend):
+        """
+        An OPTIONAL setting: the publish's notice names it, and a start of the version resolves and runs without it.
+
+        The same start steps as the required case: nothing refuses, and the
+        resolved config simply has no such setting.
+        """
+        from ai.common import node_config
+        from ai.modules.task import task_convert
+        from ai.modules.task.task_server import _require_converted
+
+        if node_config.node_schema('tool_notion') is None:
+            pytest.skip('tool_notion service definition is not loaded')
+        pipe = {
+            'project_id': 'notes',
+            'name': 'Notes',
+            'components': [
+                {
+                    'id': 'notion_1',
+                    'provider': 'tool_notion',
+                    'name': 'Notion',
+                    'config': {'secureParameters': {'secure': ['apikey'], 'token': 'c2VhbGVk'}},  # gitleaks:allow
+                }
+            ],
+        }
+
+        entry = await backend.publish('org-1', 'acme.notes', pipe, ACTOR)
+
+        assert entry['conversion'] == [
+            {
+                'id': 'notion_1',
+                'message': task_convert.SEALED_UNPUBLISHED.format(component='Notion', settings='optional: apikey'),
+            }
+        ]
+        artifact = await backend.artifact('org-1', 'acme.notes', entry['version'])
+        started = _require_converted(artifact)
+        (component,) = started.pipeline['components']
+        resolved = node_config.resolve_node_config(component['provider'], component['config'])
+        assert not resolved.get('apikey'), 'the version runs without the setting, it is not asked for'
+
+    @pytest.mark.asyncio
+    async def test_a_publish_a_required_sealed_setting_refuses_names_it_beside_the_error(self, backend):
+        """An old-shape pipe whose converted config needs the setting: refused, with the block's notice beside it."""
+        from ai.common import node_config
+
+        if node_config.node_schema('weaviate') is None:
+            pytest.skip('weaviate service definition is not loaded')
+        pipe = {
+            'project_id': 'vectors',
+            'name': 'Vectors',
+            'components': [
+                {
+                    'id': 'vec_1',
+                    'provider': 'weaviate',
+                    'name': 'Vectors',
+                    'config': {
+                        'profile': 'cloud',
+                        'cloud': {
+                            'host': 'w.example.com',
+                            'secureParameters': {'secure': ['apikey'], 'token': 'c2VhbGVk'},  # gitleaks:allow
+                        },
+                    },
+                }
+            ],
+        }
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.vectors', pipe, ACTOR)
+
+        message = str(refused.value)
+        assert '"cloud.apikey" is required' in message
+        assert 'had sealed settings from an earlier version (required: cloud.apikey)' in message
+        assert 'enter them again in the node' in message
+        assert 'c2VhbGVk' not in message
+
+
+# ============================================================================
 # Publishes — audience pointers (user | team | public)
 # ============================================================================
 

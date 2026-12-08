@@ -32,6 +32,7 @@ from ai.common.utils.outbound import (
     launch_members,
     read_settings,
     requests_kwargs,
+    roots_pem,
     set_current,
     with_operator_roots,
 )
@@ -263,3 +264,23 @@ def test_the_engines_setting_is_read_once_from_its_launch_line(monkeypatch):
     monkeypatch.setattr(outbound, '_current', outbound._UNREAD)
     assert outbound.current() == Outbound(proxy='http://p.example:8080')
     assert outbound.current() == Outbound(proxy='http://p.example:8080') and reads == [1]
+
+
+def test_roots_pem_is_certifis_roots_then_the_operators_then_the_connections():
+    # One file a client trusts INSTEAD of its own roots: the usual roots open it, the others follow
+    import certifi
+
+    with open(certifi.where(), encoding='ascii') as f:
+        usual = f.read().strip()
+    connection = '-----BEGIN CERTIFICATE-----\nMIIBconnection\n-----END CERTIFICATE-----'
+    operator = '-----BEGIN CERTIFICATE-----\nMIIBoperator\n-----END CERTIFICATE-----\n'
+
+    set_current(None)
+    assert roots_pem() == usual + '\n'
+    assert roots_pem(extra_pem=connection) == usual + '\n' + connection + '\n'
+    set_current(Outbound(ca_pem=operator))
+    assert roots_pem(extra_pem=connection) == '\n'.join([usual, operator.strip(), connection]) + '\n'
+    assert roots_pem(extra_pem='   ') == usual + '\n' + operator.strip() + '\n'
+    # A connection pinned to its own CA: that CA and the operator's, no public root
+    assert roots_pem(extra_pem=connection, public=False) == operator.strip() + '\n' + connection + '\n'
+    set_current(None)
