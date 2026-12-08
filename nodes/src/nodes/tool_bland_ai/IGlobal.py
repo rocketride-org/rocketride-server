@@ -27,21 +27,20 @@ Bland AI tool node - global (shared) state.
 Holds the control's HTTP client on its Bland AI connection and its tool
 namespace. The call defaults (voice, maximum duration, recording, language)
 are each call's: the instance builds its ``BlandDriver`` from its settings
-over this client.
-
-The node holds no key: its service declares a ``bland`` credential, so the
-server resolves the connection the caller's levels chose, and the client
-reaches Bland AI through the egress proxy, which writes the connection's key
-into each request.
+over this client, which is built from the key of the node's ``bland``
+connection.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+import httpx
+
 from rocketlib import IGlobalBase
 
-from ai.egress.client import http_client
+#: Bland AI's API.
+BLAND_API_URL = 'https://api.bland.ai/v1'
 
 
 class IGlobal(IGlobalBase):
@@ -51,20 +50,20 @@ class IGlobal(IGlobalBase):
     server_name: str = ''
 
     def beginGlobal(self) -> None:
-        """
-        Build the control's HTTP client on the node's connection at the egress proxy.
+        """Fetch the node's Bland AI connection and build the control's HTTP client from its key."""
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
 
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
         self.server_name = self.config.serverName
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
-
-        # The client's base URL is the Bland AI API base at the proxy, and its
-        # hook adds the label and the engine's token to each request
-        self.client = http_client(credential)
+        # Bland AI takes the key raw in the authorization header, with no Bearer
+        creds = self.server.credentials('bland')
+        self.client = httpx.Client(
+            trust_env=False,
+            cookies=no_cookies(),
+            base_url=BLAND_API_URL,
+            headers={'authorization': creds.fields['apikey']},
+        )
 
     def endGlobal(self) -> None:
         """Close the control's HTTP client and let it go."""

@@ -23,6 +23,13 @@
 	//		and no connection.
 	//
 	"propertyDefinitions": {
+		"github.pat": {
+			"type": "string",
+			"title": "Personal access token",
+			"description": "A GitHub personal access token: fine-grained and scoped to only the repositories the agent needs, or classic. Fine-grained tokens need Contents, Issues, Pull requests, Actions and Metadata access for the tools that use them.",
+			"secret": true,
+			"required": true
+		},
 		"github.token": {
 			"type": "string",
 			"title": "Personal Access Token (with a credential map)",
@@ -234,19 +241,19 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches GitHub with in Personal Access Token
-	//		mode: a keyring connection of the shared "github" type
-	//		(core/services.credentials.json), which holds the token. The node's
-	//		config names none and holds no token: each level (a person, a team,
-	//		the workspace) chooses a connection for the node, and the egress proxy
-	//		writes its token into each request as Authorization: Bearer. "when"
-	//		applies the declaration only to a PAT node with no credential map: a
-	//		GitHub App node, and a PAT node with a map (its rows hold their own
-	//		credentials, and its token serves the repositories no row names), reach
-	//		GitHub directly, as they always have, and ask for no connection.
+	//		The fields of this node's GitHub connection: its personal access
+	//		token. They are this node's own fields, defined above; beginGlobal
+	//		reads them with self.server.credentials('github'). "when": only a
+	//		Personal Access Token node with no credential map asks for a
+	//		connection; a GitHub App node, and a PAT node with a map (its rows
+	//		hold their own credentials), reach GitHub directly and ask for
+	//		none.
 	//
 	"credentials": {
 		"type": "github",
+		"label": "GitHub",
+		"description": "The GitHub REST and GraphQL API (api.github.com), with a personal access token. The connection reaches every repository and organization the token can: give the token only the repositories and permissions the node needs.",
+		"properties": ["github.pat"],
 		"when": { "authType": ["pat"], "credentialMap": [null] }
 	},
 	//

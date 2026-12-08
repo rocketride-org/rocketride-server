@@ -282,26 +282,19 @@ class _Serving:
         return getattr(self._chat, name)
 
 
-#: Each driver's connection URL at the egress proxy: its credential type's name and clientBase.
-_PROXY_URLS = {
-    'llm_anthropic': 'http://127.0.0.1:7480/h/anthropic',
-    'llm_openai': 'http://127.0.0.1:7480/h/openai/v1',
-}
+#: The key the drivers are built with, as each IGlobal builds its chat from the connection's key.
+_KEY = 'native-tools-test-key'  # gitleaks:allow
 
 
 def _driver(node: str, module: str, config: dict, transport=None, lib=None):
     """
-    Load a driver and build its chat as the IGlobal does: the config resolved through the node's schema, and its connection.
+    Load a driver and build its chat as the IGlobal does: the config resolved through the node's schema, and the key.
 
-    The driver holds no key: its IGlobal hands it the node's connection at the
-    egress proxy (``self.server.credential()``). With ``transport``, the httpx
-    clients its SDK sends through (``EgressChat._egress_clients``, replaced on
-    this module's own ``Chat`` class) answer from it, in the httpx flavour
-    ``lib`` (the SDK's).
+    With transport, the HTTP client the chat builds for itself (the SDK's
+    DefaultHttpxClient, named in the driver's module) answers from it, in
+    the httpx flavour lib (the SDK's), so every client of the chat sends
+    through it.
     """
-    from ai.egress.client import Credential, shared_ssl_context
-    from ai.egress.label import Label
-
     schema = rocketlib.getServiceSchema(node)
     if schema is None:
         pytest.skip(f'{node} is not registered with the engine')
@@ -310,16 +303,10 @@ def _driver(node: str, module: str, config: dict, transport=None, lib=None):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     if transport is not None:
-        # A module of this test's own (its Chat class too): replaced outright, never restored
-        mod.Chat._egress_clients = lambda self, credential, http2=False: (
-            lib.Client(transport=lib.MockTransport(transport)),
-            lib.AsyncClient(transport=lib.MockTransport(transport)),
-        )
-    credential = Credential(
-        url=_PROXY_URLS[node], key=str(Label('0' * 32, 'llm_1')), verify=shared_ssl_context(), token='engine-token'
-    )
+        # A module of this test's own: replaced outright, never restored
+        mod.DefaultHttpxClient = lambda **kwargs: lib.Client(transport=lib.MockTransport(transport))
     # The IGlobal's view refuses the per-call leaves; the call's settings serve them
-    return mod, _Serving(mod.Chat(node, view.restricted(refuse_params=True), {}, credential), view)
+    return mod, _Serving(mod.Chat(node, view.restricted(refuse_params=True), {}, _KEY), view)
 
 
 def _anthropic_http_lib():

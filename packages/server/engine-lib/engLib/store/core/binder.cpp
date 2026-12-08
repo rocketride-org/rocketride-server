@@ -132,6 +132,15 @@ bool InChain::isInside(const IServiceFilterInstancePipe *pipe) noexcept {
     return false;
 }
 
+//-------------------------------------------------------------------------
+/// @details
+///		The innermost pipe whose chain this thread is inside, or none: a
+///		thread with a mark is running node code of that pipe's binding
+//-------------------------------------------------------------------------
+const IServiceFilterInstancePipe *InChain::innermost() noexcept {
+    return t_innermostChain ? t_innermostChain->m_pipe : nullptr;
+}
+
 /**
  * @brief Invokes all bound service filter instances for the given method.
  *
@@ -692,11 +701,18 @@ Error Binder::writeQuestions(const pybind11::object &question) noexcept {
         return pInstance->writeQuestions(question);
     };
 
+    // callMethods is noexcept: a question the trace cannot serialize (such
+    // as an integer outside the 64-bit range) leaves an error in the trace
+    // instead of ending the engine (#3714)
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::FULL) {
-            engine::python::LockPython lock;
-            out["questions"] = engine::python::pyjson::dictToJson(
-                question.attr("model_dump")());
+            try {
+                engine::python::LockPython lock;
+                out["questions"] = engine::python::pyjson::dictToJson(
+                    question.attr("model_dump")());
+            } catch (...) {
+                out["error"] = "The questions could not be serialized";
+            }
         }
     };
 
@@ -714,11 +730,16 @@ Error Binder::writeAnswers(const pybind11::object &answers) noexcept {
         return pInstance->writeAnswers(answers);
     };
 
+    // As in writeQuestions: an error in the trace, never the engine's end
     auto serializeTrace = [&](PIPELINE_TRACE_LEVEL level, json::Value &out) {
         if (level >= PIPELINE_TRACE_LEVEL::FULL) {
-            engine::python::LockPython lock;
-            out["answers"] = engine::python::pyjson::dictToJson(
-                answers.attr("model_dump")());
+            try {
+                engine::python::LockPython lock;
+                out["answers"] = engine::python::pyjson::dictToJson(
+                    answers.attr("model_dump")());
+            } catch (...) {
+                out["error"] = "The answers could not be serialized";
+            }
         }
     };
 

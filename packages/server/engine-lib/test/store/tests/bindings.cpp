@@ -101,11 +101,9 @@ TEST_CASE("store::bindings") {
         {
             egress::BindingScope scope{(*pipe)->binding()};
             REQUIRE(egress::currentBinding() == Text{id});
-            REQUIRE(egress::sentBinding() == Text{id});
         }
-        // The scope ended: engine-level work again, which names NoBinding
+        // The scope ended: engine-level work again, which names none
         REQUIRE(egress::currentBinding().empty());
-        REQUIRE(egress::sentBinding() == Text{egress::NoBinding});
 
         // A frozen Caller's attribute reads the same; no text there is none
         {
@@ -2308,9 +2306,10 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         ServicePipe held = *pipe;
         // What this section needs is the pipe's BINDING, which putPipe's pass
         // reads and records with the deferral (R396) — not a caller. Setting a
-        // caller also keys the node's global slot by the caller's controlId
-        // (IPythonGlobalBase::acquireSlot: the key is caller['globalKey'] else
-        // its controlId), and a caller carrying a controlId but none of the
+        // caller also keys the node's global slot by that caller
+        // (IPythonGlobalBase::acquireSlot: the key is the control, the
+        // caller's org and user, and the configuration's fingerprint), and a
+        // caller carrying a controlId but none of the
         // configuration an open carries left the cold build stalling in that
         // path with its error swallowed, so the section never reached its
         // deferred end. The binding alone is the one difference between this

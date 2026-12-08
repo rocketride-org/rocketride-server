@@ -100,7 +100,10 @@ class IEndpoint(IEndpointBase):
 
         import aiohttp
 
-        self._http_session = aiohttp.ClientSession()
+        # The bot's own session, kept while the endpoint runs: aiohttp's default store would keep a
+        # cookie Telegram set and send it back on every later call, and nothing here needs one (the
+        # bot token is in the URL). DummyCookieJar is aiohttp's own store that keeps nothing.
+        self._http_session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
 
         if self._mode == 'webhook':
             self._webhook_secret = secrets.token_hex(32)

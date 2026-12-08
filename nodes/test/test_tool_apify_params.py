@@ -40,7 +40,8 @@ from datetime import timedelta
 from decimal import Decimal
 from types import ModuleType, SimpleNamespace
 
-from ._egress import egress_credential
+from rocketlib.testing.credentials import StandInServer
+
 from .framework.controls import assert_config_refuses, assert_params, bind_call, control_config
 
 # ==== The node, imported over a stand-in SDK =====================================
@@ -49,6 +50,9 @@ LOGICAL_TYPE = 'tool_apify'
 
 #: The param leaf paths of the service; every one is caller-only.
 PARAMS = ['max_items', 'run_timeout_secs', 'max_cost_usd']
+
+#: The token of the node's Apify connection, as the stand-in server serves it.
+TOKEN = 'apify_api_test-connection-token'  # gitleaks:allow
 
 
 class _Dataset:
@@ -77,13 +81,10 @@ class _Actor:
 
 
 class _HttpClient:
-    """Stand-in for ``apify_client.http_clients.HttpClient``: the base the node's egress transport extends."""
+    """Stand-in for the SDK's HTTP client: records its close."""
 
-    def __init__(self, **kwargs):
+    def __init__(self):
         self.closed = False
-
-    def is_timeout_error(self, exc: Exception) -> bool:
-        return isinstance(exc, TimeoutError)
 
     def close(self) -> None:
         self.closed = True
@@ -94,18 +95,12 @@ class _ApifyClient:
 
     built = 0
 
-    def __init__(self, token: str, api_url: str = '', http_client: _HttpClient | None = None):
+    def __init__(self, token: str):
         type(self).built += 1
         self.token = token
-        self.api_url = api_url
-        self.http_client = http_client
+        self.http_client = _HttpClient()
         self.runs = []
         self.list_limits = []
-
-    @classmethod
-    def with_custom_http_client(cls, token: str, *, api_url: str, http_client: _HttpClient) -> '_ApifyClient':
-        """The constructor the node uses: a token, the API URL and the transport."""
-        return cls(token, api_url, http_client)
 
     def actor(self, actor_id: str) -> _Actor:
         """The handle of one actor."""
@@ -125,19 +120,17 @@ def _import_node():
     """
     sdk = ModuleType('apify_client')
     sdk.ApifyClient = _ApifyClient
-    transports = ModuleType('apify_client.http_clients')
-    transports.HttpClient = _HttpClient
     depends = ModuleType('depends')
     depends.depends = lambda *args, **kwargs: None
-    stubs = {'apify_client': sdk, 'apify_client.http_clients': transports, 'depends': depends}
-    node_modules = ('nodes.tool_apify.egress_http', 'nodes.tool_apify.IGlobal', 'nodes.tool_apify.IInstance')
+    stubs = {'apify_client': sdk, 'depends': depends}
+    node_modules = ('nodes.tool_apify.IGlobal', 'nodes.tool_apify.IInstance')
     absent = object()
     saved = {name: sys.modules.get(name, absent) for name in (*stubs, *node_modules)}
     try:
         sys.modules.update(stubs)
         for name in node_modules:
             sys.modules.pop(name, None)
-        return tuple(importlib.import_module(name) for name in node_modules)[1:]
+        return tuple(importlib.import_module(name) for name in node_modules)
     finally:
         for name, previous in saved.items():
             if previous is absent:
@@ -149,7 +142,7 @@ def _import_node():
 _global_mod, _instance_mod = _import_node()
 
 # ``server`` is a property of the engine's base class: this test's own copy of the node's class shadows it
-_global_mod.IGlobal.server = SimpleNamespace(credential=lambda: egress_credential('http://127.0.0.1:9/h/apify/v2'))
+_global_mod.IGlobal.server = StandInServer({'apify': {'apikey': TOKEN}})
 
 
 # ==== Helpers ====================================================================
@@ -223,11 +216,9 @@ def test_a_dataset_read_is_clamped_by_the_call_cap():
     assert glb.client.list_limits == [50, 10, 4]
 
 
-def test_the_control_is_built_on_its_connection_with_a_placeholder_token():
+def test_the_control_is_built_with_its_connections_token():
     glb = _control()
-    assert glb.client.token == 'rr-egress'
-    assert glb.client.api_url == 'http://127.0.0.1:9/h/apify/v2'
-    assert isinstance(glb.client.http_client, _global_mod.EgressHttpClient)
+    assert glb.client.token == TOKEN
 
 
 def test_the_control_ends_its_client():
@@ -235,4 +226,4 @@ def test_the_control_ends_its_client():
     transport = glb.client.http_client
     glb.endGlobal()
     assert glb.client is None
-    assert transport._client.is_closed
+    assert transport.closed

@@ -23,6 +23,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+import requests
 
 # Import through the node package, as test_pipedrive.py does. Inserting the node
 # directory itself would publish `pipedrive_client` under a second, generic module
@@ -43,6 +44,9 @@ TOKEN = os.getenv('PIPEDRIVE_API_TOKEN', '')
 DOMAIN = os.getenv('PIPEDRIVE_COMPANY_DOMAIN', '')
 ALLOW_WRITES = os.getenv('PIPEDRIVE_ALLOW_WRITES', '') == '1'
 BASE = base_url_for(DOMAIN)
+#: One HTTP session for the whole live run, as the node's IGlobal opens one per caller.
+SESSION = requests.Session()
+SESSION.trust_env = False
 #: Search moved to v2 when Pipedrive retired the v1 search routes.
 BASE_V2 = base_url_v2_for(DOMAIN)
 
@@ -59,19 +63,19 @@ writes = pytest.mark.skipif(
 
 
 def c(method, path, *, params=None, body=None):
-    return call(TOKEN, method, path, base_url=BASE, params=params, body=body)
+    return call(TOKEN, method, path, base_url=BASE, params=params, body=body, session=SESSION)
 
 
 def envelope(method, path, *, params=None):
-    return call_envelope(TOKEN, method, path, base_url=BASE, params=params)
+    return call_envelope(TOKEN, method, path, base_url=BASE, params=params, session=SESSION)
 
 
 def c_v2(method, path, *, params=None, body=None):
-    return call(TOKEN, method, path, base_url=BASE_V2, params=params, body=body)
+    return call(TOKEN, method, path, base_url=BASE_V2, params=params, body=body, session=SESSION)
 
 
 def envelope_v2(method, path, *, params=None):
-    return call_envelope(TOKEN, method, path, base_url=BASE_V2, params=params)
+    return call_envelope(TOKEN, method, path, base_url=BASE_V2, params=params, session=SESSION)
 
 
 def uid(prefix):
@@ -243,7 +247,7 @@ class TestSearch:
     def test_v1_search_is_gone(self, path):
         """Documents why the node moved. Delete this class of test if Pipedrive restores v1."""
         with pytest.raises(PipedriveAPIError) as exc:
-            call_envelope(TOKEN, 'GET', path, base_url=BASE, params={'term': 'a', 'limit': 1})
+            call_envelope(TOKEN, 'GET', path, base_url=BASE, params={'term': 'a', 'limit': 1}, session=SESSION)
         assert exc.value.status_code == 404
 
     def test_recents_stays_on_v1(self):
@@ -422,7 +426,7 @@ class TestFiles:
         response.raise_for_status()
         file_id = response.json()['data']['id']
         try:
-            downloaded = call(TOKEN, 'GET', f'/files/{file_id}/download', base_url=BASE, raw=True)
+            downloaded = call(TOKEN, 'GET', f'/files/{file_id}/download', base_url=BASE, raw=True, session=SESSION)
             assert downloaded == payload
         finally:
             c('DELETE', f'/files/{file_id}')
@@ -549,5 +553,5 @@ class TestErrors:
 
     def test_bad_token_raises(self):
         with pytest.raises(ValueError) as exc:
-            call('not-a-real-token', 'GET', '/users/me', base_url=BASE)
+            call('not-a-real-token', 'GET', '/users/me', base_url=BASE, session=SESSION)
         assert 'Pipedrive API 40' in str(exc.value)

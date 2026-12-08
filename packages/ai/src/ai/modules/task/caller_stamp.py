@@ -28,7 +28,8 @@ engine carries ``_caller``: who is calling, through which control (its
 ``controlId`` and ``globalKey`` on every subcommand; on the frame that STARTS
 a binding, the OPEN and a standalone ``tool`` call naming no pipe, its
 resolved ``config`` by stack index, from which the engine builds the IGlobal
-set of that key, shared by every control of the same config), with
+of THAT CALLER - its key is the control, the caller's org and user, and the
+fingerprint, so one caller's IGlobal is never another's), with
 which per-call parameters, environment, trace level and request id. Nodes
 read it through ``self.settings`` and nothing else, so it is the whole trust
 boundary between a client and the engine (plan 0 S2, 5.3). Its
@@ -59,7 +60,7 @@ narrowed, 2026-11-12).
 """
 
 import copy
-from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Tuple
 
 from .types import TaskError
 
@@ -109,6 +110,52 @@ def carries_config(subcommand: Optional[str], pipe_id: Any) -> bool:
 
 #: The ``conn_id`` prefix of a connection the server itself made.
 INTERNAL_CONN_PREFIX = 'internal:'
+
+
+# ==== The caller =================================================================
+
+
+def caller_identity(account_info: Any) -> Tuple[str, str, str]:
+    """
+    Who a data frame is from, as an open pipe compares it: the ACCOUNT, never the connection.
+
+    A pipe answers only the caller who opened it (``OpenPipe.opener``), and
+    "the same caller" is this value, read from the frame's authenticated
+    account and from nothing the client sent:
+
+    - a person: their user id and the org they act in. A person who
+      reconnects (a new socket, signed in again as the same user in the same
+      org) is the same caller, and their pipe answers the new connection; the
+      same user acting in another org is another caller;
+    - a principal with no user (the unattended identity a schedule or a
+      run-now runs under, ``task_server_facade``): the org and the team the
+      identity carries, its only fields;
+    - a server subsystem (``RequestContext.internal``): its ``internal:<name>``
+      user id, so one subsystem is never another.
+
+    A key or token is not part of it: an API key and a session of the same
+    user in the same org are the same caller, and a refreshed token is too.
+
+    Args:
+        account_info: The frame's account (the handler's session snapshot).
+
+    Returns:
+        ``(userId, orgId, team)``: the team is the account's home team for a
+        principal with no user, and ``''`` for a person (whose home team may
+        change between sign-ins without making them anyone else).
+    """
+    from ai.account.models import home_team
+
+    # Step 1: the user and the org the account acts in, each '' when absent
+    user = str(getattr(account_info, 'userId', '') or '')
+    organization = getattr(account_info, 'organization', None) or {}
+    if isinstance(organization, dict):
+        org = str(organization.get('id') or '')
+    else:
+        org = str(getattr(organization, 'id', '') or '')
+    # Step 2: a principal with no user is told apart by the team it runs for
+    team = '' if user or account_info is None else str(home_team(account_info) or '')
+    return (user, org, team)
 
 
 # ==== The stamp ==================================================================
@@ -234,8 +281,11 @@ def mint(
     stamp: Dict[str, Any] = {
         # Through which control: its handle
         'controlId': control.control_id,
-        # Which IGlobal set: the engine keys it by this, shared by every
-        # control whose config resolves to the same values
+        # The FINGERPRINT of the control's resolved configuration. The engine
+        # keys an IGlobal by control, org, user and this, so a request always
+        # runs on one built from its own frame's configuration: a slot still
+        # held when the configuration changed cannot serve the new one, and a
+        # pipe opened before the change finishes on the old one
         'globalKey': control.global_key,
         # Who: the authenticated account, never a client field
         'userId': getattr(account_info, 'userId', '') or '',

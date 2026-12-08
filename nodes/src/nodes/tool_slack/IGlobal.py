@@ -27,13 +27,14 @@ Slack tool node - global (shared) state.
 The resolved node config's incoming-webhook URL chooses the auth mode and
 builds the shared SlackClient in it:
 
-* webhook mode (a webhook URL is set): the client posts through the webhook;
-  the node uses no connection.
+* webhook mode (a webhook URL is set): the client posts through the webhook,
+  on an httpx client of the node's own built as bot mode's is (no proxy or
+  certificate setting from the environment, no cookies); the node uses no
+  connection.
 * bot mode (no webhook URL): the node holds no token. Its service declares a
   ``slack`` credential that applies only when no webhook URL is set
-  (``"when": {"webhookUrl": [null]}``), so the server resolves the connection
-  its caller's levels chose, and the client reaches Slack's Web API through
-  the egress proxy, which writes the connection's bot token into each request.
+  (``"when": {"webhookUrl": [null]}``), and the node fetches its bot token
+  when the pipeline starts.
 """
 
 from __future__ import annotations
@@ -46,7 +47,8 @@ import httpx
 
 from rocketlib import IGlobalBase, NoConnectionError
 
-from ai.egress.client import http_client
+#: Slack's Web API
+SLACK_API_BASE = 'https://slack.com/api'
 
 
 #: What a bot-mode node with no connection says. The server chose its connection from the stored
@@ -61,6 +63,9 @@ _SAVED_EMPTY = (
     'clear the variable reference to use a Slack connection (bot mode) or give the variable a webhook URL; '
     'a webhookUrl saved empty is fixed by saving the pipe again'
 )
+
+#: The code of the server's refusal of a credential the node's stored config does not declare
+_NOT_DECLARED = 'not_declared'
 
 
 def _resolve_webhook_url(cfg: Mapping) -> str:
@@ -77,9 +82,10 @@ class IGlobal(IGlobalBase):
 
     _slack = None
     _web: Optional[httpx.Client] = None
+    _hook: Optional[httpx.Client] = None
 
     def _ensure_dependencies(self) -> None:
-        """Install the SDK this node's requirements name (the node reads no environment variable, R427)."""
+        """Declare the packages this node's requirements name (the node reads no environment variable)."""
         from depends import depends
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -87,44 +93,63 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self) -> None:
         """
-        Build the shared SlackClient: on the webhook URL, else on the node's connection at the egress proxy.
+        Build the shared SlackClient: on the webhook URL, else on the bot token of the node's connection.
 
         Raises:
             ValueError: The webhook URL is not valid.
-            GatewayError: Bot mode, and this engine has no egress proxy.
             NoConnectionError: Bot mode, and the node has no connection: its webhook URL read as set
-                where the connection was decided (:data:`_SAVED_EMPTY` says what to do).
+                where the connection was decided, so the server refused the fetch as not declared
+                (:data:`_SAVED_EMPTY` says what to do).
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         self._ensure_dependencies()
         from .slack_client import SlackClient
 
         webhook_url = _resolve_webhook_url(self.config)
         web = None
-        if not webhook_url:
-            # The connection's URL and label at the proxy; no token is in either.
-            # The client's base URL is Slack's Web API (/api) at the proxy, and
-            # its hook adds the label and the engine's token to each request
+        hook = None
+        if webhook_url:
+            # The webhook URL is the secret (its path is the token): it is posted through the node's own
+            # client, which reads no proxy or certificate setting from the environment and keeps no cookie
+            hook = httpx.Client(trust_env=False, cookies=no_cookies())
+        else:
             try:
-                credential = self.server.credential()
-            except NoConnectionError as e:
-                raise NoConnectionError(_SAVED_EMPTY) from e
-            web = http_client(credential)
+                creds = self.server.credentials('slack')
+            except Exception as e:
+                # The server refuses a fetch its stored config does not declare with the code not_declared:
+                # the webhook URL read as set there. Any other refusal is the connection's own and passes as is
+                if isinstance(e, NoConnectionError) or getattr(e, 'code', '') == _NOT_DECLARED:
+                    raise NoConnectionError(_SAVED_EMPTY) from e
+                raise
+            web = httpx.Client(
+                trust_env=False,
+                cookies=no_cookies(),
+                base_url=SLACK_API_BASE,
+                headers={'Authorization': f'Bearer {creds.fields["token"]}'},
+            )
         try:
             self._slack = SlackClient(
                 self.config.node.provider,
                 {'webhookUrl': webhook_url},
                 self.IEndpoint.endpoint.bag,
                 web=web,
+                hook=hook,
             )
         except ValueError as e:
-            if web is not None:
-                web.close()
+            for client in (web, hook):
+                if client is not None:
+                    client.close()
             raise ValueError(f'tool_slack: {e}') from e
         self._web = web
+        self._hook = hook
 
     def endGlobal(self) -> None:
-        """Let the client go, and close the connection's HTTP client in bot mode."""
+        """Let the client go, and close the mode's HTTP client (the connection's, or the webhook's)."""
         web, self._web = self._web, None
+        hook, self._hook = self._hook, None
         self._slack = None
-        if web is not None:
-            web.close()
+        for client in (web, hook):
+            if client is not None:
+                client.close()

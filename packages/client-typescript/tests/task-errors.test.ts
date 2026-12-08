@@ -133,11 +133,12 @@ describe('task error codes', () => {
 		const e = new DAPException({
 			message: 'refused',
 			code: 'TASK_AUTH_REQUIRED',
-			missing: [{ node: 'a', type: 'qdrant', reason: 'r', extra: 1 }, { node: 'b', type: 'qdrant' }, null, 'c', { node: 'd', type: 'qdrant', reason: 'r', scopes: ['x', 2], credentialId: 5 }],
+			missing: [{ node: 'a', type: 'qdrant', reason: 'r', extra: 1, text: '"a" (qdrant: r)' }, { node: 'b', type: 'qdrant' }, null, 'c', { node: 'd', type: 'qdrant', reason: 'r', scopes: ['x', 2], credentialId: 5, text: 7 }],
 		});
 
+		// The node's sentence (text) is carried as the server sent it; one that is no string is dropped
 		expect(e.missing).toEqual([
-			{ node: 'a', type: 'qdrant', reason: 'r' },
+			{ node: 'a', type: 'qdrant', reason: 'r', text: '"a" (qdrant: r)' },
 			{ node: 'd', type: 'qdrant', reason: 'r', scopes: ['x'] },
 		]);
 	});

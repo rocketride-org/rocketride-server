@@ -23,19 +23,15 @@
 
 import os
 
+import httpx
 from rocketlib import IGlobalBase, debug
-
-from ai.egress.sdk import sdk_http_client
 
 
 class IGlobal(IGlobalBase):
     """
     Global configuration for the Reducto node.
 
-    The node holds no key: its service declares a ``reducto`` credential, so
-    the server resolves the connection the caller's levels chose, and the
-    parser's Reducto clients reach Reducto through the egress proxy, which
-    writes the connection's key into each request.
+    The node fetches its key when the pipeline starts.
     """
 
     def __init__(self):
@@ -46,32 +42,34 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self):
         """
-        Install the dependencies and create the parser on the node's connection at the egress proxy.
+        Install the dependencies, fetch the node's Reducto connection and create the parser from its key.
 
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
+        The parser goes to the connection's custom endpoint when it names one, else to Reducto's public API.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         debug('Reducto Global: Starting global initialization')
 
         self.ensureDependencies()
 
         # Import what we need
         debug('Reducto Global: Importing parser module')
-        from .parser import Parser
+        from .parser import REDUCTO_API_BASE, Parser
 
         # Get our bag
         bag = self.IEndpoint.endpoint.bag
         debug('Reducto Global: Retrieved endpoint bag')
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        creds = self.server.credentials('reducto')
+        base_url = str(creds.fields.get('customEndpoint') or '').strip().rstrip('/') or REDUCTO_API_BASE
 
-        # One httpx client carrying the proxy's hooks, shared by every parse's Reducto client
-        self._http_client = sdk_http_client(credential)
+        # One httpx client, shared by every parse's Reducto client
+        self._http_client = httpx.Client(trust_env=False, cookies=no_cookies())
 
         # Initialize the parser on the connection
         debug('Reducto Global: Initializing parser')
-        self.parser = Parser(self.config.node.provider, bag, credential, self._http_client)
+        self.parser = Parser(self.config.node.provider, bag, creds.fields['apikey'], base_url, self._http_client)
 
     def ensureDependencies(self):
         """Ensure the dependencies are installed."""

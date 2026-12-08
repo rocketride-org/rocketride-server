@@ -29,6 +29,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
+from ai.account.file_store import FileStore
 from ai.account.models import RequestContext
 from ai.account.store import Store, StorageError, StorageNotFoundError
 from ai.account.store_providers.s3 import S3Store
@@ -161,6 +162,144 @@ async def test_s3_write_file_atomic_rejects_update_without_version(s3_store, s3_
     s3_mock.head_object.return_value = {'ETag': '"old"'}
     with pytest.raises(StorageError, match='Expected version is required'):
         await s3_store.write_file_atomic('f.txt', 'data')
+
+
+# ---------------------------------------------------------------------------
+# S3 — write_object_if_version (the strict conditional write)
+# ---------------------------------------------------------------------------
+
+
+def _s3_client_error(status, code, message=None):
+    """The botocore ClientError S3 answers a refused request with."""
+    exceptions = pytest.importorskip('botocore.exceptions')
+    return exceptions.ClientError(
+        {'Error': {'Code': code, 'Message': message or code}, 'ResponseMetadata': {'HTTPStatusCode': status}},
+        'PutObject',
+    )
+
+
+@pytest.mark.asyncio
+async def test_s3_conditional_write_is_one_put_with_if_match_and_answers_the_new_etag(s3_store, s3_mock):
+    """No existence check precedes it (write_file_atomic's head_object), so nothing comes between check and write."""
+    s3_mock.put_object.return_value = {'ETag': '"new"'}
+
+    assert await s3_store.write_object_if_version('f.json', b'{"n": 2}', 'old') == 'new'
+    s3_mock.put_object.assert_called_once_with(Bucket='b', Key='p/f.json', Body=b'{"n": 2}', IfMatch='old')
+    s3_mock.head_object.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('status', 'code'), [(412, 'PreconditionFailed'), (404, 'NoSuchKey')])
+async def test_s3_conditional_write_over_another_etag_or_no_object_is_a_mismatch_and_recreates_nothing(
+    s3_store, s3_mock, status, code
+):
+    from ai.account.store import VersionMismatchError
+
+    s3_mock.put_object.side_effect = _s3_client_error(status, code)
+
+    with pytest.raises(VersionMismatchError):
+        await s3_store.write_object_if_version('f.json', b'{}', 'old')
+    assert s3_mock.put_object.call_count == 1, 'no second, unconditional put'
+
+
+@pytest.fixture
+def instant_retries(monkeypatch):
+    """Tenacity's backoff without its waits."""
+
+    async def instant_sleep(seconds):
+        pass
+
+    monkeypatch.setattr(asyncio, 'sleep', instant_sleep)
+
+
+def _stored(data: bytes, etag: str = '"landed"') -> dict:
+    """A get_object answer holding ``data``."""
+    return {'Body': Mock(read=Mock(return_value=data)), 'ETag': etag}
+
+
+@pytest.mark.asyncio
+async def test_s3_a_412_to_a_retry_after_a_lost_answer_over_this_calls_own_bytes_is_its_write(
+    s3_store, s3_mock, instant_retries
+):
+    """The first attempt landed but its answer was lost; the retry is refused over it: those exact bytes are the write."""
+    s3_mock.put_object.side_effect = [ConnectionError('reset'), _s3_client_error(412, 'PreconditionFailed')]
+    s3_mock.get_object.return_value = _stored(b'{"n": 2}')
+    assert await s3_store.write_object_if_version('f.json', b'{"n": 2}', 'old') == 'landed'
+
+    s3_mock.put_object.side_effect = [ConnectionError('reset'), _s3_client_error(412, 'PreconditionFailed')]
+    assert await s3_store.write_bytes_if_absent('f.json', b'{"n": 2}') is True
+
+
+@pytest.mark.asyncio
+async def test_s3_a_412_to_a_first_attempt_is_a_mismatch_even_over_equal_bytes_and_other_bytes_after_a_retry_too(
+    s3_store, s3_mock, instant_retries
+):
+    """No attempt failed in transit: equal bytes there are another writer's. After one did, only exact bytes count."""
+    from ai.account.store import VersionMismatchError
+
+    s3_mock.get_object.return_value = _stored(b'{"n": 2}')
+    s3_mock.put_object.side_effect = _s3_client_error(412, 'PreconditionFailed')
+    with pytest.raises(VersionMismatchError):
+        await s3_store.write_object_if_version('f.json', b'{"n": 2}', 'old')
+    assert await s3_store.write_bytes_if_absent('f.json', b'{"n": 2}') is False
+    s3_mock.get_object.assert_not_called()
+
+    s3_mock.get_object.return_value = _stored(b'{"n": 3}')
+    s3_mock.put_object.side_effect = [ConnectionError('reset'), _s3_client_error(412, 'PreconditionFailed')]
+    with pytest.raises(VersionMismatchError):
+        await s3_store.write_object_if_version('f.json', b'{"n": 2}', 'old')
+
+
+def _azure_file_store(azure_store):
+    """A FileStore over the Azure store and its mocked SDK."""
+    return FileStore(Store(azure_store), 'user-1', RequestContext.internal('test'))
+
+
+@pytest.mark.asyncio
+async def test_azure_two_creates_of_the_same_bytes_give_one_success_and_one_mismatch(azure_store, azure_mocks):
+    """The blob already there holds equal bytes: the second create is still refused (a create-once claim)."""
+    import json
+
+    from ai.account.store import VersionMismatchError
+
+    _, mock_blob = azure_mocks
+    payload = json.dumps({'rev': 'same'}, indent=2).encode('utf-8')
+    mock_blob.upload_blob.side_effect = [None, Exception('BlobAlreadyExists')]
+    mock_blob.download_blob.return_value = SimpleNamespace(
+        readall=lambda: payload, properties=SimpleNamespace(etag='"e1"')
+    )
+    fs = _azure_file_store(azure_store)
+
+    assert (await fs.put_json_with_version('m.json', {'rev': 'same'}, if_version=None))[1] == 'e1'
+    with pytest.raises(VersionMismatchError):
+        await fs.put_json_with_version('m.json', {'rev': 'same'}, if_version=None)
+
+
+@pytest.mark.asyncio
+async def test_azure_a_stale_version_write_of_the_same_bytes_is_a_mismatch(azure_store, azure_mocks):
+    import json
+
+    from ai.account.store import VersionMismatchError
+
+    _, mock_blob = azure_mocks
+    payload = json.dumps({'n': 2}, indent=2).encode('utf-8')
+    mock_blob.upload_blob.side_effect = Exception('ConditionNotMet')
+    mock_blob.download_blob.return_value = SimpleNamespace(
+        readall=lambda: payload, properties=SimpleNamespace(etag='"e2"')
+    )
+
+    with pytest.raises(VersionMismatchError):
+        await _azure_file_store(azure_store).put_json('m.json', {'n': 2}, if_version='e1')
+
+
+@pytest.mark.asyncio
+async def test_s3_conditional_write_refused_for_another_reason_is_no_mismatch_whatever_its_text_says(s3_store, s3_mock):
+    """Decided from S3's parsed status and code: a message that merely holds '404' or 'NotFound' is no missing key."""
+    s3_mock.put_object.side_effect = _s3_client_error(403, 'AccessDenied', 'denied for key reports/404/NotFound.json')
+
+    with pytest.raises(StorageError) as refused:
+        await s3_store.write_object_if_version('f.json', b'{}', 'old')
+    assert type(refused.value) is StorageError
 
 
 # ---------------------------------------------------------------------------
@@ -508,9 +647,16 @@ _RETRIED = [
     ('write_object', 'blob', 'upload_blob', None, ('a.bin', b'x')),
     ('write_file', 'blob', 'upload_blob', None, ('a.txt', 'x')),
     ('read_file', 'blob', 'download_blob', SimpleNamespace(readall=lambda: b'x'), ('a.txt',)),
-    ('read_file_with_metadata', 'blob', 'download_blob', SimpleNamespace(readall=lambda: b'x'), ('a.txt',)),
+    (
+        'read_file_with_metadata',
+        'blob',
+        'download_blob',
+        SimpleNamespace(readall=lambda: b'x', properties=SimpleNamespace(etag='"e"')),
+        ('a.txt',),
+    ),
     ('write_file_atomic', 'blob', 'upload_blob', None, ('a.txt', 'x', '1')),
     ('write_bytes_if_absent', 'blob', 'upload_blob', None, ('a.bin', b'x')),
+    ('write_object_if_version', 'blob', 'upload_blob', {'etag': '"e2"'}, ('a.json', b'{}', 'e')),
     ('delete_file', 'blob', 'delete_blob', None, ('a.txt',)),
     ('move_file', 'blob', 'start_copy_from_url', {'copy_status': 'success'}, ('a.txt', 'b.txt')),
     ('list_files', 'container', 'list_blobs', [], ('',)),
@@ -584,13 +730,25 @@ async def test_azure_write_bytes_still_pairs_with_read_bytes(azure_store, azure_
 
 
 @pytest.mark.asyncio
-async def test_azure_read_file_with_metadata_returns_etag(azure_store, azure_mocks):
-    """download_blob().readall() gives content; get_blob_properties().etag gives the version."""
+async def test_s3_write_bytes_round_trips_every_byte_value(s3_store, s3_mock):
+    """S3's own write_bytes stores the bytes as given, and its own read_bytes returns them byte-identical."""
+    stored = {}
+    s3_mock.put_object.side_effect = lambda Bucket, Key, Body: stored.update({Key: bytes(Body)})
+    s3_mock.get_object.side_effect = lambda Bucket, Key: {'Body': Mock(read=Mock(return_value=stored[Key]))}
+    payload = bytes(range(256))
+    await s3_store.write_bytes('dist/app.bin', payload)
+    assert stored == {'p/dist/app.bin': payload}
+    assert await s3_store.read_bytes('dist/app.bin') == payload
+
+
+@pytest.mark.asyncio
+async def test_azure_read_file_with_metadata_returns_the_etag_of_the_download_itself(azure_store, azure_mocks):
+    """Content and ETag come from ONE download: a second lookup could pair old content with a newer ETag."""
     _, mock_blob = azure_mocks
-    mock_blob.download_blob.return_value = Mock(readall=Mock(return_value=b'hello'))
-    props = Mock()
-    props.etag = '"az-etag"'
-    mock_blob.get_blob_properties.return_value = props
+    mock_blob.download_blob.return_value = SimpleNamespace(
+        readall=lambda: b'hello', properties=SimpleNamespace(etag='"az-etag"')
+    )
+    mock_blob.get_blob_properties.side_effect = AssertionError('a second request for the version')
 
     content, etag = await azure_store.read_file_with_metadata('f.txt')
     assert content == 'hello'
@@ -750,7 +908,9 @@ async def test_azure_atomic_write_whose_version_lookup_fails_is_not_retried(
 
 
 #: The retried methods that are not idempotent: retried only on the SDK's never-sent error (test_azure_*_lost_*)
-_NOT_IDEMPOTENT = frozenset({'write_file_atomic', 'write_bytes_if_absent', 'delete_file', 'move_file'})
+_NOT_IDEMPOTENT = frozenset(
+    {'write_file_atomic', 'write_bytes_if_absent', 'write_object_if_version', 'delete_file', 'move_file'}
+)
 
 #: Each retried method with each transport error it retries
 _EXHAUSTED = [
@@ -826,6 +986,7 @@ async def test_azure_create_if_absent_of_a_blob_already_there_is_false(azure_sto
 _LOST = [
     ('write_file_atomic', 'upload_blob', ('meta.json', '{}', 'v1')),
     ('write_bytes_if_absent', 'upload_blob', ('claim.json', b'{}')),
+    ('write_object_if_version', 'upload_blob', ('manifest.json', b'{}', 'v1')),
     ('delete_file', 'delete_blob', ('a.txt',)),
     ('move_file', 'start_copy_from_url', ('a.txt', 'b.txt')),
     ('move_file', 'delete_blob', ('a.txt', 'b.txt')),
@@ -881,6 +1042,7 @@ async def test_a_delete_whose_path_cannot_be_looked_at_after_a_lost_answer_is_an
 _MUTATING = [
     ('write_file_atomic', ('upload_blob',), ('meta.json', '{}', 'v1')),
     ('write_bytes_if_absent', ('upload_blob',), ('claim.json', b'{}')),
+    ('write_object_if_version', ('upload_blob',), ('manifest.json', b'{}', 'v1')),
     ('delete_file', ('delete_blob',), ('a.txt',)),
     ('move_file', ('start_copy_from_url', 'delete_blob'), ('a.txt', 'b.txt')),
 ]
@@ -991,6 +1153,35 @@ async def test_a_versioned_write_and_a_versioned_delete_pass_the_sdks_enum(azure
     assert mock_blob.upload_blob.call_args.kwargs['match_condition'] == core.MatchConditions.IfNotModified
     assert mock_blob.delete_blob.call_args.kwargs['match_condition'] == core.MatchConditions.IfNotModified
 
+    await azure_store.write_object_if_version('manifest.json', b'{"n": 2}', 'v1')
+    upload = mock_blob.upload_blob.call_args
+    assert upload.kwargs['etag'] == 'v1'
+    assert upload.kwargs['match_condition'] == core.MatchConditions.IfNotModified
+    assert upload.args == (b'{"n": 2}',) and upload.kwargs['overwrite'] is True, 'the bytes as given'
+
+
+@pytest.mark.asyncio
+async def test_azure_conditional_write_answers_the_uploads_etag(azure_store, azure_mocks):
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.return_value = {'etag': '"v2"'}
+    mock_blob.get_blob_properties.side_effect = AssertionError('looked up after the commit')
+
+    assert await azure_store.write_object_if_version('manifest.json', b'{}', 'v1') == 'v2'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('answer', ['ConditionNotMet', 'BlobNotFound'])
+async def test_azure_conditional_write_over_another_etag_or_no_blob_is_a_mismatch(azure_store, azure_mocks, answer):
+    """Unlike write_file_atomic's callers, an absent blob is refused too: nothing is recreated."""
+    from ai.account.store import VersionMismatchError
+
+    _, mock_blob = azure_mocks
+    mock_blob.upload_blob.side_effect = Exception(answer)
+
+    with pytest.raises(VersionMismatchError):
+        await azure_store.write_object_if_version('manifest.json', b'{}', 'v1')
+    assert mock_blob.upload_blob.call_count == 1
+
 
 def _mocked_azure_modules():
     """The azure entries of sys.modules that are not real modules: what a test left behind in place of the SDK."""
@@ -1039,6 +1230,11 @@ async def test_the_conditions_the_store_passes_build_real_if_match_headers(real_
     await store.delete_file('meta.json', expected_version='v1')
     delete = mock_blob.delete_blob.call_args.kwargs
     assert serialize.get_modify_conditions(dict(delete)).if_match == 'v1'
+
+    # The conditional JSON write (FileStore.put_json with if_version) is its own upload path
+    await store.write_object_if_version('manifest.json', b'{}', 'v1')
+    conditional = mock_blob.upload_blob.call_args.kwargs
+    assert serialize.get_modify_conditions(dict(conditional)).if_match == 'v1'
 
     await store.move_file('a.txt', 'b.txt')
     copy = mock_blob.start_copy_from_url.call_args.kwargs

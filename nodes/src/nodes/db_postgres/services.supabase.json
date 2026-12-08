@@ -81,6 +81,111 @@
 	//		names match the PostgreSQL definition (same package, same IGlobal).
 	//
 	"propertyDefinitions": {
+		"postgres.host": {
+			"type": "string",
+			"title": "Host",
+			"required": true,
+			"description": "The database server's host name or address, such as db.example.com, or a list of up to 8, comma-separated, each with its own :port if it differs from Port (db1.example.com,db2.example.com:5433, an IPv6 address in brackets): they are tried in order, as libpq tries them, and the first that answers and suits Target session is used."
+		},
+		"postgres.port": {
+			"type": "integer",
+			"title": "Port",
+			"description": "The port the database server listens on.",
+			"minimum": 1,
+			"maximum": 65535,
+			"required": true
+		},
+		"postgres.user": {
+			"type": "string",
+			"title": "User",
+			"description": "The database user this connection logs in as to read and write.",
+			"required": true
+		},
+		"postgres.password": {
+			"type": "string",
+			"title": "Password",
+			"description": "That user's password. Leave it empty for a database that lets that user in without one (trust authentication).",
+			"secret": true,
+			"trim": false
+		},
+		"postgres.readUser": {
+			"type": "string",
+			"title": "Read-only user",
+			"description": "A database user that can only read. A node allowed to read and not write logs in as this user, never as the one above; without it, such a node cannot log in."
+		},
+		"postgres.readPassword": {
+			"type": "string",
+			"title": "Read-only password",
+			"description": "The read-only user's password.",
+			"secret": true,
+			"trim": false
+		},
+		"postgres.sslmode": {
+			"type": "string",
+			"title": "TLS",
+			"description": "How the connection to the database is protected, as libpq's sslmode names it. A hosted server uses verify-full for a database on a public address.",
+			"default": "prefer",
+			"enum": [
+				["disable", "Disable"],
+				["allow", "Allow"],
+				["prefer", "Prefer"],
+				["require", "Require"],
+				["verify-ca", "Verify CA"],
+				["verify-full", "Verify full"]
+			]
+		},
+		"postgres.sslrootcert": {
+			"type": "string",
+			"title": "Root certificate",
+			"description": "The PEM certificate of a CA (issuer) trusted beside the usual ones, such as a cloud provider's own (Amazon RDS, Cloud SQL, Supabase). verify-ca and verify-full check the database's certificate against it, and require with a CA becomes verify-ca; prefer, allow and disable do not use it, except where a hosted server makes them verify-full. Only verify-full also checks the host name. At most 64 KB.",
+			"format": "textarea"
+		},
+		"postgres.sslcert": {
+			"type": "string",
+			"title": "Client certificate (optional)",
+			"description": "The PEM certificate (with any intermediate certificates) the connection logs in with, for a database that asks for a client certificate (libpq's sslcert). Give the client key below with it. Used over TLS only: sslmode disable and allow cannot carry it. At most 64 KB.",
+			"format": "textarea"
+		},
+		"postgres.sslkey": {
+			"type": "string",
+			"title": "Client key (optional)",
+			"description": "The client certificate's private key, PEM, as issued (libpq's sslkey); an encrypted key takes its password below. It is kept in the server's keyring and never leaves the server. At most 32 KB.",
+			"format": "textarea",
+			"secret": true
+		},
+		"postgres.sslpassword": {
+			"type": "string",
+			"title": "Client key password (optional)",
+			"description": "The password of an encrypted client key (libpq's sslpassword). Leave it empty for a key that is not encrypted.",
+			"secret": true,
+			"trim": false
+		},
+		"postgres.options": {
+			"type": "string",
+			"title": "Options (optional)",
+			"description": "Settings for every session of this connection, as libpq's options (PGOPTIONS) take them: -c name=value or --name=value, separated by spaces, such as -c search_path=app -c statement_timeout=30s. A space inside a value is written \\ followed by the space. At most 1024 bytes."
+		},
+		"postgres.targetSessionAttrs": {
+			"type": "string",
+			"title": "Target session",
+			"description": "Which of a host list's servers to log in to, as libpq's target_session_attrs: any (the first that answers), read-write, read-only, primary, standby, or prefer-standby (a standby if one answers, else any).",
+			"default": "any",
+			"enum": [
+				["any", "Any"],
+				["read-write", "Read-write"],
+				["read-only", "Read-only"],
+				["primary", "Primary"],
+				["standby", "Standby"],
+				["prefer-standby", "Prefer standby"]
+			]
+		},
+		"postgres.scopes": {
+			"type": "array",
+			"title": "Access and databases",
+			"description": "What this connection may do, read and/or write (read logs in as the read-only user, write as the user), and the databases it may log in to. With none listed it logs in as no one.",
+			"item": { "name": "scope", "type": "string", "title": "Access or database" },
+			"default": []
+		},
 		"postgresdb.db_description": {
 			"type": "string",
 			"format": "textarea",
@@ -121,25 +226,17 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": [
-		"postgresdb.db_description",
-		"postgresdb.database",
-		"postgresdb.table",
-		"postgresdb.max_attempts",
-		"postgresdb.allow_execute"
-	],
+	"properties": ["postgresdb.db_description", "postgresdb.database", "postgresdb.table", "postgresdb.max_attempts", "postgresdb.allow_execute"],
 	//
 	// Optional:
-	//		The connection this node reaches Supabase with: a keyring connection
-	//		of the shared "postgres" type (core/services.credentials.json), whose
-	//		host is the Supavisor pooler and whose user carries the project ref
-	//		(postgres.<project-ref>). The node's config names none: each level
-	//		chooses one for the node, and the node logs in through the egress
-	//		proxy's login lane. The database is its scope, so the connection
-	//		must allow it.
+	//     The fields of this node's own postgres connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('postgres')
 	//
 	"credentials": {
 		"type": "postgres",
+		"label": "PostgreSQL",
+		"description": "A PostgreSQL database server: where it runs, the user to log in as, and an optional read-only user.",
+		"properties": ["postgres.host", "postgres.port", "postgres.user", "postgres.password", "postgres.readUser", "postgres.readPassword", "postgres.sslmode", "postgres.sslrootcert", "postgres.sslcert", "postgres.sslkey", "postgres.sslpassword", "postgres.options", "postgres.targetSessionAttrs", "postgres.scopes"],
 		"scopes": ["write", { "field": "database" }]
 	},
 	"legacy": {

@@ -50,7 +50,8 @@
  * - A pack root the user NAMED wins over rules that would exclude it.
  *
  * A `.env` file that survives the filtering ({@link isEnvFile}) refuses the
- * whole pack, naming the file: an upload never carries one (R456).
+ * whole pack, naming the file: an upload never carries one (R456). So does an
+ * `.npmrc` holding a registry credential ({@link npmrcHoldsToken}).
  *
  * This module statically imports Node built-ins and adm-zip/ignore — it is
  * exported ONLY on the `rocketride/app-pack` subpath so browser bundles of
@@ -71,9 +72,9 @@ import { appIconDataUri, findApp, findAppMarkers, MAX_ICON_BYTES, MAX_README_IMA
 import { defaultStoreBlock, normalizeBillingPlan, normalizePosixPath, PIPE_ICON_SVG, pipeReadmeStub, pipeStoreFiles, scanReadmeReferences, STORE_KEYS, STORE_MODES, validateStoreBlock } from '../client/pipe-store.js';
 import { MAX_PIPE_README_BYTES, packPipe, scaffoldPipe } from './pipe-bundle.js';
 import { ensureDependencyWiring, ensureWorkspaceFile, ensureWorkspaceGitignore, extractInstallCause, isTransientLockError, runRootInstall, vendorPlatformPackages } from './vendor.js';
-import { envFileRefusal, isEnvFile } from './env-files.js';
+import { envFileRefusal, isEnvFile, isNpmrcFile, npmrcHoldsToken, npmrcTokenRefusal } from './env-files.js';
 
-export { envFileRefusal, isEnvFile } from './env-files.js';
+export { envFileRefusal, isEnvFile, isNpmrcFile, npmrcHoldsToken, npmrcTokenRefusal } from './env-files.js';
 export { ensureAppTrigger, ensureProjectId, markerPathOf, readAppListing, readProjectId, saveAppListing } from './marker.js';
 export type { AppListing, AppListingPatch } from './marker.js';
 export { appIconDataUri, findApp, findAppMarkers, MAX_ICON_BYTES, MAX_README_IMAGE_BYTES, probeAppFolder, scanAppMarkers } from './scan.js';
@@ -491,6 +492,17 @@ export function readIncludeEntries(appFolder: string, workspaceRoot: string, onP
 // =============================================================================
 
 /**
+ * The first packed `.npmrc` holding a registry credential; only the
+ * `.npmrc` files are read.
+ *
+ * @param files - The selected files.
+ * @returns The file, or undefined when no `.npmrc` holds one.
+ */
+function findTokenNpmrc(files: PackedFile[]): PackedFile | undefined {
+	return files.find((file) => isNpmrcFile(file.zipPath) && npmrcHoldsToken(fs.readFileSync(file.absPath)));
+}
+
+/**
  * Packs an app's source into the deploy zip, exactly as the App Builder
  * does: workspace-rooted layout, `appManifest.include` honored, gitignore
  * + baseline filtering, both size caps enforced.
@@ -503,7 +515,8 @@ export function readIncludeEntries(appFolder: string, workspaceRoot: string, onP
  *   adds, totals) for hosts that surface pack progress.
  * @returns The zip bytes plus the metadata and a pack report.
  * @throws Error on a missing folder, an invalid include entry, a `.env`
- *   file in the packed tree, or a breached size cap.
+ *   file or a credential-bearing `.npmrc` in the packed tree, or a breached
+ *   size cap.
  */
 export function packAppSource(workspaceRoot: string, appRoot: string, onProgress?: PackProgress): PackedApp {
 	const { wsAbs, appAbs, appRootRel } = resolveAppRoot(workspaceRoot, appRoot);
@@ -521,6 +534,13 @@ export function packAppSource(workspaceRoot: string, appRoot: string, onProgress
 	if (envFile) {
 		onProgress?.(`pack ABORTED — ${envFile.zipPath} is a .env file`);
 		throw new Error(envFileRefusal(envFile.zipPath));
+	}
+	// step: refuse an .npmrc holding a registry credential: only the
+	// .npmrc files are read here, and the server reads the same bytes again
+	const tokenFile = findTokenNpmrc(files);
+	if (tokenFile) {
+		onProgress?.(`pack ABORTED — ${tokenFile.zipPath} holds a registry credential`);
+		throw new Error(npmrcTokenRefusal(tokenFile.zipPath));
 	}
 	onProgress?.(`packing ${files.length} files (appRoot=${appRootRel || '.'}${includes.length ? `, include=${includes.join(',')}` : ''})`);
 
@@ -664,8 +684,11 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 			uncompressedBytes += fs.statSync(file.absPath).size;
 		}
 		const envFile = files.find((file) => isEnvFile(file.zipPath));
+		const tokenFile = envFile ? undefined : findTokenNpmrc(files);
 		if (envFile) {
 			add('env-files', false, envFileRefusal(envFile.zipPath));
+		} else if (tokenFile) {
+			add('env-files', false, npmrcTokenRefusal(tokenFile.zipPath));
 		}
 		if (fileCount === 0) {
 			add('pack', false, `nothing to pack under "${appRootRel || '.'}" — empty or fully ignored`);
@@ -852,17 +875,21 @@ export async function createAppWorkspace(workspaceRoot: string, slug: string, op
 	for (const ch of slug) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
 	const port = 3700 + (hash % 300);
 	const base = options.serverBaseUrl?.replace(/\/+$/, '') || 'http://localhost:5565';
-	const files = renderTemplate(template, {
-		appId,
-		appName: displayName,
-		moduleId: appId.replace(/[.-]/g, '_'),
-		port,
-		previewUrl: `${base}/?appid=${encodeURIComponent(appId)}&rrdev=1`,
-	}, {
-		sidebar: options.sidebar ?? false,
-		statusFooter: options.statusFooter ?? true,
-		docTabs: options.docTabs ?? false,
-	});
+	const files = renderTemplate(
+		template,
+		{
+			appId,
+			appName: displayName,
+			moduleId: appId.replace(/[.-]/g, '_'),
+			port,
+			previewUrl: `${base}/?appid=${encodeURIComponent(appId)}&rrdev=1`,
+		},
+		{
+			sidebar: options.sidebar ?? false,
+			statusFooter: options.statusFooter ?? true,
+			docTabs: options.docTabs ?? false,
+		}
+	);
 	for (const file of files) {
 		const abs = path.join(folderAbs, ...file.path.split('/'));
 		fs.mkdirSync(path.dirname(abs), { recursive: true });
@@ -926,9 +953,7 @@ export async function createAppWorkspace(workspaceRoot: string, slug: string, op
 			await runRootInstall(wsAbs);
 			installed = true;
 		} catch (err) {
-			progress((err as NodeJS.ErrnoException).code === 'ENOENT'
-				? 'pnpm not found — install pnpm (npm install -g pnpm) and run pnpm install at the workspace root'
-				: `${err instanceof Error ? err.message : String(err)} — run pnpm install manually at the workspace root`);
+			progress((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'pnpm not found — install pnpm (npm install -g pnpm) and run pnpm install at the workspace root' : `${err instanceof Error ? err.message : String(err)} — run pnpm install manually at the workspace root`);
 		}
 	}
 
@@ -987,6 +1012,9 @@ registerAppPack({
 	collectPackedFiles,
 	isEnvFile,
 	envFileRefusal,
+	isNpmrcFile,
+	npmrcHoldsToken,
+	npmrcTokenRefusal,
 	readIncludeEntries,
 	packAppSource,
 	verifyAppSource,

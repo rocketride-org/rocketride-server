@@ -11,8 +11,8 @@ appointment notes, custom fields, custom values, tags, businesses, locations and
 tool here. Useful for lead nurture, appointment booking, CRM reporting, and pipelines
 that read from or write to a sub-account.
 
-Uses a **requests** session against `https://services.leadconnectorhq.com`, through the
-egress proxy, with a 30-second timeout, and **tenacity** to retry GoHighLevel's burst rate
+Uses a **requests** session against `https://services.leadconnectorhq.com`, with a
+30-second timeout, and **tenacity** to retry GoHighLevel's burst rate
 limit. There is no response envelope to unwrap: each endpoint names its own key, and the
 key does not always match the resource (`GET /contacts/{id}/appointments` returns
 `events`), so every tool names the key it reads. Records come back trimmed to the fields
@@ -28,7 +28,7 @@ tool from the agent.
 
 ## As a tool
 
-Tools are published as `gohighlevel.<tool>`. The **Writes** column marks the tools that
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_gohighlevel_1.request` for a node with id `tool_gohighlevel_1`). The **Writes** column marks the tools that
 read-only mode hides.
 
 ### `appointment_notes` (4 tools, opt in)
@@ -371,25 +371,13 @@ The node has no token field and holds no token. Its service declares a `gohighle
 credential, so the token is the one held by an **Agent Connections** connection of the
 GoHighLevel type: add one in Settings → Agent Connections with the token, then choose it
 for the node (for yourself, your team or the workspace), and set the node's **Location ID**
-to the sub-account that token belongs to. The node reaches GoHighLevel through the egress
-proxy, which writes the connection's token into the `Authorization` header
-(`Bearer <token>`) of each request; the node's requests carry no token (they still carry
-the per-operation `Version` header, which is the node's), and `ROCKETRIDE_GOHIGHLEVEL_TOKEN`
-is not read. A pipeline started with no connection chosen for the node is refused with
+to the sub-account that token belongs to. The node fetches its token when the pipeline
+starts; `ROCKETRIDE_GOHIGHLEVEL_TOKEN` is not read. A pipeline started with no connection chosen for the node is refused with
 `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
 connections existed still opens: the `privateIntegrationToken` it stored is dropped, with a
-warning, when it is converted, and its location id and settings are kept. The node no
-longer checks the token's `pit-` prefix: it never sees the token.
+warning, when it is converted, and its location id and settings are kept.
 
-The node no longer honours `HTTPS_PROXY` or `NO_PROXY` in the engine's environment (its
-old `requests` calls did): its requests go to the egress proxy only. An operator's
-outbound proxy is the egress proxy's setting now, read from the RocketRide server's own
-environment.
-
-A request the egress proxy refuses itself (a call the connection does not allow,
-GoHighLevel unreachable from the server) fails as `GoHighLevel request refused by the egress
-proxy: <reason>`, the proxy's own sentence, which names the connection's type and what was
-refused, never the token or the proxy's address. A request that gets no answer fails as
+A request that gets no answer fails as
 `GoHighLevel: could not reach GoHighLevel (timed out | TLS refused | unreachable): check the
 connection chosen for this node in Agent Connections`. A 401 that is about the token fails
 as `GoHighLevel: GoHighLevel refused the key: check the connection chosen for this node in
@@ -397,18 +385,15 @@ Agent Connections`, followed by the rotation note below; GoHighLevel's own words
 shown for it.
 
 GoHighLevel's own words in an error (the message, and the ids, code and trace id an error
-body carries), the proxy's refusal reason, and a success body that is not JSON are passed
+body carries) and a success body that is not JSON are passed
 through the shared provider-message sanitizer before the agent sees them: URLs and hosts
 become placeholders, and a bearer value, a labelled key, a known key prefix or any run of
 24 or more key characters (the body of a `pit-` token among them) becomes `<redacted>`. A
 record id or a `canonicalCode` of its own shape is kept as written, since it is the way out
 of the error.
 
-The egress proxy places the token; the node never holds it, so it cannot mask what it
-does not have. An echoed token in a **successful** response body, including the payload the
-raw `request` tool returns, is **not** masked. Screening response bodies for the connection's
-secret is the proxy's job (R321); until then, the token's scopes are the limit on what an
-echo could expose.
+An echoed token in a **successful** response body, including the payload the raw `request`
+tool returns, is **not** masked: the token's scopes are the limit on what an echo could expose.
 
 Three consequences are worth knowing before you deploy this node.
 
@@ -519,7 +504,7 @@ and roughly 40 tools it can only ever fail on are 40 tools' worth of wasted cont
 # Stubbed suite: no credentials, no network
 python -m pytest nodes/test/tool_gohighlevel/test_gohighlevel.py -v
 
-# Live suite, reads only (the test sends the token itself, standing in for the egress proxy)
+# Live suite, reads only
 export GHL_PIT=<sub-account Private Integration Token>
 export GHL_LOCATION_ID=<the sub-account the token is scoped to>
 python -m pytest nodes/test/tool_gohighlevel/test_tools.py -v

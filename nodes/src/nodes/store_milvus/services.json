@@ -137,6 +137,25 @@
 	//     the node's connection's (see "credentials"), never its config.
 	//
 	"propertyDefinitions": {
+		"milvus.url": {
+			"type": "string",
+			"title": "URL",
+			"description": "Where the service runs, such as https://example.com.",
+			"format": "url",
+			"required": true
+		},
+		"milvus.apikey": {
+			"type": "string",
+			"title": "API key or token",
+			"description": "A Zilliz Cloud API key, or user:password for a Milvus that requires a sign-in. Leave it empty for a Milvus that takes no key.",
+			"secret": true
+		},
+		"milvus.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the Milvus server's own certificate, for a Milvus behind a private CA. It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
+			"format": "textarea"
+		},
 		"milvus.serverName": {
 			"type": "string",
 			"title": "Tool Server Name",
@@ -154,17 +173,15 @@
 	"properties": [{ "base": "vector.score", "param": true }, { "base": "vector.collection", "param": true, "tool": false }, "milvus.serverName"],
 	//
 	// Optional:
-	//     The connection this node reaches Milvus with: a keyring connection
-	//     of the shared "milvus" type (core/services.credentials.json), which
-	//     holds the cluster's URL (a Zilliz Cloud cluster or your own Milvus)
-	//     and its key, if it takes one. The node's config names none and
-	//     holds no key: each level (a person, a team, the workspace) chooses
-	//     a connection for the node, and the egress proxy's gRPC listener
-	//     writes its key into each call. The type has no scopes: the proxy
-	//     cannot read a collection's name inside a gRPC message, so the
-	//     collection stays a per-call parameter.
+	//     The fields of this node's own milvus connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('milvus')
 	//
-	"credentials": { "type": "milvus" },
+	"credentials": {
+		"type": "milvus",
+		"label": "Milvus",
+		"description": "A Milvus or Zilliz Cloud cluster, over gRPC: its URL with the port it answers on (https://<cluster>.zillizcloud.com, or http://<host>:19530 for your own Milvus on a private network) and its key, if it takes one. The connection reaches every collection its key can.",
+		"properties": ["milvus.url", "milvus.apikey", "milvus.caCertificate"]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "cloud",
@@ -190,13 +207,7 @@
 		// The server and its key are the connection's now. The key goes without a
 		// word; where the pipe connected is named, so the connection is made for it:
 		// the host type too, since a local pipe that kept the defaults stored no host
-		"dropped": [
-			"mode",
-			"provider",
-			"host",
-			"port",
-			"apikey"
-		],
+		"dropped": ["mode", "provider", "host", "port", "apikey"],
 		"warn": [
 			{
 				"key": "profile",

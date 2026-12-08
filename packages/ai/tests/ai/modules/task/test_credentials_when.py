@@ -71,7 +71,7 @@ from .test_credentials import (
     _proxied,
     _stored,
 )
-from .test_task_engine_sharing import _start
+from .test_task_engine_sharing import _caller, _start
 
 # The credential tests' fixtures, under their own names
 catalog = credentials_tests.catalog
@@ -151,9 +151,7 @@ def test_a_block_without_when_reads_as_it_did_before_when_existed():
     decl = credential_decl(SERVICE, SCHEMA)
 
     assert decl.when == ()
-    assert decl == CredentialDecl(
-        decl.type, decl.scopes, decl.rule, decl.login, decl.matches, decl.patterns, decl.needs
-    )
+    assert decl == CredentialDecl(decl.type, decl.scopes, decl.rule, decl.login, decl.matches, decl.needs)
     assert credential_decl({'credentials': {'type': 'openai'}}, SCHEMA) == CredentialDecl('openai')
 
 
@@ -482,6 +480,7 @@ async def test_a_validation_asks_no_connection_of_a_node_whose_declaration_does_
         user_id='user-a',
         team_id='team-1',
         key=DEV_KEY,
+        told=_caller('user-a'),
     )
 
     assert [entry['id'] for entry in check.bindings] == ['store_2']
@@ -532,7 +531,9 @@ async def test_every_per_node_reader_goes_through_node_credential(catalog, engin
     refused = _node('store_1', auth='connection', collection='${ROCKETRIDE_X}')
     pipeline_requirements(_stored(_node('store_2')))
     env_scope_refusals([('store_2', STORE, {})])
-    await check_credentials([refused, _node('store_2')], org_id='org-1', user_id='user-a', team_id='team-1')
+    await check_credentials(
+        [refused, _node('store_2')], org_id='org-1', user_id='user-a', team_id='team-1', told=_caller('user-a')
+    )
     ring = _Keyring(ROW, everyone=ROW.row_id)
     set_keyring_backend(ring)
     try:
@@ -704,7 +705,12 @@ def test_a_saved_pipes_requirements_are_its_plaintext_ones(saved):
 @pytest.mark.asyncio
 async def test_a_saved_pipes_validation_asks_what_its_plaintext_asks(saved, keyring):
     check = await check_credentials(
-        [_component(*case[:3]) for case in SAVED_CASES], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY
+        [_component(*case[:3]) for case in SAVED_CASES],
+        org_id='org-1',
+        user_id='user-a',
+        team_id='team-1',
+        key=DEV_KEY,
+        told=_caller('user-a'),
     )
     assert [entry['id'] for entry in check.bindings] == NEEDING
     assert sorted(error['id'] for error in check.errors) == sorted(NEEDING), check.errors

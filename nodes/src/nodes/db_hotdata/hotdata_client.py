@@ -21,7 +21,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""REST client for the Hotdata API, through the node's connection at the egress proxy.
+"""REST client for the Hotdata API, on the node's Hotdata connection.
 
 Deliberately plain HTTP rather than the vendor SDK: the node needs no new
 dependency pins, and the shared ``post_with_retry`` helper cannot express the
@@ -30,25 +30,12 @@ never reached the server.
 
 Two httpx clients, both built by the IGlobal and handed in:
 
-* **The API client** (``ai.egress.client.http_client`` on
-  ``self.server.credential()``): its base URL is the Hotdata API at the
-  proxy, and its hook adds the label and the engine's token to each request.
-  No key and no workspace are sent from here: the proxy writes the
+* **The API client**: its base URL is the connection's Hotdata API
+  (``https://api.hotdata.dev``, or its Custom endpoint), and it sends the
   connection's key (``Authorization: Bearer``) and workspace
-  (``X-Workspace-Id``) into each request, and goes to the connection's origin
-  (``https://api.hotdata.dev``, or its Custom endpoint).
-* **The upload client** (open egress, labelled with the node's control): a
-  presigned PUT goes to the storage host Hotdata names, through the proxy's
-  CONNECT listener, TLS end to end and with no key, under the org's
-  open-egress policy.
-
-The node's hop is to the proxy, so a connection failure the client sees is
-one to the proxy, where nothing was sent. A failure to reach Hotdata itself
-comes back as the proxy's own 502 or 504, and its code says which: of
-``upstream_unreachable`` and ``upstream_timeout`` nothing reached Hotdata, so
-any method is replayed, as a connection failure always was; after
-``upstream_broken`` or ``upstream_slow`` the request may have, so only GET and
-DELETE are, as for any 5xx.
+  (``X-Workspace-Id``) with each request.
+* **The upload client**: a presigned PUT goes to the storage host Hotdata
+  names, with no key.
 
 Retry policy mirrors the vendor SDK (``hotdata/_retry.py``, ``hotdata/query.py``)
 at Hotdata's explicit request. Two tiers:
@@ -73,7 +60,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from ai.egress.client import REFUSAL_REASON_HEADER, REFUSED_HEADER, proxy_refusal
+#: Default API host. Overridable for Hotdata's alternate environments.
+DEFAULT_BASE_URL = 'https://api.hotdata.dev'
 
 #: Per-request socket timeout, seconds.
 DEFAULT_TIMEOUT_S = 60.0
@@ -105,12 +93,6 @@ _RESOURCE_LOCKED = 'RESOURCE_LOCKED'
 #: States in which GET /v1/results/{id} answers 202 with {status, result_id} and
 #: no data, per the endpoint's status table in https://www.hotdata.dev/openapi.yaml.
 _RESULT_NOT_READY = frozenset({'pending', 'processing'})
-
-#: The egress proxy's codes for a request of which nothing reached the upstream
-#: (a refused connection, DNS, TLS, a refused tunnel, a connect or pool
-#: timeout): safe to replay on any method. Its ``upstream_broken`` and
-#: ``upstream_slow`` mean the request began going out, and are not here.
-_NEVER_SENT_CODES = frozenset({'upstream_unreachable', 'upstream_timeout'})
 
 
 def _creates_a_database(method: str, path: str) -> bool:
@@ -221,7 +203,7 @@ def _backoff_delay(attempt: int) -> float:
 
 
 class HotdataClient:
-    """Thin REST client on one Hotdata connection at the egress proxy (one workspace)."""
+    """Thin REST client on one Hotdata connection (one workspace)."""
 
     def __init__(
         self,
@@ -234,9 +216,8 @@ class HotdataClient:
 
         Args:
             http: The API client: an ``httpx.Client`` whose base URL is the
-                Hotdata API at the proxy (``ai.egress.client.http_client``).
-            uploads: The upload client: an ``httpx.Client`` through the
-                proxy's open-egress listener, labelled with the node's control.
+                connection's Hotdata API, sending its key and workspace.
+            uploads: The upload client: a plain ``httpx.Client``, with no key.
             timeout: Each request's own timeout, seconds.
             retry_budget_s: One logical call's budget, all retries included, seconds.
         """
@@ -270,7 +251,7 @@ class HotdataClient:
     # ------------------------------------------------------------------
 
     def _headers(self) -> Dict[str, str]:
-        """The headers of every API call: no key and no workspace, which the proxy writes in."""
+        """The headers of every API call beside the key and workspace the API client sends."""
         return {'Accept': 'application/json'}
 
     def _request(
@@ -284,9 +265,8 @@ class HotdataClient:
     ) -> Dict[str, Any]:
         """Issue one API call, applying the retry policy described in the module docstring.
 
-        ``path`` is relative to the connection's URL at the proxy. An error
-        names the method and the path, never the proxy's address, and a
-        refusal by the proxy is said in the proxy's own words.
+        ``path`` is relative to the connection's Hotdata API. An error names
+        the method and the path.
         """
         method = method.upper()
         idempotent = method in _IDEMPOTENT_METHODS
@@ -309,10 +289,10 @@ class HotdataClient:
                     timeout=self.timeout,
                 )
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-                # Pre-response: the request never reached the proxy, so any method may be replayed.
+                # Pre-response: the request never left, so any method may be replayed.
                 if not self._sleep_before_retry(None, attempt, deadline):
                     raise HotdataError(
-                        f'hotdata: {method} {path}: the egress proxy could not be reached ({type(exc).__name__})'
+                        f'hotdata: {method} {path}: Hotdata could not be reached ({type(exc).__name__})'
                     ) from exc
                 continue
             except (httpx.TimeoutException, httpx.TransportError) as exc:
@@ -340,16 +320,10 @@ class HotdataClient:
                 continue
 
             if status >= 500:
-                # The proxy's own answer that nothing reached Hotdata (its 502
-                # upstream_unreachable, 504 upstream_timeout) is the old pre-response
-                # connection failure: replayed on any method, under the same budget
-                # and backoff. Its upstream_broken / upstream_slow, and Hotdata's
-                # own 5xx, may have reached the server: GET and DELETE only
-                never_sent = _proxy_code(response) in _NEVER_SENT_CODES
-                if (idempotent or never_sent) and self._sleep_before_retry(None, attempt, deadline):
+                if idempotent and self._sleep_before_retry(None, attempt, deadline):
                     continue
                 raise HotdataError(
-                    f'hotdata: {method} {path} failed with HTTP {status}: {_failure_text(response)}',
+                    f'hotdata: {method} {path} failed with HTTP {status}: {_body_snippet(response)}',
                     status_code=status,
                     error_code=_error_code(response),
                 )
@@ -381,7 +355,7 @@ class HotdataClient:
 
             if status >= 400:
                 raise HotdataError(
-                    f'hotdata: {method} {path} failed with HTTP {status}: {_failure_text(response)}',
+                    f'hotdata: {method} {path} failed with HTTP {status}: {_body_snippet(response)}',
                     status_code=status,
                     error_code=error_code,
                     query_run_id=_query_run_id(response),
@@ -563,14 +537,11 @@ class HotdataClient:
         return self._request('POST', '/v1/uploads', json_body=body)
 
     def _put_presigned(self, url: str, headers: Optional[Dict[str, str]], data: bytes) -> None:
-        """PUT bytes straight to object storage, through the proxy's open-egress listener.
+        """PUT bytes straight to object storage.
 
         Presigned PUTs carry their own auth in the URL, so no key is attached:
-        the upload client is not the API client, and the tunnel carries TLS
-        end to end to the storage host Hotdata named. The org's open-egress
-        policy decides whether the tunnel opens (``off`` refuses every one,
-        ``allowlist`` needs the storage host listed). Re-PUTting the same
-        object key is idempotent, so unlike an API POST this is safe to retry.
+        the upload client is not the API client. Re-PUTting the same object
+        key is idempotent, so unlike an API POST this is safe to retry.
         Errors name the storage host only: the URL's query is its signature.
         """
         host = _host_of(url)
@@ -586,12 +557,6 @@ class HotdataClient:
                     content=data,
                     timeout=self.timeout,
                 )
-            except httpx.ProxyError as exc:
-                # The proxy would not open the tunnel: the org's policy, which a replay does not change
-                raise HotdataError(
-                    f'hotdata: upload PUT to {host} refused by the egress proxy ({exc}): '
-                    "the organization's open-egress policy must allow that storage host for load_data to send rows"
-                ) from exc
             except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
                 if not self._sleep_before_retry(None, attempt, deadline):
                     raise HotdataError(f'hotdata: upload PUT to {host} failed ({type(exc).__name__})') from exc
@@ -606,7 +571,7 @@ class HotdataClient:
                     continue
             if status >= 400:
                 raise HotdataError(
-                    f'hotdata: upload PUT to {host} failed with HTTP {status}: {_failure_text(response)}'
+                    f'hotdata: upload PUT to {host} failed with HTTP {status}: {_body_snippet(response)}'
                 )
             # Not followed: a redirect is no stored object, and the upload would finalize with nothing in it
             if 300 <= status < 400:
@@ -804,13 +769,7 @@ def _error_code(response: Any) -> str:
 
 
 def _error_message(response: Any) -> str:
-    """The API's ``error.message`` on an error body (or ``message`` beside it), or '' if there isn't one.
-
-    Never the egress proxy's: a refusal it marks (``x-rr-proxy: refused``) is
-    not Hotdata's answer, whatever its body says.
-    """
-    if proxy_refusal(response):
-        return ''
+    """The API's ``error.message`` on an error body (or ``message`` beside it), or '' if there isn't one."""
     try:
         body = response.json()
     except Exception:
@@ -856,41 +815,6 @@ def _body_snippet(response: Any, limit: int = 500) -> str:
         return '<unreadable body>'
     text = text.strip()
     return text[:limit] if text else '<empty body>'
-
-
-def _proxy_code(response: Any) -> str:
-    """The egress proxy's own error code on a refusal it marks (``x-rr-proxy: refused``); '' on any other answer.
-
-    Read from the JSON body's ``error`` (the proxy's ``{"error": code,
-    "message": sentence}``), else from ``x-rr-proxy-error: <code>: <sentence>``.
-    Hotdata's own answer never carries the mark, so its 5xx never yields a code.
-    """
-    headers = getattr(response, 'headers', None)
-    if headers is None or headers.get(REFUSED_HEADER) != 'refused':
-        return ''
-    try:
-        body = response.json()
-    except Exception:
-        body = None
-    if isinstance(body, dict) and isinstance(body.get('error'), str) and body['error'].strip():
-        return body['error'].strip()
-    reason = headers.get(REFUSAL_REASON_HEADER)
-    if isinstance(reason, str):
-        return reason.partition(':')[0].strip()
-    return ''
-
-
-def _failure_text(response: Any) -> str:
-    """What a failed answer says: the egress proxy's own reason when it refused, else an excerpt of the body.
-
-    A refusal by the proxy (its ``x-rr-proxy: refused``: a call the
-    connection does not allow, no connection, Hotdata not reached) is said in
-    the proxy's words, never quoted as if Hotdata had answered it.
-    """
-    refused = proxy_refusal(response)
-    if refused:
-        return f'the egress proxy refused it: {refused}'
-    return _body_snippet(response)
 
 
 def _host_of(url: Any) -> str:

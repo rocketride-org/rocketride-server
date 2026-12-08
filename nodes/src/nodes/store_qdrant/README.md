@@ -13,7 +13,7 @@ managed service (Qdrant Cloud).
 
 Stores pre-embedded document chunks in a Qdrant collection and retrieves them by semantic (vector) similarity or full-text keyword search. Works with both self-hosted Qdrant and Qdrant Cloud. The node is also a tool node (`classType: ["store", "tool"]` with the `invoke` capability), so agents in the same pipeline can use the eight functions documented under As a tool, including document retrieval, statistics, trash and restore, subject to the tool-exposure and write-permission settings.
 
-Uses the official **`qdrant_client`** Python SDK over REST (`prefer_grpc=False`, 60-second timeout). The node holds no address and no key: it reaches Qdrant through a **connection** (see Connection below), and every request goes out through the server's egress proxy, which sends it to the connection's URL with the connection's API key.
+Uses the official **`qdrant_client`** Python SDK over REST (`prefer_grpc=False`, 60-second timeout). The node holds no address and no key: it reaches Qdrant through a **connection** (see Connection below): the node fetches it when the pipeline starts and sends every request straight to the connection's URL with the connection's API key.
 
 Documents must be run through an embedding node before reaching this node: the store does not compute embeddings on the data lane and raises an error if a chunk arrives without one.
 
@@ -127,15 +127,15 @@ The node's configuration names no server and no key. It declares that it needs a
 | Field           | What it is                                                                                   |
 | --------------- | -------------------------------------------------------------------------------------------- |
 | `url`           | Where the cluster runs, with the port it answers REST on: `https://<cluster-id>.<region>.<provider>.cloud.qdrant.io` (Qdrant Cloud answers on 443 or 6333) or `http://localhost:6333`. A URL without a port goes to 6333, Qdrant's own port, over http or https alike; a server that answers on 443 only takes the port written, `https://qdrant.example.com:443`. A written port is kept as it is |
-| `apikey`        | The cluster's API key, if it takes one (secret; it never leaves the server). Leave it empty for a Qdrant with no authentication |
+| `apikey`        | The cluster's API key, if it takes one (secret). Leave it empty for a Qdrant with no authentication |
 | `scopes`        | The collections the connection may reach. With none listed it reaches none.                  |
 | `caCertificate` | Optional: the PEM certificate of the CA behind your Qdrant's own certificate (a private CA, or a self-signed server), trusted beside the usual roots |
 
-Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection lists no collection at all, does not start: the refusal names the node and what is missing. The node may use any collection its connection lists; a request for one it does not list is refused by the proxy (HTTP 403, naming the reason), whether the collection was fixed in the node's configuration or chosen by the call.
+Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection lists no collection at all, does not start: the refusal names the node and what is missing. The node sends the collection a call names to Qdrant with the connection's key, so the key's own permissions decide which collections it reaches: give the node a key limited to the collections the connection lists.
 
-On a self-hosted (OSS) server a connection may point at `localhost` or an address on your own network. The hosted service refuses private addresses.
+A connection may point at `localhost` or an address on your own network: the server does not check a connection's address. Which addresses a node can reach is the operator's network policy.
 
-The API key is the connection's, kept encrypted in the server's keyring. The node never sees it: the node's client sends its requests to the egress proxy with a label naming the run and the node, and the proxy writes the key into the `api-key` header on the way out (a connection with no key sends none). The proxy forwards only requests for the collections the connection lists (`/collections/<name>/...`) and `GET /`, which answers the server's version; anything else, the collection listing (`GET /collections`) included, is refused before it leaves the server.
+The API key is the connection's, kept encrypted in the server's keyring. The node's client sends it in the `api-key` header of every request (a connection with no key sends none), and checks the server's certificate against the connection's CA certificate when it has one.
 
 When the node starts, it reads the server's version from `GET /` and warns, without stopping, when the server is a version this client does not support (major versions must match, minor versions differ by at most 1).
 

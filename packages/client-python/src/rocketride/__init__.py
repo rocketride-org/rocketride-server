@@ -183,6 +183,9 @@ from .deploy_helpers import (
 # session and its user-facing types are public surface).
 from .log_stream import LogEventStream
 
+# The versioned JSON store calls' answers and their 'no condition' default
+from .mixins.store import ANY_VERSION, JsonWrite, VersionedJson
+
 # Import server/connection constants so callers can reference defaults without
 # diving into the internal core package.
 from .core.constants import (
@@ -212,6 +215,9 @@ __all__ = [
     'RocketRideClientConfig',
     'RocketRideException',
     'LogEventStream',
+    'ANY_VERSION',
+    'JsonWrite',
+    'VersionedJson',
     'LOCAL_DEVELOPER_ID',
     'DeployTeamRef',
     'parse_registry_version',

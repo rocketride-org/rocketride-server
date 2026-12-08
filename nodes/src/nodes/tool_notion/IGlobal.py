@@ -24,8 +24,8 @@
 """
 Notion tool node - global (shared) state.
 
-Holds the control's HTTP client on the node's Notion connection. Tool logic
-lives on IInstance via @tool_function.
+Holds the control's HTTP client, built from the integration secret of the
+node's Notion connection. Tool logic lives on IInstance via @tool_function.
 """
 
 from __future__ import annotations
@@ -36,34 +36,27 @@ import httpx
 
 from rocketlib import IGlobalBase
 
-from ai.egress.client import http_client
+#: Notion's API (a path in notion_client is ``/search``, not ``/v1/search``).
+NOTION_API_URL = 'https://api.notion.com/v1'
 
 
 class IGlobal(IGlobalBase):
-    """
-    Global state for tool_notion.
-
-    The node holds no key: its service declares a ``notion`` credential, so
-    the server resolves the connection its caller's levels chose, and the
-    client reaches Notion through the egress proxy, which writes the
-    connection's integration secret into each request.
-    """
+    """Global state for tool_notion: the HTTP client on the secret of the node's ``notion`` connection."""
 
     client: Optional[httpx.Client] = None
 
     def beginGlobal(self) -> None:
-        """
-        Build the control's HTTP client on the node's connection at the egress proxy.
+        """Fetch the node's Notion connection and build the control's HTTP client from its secret."""
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
 
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
-
-        # The client's base URL is Notion's API (/v1) at the proxy, and its hook
-        # adds the label and the engine's token to each request
-        self.client = http_client(credential)
+        creds = self.server.credentials('notion')
+        self.client = httpx.Client(
+            trust_env=False,
+            cookies=no_cookies(),
+            base_url=NOTION_API_URL,
+            headers={'Authorization': f'Bearer {creds.fields["apikey"]}'},
+        )
 
     def endGlobal(self) -> None:
         """Close the control's HTTP client and let it go."""

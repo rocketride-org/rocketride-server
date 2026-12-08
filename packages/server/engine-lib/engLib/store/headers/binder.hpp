@@ -172,6 +172,14 @@ public:
     //-----------------------------------------------------------------
     static bool isInside(const IServiceFilterInstancePipe *pipe) noexcept;
 
+    //-----------------------------------------------------------------
+    /// @details
+    ///		The innermost pipe whose chain the calling thread is inside,
+    ///		or none. A thread inside a chain is running NODE CODE of that
+    ///		pipe's binding: the engine's own openers are never inside one
+    //-----------------------------------------------------------------
+    static const IServiceFilterInstancePipe *innermost() noexcept;
+
 private:
     const IServiceFilterInstancePipe *m_pipe;
     InChain *m_outer;

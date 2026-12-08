@@ -387,7 +387,10 @@ class SubmitCommands(DAPConn):
             # refused admission is, before the binding or any frame (R314)
             if session is not None:
                 require_session(self, epoch, _SESSION_CHANGED)
-            self._server.admit_binding(control, task, correlation_id, caller)
+            # The deploy dispatch is known by its connection (TaskConn.deploy_dispatch),
+            # never by the credential; a connection that does not say so is not it
+            dispatch = getattr(self, 'deploy_dispatch', False) is True
+            self._server.admit_binding(control, task, correlation_id, caller, dispatch=dispatch)
             # In flight from the open's send to the close's answer: the
             # engine's CPU meanwhile is billable work (R190), as a streamed
             # pipe's frames are (cmd_data's forward)

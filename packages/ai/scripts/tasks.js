@@ -35,6 +35,7 @@ const path = require('path');
 const {
 	execCommand,
 	runPytest,
+	capXdistArgs,
 	pytestPatternArgs,
 	syncDir,
 	formatSyncStats,
@@ -127,7 +128,8 @@ function makeRunPytestAction(options = {}) {
 			];
 			// --pytest values pass through as given, one argument each
 			if (options.pytest) {
-				extraArgs.push(...options.pytest);
+				// A worker count given there is held to MAX_TEST_WORKERS (scripts/lib/test-workers.js)
+				extraArgs.push(...capXdistArgs(options.pytest));
 			}
 			// --pytest-pattern goes last, so it wins over a -k given through --pytest
 			extraArgs.push(...pytestPatternArgs(options));

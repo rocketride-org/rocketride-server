@@ -36,21 +36,17 @@ from typing import Any
 
 from rocketlib import IGlobalBase
 
+#: GoHighLevel's v2 API
+GOHIGHLEVEL_API = 'https://services.leadconnectorhq.com'
+
 
 class IGlobal(IGlobalBase):
-    """
-    Global state for tool_gohighlevel.
+    """Global state for tool_gohighlevel: the session on the token of the node's ``gohighlevel`` connection."""
 
-    The node holds no token: its service declares a ``gohighlevel`` credential, so the
-    server resolves the connection its caller's levels chose, and the session reaches
-    GoHighLevel through the egress proxy, which writes the connection's Private
-    Integration Token into each request.
-    """
-
-    #: The control's ``requests`` session at the egress proxy (it sends nowhere else).
+    #: The control's ``requests`` session, carrying the connection's Private Integration Token.
     session: Any = None
 
-    #: GoHighLevel's API at the proxy: the connection's URL, under which every path is addressed.
+    #: GoHighLevel's API, under which every path is addressed.
     base_url: str = ''
 
     location_id: str = ''
@@ -65,14 +61,10 @@ class IGlobal(IGlobalBase):
 
         Raises:
             Exception: If the location id is blank after stripping.
-            GatewayError: This engine has no egress proxy, or the node has no connection.
         """
         from depends import load_depends
 
         load_depends(__file__)
-
-        # Imported here: the stubbed unit suite imports this module without the engine's packages
-        from ai.egress.sdk import sdk_requests_session
 
         self.location_id = str(self.config.locationId or '').strip()
         if not self.location_id:
@@ -80,12 +72,17 @@ class IGlobal(IGlobalBase):
                 "tool_gohighlevel: locationId is required (the sub-account the connection's token is scoped to)"
             )
 
-        # The connection's URL and label at the proxy; no token is in either
-        credential = self.server.credential()
-        self.base_url = credential.url
-        # The session sends to the proxy's origin only, adds the label and the engine's
-        # token to each request, and raises the proxy's own refusal in its words
-        self.session = sdk_requests_session(credential)
+        creds = self.server.credentials('gohighlevel')
+        self.base_url = GOHIGHLEVEL_API
+        # deferred: an engine-path import; the session this caller shares keeps no cookies, inside
+        # a redirect chain as well as across its calls
+        from ai.common.utils import no_cookie_session
+
+        self.session = no_cookie_session()
+        # The session reads nothing from the environment: a .netrc entry would replace the connection's token, and
+        # the address the key goes to and the roots it trusts are the node's and its connection's alone
+        self.session.trust_env = False
+        self.session.headers['Authorization'] = f'Bearer {creds.fields["apikey"]}'
 
     def endGlobal(self) -> None:
         """Close the control's session and let it go."""

@@ -128,7 +128,7 @@ def http(stubs, monkeypatch):
             return state['queue'].pop(0)
         return state['resp']
 
-    stubs.requests.request = fake
+    stubs.requests.session_request = fake
     # No real sleeping in retries.
     # The default `sleep` is bound at def time, so patch the keyword default.
     monkeypatch.setitem(core.with_retries.__kwdefaults__, 'sleep', lambda s: state['sleeps'].append(s))
@@ -837,6 +837,26 @@ def test_end_global_clears_client_key_and_driver(stubs):
     ig.endGlobal()
     assert client._api_key == ''
     assert ig.driver is None
+
+
+def test_client_session_is_built_once_at_start_and_closed_at_end(stubs, http):
+    """The client's one session is opened at start, reused by two calls and closed at the end."""
+    ig = _iglobal({'apikey': KEY})
+    ig.beginGlobal()
+    client = ig.driver._client
+    session = client._session
+    assert isinstance(session, stubs.requests.Session)
+    assert session.trust_env is False
+    assert session.cookies.policy.allowed_domains() == ()
+
+    http['resp'] = FakeResp(200, {'voices': [{'id': 'v1'}]})
+    client.list_voices()
+    client.list_voices()
+    assert len(http['calls']) == 2
+    assert client._session is session
+
+    ig.endGlobal()
+    assert session.closed is True
 
 
 # ---------------------------------------------------------------------------

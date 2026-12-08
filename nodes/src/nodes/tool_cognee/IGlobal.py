@@ -6,26 +6,22 @@
 """
 Cognee node - global (per-pipe) state.
 
-Holds the control's HTTP client on the node's Cognee connection. The three
-instance tools reuse it; the dataset scope, its override gate, the recall
-defaults and the request timeout are each call's settings.
-
-The node holds no URL and no key: its service declares a ``cognee``
-credential, so the server resolves the connection the caller's levels chose
-(the Cognee server's URL and its API key, if it takes one), and the client
-reaches that server through the egress proxy, which writes the connection's
-key into the ``X-Api-Key`` header of each request (none for a keyless server).
+Holds the control's HTTP client, built from the node's Cognee connection:
+the server's URL, its API key in ``X-Api-Key`` (none for a keyless server) and
+its CA certificate, if it has one. The three instance tools reuse it. It holds
+the dataset scope and its override gate too, read from the node's config, so a
+call cannot widen them; the recall defaults and the request timeout are each
+call's settings.
 """
 
 from __future__ import annotations
 
+import ssl
 from typing import Optional
 
 import httpx
 
 from rocketlib import IGlobalBase
-
-from ai.egress.client import http_client
 
 # Bounds the instance tools apply to per-call overrides (the schema bounds the
 # configured default the same way).
@@ -47,31 +43,60 @@ SEARCH_TYPES = frozenset(
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_cognee: the connection's HTTP client."""
+    """Global state for tool_cognee: the connection's HTTP client and the node's dataset scope."""
 
     client: Optional[httpx.Client] = None
+    #: The operator's dataset every call uses unless the override gate is on ('' when none is configured)
+    dataset: str = ''
+    #: Whether a call may name another dataset than ``dataset`` (the node's setting)
+    allow_dataset_override: bool = False
 
     def beginGlobal(self) -> None:
         """
-        Build the control's HTTP client on the node's connection at the egress proxy.
+        Read the dataset scope, fetch the node's Cognee connection and build the control's HTTP client from it.
 
         Raises:
             ConfigError: The stored config does not fit the schema (a top_k or
                 request_timeout out of range, a recall strategy not listed).
-            GatewayError: This engine has no egress proxy, or the node has no connection.
+            ValueError: The dataset is blank once trimmed; nothing is fetched or built.
         """
-        # The resolved config, read first and only for its check: a stored value
-        # off the schema stops the node at start, as it did before the connection
-        self.config
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The resolved config, read first: a stored value off the schema stops
+        # the node at start, as it did before the connection
+        config = self.config
 
-        # The client's base URL is the Cognee server at the proxy (the type has
-        # no clientBase: the calls name /api/v1/...), and its hook adds the
-        # label and the engine's token to each request. Each call sends its
-        # own timeout (the call's request_timeout)
-        self.client = http_client(credential)
+        # The dataset and its override gate are the node's settings, not params: a call cannot
+        # widen them. Fail safe: only an explicit true lets a call name another dataset; an absent
+        # or None value keeps every call in the configured one
+        self.dataset = str(config.get('dataset') or '').strip()
+        self.allow_dataset_override = config.get('allow_dataset_override') is True
+
+        # A dataset that is blank once trimmed (whitespace passes the schema's minLength) is none
+        # at all: the node does not start, rather than widen every call to the server's default
+        if not self.dataset:
+            raise ValueError(
+                "tool_cognee: dataset is required: the node's Dataset is blank, which would widen "
+                "every call to the Cognee server's default; set the node's Dataset"
+            )
+
+        creds = self.server.credentials('cognee')
+        fields = creds.fields
+
+        # A keyless Cognee gets no X-Api-Key at all
+        headers = {'X-Api-Key': fields['apikey']} if fields.get('apikey') else {}
+
+        # A private CA is trusted beside the usual roots, never instead of them
+        verify = True
+        if fields.get('caCertificate'):
+            verify = ssl.create_default_context()
+            verify.load_verify_locations(cadata=fields['caCertificate'])
+
+        # The calls name /api/v1/...; each sends its own timeout (the call's request_timeout)
+        self.client = httpx.Client(
+            trust_env=False, cookies=no_cookies(), base_url=fields['url'], headers=headers, verify=verify
+        )
 
     def endGlobal(self) -> None:
         """Close the control's HTTP client and let it go."""

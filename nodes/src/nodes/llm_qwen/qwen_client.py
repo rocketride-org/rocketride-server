@@ -24,34 +24,33 @@
 """
 Qwen (DashScope) binding for the ChatLLM.
 
-The node reaches DashScope's OpenAI-compatible API through the egress proxy,
-on the connection its caller's levels chose (its service declares a
-``dashscope`` credential). The connection holds the key and the URL of the
-region that issued it; the chat's clients are aimed at the connection's proxy
-URL (which ends in the type's ``/compatible-mode/v1``) with a placeholder key,
-and the proxy writes the connection's own key into each request.
+The node's IGlobal fetches its ``dashscope`` connection when the pipeline
+starts and hands its key and region URL to this chat, which talks to that
+region's OpenAI-compatible API.
 """
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
-from ai.common.egress_chat import EgressChat
-from ai.egress.client import Credential
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
-from openai import APIError, AuthenticationError, RateLimitError, APIConnectionError
+from openai import APIError, AuthenticationError, RateLimitError, APIConnectionError, DefaultHttpxClient
+from openai import DefaultAsyncHttpxClient
+
+#: The path of DashScope's OpenAI-compatible API under a region's host.
+DASHSCOPE_PATH = '/compatible-mode/v1'
 
 
-class Chat(EgressChat, ChatBase):
+class Chat(ChatBase):
     """
     Create a Qwen chat bot via DashScope's OpenAI-compatible API.
 
-    One ``ChatOpenAI`` aimed at the egress proxy for the node's connection;
-    the model and its output window are the call's (``call_kwargs``). The chat
-    holds no key: the proxy writes the connection's own in.
+    One ``ChatOpenAI`` on the region's API, built from the connection's key;
+    the model and its output window are the call's (``call_kwargs``).
     """
 
     _llm: ChatOpenAI
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], credential: Credential):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str, url: str):
         """
         Initialize the Qwen chat bot.
 
@@ -59,19 +58,52 @@ class Chat(EgressChat, ChatBase):
             provider: The node's logical type.
             connConfig: The control's resolved configuration.
             bag: The endpoint bag.
-            credential: The node's connection at the egress proxy
-                (``self.server.credential()`` in the IGlobal); its ``url``
-                already ends in the type's ``/compatible-mode/v1``.
+            apikey: The key of the node's DashScope connection, fetched by the IGlobal.
+            url: The connection's region host, such as https://dashscope-intl.aliyuncs.com.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # The connection and the two clients every SDK client sends through
-        self._egress_begin(credential)
+        # Every client is built inside the try: a chat that fails to build closes the
+        # clients it built, as the engine calls no endGlobal after a failed start
+        self._http_client = None
+        self._http_async_client = None
+        try:
+            # The chat's own HTTP client, closed by close(): without one LangChain hands every
+            # chat on the same URL one shared client.
+            self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+            # Its own async client as well, for the SDK's async calls, which reads nothing from the
+            # environment either; close() closes both clients
+            self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
 
-        # Get the llm using OpenAI-compatible endpoint: one for every call,
-        # each request binds its model and max_tokens
-        self._llm = ChatOpenAI(model=UNBOUND_MODEL, temperature=0, **self._chat_openai_kwargs())
+            # Get the llm using OpenAI-compatible endpoint: one for every call,
+            # each request binds its model and max_tokens; a stream asks for its
+            # usage, so its tokens are counted
+            self._llm = ChatOpenAI(
+                model=UNBOUND_MODEL,
+                api_key=apikey,
+                base_url=url.rstrip('/').removesuffix(DASHSCOPE_PATH) + DASHSCOPE_PATH,
+                temperature=0,
+                stream_usage=True,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+                openai_proxy=None,
+            )
+            # No organization, project or extra header from the engine's environment rides on the key
+            openai_ignores_the_environment(self._llm)
+        except Exception:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
+        # A start that failed may have built neither client
+        if self._http_client is not None:
+            self._http_client.close()
+        close_async_client(self._http_async_client)
 
     def is_retryable_error(self, error):
         """

@@ -133,8 +133,9 @@ def test_one_google_control_serves_two_tiers_building_each_service_once(monkeypa
     built = []
 
     def build_service(service, auth_type, cfg, scopes):
+        """A discovery service as the node needs one: it carries the transport its requests are routed on."""
         built.append(tuple(scopes))
-        return object()
+        return SimpleNamespace(_http=SimpleNamespace(), close=lambda: None)
 
     monkeypatch.setattr(base_global, 'build_service', build_service)
     glb = _begin(calendar_global.IGlobal, 'tool_calendar', {'service': {'adminEmail': 'a@b.c'}}, monkeypatch)
@@ -167,12 +168,19 @@ def test_one_graph_auth_serves_calls_at_their_own_tier(monkeypatch):
         'nodes.tool_microsoft_365.onedrive.IGlobal',
         'nodes.tool_microsoft_365.onedrive.IInstance',
     )
-    # The app mode holds no credential: its auth is built once on the node's connection
-    auths = []
-    connection = object()
-    monkeypatch.setattr(onedrive_global.IGlobal, 'server', SimpleNamespace(credential=lambda: connection))
+    # The app mode holds no credential of its own: the tenant, the client and its secret are the
+    # fields of the node's Microsoft 365 users connection, fetched once, and the auth is built
+    # once from them for the whole control
+    from rocketlib.testing.credentials import StandInServer
+
+    built = []
+    fields = {'tenantId': 'the-tenant', 'clientId': 'the-client', 'clientSecret': 'the-secret', 'scopes': ['u@x.y']}
+    server = StandInServer({'microsoft_users': dict(fields)})
+    monkeypatch.setattr(onedrive_global.IGlobal, 'server', server)
     monkeypatch.setattr(
-        base_global, 'connection_auth', lambda service, credential: auths.append(credential) or object()
+        base_global,
+        'build_auth',
+        lambda service, auth_type, cfg: built.append((service, auth_type, cfg)) or object(),
     )
     stored = {'service': {'userPrincipalName': 'u@x.y'}}
     glb = _begin(onedrive_global.IGlobal, 'tool_onedrive', stored, monkeypatch)
@@ -181,7 +189,14 @@ def test_one_graph_auth_serves_calls_at_their_own_tier(monkeypatch):
     writer = bind_call(onedrive_instance.IInstance(), glb, {'access': 'write', 'allowHardDelete': True})
 
     assert reader._auth() is writer._auth() is glb.auth
-    assert auths == [connection]
+    assert server.fetches == [('microsoft_users', ())], 'one fetch for the control, in beginGlobal'
+    assert len(built) == 1, 'one auth for the control, whatever its calls ask for'
+    _service, auth_type, cfg = built[0]
+    assert auth_type == 'service'
+    assert (cfg['tenantId'], cfg['clientId'], cfg['clientSecret']) == ('the-tenant', 'the-client', 'the-secret')
+    # The acting user is checked against the connection's list at start (an unlisted one refuses
+    # it there); it is the Graph path's, not the auth's, so it does not reach build_auth
+    assert 'userPrincipalName' not in cfg
     with pytest.raises(PermissionError):
         reader._access().require_write('drive_upload')
     writer._access().require_write('drive_upload')
@@ -189,6 +204,48 @@ def test_one_graph_auth_serves_calls_at_their_own_tier(monkeypatch):
     with pytest.raises(PermissionError):
         reader._access().require_flag('allowHardDelete', 'drive_delete')
 
+    glb.endGlobal()
+
+
+#: Every Microsoft 365 service, with the module its IGlobal is in: each has a per-call "access"
+#: parameter, so each would meet the same refusal if its start read the whole config.
+MICROSOFT_SERVICES = (
+    ('tool_excel', 'nodes.tool_microsoft_365.excel.IGlobal'),
+    ('tool_onedrive', 'nodes.tool_microsoft_365.onedrive.IGlobal'),
+    ('tool_outlook_calendar', 'nodes.tool_microsoft_365.outlook_calendar.IGlobal'),
+    ('tool_outlook_mail', 'nodes.tool_microsoft_365.outlook_mail.IGlobal'),
+    ('tool_word', 'nodes.tool_microsoft_365.word.IGlobal'),
+)
+
+
+@pytest.mark.parametrize(('logical_type', 'module'), MICROSOFT_SERVICES)
+def test_every_microsoft_service_starts_in_app_mode_over_the_engines_own_config(logical_type, module, monkeypatch):
+    """
+    The app mode starts on the config the engine gives an IGlobal, which refuses a per-call parameter.
+
+    The plain dictionaries the other app-mode tests hand the node would take any key at all; this is
+    the view the engine really passes, so a start that reads the whole config fails here and only here.
+    """
+    from rocketlib.testing.credentials import StandInServer
+
+    base_global, service_global = _fresh('nodes.tool_microsoft_365.IGlobal', module)
+    built = []
+    fields = {'tenantId': 'the-tenant', 'clientId': 'the-client', 'clientSecret': 'the-secret', 'scopes': ['u@x.y']}
+    monkeypatch.setattr(service_global.IGlobal, 'server', StandInServer({'microsoft_users': dict(fields)}))
+    monkeypatch.setattr(
+        base_global,
+        'build_auth',
+        lambda service, auth_type, cfg: built.append((auth_type, dict(cfg))) or object(),
+    )
+
+    glb = _begin(service_global.IGlobal, logical_type, {'service': {'userPrincipalName': 'u@x.y'}}, monkeypatch)
+
+    assert glb.auth is not None
+    assert len(built) == 1
+    auth_type, given = built[0]
+    assert auth_type == 'service'
+    assert (given['tenantId'], given['clientId'], given['clientSecret']) == ('the-tenant', 'the-client', 'the-secret')
+    assert 'access' not in given and 'userPrincipalName' not in given, 'the config is not unpacked into the auth'
     glb.endGlobal()
 
 
