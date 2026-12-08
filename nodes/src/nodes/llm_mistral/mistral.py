@@ -108,6 +108,10 @@ class Chat(ChatBase):
                 client=self._http_client,
                 async_client=self._http_async_client,
             )
+            # Telemetry is the node's to decide, not the environment's: left alone, the SDK reads MISTRAL_SDK_TELEMETRY on
+            # the first request and can send the key to the host MISTRAL_OTLP_TRACES_ENDPOINT names. False here is
+            # read by mistralai/extra/observability/telemetry.py (getattr(sdk_config, "telemetry")) before the environment
+            self._client.sdk_configuration.telemetry = False
         except Exception as e:
             self._close_http_clients()
             raise ValueError(f'Failed to initialize Mistral AI client: {str(e)}')

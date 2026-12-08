@@ -37,11 +37,12 @@ from __future__ import annotations
 
 import json
 import ssl
-from http.cookiejar import DefaultCookiePolicy
 from typing import Any, Dict, List
 
 import requests
 from requests.adapters import HTTPAdapter
+
+from ai.common.utils import no_cookie_session
 
 
 class _SystemTrustAdapter(HTTPAdapter):
@@ -87,9 +88,8 @@ class AqlClient:
         store, which holds a customer's own CA where its machines trust one.
         """
         self._base = url.rstrip('/')
-        self._session = requests.Session()
+        self._session = no_cookie_session()
         self._session.trust_env = False
-        self._session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
         self._session.mount('https://', _SystemTrustAdapter())
         self._session.auth = (user, password)
 

@@ -34,6 +34,9 @@ Public surface:
 - ``clients_ignore_the_environment`` — hold the httpx clients a driver builds
   for itself to the node's connection: no proxy and no trust root from the
   engine's environment.
+- ``openai_ignores_the_environment`` — hold the openai SDK clients a node
+  builds, or LangChain builds for it, to the node's own values: no
+  organization, project or custom header from the engine's environment.
 - ``no_cookies`` — a cookie store that keeps none, for a client one caller
   shares across its requests; ``cookies_refused`` is its policy, for a client
   that holds a store already, and ``no_cookie_session`` a ``requests`` session
@@ -49,7 +52,7 @@ Implementations live in submodules (``string_utils``, ``content_blocks``,
 ``tool_args``,
 ``config_utils``, ``agent_tools``, ``file_utils``, ``cuda_utils``, ``hardware``,
 ``http_retry``, ``image_utils``, ``url_utils``, ``process_hooks``,
-``pinned_http``, ``no_env_http``, ``async_close``, ``url_policy``); this package re-exports them so
+``pinned_http``, ``no_env_http``, ``no_env_openai``, ``async_close``, ``url_policy``); this package re-exports them so
 the canonical import path is ``from ai.common.utils import <name>``.
 """
 
@@ -70,6 +73,7 @@ from .image_utils import (
     source_quality,
 )
 from .no_env_http import clients_ignore_the_environment, cookies_refused, no_cookie_session, no_cookies
+from .no_env_openai import openai_ignores_the_environment
 from .pinned_http import HostResolutionError, pinned_session, resolve_public_addresses
 from .process_hooks import register_debugger_thread, stub_matplotlib_pyplot
 from .string_utils import safe_str
@@ -114,6 +118,7 @@ __all__ = [
     'no_cookie_session',
     'no_cookies',
     'normalize_tool_input',
+    'openai_ignores_the_environment',
     'post_with_retry',
     'probe_hardware',
     'optional_bool',

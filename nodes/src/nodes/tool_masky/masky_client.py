@@ -35,7 +35,6 @@ message or a log line.
 from __future__ import annotations
 
 import urllib.parse
-from http.cookiejar import DefaultCookiePolicy
 from typing import Any, Dict, List, Optional
 
 from .masky_core import MASKY_BASE_URL, MAX_DOWNLOAD_BYTES, MaskyError, error_for_status, with_retries
@@ -62,15 +61,15 @@ class MaskyClient:
         environment, so what the key is sent with and where it goes come from
         this client alone.
         """
-        import requests  # deferred: installed by load_depends in beginGlobal
+        from ai.common.utils import no_cookie_session
 
         self._api_key = api_key
         self._base_url = normalize_base_url(base_url)
         self._timeout = timeout
-        self._session = requests.Session()
+        # Nothing one call is sent reaches the next, the unauthenticated calls included, and
+        # nothing a redirect sets reaches the host it redirects to
+        self._session = no_cookie_session()
         self._session.trust_env = False
-        # Nothing one call is sent reaches the next, the unauthenticated calls included
-        self._session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
 
     def close(self) -> None:
         """Drop the API key so it does not outlive the pipeline run, and close the HTTP session."""

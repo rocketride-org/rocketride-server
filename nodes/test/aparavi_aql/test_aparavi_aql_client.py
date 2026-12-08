@@ -74,6 +74,30 @@ def test_client_session_is_built_once_at_start_and_closed_at_end():
     assert glb.client is None
 
 
+def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
+    """The hop is the half a session's own policy never covered, and this reads the real hop.
+
+    ``requests`` prepares every request with a cookie store of its own under the DEFAULT policy,
+    so a 302's ``Set-Cookie`` was extracted into THAT store and sent on to the host the redirect
+    named, while the session's own store stayed empty -- which is why the store being empty
+    afterwards, asserted above, never said anything about the hop. The session this node builds
+    now holds every store it makes to the refusing policy.
+    """
+    from .._redirect import redirect_server
+
+    glb = _iglobal_module.IGlobal()
+    glb.config = types.SimpleNamespace(url='http://127.0.0.1:1/', user='u', password='p')
+    glb.beginGlobal()
+    session = glb.client._session
+    try:
+        with redirect_server() as (base, seen):
+            assert session.get(base + '/login', timeout=5).status_code == 200
+        assert seen == [('/login', None), ('/home', None)]
+        assert len(session.cookies) == 0
+    finally:
+        glb.endGlobal()
+
+
 def test_the_server_is_checked_against_the_system_trust_store(monkeypatch):
     """A customer's own server: every HTTPS pool gets the system's default context, and no CA bundle is loaded into it."""
     made = []

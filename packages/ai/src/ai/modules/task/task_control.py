@@ -816,15 +816,26 @@ class OpenPipe:
     Slots are numbered per engine, so the control keeps a list of records per
     slot (``TaskControl.open_pipes``): one per engine with that slot open.
 
+    A pipe answers only the caller who opened it: a later frame (a write, a
+    close, a cancel, a tool call on the pipe) is matched against ``opener``,
+    and one from another caller finds no record, exactly as a frame naming a
+    slot nobody opened (``DataCommands._attached_binding``). The opener is
+    the account, not the connection, so the same caller reconnecting keeps
+    their pipe (``caller_stamp.caller_identity``).
+
     Attributes:
         engine: The engine the pipe was opened on.
         trace_id: The request tree's wire ``traceId`` (``nodeId.engineId.n``).
         correlation_id: The server-minted request id the open carried.
+        opener: Who opened the pipe: ``caller_stamp.caller_identity`` of the
+            open's account.
+        bytes: The bytes the pipe's writes carried.
     """
 
     engine: 'TaskEngine'
     trace_id: str
     correlation_id: str
+    opener: Tuple[str, str, str]
     bytes: int = 0
 
 

@@ -469,6 +469,8 @@ def _mistral_sdk(sent):
     class Mistral:
         def __init__(self, **kwargs):
             self.chat = self
+            # The node turns the SDK's telemetry off on its configuration
+            self.sdk_configuration = type('SDKConfiguration', (), {})()
 
         def complete(self, **request):
             system = [message['content'][0]['text'] for message in request['messages'] if message['role'] == 'system']
