@@ -467,6 +467,32 @@ def test_a_307_sends_a_bytes_or_seekable_file_part_again_whole(status, part, map
     assert b'hello' in seen[1].content
 
 
+@pytest.mark.parametrize('status', [307, 308])
+@pytest.mark.filterwarnings('ignore::DeprecationWarning')
+def test_a_307_is_not_followed_when_it_would_send_a_one_shot_data_body_again(status):
+    # A data body that is neither bytes, text nor a form mapping (a generator, an iterator) is a stream the first
+    # POST read: sent again it would be empty, so the 307 is not followed and raises as a redirect anywhere else does
+    upstream, seen = _redirecting('/h/tavily/next', status)
+    one_shot = (chunk for chunk in [b'hel', b'lo'])
+    with _client(upstream) as client:
+        with pytest.raises(httpx.HTTPStatusError) as raised:
+            post_with_retry('/search', data=one_shot, base_delay=0, client=client)
+
+    assert raised.value.response.status_code == status
+    assert [request.url.path for request in seen] == ['/h/tavily/search']
+
+
+@pytest.mark.parametrize('status', [307, 308])
+def test_a_307_sends_a_form_body_again_whole(status):
+    # A form mapping is encoded again from its values on every send
+    upstream, seen = _redirecting('/h/tavily/next', status)
+    with _client(upstream) as client:
+        post_with_retry('/search', data={'q': 'hello'}, base_delay=0, client=client)
+
+    assert [request.url.path for request in seen] == ['/h/tavily/search', '/h/tavily/next']
+    assert seen[1].content == b'q=hello'
+
+
 def test_a_malformed_request_is_never_retried():
     upstream = _Upstream(httpx.UnsupportedProtocol('no such scheme'))
     with pytest.raises(httpx.UnsupportedProtocol):
