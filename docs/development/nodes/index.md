@@ -559,7 +559,7 @@ standalone catalog nodes.
    | `set_deleted(collection, object_ids, deleted)` | `{updated}` |
    | `list(collection, *, parent=None, deleted=False, offset=0, limit=100)` | `{items: [{objectId, parent, chunks}], total}` |
    | `paths(collection, *, parent=None, offset=0, limit=1000)` | `{parent: objectId}` |
-   | `render(collection, object_id)` | the chunks' content in chunk order |
+   | `render(collection, object_id)` | the chunks' content in chunk order. A long object is read in pages; if it changed between pages on three reads in a row, `render` raises `DoorRefused` with `kind == 'document_changed'`, and the caller may read it again later |
    | `drop(collection)` | `None` |
    | `close()` | `None`; idempotent |
 

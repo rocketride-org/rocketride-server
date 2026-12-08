@@ -203,16 +203,14 @@ RENDER_WINDOW = 32 * 1024 * 1024
 #: The most characters (Unicode code points) one ``render`` page holds: at most 4 MB of UTF-8.
 RENDER_PAGE_CHARS = 1_000_000
 
-#: A ``render`` version as a request may carry it: the object's highest row id, its row count and the sum of its
-#: row ids, in ASCII digits joined by dots, matched whole (``fullmatch``) so its length is bounded. The highest id
-#: and the count are 64-bit integers: at most 19 digits. The sum is at most the count times the highest id, below
-#: 2**126, which is 38 digits: PostgreSQL's SUM of a bigint is a numeric, which never overflows, and SQLite's SUM
-#: of integers fails the statement with "integer overflow" rather than wrap (a sum past 2**63 - 1 is never
-#: answered there). The sum's bound is 40 digits, past the largest value either can answer.
-RENDER_VERSION = re.compile(r'[0-9]{1,19}\.[0-9]{1,19}\.[0-9]{1,40}')
+#: A ``render`` version as a request may carry it: the object's row count in ASCII digits (a 64-bit count, at most
+#: 19 digits), a dot, and the digest of its rows' ids and content, 32 lowercase hex digits (:data:`PG_SQL`'s
+#: ``render_page`` says how it is made). Matched whole (``fullmatch``), so its length is bounded; it is only ever
+#: compared as a string, never parsed and never put into SQL.
+RENDER_VERSION = re.compile(r'[0-9]{1,19}\.[0-9a-f]{32}')
 
 #: The version of an object with no rows (an absent collection holds none).
-EMPTY_RENDER_VERSION = '0.0.0'
+EMPTY_RENDER_VERSION = '0.' + '0' * 32
 
 #: The kind of the refusal of a ``render`` page whose object changed since the version the request carries.
 KIND_DOCUMENT_CHANGED = 'document_changed'
@@ -359,25 +357,34 @@ PG_SQL = {
     # length, where its text ends in the whole and the whole's length; only the chunks a page [offset, end) covers,
     # with their content, and the last chunk (its content NULL unless covered), in chunkId order, so a page reads
     # what it needs. render_document stays as rocketride_vector wrote it, unused by the door.
-    # Every row also carries the object's version, of this same snapshot: the highest id, the count and the sum of
-    # the ids of the rows it reads (all of them, before one per chunkId is kept). Rows are never edited in place and
-    # ids never reused, so any change of the rows changes the set of ids, and with it the sum. The highest id and
-    # the count alone are not enough: an id is taken at INSERT, not at COMMIT, so a replace that commits after
-    # another writer's append (which took higher ids) can leave both as they were while the text changed. If
-    # anything ever edits a chunk's content in place, the version needs an updated-at column as well.
+    # Every row also carries the object's version, of this same snapshot (one statement, one snapshot): ``v``, the
+    # count of the rows the window holds (all of them, before one per chunkId is kept) and a digest bound to their
+    # content. Each row is hashed as md5(id || ':' || md5(content)), a NULL content as ''; the row hashes are
+    # joined in id order and the join is hashed again: md5(string_agg(row hash, ',' ORDER BY id)). The digest is
+    # of the exact list of (id, content) pairs, so it changes when any row is added, removed or edited in place
+    # (an UPDATE through the database door changes no id), and when two rows swap their content. It is not a sum
+    # or an XOR, in which two different sets of rows can cancel to one value (ids taken at INSERT and committed out
+    # of order can give two sets of one highest id, count and sum), and nothing in it is integer arithmetic, so no
+    # id overflows it. A collection dropped and made again with the same ids and different content gets another
+    # digest; with the same ids and the same content it gets the same one, which is harmless: its text is the
+    # same. md5 is a fingerprint here, not a secret: the rows are the tenant's own, so only the tenant could
+    # contrive a collision, and only against its own reads. SQLite makes the same digest with rr_digest.
+    # Each page reads every row's content of the window to hash it; nothing is stored or migrated for it.
     'render_page': (
         'SELECT w.chunkId AS chunk_id, w.len AS len, w.pos_end AS pos_end, w.total AS total, '
         'CASE WHEN w.pos_end > %s AND w.pos_end - w.len < %s '
         'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content, '
-        'w.max_id AS max_id, w.n_rows AS n_rows, w.sum_id AS sum_id '
-        'FROM (SELECT id, chunkId, len, max_id, n_rows, sum_id, '
+        'v.n_rows AS n_rows, v.digest AS digest '
+        'FROM (SELECT id, chunkId, len, '
         'SUM(len) OVER (ORDER BY chunkId ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS pos_end, '
         'SUM(len) OVER () AS total '
         'FROM (SELECT id, chunkId, COALESCE(char_length(content), 0) AS len, '
-        'ROW_NUMBER() OVER (PARTITION BY chunkId ORDER BY id DESC) AS rn, '
-        'MAX(id) OVER () AS max_id, COUNT(*) OVER () AS n_rows, SUM(id) OVER () AS sum_id '
+        'ROW_NUMBER() OVER (PARTITION BY chunkId ORDER BY id DESC) AS rn '
         'FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS latest '
         'WHERE rn = 1) AS w '
+        "CROSS JOIN (SELECT COUNT(*) AS n_rows, md5(string_agg(md5(id::text || ':' || md5(COALESCE(content, ''))), "
+        "',' ORDER BY id)) AS digest "
+        'FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS v '
         'WHERE (w.pos_end > %s AND w.pos_end - w.len < %s) OR w.pos_end = w.total ORDER BY w.chunkId'
     ),
     # fmt: off
@@ -457,20 +464,22 @@ SQLITE_SQL = {
     'mark_active': 'UPDATE {collection} SET isDeleted = 0 WHERE objectId IN (SELECT value FROM json_each(?))',
     'render_document': 'SELECT content, chunkId FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ? ORDER BY chunkId',
     # Postgres's render_page, with its version; a length in characters counted past a NUL too (rr_length, the door's
-    # own function: SQLite's length() stops at a NUL, and replace() will not replace one)
+    # own function: SQLite's length() stops at a NUL, and replace() will not replace one), and the digest made by
+    # rr_digest, the door's own aggregate (:class:`_RowsDigest`): the same digest Postgres makes of the same rows
     'render_page': (
         'SELECT w.chunkId AS chunk_id, w.len AS len, w.pos_end AS pos_end, w.total AS total, '
         'CASE WHEN w.pos_end > ? AND w.pos_end - w.len < ? '
         'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content, '
-        'w.max_id AS max_id, w.n_rows AS n_rows, w.sum_id AS sum_id '
-        'FROM (SELECT id, chunkId, len, max_id, n_rows, sum_id, '
+        'v.n_rows AS n_rows, v.digest AS digest '
+        'FROM (SELECT id, chunkId, len, '
         'SUM(len) OVER (ORDER BY chunkId ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS pos_end, '
         'SUM(len) OVER () AS total '
         'FROM (SELECT id, chunkId, COALESCE(rr_length(content), 0) AS len, '
-        'ROW_NUMBER() OVER (PARTITION BY chunkId ORDER BY id DESC) AS rn, '
-        'MAX(id) OVER () AS max_id, COUNT(*) OVER () AS n_rows, SUM(id) OVER () AS sum_id '
+        'ROW_NUMBER() OVER (PARTITION BY chunkId ORDER BY id DESC) AS rn '
         'FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) AS latest '
         'WHERE rn = 1) AS w '
+        'CROSS JOIN (SELECT COUNT(*) AS n_rows, rr_digest(id, content) AS digest '
+        'FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) AS v '
         'WHERE (w.pos_end > ? AND w.pos_end - w.len < ?) OR w.pos_end = w.total ORDER BY w.chunkId'
     ),
     # Only a blob of the collection's width is read whole (length() reads no blob): a batch is bounded in bytes
@@ -715,7 +724,9 @@ def _render_version(args: Dict[str, Any]) -> Optional[str]:
     if value is None:
         return None
     if not isinstance(value, str) or not RENDER_VERSION.fullmatch(value):
-        raise ValueError('version must be the version a render page answered: three whole numbers joined by dots')
+        raise ValueError(
+            'version must be the version a render page answered: a row count and 32 hex digits joined by a dot'
+        )
     return value
 
 
@@ -1067,6 +1078,57 @@ def _char_length(value: Any) -> Optional[int]:
     return len(str(value))
 
 
+def _md5(data: bytes) -> Any:
+    """An md5 of ``data``, a fingerprint (``usedforsecurity=False``: it guards no secret)."""
+    return hashlib.md5(data, usedforsecurity=False)
+
+
+def _row_digest(row_id: int, content: Any) -> bytes:
+    """
+    One row's hash in ``render_page``'s version: md5 of ``"<id>:<md5 hex of content>"``, as Postgres makes it.
+
+    A NULL content is ``''``; a text is hashed as its UTF-8 bytes (Postgres's
+    ``md5(text)``), a blob as its bytes, anything else as its text.
+    """
+    if content is None:
+        data = b''
+    elif isinstance(content, str):
+        data = content.encode('utf-8', 'surrogatepass')
+    elif isinstance(content, bytes):
+        data = content
+    else:
+        data = str(content).encode('utf-8')
+    return _md5(f'{row_id}:{_md5(data).hexdigest()}'.encode('ascii')).digest()
+
+
+class _RowsDigest:
+    """
+    SQLite's ``rr_digest(id, content)``: ``render_page``'s digest, the one Postgres's statement makes.
+
+    md5 of the rows' hashes (:func:`_row_digest`, in hex) joined by ``,`` in
+    id order, NULL when there are none: Postgres's ``md5(string_agg(md5(id ||
+    ':' || md5(content)), ',' ORDER BY id))``. SQLite feeds an aggregate its
+    rows in no promised order, so each row's 16-byte hash is kept with its id
+    and they are put in id order at the end: one id and 16 bytes a row of the
+    object, never its content.
+    """
+
+    def __init__(self) -> None:
+        """No rows yet."""
+        self._rows: List[Tuple[int, bytes]] = []
+
+    def step(self, row_id: Any, content: Any) -> None:
+        """Take one row: its id and its hash."""
+        self._rows.append((int(row_id), _row_digest(int(row_id), content)))
+
+    def finalize(self) -> Optional[str]:
+        """The digest, 32 lowercase hex digits; None for no rows."""
+        if not self._rows:
+            return None
+        self._rows.sort(key=lambda row: row[0])
+        return _md5(','.join(digest.hex() for _, digest in self._rows).encode('ascii')).hexdigest()
+
+
 def _raw_size(row: Sequence[Any]) -> int:
     """About the bytes one row read holds: its strings' and blobs' lengths, eight for any other value."""
     return sum(len(value) if isinstance(value, (str, bytes, bytearray, memoryview)) else 8 for value in row)
@@ -1315,8 +1377,8 @@ _PATHS_SHAPE = _Shape(('parent', 'objectId'))
 #: the first and the last covered chunk can be large (an uncovered chunk's content is NULL). Each row is held to
 #: the cap alone: a covered chunk over it arrives as NULLs and the flag and is refused, so what a page receives is
 #: at most two rows of the cap and its own few MB; and a page past many small chunks is never cut by a running
-#: total. ``max_id``, ``n_rows`` and ``sum_id`` are the object's version, the same on every row.
-_RENDER_SHAPE = _Shape(('chunk_id', 'len', 'pos_end', 'total', 'content', 'max_id', 'n_rows', 'sum_id'), running=False)
+#: total. ``n_rows`` and ``digest`` are the object's version, the same on every row.
+_RENDER_SHAPE = _Shape(('chunk_id', 'len', 'pos_end', 'total', 'content', 'n_rows', 'digest'), running=False)
 
 
 def _guard_suffix() -> str:
@@ -1884,9 +1946,10 @@ class _Store:
         chunk that fills the page: a page reads its own chunks' content and
         no other.
 
-        The version is the rows' own, ``"<highest id>.<row count>.<sum of
-        ids>"`` of the rows the statement reads, of the same snapshot as the
-        text; an object with no rows is :data:`EMPTY_RENDER_VERSION`.
+        The version is the rows' own, ``"<row count>.<digest>"`` of the rows
+        the statement reads (the digest is of every row's id and content, see
+        ``render_page``), of the same snapshot as the text; an object with no
+        rows is :data:`EMPTY_RENDER_VERSION`.
 
         Args:
             cur: The operation's cursor.
@@ -1903,12 +1966,11 @@ class _Store:
         total = 0
         version = EMPTY_RENDER_VERSION
         statement = self.format('render_page', collection)
-        params = (offset, end, object_id, 0, RENDER_WINDOW, offset, end)
+        params = (offset, end, object_id, 0, RENDER_WINDOW, object_id, 0, RENDER_WINDOW, offset, end)
         with closing(self.stream(cur, statement, params, _Budget(count_rows=False), _RENDER_SHAPE)) as chunks:
             for chunk in chunks:
                 total = int(chunk['total'] or 0)
-                # PostgreSQL's sum is a numeric (a Decimal here): int() keeps every digit
-                version = f'{int(chunk["max_id"] or 0)}.{int(chunk["n_rows"] or 0)}.{int(chunk["sum_id"] or 0)}'
+                version = f'{int(chunk["n_rows"] or 0)}.{chunk["digest"]}'
                 if offset >= total:
                     break
                 ends = int(chunk['pos_end'] or 0)
@@ -2643,6 +2705,8 @@ class _SqliteStore(_Store):
                 setlimit(length_limit, SQLITE_MAX_LENGTH)
             # render_page's character count (SQLite's length() stops at a NUL)
             conn.create_function('rr_length', 1, _char_length, deterministic=True)
+            # render_page's version digest (Postgres makes it with md5 and string_agg)
+            conn.create_aggregate('rr_digest', 2, _RowsDigest)
             sqlite_guard.guard(conn)
             conn.set_progress_handler(self._progress, SQLITE_PROGRESS_STEPS)
         except sqlite3.Error as exc:
@@ -3024,10 +3088,11 @@ class VectorBackend:
     ===========  ====================================================  =============================================
 
     A ``render`` page answers the object's ``version``, an opaque string
-    (``"<maxId>.<count>.<sumId>"`` of its rows); a page asked with a
-    ``version`` that is no longer the object's is refused with the kind
-    ``document_changed`` and no text (:class:`DocumentChanged`), so a reader
-    of many pages never joins two versions of one object.
+    (``"<count>.<digest>"``, its row count and a digest of its rows' ids
+    and content); a page asked with a ``version`` that is no longer the
+    object's is refused with the kind ``document_changed`` and no text
+    (:class:`DocumentChanged`), so a reader of many pages never joins two
+    versions of one object.
 
     Between ``begin`` and ``commit``/``rollback`` every operation runs inside
     the handle's one transaction (each in a savepoint of it) instead of a
@@ -3575,8 +3640,8 @@ class VectorBackend:
                 text, total, version = store.render(cur, collection, object_id, offset, length)
         if asked is not None and asked != version:
             raise DocumentChanged(
-                'render: the object changed while it was being read (it was replaced, added to or removed since '
-                'its first page); read it again from its first page'
+                'render: the object changed while it was being read (it was replaced, edited, added to or removed '
+                'since its first page); read it again from its first page'
             )
         end = offset + length
         return {
