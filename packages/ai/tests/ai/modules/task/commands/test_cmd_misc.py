@@ -2614,7 +2614,8 @@ async def test_on_rrext_validate_checks_each_credentialed_node_for_the_person_va
         'The pipeline needs a credential for "unchosen_1" (qdrant: no connection chosen: choose a Qdrant connection)'
     )
     assert errors['more_1'] == (
-        'The pipeline needs a credential for "more_1" (qdrant: needs additional access): stinky'
+        'The pipeline needs a credential for "more_1" (qdrant: your Qdrant connection chosen for it does not list '
+        'collection stinky; add it to that connection, or choose another)'
     )
     assert 'allowed_1' not in errors
     # No message holds the value a field refused holds

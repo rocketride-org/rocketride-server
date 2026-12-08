@@ -4262,7 +4262,7 @@ class TaskServer(DAPBase):
         overrides = dict(caller_env or {}) if control.rung == 'spec' else {}
         credential = self._presenting_credential(conn)
         shape = await self._build_spec(
-            control, args, overrides=overrides, owner_account=owner_account, credential=credential
+            control, args, overrides=overrides, owner_account=owner_account, credential=credential, told=owner_account
         )
         key = shape.key
 
@@ -4634,6 +4634,7 @@ class TaskServer(DAPBase):
         overrides: Dict[str, str],
         owner_account: Optional[AccountInfo],
         credential: Optional[str],
+        told: Optional[AccountInfo] = None,
     ) -> EngineShape:
         """
         Everything a start resolves and checks for an admitted spec, before the control holds an engine.
@@ -4654,6 +4655,10 @@ class TaskServer(DAPBase):
                 None for a run with no caller.
             credential: The presenting connection's (``_presenting_credential``),
                 for the database authorization. Never stored.
+            told: The person a credential refusal goes to: the caller on a
+                start, the restarting person on a restart, None for a run-now
+                or a schedule. It names a node's connection only to them, and
+                only one their own list shows (``resolve_credentials``).
 
         Returns:
             The engine the spec runs on: its key, sharing, threads, launch
@@ -4740,7 +4745,7 @@ class TaskServer(DAPBase):
         # ``credential`` (egress proxy plan §4). Before the global key, which
         # hashes that value: it names this control, so a pipeline with a
         # credential never shares an IGlobal with another control
-        await resolve_credentials(control)
+        await resolve_credentials(control, told)
 
         # Step 6: the config the open will carry, built once here: an env
         # value that does not fit the typed leaf its placeholder sits on is
@@ -6106,6 +6111,8 @@ class TaskServer(DAPBase):
                 overrides=caller_env if control.rung == 'spec' else {},
                 owner_account=account_info if (control.caller_id or control.owner_kind == 'user') else None,
                 credential=self._presenting_credential(conn),
+                # The restarting person, another person included: the refusal goes to them
+                told=account_info,
             )
 
             # Step 4: whatever holds the control's barrier finishes first: an

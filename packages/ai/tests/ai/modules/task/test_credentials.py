@@ -97,7 +97,7 @@ from ai.modules.task.types import TaskError
 from . import test_global_key as global_key_tests
 from . import test_task_engine_sharing as sharing
 from .test_restart_in_place import _restart
-from .test_task_engine_sharing import _pipeline, _publish, _server, _start
+from .test_task_engine_sharing import _caller, _pipeline, _publish, _server, _start
 
 # The real start, captured before the engines fixture replaces it
 _REAL_START = TaskEngine.start_task
@@ -159,6 +159,27 @@ SECOND_ROW = AccountRef('row-2', 'user', 'qdrant', 'second', '', {'url': 'https:
 
 #: The key the choices and requirements of a dev run of the tests' pipeline are kept under.
 DEV_KEY = 'dev:docBrain'
+
+#: The refusal of a node whose own connection, which its person sees, does not list its collection "docs".
+LACKS_DOCS = (
+    'The pipeline needs a credential for "{node}" (qdrant: your Qdrant connection chosen for it does not list '
+    'collection docs; add it to that connection, or choose another)'
+)
+
+#: The refusal of a node whose connection its team chose, which the person told cannot view (case 6).
+TEAM_HIDDEN = (
+    'The pipeline needs a credential for "store_1" (qdrant: the Qdrant connection your team chose for it does not '
+    "allow everything the node needs; ask that team's admin to change it, or choose a connection of your own)"
+)
+
+#: The refusal told to someone other than the run's person: nothing of the connection (case 7).
+ANOTHER_PERSON = (
+    'The pipeline needs a credential for "store_1" (qdrant: the connection chosen for this run\'s person does not '
+    'allow everything the node needs)'
+)
+
+#: Everything the tests' default node needs, from the .pipe: what a refusal lists to anyone who may not see its row.
+FULL_NEEDS = ['read', 'points_read', 'docs']
 
 
 class _Keyring:
@@ -315,6 +336,28 @@ def _proxied():
     ts = _server()
     ts._egress = _Egress()
     return ts
+
+
+async def _start_told(ts, pipeline, told=None, *, user='user-a', team='team-1'):
+    """
+    Start a dev control as ``user`` the way on_execute does: the refusal goes to ``told``, by default their own session.
+
+    ``_start`` passes no session, as a run no person is told of; this one passes the caller's, as
+    ``cmd_task`` does, so a refusal may name the connections their own list shows.
+    """
+    request = {'command': 'execute', 'arguments': {'pipeline': copy.deepcopy(pipeline)}}
+    result = await ts.start_task(
+        request,
+        MagicMock(),
+        client_id=user,
+        user_id=user,
+        team_id=team,
+        org_id='org-1',
+        run_kind='dev',
+        developer_id='acme',
+        owner_account=told or _caller(user),
+    )
+    return ts._task_control[result['token']]
 
 
 def _control(*nodes: Dict[str, Any], user: str = 'user-a') -> TaskControl:
@@ -537,12 +580,16 @@ async def test_a_per_call_node_whose_connection_lists_no_target_is_refused_with_
     ts = _proxied()
 
     with pytest.raises(TaskError) as refused:
-        await _start(ts, _stored())
+        await _start_told(ts, _stored())
 
     assert refused.value.code == TaskError.AUTH_REQUIRED
     entry = {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_LISTS_NOTHING, 'scopes': [PER_CALL_SCOPE]}
     assert refused.value.wire_fields() == {'missing': [{**entry, 'credentialId': 'row-1'}], 'pipelineKey': DEV_KEY}
-    assert REASON_LISTS_NOTHING in str(refused.value)
+    assert str(refused.value) == (
+        'The pipeline needs a credential for "store_1" (qdrant: your Qdrant connection chosen for it lists no '
+        'collection, and the node uses only the collections its connection lists; add one to it, or choose '
+        'another connection)'
+    )
     assert len(ts._task_control) == 0
 
 
@@ -1958,28 +2005,43 @@ async def test_a_spec_checked_on_another_control_names_this_one_once_put_on_it(c
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'allowed, beyond',
+    'allowed, beyond, lacks',
     [
-        (('read', 'points_read'), ['docs']),
-        (('docs',), ['read', 'points_read']),
-        ((), ['read', 'points_read', 'docs']),
+        (
+            ('read', 'points_read'),
+            ['docs'],
+            'does not list collection docs; add it to that connection, or choose another',
+        ),
+        (
+            ('docs',),
+            ['read', 'points_read'],
+            'does not allow read, points_read; add them to it, or choose another connection',
+        ),
+        (
+            (),
+            ['read', 'points_read', 'docs'],
+            'does not allow read, points_read and does not list collection docs; add them to it, or choose another '
+            'connection',
+        ),
     ],
     ids=['a collection it does not allow', 'names it does not allow', 'a connection that allows nothing'],
 )
 async def test_a_node_needing_more_than_its_connection_allows_is_a_missing_entry_to_allow(
-    catalog, engines, stores, keyring, allowed, beyond
+    catalog, engines, stores, keyring, allowed, beyond, lacks
 ):
     """The run's one refusal names what is missing and the connection, so a client can offer "Allow"."""
     keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, allowed)
     ts = _proxied()
 
     with pytest.raises(TaskError) as refused:
-        await _start(ts, _stored())
+        await _start_told(ts, _stored())
 
     assert refused.value.code == TaskError.AUTH_REQUIRED
     entry = {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_NEEDS_ACCESS, 'scopes': beyond}
     assert refused.value.wire_fields() == {'missing': [{**entry, 'credentialId': 'row-1'}], 'pipelineKey': DEV_KEY}
-    assert 'needs additional access' in str(refused.value)
+    assert str(refused.value) == (
+        f'The pipeline needs a credential for "store_1" (qdrant: your Qdrant connection chosen for it {lacks})'
+    )
     assert len(ts._task_control) == 0
 
 
@@ -1990,7 +2052,7 @@ async def test_nodes_without_a_row_and_nodes_needing_access_are_named_in_one_ref
     ts = _proxied()
 
     with pytest.raises(TaskError) as refused:
-        await _start(ts, _stored(_node('store_1'), _node('store_2')))
+        await _start_told(ts, _stored(_node('store_1'), _node('store_2')))
 
     assert refused.value.wire_fields()['missing'] == [
         {
@@ -2116,12 +2178,7 @@ async def test_a_validation_whose_keyring_fails_answers_what_it_found_only_while
     )
 
     pipe_only = [{'id': 'store_3', 'message': f'Node "store_3": {target_refusal("collection")}'}]
-    found = [
-        {
-            'id': 'store_1',
-            'message': 'The pipeline needs a credential for "store_1" (qdrant: needs additional access): docs',
-        }
-    ]
+    found = [{'id': 'store_1', 'message': LACKS_DOCS.format(node='store_1')}]
     assert check.errors == (pipe_only if changed else pipe_only + found)
     # The failure is said while the session holds: the connections were not all checked
     assert check.warnings == ([] if changed else [{'message': KEYRING_SILENT}])
@@ -2390,7 +2447,11 @@ async def test_a_per_call_node_whose_connection_lists_no_target_is_unbound_by_it
 
     check = await _bindings([_node('store_1')])
 
-    message = f'The pipeline needs a credential for "store_1" (qdrant: {REASON_LISTS_NOTHING})'
+    message = (
+        'The pipeline needs a credential for "store_1" (qdrant: your Qdrant connection chosen for it lists no '
+        'collection, and the node uses only the collections its connection lists; add one to it, or choose '
+        'another connection)'
+    )
     assert check.errors == [{'id': 'store_1', 'message': message}]
     assert check.bindings == [
         _entry(
@@ -2412,12 +2473,7 @@ async def test_a_connection_short_of_scopes_is_insufficient_naming_what_is_missi
     assert check.bindings == [
         _entry(status='insufficient', level='user', connection={'id': 'row-1', 'name': 'work'}, missing=['docs'])
     ]
-    assert check.errors == [
-        {
-            'id': 'store_1',
-            'message': 'The pipeline needs a credential for "store_1" (qdrant: needs additional access): docs',
-        }
-    ]
+    assert check.errors == [{'id': 'store_1', 'message': LACKS_DOCS.format(node='store_1')}]
 
 
 @pytest.mark.asyncio
@@ -2488,7 +2544,7 @@ async def test_a_second_component_of_the_same_id_never_writes_its_lookup_into_th
     check = await _bindings([_node('store_1'), _node('store_1', collection='elsewhere')])
 
     assert check.bindings == [_entry(status='bound', level='user', connection={'id': 'row-1', 'name': 'work'})]
-    assert any('needs additional access' in error['message'] for error in check.errors)
+    assert any('does not list collection elsewhere' in error['message'] for error in check.errors)
 
 
 @pytest.mark.asyncio
@@ -2660,7 +2716,11 @@ async def test_a_run_refuses_a_node_whose_acting_user_its_users_connections_patt
     check = await _bindings([_node('store_1', userPrincipalName='bob@fabrikam.com')])
 
     [error] = check.errors
-    assert 'needs additional access' in error['message'] and 'bob@fabrikam.com' in error['message']
+    assert error['message'] == (
+        'The pipeline needs a credential for "store_1" (microsoft_users: your Microsoft 365 users (app) connection '
+        'chosen for it does not list user principal name bob@fabrikam.com; add it to that connection, or choose '
+        'another)'
+    )
 
 
 # ==== What a node needs of its database ("needs", postgres item 14) ==================
@@ -2777,3 +2837,281 @@ def test_a_type_with_no_label_is_named_by_its_own_name(monkeypatch):
     assert task_credentials.missing_text({'node': 'x_1', 'type': 'nosuchtype', 'reason': REASON_NOT_CHOSEN}) == (
         '"x_1" (nosuchtype: no connection chosen: choose a nosuchtype connection)'
     )
+
+
+# ==== What a refusal says of a connection, and to whom ================================
+
+#: A database node that writes: the write tier and the database it names.
+PG_WRITE = CredentialDecl('postgres', ('write', ScopeField('database')), None, True)
+
+#: A database node that reads.
+PG_READ = CredentialDecl('postgres', ('read', ScopeField('database')), None, True)
+
+#: A store whose collection is chosen per call.
+QDRANT_PER_CALL = CredentialDecl('qdrant', ('read', ScopeField('collection', True)))
+
+
+@pytest.mark.parametrize(
+    ('decl', 'database', 'reason', 'beyond', 'level', 'shown', 'others', 'said'),
+    [
+        (
+            PG_WRITE,
+            'hr',
+            REASON_NEEDS_ACCESS,
+            ['write', 'hr'],
+            'user',
+            True,
+            False,
+            '"db_1" (postgres: your PostgreSQL connection chosen for it does not allow write and does not list '
+            'database hr; add them to it, or choose another connection)',
+        ),
+        (
+            PG_WRITE,
+            'hr',
+            REASON_NEEDS_ACCESS,
+            ['write'],
+            'team',
+            True,
+            False,
+            '"db_1" (postgres: your team\'s PostgreSQL connection chosen for it does not allow write; add it to that '
+            'connection, or choose another)',
+        ),
+        (
+            PG_READ,
+            'hr',
+            REASON_NEEDS_ACCESS,
+            ['read'],
+            'org',
+            True,
+            False,
+            '"db_1" (postgres: the organization\'s PostgreSQL connection chosen for it does not allow read; add it to '
+            'that connection, or choose another)',
+        ),
+        (
+            PG_WRITE,
+            ['hr', 'sales'],
+            REASON_NEEDS_ACCESS,
+            ['hr', 'sales'],
+            'user',
+            True,
+            False,
+            '"db_1" (postgres: your PostgreSQL connection chosen for it does not list database hr, sales; add them to '
+            'it, or choose another connection)',
+        ),
+        (
+            QDRANT_PER_CALL,
+            None,
+            REASON_LISTS_NOTHING,
+            [],
+            'user',
+            True,
+            False,
+            '"db_1" (qdrant: your Qdrant connection chosen for it lists no collection, and the node uses only the '
+            'collections its connection lists; add one to it, or choose another connection)',
+        ),
+        (
+            PG_WRITE,
+            'hr',
+            REASON_NEEDS_ACCESS,
+            ['write'],
+            'team',
+            False,
+            False,
+            '"db_1" (postgres: the PostgreSQL connection your team chose for it does not allow everything the node '
+            "needs; ask that team's admin to change it, or choose a connection of your own)",
+        ),
+        (
+            PG_WRITE,
+            'hr',
+            REASON_NEEDS_ACCESS,
+            ['write'],
+            'org',
+            False,
+            False,
+            '"db_1" (postgres: the PostgreSQL connection your organization chose for it does not allow everything the '
+            'node needs; ask an organization admin to change it, or choose a connection of your own)',
+        ),
+        (
+            PG_WRITE,
+            'hr',
+            REASON_NEEDS_ACCESS,
+            ['write', 'hr'],
+            'user',
+            True,
+            True,
+            '"db_1" (postgres: the connection chosen for this run\'s person does not allow everything the node needs)',
+        ),
+    ],
+    ids=[
+        '1 own: a tier and a database',
+        '2 a team connection they see',
+        '3 the orgs, read',
+        '4 several databases',
+        '5 per-call: no collection listed',
+        '6 a team connection they cannot see',
+        '6 the orgs, which they cannot see',
+        '7 a restart by someone else',
+    ],
+)
+def test_the_refusal_says_what_the_connection_lacks_only_to_one_who_sees_it(
+    decl, database, reason, beyond, level, shown, others, said
+):
+    """The approved sentences, word for word: what a row lacks to one who sees it, its level to others, nothing on another's ladder."""
+    from ai.modules.task import task_credentials
+
+    scopes = node_scopes(decl, {} if database is None else {'database': database}, 'db_1')
+    entry = {'node': 'db_1', 'type': decl.type, 'reason': reason}
+    detail = task_credentials.missing_detail(decl, scopes, beyond, level, shown=shown, others=others)
+
+    assert task_credentials.missing_text(entry, detail) == said
+    # The server names no place: the client says where connections are changed
+    assert 'Agent Connections' not in said and entry['reason'] == reason
+
+
+def test_a_targets_noun_is_its_one_scope_fields_name_in_words():
+    from ai.modules.task import task_credentials
+
+    assert task_credentials.target_noun(CredentialDecl('s3', (ScopeField('bucketName'),))) == 'bucket name'
+    assert task_credentials.target_noun(PG_WRITE) == 'database'
+    two = CredentialDecl('s3', (ScopeField('bucket'), ScopeField('prefix')))
+    assert task_credentials.target_noun(two) == 'target'
+
+
+def _no_home_team():
+    """user-a through a key scoped to no one team: no home team, so the ladder's team is their dev team, team-1."""
+    return _caller('user-a', dev_team='team-1', teams=('team-1', 'team-2'), endpoints=['acme.*'])
+
+
+#: The team's connection, which allows the node's names but not its collection.
+TEAM_SHORT = AccountRef('row-2', 'team', 'qdrant', 'team-store', '', {}, ('read', 'points_read'))
+
+
+@pytest.mark.asyncio
+async def test_a_start_names_a_home_team_connection_its_caller_sees(catalog, engines, stores, keyring):
+    """Case 2 end to end: the caller's home team chose it, so their own list shows it, and the refusal says what it lacks."""
+    keyring.everyone = None
+    keyring.rows[TEAM_SHORT.row_id] = TEAM_SHORT
+    keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id)
+
+    with pytest.raises(TaskError) as refused:
+        await _start_told(_proxied(), _stored())
+
+    assert refused.value.wire_fields()['missing'] == [
+        {
+            'node': 'store_1',
+            'type': 'qdrant',
+            'reason': REASON_NEEDS_ACCESS,
+            'scopes': ['docs'],
+            'credentialId': 'row-2',
+        }
+    ]
+    assert str(refused.value) == (
+        'The pipeline needs a credential for "store_1" (qdrant: your team\'s Qdrant connection chosen for it does not '
+        'list collection docs; add it to that connection, or choose another)'
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_team_connection_reached_through_the_dev_team_its_caller_cannot_see_is_reduced(
+    catalog, engines, stores, keyring
+):
+    """No home team: the ladder reads the dev team, whose connections the caller's own list does not show."""
+    keyring.everyone = None
+    keyring.rows[TEAM_SHORT.row_id] = TEAM_SHORT
+    keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id)
+
+    with pytest.raises(TaskError) as refused:
+        await _start_told(_proxied(), _stored(), _no_home_team())
+
+    entry = {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_NEEDS_ACCESS, 'scopes': FULL_NEEDS}
+    assert refused.value.wire_fields() == {'missing': [entry], 'pipelineKey': DEV_KEY}
+    assert str(refused.value) == TEAM_HIDDEN
+    assert 'team-store' not in str(refused.value) and 'row-2' not in str(refused.value)
+
+
+async def _team_run(ts, *, user='', trigger=''):
+    """A team-owned run of the tests' pipeline: a caller's on the team rung, or one no person is told of."""
+    from ai.modules.task.task_control import DeploymentRef
+
+    result = await ts.start_task(
+        {'command': 'execute', 'arguments': {'pipeline': _stored()}},
+        MagicMock(),
+        client_id=user,
+        user_id=user,
+        team_id='team-1',
+        org_id='org-1',
+        run_kind='deploy',
+        owner_kind='team',
+        rung='team',
+        developer_id='acme',
+        caller_id=user,
+        trigger=trigger,
+        deployment=DeploymentRef(org_id='org-1', team_id='team-1', project_id='docBrain'),
+    )
+    return ts._task_control[result['token']]
+
+
+@pytest.mark.asyncio
+async def test_a_restart_by_another_member_names_nothing_of_the_callers_own_connection(
+    catalog, engines, stores, keyring, released
+):
+    """user-b restarts user-a's team control: the ladder is user-a's, so user-b is told nothing of its connection."""
+    ts = _proxied()
+    control = await _team_run(ts, user='user-a')
+    # user-a's own connection, which only user-a's list shows, no longer lists the collection
+    keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
+
+    with pytest.raises(TaskError) as refused:
+        await _restart(ts, control, _stored(), user='user-b')
+
+    entry = {'node': 'store_1', 'type': 'qdrant', 'reason': REASON_NEEDS_ACCESS, 'scopes': FULL_NEEDS}
+    assert refused.value.wire_fields() == {'missing': [entry], 'pipelineKey': 'acme.docBrain'}
+    assert str(refused.value) == ANOTHER_PERSON
+    # The run's own person restarting it is told what their own connection lacks
+    with pytest.raises(TaskError) as own:
+        await _restart(ts, control, _stored(), user='user-a')
+    assert own.value.wire_fields()['missing'][0]['credentialId'] == 'row-1'
+    assert str(own.value) == LACKS_DOCS.format(node='store_1')
+
+
+async def _refused_entry(path: str, ts, keyring) -> tuple:
+    """The structured entry one path gives for a connection its person told may not see, and the refusal's text."""
+    if path == 'restart':
+        control = await _team_run(ts, user='user-a')
+        keyring.rows['row-1'] = AccountRef('row-1', 'user', 'qdrant', 'work', '', {}, ('read', 'points_read'))
+        with pytest.raises(TaskError) as refused:
+            await _restart(ts, control, _stored(), user='user-b')
+        return refused.value.wire_fields()['missing'][0], str(refused.value)
+
+    # Every other path: a team connection short of the collection, which the one told (if anyone) cannot see
+    keyring.everyone = None
+    keyring.rows[TEAM_SHORT.row_id] = TEAM_SHORT
+    keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id)
+    keyring.choose('team', 'team-1', 'store_1', TEAM_SHORT.row_id, key='acme.docBrain')
+    if path == 'validation':
+        check = await check_credentials(
+            [_node('store_1')], org_id='org-1', user_id='user-a', team_id='team-1', key=DEV_KEY, told=_no_home_team()
+        )
+        binding = dict(check.bindings[0])
+        # The validation's entry names the row by ``connection``, and what it needs by ``missing``
+        binding['scopes'] = binding.pop('missing')
+        return binding, check.errors[0]['message']
+    with pytest.raises(TaskError) as refused:
+        if path == 'start':
+            await _start_told(ts, _stored(), _no_home_team())
+        else:
+            await _team_run(ts, trigger={'run-now': 'manual', 'scheduled': 'schedule'}[path])
+    return refused.value.wire_fields()['missing'][0], str(refused.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('path', ['start', 'restart', 'run-now', 'scheduled', 'validation'])
+async def test_a_refusal_for_one_who_cannot_see_the_connection_carries_no_id_and_nothing_of_the_row(
+    catalog, engines, stores, keyring, released, path
+):
+    """Cases 6 and 7 on every path: no connection id, and the node's whole needs from the .pipe, never what the row lacks."""
+    entry, text = await _refused_entry(path, _proxied(), keyring)
+
+    assert 'credentialId' not in entry and 'connection' not in entry
+    assert entry['scopes'] == FULL_NEEDS
+    assert text == (ANOTHER_PERSON if path == 'restart' else TEAM_HIDDEN)
