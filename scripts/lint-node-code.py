@@ -659,9 +659,16 @@ def mentions_credential(expr: ast.AST, tainted: Set[str]) -> bool:
 
 
 def assigned_names(target: ast.AST) -> Iterator[str]:
-    """Yield the plain names bound by an assignment target."""
+    """Yield the plain names bound by an assignment target.
+
+    A starred element binds its name like any other -- ``first, *rest = ...`` binds ``rest`` --
+    so it is unwrapped rather than skipped, which left that name invisible to every rule that
+    follows what an assignment binds.
+    """
     if isinstance(target, ast.Name):
         yield target.id
+    elif isinstance(target, ast.Starred):
+        yield from assigned_names(target.value)
     elif isinstance(target, (ast.Tuple, ast.List)):
         for elt in target.elts:
             yield from assigned_names(elt)
@@ -810,6 +817,45 @@ def taint_from(func: ast.AST, names: Set[str]) -> Set[str]:
             return tainted
 
 
+def own_expressions(stmt: ast.stmt) -> Iterator[ast.AST]:
+    """Yield the expression nodes that belong to ``stmt`` itself, not to statements inside it.
+
+    Iterative, and stopping at each nested statement, so walking a chain of several hundred
+    ``elif``s costs what its own tests cost rather than the square of the chain.
+    """
+    todo = [sub for sub in ast.iter_child_nodes(stmt) if not isinstance(sub, (ast.stmt, ast.excepthandler))]
+    while todo:
+        current = todo.pop()
+        yield current
+        todo.extend(sub for sub in ast.iter_child_nodes(current) if not isinstance(sub, (ast.stmt, ast.excepthandler)))
+
+
+def nested_writes(func: ast.AST) -> Set[str]:
+    """Every name a nested ``def``, ``lambda`` or class body of ``func`` binds, or declares nonlocal.
+
+    A nested body runs when something calls it, which can be after any line of the enclosing
+    function, so a name it writes cannot be said to hold a clean value at any particular line.
+    Those names are never untainted.
+    """
+    written: Set[str] = set()
+    for inner in ast.walk(func):
+        if inner is func or not isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        for sub in ast.walk(inner):
+            if isinstance(sub, (ast.Global, ast.Nonlocal)):
+                written.update(sub.names)
+            for target in write_targets(sub):
+                written.update(assigned_names(target))
+            if isinstance(sub, ast.NamedExpr):
+                written.update(assigned_names(sub.target))
+    return written
+
+
+def declared_names(func: ast.AST) -> Set[str]:
+    """The names ``func`` declares ``global`` or ``nonlocal``: another scope may write them."""
+    return {name for sub in ast.walk(func) if isinstance(sub, (ast.Global, ast.Nonlocal)) for name in sub.names}
+
+
 def taint_at(func: ast.AST, names: Set[str]) -> Dict[int, FrozenSet[str]]:
     """Which names are derived from ``names`` AT each node of ``func``, in execution order.
 
@@ -819,16 +865,37 @@ def taint_at(func: ast.AST, names: Set[str]) -> Dict[int, FrozenSet[str]]:
     ``cfg = self.config`` / ``cfg = 'public'`` / ``compiled(cfg)``, where nothing of the config
     reaches the call, and the only way to satisfy it is to use a second name.
 
-    This walks the statements in the order they run: an assignment taints its targets when its
-    value is tainted and UNTAINTS them when it is not, branches are joined by union, and a loop is
-    iterated until the set stops growing, so a name tainted on the second pass is tainted inside
-    the body on the first. Each node maps to the set in force where it is evaluated, and a
-    statement's own expressions see the set from BEFORE it runs.
+    This walks the statements in the order they run, and every node maps to the set in force where
+    it is evaluated; a statement's own expressions see the set from BEFORE it runs. An assignment
+    always taints its targets when its value reads a source. Branches join by union, and a loop is
+    iterated until the set stops growing, so a name tainted on a later pass is tainted inside the
+    body on the first.
 
-    What it does not do: follow a deferred body. The calls inside a nested ``def``, ``lambda`` or
-    class body are given the flow-insensitive set of the whole enclosing function, because that
-    body may run at any later point, by which time any assignment in the function may have
-    happened. That is never less taint than before this function existed.
+    **A name is untainted only where the flow is exact**, which is the rule the whole pass turns
+    on, because the cost of the two mistakes is not the same: reporting a clean call wastes an
+    author's time, and missing a dirty one lets a credential reach a process-wide cache. So an
+    assignment clears a name only when all of this holds, and otherwise taints without ever
+    clearing:
+
+    * it stands in the function's own body, or in an ``if`` / ``else`` under it -- never inside a
+      loop (``break`` and ``continue`` leave from the middle), a ``try`` or ``with`` body (an
+      exception leaves from the middle, and ``suppress`` carries on afterwards), or a comprehension;
+    * the target is a plain name, not a subscript, an attribute or a starred element;
+    * the name is not written by any nested ``def``, ``lambda`` or class body, which may run after
+      any line (see :func:`nested_writes`), and is not declared ``global`` or ``nonlocal`` here;
+    * the value is there to read: a bare ``key: str`` annotates and assigns nothing, so it leaves
+      the set alone, and ``del`` does not clear either, since a name that cannot be read is not a
+      name holding something clean.
+
+    Two more places the flow is not exact, and the taint is kept accordingly. The calls inside a
+    nested ``def``, ``lambda`` or class body are given the flow-INSENSITIVE set of the whole
+    enclosing function, since that body may run at any later point. A comprehension is given the
+    same, because a generator expression's body runs when it is consumed, which may be after the
+    lines that follow it.
+
+    Element-wise binding, where it applies, reads every element against the set from before the
+    statement: ``key, other = other, key`` swaps, and reading the second element against a set the
+    first had already changed would call the swapped-in name clean.
 
     Args:
         func: The function (or module) whose body to walk.
@@ -839,99 +906,183 @@ def taint_at(func: ast.AST, names: Set[str]) -> Dict[int, FrozenSet[str]]:
     """
     at: Dict[int, FrozenSet[str]] = {}
     deferred = frozenset(taint_from(func, names))
+    never_clean = nested_writes(func) | declared_names(func)
 
     def mark(node: ast.AST, tainted: FrozenSet[str], later: bool) -> None:
-        """Record ``tainted`` for ``node`` and everything under it, deferred bodies excepted."""
-        at[id(node)] = deferred if later else tainted
-        for sub in ast.iter_child_nodes(node):
-            mark(
-                sub,
-                tainted,
-                later or isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)),
-            )
+        """Record a set for ``node`` and the expressions under it, iteratively.
+
+        Iteratively because a node's depth is the source's: a file with one long chain of ``+``
+        nests as deeply as it has terms, and a walker that recursed would raise RecursionError and
+        take the whole file's findings down with it.
+
+        Statements under ``node`` are left alone, because the walker reaches each of them with its
+        own set. Marking a statement's whole subtree here and then marking the subtree again at
+        each level below made the work square in the nesting: a chain of 400 ``elif``s took two
+        seconds where the flow-insensitive pass took three hundredths.
+        """
+        todo = [(node, later)]
+        while todo:
+            current, defer = todo.pop()
+            at[id(current)] = deferred if defer else tainted
+            for sub in ast.iter_child_nodes(current):
+                if current is not node and isinstance(sub, (ast.stmt, ast.excepthandler)):
+                    continue
+                todo.append(
+                    (
+                        sub,
+                        defer
+                        or isinstance(
+                            sub,
+                            (
+                                ast.FunctionDef,
+                                ast.AsyncFunctionDef,
+                                ast.Lambda,
+                                ast.ClassDef,
+                                ast.ListComp,
+                                ast.SetComp,
+                                ast.DictComp,
+                                ast.GeneratorExp,
+                            ),
+                        ),
+                    )
+                )
+
+    def mark_own(stmt: ast.stmt, tainted: FrozenSet[str]) -> None:
+        """Record ``tainted`` for one statement's own expressions, not for the statements inside it."""
+        at[id(stmt)] = tainted
+        for sub in ast.iter_child_nodes(stmt):
+            if isinstance(sub, (ast.stmt, ast.excepthandler)):
+                continue
+            mark(sub, tainted, isinstance(sub, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)))
 
     def reads(expr: Optional[ast.AST], tainted: FrozenSet[str]) -> bool:
         """Whether ``expr`` reads a source or a name tainted here."""
         return expr is not None and mentions_names(expr, names, set(tainted))
 
-    def bind(targets: Iterable[ast.AST], value: Optional[ast.AST], tainted: FrozenSet[str]) -> FrozenSet[str]:
-        """Taint or untaint what ``targets`` bind, by whether ``value`` reads a source."""
+    def pairs(targets: List[ast.AST], value: Optional[ast.AST]) -> Optional[List[tuple]]:
+        """Element-wise pairs for ``a, b = x, y``, or None where the pairing is not one to one.
+
+        A starred name on either side takes an unknown number of elements, so nothing can be
+        paired: the whole value then applies to every name, which can only add taint.
+        """
+        if len(targets) != 1 or not isinstance(value, (ast.Tuple, ast.List)):
+            return None
+        target = targets[0]
+        if not isinstance(target, (ast.Tuple, ast.List)) or len(target.elts) != len(value.elts):
+            return None
+        if any(isinstance(e, ast.Starred) for e in list(target.elts) + list(value.elts)):
+            return None
+        return list(zip(target.elts, value.elts))
+
+    def bind(targets: List[ast.AST], value: Optional[ast.AST], tainted: FrozenSet[str], exact: bool) -> FrozenSet[str]:
+        """Taint what ``targets`` bind, and clear it only where the flow is exact."""
+        paired = pairs(targets, value)
+        if paired is not None:
+            after = set(tainted)
+            # every element read against the set from BEFORE the statement, so a swap swaps
+            for one, element in paired:
+                step = bind([one], element, tainted, exact)
+                for name in assigned_names(one):
+                    if name in step:
+                        after.add(name)
+                    else:
+                        after.discard(name)
+            return frozenset(after)
         after = set(tainted)
+        dirty = reads(value, tainted)
         for target in targets:
-            # a, b = creds.token, 'public' binds each name from its own element
-            if (
-                isinstance(target, (ast.Tuple, ast.List))
-                and isinstance(value, (ast.Tuple, ast.List))
-                and len(target.elts) == len(value.elts)
-            ):
-                for one, element in zip(target.elts, value.elts):
-                    after = set(bind([one], element, frozenset(after)))
-                continue
+            plain = isinstance(target, ast.Name)
             for name in assigned_names(target):
-                if reads(value, tainted):
+                if dirty:
                     after.add(name)
-                else:
+                elif exact and plain and name not in never_clean:
                     after.discard(name)
         return frozenset(after)
 
-    def block(body: List[ast.stmt], tainted: FrozenSet[str]) -> FrozenSet[str]:
+    def block(body: List[ast.stmt], tainted: FrozenSet[str], exact: bool) -> FrozenSet[str]:
         """Walk a straight run of statements, carrying the set forward."""
         for stmt in body:
-            tainted = statement(stmt, tainted)
+            tainted = statement(stmt, tainted, exact)
         return tainted
 
     def loop(stmt: ast.AST, tainted: FrozenSet[str]) -> FrozenSet[str]:
-        """Walk a loop until its set stops growing, so a later pass's taint is seen on the first."""
+        """Walk a loop until its set stops growing; nothing inside it clears a name.
+
+        ``break`` and ``continue`` leave from the middle, so the set at the statement after the
+        loop is not the set at the end of the body. Taking the fixed point of a body that only
+        adds taint covers every exit at once.
+        """
         current = tainted
         while True:
-            entry = bind([stmt.target], stmt.iter, current) if hasattr(stmt, 'iter') else current
-            grown = frozenset(set(current) | set(block(stmt.body, entry)))
+            entry = bind([stmt.target], stmt.iter, current, False) if hasattr(stmt, 'iter') else current
+            if hasattr(stmt, 'test'):
+                mark(stmt.test, entry, False)
+            grown = frozenset(set(current) | set(block(stmt.body, entry, False)))
             if grown == current:
-                return frozenset(set(current) | set(block(stmt.orelse, current)))
+                return frozenset(set(current) | set(block(stmt.orelse, current, False)))
             current = grown
 
-    def statement(stmt: ast.stmt, tainted: FrozenSet[str]) -> FrozenSet[str]:
+    def statement(stmt: ast.stmt, tainted: FrozenSet[str], exact: bool) -> FrozenSet[str]:
         """Record the set for one statement's own expressions, then what it leaves behind."""
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             mark(stmt, tainted, True)
             return tainted
-        mark(stmt, tainted, False)
-        if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-            return bind(stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target], stmt.value, tainted)
+        mark_own(stmt, tainted)
+        for sub in own_expressions(stmt):
+            # print(key := creds.token) binds key where it stands, and only ever adds taint
+            if isinstance(sub, ast.NamedExpr) and reads(sub.value, tainted):
+                tainted = frozenset(set(tainted) | set(assigned_names(sub.target)))
+        if isinstance(stmt, ast.Assign):
+            return bind(list(stmt.targets), stmt.value, tainted, exact)
+        if isinstance(stmt, ast.AnnAssign):
+            # key: str annotates and assigns nothing; the set is left exactly as it was
+            return bind([stmt.target], stmt.value, tainted, exact) if stmt.value is not None else tainted
         if isinstance(stmt, ast.AugAssign):
-            # x += secret taints x; x += 'public' leaves x as it was
-            return bind([stmt.target], stmt.value, tainted) if reads(stmt.value, tainted) else tainted
-        if isinstance(stmt, ast.Delete):
-            after = set(tainted)
-            for target in stmt.targets:
-                for name in assigned_names(target):
-                    after.discard(name)
-            return frozenset(after)
+            return bind([stmt.target], stmt.value, tainted, False)
         if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
             return loop(stmt, tainted)
         if isinstance(stmt, ast.If):
-            taken, otherwise = block(stmt.body, tainted), block(stmt.orelse, tainted)
+            taken = block(stmt.body, tainted, exact)
+            otherwise = block(stmt.orelse, tainted, exact)
             return frozenset(set(taken) | set(otherwise))
         if isinstance(stmt, (ast.With, ast.AsyncWith)):
             after = tainted
             for item in stmt.items:
                 if item.optional_vars is not None:
-                    after = bind([item.optional_vars], item.context_expr, after)
-            return block(stmt.body, after)
+                    after = bind([item.optional_vars], item.context_expr, after, False)
+            # the body may leave from the middle, and a suppressing with carries on afterwards
+            return block(stmt.body, after, False)
         if isinstance(stmt, ast.Try):
-            # A handler may run after any statement of the body, so every branch joins
-            body = block(stmt.body, tainted)
-            joined = set(body) | set(block(stmt.orelse, body))
+            # a handler may run after any statement of the body, so no branch of this clears
+            body = block(stmt.body, tainted, False)
+            joined = set(body) | set(block(stmt.orelse, body, False))
             for handler in stmt.handlers:
-                joined |= set(block(handler.body, frozenset(set(tainted) | set(body))))
-            return block(stmt.finalbody, frozenset(joined))
+                entry = set(tainted) | set(body)
+                if handler.type is not None:
+                    mark(handler.type, frozenset(entry), False)
+                at[id(handler)] = frozenset(entry)
+                # except Exception as err: err carries whatever the raising call was given
+                if handler.name and reads(handler.type, frozenset(entry)):
+                    entry.add(handler.name)
+                joined |= set(block(handler.body, frozenset(entry), False))
+            return block(stmt.finalbody, frozenset(joined), False)
         return tainted
 
     body = getattr(func, 'body', [])
-    if isinstance(func, ast.Lambda) or not isinstance(body, list):
-        mark(func, frozenset(), False)
-    else:
-        block(list(body), frozenset())
+    # A name another scope may write carries that scope's taint from the first line: a nested def
+    # that assigns it from a credential can be called before any line of this one is reached
+    start = frozenset(set(deferred) & never_clean)
+    try:
+        if isinstance(func, ast.Lambda) or not isinstance(body, list):
+            mark(func, start, False)
+        else:
+            block(list(body), start, True)
+    except RecursionError:
+        # Source nested past the interpreter's limit -- a chain of several hundred elifs. Every
+        # node takes the flow-insensitive set, which is what the rules had before this pass: the
+        # answer is less precise and never less safe, and no finding is lost without a word.
+        at.clear()
+        mark(func, deferred, True)
     at.setdefault(id(func), frozenset())
     return at
 

@@ -452,6 +452,285 @@ def test_a_credential_in_one_element_of_an_unpacking_taints_only_its_own_name(tm
     assert rules(node) == []
 
 
+# =============================================================================
+# Where the flow cannot be followed exactly, the taint is kept.
+#
+# Each of these is a shape a flow-sensitive walker can talk itself out of, and
+# every one of them was silent on the first version of the pass. The rule they
+# share: reporting a clean call wastes an author's time, and missing a dirty one
+# lets a credential reach a process-wide cache, so the two mistakes are not
+# traded evenly.
+# =============================================================================
+
+
+def taint_case(tmp_path, body: str) -> list:
+    """Lint one function against a memoised helper, and return the rules reported."""
+    return rules(
+        write_node(
+            tmp_path,
+            {
+                'client.py': """
+                import functools
+
+                @functools.cache
+                def compiled(value):
+                    return value
+
+                """
+                + body
+            },
+        )
+    )
+
+
+def test_a_comprehension_variable_carries_what_it_iterates(tmp_path):
+    """A comprehension binds its own name, and a generator's body runs when it is consumed."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            return [compiled(t) for t in creds.fields.values()]
+        """,
+    ) == ['module-cache']
+
+
+def test_a_generator_built_before_the_taint_is_consumed_after_it(tmp_path):
+    """The generator is built on a clean name and consumed after the name is given a credential."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = 'public'
+            gen = (compiled(key) for _ in range(1))
+            key = creds.fields['pat']
+            return list(gen)
+        """,
+    ) == ['module-cache']
+
+
+def test_a_swap_moves_the_taint_rather_than_dropping_it(tmp_path):
+    """``key, other = other, key`` reads both elements against the set from before the line."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = creds.fields['pat']
+            key, other = 'public', key
+            return compiled(other)
+        """,
+    ) == ['module-cache']
+
+
+def test_a_starred_target_is_a_name_like_any_other(tmp_path):
+    """``first, *rest = ...`` binds ``rest``, which was invisible to everything reading targets."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            first, *rest = creds.fields.values()
+            return compiled(tuple(rest))
+        """,
+    ) == ['module-cache']
+
+
+def test_a_bare_annotation_assigns_nothing_and_clears_nothing(tmp_path):
+    """``key: str`` is an annotation: it leaves the set exactly as it was."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = creds.fields['pat']
+            key: str
+            return compiled(key)
+        """,
+    ) == ['module-cache']
+
+
+def test_a_break_leaves_the_loop_from_the_middle(tmp_path):
+    """The set after a loop is not the set at the end of its body: ``break`` leaves before the tidy-up."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds, xs):
+            key = 'public'
+            for x in xs:
+                key = creds.fields['pat']
+                if x:
+                    break
+                key = 'public'
+            return compiled(key)
+        """,
+    ) == ['module-cache']
+
+
+def test_a_continue_leaves_the_body_from_the_middle(tmp_path):
+    """Same for ``continue``: the next pass starts with what the jump carried."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds, xs):
+            key = 'public'
+            for x in xs:
+                compiled(key)
+                key = creds.fields['pat']
+                if x:
+                    continue
+                key = 'public'
+        """,
+    ) == ['module-cache']
+
+
+def test_a_try_body_can_leave_before_its_tidy_up(tmp_path):
+    """An exception leaves the body from the middle, so the handler sees the untidied name."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = 'public'
+            try:
+                key = creds.fields['pat']
+                risky()
+                key = 'public'
+            except Exception:
+                return compiled(key)
+        """,
+    ) == ['module-cache']
+
+
+def test_a_finally_runs_whatever_the_body_did(tmp_path):
+    """``finally`` runs on the way out, including out of the middle of the body."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = 'public'
+            try:
+                key = creds.fields['pat']
+                risky()
+                key = 'public'
+            finally:
+                compiled(key)
+        """,
+    ) == ['module-cache']
+
+
+def test_a_suppressing_with_carries_on_after_its_body_leaves(tmp_path):
+    """``with suppress(...)`` swallows the exception, so the line after it sees the untidied name."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = 'public'
+            with suppress(Exception):
+                key = creds.fields['pat']
+                risky()
+                key = 'public'
+            return compiled(key)
+        """,
+    ) == ['module-cache']
+
+
+def test_a_name_a_nested_function_writes_is_never_clean(tmp_path):
+    """A nested ``def`` runs when something calls it, so no line of the outer one holds it clean."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = 'public'
+
+            def setk():
+                nonlocal key
+                key = creds.fields['pat']
+
+            setk()
+            return compiled(key)
+        """,
+    ) == ['module-cache']
+
+
+def test_a_loop_test_is_read_with_what_the_body_leaves(tmp_path):
+    """``while compiled(key)`` runs again after the body, so its test sees the body's taint."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = 'public'
+            while compiled(key):
+                key = creds.fields['pat']
+        """,
+    ) == ['module-cache']
+
+
+def test_a_walrus_binds_where_it_stands(tmp_path):
+    """``print(key := creds.token)`` taints ``key`` from that point, after a clean assignment."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = creds.fields['pat']
+            key = 'public'
+            print(key := creds.fields['pat'])
+            return compiled(key)
+        """,
+    ) == ['module-cache']
+
+
+# =============================================================================
+# Shapes the flow-insensitive walker missed, which this one reads.
+# =============================================================================
+
+
+def test_an_augmented_assignment_adds_a_credential_to_a_clean_name(tmp_path):
+    """``key += creds.token`` makes ``key`` carry it, whatever it held before."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = 'public'
+            key += creds.fields['pat']
+            return compiled(key)
+        """,
+    ) == ['module-cache']
+
+
+def test_a_walrus_in_a_test_is_a_credential_in_the_branch(tmp_path):
+    """``if (key := creds.token):`` binds a credential for the body below it."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            if (key := creds.fields['pat']):
+                return compiled(key)
+        """,
+    ) == ['module-cache']
+
+
+def test_a_with_target_carries_what_the_context_was_given(tmp_path):
+    """``with opened(creds.token) as key:`` binds ``key`` from a credential."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            with opened(creds.fields['pat']) as key:
+                return compiled(key)
+        """,
+    ) == ['module-cache']
+
+
+def test_the_async_forms_are_read_like_the_others(tmp_path):
+    """``async with`` and ``async for`` bind names the same way, and were read by neither pass."""
+    assert taint_case(
+        tmp_path,
+        """
+        async def label(creds):
+            async with opened(creds.fields['pat']) as key:
+                compiled(key)
+            async for t in creds.fields.values():
+                compiled(t)
+        """,
+    ) == ['module-cache', 'module-cache']
+
+
 def test_a_per_caller_store_for_the_same_patterns_is_not_refused(tmp_path):
     """The fix the rule asks for: the store belongs to one control and goes when it ends."""
     node = write_node(
