@@ -11,13 +11,15 @@ the log. That text can name a masked key and a URL with a token in its query,
 so the node runs it through ``sanitize_provider_message`` first, and its
 warnings do the same with whatever error reaches them. These tests answer the
 node's real request with a 403 the openai SDK raises as it does for the API,
-and read the error, then drive a warning with an error built as the SDK builds it.
+and read the error and its whole traceback, then drive the warnings of both
+lanes with an error built as the SDK builds it.
 """
 
 import importlib
 import importlib.util
 import json
 import sys
+import traceback
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,8 +75,20 @@ def _package(monkeypatch):
     return package
 
 
-def test_a_provider_error_reaches_the_caller_sanitized(monkeypatch):
-    """The 403's own words reach the error, with no masked key, URL or token in them."""
+def _traceback(error):
+    """The whole traceback a renderer would print for ``error``, its chained errors included."""
+    return ''.join(traceback.format_exception(type(error), error, error.__traceback__))
+
+
+def _sdk_error():
+    """The error the openai SDK raises for the 403 answer."""
+    request = httpx.Request('POST', 'https://api.openai.com/v1/chat/completions')
+    response = httpx.Response(403, request=request, json=REFUSAL)
+    return openai.PermissionDeniedError(f'Error code: 403 - {REFUSAL}', response=response, body=REFUSAL)
+
+
+def _refused_call(monkeypatch):
+    """The error the node raises when the API answers its request with the 403."""
     real = openai.DefaultHttpxClient
 
     def refuse(request):
@@ -106,11 +120,24 @@ def test_a_provider_error_reaches_the_caller_sanitized(monkeypatch):
                 chat.chat(question)
     finally:
         glb.endGlobal()
+    return raised.value
 
-    said = str(raised.value)
+
+def test_a_provider_error_reaches_the_caller_sanitized(monkeypatch):
+    """The 403's own words reach the error, with no masked key, URL or token in them."""
+    said = str(_refused_call(monkeypatch))
+
     # The fallback sentence, carrying the provider's own words: no fixed sentence took this one
     assert said.startswith('OpenAI error: ') and 'may not use this model' in said, said
     assert _shown(said) == [], said
+
+
+def test_a_provider_error_is_raised_unchained_so_no_traceback_shows_the_raw_one(monkeypatch):
+    """The SDK's raw error is not the node error's cause or context: its traceback names no key, URL or token."""
+    error = _refused_call(monkeypatch)
+
+    assert error.__cause__ is None and error.__suppress_context__ is True
+    assert _shown(_traceback(error)) == [], _traceback(error)
 
 
 def test_a_warning_shows_the_error_sanitized(monkeypatch):
@@ -121,9 +148,7 @@ def test_a_warning_shows_the_error_sanitized(monkeypatch):
     monkeypatch.setattr(module, 'warning', lambda message, *a, **kw: warned.append(str(message)))
 
     # The error as the SDK raises it for a 403 answer
-    request = httpx.Request('POST', 'https://api.openai.com/v1/chat/completions')
-    response = httpx.Response(403, request=request, json=REFUSAL)
-    error = openai.PermissionDeniedError(f'Error code: 403 - {REFUSAL}', response=response, body=REFUSAL)
+    error = _sdk_error()
 
     def fail(question):
         """The node's question failing with the SDK's error."""
@@ -142,5 +167,39 @@ def test_a_warning_shows_the_error_sanitized(monkeypatch):
     node.writeDocuments([Doc(type='Image', page_content='AAAA')])
 
     assert written == [], 'a failed document wrote an answer'
+    assert len(warned) == 1 and 'may not use this model' in warned[0], warned
+    assert _shown(warned[0]) == [], warned[0]
+
+
+def test_an_image_lane_warning_shows_the_error_sanitized(monkeypatch):
+    """A failed frame on the image lane warns with the error's words, with no masked key, URL or token in them."""
+    package = _package(monkeypatch)
+    module = importlib.import_module(f'{package}.IInstance')
+    warned: list[str] = []
+    monkeypatch.setattr(module, 'warning', lambda message, *a, **kw: warned.append(str(message)))
+
+    # The error as the SDK raises it for a 403 answer
+    error = _sdk_error()
+
+    def fail(question):
+        """The node's question failing with the SDK's error."""
+        raise error
+
+    node_class = type(
+        'Node',
+        (module.IInstance,),
+        {'settings': SimpleNamespace(prompt='What is in this image?'), 'preventDefault': lambda self: None},
+    )
+    node = node_class.__new__(node_class)
+    written = []
+    node.instance = SimpleNamespace(writeText=written.append)
+    node._question = fail
+
+    # One whole frame: its begin, its bytes, its end, where the node asks its question
+    node.writeImage(module.AVI_ACTION.BEGIN, 'image/png', b'')
+    node.writeImage(module.AVI_ACTION.WRITE, 'image/png', b'\x89PNG')
+    node.writeImage(module.AVI_ACTION.END, 'image/png', b'')
+
+    assert written == [], 'a failed frame wrote an answer'
     assert len(warned) == 1 and 'may not use this model' in warned[0], warned
     assert _shown(warned[0]) == [], warned[0]

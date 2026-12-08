@@ -18,7 +18,7 @@ import threading
 import pytest
 import requests
 
-from ._fake_github import FakeGitHub, app, app_config, claims, dispatch, real_node, response
+from ._fake_github import FakeGitHub, app, app_config, claims, dispatch, install, real_node, response
 
 SENTINEL_PAT = 'ghp_sentinel_node_pat_2592pr3'
 SENTINEL_MAP_PAT = 'ghp_sentinel_map_pat_2592pr3'
@@ -34,7 +34,7 @@ NO_REQUEST_FAILURE = {
 @pytest.fixture
 def github(monkeypatch):
     fake = FakeGitHub()
-    monkeypatch.setattr(requests, 'request', fake)
+    install(monkeypatch, fake)
     return fake
 
 
@@ -953,7 +953,7 @@ def test_a_transport_failure_in_a_legacy_call_never_quotes_the_header(monkeypatc
     def prepare(method, url, headers=None, **kwargs):
         return requests.Request(method, url, headers=headers).prepare()
 
-    monkeypatch.setattr(requests, 'request', prepare)
+    install(monkeypatch, prepare)
     from ._stubs import scoped_stubs
 
     with scoped_stubs():

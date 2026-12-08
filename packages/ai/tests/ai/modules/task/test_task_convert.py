@@ -2972,6 +2972,7 @@ def test_the_well_formed_check_reads_door_scope_rules_against_the_schema():
 _NODE_FILES = {
     'rocketride_sql': 'rocketride_sql/services.json',
     'rocketride_graph': 'rocketride_graph/services.json',
+    'db_arango': 'graph_arango/services.json',
 }
 
 
@@ -3042,7 +3043,7 @@ def test_the_develop_transaction_keys_are_dropped_with_a_warning_and_the_pipe_lo
 
 
 #: The nodes whose legacy.clamped names max_execute_rows.
-_CLAMPED_NODES = [*_SQL_NODES, 'rocketride_graph']
+_CLAMPED_NODES = [*_SQL_NODES, 'rocketride_graph', 'db_arango']
 
 
 @tree

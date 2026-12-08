@@ -68,6 +68,66 @@ def rules(node: Path) -> list:
     return [f.rule for f in LINT.lint_node(node)]
 
 
+#: A memoised function for the fixtures that need one; a credential reaching it is a finding.
+_MEMOISED = """
+import functools
+
+
+@functools.cache
+def compiled(value):
+    return value
+"""
+
+
+def test_a_file_the_reader_refuses_is_one_finding_and_the_others_keep_theirs(tmp_path):
+    """A byte no decoder accepts is this file's finding, and the other files keep their own.
+
+    The second file holds a real finding on purpose: a node where nothing else reports would not
+    show that the others are still read, which is the half of this that matters.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'fine.py': "def ok(creds):\n    return creds.fields['pat']\n",
+            'holds_one.py': _MEMOISED + "\n\ndef label(creds):\n    return compiled(creds.fields['pat'])\n",
+        },
+    )
+    (node / 'broken.py').write_bytes(b"x = '\xff\xfe not valid utf-8'\n")
+    assert sorted(f'{Path(f.path).name}: {f.rule}' for f in LINT.lint_node(node)) == [
+        'broken.py: unreadable',
+        'holds_one.py: module-cache',
+    ]
+
+
+def test_a_rule_that_gives_up_does_not_take_the_run_with_it(tmp_path):
+    """A file the interpreter cannot walk is named, and nothing else loses its findings.
+
+    A chain of several hundred ``elif``s raises ``RecursionError`` out of a rule that has nothing
+    to do with it. That ended the whole run, so one file's accident read as every other file being
+    clean -- here the credential in ``other.py`` would have gone unreported. The file that cannot
+    be read is named as a finding of its own, the run carries on, and that file keeps what the
+    rules which ran before the failure had already found: it holds a credential either way, and a
+    rule giving up is not a reason to stop saying so.
+    """
+    chain = ['def label(creds, n):', "    key = creds.fields['pat']", '    answer = compiled(key)']
+    chain += ['    if n == 0:', '        pass']
+    chain += [line for i in range(1, 900) for line in (f'    elif n == {i}:', '        pass')]
+    chain += ['    return answer']
+    node = write_node(
+        tmp_path,
+        {
+            'deep.py': _MEMOISED + '\n' + '\n'.join(chain) + '\n',
+            'other.py': _MEMOISED + "\n\ndef other(creds):\n    key = creds.fields['pat']\n    return compiled(key)\n",
+        },
+    )
+    # deep.py twice: the credential it really does hold, and the note that it could not be finished
+    assert sorted(f'{Path(f.path).name}: {f.rule}' for f in LINT.lint_node(node)) == [
+        'deep.py: module-cache',
+        'deep.py: unreadable',
+        'other.py: module-cache',
+    ]
+
+
 # =============================================================================
 # The plan's two named fixtures
 # =============================================================================
@@ -424,6 +484,422 @@ def test_a_client_built_with_both_is_not_reported(tmp_path):
         },
     )
     assert rules(node) == []
+
+
+def test_a_requests_call_with_no_session_is_refused(tmp_path):
+    """``requests.request`` builds a session for the one call and throws it away.
+
+    That session reads the environment and takes the default cookie policy, and there is nowhere
+    to set either rule on it, so the call itself is the finding. Every spelling counts, including
+    the verb helpers and a verb imported by name.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'direct.py': """
+                import requests
+
+                def send(token):
+                    return requests.request('GET', 'https://api.example/v1', headers={'authorization': token})
+            """,
+            'verb.py': """
+                import requests
+
+                def fetch():
+                    return requests.get('https://api.example/v1')
+            """,
+            'imported.py': """
+                from requests import post
+
+                def send(body):
+                    return post('https://api.example/v1', json=body)
+            """,
+        },
+    )
+    assert rules(node) == ['http-client', 'http-client', 'http-client']
+
+
+def test_a_call_on_the_nodes_own_object_is_not_a_sessionless_request(tmp_path):
+    """``self.get(...)`` and a local ``get`` of the node's own are not the library's."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import requests
+
+                from ai.common.utils import no_cookie_session
+
+                def get(url):
+                    return url
+
+                class Client:
+                    def __init__(self):
+                        self.session = no_cookie_session()
+
+                    def request(self, path):
+                        return self.session.request('GET', path)
+
+                    def fetch(self, path):
+                        return get(path), self.request(path)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_the_lower_case_session_factory_is_a_session_too(tmp_path):
+    """``requests.session()`` returns the same class ``requests.Session()`` does.
+
+    A rule that read only the capital would be answered by six characters, so both spellings are
+    read -- the attribute on the module, and the name imported from it.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'factory.py': """
+                import requests
+
+                def build():
+                    return requests.session()
+            """,
+            'imported.py': """
+                from requests import session
+
+                def build():
+                    return session()
+            """,
+        },
+    )
+    assert rules(node) == ['http-client', 'http-client']
+
+
+def test_a_name_of_the_nodes_own_is_not_the_librarys(tmp_path):
+    """A parameter, a ``def`` or an assignment shadows an import, and the shadow is what runs.
+
+    ``from requests import get`` beside ``def fetch(get, url)`` means the caller's callback, not a
+    network call. Reporting it would fail valid code and make the rule something to work around.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'parameter.py': """
+                from requests import get
+
+                def fetch(get, url):
+                    return get(url)
+            """,
+            'definition.py': """
+                from requests import get
+
+                def get(url):
+                    return url
+
+                def fetch(url):
+                    return get(url)
+            """,
+            'assignment.py': """
+                from requests import post
+
+                def fetch(url):
+                    post = str
+                    return post(url)
+            """,
+            'loop_target.py': """
+                from requests import get
+
+                def fetch(handlers, url):
+                    for get in handlers:
+                        return get(url)
+            """,
+            'with_target.py': """
+                from requests import get
+
+                def fetch(opened, url):
+                    with opened as get:
+                        return get(url)
+            """,
+            'class_name.py': """
+                from requests import get
+
+                class get:
+                    pass
+
+                def fetch(url):
+                    return get()
+            """,
+        },
+    )
+    assert rules(node) == []
+
+
+def test_an_import_guard_does_not_silence_the_module(tmp_path):
+    """``except ImportError: requests = None`` is a guard, not a statement about the library.
+
+    Bindings are read last-wins in source order and a handler's body comes last, so that one line
+    used to say "this file's ``requests`` is not the library" and every call in the file went
+    unreported. The module's own name survives any later binding of it. The same applies to a name
+    rebound from its own value: ``session = session()`` calls the imported one first.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'guarded.py': """
+                try:
+                    import requests
+                except ImportError:
+                    requests = None
+
+                def send():
+                    return requests.get('https://api.example/v1')
+
+                def build():
+                    return requests.Session()
+            """,
+            'rebound.py': """
+                from requests import session
+
+                session = session()
+            """,
+        },
+    )
+    # the verb, the session constructor, and the rebound factory call
+    assert rules(node) == ['http-client', 'http-client', 'http-client']
+
+
+def test_a_class_named_after_what_it_extends_is_still_a_subclass(tmp_path):
+    """``class Session(Session)`` extends the imported one, and binding the word first hid that.
+
+    The class's own name was bound before its bases were resolved, so the base lookup found the
+    class being defined rather than the import it was named after, and the constructor below went
+    unreported. The bases are resolved first now.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                from requests import Session
+
+                class Session(Session):
+                    pass
+
+                def build():
+                    return Session()
+            """
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
+def test_a_binding_does_not_shadow_the_name_its_own_value_reads(tmp_path):
+    """``Client = Client()`` calls the imported one and then rebinds the word to the result.
+
+    A binding shadows an import for the lines after it, but not for its own right-hand side --
+    which is where the call is. A class body holding ``Client = Client()`` builds the library's
+    client, and so does ``session = session()`` at module level.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'in_a_class.py': """
+                from httpx import Client
+
+                class Provider:
+                    Client = Client()
+            """,
+            'at_module_level.py': """
+                from requests import session
+
+                session = session()
+            """,
+        },
+    )
+    # the httpx client's two rules, and the requests session once
+    assert rules(node) == ['http-client', 'http-client', 'http-client']
+
+
+def test_the_librarys_submodules_carry_its_api_too(tmp_path):
+    """``requests.api.get`` and ``requests.sessions.Session`` are the library's, by another road.
+
+    The receiver has to be the module's API: a chain of names rooted at it. Requiring a bare name
+    dropped these; reading only the left-most name made a dictionary lookup a network call.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'api.py': """
+                import requests
+
+                def send():
+                    return requests.api.get('https://api.example/v1')
+            """,
+            'sessions.py': """
+                import requests
+
+                def build():
+                    return requests.sessions.Session()
+            """,
+            'factory.py': """
+                import requests
+
+                def build():
+                    return requests.sessions.session()
+            """,
+            'not_the_api.py': """
+                import requests
+
+                def peek():
+                    return requests.__dict__.get('Session')
+
+                def send():
+                    return requests.Session().get('https://api.example/v1')
+            """,
+        },
+    )
+    # three from the submodule forms, and exactly one from not_the_api.py: the constructor
+    assert rules(node) == ['http-client', 'http-client', 'http-client', 'http-client']
+
+
+def test_only_the_module_itself_carries_the_librarys_verbs(tmp_path):
+    """The receiver has to BE ``requests``, not merely a chain that starts with it.
+
+    ``requests.__dict__.get('Session')`` is a dictionary lookup, and
+    ``requests.Session().get(...)`` is a method on a session the node did build -- which is the
+    right thing to do, and already answered by the finding on the constructor. Reading the
+    left-most name instead of the receiver made both of them network calls.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'lookup.py': """
+                import requests
+
+                def peek():
+                    return requests.__dict__.get('Session')
+            """,
+            'method.py': """
+                import requests
+
+                def send():
+                    return requests.Session().get('https://api.example/v1')
+            """,
+        },
+    )
+    # Only the session constructor in method.py; the lookup is not a call to the library at all
+    assert rules(node) == ['http-client']
+
+
+def test_a_subclass_of_a_requests_session_is_still_a_session(tmp_path):
+    """A node's own subclass builds a session, so it takes the session rule like any other."""
+    node = write_node(
+        tmp_path,
+        {
+            'named.py': """
+                from requests import Session
+
+                class Ours(Session):
+                    pass
+
+                def build():
+                    return Ours()
+            """,
+            'dotted.py': """
+                import requests
+
+                class Theirs(requests.Session):
+                    pass
+
+                def build():
+                    return Theirs()
+            """,
+        },
+    )
+    assert rules(node) == ['http-client', 'http-client']
+
+
+def test_a_client_inside_a_try_is_reported_once(tmp_path):
+    """One client is one finding, wherever it stands.
+
+    The walker reads each statement and then read that statement's whole subtree, while the helper
+    that hands it statements already yields the ones inside an ``if``, ``try``, ``with`` or ``for``.
+    So a client built inside any of those was reported twice. It did not show when the rule landed
+    in #3951 because every client in the catalog then stood at a function's top level -- it showed
+    on the first node whose client does not, which is the node this change is about.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                def build():
+                    try:
+                        return httpx.Client()
+                    except Exception:
+                        return None
+            """
+        },
+    )
+    # trust_env and the cookie store, once each
+    assert rules(node) == ['http-client', 'http-client']
+
+
+def test_a_client_built_in_a_definitions_own_header_is_read(tmp_path):
+    """A decorator, a default, an annotation or a base runs where the definition stands.
+
+    Two cases with two causes. A definition at a function's top level was never read: the walker
+    recursed straight into the body. One inside an ``if`` or ``try`` was read only by accident of
+    the wide walk that also caused the double report -- so narrowing that walk takes the accident
+    away, and the header is read deliberately instead.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'top_level.py': """
+                import httpx
+
+                @deco(httpx.Client())
+                def inner():
+                    pass
+            """,
+            'inside_an_if.py': """
+                import httpx
+
+                def build(h):
+                    if h:
+                        @deco(httpx.Client())
+                        def inner():
+                            pass
+
+                        return inner
+            """,
+        },
+    )
+    # trust_env and the cookie store, once each, for each of the two clients
+    assert rules(node) == ['http-client', 'http-client', 'http-client', 'http-client']
+
+
+def test_a_client_built_in_an_except_clause_is_read(tmp_path):
+    """A handler's type belongs to the handler, so nothing else reaches it.
+
+    Narrowing each statement to its own expressions, which is what stops the double report, leaves
+    ``except errors.get(httpx.Client()):`` unvisited unless the handler is read as well: the type
+    is not an expression of the ``Try``, and it is not in the handler's body either.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                def build(errors):
+                    try:
+                        pass
+                    except errors.get(httpx.Client()):
+                        pass
+            """
+        },
+    )
+    assert rules(node) == ['http-client', 'http-client']
 
 
 def test_a_requests_session_built_directly_is_refused(tmp_path):

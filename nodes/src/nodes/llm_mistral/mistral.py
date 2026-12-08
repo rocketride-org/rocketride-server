@@ -42,6 +42,7 @@ depends(requirements)
 from typing import Any, Dict, Tuple
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.egress_chat import sanitize_provider_message
 from ai.common.utils import close_async_client, no_cookies
 from ai.common.llm_adapter import report_llm_tokens
 from ai.common.validation import validate_prompt
@@ -114,7 +115,9 @@ class Chat(ChatBase):
             self._client.sdk_configuration.telemetry = False
         except Exception as e:
             self._close_http_clients()
-            raise ValueError(f'Failed to initialize Mistral AI client: {str(e)}')
+            # The SDK's text, sanitized: it is shown to the caller and logged. Not chained,
+            # so no traceback shows the SDK's raw error
+            raise ValueError(f'Failed to initialize Mistral AI client: {sanitize_provider_message(str(e))}') from None
 
     def close(self) -> None:
         """Close the Mistral client the chat opened, and the HTTP clients it sends through."""

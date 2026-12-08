@@ -14,6 +14,7 @@ import pytest
 import requests
 
 from ._stubs import call_options, scoped_stubs
+from ._fake_github import install
 
 
 TOKEN = 'sentinel-private-token-2592'
@@ -49,6 +50,7 @@ def node(monkeypatch):
             private_key_pem='',
             get_token=Mock(return_value=TOKEN),
             redactor=github_client.Redactor(),
+            session=github_client.no_cookie_session(),
         )
         # The options are the call's settings
         inst._call_options = call_options(github_client, default_repo='owner/repo', read_only=True)
@@ -59,7 +61,7 @@ def node(monkeypatch):
         )
         inst.IGlobal.secrets = lambda: (inst.IGlobal.token, inst.IGlobal.private_key_pem)
         request = Mock()
-        monkeypatch.setattr(github_client.requests, 'request', request)
+        install(monkeypatch, request)
         # Fail fast instead of sleeping for real; rate-limit tests patch sleep themselves.
         monkeypatch.setattr(github_client.time, 'sleep', Mock(side_effect=AssertionError('unexpected real sleep')))
         yield inst, request, github_client

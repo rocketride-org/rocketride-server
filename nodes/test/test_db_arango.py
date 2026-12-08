@@ -638,6 +638,16 @@ class TestBeginGlobalResolution:
         with pytest.raises(ConfigError):
             ig.config[key]
 
+    def test_a_call_cannot_raise_the_row_cap_past_25000(self):
+        """The row cap is capped at 25,000, as on the other graph nodes: a call's value past it is refused, not honoured."""
+        from rocketlib.config import ConfigError
+
+        from .framework.controls import resolved_config
+
+        assert resolved_config('db_arango').overlay({'max_execute_rows': 25000})['max_execute_rows'] == 25000
+        with pytest.raises(ConfigError, match='max_execute_rows'):
+            resolved_config('db_arango').overlay({'max_execute_rows': 25001})
+
     def test_the_execute_gate_is_the_controls_config(self, monkeypatch):
         """The control's config holds allow_execute (it is no longer a param it refuses), and a call cannot send it."""
         from rocketlib.config import ConfigError
