@@ -619,6 +619,28 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
 
         if (slot->retired) continue;
 
+        // A RELEASED SLOT IS NOT JOINED. The server releases a control's
+        // slots when its configuration changed, and a release can only MARK
+        // one a binding still holds (releaseGlobals, GlobalSlot::released):
+        // it is retired by whichever binding lets go of it last. Until then
+        // the slot was still this key's entry in the map, so a claim arriving
+        // in that window joined it and ran on the configuration the slot was
+        // built from - the connection as it was BEFORE the change.
+        //
+        // So the released slot stops being the entry, while staying alive for
+        // the bindings that hold it: erase it (if it is still the entry) and
+        // go round again, which creates a fresh slot under the same key. The
+        // released one ends exactly as before, by its last binding's release.
+        // The erase is what makes this terminate - a bare `continue` would
+        // find the same entry for ever (R576)
+        if (slot->released.load()) {
+            std::lock_guard<std::mutex> guard(m_slotsLock);
+            if (auto it = m_slots.find(key);
+                it != m_slots.end() && it->second == slot)
+                m_slots.erase(it);
+            continue;
+        }
+
         // Step 3: the first touch builds it
         if (!slot->built) {
             // The configuration this slot is built from is the one THIS
@@ -798,17 +820,31 @@ void IPythonGlobalBase::sweepIdle(Clock::time_point before) noexcept {
 ///		The control whose slots are released - EVERY caller's - never the
 ///		default slot
 //-------------------------------------------------------------------------
-void IPythonGlobalBase::releaseKey(const Text &controlId) noexcept {
-    // Step 1: every slot of this control on this node, plus the
-    // configuration it last sent. The control sorts FIRST in the key, so its
-    // slots are a contiguous range: one walk from its first key, with no
-    // scan of other controls' slots and no second index to keep in step
+void IPythonGlobalBase::releaseKey(const Text &controlId,
+                                   const Text &globalKey) noexcept {
+    // Step 1: the slots of this control on this node. The control sorts
+    // FIRST in the key, so its slots are a contiguous range: one walk from
+    // its first key, with no scan of other controls' slots and no second
+    // index to keep in step.
+    //
+    // ONE CONFIGURATION, WHEN THE SERVER NAMES IT. A release that follows a
+    // configuration change carries the fingerprint it is retiring (the
+    // server's `globalKey`), and only slots built from THAT configuration
+    // are released: a caller whose configuration did not change keeps its
+    // IGlobal instead of paying for a rebuild, which is what every
+    // fingerprint of the control going at once used to cost. A release with
+    // no globalKey still means every slot of the control - a control leaving
+    // the registry and a dropped hold send none, and an older server sends
+    // none at all (R578)
     std::vector<SlotPtr> slots;
     _block() {
         std::lock_guard<std::mutex> guard(m_slotsLock);
         for (auto it = m_slots.lower_bound(SlotKey{controlId, {}, {}});
-             it != m_slots.end() && it->first.controlId == controlId; ++it)
+             it != m_slots.end() && it->first.controlId == controlId; ++it) {
+            if (!globalKey.empty() && it->first.fingerprint != globalKey)
+                continue;
             slots.push_back(it->second);
+        }
     }
     if (slots.empty()) return;
 
@@ -980,17 +1016,22 @@ void IPythonGlobalBase::sweepIdleGlobals(std::chrono::seconds idle) noexcept {
 ///		sweep's, so a release never races the sweep, a build or a global's
 ///		destructor
 //-------------------------------------------------------------------------
-void IPythonGlobalBase::releaseGlobals(const Text &controlId) noexcept {
+void IPythonGlobalBase::releaseGlobals(const Text &controlId,
+                                       const Text &globalKey) noexcept {
     // Step 1: the default slot belongs to the task, never to a control
     if (controlId.empty()) return;
 
     // Step 2: release the control's slots on every node global, each pinned
     // while it is visited
-    forEachGlobal([&controlId](IPythonGlobalBase &node) {
-        node.releaseKey(controlId);
+    forEachGlobal([&controlId, &globalKey](IPythonGlobalBase &node) {
+        node.releaseKey(controlId, globalKey);
     });
 
-    LOG(Python, "Released the IGlobals of the control", controlId);
+    if (globalKey.empty())
+        LOG(Python, "Released the IGlobals of the control", controlId);
+    else
+        LOG(Python, "Released the IGlobals of the control", controlId,
+            "built from the configuration", globalKey);
 }
 
 //-------------------------------------------------------------------------

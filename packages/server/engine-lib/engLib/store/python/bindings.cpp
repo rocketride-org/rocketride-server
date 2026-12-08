@@ -962,15 +962,23 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		does nothing; the empty control (the default slot) is never
     ///		released.
     ///------------------------------------------------------------
-    engLib.PYBIND_FUNCTION(releaseGlobals, [](py::str &controlId) {
+    engLib.PYBIND_FUNCTION(releaseGlobals, [](py::str &controlId,
+                                              py::str &globalKey) {
         // The control as the slots are keyed, read while the GIL is held
         const Text key = controlId.cast<std::string>();
+
+        // WHICH CONFIGURATION, or every one of them. The server names the
+        // fingerprint it is retiring on a release that follows a
+        // configuration change; the other releases, and an older server,
+        // name none, and then every slot of the control goes as before
+        // (R578)
+        const Text fingerprint = globalKey.cast<std::string>();
 
         // The slot locks are taken with the GIL released, as the sweep
         // thread takes them: a node's endGlobal and a binding waiting on
         // the slot both need the interpreter meanwhile
         engine::python::UnlockPython unlock;
-        IPythonGlobalBase::releaseGlobals(key);
+        IPythonGlobalBase::releaseGlobals(key, fingerprint);
     });
 
     //-------------------------------------------------------------

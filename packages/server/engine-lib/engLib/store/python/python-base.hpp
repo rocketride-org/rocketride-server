@@ -510,8 +510,18 @@ public:
     ///		WITHOUT the GIL, as the sweep thread runs
     ///	@param[in]	controlId
     ///		The control whose IGlobals are released, for every caller
+    ///	@param[in]	globalKey
+    ///		ONE configuration's slots, by the fingerprint the server
+    ///		stamps (its `globalKey`), or empty for every slot of the
+    ///		control. The server names it on the release that follows a
+    ///		CONFIGURATION CHANGE, carrying the key it is retiring: only
+    ///		slots built from that configuration are released, so a caller
+    ///		whose configuration did not change keeps its IGlobal instead
+    ///		of paying for a rebuild. Empty keeps the older meaning, so an
+    ///		engine serves an older server correctly
     //-----------------------------------------------------------------
-    static void releaseGlobals(const Text &controlId) noexcept;
+    static void releaseGlobals(const Text &controlId,
+                               const Text &globalKey = {}) noexcept;
 
     //-----------------------------------------------------------------
     /// @details
@@ -528,7 +538,7 @@ private:
     Error endSlot(GlobalSlot &slot) noexcept;
     void retireSlot(const SlotPtr &slot, const char *why) noexcept;
     void sweepIdle(Clock::time_point before) noexcept;
-    void releaseKey(const Text &controlId) noexcept;
+    void releaseKey(const Text &controlId, const Text &globalKey) noexcept;
     void capCallerSlots(const SlotKey &wanted) noexcept;
     static void forEachGlobal(
         const std::function<void(IPythonGlobalBase &)> &visit) noexcept;
