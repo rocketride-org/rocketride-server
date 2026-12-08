@@ -401,12 +401,14 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				// extension host is Node); a packer error IS the publish failure.
 				const packed = packPipe(document.uri.fsPath);
 				for (const warning of packed.warnings) this.logger.info(`Publish ${vscode.workspace.asRelativePath(document.uri)}: ${warning}`);
-				await deployClient.deploy.add({
+				const result = await deployClient.deploy.add({
 					pipeline: packed.pipeline as unknown as PipelineConfig & { name: string },
 					data: packed.data,
 					...(p.comment ? { comment: p.comment } : {}),
 					...(p.deployTo ? { deployTo: p.deployTo } : {}),
 				});
+				// Only the conversion notices go back to the webview, nothing else of the reply.
+				return result.conversion ? { conversion: result.conversion.map(({ id, message }) => ({ ...(id !== undefined ? { id } : {}), message })) } : {};
 			},
 			'host.pipeline.contentSet': async (p) => {
 				const editorState = stateFor(p.doc);

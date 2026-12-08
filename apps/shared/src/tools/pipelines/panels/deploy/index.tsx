@@ -22,6 +22,7 @@ import type { ComponentProps } from 'react';
 import { commonStyles } from 'shell';
 import { DeployPanel } from './DeployPanel';
 import type { DeploySnapshot } from './DeployPanel';
+import type { IPublishOutcome } from '../../../../ops/pipelineOps';
 import type { DeployTeamRef, TeamDeployment, TeamDeploymentRow } from './types';
 import type { SchedulePreviewResult } from './DeploymentView';
 import type { SourceKind } from './sourceKind';
@@ -57,8 +58,9 @@ export interface IPipelineDeploy {
 	/** The deploy lifecycle for this pipeline (versions + history). The panel
 	 *  owns fetching and refresh, like SourcePanel. */
 	fetchLifecycle: () => Promise<DeploySnapshot>;
-	/** Publish the SAVED pipeline as the next registry version. */
-	publish: (comment: string, deployTo?: string) => Promise<void>;
+	/** Publish the SAVED pipeline as the next registry version; may answer the
+	 *  server's conversion notices for the panel to show. */
+	publish: (comment: string, deployTo?: string) => Promise<IPublishOutcome | void>;
 	/** Point a team at a registry version (promotion and rollback alike). */
 	deployVersion: (version: number, teamId: string) => Promise<void>;
 	/** LIVE team deployments as RAW facts (team, pointer, state, schedule

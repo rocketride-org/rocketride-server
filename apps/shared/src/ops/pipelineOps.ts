@@ -58,6 +58,16 @@ export interface PipelineLoadPayload {
 //                               credential, not state)
 //   pipeline:env / pipeline:cloudSetup — see steps above (global retained)
 
+/**
+ * What a publish tells the editor beyond "it worked": the server's notices
+ * from converting a pipeline saved in an older format. Only the messages
+ * travel; nothing else of the server's reply does.
+ */
+export interface IPublishOutcome {
+	/** Conversion notices for the published version; absent or empty when there are none. */
+	conversion?: Array<{ id?: string; message: string }>;
+}
+
 /** The pipeline editor's host-verb op map. */
 export interface PipelineHostOpMap extends ShellOpMap {
 	/** The document's full boot state (see {@link PipelineLoadPayload}). */
@@ -89,8 +99,9 @@ export interface PipelineHostOpMap extends ShellOpMap {
 	 *  HOST-side because it snapshots the TextDocument, never webview state:
 	 *  an untitled doc rejects outright and a dirty one is saved first, so
 	 *  the registry holds exactly what is on disk. Rejects with the failure
-	 *  message — the bus carries the error, so no result correlation. */
-	'host.pipeline.publish': ShellOpSpec<{ doc: string; comment?: string; deployTo?: string }, void>;
+	 *  message — the bus carries the error, so no result correlation. Answers
+	 *  the server's conversion notices (see {@link IPublishOutcome}). */
+	'host.pipeline.publish': ShellOpSpec<{ doc: string; comment?: string; deployTo?: string }, IPublishOutcome>;
 	/** ROCKETRIDE_* refs the canvas found that are not in the env — the host
 	 *  offers the add-variables flow. */
 	'host.pipeline.missingEnv': ShellOpSpec<{ keys: string[] }, void>;

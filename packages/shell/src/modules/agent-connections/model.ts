@@ -794,17 +794,26 @@ export function configOfConnection(connection: IConnection | undefined, fields: 
 }
 
 /**
- * Whether the connection form changed: its name, or any field (a Replace
- * that typed nothing changes nothing).
+ * Whether the connection form changed: its name, any field (a Replace
+ * that typed nothing changes nothing), or the secrets it holds (removing a
+ * held secret or signing a held sign-in out changes the held list, not the
+ * config; restoring the list as it was makes the form clean again).
  *
  * @param name - The name now.
  * @param config - The config now.
  * @param initialName - The name it opened with.
  * @param initialConfig - The config it opened with.
+ * @param held - The secret paths the form holds now; omitted: the same as it opened with.
+ * @param initialHeld - The secret paths the connection held when it opened (`secretsSet`); none by default.
  * @returns True when there is something to save.
  */
-export function connectionDraftDirty(name: string, config: IConfigTree, initialName: string, initialConfig: IConfigTree): boolean {
-	return name !== initialName || JSON.stringify(config) !== JSON.stringify(initialConfig);
+export function connectionDraftDirty(name: string, config: IConfigTree, initialName: string, initialConfig: IConfigTree, held?: readonly string[], initialHeld: readonly string[] = []): boolean {
+	if (name !== initialName || JSON.stringify(config) !== JSON.stringify(initialConfig)) return true;
+	if (held === undefined) return false;
+	// As a set: order and repeats do not matter
+	const now = new Set(held);
+	const before = new Set(initialHeld);
+	return now.size !== before.size || [...now].some((path) => !before.has(path));
 }
 
 /**

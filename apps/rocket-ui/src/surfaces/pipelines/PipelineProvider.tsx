@@ -49,6 +49,7 @@ import type { Documents, PipelineConfig } from 'shell';
 // canvas bundles into THIS app, not the shell's eager shared chunk.
 import { PipelineEditor } from 'shared/tools/pipelines/PipelineEditor';
 import type { IPipelineEditorHost } from 'shared/tools/pipelines/PipelineEditor';
+import type { IPublishOutcome } from 'shared/ops/pipelineOps';
 import { mintEndpointKey } from 'shared/tools/pipelines/components/pipeline-actions/endpointKey';
 import { NOTHING_TO_RESTART, restartOfferOf, restartSource } from 'shared/tools/pipelines/envChanged';
 import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
@@ -649,7 +650,7 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 	// --- Publish (client.deploy.add of the saved snapshot) --------------------
 
 	const handlePublish = useCallback(
-		async (comment: string, deployTo?: string): Promise<void> => {
+		async (comment: string, deployTo?: string): Promise<IPublishOutcome> => {
 			if (!client || !pipeline) throw new Error('Not connected');
 			// A pipeline publishes PER PIPE, BY REFERENCE (plan §9): the pipe
 			// file, the readme and icon its `store` block declares and every file
@@ -659,12 +660,14 @@ const PipelineProvider: React.FC<ProjectPageProps> = ({ uri, pipeline, isDirty, 
 			// commit-first gate) rather than deploying the committed text
 			// behind a staged save. A packer error IS the publish failure.
 			const packed = await packPipe(client, filename);
-			await client.deploy.add({
+			const result = await client.deploy.add({
 				pipeline: packed.pipeline as unknown as PipelineConfig & { name: string },
 				data: packed.data,
 				...(comment ? { comment } : {}),
 				...(deployTo ? { deployTo } : {}),
 			});
+			// Only the conversion notices go on to the panel, nothing else of the reply.
+			return result.conversion ? { conversion: result.conversion.map(({ id, message }) => ({ ...(id !== undefined ? { id } : {}), message })) } : {};
 		},
 		[client, pipeline, filename]
 	);

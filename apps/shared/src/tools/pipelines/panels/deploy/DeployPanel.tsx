@@ -43,10 +43,12 @@ import { Button } from 'shell';
 import { Modal } from 'shell';
 import { ConfirmDialog } from 'shell';
 import { Card } from 'shell';
+import { Banner } from 'shell';
 import { InputField } from 'shell';
 import { formatTime, formatDayTime } from 'shell';
 import { buttonize } from 'shared/utils/buttonize';
 import { SaveDroppedError } from 'shared/modules/vfs/stagedFileSystem';
+import type { IPublishOutcome } from 'shared/ops/pipelineOps';
 import { createLatestGate } from 'shared/utils/latestGate';
 import { DeleteVersionMark, PublishToDialog, ServingStateWord, VersionCardActions, VersionStateBadge, newestSubmittableOf, versionCardActionsOf } from 'shared/components/deploy';
 import { pinStatusOf, versionBadgeOf } from '../../../appdev/servingStatus';
@@ -90,8 +92,9 @@ export interface IDeployPanelProps {
 	requiresSave?: boolean;
 	/** Save the document (the 'Save & deploy' path). */
 	onSaveDocument?: () => Promise<void>;
-	/** Publish the CURRENT saved pipeline (host snapshots the file). */
-	onPublish: (comment: string, deployTo?: string) => Promise<void>;
+	/** Publish the CURRENT saved pipeline (host snapshots the file). May answer
+	    the server's conversion notices; the panel shows them after the publish. */
+	onPublish: (comment: string, deployTo?: string) => Promise<IPublishOutcome | void>;
 	/** Point a team at a version (promotion and rollback alike). */
 	onDeploy: (version: number, teamId: string) => Promise<void>;
 	/** Open a deployment record drawer: the TEAM record (header/badge
@@ -424,6 +427,8 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 	const [publishComment, setPublishComment] = useState('');
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState('');
+	/** The conversion notices of the last successful publish; cleared by the next publish or by Dismiss. */
+	const [publishNotices, setPublishNotices] = useState<string[]>([]);
 
 	/** Run one async action with shared busy/error handling; a successful
 	    mutation silently re-fetches the panel-owned registry snapshot. */
@@ -560,6 +565,22 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 				{versions.length === 0 && !loading && <div style={{ ...commonStyles.empty, minWidth: 240 }}>No published versions yet</div>}
 			</div>
 			{error && !publishOpen && pickerVersion === null && !pendingDeploy && <div style={S.errorText}>{error}</div>}
+			{publishNotices.length > 0 && (
+				<div style={{ marginTop: 10 }}>
+					<Banner variant="warning">
+						<ul style={{ margin: 0, paddingLeft: 18 }}>
+							{publishNotices.map((message, index) => (
+								<li key={index}>{message}</li>
+							))}
+						</ul>
+						<div style={{ marginTop: 8 }}>
+							<Button variant="ghost" small onClick={() => setPublishNotices([])}>
+								Dismiss
+							</Button>
+						</div>
+					</Banner>
+				</div>
+			)}
 
 			{/* ── Where live (one row per rung: header + per-source rows) ── */}
 			{rungs.length > 0 && (
@@ -691,7 +712,9 @@ export const DeployPanel: React.FC<IDeployPanelProps> = ({ fetchLifecycle, deplo
 										// Save-first: the registry snapshots what is on
 										// disk, so a dirty doc saves before publishing.
 										if (requiresSave && onSaveDocument) await onSaveDocument();
-										await onPublish(publishComment.trim());
+										setPublishNotices([]);
+										const outcome = await onPublish(publishComment.trim());
+										setPublishNotices(outcome?.conversion?.map((notice) => notice.message) ?? []);
 									})
 								}
 							>

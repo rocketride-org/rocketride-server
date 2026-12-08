@@ -194,6 +194,14 @@ export interface INodeConfigFormProps {
 	 * list until the host hands a new list. Absent: nothing is held. Optional.
 	 */
 	heldSecrets?: readonly string[];
+	/**
+	 * Called with the form's new held list whenever the person clears a held
+	 * secret (Remove, Disconnect). Clearing one changes the held list but not
+	 * the config (the value was never in it), so a host that tracks unsaved
+	 * edits learns of the reset here. Not called for a list the host hands in.
+	 * Optional.
+	 */
+	onHeldSecretsChange?: (held: readonly string[]) => void;
 }
 
 /** The held list when the host passes none. */
@@ -209,7 +217,7 @@ const NO_HELD_SECRETS: readonly string[] = [];
  * @param props - {@link INodeConfigFormProps}.
  * @returns The form element.
  */
-const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(function NodeConfigForm({ schema, config: given, onChange, onSubmit, onError, envKeys = [], disabled = false, provider, nodeId, nodeName, exposure, notes, heldSecrets = NO_HELD_SECRETS }, ref) {
+const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(function NodeConfigForm({ schema, config: given, onChange, onSubmit, onError, envKeys = [], disabled = false, provider, nodeId, nodeName, exposure, notes, heldSecrets = NO_HELD_SECRETS, onHeldSecretsChange }, ref) {
 	// Required-empty messages stay quiet until the leaf was touched or a submit
 	// was attempted; every other problem (type, enum, bounds, stale selector)
 	// shows at once.
@@ -290,10 +298,11 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 			if (next.held !== heldRef.current) {
 				heldRef.current = next.held;
 				setCleared({ of: heldSecrets, held: next.held });
+				onHeldSecretsChange?.(next.held);
 			}
 			onChange(next.config);
 		},
-		[onChange, dotted, heldSecrets]
+		[onChange, onHeldSecretsChange, dotted, heldSecrets]
 	);
 
 	/** The inline message for a leaf, honouring the touched / submitted rule; else the container's note for it. */
