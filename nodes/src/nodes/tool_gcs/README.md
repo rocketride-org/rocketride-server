@@ -25,12 +25,12 @@ It reads objects only; it cannot upload, delete, or otherwise modify a bucket.
 
 ## As a tool
 
-The server-name prefix is `gcs`, producing these registered functions.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_gcs_1.list_files` for a node with id `tool_gcs_1`).
 
 | Function | Description |
 |---|---|
-| `gcs.list_files` | List object names in the configured bucket. |
-| `gcs.download_file` | Download one object into the caller's node storage and return its path there. |
+| `list_files` | List object names in the configured bucket. |
+| `download_file` | Download one object into the caller's node storage and return its path there. |
 
 `list_files` takes no required arguments. Optional `prefix` narrows the listing
 and is appended to the node's configured **Path Prefix**; optional

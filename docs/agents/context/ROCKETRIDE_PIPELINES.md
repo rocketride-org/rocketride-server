@@ -908,7 +908,7 @@ Three distinct mechanisms — choose deliberately:
 | --- | --- | --- |
 | `memory_internal` | Run-scoped agent scratchpad | `control: [{ "classType": "memory", "from": "<agent_rocketride id>" }]`; config `{}`. Required (exactly 1) by `agent_rocketride` only |
 | `memory_persistent` | Cross-session session store (experimental) | **Data lanes, not control**: pass-through on `questions → questions` and `answers → answers`. Sits in the data path around the LLM; sessions keyed by `session_id` metadata. `backend`: `memory` (in-process, default), `redis` (production) |
-| `tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "tool_mem0" }` plus `api_key` (no `credentials` block, so a `${ROCKETRIDE_MEM0_APIKEY}` reference) and `user_id`. Exposes `mem0.remember` / `mem0.recall`. Complements — does not replace — the agent's required `memory` node |
+| `tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "tool_mem0" }` plus `api_key` (no `credentials` block, so a `${ROCKETRIDE_MEM0_APIKEY}` reference) and `user_id`. Exposes `<nodeId>.remember` / `<nodeId>.recall`. Complements — does not replace — the agent's required `memory` node |
 
 `memory_persistent` placement: wire `questions` from `chat_1` into `memory_persistent_1`, its
 `questions` output into the LLM, and the LLM's `answers` through a `memory_persistent` input
@@ -1067,7 +1067,7 @@ synthesis. Search tools (pick one): `tool_tavily` (`maxResults`, `searchDepth`
 `basic`/`advanced`, `topic` `general`/`news`/`finance`) or `tool_exa_search` (`numResults`,
 `searchType` `auto`/`neural`/`keyword`, `useAutoprompt`, `includeText`); neither takes an
 `apikey`: each one's key is a Tavily or Exa connection, chosen in Settings > Agent Connections. Page
-reader: `tool_firecrawl` (exposes `firecrawl.scrape_url` and `firecrawl.map_url`; its key is a
+reader: `tool_firecrawl` (exposes `<nodeId>.scrape_url` and `<nodeId>.map_url`; its key is a
 Firecrawl connection, chosen in Settings > Agent Connections), or the
 key-free `scraper_beautifulsoup` (`fetch_page`, `extract`, `fetch_feed`, `fetch_json`; no JavaScript rendering).
 Tool configs are flat — `{ "type": "tool_tavily", "maxResults": 5 }` —
@@ -1118,7 +1118,7 @@ Connections), never its config. Config is flat (other fields: `search_type`, `to
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
-Exposes one tool, `python.execute`: the agent submits a script and gets back
+Exposes one tool, `execute` (the agent calls it as `<nodeId>.execute`, here `tool_python_1.execute`): the agent submits a script and gets back
 `{ stdout, stderr, exit_code, timed_out, result }` (assign a variable named `result` to return
 a structured value). The sandbox is RestrictedPython: safe builtins, guarded attribute access,
 and an import allowlist of pure-computation stdlib modules (`math`, `json`, `re`, `datetime`,
