@@ -52,6 +52,40 @@ from rocketlib import IGlobalBase, debug, error, warning
 from .IValidator import open_database
 from .utils import _is_aql_safe, _plan_is_modification
 
+
+def _failure_kind(e: BaseException) -> str:
+    """Name a driver failure by its type and HTTP status, never by its text."""
+    status = getattr(e, 'http_code', None)
+    return f'{type(e).__name__} (HTTP {status})' if status else type(e).__name__
+
+
+def _start_error(e: BaseException, database: str) -> ValueError:
+    """
+    The one sentence a failed start raises: what went wrong, and which setting fixes it.
+
+    Args:
+        e: The driver's error: a connection failure, or an ArangoDB answer.
+        database: The node's database name (the node's own setting).
+
+    Returns:
+        The error to raise, naming no host, key or server text.
+    """
+    status = getattr(e, 'http_code', None)
+    if isinstance(e, ServerConnectionError) or not status:
+        return ValueError(
+            "ArangoDB: the server could not be reached: check the node's Endpoint and that the server is running"
+        )
+    if status in (401, 403):
+        return ValueError(
+            "ArangoDB refused the login: check the user and password, or the token, of the node's ArangoDB connection"
+        )
+    if status == 404:
+        return ValueError(
+            f"ArangoDB: the database {database!r} does not exist or this login cannot use it: check the node's Database"
+        )
+    return ValueError(f"ArangoDB: the start failed with HTTP {status}: check the node's Endpoint and Database")
+
+
 DEFAULT_MAX_EXECUTE_ROWS = 25000
 
 # Map ArangoDB's numeric collection type codes to readable names.
@@ -149,8 +183,10 @@ class IGlobal(IGlobalBase):
                 # permissions fail fast rather than mid-pipeline.
                 self.db.aql.execute('RETURN 1')
             except (ServerConnectionError, ArangoError) as e:
-                error(f'ArangoDB connection failed: {e}')
-                raise
+                # The driver's text can carry the endpoint and the server's own words: the log names
+                # the kind and status, the start fails with one sentence saying where to fix it
+                error(f'ArangoDB connection failed: {_failure_kind(e)}')
+                raise _start_error(e, self.database) from None
 
             self.graph_schema = self._reflect_schema()
         except BaseException:

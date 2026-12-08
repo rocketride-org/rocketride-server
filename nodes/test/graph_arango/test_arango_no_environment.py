@@ -233,7 +233,7 @@ def test_a_failed_start_closes_the_logged_in_session(node, wire):
     wire.fail_probe = True
     glb = _unstarted(node, _token())
 
-    with pytest.raises(node.ArangoError):
+    with pytest.raises(ValueError, match='does not exist or this login cannot use it'):
         glb.beginGlobal()
 
     assert any(sent.request.path_url.endswith('/_api/cursor') for sent in wire.sent), 'the probe was not sent'
@@ -241,3 +241,22 @@ def test_a_failed_start_closes_the_logged_in_session(node, wire):
     for session in wire.sessions:
         assert session in wire.closed
     assert glb.client is None and glb.db is None
+
+
+def test_a_failed_start_says_what_to_fix_in_one_sentence_and_logs_the_kind_only(node, wire, monkeypatch):
+    """The probe is refused: the start's error names the Database to fix, unchained; the log names the kind and status."""
+    logged = []
+    monkeypatch.setattr(node, 'error', lambda message, *a, **kw: logged.append(str(message)))
+    wire.fail_probe = True
+    glb = _unstarted(node, _token())
+
+    with pytest.raises(ValueError) as raised:
+        glb.beginGlobal()
+
+    said = str(raised.value)
+    assert said.startswith('ArangoDB: the database ') and "check the node's Database" in said, said
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__ is True
+    assert logged and all('(HTTP 404)' in line for line in logged), logged
+    # Neither names the endpoint nor quotes the server's answer
+    for text in (said, *logged):
+        assert 'http' not in text.lower().replace('(http 404)', ''), text
