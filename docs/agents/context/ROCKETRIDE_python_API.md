@@ -1442,6 +1442,7 @@ Every `DAPException` also exposes the packet's structured fields, so a caller cl
 - `code`: the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, `STORE_VERSION_MISMATCH` for a conditional store write or delete whose file moved on, ...), or `None`.
 - `hint`: troubleshooting text the SDK attached for a developer, or `None`.
 - `names`: a tuple of strings the error names, empty when the packet carries none. `TASK_ENV_CHANGED` carries the `ROCKETRIDE_*` variables whose values differ (never a value), so a UI can list them.
+- `missing`: a tuple of `MissingCredential` dicts, the nodes a `TASK_AUTH_REQUIRED` refusal names (empty for any other failure), beside `pipelineKey` (the agent) and `authUrl`. Each has `node`, `type`, `reason`, `scopes`, and, for a chosen connection that does not allow what the node needs, `credentialId` (that connection's id), with `scopes` then what it is missing. `credentialId` is absent when the connection chosen for the node is not one the person can view (their credentials `list` does not show it, or the run is another person's); `scopes` is then everything the node needs, read from the pipeline.
 
 ```python
 from rocketride.core.exceptions import CommandException

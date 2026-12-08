@@ -89,9 +89,15 @@ class MissingCredential(TypedDict):
         node: The node's component id in the pipeline.
         type: The credential type the node declares (a provider, such as ``qdrant``).
         reason: Why it cannot run, in words a person reads.
-        scopes: For a connection that does not allow enough: the scope names
-            and targets it is missing.
-        credentialId: For a connection that does not allow enough: that connection's id.
+        scopes: The scope names and targets the node needs. Beside
+            ``credentialId``: what that connection is missing. Without it:
+            everything the node needs, read from the pipeline, never
+            anything of a connection.
+        credentialId: For a connection that does not allow enough: that
+            connection's id. Absent when the connection chosen for the node
+            is not one the person can view (their credentials ``list`` does
+            not show it, or the run is another person's), and on every
+            other reason.
     """
 
     node: str

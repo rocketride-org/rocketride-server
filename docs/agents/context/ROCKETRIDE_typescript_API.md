@@ -1522,6 +1522,7 @@ Every `DAPException` also exposes the packet's structured fields, so a caller cl
 - `code?: string` — the server's machine-readable code (`TASK_NOT_REGISTERED`, `TASK_COMPLETED`, `TASK_ENV_CHANGED`, `NODE_NOT_ENTITLED`, `STORE_VERSION_MISMATCH` for a conditional store write or delete whose file moved on, ...).
 - `hint?: string` — troubleshooting text the SDK attached for a developer.
 - `names?: readonly string[]` — the names the error carries; the constructor always sets it, to an empty array when the packet has none (optional in the type only so the frozen contract floors stay assignable). `TASK_ENV_CHANGED` carries the `ROCKETRIDE_*` variables whose values differ (never a value), so a UI can list them.
+- `missing?: readonly MissingCredential[]` — the nodes a `TASK_AUTH_REQUIRED` refusal names (read it as `err.missing ?? []`), beside `pipelineKey?` (the agent) and `authUrl?`. Each has `node`, `type`, `reason`, `scopes?`, and, for a chosen connection that does not allow what the node needs, `credentialId?` (that connection's id), with `scopes` then what it is missing. `credentialId` is absent when the connection chosen for the node is not one the person can view (their credentials `list` does not show it, or the run is another person's); `scopes` is then everything the node needs, read from the pipeline.
 
 ```typescript
 import { CommandException } from 'rocketride';

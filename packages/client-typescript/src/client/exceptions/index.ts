@@ -33,9 +33,18 @@ export interface MissingCredential {
 	type: string;
 	/** Why it cannot run, in words a person reads (no connection chosen, needs additional access, ...). */
 	reason: string;
-	/** For a connection that does not allow enough: the scope names and targets it is missing. */
+	/**
+	 * The scope names and targets the node needs. Beside `credentialId`: what
+	 * that connection is missing. Without it: everything the node needs, read
+	 * from the pipeline, never anything of a connection.
+	 */
 	scopes?: string[];
-	/** For a connection that does not allow enough: that connection's id. */
+	/**
+	 * For a connection that does not allow enough: that connection's id.
+	 * Absent when the connection chosen for the node is not one the person
+	 * can view (their credentials `list` does not show it, or the run is
+	 * another person's), and on every other reason.
+	 */
 	credentialId?: string;
 }
 
