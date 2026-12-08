@@ -425,7 +425,7 @@ server-side when the pipeline starts.
    field from the environment (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"), so
    the value is the same for every caller and the connection can list it. A scope chosen per
    call is the exception: `qdrant`'s `collection` is granted from the connection's whole list,
-   so it may be a per-call parameter, and the proxy judges each request's collection. The
+   so it may be a per-call parameter, within the connection's list. The
    service's server and key are the connection's, chosen in Settings > Agent Connections, never
    the pipeline's.
 6. **A connection's key is never a variable.** A node that takes its credentials from a
@@ -1082,13 +1082,9 @@ chat → agent_rocketride → response_answers
 ```
 
 `tool_cognee` connects to a running Cognee server (self-hosted, default
-`http://localhost:8000`, or Cognee Cloud). The egress proxy sends its requests, so
-`localhost` is the RocketRide server host's loopback, where the proxy runs. Today every engine
-is a subprocess of the server, so that is the same machine; once engines run in containers (a
-runtime not built yet), a Cognee sidecar in the engine's own container will not be reachable
-there. Use a Cognee the RocketRide server host can reach (over
-`https://` for a public address; a private address only where the server's
-`egress.allow_private` allows it) or Cognee Cloud. The node gives the agent graph-backed semantic memory as
+`http://localhost:8000`, or Cognee Cloud). The node sends its requests from its engine,
+so `localhost` is the engine's host: today every engine is a subprocess of the server, so that
+is the RocketRide server's machine. The node gives the agent graph-backed semantic memory as
 tools: `<nodeId>.remember` (store text — turned into a knowledge graph + embeddings),
 `<nodeId>.recall` (natural-language query, default strategy
 `GRAPH_COMPLETION_DECOMPOSITION`), and `<nodeId>.memory_status` (poll processing state). The
@@ -1236,7 +1232,7 @@ Two Postgres providers, two different jobs; mixing them up fails validation:
 | Config | `database`, `collection` (table name), `similarity` (`cosine`/`l2`/`inner_product`); needs `embedding_transformer` in front of BOTH lanes | `database`, `table`, `db_description` (describe the schema — better SQL) |
 | Login | a `postgres` connection, chosen in Settings > Agent Connections | the same |
 
-Neither node holds a host, user or password: each logs in through the egress proxy with a
+Neither node holds a host, user or password: each logs in with a
 `postgres` connection that holds the server's address and login and allows the write tier and
 the node's `database` (a scope field: a literal, never `${...}`, rule 5 of the substitution
 rules). A run with no connection chosen for the node is refused (`TASK_AUTH_REQUIRED`), and a
