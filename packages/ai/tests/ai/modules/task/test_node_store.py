@@ -44,6 +44,8 @@ def server(tmp_path, monkeypatch):
     monkeypatch.setattr(node_store, '_providers', {})
     monkeypatch.setattr(node_store, '_definitions', {})
     monkeypatch.setattr(node_store, '_schemas', {})
+    # start() marks the process as having read its index: restored after each test, so no other test sees it
+    monkeypatch.setattr(node_store, '_started', False)
     monkeypatch.setattr(node_store, 'getServiceDefinition', lambda p: {'on': 'disk'} if p == 'webhook' else None)
     # The second argument asks the engine for its internal services too (see the schema tests below)
     monkeypatch.setattr(node_store, 'getServiceDefinitions', lambda custom, internal: calls['parsed'].append(custom))
@@ -116,6 +118,33 @@ def test_an_index_it_cannot_use_serves_nothing(server, monkeypatch, broken):
 
     assert node_store.custom() == [] and node_store.place({'components': [{'provider': 'provider_x'}]}) == []
     assert len(server['warnings']) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_services_catalogue_built_before_the_store_read_its_index_is_dropped_by_start(server, monkeypatch):
+    # An installed server's Python nodes are its served nodes: a catalogue built before the store has
+    # read its index (a schedule due during start-up) lists the C++ nodes alone, so start() drops it
+    from ai.modules.task import services_catalog
+
+    built = []
+
+    def definitions(custom):
+        built.append(custom)
+        return {'services': {}, 'version': 1}
+
+    services_catalog.invalidate()
+    monkeypatch.setattr(services_catalog, 'getServiceDefinitions', definitions)
+    try:
+        await services_catalog.get_summary()
+        await services_catalog.get_summary()
+        assert built == [[]]
+
+        node_store.start()
+
+        await services_catalog.get_summary()
+        assert len(built) == 2 and built[-1] == node_store.custom() != []
+    finally:
+        services_catalog.invalidate()
 
 
 @pytest.mark.parametrize('index', ['usable', 'unusable'])
@@ -506,3 +535,91 @@ def test_a_served_node_whose_credentials_block_breaks_a_rule_is_warned_about_onc
     assert node_store.schema('provider_x') == X_SCHEMA
     (said,) = server['warnings']
     assert said.startswith('NODE_CREDENTIALS_INVALID: ') and 'provider_x' in said and '"nope"' in said
+
+
+# ==== An installed server, through the real engine =====================================
+
+
+def _served_only(name: str) -> dict:
+    """A node of a type no node the engine carries declares."""
+    return {
+        'title': 'Served Only',
+        'protocol': f'{name}://',
+        'path': f'nodes.{name}',
+        'prefix': name,
+        'register': 'filter',
+        'node': 'python',
+        'classType': ['text'],
+        'capabilities': [],
+        'lanes': {'text': ['text']},
+        'propertyDefinitions': {f'{name}.apikey': {'type': 'string', 'title': 'Key', 'secret': True}},
+        'properties': [],
+        'icon': 'x.svg',
+        'credentials': {'type': 'servedonly', 'label': 'Served only', 'properties': [f'{name}.apikey']},
+    }
+
+
+def test_an_installed_servers_served_nodes_reach_the_real_engine_and_the_servers_types(tmp_path, monkeypatch):
+    """
+    An installed server walks only the nodes it carries; its build's Python nodes are served, through the real engine.
+
+    Served here: three nodes of a type the engine registers (copies of its openai nodes under other names, as in the
+    mixed state of a server that unpacked one of them) and two of a type only they declare. The store serves them
+    all, the server's credential types hold both types (the engine's own openai unchanged), and nothing built before
+    the store read its index is kept.
+    """
+    pytest.importorskip('engLib')
+    import rocketlib
+
+    from ai.egress import credential_types as types_module
+
+    if any(rocketlib.getServiceDefinition(p) is None for p in ('llm_openai', 'embedding_openai', 'llm_vision_openai')):
+        pytest.skip('this engine carries no openai node (a production-layout engine; the probe covers it)')
+
+    def copy_of(provider: str, name: str) -> dict:
+        definition = json.loads(json.dumps(rocketlib.getServiceDefinition(provider)))
+        definition['protocol'] = f'{name}://'
+        definition['icon'] = 'x.svg'
+        return definition
+
+    served = {
+        'served_embedding': copy_of('embedding_openai', 'served_embedding'),
+        'served_vision': copy_of('llm_vision_openai', 'served_vision'),
+        'served_llm': copy_of('llm_openai', 'served_llm'),
+        'served_only_a': _served_only('served_only_a'),
+        'served_only_b': _served_only('served_only_b'),
+    }
+    index = {
+        'contract': CONST_NODES_CONTRACT,
+        'nodes': {
+            name: {'sha256': name, 'services': {'services.json': json.dumps(definition)}, 'icons': {'x.svg': '<svg/>'}}
+            for name, definition in served.items()
+        },
+    }
+    warnings = []
+    for state in ('_nodes', '_providers', '_definitions', '_schemas'):
+        monkeypatch.setattr(node_store, state, {})
+    monkeypatch.setattr(node_store, '_started', False)
+    monkeypatch.setattr(node_store, 'warning', warnings.append)
+    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
+    monkeypatch.setattr(node_store.node_release, 'nodes_dir', lambda: str(tmp_path))
+    monkeypatch.setattr(types_module, '_answer', None)
+    monkeypatch.setattr(types_module, '_built', None)
+    registered = rocketlib.IJson.toDict(rocketlib.getCredentialTypes([]))
+    try:
+        # Before the store has read its index: the served types are unknown, and nothing is kept
+        assert 'servedonly' not in types_module.load_credential_types()
+        assert types_module._answer is None
+
+        node_store.start()
+
+        assert node_store.started() and warnings == []
+        assert len(node_store.custom()) == len(served)
+        listed = rocketlib.IJson.toDict(rocketlib.getServiceDefinitions(node_store.custom(), True))['services']
+        assert set(served) <= set(listed)
+        types = types_module.load_credential_types()
+        assert 'servedonly' in types and types['servedonly']['label'] == 'Served only'
+        assert types['openai'] == registered['openai']
+        assert 'servedonly' in types_module.credential_types()
+    finally:
+        types_module.forget_credential_types()

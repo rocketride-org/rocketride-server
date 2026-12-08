@@ -206,14 +206,46 @@ def test_a_type_with_regions_carries_its_region_field():
     assert region['type'] == 'string' and region['enum'] and region['default'] == region['enum'][0][0]
 
 
-def test_a_custom_service_that_redeclares_a_registered_type_is_refused():
-    with pytest.raises(Exception, match='a custom service may only reference it'):
+def _served_copy(provider: str, name: str) -> dict:
+    """A node the engine carries, as an installed server serves it: its own definition, as a custom service named ``name``."""
+    from rocketlib import getServiceDefinition
+
+    definition = json.loads(json.dumps(getServiceDefinition(provider)))
+    definition['protocol'] = f'{name}://'
+    definition['icon'] = 'data:image/svg+xml;base64,PHN2Zy8+'
+    return definition
+
+
+def test_the_served_nodes_of_a_type_the_engine_carries_settle_with_it_for_the_call():
+    """
+    The mixed state of an installed server: one node of a type unpacked and walked, its siblings served.
+
+    The forms merge as a walk of all of them would; the type is the one the engine registered.
+    """
+    served = [
+        _served_copy('embedding_openai', 'types_embedding_copy'),
+        _served_copy('llm_vision_openai', 'types_vision_copy'),
+        _served_copy('llm_openai', 'types_llm_copy'),
+    ]
+    assert all(definition['credentials']['type'] == 'openai' for definition in served)
+    assert _types(served)['openai'] == _types()['openai']
+
+
+def test_a_custom_service_whose_form_defines_a_field_otherwise_refuses_the_call_naming_it():
+    # Its "apikey" is not the registered type's
+    with pytest.raises(Exception, match='defines the field "apikey"'):
         getCredentialTypes([_declared('types_again', 'openai')])
 
 
-def test_two_custom_services_declaring_one_type_are_both_refused_naming_both():
-    with pytest.raises(Exception, match='types_a and the custom service types_b'):
-        getCredentialTypes([_declared('types_a', 'types_twice'), _declared('types_b', 'types_twice')])
+def test_two_custom_services_declaring_one_type_settle_it_together():
+    alone = _types([_declared('types_a', 'types_twice')])['types_twice']
+    assert _types([_declared('types_a', 'types_twice'), _declared('types_b', 'types_twice')])['types_twice'] == alone
+
+    # A field the second defines otherwise refuses the call, naming it
+    other = _declared('types_b', 'types_twice')
+    other['propertyDefinitions']['types_b.apikey']['secret'] = False
+    with pytest.raises(Exception, match='defines the field "apikey"'):
+        getCredentialTypes([_declared('types_a', 'types_twice'), other])
 
 
 def test_a_reference_carries_no_declaration_of_its_own():

@@ -73,6 +73,14 @@ def start() -> None:
         _start()
     finally:
         _started = True
+        # Nothing built before now, for this process's served nodes, may stand: the engine's credential
+        # types and the services catalogue are built again at their next use, with them
+        from ai.egress.credential_types import forget_credential_types
+
+        from . import services_catalog
+
+        forget_credential_types()
+        services_catalog.invalidate()
 
 
 def _start() -> None:
