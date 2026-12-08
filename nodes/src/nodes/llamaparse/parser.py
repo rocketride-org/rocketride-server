@@ -668,7 +668,7 @@ class Parser:
                                     }
                                 )
                             except Exception as e:
-                                debug(f'Could not record metrics from metadata: \n \n {str(e)}')
+                                debug(f'Could not record metrics from metadata: {type(e).__name__}')
 
                             debug(
                                 f'counter llamaparse pages: {page_count}, mode: {self._parse_mode}, model: {self._lvm_model}'
@@ -703,7 +703,7 @@ class Parser:
                                 }
                             )
                         except Exception as e:
-                            debug(f'Could not record metrics from parsing output: \n \n {str(e)}')
+                            debug(f'Could not record metrics from parsing output: {type(e).__name__}')
 
                         debug(
                             f'counter llamaparse pages: {page_count}, mode: {self._parse_mode}, model: {self._lvm_model}'
@@ -781,7 +781,7 @@ class Parser:
             # A refusal names its cause and fails the object; it is never an empty result
             raise
         except ImportError as e:
-            debug(f'Import error: {str(e)}')
+            debug(f'Import error: {type(e).__name__}')
             debug('Please install llama-parse: pip install llama-parse==0.3.4')
             return {
                 'text': '',
