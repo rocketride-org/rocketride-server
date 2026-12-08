@@ -10,16 +10,20 @@ Unit tests for the tool_slack node (no network, no engine runtime).
 
 Bootstrap mirrors test_gmail.py: inject lightweight stubs for the engine
 runtime modules ONLY if absent, import the modules under test, then drop the
-stubs so they never leak into a shared pytest session. The Slack SDK is never
-installed — the canonical mock package under nodes/test/mocks/slack_sdk is
-put on sys.path for the import, which also validates that the mock exposes
-exactly what the node imports (webhook mode's WebhookClient).
+stubs so they never leak into a shared pytest session. The node uses no Slack
+SDK: both modes speak HTTP through httpx clients of the node's own.
 
 Bot mode runs an httpx client built as the node builds it from its
 connection's bot token against a stand-in for Slack's Web API on an
 ``httpx.MockTransport`` (``_FakeSlack``): one Mock per Web API
 method, called with what the node sent (the query of a GET, the JSON body of
 a POST), whose return value is the answer's JSON.
+
+Webhook mode runs an httpx client against a stand-in for the incoming-webhook
+endpoint on an ``httpx.MockTransport`` (``_FakeWebhook``), which records each
+request and gives Slack's answer: a status and a one-word body. The tests of
+the client ``IGlobal`` builds replace every transport httpx would build
+(``_record_transports``), so no test opens a network connection.
 """
 
 from __future__ import annotations
@@ -41,8 +45,6 @@ from rocketlib.testing.credentials import CredentialRefused, StandInServer
 _NODES_SRC = Path(__file__).resolve().parents[2] / 'src'
 if str(_NODES_SRC) not in sys.path:
     sys.path.insert(0, str(_NODES_SRC))
-
-_MOCKS_DIR = Path(__file__).resolve().parents[1] / 'mocks'
 
 # Obviously fake credentials — never use realistic Slack token shapes (gitleaks).
 TEST_TOKEN = 'xoxb-test-not-a-real-token'
@@ -95,20 +97,11 @@ for _name, _stub in _build_import_stubs().items():
         sys.modules[_name] = _stub
         _added_stubs.append(_name)
 
-# Make the canonical slack_sdk mock importable, saving whatever was there before.
-_saved_sdk_modules = {n: sys.modules.pop(n, None) for n in ('slack_sdk', 'slack_sdk.errors', 'slack_sdk.webhook')}
-sys.path.insert(0, str(_MOCKS_DIR))
 try:
     slack_client = importlib.import_module('nodes.tool_slack.slack_client')
     iglobal_mod = importlib.import_module('nodes.tool_slack.IGlobal')
     iinstance_mod = importlib.import_module('nodes.tool_slack.IInstance')
 finally:
-    sys.path.remove(str(_MOCKS_DIR))
-    for _name in ('slack_sdk', 'slack_sdk.errors', 'slack_sdk.webhook'):
-        sys.modules.pop(_name, None)
-    for _name, _mod in _saved_sdk_modules.items():
-        if _mod is not None:
-            sys.modules[_name] = _mod
     for _name in _added_stubs:
         sys.modules.pop(_name, None)
 
@@ -201,18 +194,60 @@ def _make_bot_client():
     return client, fake
 
 
-def _make_webhook_client(send_response=None):
-    """Return (SlackClient in webhook mode, Mock standing in for WebhookClient)."""
-    client = SlackClient('tool_slack', {'webhookUrl': TEST_WEBHOOK}, {})
-    hook = Mock()
-    if send_response is not None:
-        hook.send.return_value = send_response
-    client._webhook = hook
-    return client, hook
+class _FakeWebhook:
+    """Slack's incoming-webhook endpoint: records each request and gives the next answer.
+
+    An answer is ``(status, body, headers)`` or an exception to raise in place of
+    one; the last answer is given again once the others are used up.
+    """
+
+    def __init__(self, *answers):
+        self.answers = list(answers) or [(200, 'ok', {})]
+        self.requests = []
+
+    def __call__(self, request):
+        self.requests.append(request)
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, BaseException):
+            raise answer
+        status, body, headers = answer
+        return httpx.Response(status, text=body, headers=headers)
 
 
-def _webhook_response(status_code=200, body='ok', headers=None):
-    return SimpleNamespace(status_code=status_code, body=body, headers=dict(headers or {}))
+def _make_webhook_client(*answers):
+    """Return (SlackClient in webhook mode on an httpx client, _FakeWebhook standing in for the endpoint)."""
+    fake = _FakeWebhook(*answers)
+    hook = httpx.Client(transport=httpx.MockTransport(fake))
+    client = SlackClient('tool_slack', {'webhookUrl': TEST_WEBHOOK}, {}, hook=hook)
+    return client, fake
+
+
+def _webhook_answer(status_code=200, body='ok', headers=None):
+    return (status_code, body, dict(headers or {}))
+
+
+def _record_transports(monkeypatch, *answers):
+    """Stand in for every transport httpx builds, the default one and any proxy one.
+
+    httpx builds each through ``HTTPTransport``: the client's own, and one per
+    proxy it takes from the environment. Each stand-in is a MockTransport, so no
+    request leaves the process. Returns ``(built, received)``: the keyword
+    arguments each transport was built with, and ``(proxy, request)`` for each
+    request one of them received.
+    """
+    fake = _FakeWebhook(*answers)
+    built, received = [], []
+
+    def transport(**kwargs):
+        def handle(request):
+            received.append((kwargs.get('proxy'), request))
+            return fake(request)
+
+        built.append(kwargs)
+        return httpx.MockTransport(handle)
+
+    monkeypatch.setattr(importlib.import_module('httpx._client'), 'HTTPTransport', transport)
+    return built, received
 
 
 def _channels_page(channels, next_cursor=''):
@@ -252,9 +287,16 @@ class TestSlackClientConfig:
         assert client._webhook is None
 
     def test_webhook_mode_selected(self):
-        client = SlackClient('tool_slack', {'webhookUrl': TEST_WEBHOOK}, {})
+        hook = httpx.Client(transport=httpx.MockTransport(_FakeWebhook()))
+        client = SlackClient('tool_slack', {'webhookUrl': TEST_WEBHOOK}, {}, hook=hook)
         assert client._web is None
-        assert client._webhook is not None
+        assert client._webhook is hook
+        assert client._webhook_url == TEST_WEBHOOK
+
+    def test_a_webhook_url_needs_the_nodes_client(self):
+        """Webhook mode posts only through the client the node built: it never builds one of its own."""
+        with pytest.raises(ValueError, match='HTTP client'):
+            SlackClient('tool_slack', {'webhookUrl': TEST_WEBHOOK}, {})
 
     def test_a_stored_token_is_not_read(self):
         """The bot token is the connection's: a token in the config selects nothing."""
@@ -396,7 +438,7 @@ class TestMessagePost:
         too_long = 'z' * (slack_client.MAX_MESSAGE_TEXT_CHARS + 1)
         with pytest.raises(ValueError, match='exceeds Slack limit'):
             client.message_post(text=too_long)
-        hook.send.assert_not_called()
+        assert hook.requests == []
 
     def test_missing_channel_in_token_mode_raises(self):
         client, web = _make_bot_client()
@@ -411,61 +453,156 @@ class TestMessagePost:
             client.message_post(channel='C-NOPE', text='hi')
 
     def test_webhook_mode_posts_and_ignores_channel_and_thread(self):
-        client, hook = _make_webhook_client(_webhook_response())
-        result = client.message_post(channel='#ignored', text='hi', thread_ts='12345.6789')
-        hook.send.assert_called_once_with(text='hi')
-        assert result['ok'] is True
-        assert 'ignored' in result['note']
+        client, hook = _make_webhook_client(_webhook_answer())
+        result = client.message_post(channel='#ignored', text='hi', thread_ts='12345.6789', unfurl_links=False)
+        assert result == {
+            'ok': True,
+            'note': (
+                'webhook mode: channel and thread_ts are ignored — the message '
+                'was posted to the channel the webhook was created for'
+            ),
+        }
+        (request,) = hook.requests
+        assert request.method == 'POST'
+        assert str(request.url) == TEST_WEBHOOK
+        # slack_sdk's send(text=...) posted the text alone: the other arguments never reach a webhook
+        assert json.loads(request.content) == {'text': 'hi'}
+        assert request.headers['content-type'].startswith('application/json')
 
-    def test_webhook_mode_against_canonical_mock(self):
-        """End-to-end against nodes/test/mocks/slack_sdk (no Mock patching)."""
-        client = SlackClient('tool_slack', {'webhookUrl': TEST_WEBHOOK}, {})
-        result = client.message_post(text='hi')
-        assert result['ok'] is True
+    def test_webhook_body_carries_the_text_unchanged(self):
+        """Non-ASCII text, newlines and Slack mrkdwn go through as given, in a UTF-8 JSON body."""
+        client, hook = _make_webhook_client()
+        text = 'Grüße *bold*\n<https://example.com|link> — 完了'
+        client.message_post(text=text)
+        (request,) = hook.requests
+        assert json.loads(request.content.decode('utf-8')) == {'text': text}
+
+    def test_webhook_request_has_slack_sdks_timeout(self):
+        """slack_sdk's WebhookClient defaulted to 30 seconds and the node never set another."""
+        client, hook = _make_webhook_client()
+        client.message_post(text='hi')
+        (request,) = hook.requests
+        assert request.extensions['timeout'] == {'connect': 30, 'read': 30, 'write': 30, 'pool': 30}
 
     def test_webhook_empty_text_raises(self):
         client, hook = _make_webhook_client()
         with pytest.raises(ValueError, match='text must not be empty'):
             client.message_post(text='')
-        hook.send.assert_not_called()
+        assert hook.requests == []
 
     def test_webhook_error_body_maps_to_bad_request(self):
-        client, _ = _make_webhook_client(_webhook_response(status_code=404, body='no_service'))
-        with pytest.raises(SlackBadRequestError, match='no_service'):
+        client, _ = _make_webhook_client(_webhook_answer(status_code=404, body='no_service'))
+        with pytest.raises(SlackBadRequestError) as exc_info:
             client.message_post(text='hi')
+        assert str(exc_info.value) == 'Slack webhook error: no_service'
 
-    def test_webhook_invalid_token_maps_to_authentication_error(self):
-        client, _ = _make_webhook_client(_webhook_response(status_code=403, body='invalid_token'))
-        with pytest.raises(SlackAuthenticationError, match='invalid_token'):
+    def test_webhook_error_without_a_body_is_named_by_its_status(self):
+        client, _ = _make_webhook_client(_webhook_answer(status_code=400, body=''))
+        with pytest.raises(SlackBadRequestError) as exc_info:
             client.message_post(text='hi')
+        assert str(exc_info.value) == 'Slack webhook error: HTTP 400'
 
-    def test_webhook_rate_limit_surfaces_retry_after(self):
-        client, _ = _make_webhook_client(
-            _webhook_response(status_code=429, body='rate_limited', headers={'Retry-After': '7'})
+    def test_webhook_200_without_ok_is_an_error(self):
+        """Success is 200 with the body ``ok``, as before: any other body is Slack refusing the post."""
+        client, _ = _make_webhook_client(_webhook_answer(status_code=200, body='invalid_payload'))
+        with pytest.raises(SlackBadRequestError) as exc_info:
+            client.message_post(text='hi')
+        assert str(exc_info.value) == 'Slack webhook error: invalid_payload'
+
+    @pytest.mark.parametrize('body', ['invalid_token', 'forbidden'])
+    def test_webhook_invalid_token_maps_to_authentication_error(self, body):
+        client, _ = _make_webhook_client(_webhook_answer(status_code=403, body=body))
+        with pytest.raises(SlackAuthenticationError) as exc_info:
+            client.message_post(text='hi')
+        assert str(exc_info.value) == f'Slack webhook rejected the request ({body}) — check the webhook URL'
+
+    def test_webhook_rate_limit_surfaces_retry_after_and_is_not_retried(self):
+        """slack_sdk's default handlers never retried a 429: the caller gets the wait."""
+        client, hook = _make_webhook_client(
+            _webhook_answer(status_code=429, body='rate_limited', headers={'Retry-After': '7'}),
+            _webhook_answer(),
         )
-        with pytest.raises(SlackRateLimitError, match='7') as exc_info:
+        with pytest.raises(SlackRateLimitError) as exc_info:
             client.message_post(text='hi')
+        assert str(exc_info.value) == 'Slack rate limit exceeded (retry after 7s)'
         assert exc_info.value.retry_after == 7
+        assert len(hook.requests) == 1
 
     def test_webhook_lowercase_retry_after_header_still_surfaces(self):
         client, _ = _make_webhook_client(
-            _webhook_response(status_code=429, body='rate_limited', headers={'retry-after': '4'})
+            _webhook_answer(status_code=429, body='rate_limited', headers={'retry-after': '4'})
         )
         with pytest.raises(SlackRateLimitError) as exc_info:
             client.message_post(text='hi')
         assert exc_info.value.retry_after == 4
 
-    def test_webhook_server_error(self):
-        client, _ = _make_webhook_client(_webhook_response(status_code=503, body=''))
-        with pytest.raises(SlackServerError, match='503'):
+    def test_webhook_rate_limit_without_retry_after(self):
+        client, _ = _make_webhook_client(_webhook_answer(status_code=429, body='rate_limited'))
+        with pytest.raises(SlackRateLimitError) as exc_info:
             client.message_post(text='hi')
+        assert str(exc_info.value) == 'Slack rate limit exceeded'
+        assert exc_info.value.retry_after is None
 
-    def test_webhook_transport_failure_maps_to_server_error(self):
-        client, hook = _make_webhook_client()
-        hook.send.side_effect = ConnectionError(f'refused for {TEST_WEBHOOK}')
-        with pytest.raises(SlackServerError, match='ConnectionError') as exc_info:
+    @pytest.mark.parametrize('status', [500, 502, 503])
+    def test_webhook_server_error_is_not_retried(self, status):
+        """slack_sdk's default handlers never retried a 5xx answer."""
+        client, hook = _make_webhook_client(_webhook_answer(status_code=status, body=''), _webhook_answer())
+        with pytest.raises(SlackServerError) as exc_info:
             client.message_post(text='hi')
+        assert str(exc_info.value) == f'Slack webhook server error (HTTP {status})'
+        assert len(hook.requests) == 1
+
+    def test_webhook_redirect_is_not_followed(self):
+        """A redirect is an error, as in bot mode; the webhook URL's secret path is never sent on to another host."""
+        client, hook = _make_webhook_client(
+            _webhook_answer(status_code=302, body='', headers={'location': 'https://elsewhere.example/hook'})
+        )
+        with pytest.raises(SlackBadRequestError) as exc_info:
+            client.message_post(text='hi')
+        assert str(exc_info.value) == 'Slack webhook error: HTTP 302'
+        assert len(hook.requests) == 1
+
+    def test_webhook_unexpected_failure_maps_to_server_error(self):
+        client, hook = _make_webhook_client(ConnectionError(f'refused for {TEST_WEBHOOK}'))
+        with pytest.raises(SlackServerError) as exc_info:
+            client.message_post(text='hi')
+        assert str(exc_info.value) == 'Slack webhook request failed (ConnectionError)'
         assert TEST_WEBHOOK not in str(exc_info.value)
+        assert len(hook.requests) == 1
+
+    def test_webhook_connect_failure_is_sent_once_more_then_named_by_type(self, monkeypatch):
+        """No answer and nothing sent: retried once (slack_sdk's default handler), then named by type only."""
+        waits = []
+        monkeypatch.setattr(slack_client.time, 'sleep', waits.append)
+        original = httpx.ConnectError(f'connection refused for {TEST_WEBHOOK}')
+        client, hook = _make_webhook_client(original)
+        with pytest.raises(SlackServerError) as exc_info:
+            client.message_post(text='hi')
+        assert str(exc_info.value) == 'Slack webhook request failed (ConnectError)'
+        assert exc_info.value.__cause__ is original
+        assert len(hook.requests) == 2
+        assert waits == [slack_client._CONNECT_RETRY_DELAY]
+
+    @pytest.mark.parametrize(
+        'error', [httpx.ConnectError('refused'), httpx.ConnectTimeout('timed out'), httpx.PoolTimeout('timed out')]
+    )
+    def test_webhook_post_never_sent_is_sent_once_more(self, monkeypatch, error):
+        monkeypatch.setattr(slack_client.time, 'sleep', lambda _s: None)
+        client, hook = _make_webhook_client(error, _webhook_answer())
+        assert client.message_post(text='hi')['ok'] is True
+        assert len(hook.requests) == 2
+
+    @pytest.mark.parametrize(
+        'error', [httpx.ReadTimeout('timed out'), httpx.ReadError('reset'), httpx.RemoteProtocolError('closed')]
+    )
+    def test_webhook_post_that_may_have_reached_slack_is_never_sent_again(self, monkeypatch, error):
+        """A failure after the post was sent can come after Slack posted it: a resend would post it twice."""
+        monkeypatch.setattr(slack_client.time, 'sleep', lambda _s: None)
+        client, hook = _make_webhook_client(error, _webhook_answer())
+        with pytest.raises(SlackServerError) as exc_info:
+            client.message_post(text='hi')
+        assert str(exc_info.value) == f'Slack webhook request failed ({type(error).__name__})'
+        assert len(hook.requests) == 1
 
 
 # ===========================================================================
@@ -964,10 +1101,91 @@ class TestIGlobal:
         finally:
             iglobal.endGlobal()
 
-    def test_begin_global_webhook_mode(self):
+    def test_begin_global_webhook_mode_builds_the_nodes_own_client(self):
+        """The webhook is posted through an httpx client the node built, that reads nothing from the environment."""
         iglobal = self._begin({'webhookUrl': TEST_WEBHOOK})
-        assert iglobal._slack is not None
-        assert iglobal._slack._webhook is not None
+        try:
+            assert iglobal._slack is not None
+            assert isinstance(iglobal._hook, httpx.Client)
+            assert iglobal._slack._webhook is iglobal._hook
+            assert iglobal._slack._webhook_url == TEST_WEBHOOK
+            assert iglobal._hook.trust_env is False
+            # No credential of its own: the URL is the whole address and the secret
+            assert 'authorization' not in iglobal._hook.headers
+            assert iglobal._web is None
+        finally:
+            iglobal.endGlobal()
+
+    def test_webhook_client_keeps_no_cookie(self, monkeypatch):
+        """A cookie the webhook's answer sets is not kept, so the next post carries none."""
+        _, received = _record_transports(monkeypatch, _webhook_answer(headers={'Set-Cookie': 'sid=one; Path=/'}))
+        iglobal = self._begin({'webhookUrl': TEST_WEBHOOK})
+        try:
+            iglobal._slack.message_post(text='first')
+            iglobal._slack.message_post(text='second')
+            assert len(iglobal._hook.cookies.jar) == 0
+            assert [request.headers.get('cookie') for _, request in received] == [None, None]
+        finally:
+            iglobal.endGlobal()
+
+    def test_webhook_post_ignores_a_proxy_in_the_environment(self, monkeypatch):
+        """With HTTPS_PROXY/HTTP_PROXY set, the post still goes straight to the webhook's host.
+
+        Every transport httpx builds is a stand-in, so nothing is sent: a client that took the
+        environment's proxy would build a proxy transport for it and send the post there.
+        """
+        proxy = 'http://127.0.0.1:9'
+        for name in ('HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy'):
+            monkeypatch.setenv(name, proxy)
+        for name in ('NO_PROXY', 'no_proxy', 'ALL_PROXY', 'all_proxy'):
+            monkeypatch.delenv(name, raising=False)
+        built, received = _record_transports(monkeypatch)
+
+        iglobal = self._begin({'webhookUrl': TEST_WEBHOOK})
+        try:
+            # Checked before anything is posted, so a client that is not the node's own sends nothing
+            assert isinstance(iglobal._slack._webhook, httpx.Client)
+            assert iglobal._slack.message_post(text='hi')['ok'] is True
+        finally:
+            iglobal.endGlobal()
+
+        assert [kwargs.get('proxy') for kwargs in built] == [None], 'one transport, and no proxy one'
+        assert built[0]['trust_env'] is False
+        ((via, request),) = received
+        assert via is None
+        assert str(request.url) == TEST_WEBHOOK
+        assert request.url.host == 'hooks.slack.example'
+        assert json.loads(request.content) == {'text': 'hi'}
+
+    def test_webhook_client_trusts_what_bot_modes_trusts(self, monkeypatch):
+        """Both modes' clients are built alike: the same TLS trust, no certificate setting from the environment."""
+        built, _ = _record_transports(monkeypatch)
+        hook_global = self._begin({'webhookUrl': TEST_WEBHOOK})
+        bot_global = self._begin({}, token=TEST_TOKEN)
+        try:
+            webhook_transport, bot_transport = built
+            assert webhook_transport == bot_transport
+            assert webhook_transport['verify'] is True and webhook_transport['trust_env'] is False
+        finally:
+            hook_global.endGlobal()
+            bot_global.endGlobal()
+
+    def test_end_global_closes_the_webhook_client(self):
+        iglobal = self._begin({'webhookUrl': TEST_WEBHOOK})
+        hook = iglobal._hook
+        iglobal.endGlobal()
+        assert hook.is_closed
+        assert iglobal._hook is None and iglobal._slack is None
+
+    def test_the_node_needs_no_slack_sdk(self):
+        """Both modes speak HTTP through httpx: the node neither imports nor requires slack_sdk."""
+        node_dir = _NODES_SRC / 'nodes' / 'tool_slack'
+        for path in node_dir.glob('*.py'):
+            source = path.read_text(encoding='utf-8')
+            assert 'import slack_sdk' not in source and 'from slack_sdk' not in source, path.name
+        requirements = (node_dir / 'requirements.txt').read_text(encoding='utf-8')
+        packages = [line.strip() for line in requirements.splitlines() if line.strip() and not line.startswith('#')]
+        assert packages == ['httpx']
 
     def test_begin_global_bot_mode_given_no_connection_says_the_webhook_url_was_saved_empty(self):
         """
