@@ -96,9 +96,12 @@ more levels, one change per level:
 ```python
 mine = await client.credentials.list(scope='user', type='qdrant')
 changes = [{'level': {'kind': 'user'}, 'connectionId': mine[0]['id']}]
-if who['homeTeam'] is not None:
-    # Also clear the home team's choice (a team admin's change); a person with no home team has none to clear
-    changes.append({'level': {'kind': 'team', 'teamId': who['homeTeam']['id']}, 'connectionId': None})
+home = who['homeTeam']
+administered = {t['id'] for t in who['teamsAdministered']}
+# Also clear the home team's choice, but only where this person may change it (a team admin, or an org
+# admin): every level in one call is checked before any is kept, so one refused level refuses them all
+if home is not None and (home['id'] in administered or who['workspaceAdmin']):
+    changes.append({'level': {'kind': 'team', 'teamId': home['id']}, 'connectionId': None})
 choices = await client.credentials.choose(agents[0]['key'], 'qdrant_1', changes)
 print(choices)  # {'user': '...', 'teams': {}, ...}
 ```
@@ -124,11 +127,15 @@ except CommandException as e:
     if e.code != 'TASK_AUTH_REQUIRED':
         raise
     for entry in e.missing:
-        print(entry['node'], entry['reason'])
         # '/per-call' is a marker, not a name to allow
         needed = [s for s in entry.get('scopes', []) if s != '/per-call']
-        if 'credentialId' in entry and needed:
-            await client.credentials.allow(entry['credentialId'], needed)
+        if 'credentialId' not in entry or not needed:
+            # Nothing allow can fix here (no connection chosen, one you cannot view, or no scope
+            # to add): the refusal stands
+            raise
+        await client.credentials.allow(entry['credentialId'], needed)
+    # Every missing scope is now allowed: run again
+    await client.use(filepath='pipeline.pipe')
 ```
 
 `allow` needs the same role as `update` on the connection, takes at least one
@@ -202,7 +209,9 @@ as creating at that level.
 - `scopes_loaded`: beside `fields` holding `scopes`, the scopes as you read them
   before this edit. Only your removals and additions are then applied, to the
   scopes stored at the time of the write, so a scope someone else allowed in the
-  meantime is kept.
+  meantime is kept, unless your edit removes that same scope: a removal is
+  applied to whatever is stored then, even a scope removed and allowed again in
+  between.
 
 ```python
 row = next(c for c in await client.credentials.list() if c['id'] == connection_id)

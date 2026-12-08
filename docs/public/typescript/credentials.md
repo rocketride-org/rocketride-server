@@ -97,9 +97,11 @@ import type { NodeChoiceChange } from 'rocketride';
 
 const mine = await client.credentials.list({ scope: 'user', type: 'qdrant' });
 const changes: NodeChoiceChange[] = [{ level: { kind: 'user' }, connectionId: mine[0].id }];
-if (who.homeTeam) {
-	// Also clear the home team's choice (a team admin's change); a person with no home team has none to clear
-	changes.push({ level: { kind: 'team', teamId: who.homeTeam.id }, connectionId: null });
+const home = who.homeTeam;
+// Also clear the home team's choice, but only where this person may change it (a team admin, or an org
+// admin): every level in one call is checked before any is kept, so one refused level refuses them all
+if (home && (who.workspaceAdmin || who.teamsAdministered.some((t) => t.id === home.id))) {
+	changes.push({ level: { kind: 'team', teamId: home.id }, connectionId: null });
 }
 const choices = await client.credentials.choose(agents[0].key, 'qdrant_1', changes);
 console.log(choices); // { user: '...', teams: {}, ... }
@@ -125,11 +127,14 @@ try {
 } catch (err) {
 	if (!(err instanceof CommandException) || err.code !== 'TASK_AUTH_REQUIRED') throw err;
 	for (const entry of err.missing ?? []) {
-		console.log(entry.node, entry.reason);
 		// '/per-call' is a marker, not a name to allow
 		const needed = (entry.scopes ?? []).filter((s) => s !== '/per-call');
-		if (entry.credentialId && needed.length) await client.credentials.allow(entry.credentialId, needed);
+		// Nothing allow can fix here (no connection chosen, one you cannot view, or no scope to add): the refusal stands
+		if (!entry.credentialId || !needed.length) throw err;
+		await client.credentials.allow(entry.credentialId, needed);
 	}
+	// Every missing scope is now allowed: run again
+	await client.use({ filepath: './pipeline.pipe' });
 }
 ```
 
@@ -205,7 +210,9 @@ and sends only the changes given; at least one of `name`, `fields`,
 - `scopesLoaded`: beside `fields` holding `scopes`, the scopes as you read them
   before this edit. Only your removals and additions are then applied, to the
   scopes stored at the time of the write, so a scope someone else allowed in the
-  meantime is kept.
+  meantime is kept, unless your edit removes that same scope: a removal is
+  applied to whatever is stored then, even a scope removed and allowed again in
+  between.
 
 ```typescript
 const row = (await client.credentials.list()).find((c) => c.id === connectionId)!;
