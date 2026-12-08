@@ -396,6 +396,13 @@ Error PipelineConfig::upgradeComponent(json::Value &component,
  * decrypts secure parameters if they exist, and restores them into the
  * component config tree at their registered paths.
  *
+ * It restores by each component's own stored "secure" list, so it tolerates a
+ * service it does not know (unlike endpoint.config.cpp, which is gated on a
+ * service definition); encrypt() must therefore defend any opened path it
+ * cannot re-seal. Stopping at the first failing component is safe here — an
+ * undecrypted component keeps its sealed block — whereas encrypt() has the
+ * opposite contract and must process every component.
+ *
  * @param overwrite If true, existing parameters will be overwritten with
  *                  the decrypted secure values.
  * @return An Error object.
@@ -554,13 +561,49 @@ Error PipelineConfig::resolveSecureParameters() noexcept {
  * collects secure parameters, encrypts them, and adds them to the
  * component config under its "secureParameters" section.
  *
- * @return An Error object.
+ * @return The first component error, if any; every component is sealed
+ *         regardless, so no component decrypt() opened is left in the clear.
  */
 Error PipelineConfig::encrypt() noexcept {
+    // Seal every component even if one fails. decrypt() has already restored
+    // every component's secrets to the clear, so a component left unprocessed
+    // after an earlier one errored would return its opened secret in the clear.
+    // Keep the first error so validate still reports it.
+    Error firstError;
     for (auto &component : components()) {
-        if (auto ccode = encryptComponent(component)) return ccode;
+        if (auto ccode = encryptComponent(component); ccode && !firstError)
+            firstError = ccode;
     }
-    return {};
+    return firstError;
+}
+
+/**
+ * @brief Drops a secret a node with no service to re-seal it left in the clear.
+ *
+ * decrypt() restores every path a component's incoming "secureParameters"
+ * lists into the config tree and leaves the sealed block in place. When the
+ * node names no service, or an unknown one, encryptSection() never runs, so a
+ * restored path would go back to the caller as plaintext. Remove each listed
+ * path that still holds a real value; the sealed block it arrived with stays,
+ * so the secret is readable only to a caller that holds the key. An empty
+ * value is not a secret and stays as stored (the empty-secret-unlisted
+ * contract). "opened" is the block captured before the attempt, empty when the
+ * component carried none.
+ */
+static void dropOpenedPlaintext(json::Value &section,
+                                const json::Value &opened) noexcept {
+    if (!opened.isObject() || !opened["secure"].isArray()) return;
+    const auto &secure = opened["secure"];
+
+    bool dropped = false;
+    for (const auto &jname : secure) {
+        if (!jname.isString()) continue;
+        const auto *value = findNested(section, jname.asString());
+        if (!value || isEmptyValue(*value)) continue;
+        removeNested(section, jname.asString());
+        dropped = true;
+    }
+    if (dropped) section["secureParameters"] = opened;
 }
 
 /**
@@ -575,22 +618,38 @@ Error PipelineConfig::encryptComponent(json::Value &component) noexcept {
     Text id = component["id"].asString();
     auto &config = component["config"];
 
+    // The block as decrypt() left it: it opened these paths into the config
+    // tree but kept the block. If the re-seal below cannot cover them, this is
+    // put back so a sealed secret is never returned in the clear.
+    json::Value opened = config.isObject() && config.isMember("secureParameters")
+                             ? config["secureParameters"]
+                             : json::Value();
+
     // Get the type of the service
     auto type = config["type"].asString();
     // If the type is not specified, try to get it from the provider
     if (!type) type = component["provider"].asString();
     // If neither type nor provider is specified, return an error
-    if (!type)
+    if (!type) {
+        // Nothing can re-seal this node: drop the opened plaintext, keep the seal
+        dropOpenedPlaintext(config, opened);
         return APERR(Ec::InvalidParam, "Component", id,
                      "must have a 'type' or 'provider' specified");
+    }
 
     // Get the service definition for the service type
     auto def = IServices::getServiceDefinition(type);
-    if (!def) return {};
+    if (!def) {
+        // An unknown service cannot re-seal: drop the opened plaintext, keep the seal
+        dropOpenedPlaintext(config, opened);
+        return {};
+    }
 
     // The config object is the root of the stored tree: every registered
-    // secure path resolves from it, so a secret under an unselected
-    // branch block (kept in the file) is lifted as well
+    // secure path resolves from it, so a secret under an unselected branch
+    // block (kept in the file) is lifted as well. encryptSection also re-seals
+    // any path the incoming block opened that this service does not mark
+    // secret, so a sealed secret is never returned in the clear
     return encryptSection(*def, config);
 }
 
@@ -623,6 +682,28 @@ Error PipelineConfig::encryptSection(IServices::ServiceDefinitionPtr def,
         secureValues[name] = *value;
         // Remove the secure parameter from its nested position
         removeNested(section, name);
+    }
+
+    // Re-seal any path the incoming "secureParameters" opened that this
+    // service does not declare secret. decrypt() restored every listed path to
+    // the clear; the loop above sealed only the service's own secrets, so a
+    // path a foreign (or absent) service leaves unknown would be returned as
+    // plaintext. Fold such paths into the same token, so a node keeps its own
+    // secret. An empty value is not a secret and stays as stored (the
+    // empty-secret-unlisted contract)
+    const auto *opened = findNested(section, "secureParameters.secure");
+    if (opened && opened->isArray()) {
+        const json::Value openedNames = *opened;  // copy: the loop edits section
+        for (const auto &jname : openedNames) {
+            if (!jname.isString()) continue;
+            Text name = jname.asString();
+            if (secureValues.isMember(name)) continue;
+            const auto *value = findNested(section, name);
+            if (!value || isEmptyValue(*value)) continue;
+            secureNames.append(name);
+            secureValues[name] = *value;
+            removeNested(section, name);
+        }
     }
 
     // If we have secure parameters, encrypt them and add to the config

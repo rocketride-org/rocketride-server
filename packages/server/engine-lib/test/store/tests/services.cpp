@@ -2388,6 +2388,70 @@ validated = rocketlib.validatePipeline(component(), custom=[secret])
 assert 'errors' not in validated, validated
 assert 's3cret-key' not in json.dumps(validated) and 'secureParameters' in json.dumps(validated), validated
 
+# A sealed secret that validate opens must never come back in the clear. Seal
+# one with the right definition, then submit that block to validate as a node
+# the service cannot re-seal: an unknown service, a real service that does not
+# mark the field secret, or a node with no provider at all.
+sealed = rocketlib.validatePipeline(pipeline(), custom=[secret])
+sealed = sealed['pipeline']['components'][0]['config']['secureParameters']
+assert 's3cret-key' not in json.dumps(sealed), sealed
+assert sealed['secure'] == ['apikey'], sealed
+notsecret = dict(custom, propertyDefinitions={'custom_py.apikey': {'type': 'string', 'title': 'Key'}},
+                 properties=['custom_py.apikey'])
+def sealed_pipe(provider):
+    node = {'id': 'c1', 'config': {'secureParameters': sealed}}
+    if provider is not None:
+        node['provider'] = provider
+    return {'pipeline': {'source': 'c1', 'version': 1, 'components': [node]}}
+def out_config(provider, defs):
+    out = rocketlib.validatePipeline(sealed_pipe(provider), custom=defs)
+    return out['pipeline']['components'][0]['config']
+
+# A node with no service to re-seal the field (unknown service, or no provider)
+# keeps the ORIGINAL sealed block byte for byte and drops the opened plaintext.
+for prov, defs in (('no_such_service', []), (None, [])):
+    cfg = out_config(prov, defs)
+    assert 'apikey' not in cfg, (prov, cfg)
+    assert cfg['secureParameters'] == sealed, (prov, cfg)
+
+# A registered service that does NOT mark the field secret re-seals it into a
+# fresh token of this installation: the field leaves the clear, the block still
+# lists it, and the token is new (not the one that came in).
+cfg = out_config('custom_py', [notsecret])
+assert 'apikey' not in cfg, cfg
+assert cfg['secureParameters']['secure'] == ['apikey'], cfg
+assert cfg['secureParameters']['token'] and cfg['secureParameters'] != sealed, cfg
+
+# The right service still re-seals into a new block: no plaintext, fresh token.
+cfg = out_config('custom_py', [secret])
+assert 'apikey' not in cfg, cfg
+assert cfg['secureParameters']['token'] and cfg['secureParameters'] != sealed, cfg
+
+# A node keeps its OWN secret when it also carries a foreign sealed block the
+# service does not know: both are sealed, neither stays in the clear.
+otherdef = dict(custom, propertyDefinitions={'custom_py.other': {'type': 'string', 'title': 'Other', 'secret': True}},
+                properties=['custom_py.other'])
+sealed_other = rocketlib.validatePipeline(
+    {'pipeline': {'source': 'c1', 'version': 1, 'components': [
+        {'id': 'c1', 'provider': 'custom_py', 'config': {'other': 'other-secret'}}]}},
+    custom=[otherdef])['pipeline']['components'][0]['config']['secureParameters']
+assert sealed_other['secure'] == ['other'], sealed_other
+mixed = {'pipeline': {'source': 'c1', 'version': 1, 'components': [
+    {'id': 'c1', 'provider': 'custom_py',
+     'config': {'apikey': 'own-key', 'secureParameters': sealed_other}}]}}
+cfg = rocketlib.validatePipeline(mixed, custom=[secret])['pipeline']['components'][0]['config']
+assert 'own-key' not in json.dumps(cfg) and 'other-secret' not in json.dumps(cfg), cfg
+assert 'apikey' not in cfg and 'other' not in cfg, cfg
+assert set(cfg['secureParameters']['secure']) == {'apikey', 'other'}, cfg
+
+# encrypt() must seal EVERY component, not stop at the first that errors: a
+# component with no provider (which fails to re-seal) ahead of one carrying a
+# sealed block must not leave that block's secret in the clear.
+twocomp = {'pipeline': {'source': 'c0', 'version': 1, 'components': [
+    {'id': 'c0', 'config': {}},
+    {'id': 'c1', 'provider': 'no_such_service', 'config': {'secureParameters': sealed}}]}}
+assert 's3cret-key' not in json.dumps(rocketlib.validatePipeline(twocomp)), 'sibling leak'
+
 # ILoader.getPipeStack has no rocketlib wrapper; it is reached through engLib directly
 
 # The stack-only build EaaS runs at launch resolves the node the same way; the
