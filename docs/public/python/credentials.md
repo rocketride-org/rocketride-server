@@ -95,14 +95,11 @@ more levels, one change per level:
 
 ```python
 mine = await client.credentials.list(scope='user', type='qdrant')
-choices = await client.credentials.choose(
-    agents[0]['key'],
-    'qdrant_1',
-    [
-        {'level': {'kind': 'user'}, 'connectionId': mine[0]['id']},
-        {'level': {'kind': 'team', 'teamId': who['homeTeam']['id']}, 'connectionId': None},  # clear
-    ],
-)
+changes = [{'level': {'kind': 'user'}, 'connectionId': mine[0]['id']}]
+if who['homeTeam'] is not None:
+    # Also clear the home team's choice (a team admin's change); a person with no home team has none to clear
+    changes.append({'level': {'kind': 'team', 'teamId': who['homeTeam']['id']}, 'connectionId': None})
+choices = await client.credentials.choose(agents[0]['key'], 'qdrant_1', changes)
 print(choices)  # {'user': '...', 'teams': {}, ...}
 ```
 

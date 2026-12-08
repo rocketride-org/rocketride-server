@@ -93,11 +93,15 @@ for (const agent of agents) {
 more levels, one change per level:
 
 ```typescript
+import type { NodeChoiceChange } from 'rocketride';
+
 const mine = await client.credentials.list({ scope: 'user', type: 'qdrant' });
-const choices = await client.credentials.choose(agents[0].key, 'qdrant_1', [
-	{ level: { kind: 'user' }, connectionId: mine[0].id },
-	{ level: { kind: 'team', teamId: who.homeTeam!.id }, connectionId: null }, // clear
-]);
+const changes: NodeChoiceChange[] = [{ level: { kind: 'user' }, connectionId: mine[0].id }];
+if (who.homeTeam) {
+	// Also clear the home team's choice (a team admin's change); a person with no home team has none to clear
+	changes.push({ level: { kind: 'team', teamId: who.homeTeam.id }, connectionId: null });
+}
+const choices = await client.credentials.choose(agents[0].key, 'qdrant_1', changes);
 console.log(choices); // { user: '...', teams: {}, ... }
 ```
 
@@ -240,7 +244,7 @@ import { CommandException } from 'rocketride';
 const row = (await client.credentials.list()).find((c) => c.id === connectionId)!;
 const kind = (await client.credentials.types()).find((t) => t.type === row.type)!;
 const blank = (v: unknown) => v == null || v === '';
-const defaults = new Map(kind.fields.map((f) => [f.path, f.default]));
+const defaults = new Map(kind.fields.map((f): [string, unknown] => [String(f.path), f.default]));
 const destination: Record<string, unknown> = {};
 for (const name of kind.sendingFields ?? []) {
 	const value = blank(row.fields[name]) ? defaults.get(name) : row.fields[name];
