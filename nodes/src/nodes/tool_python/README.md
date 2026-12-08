@@ -55,7 +55,13 @@ Each default module offers only the names a script needs, and no module object t
 | `calendar.LocaleTextCalendar`, `calendar.LocaleHTMLCalendar` | `calendar.TextCalendar`, `calendar.HTMLCalendar` |
 | `enum.EnumType`, `enum.EnumMeta` | a class statement deriving from `enum.Enum`, or `enum.Enum('Name', 'A B')` |
 | `type(name, bases, dict)` (the three-argument form) | a class statement, `collections.namedtuple` or `typing.NamedTuple` |
-| `copy.dispatch_table`, `csv.field_size_limit`, `enum.global_enum`, `enum.global_enum_repr`, `enum.global_flag_repr`, `enum.global_str`, `typing.clear_overloads` | not available: each changes state shared by the whole process |
+| `hashlib.algorithms_available`, `hashlib.algorithms_guaranteed` | `hashlib.new(name)`, which raises `ValueError` for an unknown name |
+| `decimal.DefaultContext`, `decimal.BasicContext`, `decimal.ExtendedContext` | `decimal.localcontext(prec=...)`, `decimal.Context(prec=...)` or `decimal.getcontext()` |
+| `random.seed`, `random.getstate`, `random.setstate` | `random.Random(seed)`, a generator of your own |
+| `textwrap.TextWrapper.unicode_whitespace_trans` | `str.translate` with a table of your own |
+| `copy.dispatch_table`, `csv.field_size_limit`, `enum.global_enum`, `enum.global_enum_repr`, `enum.global_flag_repr`, `enum.global_str`, `typing.clear_overloads`, `calendar.HTMLCalendar.cssclasses`, `calendar.HTMLCalendar.cssclasses_weekday_head` | not available: each changes or holds state shared by the whole process |
+
+The shared objects in this table are refused wherever they are reached, including through an instance of their class.
 
 ## Upstream docs
 

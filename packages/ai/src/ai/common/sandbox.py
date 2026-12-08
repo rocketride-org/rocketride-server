@@ -139,9 +139,8 @@ _MODULE_NAMES: Dict[str, FrozenSet[str]] = {
         'phase pi polar rect sin sinh sqrt tan tanh tau'
     ),
     'decimal': _names(
-        'BasicContext Clamped Context ConversionSyntax Decimal DecimalException DecimalTuple DefaultContext '
-        'DivisionByZero DivisionImpossible DivisionUndefined ExtendedContext FloatOperation HAVE_CONTEXTVAR '
-        'HAVE_THREADS Inexact InvalidContext InvalidOperation MAX_EMAX MAX_PREC MIN_EMIN MIN_ETINY Overflow '
+        'Clamped Context ConversionSyntax Decimal DecimalException DecimalTuple DivisionByZero DivisionImpossible '
+        'DivisionUndefined FloatOperation HAVE_CONTEXTVAR HAVE_THREADS Inexact InvalidContext InvalidOperation MAX_EMAX MAX_PREC MIN_EMIN MIN_ETINY Overflow '
         'ROUND_05UP ROUND_CEILING ROUND_DOWN ROUND_FLOOR ROUND_HALF_DOWN ROUND_HALF_EVEN ROUND_HALF_UP ROUND_UP '
         'Rounded Subnormal Underflow getcontext localcontext setcontext'
     ),
@@ -153,8 +152,8 @@ _MODULE_NAMES: Dict[str, FrozenSet[str]] = {
     ),
     'random': _names(
         'Random SystemRandom betavariate binomialvariate choice choices expovariate gammavariate gauss getrandbits '
-        'getstate lognormvariate normalvariate paretovariate randbytes randint random randrange sample seed '
-        'setstate shuffle triangular uniform vonmisesvariate weibullvariate'
+        'lognormvariate normalvariate paretovariate randbytes randint random randrange sample shuffle triangular '
+        'uniform vonmisesvariate weibullvariate'
     ),
     'string': _names(
         'Template ascii_letters ascii_lowercase ascii_uppercase capwords digits hexdigits octdigits printable '
@@ -228,8 +227,7 @@ _MODULE_NAMES: Dict[str, FrozenSet[str]] = {
         'urlsafe_b64decode urlsafe_b64encode z85decode z85encode'
     ),
     'hashlib': _names(
-        'algorithms_available algorithms_guaranteed blake2b blake2s file_digest md5 new pbkdf2_hmac scrypt sha1 '
-        'sha224 sha256 sha384 sha3_224 sha3_256 sha3_384 sha3_512 sha512 shake_128 shake_256'
+        'blake2b blake2s file_digest md5 new pbkdf2_hmac scrypt sha1 sha224 sha256 sha384 sha3_224 sha3_256 sha3_384 sha3_512 sha512 shake_128 shake_256'
     ),
     'hmac': _names('HMAC compare_digest digest digest_size new'),
     'struct': _names('Struct calcsize error iter_unpack pack pack_into unpack unpack_from'),
@@ -311,7 +309,78 @@ _WITHHELD: Dict[str, tuple] = {
         'a class that creates classes',
         "derive from enum.Enum in a class statement, or call enum.Enum('Name', 'A B'), instead",
     ),
+    # Mutable objects every caller in the process shares: a script may not change or read them
+    'hashlib.algorithms_available': (
+        'a set shared by the whole process',
+        'call hashlib.new(name), which raises ValueError for an unknown name, instead',
+    ),
+    'hashlib.algorithms_guaranteed': (
+        'a set shared by the whole process',
+        'call hashlib.new(name), which raises ValueError for an unknown name, instead',
+    ),
+    'decimal.DefaultContext': (
+        'a context shared by the whole process',
+        'use decimal.localcontext(prec=...), decimal.Context(prec=...) or decimal.getcontext() instead',
+    ),
+    'decimal.BasicContext': (
+        'a context shared by the whole process',
+        'use decimal.localcontext(prec=...), decimal.Context(prec=...) or decimal.getcontext() instead',
+    ),
+    'decimal.ExtendedContext': (
+        'a context shared by the whole process',
+        'use decimal.localcontext(prec=...), decimal.Context(prec=...) or decimal.getcontext() instead',
+    ),
+    'random.seed': (
+        'it sets the random generator shared by the whole process',
+        'use random.Random(seed) for a generator of your own instead',
+    ),
+    'random.setstate': (
+        'it sets the random generator shared by the whole process',
+        'use random.Random(seed) for a generator of your own instead',
+    ),
+    'random.getstate': (
+        'it reads the random generator shared by the whole process',
+        'use random.Random(seed) for a generator of your own instead',
+    ),
+    'textwrap.TextWrapper.unicode_whitespace_trans': (
+        'a table shared by the whole process',
+        'use str.translate with a table of your own instead',
+    ),
+    'calendar.HTMLCalendar.cssclasses': ('a list shared by the whole process', None),
+    'calendar.HTMLCalendar.cssclasses_weekday_head': ('a list shared by the whole process', None),
 }
+
+# The withheld mutable objects themselves: refused by identity wherever they are
+# reached (a class attribute through an instance too), not only by name.
+_SHARED_OBJECT_NAMES = (
+    'hashlib.algorithms_available',
+    'hashlib.algorithms_guaranteed',
+    'decimal.DefaultContext',
+    'decimal.BasicContext',
+    'decimal.ExtendedContext',
+    'textwrap.TextWrapper.unicode_whitespace_trans',
+    'calendar.HTMLCalendar.cssclasses',
+    'calendar.HTMLCalendar.cssclasses_weekday_head',
+)
+
+
+def _find_shared_objects() -> Dict[int, tuple]:
+    """Map id() to (object, its dotted names) for each withheld shared object this Python has."""
+    found: Dict[int, tuple] = {}
+    for full in _SHARED_OBJECT_NAMES:
+        module, *path = full.split('.')
+        value: Any = importlib.import_module(module)
+        try:
+            for part in path:
+                value = getattr(value, part)
+        except AttributeError:
+            continue
+        # One object can carry two names (calendar's two CSS class lists are one list)
+        found.setdefault(id(value), (value, []))[1].append(full)
+    return found
+
+
+_SHARED_OBJECTS = _find_shared_objects()
 
 
 def _not_available(full_name: str) -> str:
@@ -436,11 +505,15 @@ def _module_allowed(module: ModuleType, granted: FrozenSet[str], parent: Any = N
 
 
 def _checked(value: Any, granted: FrozenSet[str], error: type, parent: Any = None, attr: str = '') -> Any:
-    """Return *value*, or raise *error* when it is the builtins, a module the script may not import, or a metaclass."""
+    """Return *value*, or raise *error* for the builtins, a module the script may not import, a withheld shared object, or a metaclass."""
     if value is builtins or value is _BUILTINS_DICT:
         raise error('The builtins are not available in the sandbox')
     if isinstance(value, ModuleType) and not _module_allowed(value, granted, parent, attr):
         raise error(f"Module '{getattr(value, '__name__', '?')}' is not available in the sandbox")
+    shared = _SHARED_OBJECTS.get(id(value))
+    if shared is not None and shared[0] is value:
+        names = shared[1]
+        raise error(_not_available(next((n for n in names if n.rsplit('.', 1)[1] == attr), names[0])))
     if _is_metaclass(value):
         raise error(_CLASS_THAT_CREATES_CLASSES)
     return value
@@ -453,7 +526,7 @@ def _guarded_getattr(obj: Any, name: str, default: Any = None, *, granted: Froze
         if allowed is not None and name not in allowed:
             raise AttributeError(_not_available(f'{obj.__name__}.{name}'))
         return _checked(safer_getattr(obj, name, default), granted, AttributeError, obj, name)
-    return _checked(safer_getattr(obj, name, default), granted, AttributeError)
+    return _checked(safer_getattr(obj, name, default), granted, AttributeError, obj, name)
 
 
 def _guarded_getitem(obj: Any, key: Any, *, granted: FrozenSet[str] = frozenset()) -> Any:

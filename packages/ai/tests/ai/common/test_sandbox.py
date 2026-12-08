@@ -339,14 +339,25 @@ _WITHHELD_NAMES = {
     'enum.global_str': _SHARED,
     'enum.EnumType': 'enum.Enum',
     'enum.EnumMeta': 'enum.Enum',
+    # objects every caller in the process shares
+    'hashlib.algorithms_available': 'hashlib.new(name)',
+    'hashlib.algorithms_guaranteed': 'hashlib.new(name)',
+    'decimal.DefaultContext': 'decimal.localcontext',
+    'decimal.BasicContext': 'decimal.localcontext',
+    'decimal.ExtendedContext': 'decimal.localcontext',
+    'random.seed': 'random.Random(seed)',
+    'random.getstate': 'random.Random(seed)',
+    'random.setstate': 'random.Random(seed)',
+    'textwrap.TextWrapper.unicode_whitespace_trans': 'str.translate',
+    'calendar.HTMLCalendar.cssclasses': _SHARED,
+    'calendar.HTMLCalendar.cssclasses_weekday_head': _SHARED,
 }
 
 
 @pytest.mark.parametrize('full, hint', sorted(_WITHHELD_NAMES.items()))
 def test_withheld_name_is_refused_with_what_to_use_instead(full, hint):
     """A withheld name is refused, and the refusal says what it is and what to use instead."""
-    module, name = full.rsplit('.', 1)
-    out = execute_sandboxed(f'import {module}\nresult = repr({module}.{name})')
+    out = execute_sandboxed(f'import {full.split(".")[0]}\nresult = repr({full})')
     assert _refused(out)
     assert f"'{full}' is not available in the sandbox" in out['stderr']
     assert hint in out['stderr']
@@ -366,9 +377,30 @@ def test_every_withheld_name_is_off_its_list_and_tested():
 
     withheld = getattr(sandbox, '_WITHHELD', {})
     assert set(withheld) == set(_WITHHELD_NAMES)
+    shared = {full for _, names in getattr(sandbox, '_SHARED_OBJECTS', {}).values() for full in names}
     for full in withheld:
-        module, name = full.rsplit('.', 1)
-        assert name not in sandbox._MODULE_NAMES[module]
+        module, name = full.split('.', 1)
+        if '.' in name:  # a class attribute: refused as that object, wherever it is reached
+            assert full in shared
+        else:
+            assert name not in sandbox._MODULE_NAMES[module]
+
+
+@pytest.mark.parametrize(
+    'code, full',
+    [
+        (
+            'import textwrap\nresult = repr(textwrap.TextWrapper().unicode_whitespace_trans)',
+            'textwrap.TextWrapper.unicode_whitespace_trans',
+        ),
+        ('import calendar\nresult = repr(calendar.HTMLCalendar().cssclasses)', 'calendar.HTMLCalendar.cssclasses'),
+    ],
+)
+def test_shared_class_attribute_is_refused_through_an_instance(code, full):
+    """A container a class shares with the whole process is refused through an instance too."""
+    out = execute_sandboxed(code)
+    assert _refused(out)
+    assert f"'{full}' is not available in the sandbox" in out['stderr']
 
 
 @pytest.mark.parametrize(
@@ -407,6 +439,29 @@ def test_every_withheld_name_is_off_its_list_and_tested():
         ('import calendar\nresult = list(calendar.Calendar(firstweekday=6).iterweekdays())[0]', 6),
         # calendar.TextCalendar in place of calendar.LocaleTextCalendar
         ('import calendar\nresult = "January" in calendar.TextCalendar().formatmonth(2026, 1)', True),
+        # hashlib.new(name) in place of hashlib.algorithms_available / algorithms_guaranteed
+        (
+            'import hashlib\ntry:\n    hashlib.new("no-such-hash")\n    known = True\nexcept ValueError:\n'
+            '    known = False\nresult = [known, hashlib.new("sha256").name]',
+            [False, 'sha256'],
+        ),
+        # decimal.localcontext(prec=...) or decimal.Context(prec=...) in place of the shared contexts
+        (
+            'import decimal\nwith decimal.localcontext(prec=3):\n    r = str(decimal.Decimal(1) / decimal.Decimal(7))\n'
+            'result = r',
+            '0.143',
+        ),
+        (
+            'import decimal\nresult = str(decimal.Context(prec=3).divide(decimal.Decimal(1), decimal.Decimal(7)))',
+            '0.143',
+        ),
+        ('import decimal\nresult = decimal.getcontext().prec', 28),
+        # random.Random(seed) in place of random.seed / getstate / setstate
+        ('import random\nresult = random.Random(42).randint(1, 100) == random.Random(42).randint(1, 100)', True),
+        # str.translate in place of textwrap.TextWrapper.unicode_whitespace_trans; textwrap and HTMLCalendar still work
+        ('result = "a\\tb".translate({9: 32})', 'a b'),
+        ('import textwrap\nresult = textwrap.fill("a b c", width=3)', 'a b\nc'),
+        ('import calendar\nresult = "<table" in calendar.HTMLCalendar().formatmonth(2026, 1)', True),
     ],
 )
 def test_what_to_use_instead_still_runs(code, expected):
