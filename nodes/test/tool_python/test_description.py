@@ -38,7 +38,10 @@ def test_description_says_an_unoffered_name_raises(monkeypatch):
 
 def test_description_advises_deepcopy_for_a_module_value(monkeypatch):
     text = _description(monkeypatch)
-    assert 'copy it first with copy.deepcopy(x)' in text
+    assert (
+        'For a data structure (a list, dict or set, nested ones included) copy it first with copy.deepcopy(x)' in text
+    )
+    assert 'A module, or a class the script did not define, stays refused' in text
     assert 'list(x)' not in text and 'x[:]' not in text
 
 

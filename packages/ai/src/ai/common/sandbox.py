@@ -493,7 +493,8 @@ class _OneArgumentTypeMeta(type):
         return isinstance(obj, type)
 
     def __subclasscheck__(cls, sub: Any) -> bool:
-        return isinstance(sub, type) and issubclass(sub, type)
+        # The sandbox's type (or a class derived from it) counts as type; anything else asks the builtin
+        return type.__subclasscheck__(cls, sub) or issubclass(sub, type)
 
 
 class _OneArgumentType(metaclass=_OneArgumentTypeMeta):
@@ -571,6 +572,13 @@ _NOT_THE_SCRIPTS = (
     'an object the script did not create is not available in the sandbox; '
     'make a copy with copy.deepcopy(x) (import copy) and change that instead.'
 )
+# A module or a class is not copied by copy.deepcopy, so its refusal says to make a value instead
+_NOT_THE_SCRIPTS_MODULE_OR_CLASS = (
+    'Changing a module, or a class the script did not define, is not available in the sandbox; '
+    'make a value of your own instead, such as a dict.'
+)
+# A missing entry in the run's record: never the value looked up (None included)
+_UNRECORDED = object()
 
 
 class SandboxRefusal(Exception):
@@ -631,7 +639,7 @@ def _not_the_scripts(value: Any, foreign: Dict[int, Any] | None) -> bool:
     shared = _SHARED_OBJECTS.get(id(value))
     if shared is not None and shared[0] is value:
         return True
-    return foreign is not None and foreign.get(id(value)) is value
+    return foreign is not None and foreign.get(id(value), _UNRECORDED) is value
 
 
 def _remember(value: Any, foreign: Dict[int, Any] | None) -> None:
@@ -750,11 +758,9 @@ def _guarded_write(ob: Any, *, foreign: Dict[int, Any] | None = None) -> Any:
 
     That is a remembered or withheld shared object, a module, or a class the script did not define.
     """
-    if (
-        _not_the_scripts(ob, foreign)
-        or isinstance(ob, ModuleType)
-        or (isinstance(ob, type) and getattr(ob, '__module__', None) != _SCRIPT_MODULE)
-    ):
+    if isinstance(ob, ModuleType) or (isinstance(ob, type) and getattr(ob, '__module__', None) != _SCRIPT_MODULE):
+        raise TypeError(_NOT_THE_SCRIPTS_MODULE_OR_CLASS)
+    if _not_the_scripts(ob, foreign):
         raise TypeError('Changing ' + _NOT_THE_SCRIPTS)
     return full_write_guard(ob)
 

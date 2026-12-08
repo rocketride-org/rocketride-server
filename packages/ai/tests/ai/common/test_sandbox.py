@@ -515,6 +515,17 @@ def test_type_with_one_argument_still_returns_the_type(code, expected):
     assert out['result'] == expected
 
 
+def test_issubclass_against_type_matches_the_builtin():
+    """``issubclass(type, type)`` is True, ``issubclass(int, type)`` False, and a non-class raises TypeError."""
+    code = (
+        'hit = False\ntry:\n    issubclass(1, type)\nexcept TypeError:\n    hit = True\n'
+        'result = [issubclass(type, type), issubclass(int, type), hit]'
+    )
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [True, False, True]
+
+
 def test_type_with_three_arguments_is_refused_with_what_to_use_instead():
     """The three-argument form of ``type()`` is refused, and the refusal names a class statement."""
     out = execute_sandboxed('A = type("A", (), {"x": 1})\nresult = 1')
@@ -758,6 +769,15 @@ def test_deepcopy_of_nested_state_can_be_changed_and_leaves_the_module_value(sta
     assert stand_in.NESTED == ([0],)
 
 
+def test_iterating_none_raises_when_the_generator_is_created():
+    """``(x for x in None)`` raises TypeError at once, as in Python: None is never taken for a value from a module."""
+    out = execute_sandboxed(
+        'hit = False\ntry:\n    g = (x for x in None)\nexcept TypeError:\n    hit = True\nresult = hit'
+    )
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] is True
+
+
 def test_slice_of_an_object_the_script_did_not_create_is_its_own(stand_in):
     """``x = MOD.LIST[:]`` is a copy, so the script may change it."""
     out = execute_sandboxed(
@@ -835,14 +855,27 @@ def test_class_that_creates_classes_read_from_an_extra_module_is_refused(monkeyp
 
 
 @pytest.mark.parametrize(
-    'body',
-    ['setattr(h.TABLE, "x", 1)', 'delattr(h.Holder, "shared")', 'setattr(h.Holder, "shared", 1)'],
+    'body, hint',
+    [
+        ('setattr(h.TABLE, "x", 1)', 'copy.deepcopy(x)'),
+        ('delattr(h.Holder, "shared")', 'make a value of your own instead'),
+        ('setattr(h.Holder, "shared", 1)', 'make a value of your own instead'),
+        ('h.Holder.shared = 1', 'make a value of your own instead'),
+        ('setattr(h, "ITEMS", 1)', 'make a value of your own instead'),
+        ('h.ITEMS = 1', 'make a value of your own instead'),
+    ],
 )
-def test_setattr_and_delattr_use_the_write_guard(stand_in, body):
-    """The setattr and delattr builtins refuse an object the script did not create, as assignment does."""
+def test_setattr_and_delattr_use_the_write_guard(stand_in, body, hint):
+    """Attribute assignment and the setattr/delattr builtins refuse an object the script did not create.
+
+    A data value gets the copy.deepcopy advice; a module or a class, which a copy keeps as it is, is told to
+    make a value of the script's own.
+    """
     out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nresult = 1', allowed_modules={_STAND_IN})
     assert _refused(out)
-    assert 'copy.deepcopy(x)' in out['stderr']
+    assert hint in out['stderr']
+    if hint != 'copy.deepcopy(x)':
+        assert 'copy.deepcopy' not in out['stderr']
 
 
 @pytest.mark.parametrize('caught', ['KeyError', 'LookupError', 'IndexError'])
