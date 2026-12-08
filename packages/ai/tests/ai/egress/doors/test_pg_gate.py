@@ -50,7 +50,7 @@ import sys
 import threading
 import time
 import tracemalloc
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import pytest
 
@@ -1525,10 +1525,23 @@ def test_a_scram_iteration_count_over_the_bound_is_refused_before_deriving(scrip
         gate.close()
 
 
-def test_a_host_list_goes_on_to_the_next_host_as_libpq_does(scripts, gated):
-    dead = socket.create_server(('127.0.0.1', 0))
-    dead_port = dead.getsockname()[1]
-    dead.close()
+@pytest.fixture
+def dead_port() -> Iterator[int]:
+    """
+    A port that refuses every connection for the whole test: a socket bound to it that never listens.
+
+    A port closed and reused could be bound by anyone meanwhile; one held bound (without SO_REUSEADDR) cannot be
+    taken by another socket, and a connection to it is refused because nothing listens.
+    """
+    dead = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        dead.bind(('127.0.0.1', 0))
+        yield dead.getsockname()[1]
+    finally:
+        dead.close()
+
+
+def test_a_host_list_goes_on_to_the_next_host_as_libpq_does(scripts, gated, dead_port):
     standby = scripts(status=(('in_hot_standby', 'on'), ('default_transaction_read_only', 'on')))
     primary = scripts(status=(('in_hot_standby', 'off'), ('default_transaction_read_only', 'off')))
     dsn = (
@@ -1544,47 +1557,39 @@ def test_a_host_list_goes_on_to_the_next_host_as_libpq_does(scripts, gated):
         gate.close()
 
 
-def test_prefer_standby_never_dials_a_dead_host_again_in_its_second_pass(scripts, monkeypatch):
+def test_prefer_standby_never_dials_a_dead_host_again_in_its_second_pass(scripts, monkeypatch, dead_port):
     # A dead host and a primary: the first pass finds the dead host refusing and the primary no standby; the
-    # second pass goes straight to the primary. Dialling the dead host again would spend the connect's budget twice.
-    # The dead host is a socket bound for the whole test that never listens: its port refuses every connection, and
-    # no other socket can take the port while it is held (a port closed and reused could be bound by anyone)
-    dead = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    # second pass goes straight to the primary. Dialling the dead host again would spend the connect's budget twice
+    primary = scripts(status=(('in_hot_standby', 'off'), ('default_transaction_read_only', 'off')))
+    dialled: List[int] = []
+    real = pg_gate.Gate._open
+
+    async def counted(self: Any, config: Any, candidate: Any) -> Any:
+        dialled.append(candidate.port)
+        return await real(self, config, candidate)
+
+    monkeypatch.setattr(pg_gate.Gate, '_open', counted)
+    dsn = (
+        f'postgresql://u:pencil@127.0.0.1:{dead_port},127.0.0.1:{primary.port}/db'
+        '?sslmode=disable&target_session_attrs=prefer-standby'
+    )
+    gate = open_gate(dsn, connect_timeout=3, party='org-a', memory=DoorMemory())
     try:
-        dead.bind(('127.0.0.1', 0))
-        dead_port = dead.getsockname()[1]
-        primary = scripts(status=(('in_hot_standby', 'off'), ('default_transaction_read_only', 'off')))
-        dialled: List[int] = []
-        real = pg_gate.Gate._open
-
-        async def counted(self: Any, config: Any, candidate: Any) -> Any:
-            dialled.append(candidate.port)
-            return await real(self, config, candidate)
-
-        monkeypatch.setattr(pg_gate.Gate, '_open', counted)
-        dsn = (
-            f'postgresql://u:pencil@127.0.0.1:{dead_port},127.0.0.1:{primary.port}/db'
-            '?sslmode=disable&target_session_attrs=prefer-standby'
-        )
-        gate = open_gate(dsn, connect_timeout=3, party='org-a', memory=DoorMemory())
+        conn = psycopg2.connect(connect_timeout=libpq_timeout(gate), **gate.libpq_params())
+        conn.autocommit = True
         try:
-            conn = psycopg2.connect(connect_timeout=libpq_timeout(gate), **gate.libpq_params())
-            conn.autocommit = True
-            try:
-                cur = conn.cursor()
-                cur.execute('SELECT 1')
-                assert cur.fetchall() == [('1',)]
-            finally:
-                conn.close()
-            # The dead host dialled once across both passes, the primary once in each
-            assert dialled == [dead_port, primary.port, primary.port]
-            # The login landed on the primary: its second pass's session is the one the statement ran on
-            assert len(primary.sessions) == 2
-            assert primary.sessions[1].queries == ['SELECT 1']
+            cur = conn.cursor()
+            cur.execute('SELECT 1')
+            assert cur.fetchall() == [('1',)]
         finally:
-            gate.close()
+            conn.close()
+        # The dead host dialled once across both passes, the primary once in each
+        assert dialled == [dead_port, primary.port, primary.port]
+        # The login landed on the primary: its second pass's session is the one the statement ran on
+        assert len(primary.sessions) == 2
+        assert primary.sessions[1].queries == ['SELECT 1']
     finally:
-        dead.close()
+        gate.close()
 
 
 def test_one_upstream_silent_in_its_handshake_never_holds_up_another_gate(scripts, gated):
