@@ -26,7 +26,8 @@ Which engine is calling, and the fields a keyring row grants.
 
 - :class:`EngineRef`: an engine recognised by its per-launch token
   (:class:`Identity`, answered by ``task_identity.TaskIdentity``), as the
-  database doors' listener asks.
+  database doors' listener asks. That listener's code is present but not
+  wired by default: the egress service opens no doors listener.
 - :class:`Grant`: one keyring row's fields, secrets and the scopes and
   targets it allows, as the credential call hands them to a node.
 """

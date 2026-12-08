@@ -3630,16 +3630,19 @@ class TaskServer(DAPBase):
         """This server's node id (plan 7.4): the first segment of every wire traceId, taken once at startup."""
         return self._node_id
 
-    # ==== The egress proxy (egress proxy plan §2, §3) =============================
+    # ==== The egress service (egress proxy plan §2, §3) ===========================
 
     def start_egress(self) -> None:
         """
-        Start the egress service with the server: the engines' tokens, and the core their listeners run on.
+        Start the egress service with the server: it issues the engines' tokens and keeps its core.
 
-        Configured by the optional ``egress`` section of the server config
-        (``{"enabled": bool, "host": str, "ports": {...}}``): on by default,
-        bound to 127.0.0.1. Enabled and not startable (a malformed setting, a
-        port in use, any error building or starting it), it raises
+        The service opens no listener: the database doors' listener is not
+        wired, so its core runs with none and an engine's task file names no
+        port. Configured by the optional ``egress`` section of the server
+        config (``{"enabled": bool, "host": str, "ports": {...}}``): on by
+        default, with 127.0.0.1 as its host. Enabled and not startable (a
+        malformed setting, such as a host that is neither loopback nor a
+        wildcard, or a core that does not start), it raises
         :class:`EgressStartError` and the server does not boot. Only
         ``enabled`` false runs the server without it: its engines get no
         egress block in their task files.
@@ -3688,12 +3691,13 @@ class TaskServer(DAPBase):
             )
             service.start()
         except Exception as e:
-            # A port in use, a library missing: by its kind and text (a server setting, never a secret)
+            # A bad host, a core that does not start, a library missing: by its kind and text (a server setting,
+            # never a secret)
             raise EgressStartError(f'{type(e).__name__}: {e}') from e
 
         # Step 3: set only once it runs: task_file_block and register_engine assume a started service
         self._egress = service
-        debug(f'The egress service is running, listening on {service.ports}')
+        debug('The egress service started: it issues engine tokens and opens no listener')
 
     async def _stop_egress(self) -> None:
         """Stop the egress service, if one runs; every token it knows dies with it, and the keyring this server registered."""
@@ -3710,7 +3714,7 @@ class TaskServer(DAPBase):
         self._egress = None
         self._egress_engines.clear()
 
-        # Step 3: stop blocks until its listeners have closed, so off the loop
+        # Step 3: stop blocks until the core's thread has ended, so off the loop
         try:
             await asyncio.to_thread(service.stop)
         except Exception as e:
@@ -3756,9 +3760,9 @@ class TaskServer(DAPBase):
 
     def egress_admit(self, engine: TaskEngine, runtime: str) -> Optional[Dict[str, Any]]:
         """
-        Register an engine launch with the egress proxy: the ``egress`` block of its task file.
+        Register an engine launch with the egress service: the ``egress`` block of its task file.
 
-        The proxy mints the launch's token and keeps only its hash; the token
+        The service mints the launch's token and keeps only its hash; the token
         goes into the block and from there into the task file alone. The
         launch is known by its engine id (``next_engine_id``), minted at every
         start and never reused while the server runs, so the end of one launch
@@ -3789,7 +3793,7 @@ class TaskServer(DAPBase):
 
     def egress_revoke(self, engine: TaskEngine) -> None:
         """
-        The engine launch ended: the egress proxy refuses its token from now on.
+        The engine launch ended: the egress service refuses its token from now on.
 
         Called once per run by the engine's own end (``TaskEngine._terminated``),
         however it ended. Never raises, so the end it is part of always runs.
@@ -3808,7 +3812,7 @@ class TaskServer(DAPBase):
         try:
             service.revoke_engine(engine_id)
         except Exception as e:
-            warning(f'The egress proxy did not revoke engine {engine_id}: {e!r}')
+            warning(f'The egress service did not revoke engine {engine_id}: {e!r}')
 
     def _note_launch_owner(self, control: TaskControl, conn: Any) -> None:
         """Record that ``conn`` launched ``control`` (auto-terminated when it disconnects)."""

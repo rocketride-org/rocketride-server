@@ -240,8 +240,8 @@ def _door_request(
     request = getattr(gateway, 'door_request', None) if gateway is not None else None
     if not callable(request):
         raise DoorError(
-            f'this engine has no doors: its task file names no egress proxy with a doors listener, so {command} '
-            'cannot be sent; self.database, self.vector and self.graph work inside a task engine that has one'
+            f'this engine has no doors: its task file names no egress service, so {command} cannot be sent; '
+            'self.database, self.vector and self.graph work inside a task engine whose server opened a doors listener'
         )
 
     # Step 2: the request; the gateway raises the door errors itself, and anything else is the transport's

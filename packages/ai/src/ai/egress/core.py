@@ -33,12 +33,13 @@ traffic. :class:`ProxyCore` owns:
 - a bounded worker pool (16 threads by default) for calls that block, such as
   a database driver or a keyring decryption;
 - the listeners, each a plain TCP listener on an address of its own (the
-  database doors').
+  database doors'). The doors' listener is not wired by default: the egress
+  service starts the core and opens no listener on it.
 
 The server talks to the core from its own thread through :meth:`ProxyCore.call`
-(run a coroutine on the proxy's loop and wait for it) and
+(run a coroutine on the core's loop and wait for it) and
 :meth:`ProxyCore.call_soon` (schedule a plain function there), so nothing in
-the proxy is touched from two threads.
+the core is touched from two threads.
 """
 
 from __future__ import annotations

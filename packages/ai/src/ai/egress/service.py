@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-The egress service: the one object the server holds for its engines' tokens and the listeners they reach.
+The egress service: the one object the server holds for its engines' tokens, and the core a doors listener runs on.
 
 :class:`EgressService` gives the server the few calls it needs:
 
@@ -33,9 +33,13 @@ The egress service: the one object the server holds for its engines' tokens and 
   ``ProxyEndpoints.from_task_file``);
 - :meth:`~EgressService.revoke_engine` when the engine ends.
 
-It runs a :class:`~ai.egress.core.ProxyCore` (its own thread, loop and worker
-pool), where the database doors' listener is added; an engine proves itself
-there with its token (:class:`~ai.egress.task_identity.TaskIdentity`).
+It issues engine tokens and runs a :class:`~ai.egress.core.ProxyCore` (its
+own thread, loop and worker pool), which it keeps until the database doors'
+listener is wired onto it; an engine is to prove itself there with its token
+(:class:`~ai.egress.task_identity.TaskIdentity`). The doors' code is present,
+but this service opens no listener (:data:`LISTENERS` is empty), so the task
+file's ``ports`` map is empty and an engine's first door call is refused
+before it opens a socket.
 
 Only the spawn runtime is wired: docker and k8s add the address map and,
 under k8s, TLS when they are.
@@ -53,7 +57,8 @@ from rocketlib import warning
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
 from .task_identity import TaskIdentity
 
-#: The listeners this service may open; a configured port is used as is, else the system picks one.
+#: The listeners this service may open; a configured port is used as is, else the system picks one. Empty until the
+#: database doors' listener is wired: the service opens no listener.
 LISTENERS: Tuple[str, ...] = ()
 
 
@@ -140,7 +145,7 @@ class EgressService:
 
     def start(self) -> None:
         """
-        Start the service's core.
+        Start the service's core. It opens no listener: :attr:`ports` is empty until the doors listener is wired.
 
         Raises:
             ProxyCoreError: Already started, or the core could not start.

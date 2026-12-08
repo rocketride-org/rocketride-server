@@ -37,6 +37,11 @@ Everything here runs inside an engine:
   client, against 21 KB and 0.16 ms with a shared context).
 - :class:`NodeGateway`: the endpoints, bound. The engine's data server builds
   it from the task file and installs it with ``rocketlib.setNodeGateway``.
+
+The database, vector and graph doors' client (:meth:`NodeGateway.door_request`)
+is present but not wired by default: the server opens no doors listener, so
+the task file's ``ports`` map is empty, :class:`NodeGateway` accepts it, and
+the first door call raises ``DoorError`` before it opens a socket.
 """
 
 from __future__ import annotations
@@ -138,12 +143,13 @@ def sent_binding() -> str:
 @dataclass(frozen=True)
 class ProxyEndpoints:
     """
-    Where this engine reaches its proxy, and the proof it presents.
+    Where this engine reaches the egress service, and the proof it presents.
 
     Attributes:
         runtime: ``spawn``, ``docker`` or ``k8s``.
-        host: The proxy's address as this engine reaches it.
-        ports: The port of each listener this engine may use.
+        host: The service's address as this engine reaches it.
+        ports: The port of each listener this engine may use; empty while the
+            server opens no listener.
         token: The engine's per-launch token.
         ca: The CA bundle's path under k8s, where the hop is TLS; None elsewhere.
     """
@@ -306,7 +312,7 @@ def shared_ssl_context(ca: Optional[str] = None) -> ssl.SSLContext:
 DOOR_CONNECT_TIMEOUT = 10.0
 
 #: Seconds a door request waits for its reply: past a statement's longest
-#: timeout (300 s), a provisioner call and a wait for the proxy's worker pool.
+#: timeout (300 s), a provisioner call and a wait for the service's worker pool.
 DOOR_REPLY_TIMEOUT = 900.0
 
 
@@ -492,7 +498,7 @@ class _DoorConnection:
 
 class _DoorsLink:
     """
-    This engine process's one connection to the proxy's doors listener, made on first use and again after a drop.
+    This engine process's one connection to the server's doors listener, made on first use and again after a drop.
 
     Thread-safe: nodes call from worker threads. Each request carries its own
     ``seq``; one connection serves every thread at once.
@@ -501,7 +507,7 @@ class _DoorsLink:
     def __init__(self, endpoints: ProxyEndpoints) -> None:
         """
         Args:
-            endpoints: This engine's proxy, from the task file.
+            endpoints: This engine's egress service, from the task file.
         """
         self._endpoints = endpoints
         self._lock = threading.Lock()
@@ -521,11 +527,12 @@ class _DoorsLink:
             if current is not None and current.alive:
                 return current
 
-            # Step 2: the listener's address; an engine without one has no doors
+            # Step 2: the listener's address; an engine without one has no doors (the server opens no doors
+            # listener until it is wired, so today every engine is refused here, before a socket is opened)
             endpoints = self._endpoints
             port = endpoints.ports.get('doors')
             if port is None:
-                raise _door_error("this engine has no doors: the server's egress proxy names no doors listener")
+                raise _door_error('this engine has no doors: the server opened no doors listener')
 
             # Step 3: the socket, TLS with our CA under k8s
             try:
@@ -645,7 +652,9 @@ class NodeGateway:
 
     Built once per engine process from the task file's ``egress`` section.
     The engine's token stays inside this object. A node's database, vector
-    and graph doors send their operations through :meth:`door_request`.
+    and graph doors send their operations through :meth:`door_request`; the
+    server opens no doors listener by default, so the ``ports`` map is empty
+    and each such call raises ``DoorError``.
     """
 
     __slots__ = ('_endpoints', '_doors', '_doors_lock')
@@ -663,7 +672,7 @@ class NodeGateway:
         self, command: str, arguments: Mapping[str, Any], data: Optional[bytes] = None
     ) -> Tuple[Dict[str, Any], Optional[bytes]]:
         """
-        One door operation over the proxy's doors listener (R7 §7.2): what a node's database, vector and graph doors send.
+        One door operation over the server's doors listener (R7 §7.2): what a node's database, vector and graph doors send.
 
         The engine process holds one connection to the listener, made on the
         first call (its hello carries the engine's token) and again after a
@@ -679,7 +688,8 @@ class NodeGateway:
             The reply body and its binary payload.
 
         Raises:
-            DoorError: No doors listener for this engine, or the transport failed.
+            DoorError: No doors listener for this engine (the server opens none
+                until it is wired), or the transport failed.
             DoorRefused: A refusal (scope, authorization, a limit, a gone
                 handle: its ``kind`` is then ``handle_gone``).
             DoorQueryError: The database refused the operation, by ``kind``.
@@ -700,12 +710,12 @@ class NodeGateway:
 
         Returns:
             The gateway, or None when the task file has no ``egress`` section
-            (the proxy is off, or this runtime is not wired to it yet).
+            (the egress service is off, or this runtime is not wired to it yet).
 
         Raises:
             EgressConfigError: The section is there and not usable.
         """
-        # Step 1: no section, no proxy
+        # Step 1: no section, no gateway
         section = task.get('egress')
         if section is None:
             return None

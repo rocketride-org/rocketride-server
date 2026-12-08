@@ -32,7 +32,11 @@ Credentials and the server-side services that use them.
 - A node's credential is read by the plain credential call
   (``self.server.credentials(type)``), which the server answers from the
   caller's keyring row.
-- The engine tokens and the service a database door listens on
-  (:mod:`.service`, :mod:`.core`, :mod:`.identity`), with the login
-  client's pieces they use (:mod:`.login`, :mod:`.trust`).
+- The egress service (:mod:`.service`, :mod:`.core`, :mod:`.identity`),
+  with the login client's pieces they use (:mod:`.login`, :mod:`.trust`).
+  It issues the engines' per-launch tokens and keeps the core the database
+  doors' listener is to run on. The doors' code (:mod:`.doors`) is present,
+  but the service opens no doors listener by default, so an engine's task
+  file names no doors port and a door call is refused until the listener is
+  wired.
 """
