@@ -61,6 +61,9 @@ class IGlobal(StoreGlobalBase):
             prefer_grpc=False,
             timeout=REQUEST_TIMEOUT,
             verify=_ca_context(ca) if ca else True,
+            # qdrant_client passes what it does not take itself to httpx: no proxy and no trust
+            # roots from the engine's environment, as every other converted node builds its client
+            trust_env=False,
         )
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):

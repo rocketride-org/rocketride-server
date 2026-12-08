@@ -162,6 +162,15 @@ def test_begin_global_fetches_the_connection_once_and_builds_one_client_from_its
         assert iglobal.client is driver.MilvusClient.return_value
 
 
+def test_the_channel_follows_no_proxy_the_environment_names():
+    """The channel turns off what gRPC otherwise reads: grpc_proxy, https_proxy and http_proxy."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.example:3128')
+        _iglobal, driver, _server = _begun(monkeypatch)
+
+        assert driver.MilvusClient.call_args.kwargs['grpc_options'] == {'grpc.enable_http_proxy': 0}
+
+
 def test_a_connection_without_a_key_sends_an_empty_token():
     """A Milvus that takes no key: the client is built with no token, as the node did before connections."""
     with pytest.MonkeyPatch.context() as monkeypatch:

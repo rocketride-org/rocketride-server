@@ -148,6 +148,15 @@ def test_begin_global_fetches_the_connection_once_and_builds_one_client_from_its
     assert iglobal.client is driver.QdrantClient.return_value
 
 
+def test_the_client_follows_no_proxy_the_environment_names_and_takes_no_roots_from_it():
+    """qdrant_client passes what it does not take itself to httpx, which otherwise reads both."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.example:3128')
+        _iglobal, driver, _server = _begun(monkeypatch)
+
+        assert driver.QdrantClient.call_args.kwargs['trust_env'] is False
+
+
 def test_a_connection_without_a_key_sends_none():
     """A Qdrant that takes no key: the client is built with none, not with an empty one."""
     with pytest.MonkeyPatch.context() as monkeypatch:
