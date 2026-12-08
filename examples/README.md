@@ -197,6 +197,15 @@ chat -> agent (RocketRide Wave) -> response
 
 **Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY`, `ROCKETRIDE_GUILD_KEY_ID`, `ROCKETRIDE_GUILD_KEY_SECRET`, `ROCKETRIDE_GUILD_OWNER`, `ROCKETRIDE_GUILD_WORKSPACE`, `ROCKETRIDE_GUILD_AGENT`
 
+### agent-templates/
+
+**Six runnable agent templates** (support-triage, review-loop, research-assistant, nightly-report, booking, lead-qualification) and a shared `run.py` that runs any of them.
+
+- Run a template with `python run.py <template>.pipe "<message>"` from the `agent-templates/` folder
+- See the [agent templates guide](https://docs.rocketride.ai/examples/agent-templates/) for what each template does
+
+**Required env vars:** `ROCKETRIDE_ANTHROPIC_KEY`
+
 ## Getting Started
 
 1. Copy a template to your project directory
