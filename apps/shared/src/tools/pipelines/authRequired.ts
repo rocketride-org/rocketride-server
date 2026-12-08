@@ -8,8 +8,9 @@
  *
  * A Play (or a validation) of a pipeline whose nodes have no connection they
  * may use is refused by the server with the code `TASK_AUTH_REQUIRED`, and
- * the refusal lists every such node in `missing` (`{node, type, reason}`,
- * the SDK exception's field), names the agent in `pipelineKey` and, on the
+ * the refusal lists every such node in `missing` (`{node, type, reason,
+ * scopes}`, and `credentialId` when the server names the connection to this
+ * person: the SDK exception's field), names the agent in `pipelineKey` and, on the
  * cloud, the page where its connections are chosen in `authUrl`. Instead of
  * an error alone, every host offers one action, "Choose connections", which
  * opens Settings at that agent's Agent Connections page: Rocket Builder in
@@ -50,7 +51,18 @@ export interface IMissingNode {
 	type: string;
 	/** Why it cannot run, in the server's words. */
 	reason: string;
+	/**
+	 * What it needs, as the server lists it: what its connection lacks when
+	 * the entry names the connection (`credentialId`), else everything the
+	 * node needs. Absent when the server listed none.
+	 */
+	scopes?: string[];
+	/** The connection the server names, only to a person whose own list shows it. */
+	credentialId?: string;
 }
+
+/** The mark the server lists for a per-call node's "any target its connection lists": never a name to show. */
+const PER_CALL_SCOPE = '/per-call';
 
 /** The offer a host shows in place of the refusal. */
 export interface IAuthOffer {
@@ -99,7 +111,8 @@ export function isAuthRequiredRefusal(err: unknown): boolean {
  * The well-formed node entries of a value that should be the refusal's list.
  *
  * @param value - The value an error carries where its nodes belong.
- * @returns The entries with a string node, type and reason, in order.
+ * @returns The entries with a string node, type and reason, in order, each
+ *   with its scopes (the strings of a list) and connection id when it carries them.
  */
 function nodesIn(value: unknown): IMissingNode[] {
 	// Only a list lists nodes; an entry without its three strings is no node
@@ -107,8 +120,12 @@ function nodesIn(value: unknown): IMissingNode[] {
 	const nodes: IMissingNode[] = [];
 	for (const raw of value) {
 		if (typeof raw !== 'object' || raw === null) continue;
-		const { node, type, reason } = raw as Record<string, unknown>;
-		if (typeof node === 'string' && node && typeof type === 'string' && typeof reason === 'string') nodes.push({ node, type, reason });
+		const { node, type, reason, scopes, credentialId } = raw as Record<string, unknown>;
+		if (typeof node !== 'string' || !node || typeof type !== 'string' || typeof reason !== 'string') continue;
+		const entry: IMissingNode = { node, type, reason };
+		if (Array.isArray(scopes)) entry.scopes = scopes.filter((scope): scope is string => typeof scope === 'string');
+		if (typeof credentialId === 'string' && credentialId) entry.credentialId = credentialId;
+		nodes.push(entry);
 	}
 	return nodes;
 }
@@ -210,13 +227,18 @@ export function authOfferText(offer: IAuthOffer): string {
 }
 
 /**
- * One node as a line: its id, its credential type and why.
+ * One node as a line: its id, its credential type and why, then what its
+ * connection lacks when the server named the connection (`credentialId`).
+ * An entry without one lists the node's whole needs, which say nothing of a
+ * connection, so they are not shown as if they were what it lacks.
  *
  * @param node - The node.
- * @returns `<node> (<type>): <reason>`.
+ * @returns `<node> (<type>): <reason>`, and `: <scopes>` for a named connection.
  */
 export function nodeLine(node: IMissingNode): string {
-	return `${node.node} (${node.type}): ${node.reason}`;
+	const line = `${node.node} (${node.type}): ${node.reason}`;
+	const lacks = node.credentialId ? (node.scopes ?? []).filter((scope) => scope !== PER_CALL_SCOPE) : [];
+	return lacks.length > 0 ? `${line}: ${lacks.join(', ')}` : line;
 }
 
 /**

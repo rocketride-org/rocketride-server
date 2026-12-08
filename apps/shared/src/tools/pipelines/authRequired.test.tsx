@@ -16,7 +16,7 @@ import { describe, it } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import { authOfferOf, authOfferText, CHOOSE_CONNECTIONS, connectionsSectionOf, isAuthRequiredRefusal, missingNodesOf, NODES_WITHOUT_CONNECTION, openSettingsAt, pipelineKeyOf, TASK_AUTH_REQUIRED } from './authRequired';
+import { authOfferOf, authOfferText, CHOOSE_CONNECTIONS, connectionsSectionOf, isAuthRequiredRefusal, missingNodesOf, nodeLine, NODES_WITHOUT_CONNECTION, openSettingsAt, pipelineKeyOf, TASK_AUTH_REQUIRED } from './authRequired';
 import { AuthRequiredMessage } from './components/AuthRequiredMessage';
 
 // =============================================================================
@@ -52,7 +52,7 @@ describe('missingNodesOf and pipelineKeyOf', () => {
 	it('reads the SDK fields, else the packet the SDK keeps', () => {
 		assert.deepEqual(missingNodesOf(refusal(TASK_AUTH_REQUIRED, 'm', { missing: MISSING })), [
 			{ node: 'qdrant_1', type: 'qdrant', reason: 'no connection chosen' },
-			{ node: 'qdrant_2', type: 'qdrant', reason: 'needs additional access' },
+			{ node: 'qdrant_2', type: 'qdrant', reason: 'needs additional access', scopes: ['docs'], credentialId: 'row-1' },
 		]);
 		const older = refusal(TASK_AUTH_REQUIRED, 'm', { dapResult: { missing: MISSING.slice(0, 1), pipelineKey: 'dev:p' } });
 		assert.deepEqual(missingNodesOf(older), [{ node: 'qdrant_1', type: 'qdrant', reason: 'no connection chosen' }]);
@@ -116,7 +116,20 @@ describe('authOfferText', () => {
 		const offer = authOfferOf(refusal(TASK_AUTH_REQUIRED, 'm', { missing: MISSING }), 'Doc Brain');
 
 		assert.ok(offer);
-		assert.equal(authOfferText(offer), `${offer.message} ${NODES_WITHOUT_CONNECTION}: qdrant_1 (qdrant): no connection chosen; qdrant_2 (qdrant): needs additional access.`);
+		assert.equal(authOfferText(offer), `${offer.message} ${NODES_WITHOUT_CONNECTION}: qdrant_1 (qdrant): no connection chosen; qdrant_2 (qdrant): needs additional access: docs.`);
+	});
+
+	it('adds what a connection lacks only when the server named the connection', () => {
+		// Without credentialId the scopes are the node's whole needs, not what any connection lacks
+		const reduced = { node: 'qdrant_3', type: 'qdrant', reason: 'the Qdrant connection your team chose for it does not allow everything the node needs', scopes: ['read', 'docs'] };
+		// The per-call mark is never a name to show
+		const perCall = { node: 'qdrant_4', type: 'qdrant', reason: 'lists no collection', scopes: ['/per-call'], credentialId: 'row-4' };
+		const offer = authOfferOf(refusal(TASK_AUTH_REQUIRED, 'm', { missing: [reduced, perCall] }), 'p');
+
+		assert.ok(offer);
+		assert.equal(nodeLine(offer.nodes[0]), `qdrant_3 (qdrant): ${reduced.reason}`);
+		assert.equal(nodeLine(offer.nodes[1]), 'qdrant_4 (qdrant): lists no collection');
+		assert.equal(offer.nodes[0].credentialId, undefined);
 	});
 
 	it("carries the server's words when it listed no nodes", () => {
