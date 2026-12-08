@@ -695,14 +695,15 @@ def _make_instance(monkeypatch, gclient, **global_over):
     g.http = gc.open_http_session('kid', 'ksec')
     g.owner = 'acme'
     g.workspace = 'ws'
+    # TLS verification is the control's setting
+    g.verify_tls = global_over.get('verify_tls', True)
     inst.IGlobal = g
-    # The agent, result mode, timeout, budget and TLS switch are this call's settings
+    # The agent, result mode, timeout and budget are this call's settings
     inst.settings = types.SimpleNamespace(
         agent=global_over.get('default_agent', 'hello-agent'),
         resultMode='wait',
         timeout=300,
         maxSessions=global_over.get('max_sessions', 10),
-        verifyTls=True,
     )
     inst._text_parts = []
     inst._documents = []
@@ -1079,9 +1080,11 @@ def test_begin_global_has_no_process_env_fallback(monkeypatch):
 
 
 def test_begin_global_unset_numerics_mean_the_defaults():
-    settings = _run_begin_global({**_FULL_CONFIG, 'agent': 'b'}).config.overlay(None)
+    g = _run_begin_global({**_FULL_CONFIG, 'agent': 'b'})
+    settings = g.config.overlay(None)
     assert (settings.timeout, settings.maxSessions, settings.resultMode) == (300, 10, 'wait')
     assert settings.verifyTls is True
+    assert g.verify_tls is True
 
 
 @pytest.mark.parametrize(
@@ -1182,6 +1185,58 @@ def test_get_session_events_tool_passes_bounded_limit(monkeypatch):
     out = inst.get_session_events({'session_id': 'sess-9', 'limit': 5})
     assert out['output'] == 'ans'
     assert captured['limit'] == 5
+
+
+# ---------------------------------------------------------------------------
+# TLS verification is the control's setting: a call cannot turn it off.
+# ---------------------------------------------------------------------------
+
+
+def test_verify_tls_is_the_controls_config():
+    """The control's config holds verifyTls (it is no longer a param it refuses), and the IGlobal reads it."""
+    from .framework.controls import control_config
+
+    assert control_config('tool_guild', {**_FULL_CONFIG, 'verifyTls': False}).verifyTls is False
+    assert _run_begin_global({**_FULL_CONFIG, 'verifyTls': False}).verify_tls is False
+
+
+def test_a_call_cannot_change_tls_verification(monkeypatch):
+    """Every Guild request takes verify from the IGlobal; the call's settings saying otherwise change nothing."""
+    verify = []
+
+    class _VerifyClient(_StubClient):
+        def start_session(self, *a, **k):
+            verify.append(('start_session', k.get('verify')))
+            return super().start_session(*a, **k)
+
+        def wait_for_session(self, *a, **k):
+            verify.append(('wait_for_session', k.get('verify')))
+            return super().wait_for_session(*a, **k)
+
+        def get_session_events(self, *a, **k):
+            verify.append(('get_session_events', k.get('verify')))
+            return super().get_session_events(*a, **k)
+
+        def get_session(self, *a, **k):
+            verify.append(('get_session', k.get('verify')))
+            return {'status': 'completed'}
+
+        def session_status(self, s):
+            return 'completed'
+
+    inst = _make_instance(monkeypatch, _VerifyClient(), verify_tls=False)
+    inst.settings.verifyTls = True  # a call's settings that say otherwise
+
+    inst.run_agent({'input': 'hi', 'wait': True})
+    inst.get_session({'session_id': 'sess-9'})
+    inst.get_session_events({'session_id': 'sess-9'})
+    assert verify == [
+        ('start_session', False),
+        ('wait_for_session', False),
+        ('get_session_events', False),
+        ('get_session', False),
+        ('get_session_events', False),
+    ]
 
 
 # ---------------------------------------------------------------------------

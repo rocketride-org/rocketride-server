@@ -107,12 +107,11 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
     assert http.auth == ('kid', 'ksec')
     assert http.trust_env is False
 
-    # Two tool calls on two requests ride the same session; none builds another
-    class _Instance(imod.IInstance):
-        settings = SimpleNamespace(verifyTls=True)
-
+    # Two tool calls on two requests ride the same session; none builds another. TLS
+    # verification is the control's setting, so the calls need no settings of their own
+    assert glb.verify_tls is True
     for session_id in ('sess-1', 'sess-2'):
-        inst = _Instance.__new__(_Instance)
+        inst = imod.IInstance.__new__(imod.IInstance)
         inst.IGlobal = glb
         assert inst.get_session({'session_id': session_id})['status'] == 'completed'
     assert len(_Session.built) == 1

@@ -580,6 +580,7 @@ class _FakeGlobal:
     api_key = 'key'
     webhook_auth = None
     http = None  # the caller's HTTP session; the client functions are stubbed wherever it is used
+    verify_tls = True  # TLS verification is the control's setting, never a call's
 
 
 #: The run options a test's call starts from (the call's settings).
@@ -589,7 +590,6 @@ _RUN_OPTIONS = {
     'payload_mode': 'simple',
     'sync_timeout': 30,
     'async_timeout': 30,
-    'verify_tls': True,
     'read_only': True,
 }
 
@@ -604,7 +604,8 @@ def _make_instance(**overrides):
         else:
             setattr(g, key, value)
     inst.IGlobal = g
-    inst._call_options = SimpleNamespace(**options)
+    # The options _run_options builds: the call's settings, and TLS verification from the control
+    inst._call_options = SimpleNamespace(**options, verify_tls=g.verify_tls)
     inst._preflight_done = True  # skip the network preflight in unit tests
     return inst
 
@@ -1074,6 +1075,49 @@ def test_one_control_serves_two_calls_with_their_own_run_options():
         'other',
         False,
     )
+
+
+# ---------------------------------------------------------------------------
+# TLS verification is the control's setting: a call cannot turn it off
+# ---------------------------------------------------------------------------
+
+
+def test_verify_tls_is_the_controls_config():
+    """The control's config holds verifyTls (it is no longer a param it refuses), and the IGlobal reads it."""
+    from .framework.controls import control_config
+
+    assert control_config('tool_n8n', {'verifyTls': False}).verifyTls is False
+    assert _begin({'verifyTls': False}).verify_tls is False
+
+
+def test_a_call_cannot_change_tls_verification(monkeypatch):
+    """Every n8n request takes verify from the IGlobal; the call's settings saying otherwise change nothing."""
+    from .framework.controls import resolved_config
+
+    verify = []
+
+    def record(name, answer):
+        def stub(*a, **kw):
+            verify.append((name, kw.get('verify')))
+            return answer
+
+        return stub
+
+    monkeypatch.setattr(instance_mod.n8n_client, 'preflight', record('preflight', None))
+    monkeypatch.setattr(instance_mod.n8n_client, 'trigger_webhook', record('trigger_webhook', {'value': 1}))
+    monkeypatch.setattr(instance_mod.n8n_client, 'call', record('call', {'data': []}))
+
+    control = _FakeGlobal()
+    control.verify_tls = False
+    inst = instance_mod.IInstance()
+    inst.IGlobal = control
+    inst._preflight_done = False
+    # A call's settings that say otherwise
+    _bind_settings(inst, resolved_config('tool_n8n', {'verifyTls': True}).overlay({}))
+
+    assert inst.trigger_workflow({'workflow': 'enrich'})['success'] is True
+    assert inst.list_workflows({})['success'] is True
+    assert verify == [('preflight', False), ('trigger_webhook', False), ('call', False)]
 
 
 # ---------------------------------------------------------------------------
