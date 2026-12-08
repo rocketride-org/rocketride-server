@@ -61,21 +61,12 @@ from .doors import MAX_FRAME, MAX_HELLO_FRAME, FrameError, decode_message, encod
 
 RUNTIMES = ('spawn', 'docker', 'k8s')
 
-#: The listeners an engine may reach (plan §2).
-LISTENERS = (
-    'http',
-    'doors',
-    'connect',
-    'grpc',
-    'postgres',
-    'mysql',
-    'mariadb',
-    'redis',
-    'bolt',
-    'mongo',
-    'clickhouse',
-    'iggy',
-)
+#: The listeners an engine may reach. ``doors`` is the only one: the other
+#: eleven were the removed proxy's, and the service has never written any of
+#: them (``service.LISTENERS``). The engine's C++ mirror of this list is gone
+#: with that proxy, so this list is read in one place only — the check below,
+#: that a task file's ``egress`` section names a listener the gateway knows.
+LISTENERS = ('doors',)
 
 
 class EgressConfigError(ValueError):
