@@ -18,7 +18,7 @@ Pagination is followed transparently (up to 10 pages per call). If a range is tr
 
 ## As a tool
 
-Tools use the `oura` prefix by default. They return API data or raise a
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_oura_1.personal_info` for a node with id `tool_oura_1`). They return API data or raise a
 descriptive error; they do not modify the token owner's data.
 
 | Tool | Oura collection | Description |

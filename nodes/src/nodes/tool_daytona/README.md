@@ -12,33 +12,33 @@ Use this node when an agent must execute generated code or commands outside the 
 
 ## As a tool
 
-The registered prefix is `daytona`, so the agent sees five functions.
+The node registers five functions. Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_daytona_1.run_code` for a node with id `tool_daytona_1`).
 
 | Function | Description |
 |---|---|
-| `daytona.run_code` | Runs source code in the configured sandbox language. |
-| `daytona.run_command` | Runs a shell command, optionally in a sandbox working directory. |
-| `daytona.upload_file` | Creates or overwrites a UTF-8 text file in the sandbox. |
-| `daytona.download_file` | Reads a text file from the sandbox. |
-| `daytona.end_sandbox` | Deletes the caller's sandbox now. |
+| `run_code` | Runs source code in the configured sandbox language. |
+| `run_command` | Runs a shell command, optionally in a sandbox working directory. |
+| `upload_file` | Creates or overwrites a UTF-8 text file in the sandbox. |
+| `download_file` | Reads a text file from the sandbox. |
+| `end_sandbox` | Deletes the caller's sandbox now. |
 
-### `daytona.run_code`
+### `run_code`
 
 `code` is required and must be a non-empty string. The function returns `exit_code`, captured `output`, and `truncated`. A Daytona SDK failure instead returns `error`, `exit_code: -1`, empty output, and `truncated: false`.
 
-### `daytona.run_command`
+### `run_command`
 
 `command` is required and non-empty; optional `cwd` must be a string and is passed as the sandbox working directory when non-blank. The result and failure shape match `run_code`. Use it to install dependencies, build, or invoke shell programs in the same sandbox session.
 
-### `daytona.upload_file`
+### `upload_file`
 
 `path` and string `content` are required. The function encodes content as UTF-8, creates or overwrites the file, and returns `success` with `path`. A Daytona failure returns `success: false`, the requested path, and `error`.
 
-### `daytona.download_file`
+### `download_file`
 
 `path` is required and non-empty. Successful output has `content` and `truncated`; missing files and SDK failures return empty content, `truncated: false`, and `error`. When the saved sandbox has already gone before the call, finding the request's sandbox creates and saves a new, empty one first (billed like any other), and the read then reports the file missing. When the sandbox expires during the read, the read is not retried on a replacement, unlike the other stateful calls, because an empty replacement cannot recover the file.
 
-### `daytona.end_sandbox`
+### `end_sandbox`
 
 Takes no arguments. Deletes the caller's sandbox, with its files and installed packages, instead of waiting for the auto-stop interval, and returns `ended` with the `sandbox_id`. `ended: false` means no sandbox was ended: either no running sandbox was found (none saved, or the saved one is no longer running, as a stopped sandbox is while Daytona deletes it; its id is forgotten), or the delete failed, reported with `sandbox_id` and `error`; after a failed delete the id is kept, so calling `end_sandbox` again retries it, and until then later calls keep using that sandbox and its files. The sandbox ended is the one the caller's saved id names: a request whose handle names an older sandbox, which expired and was replaced by another request of the caller, ends the replacement. Only after a successful end does the next call that needs a sandbox start a fresh, empty one.
 
