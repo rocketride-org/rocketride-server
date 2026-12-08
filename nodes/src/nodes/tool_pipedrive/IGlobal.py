@@ -25,23 +25,27 @@
 Pipedrive tool node - global (shared) state.
 
 Reads the API token and the company domain from the resolved node config and
-opens the HTTP session every request goes through.
-The read-only gate, the published tool groups and the raw-request switch
-are each call's settings (``PipedriveToolsBase._options``).
+opens the HTTP session every request goes through. The read-only gate, the
+published tool groups and the raw-request switch are the node's configuration
+too, read here once, so a call cannot widen what the token may do.
 """
 
 from __future__ import annotations
 
 import requests
-from rocketlib import IGlobalBase
+from rocketlib import IGlobalBase, warning
 
 from ai.common.utils import no_cookie_session
 
 from .pipedrive_client import BASE_URL, BASE_URL_V2, base_url_for, base_url_v2_for
+from .tool_groups import ALL_GROUPS, normalize_groups, oversized_warning
+
+#: The one sentence a ``toolGroups`` value the node refuses fails the start with: it names the setting, never its value.
+TOOL_GROUPS_REFUSED = 'tool_pipedrive: toolGroups must list tool groups this node implements, or "all"'
 
 
 class IGlobal(IGlobalBase):
-    """Global state for tool_pipedrive: the account token, its API bases and the HTTP session."""
+    """Global state for tool_pipedrive: the account token, its API bases, the HTTP session and the tool surface."""
 
     token: str = ''
     company_domain: str = ''
@@ -49,11 +53,38 @@ class IGlobal(IGlobalBase):
     #: Search tools only - Pipedrive retired the v1 search routes.
     base_url_v2: str = BASE_URL_V2
     session: requests.Session | None = None
+    #: Whether every call is refused writes (the node's setting)
+    read_only: bool = True
+    #: The tool groups every call publishes (the node's setting)
+    tool_groups: frozenset = frozenset()
+    #: Whether every call publishes the raw ``request`` tool (the node's setting)
+    allow_raw_request: bool = False
 
     def beginGlobal(self) -> None:
+        """Read the token, the domain and the tool surface, then open the control's HTTP session.
+
+        The write gate, the tool groups and the raw-request switch are the node's settings,
+        not a call's, so no call can widen them.
+
+        Raises:
+            Exception: If the token is blank, or the tool groups are not a list of groups this node implements.
+        """
         # The resolved config: the token a required secret (a ${ROCKETRIDE_PIPEDRIVE_TOKEN}
         # reference resolved per call)
         cfg = self.config
+
+        # The write gate, the tool groups and the raw-request switch are the node's settings: a call
+        # cannot widen them. Fail safe: only an explicit false turns writes on and only an explicit
+        # true publishes the raw request tool; an absent or None value keeps the narrower choice
+        self.read_only = cfg.get('readOnly') is not False
+        self.allow_raw_request = cfg.get('allowRawRequest') is True
+        raw_groups = cfg.get('toolGroups')
+        self.tool_groups = self._tool_groups(raw_groups)
+        # Advisory only, once at start: a selection that publishes more tools than an LLM handles well
+        oversized = oversized_warning(raw_groups, self.tool_groups)
+        if oversized:
+            warning(oversized)
+
         self.token = str(cfg.apiToken or '').strip()
         self.company_domain = str(cfg.companyDomain or '').strip()
         self.base_url = base_url_for(self.company_domain)
@@ -69,7 +100,34 @@ class IGlobal(IGlobalBase):
         self.session = no_cookie_session()
         self.session.trust_env = False
 
+    @staticmethod
+    def _tool_groups(raw) -> frozenset:
+        """The tool groups the node publishes, from its ``toolGroups`` setting.
+
+        An absent, None or empty value is the default set. Anything else must be a list
+        of groups this node implements (or ``all``): ``normalize_groups`` drops an unknown
+        name, and falls back to the defaults when every name is unknown, which could
+        publish more than the setting asked for, so such a value fails the start instead.
+
+        Args:
+            raw: The configured ``toolGroups`` value.
+
+        Returns:
+            The set of group names every call publishes.
+        Raises:
+            Exception: If the value is not a list of names this node implements.
+        """
+        if raw is None:
+            return normalize_groups(None)
+        known = ALL_GROUPS | {'all', '*'}
+        if not isinstance(raw, (list, tuple)) or not all(
+            isinstance(name, str) and name.strip().lower() in known for name in raw
+        ):
+            raise Exception(TOOL_GROUPS_REFUSED)
+        return normalize_groups(raw)
+
     def endGlobal(self) -> None:
+        """Close the control's session and let it go."""
         if self.session is not None:
             self.session.close()
         self.session = None
@@ -77,3 +135,6 @@ class IGlobal(IGlobalBase):
         self.company_domain = ''
         self.base_url = BASE_URL
         self.base_url_v2 = BASE_URL_V2
+        self.read_only = True
+        self.tool_groups = frozenset()
+        self.allow_raw_request = False

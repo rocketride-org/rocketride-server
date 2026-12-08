@@ -49,22 +49,9 @@ _SCANS = ('album', 'detail', 'loose', 'textured')
 #: The File System tool's gates and whitelist, every one caller-only.
 _FILESYSTEM_GATES = ['allowRead', 'allowWrite', 'allowList', 'allowMkdir', 'allowStat', 'allowDelete', 'pathWhitelist']
 
-#: The HTTP Request tool's caller-only settings: the methods, the API key's header, the default headers and the
-#: limits. The URL whitelist and the authentication type are the node's configuration, never a call's.
-_HTTP_REQUEST_PARAMS = [
-    'allowGET',
-    'allowPOST',
-    'allowPUT',
-    'allowPATCH',
-    'allowDELETE',
-    'allowHEAD',
-    'allowOPTIONS',
-    'api_key.authHeaderName',
-    'defaultHeaders',
-    'rateLimitPerSecond',
-    'rateLimitPerMinute',
-    'maxConcurrentRequests',
-]
+#: The HTTP Request tool's caller-only setting: the default headers. The methods, the URL whitelist, the
+#: authentication (the API key's header among it) and the limits are the node's configuration, never a call's.
+_HTTP_REQUEST_PARAMS = ['defaultHeaders']
 
 #: The GitHub tool's caller-only options.
 _GITHUB_GATES = [
@@ -75,9 +62,6 @@ _GITHUB_GATES = [
     'rateLimitBudgetSeconds',
     'rateLimitMaxRetries',
 ]
-
-#: The write gate and tool surface of the CRM tools (GoHighLevel, Pipedrive), every one caller-only.
-_CRM_GATES = ['readOnly', 'toolGroups', 'allowRawRequest']
 
 #: Masky's caller-only settings: the budgets, the gates, the pipeline action and the share page.
 _MASKY_CALLER_ONLY = [
@@ -288,12 +272,6 @@ SCHEMAS = {
     'tool_git': (['safeMode', 'readOnlyMode'], ['safeMode', 'readOnlyMode'], {}),
     'tool_http_request': (_HTTP_REQUEST_PARAMS, _HTTP_REQUEST_PARAMS, {}),
     'tool_github': (['defaultRepo', *_GITHUB_GATES], _GITHUB_GATES, {}),
-    'tool_gohighlevel': (
-        _CRM_GATES,
-        _CRM_GATES,
-        {'locationId': 'loc1'},
-    ),
-    'tool_pipedrive': (_CRM_GATES, _CRM_GATES, {'apiToken': 'k1'}),
     'tool_laserdata_memory': (
         ['namespace', 'allow_namespace_override', 'folded', 'recall_limit', 'op_timeout'],
         ['allow_namespace_override', 'op_timeout'],

@@ -200,14 +200,11 @@ def _instance(**overrides):
     glob.base_url = GHL_API
     glob.location_id = LOCATION_ID
     inst.IGlobal = glob
-    # The write gate and the tool surface are the call's settings
+    # The write gate and the tool surface are the control's, read once at its start
     options = {'read_only': False, 'tool_groups': DEFAULT_GROUPS, 'allow_raw_request': True}
-    for key, value in overrides.items():
-        if key in options:
-            options[key] = value
-        else:
-            setattr(glob, key, value)
-    inst._call_options = types.SimpleNamespace(**options)
+    options.update(overrides)
+    for key, value in options.items():
+        setattr(glob, key, value)
     return inst
 
 
@@ -2003,11 +2000,10 @@ class TestIGlobalGroups:
 
     @staticmethod
     def _call_groups(glob) -> frozenset:
-        """The tool groups one call publishes: a call with no params reads the stored value."""
+        """The tool groups one call publishes: the control's, read once at its start."""
         inst = IInstance.__new__(IInstance)
         inst.IGlobal = glob
-        inst.settings = glob._resolved()
-        return inst._options().tool_groups
+        return inst.IGlobal.tool_groups
 
     def test_a_clean_config_publishes_its_groups(self):
         with _iglobal_harness(self._config(toolGroups=['contacts'])) as glob:
@@ -2117,18 +2113,153 @@ class TestEveryTimeFieldNamesItsZone:
         assert audit_time_fields(IInstance, self.ALLOWED) == []
 
 
-def test_one_control_publishes_each_calls_own_surface():
-    """The tool groups, the raw-request switch and the read-only gate are each call's settings."""
-    wide = _instance()
-    narrow = IInstance.__new__(IInstance)
-    narrow.IGlobal = wide.IGlobal
-    narrow.settings = types.SimpleNamespace(readOnly=True, toolGroups=['contacts'], allowRawRequest=False)
+# ---------------------------------------------------------------------------
+# The write gate, the tool groups and the raw-request switch are the node's settings
+#
+# A call of a published pipeline must not be able to turn writes, message sending
+# or the raw request tool back on with the builder's token, so all three are read
+# once from the control's config at its start and never from a call's settings.
+# ---------------------------------------------------------------------------
 
-    published_wide = set(wide._collect_tool_methods())
-    published_narrow = set(narrow._collect_tool_methods())
+#: The three settings that decide what a call may do with the connection's token.
+_SURFACE_KEYS = ('readOnly', 'toolGroups', 'allowRawRequest')
 
-    assert narrow._options().tool_groups == normalize_groups(['contacts'])
-    assert RAW_REQUEST_TOOL in published_wide and RAW_REQUEST_TOOL not in published_narrow
-    assert published_narrow < published_wide
-    with pytest.raises(ValueError, match='read-only mode'):
-        narrow._require_write()
+
+class _ConfigScope(dict):
+    """A stand-in for the control's resolved config serving exactly these values, by ``get`` and as attributes."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+@contextmanager
+def _iglobal_on_view(view) -> Iterator:
+    """A begin-able IGlobal whose ``self.config`` is ``view``, as a config the schema never filled would be."""
+    with _iglobal_harness({'locationId': LOCATION_ID}) as glob:
+        iglobal_mod = sys.modules['tool_gohighlevel.IGlobal']
+        with patch.object(iglobal_mod.IGlobal, 'config', property(lambda self: view)):
+            yield glob
+
+
+def _call_on(glob, **settings):
+    """One call of the control ``glob`` whose own settings say ``settings`` (the old parameters)."""
+    inst = IInstance.__new__(IInstance)
+    inst.IGlobal = glob
+    inst.settings = types.SimpleNamespace(**settings)
+    return inst
+
+
+class TestTheSurfaceIsTheNodesSetting:
+    def test_the_settings_come_from_the_configuration(self):
+        narrow = {'locationId': LOCATION_ID, 'readOnly': True, 'toolGroups': ['contacts'], 'allowRawRequest': False}
+        with _iglobal_harness(narrow) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.tool_groups, glob.allow_raw_request) == (
+                    True,
+                    frozenset({'contacts'}),
+                    False,
+                )
+            finally:
+                glob.endGlobal()
+
+        wide = {'locationId': LOCATION_ID, 'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
+        with _iglobal_harness(wide) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.tool_groups, glob.allow_raw_request) == (False, ALL_GROUPS, True)
+            finally:
+                glob.endGlobal()
+
+    def test_a_stored_config_without_them_keeps_the_schemas_defaults(self):
+        """The schema fills an unset field: writes allowed, the default groups, the request tool published."""
+        with _iglobal_harness({'locationId': LOCATION_ID}) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.tool_groups, glob.allow_raw_request) == (False, DEFAULT_GROUPS, True)
+            finally:
+                glob.endGlobal()
+
+    def test_they_are_no_longer_parameters_a_call_may_send(self):
+        """The definition flags none of them as a parameter, so a call's params naming one are refused."""
+        from rocketlib.config import ConfigError
+        from test.framework.controls import resolved_config
+        from test.framework.discovery import _parse_service_json
+
+        definitions = _parse_service_json(str(_SERVICES_JSON))['propertyDefinitions']
+        sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
+        for key in _SURFACE_KEYS:
+            assert 'param' not in definitions[f'gohighlevel.{key}']
+            with pytest.raises(ConfigError):
+                resolved_config('tool_gohighlevel', {'locationId': LOCATION_ID}).overlay({key: sent[key]})
+
+    @patch(_CLIENT)
+    def test_a_call_that_sends_the_old_parameters_cannot_widen_the_surface(self, mock_request):
+        stored = {'locationId': LOCATION_ID, 'readOnly': True, 'toolGroups': ['contacts'], 'allowRawRequest': False}
+        with _iglobal_harness(stored) as glob:
+            glob.beginGlobal()
+            try:
+                call = _call_on(glob, readOnly=False, toolGroups=['all'], allowRawRequest=True)
+                published = set(call._collect_tool_methods())
+                assert 'contact_get' in published
+                assert RAW_REQUEST_TOOL not in published
+                assert 'business_list' not in published and 'message_send' not in published
+                assert 'contact_create' not in published
+                with pytest.raises(ValueError, match='read-only mode'):
+                    call._require_write()
+                with pytest.raises(ValueError, match='read-only mode'):
+                    call.request({'method': 'POST', 'path': '/contacts/', 'body': {}})
+            finally:
+                glob.endGlobal()
+        mock_request.assert_not_called()
+
+    @patch(_CLIENT)
+    def test_a_call_cannot_turn_message_sending_on(self, mock_request):
+        """A writing node without the message_sending group: a call naming every group still sends nothing."""
+        stored = {'locationId': LOCATION_ID, 'readOnly': False, 'toolGroups': ['messages'], 'allowRawRequest': True}
+        with _iglobal_harness(stored) as glob:
+            glob.beginGlobal()
+            try:
+                call = _call_on(glob, toolGroups=['all', 'message_sending'])
+                published = set(call._collect_tool_methods())
+                assert 'message_list' in published
+                assert not {'message_send', 'message_schedule_cancel', 'message_email_schedule_cancel'} & published
+                with pytest.raises(ValueError, match='message_sending'):
+                    call.request({'method': 'POST', 'path': '/conversations/messages', 'body': {'type': 'SMS'}})
+            finally:
+                glob.endGlobal()
+        mock_request.assert_not_called()
+
+    @pytest.mark.parametrize(
+        'view',
+        [
+            _ConfigScope(locationId=LOCATION_ID),
+            _ConfigScope(locationId=LOCATION_ID, readOnly=None, toolGroups=None, allowRawRequest=None),
+        ],
+        ids=['absent', 'none'],
+    )
+    def test_absent_or_none_keeps_the_narrower_choice(self, view):
+        """Only an explicit false allows writes and only an explicit true publishes the request tool."""
+        with _iglobal_on_view(view) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.tool_groups, glob.allow_raw_request) == (True, DEFAULT_GROUPS, False)
+                assert RAW_REQUEST_TOOL not in _call_on(glob)._collect_tool_methods()
+            finally:
+                glob.endGlobal()
+
+    @pytest.mark.parametrize(
+        'groups',
+        ['contacts', 42, {'contacts': True}, ['contacts', 7], ['contacts', 'nope'], ['nope']],
+        ids=['string', 'number', 'object', 'non-string-entry', 'one-unknown', 'all-unknown'],
+    )
+    def test_a_malformed_tool_groups_value_fails_the_start(self, groups):
+        """The start fails with a sentence naming the setting, never its value, before any session is built."""
+        with _iglobal_on_view(_ConfigScope(locationId=LOCATION_ID, toolGroups=groups)) as glob:
+            with pytest.raises(Exception, match='toolGroups must list tool groups') as raised:
+                glob.beginGlobal()
+        assert 'nope' not in str(raised.value)
+        assert glob.session is None

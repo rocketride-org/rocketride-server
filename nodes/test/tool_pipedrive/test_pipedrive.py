@@ -184,15 +184,35 @@ def _instance(**overrides):
     glob.base_url = BASE_URL
     glob.base_url_v2 = BASE_URL_V2
     inst.IGlobal = glob
-    # The write gate and the tool surface are the call's settings
+    # The write gate and the tool surface are the control's, read once at its start
     options = {'read_only': False, 'tool_groups': DEFAULT_GROUPS, 'allow_raw_request': True}
-    for key, value in overrides.items():
-        if key in options:
-            options[key] = value
-        else:
-            setattr(glob, key, value)
-    inst._call_options = types.SimpleNamespace(**options)
+    options.update(overrides)
+    for key, value in options.items():
+        setattr(glob, key, value)
     return inst
+
+
+class _Config(dict):
+    """A stand-in for the control's resolved config serving exactly these values, by ``get`` and as attributes."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+def _config(**values) -> _Config:
+    """A control's config as the schema fills it: the token and domain, the schema's defaults, then ``values``."""
+    config = _Config(
+        apiToken=TEST_TOKEN,
+        companyDomain='',
+        readOnly=False,
+        toolGroups=sorted(DEFAULT_GROUPS),
+        allowRawRequest=True,
+    )
+    config.update(values)
+    return config
 
 
 # ---------------------------------------------------------------------------
@@ -1120,21 +1140,127 @@ class TestEveryTimeFieldNamesItsZone:
         assert audit_time_fields(IInstance, self.ALLOWED) == []
 
 
-def test_one_control_publishes_each_calls_own_surface():
-    """The tool groups, the raw-request switch and the read-only gate are each call's settings."""
-    wide = _instance(tool_groups=ALL_GROUPS)
-    narrow = IInstance.__new__(IInstance)
-    narrow.IGlobal = wide.IGlobal
-    narrow.settings = types.SimpleNamespace(readOnly=True, toolGroups=['deals'], allowRawRequest=False)
+# ---------------------------------------------------------------------------
+# The write gate, the tool groups and the raw-request switch are the node's settings
+#
+# A call of a published pipeline must not be able to turn writes or the raw request
+# tool back on, or publish a group the node did not, with the builder's token, so
+# all three are read once from the control's config at its start and never from a
+# call's settings.
+# ---------------------------------------------------------------------------
 
-    published_wide = set(wide._collect_tool_methods())
-    published_narrow = set(narrow._collect_tool_methods())
+#: The three settings that decide what a call may do with the node's token.
+_SURFACE_KEYS = ('readOnly', 'toolGroups', 'allowRawRequest')
 
-    assert narrow._options().tool_groups == normalize_groups(['deals'])
-    assert 'request' in published_wide and 'request' not in published_narrow
-    assert published_narrow < published_wide
-    with pytest.raises(ValueError, match='read-only mode'):
-        narrow._require_write()
+
+def _started(config) -> IGlobal:
+    """A control started on ``config``, its warnings captured on ``.warned``."""
+    glb = IGlobal()
+    glb.config = config
+    with patch.object(sys.modules[IGlobal.__module__], 'warning') as warned:
+        glb.beginGlobal()
+    glb.warned = warned
+    return glb
+
+
+def _call_on(glb, **settings):
+    """One call of the control ``glb`` whose own settings say ``settings`` (the old parameters)."""
+    inst = IInstance.__new__(IInstance)
+    inst.IGlobal = glb
+    inst.settings = types.SimpleNamespace(**settings)
+    return inst
+
+
+class TestTheSurfaceIsTheNodesSetting:
+    def test_the_settings_come_from_the_configuration(self):
+        glb = _started(_config(readOnly=True, toolGroups=['deals'], allowRawRequest=False))
+        try:
+            assert (glb.read_only, glb.tool_groups, glb.allow_raw_request) == (True, frozenset({'deals'}), False)
+        finally:
+            glb.endGlobal()
+
+        glb = _started(_config(readOnly=False, toolGroups=['all'], allowRawRequest=True))
+        try:
+            assert (glb.read_only, glb.tool_groups, glb.allow_raw_request) == (False, ALL_GROUPS, True)
+        finally:
+            glb.endGlobal()
+
+    def test_they_are_no_longer_parameters_a_call_may_send(self):
+        """The definition flags none of them as a parameter, so a call's params naming one are refused."""
+        from rocketlib.config import ConfigError
+        from test.framework.controls import resolved_config
+
+        sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
+        for key in _SURFACE_KEYS:
+            assert 'param' not in _MANIFEST['propertyDefinitions'][f'pipedrive.{key}']
+            with pytest.raises(ConfigError):
+                resolved_config('tool_pipedrive', {'apiToken': 'k1'}).overlay({key: sent[key]})
+
+    @patch('requests.Session.request')
+    def test_a_call_that_sends_the_old_parameters_cannot_widen_the_surface(self, mock_request):
+        glb = _started(_config(readOnly=True, toolGroups=['deals'], allowRawRequest=False))
+        try:
+            call = _call_on(glb, readOnly=False, toolGroups=['all'], allowRawRequest=True)
+            published = set(call._collect_tool_methods())
+            assert 'deal_list' in published
+            assert 'request' not in published
+            assert 'lead_list' not in published and 'webhook_create' not in published
+            with pytest.raises(ValueError, match='read-only mode'):
+                call._require_write()
+            with pytest.raises(ValueError, match='read-only mode'):
+                call.deal_delete_bulk({'ids': [1, 2]})
+            with pytest.raises(ValueError, match='read-only mode'):
+                call.request({'method': 'POST', 'path': '/goals', 'body': {}})
+        finally:
+            glb.endGlobal()
+        mock_request.assert_not_called()
+
+    @pytest.mark.parametrize(
+        'config',
+        [
+            _Config(apiToken=TEST_TOKEN, companyDomain=''),
+            _Config(apiToken=TEST_TOKEN, companyDomain='', readOnly=None, toolGroups=None, allowRawRequest=None),
+        ],
+        ids=['absent', 'none'],
+    )
+    def test_absent_or_none_keeps_the_narrower_choice(self, config):
+        """Only an explicit false allows writes and only an explicit true publishes the request tool."""
+        glb = _started(config)
+        try:
+            assert (glb.read_only, glb.tool_groups, glb.allow_raw_request) == (True, DEFAULT_GROUPS, False)
+            assert 'request' not in _call_on(glb)._collect_tool_methods()
+        finally:
+            glb.endGlobal()
+
+    @pytest.mark.parametrize(
+        'groups',
+        ['deals', 42, {'deals': True}, ['deals', 7], ['deals', 'nope'], ['nope']],
+        ids=['string', 'number', 'object', 'non-string-entry', 'one-unknown', 'all-unknown'],
+    )
+    def test_a_malformed_tool_groups_value_fails_the_start(self, groups):
+        """The start fails with a sentence naming the setting, never its value, before any session is opened."""
+        glb = IGlobal()
+        glb.config = _config(toolGroups=groups)
+        with pytest.raises(Exception, match='toolGroups must list tool groups') as raised:
+            glb.beginGlobal()
+        assert 'nope' not in str(raised.value)
+        assert glb.session is None
+
+    def test_an_oversized_selection_warns_once_at_start_and_still_publishes(self):
+        glb = _started(_config(toolGroups=sorted(ALL_GROUPS)))
+        try:
+            glb.warned.assert_called_once()
+            assert glb.tool_groups == ALL_GROUPS
+            assert len(_call_on(glb)._collect_tool_methods()) > RECOMMENDED_TOOL_LIMIT
+        finally:
+            glb.endGlobal()
+
+        # "all" is an explicit opt-in to the whole surface: no warning
+        glb = _started(_config(toolGroups=['all']))
+        try:
+            assert not glb.warned.called
+        finally:
+            glb.endGlobal()
 
 
 def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
@@ -1147,7 +1273,7 @@ def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
     every store it makes to the refusing policy now.
     """
     glb = IGlobal()
-    glb.config = types.SimpleNamespace(apiToken=TEST_TOKEN, companyDomain='')
+    glb.config = _config()
     glb.beginGlobal()
     session = glb.session
     try:
@@ -1162,7 +1288,7 @@ def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
 def test_session_is_built_once_at_start_and_closed_at_end():
     """The one session is opened at start; two tool calls send through it; endGlobal closes it."""
     glb = IGlobal()
-    glb.config = types.SimpleNamespace(apiToken=' ' + TEST_TOKEN + ' ', companyDomain='')
+    glb.config = _config(apiToken=' ' + TEST_TOKEN + ' ')
     glb.beginGlobal()
     session = glb.session
     assert isinstance(session, requests.Session)

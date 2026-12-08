@@ -779,3 +779,187 @@ def test_an_auth_type_the_node_does_not_offer_is_refused(node_modules, value):
     with pytest.raises(ValueError, match='authType must be') as raised:
         iglobal._auth_type(value)
     assert 'oauth' not in str(raised.value)
+
+
+# ---------------------------------------------------------------------------
+# The allowed methods, the API key's header and the rate limits are the control's, never a call's
+# ---------------------------------------------------------------------------
+
+#: A control that sends an API key in X-API-Key, pinned to the GitHub API, with DELETE off and tight limits.
+_API_KEY = {
+    'authType': 'api_key',
+    'authHeaderName': 'X-API-Key',
+    'authHeaderValue': 'k-config',
+    'urlWhitelist': [{'whitelistPattern': GITHUB}],
+    'allowDELETE': False,
+    'rateLimitPerSecond': 2,
+    'rateLimitPerMinute': 20,
+    'maxConcurrentRequests': 1,
+}
+
+#: The settings this section moves to the control, each with a value a call would like to send.
+_WIDENING = [
+    ('allowDELETE', True),
+    ('allowHEAD', True),
+    ('allowOPTIONS', True),
+    ('authHeaderName', 'X-Other-Key'),
+    ('rateLimitPerSecond', 0),
+    ('rateLimitPerMinute', 1000),
+    ('maxConcurrentRequests', 50),
+]
+
+#: Every method switch and every rate limit.
+_METHOD_FLAGS = {'allowGET', 'allowPOST', 'allowPUT', 'allowPATCH', 'allowDELETE', 'allowHEAD', 'allowOPTIONS'}
+_LIMITS = {'rateLimitPerSecond', 'rateLimitPerMinute', 'maxConcurrentRequests'}
+
+
+def _bound(iinstance, control, settings):
+    """An instance of ``control`` whose call's settings are ``settings`` (the stub base has no settings property)."""
+    tool = object.__new__(iinstance.IInstance)
+    tool.IGlobal = control
+    tool._http_limiter = None
+    tool.settings = settings
+    return tool
+
+
+def test_the_controls_config_holds_the_methods_the_key_header_and_the_limits(node_modules):
+    """IGlobal.config serves each (none is a param it refuses), and the start keeps them on the control."""
+    _http_client, iglobal, _iinstance = node_modules
+
+    control = _control(iglobal, {**_API_KEY, 'allowHEAD': True})
+
+    assert (control.config.allowDELETE, control.config.allowHEAD) == (False, True)
+    assert control.config.authHeaderName == 'X-API-Key'
+    assert control.config.rateLimitPerSecond == 2
+    assert control.enabled_methods == {'GET', 'POST', 'PUT', 'PATCH', 'HEAD'}
+    assert control.config_auth == {
+        'type': 'api_key',
+        'api_key': {'key': 'X-API-Key', 'value': 'k-config', 'add_to': 'header'},
+    }
+    assert tuple(control.limits) == (2, 20, 1)
+
+
+@pytest.mark.parametrize('key,value', _WIDENING)
+def test_a_calls_params_cannot_set_the_methods_the_key_header_or_the_limits(node_modules, key, value):
+    """The overlay of a call's params refuses each, naming the field: none is a parameter of the node."""
+    from rocketlib.config import ConfigError
+
+    _http_client, iglobal, _iinstance = node_modules
+    control = _control(iglobal, _API_KEY)
+
+    with pytest.raises(ConfigError, match=f'"{key}" is not a parameter of this node'):
+        control.config.overlay({key: value})
+
+
+def test_a_call_cannot_enable_a_method_move_the_key_or_lift_the_limits(node_modules, monkeypatch):
+    """A call's settings that send the old parameters change nothing: DELETE stays off, the key and limits stay."""
+    http_client, iglobal, iinstance = node_modules
+    sent = _capture_transport(monkeypatch, http_client)
+    control = _control(iglobal, _API_KEY)
+    # A call's settings that say otherwise
+    tool = _bound(iinstance, control, {**control.config.overlay(None), **dict(_WIDENING)})
+
+    with pytest.raises(ValueError, match='HTTP method "DELETE" is not allowed'):
+        tool.http_request({'url': 'https://api.github.com/repos/o/r', 'method': 'DELETE'})
+    assert sent == {}
+
+    guardrails = tool._guardrails()
+    assert guardrails.enabled_methods == {'GET', 'POST', 'PUT', 'PATCH'}
+    assert tuple(guardrails.limits) == (2, 20, 1)
+
+    tool.http_request({'url': 'https://api.github.com/user', 'method': 'GET'})
+    assert sent['headers'] == {'X-API-Key': 'k-config'}
+
+
+def test_absent_method_switches_are_off_and_absent_limits_keep_their_defaults(node_modules, monkeypatch):
+    """Only an explicit true enables a method; a None limit is its default, so None never turns limiting off."""
+    _http_client, iglobal, _iinstance = node_modules
+    real = iglobal.IGlobal.config
+
+    # A config without the keys
+    assert iglobal.IGlobal._build_methods({}) == set()
+    assert tuple(iglobal.IGlobal._build_rate_limits({})) == (10, 100, 5)
+
+    # A view that hands back None for every switch and limit, over a config that would enable HEAD and turn limits off
+    monkeypatch.setattr(
+        iglobal.IGlobal, 'config', property(lambda self: _NoneView(real.fget(self), _METHOD_FLAGS | _LIMITS))
+    )
+    control = _control(
+        iglobal, {'allowHEAD': True, 'rateLimitPerSecond': 0, 'rateLimitPerMinute': 0, 'maxConcurrentRequests': 0}
+    )
+    assert control.enabled_methods == frozenset()
+    assert tuple(control.limits) == (10, 100, 5)
+
+
+def test_explicit_zero_limits_in_the_config_turn_limiting_off(node_modules):
+    """The control's own opt-out, which no call can make for it, still works."""
+    _http_client, iglobal, _iinstance = node_modules
+
+    control = _control(iglobal, {'rateLimitPerSecond': 0, 'rateLimitPerMinute': 0, 'maxConcurrentRequests': 0})
+
+    assert control.limits is None
+
+
+@pytest.mark.parametrize('value', ['ten', True, -7, 2.5])
+def test_a_malformed_rate_limit_fails_naming_the_setting(node_modules, value):
+    """A limit that is not a whole number of zero or more is refused; the message names the setting, not the value."""
+    _http_client, iglobal, _iinstance = node_modules
+
+    with pytest.raises(ValueError, match='rateLimitPerMinute must be a whole number of zero or more') as raised:
+        iglobal.IGlobal._build_rate_limits({'rateLimitPerMinute': value})
+    assert str(value) not in str(raised.value)
+
+
+def test_a_negative_rate_limit_in_the_stored_config_fails_the_start(node_modules):
+    """The schema's minimum, or the node's own check, refuses it before any call."""
+    _http_client, iglobal, _iinstance = node_modules
+
+    with pytest.raises(ValueError, match='rateLimitPerSecond'):
+        _control(iglobal, {'rateLimitPerSecond': -1})
+
+
+@pytest.mark.parametrize('name', ['X API Key', 'X-Key:', 'host'])
+def test_a_malformed_key_header_fails_the_start_without_echoing_it(node_modules, name):
+    """The API key's header name is checked at the start; the message names the setting, never the value."""
+    _http_client, iglobal, _iinstance = node_modules
+
+    with pytest.raises(ValueError, match='authHeaderName') as raised:
+        _control(iglobal, {**_API_KEY, 'authHeaderName': name})
+    assert f"'{name}'" not in str(raised.value)
+
+
+@pytest.mark.parametrize('header', ['X-API-Key', 'x-api-key', 'X-API-KEY'])
+def test_a_calls_default_headers_cannot_name_the_api_key_header(node_modules, monkeypatch, header):
+    """Default headers stay per call, but cannot carry a second value for, or shadow, the configured key's header."""
+    http_client, iglobal, iinstance = node_modules
+    sent = _capture_transport(monkeypatch, http_client)
+    control = _control(iglobal, _API_KEY)
+    settings = control.config.overlay({'defaultHeaders': [{'headerName': header, 'headerValue': 'k-call'}]})
+
+    with pytest.raises(ValueError, match='defaultHeaders cannot name the API key header'):
+        control.guardrails(settings)
+    with pytest.raises(ValueError, match='defaultHeaders cannot name the API key header'):
+        _bound(iinstance, control, settings).http_request({'url': 'https://api.github.com/user', 'method': 'GET'})
+    assert sent == {}
+
+
+def test_a_calls_default_headers_still_apply_beside_the_configured_key(node_modules, monkeypatch):
+    """Default headers are the one guardrail a call keeps; another header name goes out beside the key."""
+    http_client, iglobal, iinstance = node_modules
+    sent = _capture_transport(monkeypatch, http_client)
+    control = _control(iglobal, _API_KEY)
+    settings = control.config.overlay({'defaultHeaders': [{'headerName': 'Accept', 'headerValue': '*/*'}]})
+
+    _bound(iinstance, control, settings).http_request({'url': 'https://api.github.com/user', 'method': 'GET'})
+
+    assert sent['headers'] == {'Accept': '*/*', 'X-API-Key': 'k-config'}
+
+
+def test_a_calls_default_header_value_is_literal(node_modules):
+    """A call's value is never resolved: a ${ROCKETRIDE_*} placeholder in it is refused, so it cannot pull a secret."""
+    _http_client, iglobal, _iinstance = node_modules
+    control = _control(iglobal, _API_KEY)
+    row = {'headerName': 'X-Tenant', 'headerValue': '${ROCKETRIDE_SECRET}'}
+
+    with pytest.raises(ValueError, match='unresolved placeholder'):
+        control.guardrails(control.config.overlay({'defaultHeaders': [row]}))

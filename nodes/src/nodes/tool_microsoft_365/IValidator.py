@@ -56,9 +56,8 @@ class MicrosoftToolValidatorBase(IValidatorBase):
         Raises:
             ConfigError: The stored configuration does not fit the schema.
         """
-        self.config
-        # The stored tier and flags are params, which self.config refuses: the full view serves them
-        cfg = self._resolved()
+        # The stored tier and flags are the node's settings: the control's config serves them
+        cfg = self.config
         if syntaxOnly:
             return
 

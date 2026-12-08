@@ -26,8 +26,8 @@ GoHighLevel tool node - global (shared) state.
 
 Holds the control's session on the node's GoHighLevel connection and the location id
 the connection's token is scoped to (a field of the node's). The read-only flag, the
-published tool groups and the raw-request switch are each call's settings
-(``GoHighLevelToolsBase._options``).
+published tool groups (message sending among them) and the raw-request switch are the
+node's configuration too, read here once, so a call cannot widen what the token may do.
 """
 
 from __future__ import annotations
@@ -35,6 +35,8 @@ from __future__ import annotations
 from typing import Any
 
 from rocketlib import IGlobalBase
+
+from .tool_groups import normalize_groups, unknown_groups
 
 #: GoHighLevel's v2 API
 GOHIGHLEVEL_API = 'https://services.leadconnectorhq.com'
@@ -51,22 +53,41 @@ class IGlobal(IGlobalBase):
 
     location_id: str = ''
 
+    #: Whether every call is refused writes and sees no write tool (the node's setting)
+    read_only: bool = True
+
+    #: The tool groups every call publishes, message_sending among them (the node's setting)
+    tool_groups: frozenset = frozenset()
+
+    #: Whether every call publishes the raw ``request`` tool (the node's setting)
+    allow_raw_request: bool = False
+
     def beginGlobal(self) -> None:
-        """Read the location id, then build the control's session on the node's connection.
+        """Read the location id and the tool surface, then build the control's session on the node's connection.
 
         The schema requires the location id (the token is opaque, so the location cannot
         be derived from it, and without a location id GoHighLevel answers 403 with a
-        message that blames the token). The tool surface and the write gate are each
-        call's settings, read by the instance.
+        message that blames the token). The write gate, the tool groups and the
+        raw-request switch are the node's settings, not a call's, so no call can widen them.
 
         Raises:
-            Exception: If the location id is blank after stripping.
+            Exception: If the location id is blank after stripping, or the tool groups
+                are not a list of groups this node implements.
         """
         from depends import load_depends
 
         load_depends(__file__)
 
-        self.location_id = str(self.config.locationId or '').strip()
+        config = self.config
+
+        # The write gate, the tool groups and the raw-request switch are the node's settings: a call
+        # cannot widen them. Fail safe: only an explicit false turns writes on and only an explicit
+        # true publishes the raw request tool; an absent or None value keeps the narrower choice
+        self.read_only = config.get('readOnly') is not False
+        self.allow_raw_request = config.get('allowRawRequest') is True
+        self.tool_groups = self._tool_groups(config.get('toolGroups'))
+
+        self.location_id = str(config.locationId or '').strip()
         if not self.location_id:
             raise Exception(
                 "tool_gohighlevel: locationId is required (the sub-account the connection's token is scoped to)"
@@ -84,10 +105,38 @@ class IGlobal(IGlobalBase):
         self.session.trust_env = False
         self.session.headers['Authorization'] = f'Bearer {creds.fields["apikey"]}'
 
+    @staticmethod
+    def _tool_groups(raw) -> frozenset:
+        """The tool groups the node publishes, from its ``toolGroups`` setting.
+
+        An absent, None or empty value is the default set. Anything else must be a list
+        of groups this node implements (or ``all``); a value that is not fails the start
+        with a sentence that names the setting, never its value.
+
+        Args:
+            raw: The configured ``toolGroups`` value.
+
+        Returns:
+            The set of group names every call publishes.
+        Raises:
+            Exception: If the value is not a list of names, or names a group this node does not implement.
+        """
+        refused = 'tool_gohighlevel: toolGroups must list tool groups this node implements, or "all"'
+        if raw is None:
+            return normalize_groups(None)
+        if not isinstance(raw, (list, tuple)) or not all(isinstance(name, str) for name in raw):
+            raise Exception(refused)
+        if unknown_groups(raw):
+            raise Exception(refused)
+        return normalize_groups(raw)
+
     def endGlobal(self) -> None:
         """Close the control's session and let it go."""
         session, self.session = self.session, None
         self.base_url = ''
         self.location_id = ''
+        self.read_only = True
+        self.tool_groups = frozenset()
+        self.allow_raw_request = False
         if session is not None:
             session.close()

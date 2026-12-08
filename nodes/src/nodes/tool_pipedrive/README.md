@@ -409,9 +409,11 @@ Only the selected Tool groups are registered. All functions return the Pipedrive
 
 Begin with the default group selection: deals, persons, organizations, activities, pipelines, stages, notes, and search. It publishes the normal CRM surface without asking an LLM to reason across the whole API.
 
+Tool groups, Read-only mode and Allow raw API requests are the node's configuration, read once when the pipeline starts. They are not parameters of a call, so no call can turn writes or the raw request function back on, or publish a group the node did not. Only an explicit "No" to read-only mode allows writes, and only an explicit "Yes" publishes the raw request function.
+
 ### Tool groups
 
-The node has 255 typed functions across its groups. Select only the groups an agent needs; a function in an unselected group is not registered and cannot be invoked. Add specialized groups as the agent's responsibility grows, or select `all` only for a deliberate full-surface integration. The node warns when the selected groups publish more than 120 tools, but still runs; this warning is a signal to narrow the set when the agent begins choosing the wrong function.
+The node has 255 typed functions across its groups. Select only the groups an agent needs; a function in an unselected group is not registered and cannot be invoked. Add specialized groups as the agent's responsibility grows, or select `all` only for a deliberate full-surface integration. A value that is not a list of groups this node implements stops the pipeline at startup, with a message that names the field but not its value. The node warns when the pipeline starts if the selected groups publish more than 120 tools, but still runs; this warning is a signal to narrow the set when the agent begins choosing the wrong function.
 
 ### Read-only mode
 

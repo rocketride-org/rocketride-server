@@ -38,9 +38,10 @@ The credential (``authType`` and its branch) is the control's. The app
 (``service``) mode fetches the app's tenant, client and secret from the node's
 Microsoft 365 users connection when the pipeline starts. The ``user`` mode
 signs in as before and asks for no connection. The access
-tier and the gate flags are per-call parameters: Graph never binds the tier
-into a token, so one auth serves every tier and each call resolves and
-checks its own.
+tier and the gate flags (allowHardDelete, allowPublicSharing) are the
+control's configuration too, resolved once here into ``access``, so a call
+cannot raise the tier or turn a gate on: every call of the control is held to
+the same tier and gates.
 """
 
 from __future__ import annotations
@@ -52,6 +53,9 @@ from rocketlib import IGlobalBase
 
 from .graph_client import GraphService, acting_user, build_auth
 
+#: The tier an absent, None or blank access setting resolves to: every service offers it, and it writes nothing
+_FAIL_SAFE_TIER = 'readonly'
+
 
 class MicrosoftToolGlobalBase(IGlobalBase):
     """The control's Graph auth for one Microsoft 365 service, and its AccessSpec."""
@@ -62,6 +66,9 @@ class MicrosoftToolGlobalBase(IGlobalBase):
     auth: Any = None
     spec: Any = None
     cfg: Any = None
+    #: The access tier and gate flags every call of the control is held to (the node's settings), as
+    #: ``resolve_microsoft_access`` resolves them; None before the start, so no call is admitted by it
+    access: Any = None
     #: The users the app mode's Microsoft 365 users connection lists (its scopes); empty in the user mode,
     #: and before the start, so nothing a call names is admitted by it
     users: tuple = ()
@@ -75,6 +82,35 @@ class MicrosoftToolGlobalBase(IGlobalBase):
     def _after_begin(self, cfg: Mapping) -> None:
         """Hook for service-specific post-build state (default: none)."""
 
+    def _resolve_access(self, cfg: Mapping) -> Any:
+        """Resolve the control's access tier and gate flags from its configuration.
+
+        Fail safe: a gate is on only when the configuration holds an explicit
+        true; an absent or None gate is off, whatever the schema's default says.
+        An absent, None or blank tier is the read-only one.
+
+        Args:
+            cfg: The control's configuration.
+
+        Returns:
+            The resolved ``MicrosoftAccess`` (tier, scopes, write capability, gate flags).
+
+        Raises:
+            ValueError: The access setting names no tier this service offers; the message names
+                the setting, not its value.
+        """
+        # deferred: an engine-path import
+        from nodes.core.microsoft_access import MicrosoftAccessError, resolve_microsoft_access
+
+        tier = cfg.get('access')
+        if tier is None or (isinstance(tier, str) and not tier.strip()):
+            tier = _FAIL_SAFE_TIER
+        stored = {'access': tier, **{name: cfg.get(name) is True for name in self.spec.flags}}
+        try:
+            return resolve_microsoft_access(stored, self.spec)
+        except MicrosoftAccessError:
+            raise ValueError('The access setting names no access level this service offers') from None
+
     def beginGlobal(self) -> None:
         from depends import depends  # type: ignore
 
@@ -82,11 +118,16 @@ class MicrosoftToolGlobalBase(IGlobalBase):
         depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
         # The resolved view holds the active authType branch flattened beside the
-        # access tier and the gate flags (allowPublicSharing, allowHardDelete),
-        # which _resolve_flags reads next to 'access'.
+        # access tier and the gate flags (allowPublicSharing, allowHardDelete).
         cfg = self.config
         self.spec = self._spec()
         self.cfg = cfg
+
+        # The access tier and the gate flags are the node's settings, not params: a call cannot raise
+        # the tier or turn on hard delete or public sharing. Resolved before any credential is fetched,
+        # so a tier the service does not offer fails the start first
+        self.access = self._resolve_access(cfg)
+
         if cfg['authType'] == 'user':
             self.auth = build_auth(self.SERVICE, cfg['authType'], cfg)
         else:
@@ -108,8 +149,7 @@ class MicrosoftToolGlobalBase(IGlobalBase):
             users = tuple(creds.fields.get('scopes') or ())
             if not upn or not scopes_admit(users, upn):
                 raise ValueError("The Microsoft 365 users connection does not list this node's acting user")
-            # The connection's fields alone: unpacking the config would read every one of its keys,
-            # and the engine's view of it refuses a per-call parameter ("access") to an IGlobal.
+            # The connection's fields alone: the config is not unpacked into the auth.
             # The app branch of build_auth reads the tenant, the client and its secret, which are
             # all the connection's; the acting user is checked above and is not part of the auth.
             self.auth = build_auth(self.SERVICE, cfg['authType'], creds.fields)
@@ -119,3 +159,4 @@ class MicrosoftToolGlobalBase(IGlobalBase):
         self.auth = None
         self.spec = None
         self.cfg = None
+        self.access = None

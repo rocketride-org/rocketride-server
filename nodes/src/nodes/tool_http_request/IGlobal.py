@@ -6,21 +6,23 @@
 """
 HTTP Request tool node - the guardrails of one call.
 
-The control holds the two settings that decide where a configured credential
-may travel: the URL whitelist and the authentication type. They are the
-node's configuration, read once in ``beginGlobal``, so a call cannot widen the
-hosts it may reach or turn a credential on. ``IGlobal.guardrails`` adds one
-call's settings to them: its allowed methods, the configured credential's
-fields, the default headers and the rate limits, which the instance counts in
-``self.state`` so every replica serving the control shares them. The schema
-types and bounds every leaf and requires each auth branch's credential fields;
-this module keeps the semantic checks the schema cannot express (header
-grammar, placeholder residue, the pinned-https whitelist a configured
-credential demands).
+The control holds every setting that decides what a call may do with the
+node's credential: the URL whitelist, the authentication type and its
+credential (the API key's header name among it), the allowed methods and the
+rate limits. They are the node's configuration, read once in ``beginGlobal``,
+so a call cannot widen the hosts it may reach, turn a credential on, move the
+key to another header, enable a method or raise its limits.
+``IGlobal.guardrails`` adds the one setting a call keeps, its default headers,
+and the instance counts the control's limits in ``self.state`` so every
+replica serving the control shares them. The schema types and bounds every
+leaf and requires each auth branch's credential fields; this module keeps the
+semantic checks the schema cannot express (header grammar, placeholder
+residue, the pinned-https whitelist a configured credential demands).
 """
 
 from __future__ import annotations
 
+import copy
 import re
 from collections.abc import Mapping
 from typing import NamedTuple, Optional
@@ -79,6 +81,28 @@ def _auth_type(value: object) -> str:
     if auth_type not in _AUTH_TYPES:
         raise ValueError(f'authType must be one of {", ".join(_AUTH_TYPES)}')
     return auth_type
+
+
+def _limit(cfg: Mapping, key: str, default: int) -> int:
+    """One rate limit of the control's configuration; absent or None is its default.
+
+    Args:
+        cfg: The control's configuration.
+        key: The limit's setting name.
+        default: The limit's default.
+
+    Returns:
+        The configured limit, a whole number of zero or more.
+
+    Raises:
+        ValueError: The value is not a whole number of zero or more; the message names the setting, not the value.
+    """
+    value = cfg.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f'{key} must be a whole number of zero or more')
+    return value
 
 
 def _check_wire_value(label: str, value: str) -> None:
@@ -145,19 +169,26 @@ class Guardrails(NamedTuple):
 
 
 class IGlobal(IGlobalBase):
-    """The control of http_request holds its URL whitelist and authentication type; a call's settings add the rest."""
+    """The control of http_request holds every guardrail but the default headers, which a call's settings add."""
 
     #: The compiled URL whitelist every call of the control is held to (the node's setting); empty allows any public URL
     url_patterns: tuple = ()
     #: The credential type every call of the control sends (the node's setting); ``none`` sends no configured credential
     auth_type: str = 'none'
+    #: The credential every call of the control sends, in the per-call ``auth`` shape (the node's setting); None sends none
+    config_auth: Optional[dict] = None
+    #: The HTTP methods every call of the control may send (the node's setting); a switch that is not true is off
+    enabled_methods: frozenset = frozenset()
+    #: The rate limits every call of the control is counted against (the node's setting); None when limiting is off
+    limits: Optional[RateLimits] = RateLimits(DEFAULT_MAX_PER_SECOND, DEFAULT_MAX_PER_MINUTE, DEFAULT_MAX_CONCURRENT)
 
     def beginGlobal(self) -> None:
-        """Read the URL whitelist and the authentication type from the control's configuration.
+        """Read the whitelist, the credential, the allowed methods and the rate limits from the control's configuration.
 
         Raises:
-            ValueError: A whitelist row or the authentication type is malformed, or a
-                credential is configured without a whitelist that pins exact https hosts.
+            ValueError: A whitelist row, the authentication type, the credential or a rate
+                limit is malformed, or a credential is configured without a whitelist that
+                pins exact https hosts.
         """
         config = self.config
 
@@ -169,32 +200,64 @@ class IGlobal(IGlobalBase):
         self.url_patterns = tuple(self._build_whitelist(config))
         self.auth_type = _auth_type(config.get('authType'))
 
+        # The credential, the header an API key travels in included, is the node's setting too: a
+        # call cannot move the key into another header. An incomplete credential fails the start
+        self.config_auth = self._build_config_auth(config, self.auth_type)
+
+        # The allowed methods and the rate limits are the node's settings: a call cannot enable a
+        # method or raise, or turn off, the limits it is counted against. Fail safe: only an
+        # explicit true enables a method; an absent or None limit keeps that limit's default
+        self.enabled_methods = frozenset(self._build_methods(config))
+        self.limits = self._build_rate_limits(config)
+
         # A configured credential refuses the start without a pinned whitelist, before any call
         self._require_pinned_whitelist(list(self.url_patterns), 'authType is set' if self.auth_type != 'none' else None)
 
     def guardrails(self, cfg: Mapping) -> Guardrails:
         """
-        One call's guardrails: the control's whitelist and authentication type, and the call's settings.
+        One call's guardrails: the control's settings, and the call's default headers.
 
         Args:
-            cfg: The call's settings: the control's authType branch flattened beside the
-                guardrails, the booleans and integers validated by the schema. Its
-                ``urlWhitelist`` and ``authType`` are never read: those are the control's.
+            cfg: The call's settings. Only its ``defaultHeaders`` is read: the whitelist,
+                the credential, the allowed methods and the rate limits are the control's.
 
         Returns:
-            The allowed methods, the control's compiled whitelist, the configured credential,
-            the default headers and the rate limits (None when rate limiting is off).
+            The control's allowed methods, compiled whitelist and credential, the call's
+            default headers, and the control's rate limits (None when rate limiting is off).
 
         Raises:
-            ValueError: A setting the schema cannot check is malformed, or a credential or
-                default header would travel without a pinned https whitelist.
+            ValueError: A default header is malformed or names the configured API key's
+                header, or a default header would travel without a pinned https whitelist.
         """
-        enabled_methods = self._build_methods(cfg)
         url_patterns = list(self.url_patterns)
-        config_auth = self._build_config_auth(cfg, self.auth_type)
+        config_auth = copy.deepcopy(self.config_auth)
         default_headers = self._build_default_headers(cfg)
+        self._refuse_credential_default_header(default_headers, config_auth)
         self._require_pinned_whitelist(url_patterns, self._whitelist_reason(config_auth, default_headers))
-        return Guardrails(enabled_methods, url_patterns, config_auth, default_headers, self._build_rate_limits(cfg))
+        return Guardrails(set(self.enabled_methods), url_patterns, config_auth, default_headers, self.limits)
+
+    @staticmethod
+    def _refuse_credential_default_header(default_headers: dict[str, str], config_auth: dict | None) -> None:
+        """Refuse a default header that names the configured API key's header, in any letter case.
+
+        The credential headers every type sends are refused by ``_build_default_headers``;
+        this adds the header an ``api_key`` credential travels in, so a call's default
+        headers can neither carry a second value for it nor shadow it.
+
+        Args:
+            default_headers: The call's default headers, by name.
+            config_auth: The control's credential, or None.
+
+        Raises:
+            ValueError: A default header names the configured API key's header.
+        """
+        if config_auth is None or config_auth.get('type') != 'api_key':
+            return
+        key = str(config_auth['api_key']['key']).lower()
+        if any(name.lower() == key for name in default_headers):
+            raise ValueError(
+                'defaultHeaders cannot name the API key header; the configured key is the only value it carries'
+            )
 
     @staticmethod
     def _build_config_auth(cfg: Mapping, auth_type: str) -> dict | None:
@@ -207,7 +270,7 @@ class IGlobal(IGlobalBase):
         requires the branch's fields; the checks here cover the wire grammar.
 
         Args:
-            cfg: The call's settings, flattened to the control's authType branch.
+            cfg: The control's configuration, flattened to its authType branch.
             auth_type: The control's normalized authentication type (``_auth_type``).
         """
         if auth_type == 'none':
@@ -234,7 +297,7 @@ class IGlobal(IGlobalBase):
         if not name:
             raise ValueError('authType is "api_key" but authHeaderName is empty')
         if not _HEADER_NAME.match(name):
-            raise ValueError(f'authHeaderName {name!r} is not a valid HTTP header name')
+            raise ValueError('authHeaderName is not a valid HTTP header name')
         if name.lower() == 'host':
             raise ValueError('authHeaderName cannot be Host; it is derived from the validated URL')
         if not value:
@@ -305,12 +368,19 @@ class IGlobal(IGlobalBase):
 
     @staticmethod
     def _build_methods(cfg: Mapping) -> set[str]:
-        """Read the allowed-methods checkboxes from one call's settings."""
-        enabled: set[str] = set()
-        for method, flag in _METHOD_FLAGS.items():
-            if cfg.get(flag, method in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE')):
-                enabled.add(method)
-        return enabled
+        """Read the allowed-methods switches from the control's configuration.
+
+        Fail safe: a method is enabled only by an explicit true. A switch the
+        configuration does not hold, or holds as None, is off whatever the
+        schema's default says.
+
+        Args:
+            cfg: The control's configuration.
+
+        Returns:
+            The enabled HTTP methods.
+        """
+        return {method for method, flag in _METHOD_FLAGS.items() if cfg.get(flag) is True}
 
     @staticmethod
     def _build_whitelist(cfg: Mapping) -> list[re.Pattern]:
@@ -334,15 +404,25 @@ class IGlobal(IGlobalBase):
 
     @staticmethod
     def _build_rate_limits(cfg: Mapping) -> RateLimits | None:
-        """Read the rate limits from one call's settings.
+        """Read the rate limits from the control's configuration.
 
         The schema delivers three non-negative integers. All three at ``0``
         means the user opted out of rate limiting (``None``); a single ``0``
-        keeps that knob's default, as its description says.
+        keeps that knob's default, as its description says. An absent or None
+        limit keeps its default too, so only explicit zeros turn limiting off.
+
+        Args:
+            cfg: The control's configuration.
+
+        Returns:
+            The limits, or None when all three are explicitly ``0``.
+
+        Raises:
+            ValueError: A limit is not a whole number of zero or more; the message names the setting.
         """
-        per_second = cfg.get('rateLimitPerSecond', DEFAULT_MAX_PER_SECOND)
-        per_minute = cfg.get('rateLimitPerMinute', DEFAULT_MAX_PER_MINUTE)
-        concurrent = cfg.get('maxConcurrentRequests', DEFAULT_MAX_CONCURRENT)
+        per_second = _limit(cfg, 'rateLimitPerSecond', DEFAULT_MAX_PER_SECOND)
+        per_minute = _limit(cfg, 'rateLimitPerMinute', DEFAULT_MAX_PER_MINUTE)
+        concurrent = _limit(cfg, 'maxConcurrentRequests', DEFAULT_MAX_CONCURRENT)
 
         if per_second == 0 and per_minute == 0 and concurrent == 0:
             return None
