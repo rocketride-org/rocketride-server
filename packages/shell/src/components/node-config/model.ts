@@ -512,6 +512,39 @@ export function withoutRetiredKeys(config: IConfigTree): IConfigTree {
 	return Object.fromEntries(Object.entries(config).filter(([key]) => !RETIRED_ROOT_KEYS.has(key)));
 }
 
+/** The retired root block an old pipe sealed some settings in (one of {@link RETIRED_ROOT_KEYS}). */
+const SEALED_BLOCK_KEY = 'secureParameters';
+
+/**
+ * The settings an old pipe's sealed block held that the config has no plain
+ * value for, so the form can say what the save drops. Only the block's
+ * `secure` list (plain dotted setting paths) is read, never its token or any
+ * value: a listed path counts as lost when the config itself (without the
+ * block) holds nothing, null or an empty string there.
+ *
+ * @param config - The node's config as the host hands it.
+ * @param dotted - Declared dotted names (see {@link dottedNames}).
+ * @returns null when nothing was lost (no block, or every listed setting has
+ *   a plain value); else the lost paths in the block's order, once each, and
+ *   empty when the block names none (no `secure` list, or no string in it).
+ */
+export function sealedSettingsLost(config: IConfigTree, dotted?: ReadonlySet<string>): readonly string[] | null {
+	if (!Object.prototype.hasOwnProperty.call(config, SEALED_BLOCK_KEY)) return null;
+	const block = config[SEALED_BLOCK_KEY];
+	const listed = block !== null && typeof block === 'object' && !Array.isArray(block) ? (block as Record<string, unknown>).secure : undefined;
+	// An empty list names nothing, so nothing was lost; a list with no usable name, or none, cannot say
+	if (Array.isArray(listed) && listed.length === 0) return null;
+	const paths = Array.isArray(listed) ? [...new Set(listed.filter((path): path is string => typeof path === 'string' && path.length > 0))] : [];
+	if (paths.length === 0) return [];
+	// The values are read beside the block, never inside it
+	const plain = withoutRetiredKeys(config);
+	const lost = paths.filter((path) => {
+		const value = getAtPath(plain, path, dotted);
+		return value === undefined || value === null || value === '';
+	});
+	return lost.length > 0 ? lost : null;
+}
+
 /**
  * Whether a secret leaf's value is saved securely: held elsewhere (an Agent
  * Connection's sealed secrets) rather than in plain text in the config. Only

@@ -30,7 +30,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { clearSecure, constantMarkers, deleteAtPath, dottedNames, effectiveValue, flattenLeaves, getAtPath, hasConfigurableSchema, isReachable, isStoredSecurely, setAtPath, withoutRetiredKeys } from './model';
+import { clearSecure, constantMarkers, deleteAtPath, dottedNames, effectiveValue, flattenLeaves, getAtPath, hasConfigurableSchema, isReachable, isStoredSecurely, sealedSettingsLost, setAtPath, withoutRetiredKeys } from './model';
 import type { ILeafEntry } from './model';
 
 // =============================================================================
@@ -117,6 +117,30 @@ test('only the held list says a value is saved securely; a retired root key says
 	assert.deepEqual(withoutRetiredKeys(stale), { cloud: { host: 'h' } });
 	const plain = { cloud: { host: 'h' } };
 	assert.equal(withoutRetiredKeys(plain), plain);
+});
+
+test('sealedSettingsLost names the listed settings with no plain value, and reads no value or token', () => {
+	const block = (secure: unknown) => ({ secure, token: 'tok-9f3a' });
+	// No block: nothing to say
+	assert.equal(sealedSettingsLost({ cloud: { host: 'h' } }), null);
+	// A listed setting with no plain value beside the block is lost; one with a value is not
+	assert.deepEqual(sealedSettingsLost({ cloud: { host: 'h' }, secureParameters: block(['cloud.host', 'cloud.apikey']) }), ['cloud.apikey']);
+	// Null and an empty string are no value; a repeated path is named once; a non-string entry is passed over
+	assert.deepEqual(sealedSettingsLost({ apikey: '', region: null, secureParameters: block(['apikey', 'region', 'apikey', 42]) }), ['apikey', 'region']);
+	// Every listed setting has a plain value: nothing was lost
+	assert.equal(sealedSettingsLost({ apikey: 'k-1', cloud: { host: 'h' }, secureParameters: block(['apikey', 'cloud.host']) }), null);
+	// An empty list names nothing, so nothing was lost
+	assert.equal(sealedSettingsLost({ secureParameters: block([]) }), null);
+	// No usable list (missing, not an array, no string in it, or a block that is not an object): a block, naming nothing
+	assert.deepEqual(sealedSettingsLost({ secureParameters: { token: 'tok-9f3a' } }), []);
+	assert.deepEqual(sealedSettingsLost({ secureParameters: block('apikey') }), []);
+	assert.deepEqual(sealedSettingsLost({ secureParameters: block([42]) }), []);
+	assert.deepEqual(sealedSettingsLost({ secureParameters: 'tok-9f3a' }), []);
+	// A value is read beside the block, never from inside it
+	assert.deepEqual(sealedSettingsLost({ secureParameters: block(['secureParameters.token']) }), ['secureParameters.token']);
+	// A declared dotted name is one key, as the form reads it
+	const dotted = new Set(['gpt-5.2']);
+	assert.equal(sealedSettingsLost({ 'gpt-5.2': { apikey: 'k-1' }, secureParameters: block(['gpt-5.2.apikey']) }, dotted), null);
 });
 
 // =============================================================================
