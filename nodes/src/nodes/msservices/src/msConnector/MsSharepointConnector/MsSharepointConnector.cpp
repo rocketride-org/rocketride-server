@@ -262,7 +262,15 @@ ErrorOr<std::vector<unsigned char>> MsSharepointNode::downloadInChunksFile(
                        U_STRING_T(std::to_string(m_endOfByte - 1)));
 
         auto ccode = request(**downloadClient, methods::GET, header);
-        if (ccode.hasCcode()) return ccode.ccode();
+        // This loop counts the download's OWN tries. The overload makes one
+        // attempt now (R395), so a part that could not reach Graph is retried
+        // here instead of failing the download on the first refused
+        // connection, which is what the overload's own retries did before
+        if (ccode.hasCcode()) {
+            if (++retries >= SHAREPOINT_MAX_RETRIES) return ccode.ccode();
+            waitBeforeNextRequest();
+            continue;
+        }
         http_response response = ccode.value();
         statusCode = response.status_code();
         // response code can be 200 or 206

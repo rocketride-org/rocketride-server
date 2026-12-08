@@ -31,18 +31,23 @@ Set `tenant` to the directory (tenant) id the application belongs to.
 
 ### What a lasting failure costs
 
-The call that makes a Graph request asks up to 10 times, and each ask is up
-to 10 tries of its own. What a failure that lasts costs, before the object
-(or the scan) fails, depends on how it fails:
+A Graph request is tried up to 10 times, counted in ONE place: the call that
+knows which answers this caller accepts. An ask itself is a single attempt, so
+the tries are not multiplied as they were (10 asks of 10 tries each: about 25
+minutes with no answer, about 90 minutes throttled). What a failure that lasts
+costs now, before the object (or the scan) fails:
 
-- **No answer** (the network): each try waits 15 s, so 10 x 10 tries cost
-  about 25 minutes per request.
+- **No answer** (the network): each try waits 15 s, so 10 tries cost about
+  2.5 minutes per request.
 - **Throttled** (HTTP 429): each try waits what Graph's `Retry-After` says,
-  or 60 s when it says nothing, so 10 x 9 waits cost about 90 minutes per
-  request without a `Retry-After`.
-- **Any other answer the call does not expect** (a 5xx, say): it is not
-  tried again within the ask; the call asks again 15 s later, so 10 asks
-  cost about 150 s.
+  or 60 s when it says nothing, so 9 waits cost about 9 minutes per request
+  without a `Retry-After`. A `Retry-After` is always honoured as sent.
+- **Any other answer the call does not expect** (a 5xx, say): the same 10
+  tries, 15 s apart, about 2.5 minutes.
+
+Two paths count their own tries, because they do not go through that call:
+the sign-in (up to `MS_MAX_TOKEN_RETRIES`) and a download's parts (up to
+`SHAREPOINT_MAX_RETRIES`). Both retry a request that could not reach Graph.
 
 ### SharePoint stat
 

@@ -461,7 +461,6 @@ private:
     ErrorOr<const http_response> requestAndCheck(http_client &client,
                                                  const http_request &request,
                                                  int &retries) noexcept;
-    Error checkAndWait(http_response &response, int &retries) noexcept;
     void waitBeforeNextRequestThrottled(http_response &response) noexcept;
     //-----------------------------------------------------------------
     /// @details

@@ -130,9 +130,19 @@ Error MsNode::requestToken() noexcept {
                 // read as an empty SharePoint rather than a failure, and the
                 // scan then succeeded with nothing. The request never
                 // reaching Graph is a failed request (R428)
-                if (ccode.hasCcode())
-                    return APERR(Ec::RequestFailed,
-                                 "Credential failed, please check");
+                if (ccode.hasCcode()) {
+                    // The sign-in counts its OWN tries: an overload makes one
+                    // attempt now (R395), so a sign-in that cannot reach
+                    // Graph is retried here rather than failing on the first
+                    // refused connection, as it did when the overload
+                    // retried underneath it
+                    if (++retries > MS_MAX_TOKEN_RETRIES)
+                        return APERR(Ec::RequestFailed,
+                                     "Credential failed, please check:",
+                                     ccode.ccode().message());
+                    waitBeforeNextRequest();
+                    continue;
+                }
 
                 // init the expiry time
                 m_msConfig->m_expires_at = std::time(0);
@@ -255,36 +265,23 @@ ErrorOr<const http_response> MsNode::request(
 //------------------------------------------------------------------
 ErrorOr<const http_response> MsNode::request(
     const method &mtd, Text url, const http_headers &header) noexcept {
-    int retries = 0;
-    do {
-        http_request req(mtd);
-        utility::string_t urlMessages = utility::string_t() + U_STRING_T(url);
-        req.headers() = header;
-        // A URL built from what Graph handed back (an id, a stored delta
-        // token) may not parse: cpprest throws, and this is noexcept. Its
-        // error never names the URL, which may hold a delta token
-        try {
-            req.set_request_uri(urlMessages);
-        } catch (...) {
-            return APERR(Ec::InvalidUrl,
-                         "A Microsoft Graph request's URL does not parse");
-        }
-        auto reqCcode = request(req);
-        if (reqCcode.hasCcode()) {
-            waitBeforeNextRequest();
-            ++retries;
-            continue;
-        }
-        http_response response = reqCcode.value();
+    http_request req(mtd);
+    utility::string_t urlMessages = utility::string_t() + U_STRING_T(url);
+    req.headers() = header;
+    // A URL built from what Graph handed back (an id, a stored delta
+    // token) may not parse: cpprest throws, and this is noexcept. Its
+    // error never names the URL, which may hold a delta token
+    try {
+        req.set_request_uri(urlMessages);
+    } catch (...) {
+        return APERR(Ec::InvalidUrl,
+                     "A Microsoft Graph request's URL does not parse");
+    }
 
-        auto ccode = checkAndWait(response, retries);
-        if (ccode) {
-            continue;
-        }
-        return response;
-    } while (retries < MS_MAX_RETRIES);
-
-    return APERR(Ec::Warning, "request failed after ", retries);
+    // ONE ATTEMPT. The tries, the waits and the throttle are
+    // requestWithCallBack's, the one level that knows which status codes this
+    // caller accepts; retrying here as well multiplied the two (R395)
+    return request(req);
 }
 
 //-----------------------------------------------------------------
@@ -304,37 +301,22 @@ ErrorOr<const http_response> MsNode::request(
 template <class T>
 ErrorOr<const http_response> MsNode::request(
     const method &mtd, Text url, T &body, const http_headers &header) noexcept {
-    int retries = 0;
-    do {
-        http_request req(mtd);
-        utility::string_t urlMessages = utility::string_t() + U_STRING_T(url);
-        req.headers() = header;
-        // A URL built from what Graph handed back (an id, a stored delta
-        // token) may not parse: cpprest throws, and this is noexcept. Its
-        // error never names the URL, which may hold a delta token
-        try {
-            req.set_request_uri(urlMessages);
-        } catch (...) {
-            return APERR(Ec::InvalidUrl,
-                         "A Microsoft Graph request's URL does not parse");
-        }
-        req.set_body(body);
-        auto reqCcode = request(req);
-        if (reqCcode.hasCcode()) {
-            waitBeforeNextRequest();
-            ++retries;
-            continue;
-        }
-        http_response response = reqCcode.value();
+    http_request req(mtd);
+    utility::string_t urlMessages = utility::string_t() + U_STRING_T(url);
+    req.headers() = header;
+    // A URL built from what Graph handed back (an id, a stored delta
+    // token) may not parse: cpprest throws, and this is noexcept. Its
+    // error never names the URL, which may hold a delta token
+    try {
+        req.set_request_uri(urlMessages);
+    } catch (...) {
+        return APERR(Ec::InvalidUrl,
+                     "A Microsoft Graph request's URL does not parse");
+    }
+    req.set_body(body);
 
-        auto ccode = checkAndWait(response, retries);
-        if (ccode) {
-            continue;
-        }
-        return response;
-    } while (retries < MS_MAX_RETRIES);
-
-    return APERR(Ec::Warning, "request failed after ", retries);
+    // One attempt; the tries are requestWithCallBack's (R395)
+    return request(req);
 }
 
 //-----------------------------------------------------------------
@@ -352,26 +334,12 @@ ErrorOr<const http_response> MsNode::request(
 ErrorOr<const http_response> MsNode::request(
     http_client &client, const method &mtd,
     const http_headers &header) noexcept {
-    int retries = 0;
-    do {
-        http_request req(mtd);
-        req.headers() = header;
+    http_request req(mtd);
+    req.headers() = header;
 
-        auto reqCcode = requestAndCheck(client, req, retries);
-        if (reqCcode.hasCcode()) {
-            waitBeforeNextRequest();
-            continue;
-        }
-        http_response response = reqCcode.value();
-
-        auto ccode = checkAndWait(response, retries);
-        if (ccode) {
-            continue;
-        }
-        return response;
-    } while (retries < MS_MAX_RETRIES);
-
-    return APERR(Ec::Warning, "request failed after ", retries);
+    // One attempt; the tries are requestWithCallBack's (R395)
+    int attempt = 0;
+    return requestAndCheck(client, req, attempt);
 }
 //-----------------------------------------------------------------
 /// @details
@@ -391,27 +359,13 @@ template <class T>
 ErrorOr<const http_response> MsNode::request(
     http_client &client, const method &mtd, T &body,
     const http_headers &header) noexcept {
-    int retries = 0;
-    do {
-        http_request req(mtd);
-        req.headers() = header;
-        req.set_body(body);
+    http_request req(mtd);
+    req.headers() = header;
+    req.set_body(body);
 
-        auto reqCcode = requestAndCheck(client, req, retries);
-        if (reqCcode.hasCcode()) {
-            waitBeforeNextRequest();
-            continue;
-        }
-        http_response response = reqCcode.value();
-
-        auto ccode = checkAndWait(response, retries);
-        if (ccode) {
-            continue;
-        }
-        return response;
-    } while (retries < MS_MAX_RETRIES);
-
-    return APERR(Ec::Warning, "request failed after ", retries);
+    // One attempt; the tries are requestWithCallBack's (R395)
+    int attempt = 0;
+    return requestAndCheck(client, req, attempt);
 }
 
 //-----------------------------------------------------------------
@@ -429,33 +383,47 @@ ErrorOr<const http_response> MsNode::request(
 ErrorOr<const http_response> MsNode::requestWithCallBack(
     RequestCallBack callback, const std::vector<web::http::status_code> &codes,
     const unsigned short int max_retries) noexcept {
+    // THE ONE RETRY LEVEL. Each `request` overload used to retry
+    // MS_MAX_RETRIES times itself, with a wait between tries, and this loop
+    // retried MS_MAX_RETRIES times on top: ten tries of ten, so a lasting
+    // failure took about 25 minutes to report with no answer and about 90
+    // minutes throttled without a Retry-After, as the node's README stated.
+    // The tries are counted HERE now, where the accepted status codes and the
+    // throttle rule are known, and an overload makes one attempt (R395)
     http_response response;
     unsigned int retries = 0;
-    do {
+    for (;;) {
         auto ccode = callback();
 
+        // No answer at all: a refused connection, a task that did not
+        // complete, a URL that does not parse. Its cause rides in the error
+        // this loop finally returns, which it did not before
         if (ccode.hasCcode()) {
-            ++retries;
+            const auto failed = ccode.ccode();
+            if (++retries > max_retries)
+                return MONERR(warning, Ec::Warning,
+                              "request failed after:", retries,
+                              "retries, the last:", failed.message());
+            waitBeforeNextRequest();
             continue;
         }
 
         response = ccode.value();
-        if (hasStatusCode(codes, response.status_code())) {
-            return response;
-        }
-        if (++retries > max_retries) {
+        if (hasStatusCode(codes, response.status_code())) return response;
+        if (++retries > max_retries)
             return MONERR(warning, Ec::Warning, "request failed",
                           response.status_code(), "after:", retries,
                           " retries");
-        }
-        waitBeforeNextRequest();
 
-    } while (retries < max_retries);
-
-    if (retries >= max_retries)
-        return MONERR(warning, Ec::Warning, "request failed",
-                      response.status_code(), "after:", retries, " retries");
-    return {};
+        // THROTTLED: Graph's own Retry-After decides the wait, which is why
+        // the throttle is handled at this level now that an overload makes
+        // one attempt - a flat wait here would ignore the header the service
+        // sent. Every other status waits the fixed time, as before (R395)
+        if (response.status_code() == status_codes::TooManyRequests)
+            waitBeforeNextRequestThrottled(response);
+        else
+            waitBeforeNextRequest();
+    }
 }
 
 MsContainer::MsContainer() noexcept : m_syncToken() {}
@@ -543,16 +511,6 @@ ErrorOr<const http_response> MsNode::requestAndCheck(
         return APERR(Ec::RequestFailed, "Task did not complete, retry");
     }
     return response;
-}
-
-Error MsNode::checkAndWait(http_response &response, int &retries) noexcept {
-    if (response.status_code() == status_codes::TooManyRequests) {
-        if (++retries < MS_MAX_RETRIES) {
-            waitBeforeNextRequestThrottled(response);
-        }
-        return APERR(Ec::Warning, "request failed after ", retries);
-    }
-    return {};
 }
 
 //-----------------------------------------------------------------

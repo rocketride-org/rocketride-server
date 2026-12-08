@@ -982,6 +982,48 @@ TEST_CASE(
     REQUIRE(deltaAsks.load() == 1);
 }
 
+TEST_CASE(
+    "msservices: a request is tried in ONE place, ten times, and a "
+    "Retry-After is waited as Graph sent it",
+    "[R395]") {
+    // Each request overload retried MS_MAX_RETRIES times itself AND the call
+    // above it retried MS_MAX_RETRIES times, so a lasting failure cost ten
+    // tries of ten - about 25 minutes with no answer, about 90 throttled, as
+    // the node's README stated. The tries are counted once now, at the call
+    // that knows which status codes the caller accepts
+    using namespace msservices_test;
+    auto drive = std::make_shared<PagedDrive>();
+    test::StandInProxy graph{pagedDriveHandler(drive)};
+    REQUIRE(graph);
+    drive->base = graph.url();
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    // Throttled for ever, with a Retry-After of 0 s: the wait Graph asked for
+    drive->answer({throttled()});
+    std::vector<Text> files;
+    const auto started = std::chrono::steady_clock::now();
+    auto scanned = scanDrive(*endpoint, files);
+    const auto took = std::chrono::duration_cast<std::chrono::seconds>(
+                          std::chrono::steady_clock::now() - started)
+                          .count();
+
+    REQUIRE(scanned);
+    REQUIRE(files.empty());
+
+    // ONE attempt plus MS_MAX_RETRIES retries, counted in one place. The
+    // defect was this page being asked for up to a hundred times; if
+    // MS_MAX_RETRIES changes, this number changes with it
+    REQUIRE(drive->timesAsked(1) == 11);
+
+    // And the throttle waited what Graph SENT (0 s), not the fixed 15 s: a
+    // flat wait would make those eleven tries cost about 150 s, so this bound
+    // holds with a wide margin on a loaded machine while still failing a
+    // build that ignores Retry-After
+    REQUIRE(took < 40);
+}
+
 namespace msservices_test {
 /// Renders an entry from the endpoint to the null target
 void renderToNull(ServiceEndpoint &endpoint, Entry &entry) {
