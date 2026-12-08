@@ -62,9 +62,14 @@ shared engine (``ai.egress.task_identity.UNHOOKED_REFUSED``).
 
 The transport is installed by the process hosting the engine (the data server
 builds it from the task file's ``egress`` section and calls
-``setNodeGateway``); rocketlib only calls the six methods of the object it is
+``setNodeGateway``); rocketlib only calls the seven methods of the object it is
 given. An engine whose task file names no proxy has none, and every
 ``self.server`` call raises ``GatewayError``.
+
+The same gateway carries ``self.database``, ``self.vector`` and ``self.graph``
+(``rocketlib.doors``) over the proxy's doors listener, with ``door_request``.
+With no gateway, or one whose task file names no doors listener, every door
+call raises ``DoorError``.
 
 The installation is the engine's (R389): the first ``setNodeGateway`` call,
 made at the engine's start before any node code is loaded, is the only one;
@@ -122,6 +127,31 @@ class NodeGatewayLike(Protocol):
 
     def async_http(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any) -> Any:
         """An httpx asyncio client aimed at the proxy."""
+        ...
+
+    def door_request(
+        self, command: str, arguments: Dict[str, Any], data: Optional[bytes] = None
+    ) -> Tuple[Dict[str, Any], Optional[bytes]]:
+        """
+        One door operation over the proxy's doors listener.
+
+        The gateway holds one connection per engine process, presents the
+        engine's token in ``gw.hello``, reads paged replies until the last
+        and returns the whole body.
+
+        Args:
+            command: The doors command (``gw.open``, ``gw.close``, ``gw.db.read`` ...).
+            arguments: Its arguments, the binding's ``correlationId`` among them.
+            data: A binary payload, if any.
+
+        Returns:
+            ``(body, data)``: the reply body, every page of it, and its binary payload.
+
+        Raises:
+            DoorError: The transport failed, or the task file names no doors listener.
+            DoorRefused: The server refused the request (scope, authorization, a limit).
+            DoorQueryError: The database refused the statement; ``kind`` names how.
+        """
         ...
 
 
@@ -224,6 +254,58 @@ def _hold_gateway() -> Tuple[
 
 # The engine's setter, the reader self.server uses, the tests' way in, and the engine's start
 setNodeGateway, _installed, _test_gateway, _seal_test_gateway, _gateway_is_set = _hold_gateway()
+
+
+def _door_request(
+    command: str,
+    arguments: Dict[str, Any],
+    data: Optional[bytes] = None,
+    _read: Callable[[], NodeGatewayLike] = _installed,
+) -> Tuple[Dict[str, Any], Optional[bytes]]:
+    """
+    Send one door operation through the installed gateway: what ``self.database``, ``self.vector`` and ``self.graph`` call.
+
+    The gateway is read through the reader captured as this function was
+    defined, as ``NodeServer._gateway`` reads it (R389): node code that
+    rebinds ``rocketlib.gateway._installed`` reaches no door.
+
+    Args:
+        command: The doors command.
+        arguments: Its arguments; the binding is already among them.
+        data: A binary payload, if any.
+        _read: The gateway's reader; the captured one unless a test hands in another.
+
+    Returns:
+        ``(body, data)`` as the gateway answered.
+
+    Raises:
+        DoorError: No gateway, a gateway without doors, or the transport failed.
+        DoorRefused: The server refused the request.
+        DoorQueryError: The database refused the statement.
+    """
+    # Imported here, not at the top: a module-level import would make DoorError a public name of this
+    # module, which R389's surface test holds to its allow-list
+    from .doors import DoorError
+
+    # Step 1: the gateway's door_request; an engine without one has no doors
+    try:
+        gateway: Optional[NodeGatewayLike] = _read()
+    except GatewayError:
+        gateway = None
+    request = getattr(gateway, 'door_request', None) if gateway is not None else None
+    if not callable(request):
+        raise DoorError(
+            f'this engine has no doors: its task file names no egress proxy with a doors listener, so {command} '
+            'cannot be sent; self.database, self.vector and self.graph work inside a task engine that has one'
+        )
+
+    # Step 2: the request; the gateway raises the door errors itself, and anything else is the transport's
+    try:
+        return request(command, arguments, data)
+    except DoorError:
+        raise
+    except Exception as e:
+        raise DoorError(f'{command}: {e}') from None
 
 
 # ==== self.server ============================================================

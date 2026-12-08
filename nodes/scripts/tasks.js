@@ -495,6 +495,15 @@ function makeRunPytestAction(options = {}) {
 				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_lint_node_code.py'),
 				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
 			});
+
+			// No name defined twice in one module or class body, private names
+			// included: ruff's F811 exempts every name starting with "_", and a
+			// merge once left a method doubled that way. Static.
+			await runPytest({
+				engine: ENGINE,
+				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_no_duplicate_definitions.py'),
+				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
+			});
 		},
 	};
 }

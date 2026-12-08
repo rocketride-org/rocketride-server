@@ -747,7 +747,19 @@ class IEndpointBase:
 # ---- doors.py ----
 
 class DoorError(RuntimeError):
-    """The server refused a state or files request, or the process has no data channel."""
+    """A door request failed: the server refused it, its transport failed, the process has none, or a scope word is bad."""
+
+class DoorRefused(DoorError):
+    """The server refused a database, vector or graph request (scope, authorization, a limit); args[0] is its sentence."""
+
+class DoorQueryError(DoorError):
+    """The database refused a statement; ``kind`` is query, aborted, aborted_commit, not_committed, lost, no_transaction, no_transaction_work, generated_in_transaction, overflow, timeout, cursor_gone, or busy (the request never ran: nothing changed)."""
+
+    kind: str
+    def __init__(self, message: str, kind: str = 'query') -> None: ...
+
+class DoorMemoryError(DoorQueryError):
+    """The server's memory for door results held the statement back: temporary, ask again; ``kind`` is busy, timeout, aborted or cursor_gone, and the words name what held it (the server's memory, or this pipeline's, the organization's or the person's share)."""
 
 def setNodeChannel(
     request: Optional[Callable[[str, Dict[str, Any], Optional[bytes]], Any]], chunk: int = 1048576
@@ -767,6 +779,17 @@ class NodeState:
     def __init__(self, binding: str, *, scope: str = '') -> None: ...
     def at(self, scope: Optional[str]) -> NodeState:
         """This binding's door to another scope (@me, @team, @org, @<team name>; '' for the default); one per word."""
+        ...
+    def scope(self, word: Optional[str]) -> NodeState:
+        """The same call as at(word)."""
+        ...
+    @property
+    def team(self) -> NodeState:
+        """at('@team')."""
+        ...
+    @property
+    def org(self) -> NodeState:
+        """at('@org')."""
         ...
     def get(self, key: str, default: Any = None) -> Any: ...
     def put(self, key: str, value: Any, ttl: Optional[float] = None) -> None: ...
@@ -789,6 +812,17 @@ class NodeFiles:
     def at(self, scope: Optional[str]) -> NodeFiles:
         """This binding's door to another scope's .node-storage (@me, @team, @org, @<team name>; '' for the default)."""
         ...
+    def scope(self, word: Optional[str]) -> NodeFiles:
+        """The same call as at(word)."""
+        ...
+    @property
+    def team(self) -> NodeFiles:
+        """at('@team')."""
+        ...
+    @property
+    def org(self) -> NodeFiles:
+        """at('@org')."""
+        ...
     def read(self, path: str, max_size: int = ...) -> bytes: ...
     def write(self, path: str, data: bytes) -> None: ...
     def put_json(self, path: str, value: Any) -> int: ...
@@ -805,6 +839,240 @@ class NodeFiles:
     def stat(self, path: str) -> Dict[str, Any]: ...
     def rename(self, old_path: str, new_path: str, overwrite: bool = False) -> None: ...
     def get_url(self, path: str, expires_in: Optional[int] = None, download_name: Optional[str] = None) -> str: ...
+
+class DatabaseCursor:
+    """
+    One query's whole result, read page by page through the door's caps (NodeDatabase.cursor).
+
+    One statement and one snapshot in a read-only transaction of its own;
+    each page holds at most page_rows rows and under 64 MiB, and the pages
+    together have no cap. It holds one of the target's three open-transaction
+    slots until it ends, and lives at most 600 s.
+    """
+
+    @property
+    def columns(self) -> List[str]: ...
+    def __iter__(self) -> DatabaseCursor: ...
+    def __next__(self) -> List[Any]: ...
+    def __enter__(self) -> DatabaseCursor: ...
+    def __exit__(self, *exc_info: Any) -> None: ...
+    def close(self) -> None: ...
+
+class NodeDatabase:
+    """
+    self.database: SQL on the database of the scope the server resolves for the binding (R7).
+
+    ``$1..$n`` placeholders on both dialects; bytes, Decimal, datetime, date
+    and time travel both ways. The handle opens on the first operation and
+    closes with close() (endInstance closes it).
+    """
+
+    def __init__(self, binding: str, *, scope: str = '') -> None: ...
+    def at(self, scope: Optional[str]) -> NodeDatabase:
+        """This binding's door to another scope's database (@me, @team, @org, @<team name>; '' for the default)."""
+        ...
+    def scope(self, word: Optional[str]) -> NodeDatabase: ...
+    @property
+    def team(self) -> NodeDatabase: ...
+    @property
+    def org(self) -> NodeDatabase: ...
+    @property
+    def in_transaction(self) -> bool:
+        """The door's own record of begin, ended by commit, rollback or close."""
+        ...
+    def dialect(self) -> str:
+        """'postgresql' or 'sqlite' (opens the handle if it is not open)."""
+        ...
+    def execute(
+        self,
+        sql: str,
+        params: Optional[List[Any]] = None,
+        *,
+        row_mode: str = 'object',
+        max_rows: int = 25000,
+        timeout: float = 300,
+    ) -> Dict[str, Any]:
+        """{columns, rows, affected_rows}; in the open transaction, or a unit of its own."""
+        ...
+    def read(
+        self,
+        sql: str,
+        params: Optional[List[Any]] = None,
+        *,
+        max_rows: int = 250,
+        timeout: float = 30,
+        generated: bool = False,
+        row_mode: str = 'object',
+    ) -> Dict[str, Any]:
+        """{columns, rows, affected_rows}; read-only, in a savepoint of an open transaction."""
+        ...
+    def cursor(
+        self,
+        sql: str,
+        params: Optional[List[Any]] = None,
+        *,
+        generated: bool = False,
+        row_mode: str = 'object',
+        timeout: float = 30,
+        page_rows: int = 25000,
+    ) -> DatabaseCursor:
+        """A query's whole result, page by page, one snapshot (a context manager and an iterator of pages)."""
+        ...
+    def explain(self, sql: str, *, generated: bool = False) -> Dict[str, Any]:
+        """{valid, error}."""
+        ...
+    def schema(self, tables: Optional[List[str]] = None, *, refresh: bool = False) -> Dict[str, Any]:
+        """{tables: {name: [{name, type, nullable}]}}."""
+        ...
+    def begin(
+        self, isolation: Optional[str] = None, read_only: Optional[bool] = None, deferrable: Optional[bool] = None
+    ) -> None:
+        """A transaction in the modes named: isolation 'read committed', 'repeatable read' or 'serializable'."""
+        ...
+    def commit(self) -> None: ...
+    def rollback(self) -> None: ...
+    def close(self) -> None:
+        """Idempotent; rolls back an open transaction; never raises."""
+        ...
+
+class NodeVector:
+    """self.vector: the vector collections of the scope the server resolves for the binding (R7); embeddings are lists of floats."""
+
+    def __init__(self, binding: str, *, scope: str = '') -> None: ...
+    def at(self, scope: Optional[str]) -> NodeVector: ...
+    def scope(self, word: Optional[str]) -> NodeVector: ...
+    @property
+    def team(self) -> NodeVector: ...
+    @property
+    def org(self) -> NodeVector: ...
+    def ensure(
+        self,
+        collection: str,
+        *,
+        dims: int,
+        metric: str = 'cosine',
+        model: str = '',
+        index: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """{created, dims, metric, model}; refuses an existing collection whose dims or model differ."""
+        ...
+    def info(self, collection: str, *, count: bool = False) -> Dict[str, Any]:
+        """{exists, dims, model, setupRows}, and count (COUNT(*)) when count=True."""
+        ...
+    def upsert(self, collection: str, chunks: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """{written}; replaces every chunk of each objectId named."""
+        ...
+    def search(
+        self,
+        collection: str,
+        embedding: Iterable[float],
+        *,
+        limit: Optional[int] = 10,
+        filter: Optional[Dict[str, Any]] = None,
+        min_score: Optional[float] = None,
+        ef_search: Optional[int] = None,
+        metric: Optional[str] = None,
+        exact_retry_below: Optional[float] = None,
+        with_embeddings: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """The nearest chunks, each with its score; embeddings only with with_embeddings=True."""
+        ...
+    def keyword(
+        self,
+        collection: str,
+        text: str,
+        *,
+        limit: Optional[int] = 10,
+        filter: Optional[Dict[str, Any]] = None,
+        offset: Optional[int] = 0,
+        with_embeddings: bool = False,
+    ) -> List[Dict[str, Any]]: ...
+    def get(
+        self,
+        collection: str,
+        *,
+        filter: Optional[Dict[str, Any]] = None,
+        limit: Optional[int] = 100,
+        offset: Optional[int] = 0,
+        with_embeddings: bool = False,
+    ) -> List[Dict[str, Any]]: ...
+    def delete(self, collection: str, object_ids: List[str]) -> Dict[str, Any]:
+        """{deleted}."""
+        ...
+    def set_deleted(self, collection: str, object_ids: List[str], deleted: bool) -> Dict[str, Any]:
+        """{updated}."""
+        ...
+    def list(
+        self,
+        collection: str,
+        *,
+        parent: Optional[str] = None,
+        deleted: bool = False,
+        offset: Optional[int] = 0,
+        limit: int = 100,
+    ) -> Dict[str, Any]:
+        """{items: [{objectId, parent, chunks}], total}."""
+        ...
+    def paths(
+        self, collection: str, *, parent: Optional[str] = None, offset: Optional[int] = 0, limit: int = 1000
+    ) -> Dict[str, Any]:
+        """{parent: objectId}."""
+        ...
+    def render(self, collection: str, object_id: str) -> str:
+        """The object's content, its chunks' content in chunk order, as one text."""
+        ...
+    def drop(self, collection: str) -> None: ...
+    @property
+    def in_transaction(self) -> bool:
+        """The door's own record of begin, ended by commit, rollback or close."""
+        ...
+    def begin(self) -> None:
+        """Open a transaction on the handle (a sliced upsert); the operations run in it until commit or rollback."""
+        ...
+    def commit(self) -> None: ...
+    def rollback(self) -> None: ...
+    def close(self) -> None:
+        """Idempotent; rolls back an open transaction; never raises."""
+        ...
+
+class NodeGraph:
+    """self.graph: Cypher on the graphs of the scope the server resolves for the binding (R7); one transaction per query."""
+
+    def __init__(self, binding: str, *, scope: str = '') -> None: ...
+    def at(self, scope: Optional[str]) -> NodeGraph: ...
+    def scope(self, word: Optional[str]) -> NodeGraph: ...
+    @property
+    def team(self) -> NodeGraph: ...
+    @property
+    def org(self) -> NodeGraph: ...
+    def graphs(self) -> List[str]: ...
+    def ensure(self, graph: str) -> Dict[str, Any]:
+        """{created}."""
+        ...
+    def query(
+        self,
+        cypher: str,
+        params: Optional[Dict[str, Any]] = None,
+        *,
+        graph: str = 'rocketride',
+        read_only: bool = True,
+        max_rows: int = 1000,
+        timeout: float = 30,
+    ) -> Dict[str, Any]:
+        """{columns, rows, more}; more is true when a read was cut at max_rows."""
+        ...
+    def explain(self, cypher: str, *, graph: str = 'rocketride') -> Dict[str, Any]:
+        """{valid, error}."""
+        ...
+    def schema(self, graph: str = 'rocketride', *, refresh: bool = False) -> Dict[str, Any]:
+        """{nodes, edges}."""
+        ...
+    def info(self) -> Dict[str, Any]:
+        """{engine: 'age', version}."""
+        ...
+    def close(self) -> None:
+        """Idempotent; never raises."""
+        ...
 
 # ---- gateway.py ----
 
@@ -1024,6 +1292,18 @@ class IInstanceBase:
     def state(self) -> NodeState: ...
     @property
     def files(self) -> NodeFiles: ...
+    @property
+    def database(self) -> NodeDatabase:
+        """SQL on the scope's database (R7); closed at endInstance."""
+        ...
+    @property
+    def vector(self) -> NodeVector:
+        """The scope's vector collections (R7); closed at endInstance."""
+        ...
+    @property
+    def graph(self) -> NodeGraph:
+        """The scope's graphs (R7); closed at endInstance."""
+        ...
     @property
     def server(self) -> NodeServer:
         """Clients aimed at the egress proxy (plan §5); build them in beginGlobal and keep them there."""

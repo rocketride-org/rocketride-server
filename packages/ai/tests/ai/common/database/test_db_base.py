@@ -912,7 +912,7 @@ def test_write_questions_executes_query_when_valid(is_valid_value):
         'isValid': is_valid_value,
         'query': 'SELECT 1',
     }
-    inst._executeSQLQuery = lambda sql: [{'answer': 42}]
+    inst._executeSQLQuery = lambda sql, max_rows=None: [{'answer': 42}]
     fake_instance = _FakeInstance(lanes=['text'])
     inst.instance = fake_instance
 
@@ -973,7 +973,7 @@ def _executing_instance(rows, lanes):
         'isValid': True,
         'query': 'SELECT 1',
     }
-    inst._executeSQLQuery = lambda sql: rows
+    inst._executeSQLQuery = lambda sql, max_rows=None: rows
     fake_instance = _FakeInstance(lanes=lanes)
     inst.instance = fake_instance
     return inst, fake_instance
@@ -1044,7 +1044,7 @@ def _question_instance(reply, lanes, *, explain_ok=True, rows=None):
         return dict(reply)
 
     inst._buildSQLQueryOnce = build
-    inst._executeSQLQuery = lambda sql: rows
+    inst._executeSQLQuery = lambda sql, max_rows=None: rows
     fake_instance = _FakeInstance(lanes=lanes)
     inst.instance = fake_instance
     return inst, fake_instance
@@ -1308,7 +1308,47 @@ def test_get_data_returns_no_rows_as_a_valid_result(base):
     """
     result = _ask_for_widgets(_empty_widgets_global(base)).get_data({'question': 'widgets'})
 
-    assert result == {'valid': True, 'rows': [], 'sql': 'SELECT id FROM widgets', 'row_limit': 250}
+    assert result == {'valid': True, 'rows': [], 'sql': 'SELECT id FROM widgets', 'row_limit': 250, 'truncated': False}
+
+
+@pytest.mark.parametrize('limit', [float('inf'), float('-inf'), 1e999, float('nan'), 'many'])
+def test_get_data_takes_the_default_limit_for_one_no_integer_holds(base, limit):
+    # inf and 1e999 raised OverflowError out of the tool; nan and a word were already the default
+    fake_global = _empty_widgets_global(base)
+    inst = _sql_instance(fake_global)
+    inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {
+        'isValid': True,
+        'query': 'SELECT id FROM widgets',
+    }
+    assert inst.get_data({'question': 'widgets', 'limit': limit})['row_limit'] == 250
+
+
+@pytest.mark.parametrize(
+    'count, query, truncated',
+    [
+        (5, 'SELECT id FROM widgets ORDER BY id', False),
+        (6, 'SELECT id FROM widgets ORDER BY id', True),
+        # The model's own LIMIT above the tool's: the tool's wins
+        (20, 'SELECT id FROM widgets ORDER BY id LIMIT 100', True),
+    ],
+)
+def test_get_data_returns_at_most_its_limit_and_says_when_there_were_more(base, count, query, truncated):
+    """The reply's row_limit is what it applied: exactly the limit is whole, one row more is cut and says so."""
+    fake_global = _empty_widgets_global(base)
+    with base.engine.begin() as conn:
+        conn.exec_driver_sql('INSERT INTO widgets (id) VALUES ' + ', '.join(f'({n})' for n in range(1, count + 1)))
+    inst = _sql_instance(fake_global)
+    inst._buildSQLQueryOnce = lambda question_text, *, limit, previous_sql, error: {'isValid': True, 'query': query}
+    asked = []
+    real = inst._executeSQLQuery
+    inst._executeSQLQuery = lambda sql, max_rows=None: asked.append(max_rows) or real(sql, max_rows=max_rows)
+
+    result = inst.get_data({'question': 'widgets', 'limit': 5})
+
+    assert result['row_limit'] == 5 and result['truncated'] is truncated
+    assert [row['id'] for row in result['rows']] == list(range(1, min(count, 5) + 1))
+    # One row past the limit is read, never the whole result
+    assert asked == [6]
 
 
 @pytest.mark.parametrize('reply', [{'isValid': False}, {'isValid': True, 'query': None}])
