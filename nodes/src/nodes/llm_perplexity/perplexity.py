@@ -42,10 +42,12 @@ depends(requirements)
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.utils import close_async_client
 from ai.common.llm_adapter import report_usage_metadata
 from ai.common.validation import validate_prompt
 from langchain_openai import ChatOpenAI
 from openai import DefaultHttpxClient
+from openai import DefaultAsyncHttpxClient
 
 #: The Perplexity API (OpenAI-compatible).
 PERPLEXITY_URL = 'https://api.perplexity.ai'
@@ -79,6 +81,9 @@ class Chat(ChatBase):
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client.
         self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+        # Its own async client as well, for the SDK's async calls, which reads nothing from the
+        # environment either; close() closes both clients
+        self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
 
         # Initialize the language model with Perplexity API settings: one for
         # every call, each request binds its model, max_tokens and the timeout
@@ -91,12 +96,14 @@ class Chat(ChatBase):
             max_retries=0,  # We handle retries ourselves
             stream_usage=True,
             http_client=self._http_client,
+            http_async_client=self._http_async_client,
             openai_proxy=None,
         )
 
     def close(self) -> None:
-        """Close the chat's own HTTP client, and nothing another chat shares."""
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
         self._http_client.close()
+        close_async_client(self._http_async_client)
 
     def call_kwargs(self) -> Dict[str, Any]:
         """Return this call's request values, its model's timeout included (sent per request)."""

@@ -69,6 +69,8 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
 
     glb.endGlobal()
     assert BUILT[0].closed, 'endGlobal closed the client'
+    async_client = BUILT[0].kwargs['async_client']
+    assert async_client.trust_env is False and async_client.is_closed, 'the chat closed its own async client'
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):

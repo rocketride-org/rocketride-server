@@ -424,12 +424,17 @@ def _openai_sdk(sent):
     }
 
 
+async def _aclose():
+    """The close of a stand-in client's async side, which holds nothing."""
+
+
 def _gemini_sdk(sent):
     """The ``google.genai`` SDK as gemini_vision uses it."""
 
     class Client:
         def __init__(self, api_key, vertexai=None, http_options=None):
             self.models = self
+            self.aio = SimpleNamespace(aclose=_aclose)
 
         def __enter__(self):
             return self
@@ -509,12 +514,21 @@ def _ollama_sdk(sent):
         def close(self):
             pass
 
+    class DefaultAsyncHttpxClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def aclose(self):
+            pass
+
     messages = _module(
         'langchain_core.messages', HumanMessage=lambda content: content, SystemMessage=lambda content: content
     )
     return 'ollama_vision', {
         'langchain_openai': _module('langchain_openai', ChatOpenAI=ChatOpenAI),
-        'openai': _module('openai', DefaultHttpxClient=DefaultHttpxClient),
+        'openai': _module(
+            'openai', DefaultHttpxClient=DefaultHttpxClient, DefaultAsyncHttpxClient=DefaultAsyncHttpxClient
+        ),
         'langchain_core.messages': messages,
     }
 

@@ -30,8 +30,10 @@ starts and hands the key to this chat, which talks to the DeepSeek API.
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.utils import close_async_client
 from langchain_openai import ChatOpenAI
 from openai import DefaultHttpxClient
+from openai import DefaultAsyncHttpxClient
 
 #: The DeepSeek API (OpenAI-compatible).
 DEEPSEEK_URL = 'https://api.deepseek.com/v1'
@@ -66,6 +68,9 @@ class Chat(ChatBase):
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
         # chat on the same URL one shared client.
         self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+        # Its own async client as well, for the SDK's async calls, which reads nothing from the
+        # environment either; close() closes both clients
+        self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
 
         # Get the llm: one for every call, each request binds its model and max_tokens;
         # a stream asks for its usage, so its tokens are counted
@@ -76,9 +81,11 @@ class Chat(ChatBase):
             temperature=0,
             stream_usage=True,
             http_client=self._http_client,
+            http_async_client=self._http_async_client,
             openai_proxy=None,
         )
 
     def close(self) -> None:
-        """Close the chat's own HTTP client, and nothing another chat shares."""
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
         self._http_client.close()
+        close_async_client(self._http_async_client)

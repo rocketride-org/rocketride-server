@@ -31,8 +31,10 @@ and hands the key to this chat, which talks to OpenAI with the OpenAI SDK.
 from typing import Any, Dict
 
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.utils import close_async_client
 from langchain_openai import ChatOpenAI
 from openai import OpenAI, APIError, AuthenticationError, DefaultHttpxClient, RateLimitError, APIConnectionError
+from openai import DefaultAsyncHttpxClient
 
 #: The OpenAI API, named here so the engine's environment (OPENAI_BASE_URL, OPENAI_API_BASE) cannot send the key elsewhere
 OPENAI_API = 'https://api.openai.com/v1'
@@ -84,8 +86,10 @@ class Chat(ChatBase):
         super().__init__(provider, connConfig, bag)
 
         # The chat's own HTTP client, closed by close(): without one LangChain hands every
-        # chat on the same URL one shared client.
+        # chat on the same URL one shared client. The async client the SDK takes for async
+        # calls is the chat's own too, so it reads nothing from the environment either.
         self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+        self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
 
         # Raw client for the Responses API path (reasoning models), and the
         # LangChain object every other request binds its values onto. stream_usage is on:
@@ -98,12 +102,14 @@ class Chat(ChatBase):
             base_url=OPENAI_API,
             stream_usage=True,
             http_client=self._http_client,
+            http_async_client=self._http_async_client,
             openai_proxy=None,
         )
 
     def close(self) -> None:
-        """Close the chat's own HTTP client, which every client of the chat sends through."""
+        """Close the chat's own HTTP clients, which every client of the chat sends through."""
         self._http_client.close()
+        close_async_client(self._http_async_client)
 
     def call_kwargs(self) -> Dict[str, Any]:
         """
@@ -144,6 +150,7 @@ class Chat(ChatBase):
                 include=['reasoning.encrypted_content'],
                 store=False,
                 http_client=self._http_client,
+                http_async_client=self._http_async_client,
                 openai_proxy=None,
             )
 

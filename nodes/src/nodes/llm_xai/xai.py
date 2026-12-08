@@ -30,8 +30,10 @@ hands the key to this chat, which talks to xAI with LangChain's ``ChatXAI``.
 
 from typing import Any, Dict
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.utils import close_async_client
 from langchain_xai import ChatXAI
 from openai import DefaultHttpxClient
+from openai import DefaultAsyncHttpxClient
 
 #: The xAI API, named here so the engine's environment (XAI_API_BASE) cannot send the key elsewhere
 XAI_API = 'https://api.x.ai/v1/'
@@ -66,6 +68,9 @@ class Chat(ChatBase):
         # The chat's own HTTP client, closed by close(): without one ChatXAI builds two
         # OpenAI clients, each with a transport of its own, and closes neither
         self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+        # Its own async client as well, for the SDK's async calls, which reads nothing from the
+        # environment either; close() closes both clients
+        self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
 
         # Get the llm: one for every call, each request binds its model and max_tokens;
         # a stream asks for its usage, so its tokens are counted
@@ -76,8 +81,10 @@ class Chat(ChatBase):
             temperature=0,
             stream_usage=True,
             http_client=self._http_client,
+            http_async_client=self._http_async_client,
         )
 
     def close(self) -> None:
-        """Close the chat's own HTTP client, which both of ChatXAI's OpenAI clients send through."""
+        """Close the chat's own HTTP clients, which ChatXAI's sync and async OpenAI clients send through."""
         self._http_client.close()
+        close_async_client(self._http_async_client)
