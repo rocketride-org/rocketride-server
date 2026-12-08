@@ -447,6 +447,25 @@ def test_parallel_tool_calls_before_a_guessed_final_still_run(dp):
     assert [c['name'] for c in dp._parse_tool_call_envelope(raw).tool_calls] == ['a.b']
 
 
+def test_a_tool_call_after_a_preamble_before_a_guessed_final_still_runs(dp):
+    """A sentence, then the tool call, then a guess: the call runs, as it does without the guess (#3855)."""
+    raw = 'Let me check.\n{"type":"tool_call","name":"crm.lookup","args":{"q":"x"}}\nFINAL>>> The customer is Bob.'
+
+    assert [c['name'] for c in dp._parse_tool_call_envelope(raw).tool_calls] == ['crm.lookup']
+
+
+def test_a_broken_tool_call_after_a_preamble_is_asked_for_again(llm_answering):
+    """Text naming a tool_call that did not parse is not prose: the model is asked again (#3855)."""
+    broken = 'Calling it now: {"type":"tool_call","name":"crm.lookup","args":{"q":"a "b" c"}}'
+    repaired = '{"type":"tool_call","name":"crm.lookup","args":{"q":"x"}}'
+    model, prompts = llm_answering([broken, repaired])
+
+    message = model._generate([]).generations[0].message
+
+    assert [c['name'] for c in message.tool_calls] == ['crm.lookup']
+    assert len(prompts) == 2
+
+
 def test_a_broken_tool_call_is_told_to_repair_the_tool_call(dp):
     """
     THE HINT MUST NOT TALK THE MODEL OUT OF THE WORK.
