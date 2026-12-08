@@ -2594,57 +2594,24 @@ def test_a_dip_in_the_engine_blocks_children_total_is_never_counted_twice_and_bi
     assert [body['engineCpuMs'] for _, body in lines] == [2000.0]  # 2000, then 0, then 200: one line over the floor
 
 
-def test_usage_added_for_a_control_is_posted_at_the_next_report(fake_psutil, no_gpu, monkeypatch):
-    """add_control_usage: converted at the rates, posted under the control with requests=0; an unknown control's is dropped."""
-    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
-    _window(tm, 0.0, 0.0, t1=(0.0, 0.0, 0.0, False))
-    assert tm.add_control_usage('a', timers={'gpu_compute': 100.0}) is True
-    assert tm.add_control_usage('nobody', timers={'gpu_compute': 100.0}) is False  # dropped, and says so
-    _report(tm, monkeypatch)
-
-    assert ('a', {'tokens': 0.5}, 0) in posts  # 100 ms at 0.005 tokens/ms
-    assert all(key != 'nobody' for key, _, _ in posts)
-    posts.clear()
-    _report(tm, monkeypatch)
-    assert [p for p in posts if p[2] == 0] == []  # posted once
-
-
-def test_usage_for_a_control_with_no_request_yet_is_booked_to_the_controls_attribution(
-    fake_psutil, no_gpu, monkeypatch
-):
-    """R90: a listener's own-loop provider calls have no request on the engine; they are booked, not dropped."""
-    tm, _, posts = _engine_metrics(fake_psutil, {}, shared=False)
-    asked = []
-    tm._attribute_control = lambda key: asked.append(key) or (_owned_by(key) if key == 'listener' else None)
-
-    assert tm.add_control_usage('listener', timers={'gpu_compute': 100.0}) is True
-    assert tm.add_control_usage('listener', timers={'gpu_compute': 100.0}) is True  # known from now on
-    assert tm.add_control_usage('nobody', timers={'gpu_compute': 100.0}) is False  # not a control
-    _report(tm, monkeypatch)
-
-    assert asked == ['listener', 'nobody']
-    assert posts == [('listener', {'tokens': 1.0}, 0)]  # 200 ms at 0.005 tokens/ms, under its own row
-
-
 def test_a_shared_engines_status_shows_the_viewers_own_share(fake_psutil, no_gpu, monkeypatch):
     """R107: each control's status shows what it was charged (its GPU, its CPU share), not the sum.
 
     Converted: A's tree's 200 ms of GPU, booked on A's own request's
     context, used to charge nothing on a shared engine; it charges A now,
-    with the 200 ms added for A, and shows on A alone.
+    and shows on A alone.
     """
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     _busy_cpu(tm, 1000.0)
     snapshot = _snapshot(1000.0, 0.0, t1=(200.0, 0.0, 0.0, True), t2=(800.0, 0.0, 0.0, False))
     snapshot['traces']['1']['timers']['gpu_compute'] = 200.0  # its own request's GPU: charged to A
     tm.merge_subprocess_metrics(_ended(tm, snapshot))
-    tm.add_control_usage('a', timers={'gpu_compute': 200.0})
     _report(tm, monkeypatch)
 
     assert ('a', {'tokens': 1.0}, 0) in posts  # the closed tree's GPU, counting no request
     a, b = tm.control_tokens('a'), tm.control_tokens('b')
-    assert a['cpu_utilization'] == pytest.approx(0.2) and a['gpu_inference'] == pytest.approx(2.0)
-    assert a['total'] == pytest.approx(2.2)
+    assert a['cpu_utilization'] == pytest.approx(0.2) and a['gpu_inference'] == pytest.approx(1.0)
+    assert a['total'] == pytest.approx(1.2)
     assert b['cpu_utilization'] == pytest.approx(0.8) and b['gpu_inference'] == 0.0 and b['total'] == pytest.approx(0.8)
     assert status.tokens.cpu_utilization == pytest.approx(1.0)  # the engine's own view: the sum
     assert tm.control_tokens('nobody') is None
@@ -2672,12 +2639,10 @@ def test_a_control_that_released_the_engine_is_forgotten_once_its_usage_is_poste
     _window(tm, 1000.0, 0.0, t1=(500.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, True))
     tm.release_control('a')  # its tree 1 is still open
     tm.release_control('b')  # its tree closed; its last window is not split yet
-    tm.add_control_usage('b', timers={'gpu_compute': 100.0})
     _report(tm, monkeypatch)
 
-    assert set(tm._controls) == {'a'}  # B's share and added usage are posted, then B goes; A's tree is open
+    assert set(tm._controls) == {'a'}  # B's share is posted, then B goes; A's tree is open
     assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.5})
-    assert ('b', {'tokens': 0.5}, 0) in posts  # its added usage
     _window(tm, 1500.0, 0.0, t1=(700.0, 0.0, 0.0, True))
     _report(tm, monkeypatch)
     assert tm._controls == {}
@@ -3440,14 +3405,13 @@ def _with_llm_rate(monkeypatch):
 
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
-def test_an_engine_prices_only_gpu_and_never_the_egress_proxys_llm_count(fake_psutil, no_gpu, monkeypatch, shared):
-    """A request's own hold and egress-named figure post nothing and show nowhere; its GPU posts under 'tokens'.
+def test_an_engine_prices_only_a_trees_gpu_and_nothing_books_usage_beside_it(fake_psutil, no_gpu, monkeypatch, shared):
+    """A request's own hold and LLM count post nothing and show nowhere; its GPU posts under 'tokens'.
 
-    The egress proxy's LLM count for its control (``add_control_usage``) is
-    advisory (Rod, 2026-12-05, item 18): even with a rate row it posts
-    nothing and shows nothing under ``custom``; a hold added there is off
-    the allow-list too. Before: the proxy's count posted under its own name
-    at its rate and showed under ``custom``.
+    An LLM count is advisory: even with a rate row it posts nothing and
+    shows nothing under ``custom``. Nothing books usage on a control from
+    outside its request trees any more (the removed proxy's usage feed was
+    the only thing that did), so a later report posts nothing more.
     """
     _with_llm_rate(monkeypatch)
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=shared)
@@ -3468,7 +3432,7 @@ def test_an_engine_prices_only_gpu_and_never_the_egress_proxys_llm_count(fake_ps
     assert (a['gpu_inference'], a['custom'], a['total']) == (1.0, {}, 1.0)
     assert (status.tokens.gpu_inference, status.tokens.custom, status.tokens.total) == (1.0, {}, 1.0)
 
-    tm.add_control_usage('a', timers={'hold_time': 1500.0}, counters={_LLM_INPUT: 1500})
+    assert not hasattr(tm, 'add_control_usage')
     _report(tm, monkeypatch)
     assert posts == [('a', {'tokens': 1.0}, 0)]
     a = tm.control_tokens('a')
@@ -3486,9 +3450,8 @@ def test_llm_egress_and_cpu_memory_post_nothing_while_cpu_time_gpu_time_and_gpu_
     """Confirmed by Rod, 2026-12-06: LLM and egress usage is advisory, CPU memory is monitoring; CPU time, GPU time and GPU memory are billed.
 
     One report holds every kind of figure, each with a rate row: the
-    request's tree carries CPU time, GPU time, GPU memory, CPU memory and the
-    egress proxy's LLM and egress counts, and the proxy adds the same counts
-    for its control. Only CPU time, GPU time and GPU memory become tokens;
+    request's tree carries CPU time, GPU time, GPU memory, CPU memory and LLM
+    and egress counts. Only CPU time, GPU time and GPU memory become tokens;
     the LLM, egress and CPU-memory figures post nothing, debit nothing, and
     stay recorded as the snapshot carried them (shown, never priced).
     """
@@ -3508,7 +3471,6 @@ def test_llm_egress_and_cpu_memory_post_nothing_while_cpu_time_gpu_time_and_gpu_
         }
     }
     tm.merge_subprocess_metrics(_ended(tm, snapshot))
-    tm.add_control_usage('a', timers={'cpu_memory': 3.0}, counters=dict(advisory))
     debit = _report(tm, monkeypatch)
 
     # Every post is tokens, and the tokens are the GPU's 2.0 (and on a shared engine the CPU share's 1.0)
@@ -3606,14 +3568,6 @@ def test_a_count_that_is_not_positive_adds_nothing_to_what_only_grows(fake_psuti
     tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a'})
     tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, {_LLM_INPUT: 10, _LLM_OUTPUT: 0})))
     assert tm.control_advisory('a') == {_LLM_INPUT: 10}
-
-
-def test_the_proxys_counts_are_no_longer_what_the_control_shows(fake_psutil, no_gpu, monkeypatch):
-    """The proxy's feed (add_control_usage) still books for pricing, but the counts shown come from the trees alone (R520)."""
-    tm, _status = _make_metrics(fake_psutil)
-    _known_controls(tm, 'a')
-    assert tm.add_control_usage('a', counters={_LLM_INPUT: 1500, _EGRESS_IN: 4096}) is True
-    assert tm.control_advisory('a') == {}
 
 
 def test_a_controls_counts_hold_a_bounded_number_of_models_the_rest_under_the_providers_overflow(
@@ -4038,8 +3992,7 @@ def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake
     On the code before, the owner's lines were built from the status's
     figures, rounded to 0.1: 0.1 less the caller's exact 0.05 rounded up
     again, so the ledger took 0.1 from the owner for usage the caller's row
-    already carried. The egress proxy's LLM count beside it is advisory
-    (confirmed by Rod, 2026-12-06): it posts nothing and makes no line.
+    already carried.
     """
     _with_llm_rate(monkeypatch)
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=False)
@@ -4047,13 +4000,12 @@ def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake
     snapshot['timers'] = {'gpu_compute': 10.0}
     snapshot['traces'] = {'1': {'timers': {'gpu_compute': 10.0}, 'counters': {}, 'closed': True}}
     tm.merge_subprocess_metrics(_ended(tm, snapshot))
-    tm.add_control_usage('a', counters={_LLM_INPUT: 50})
     debit = _report(tm, monkeypatch)
 
-    # 10 ms at 0.005 tokens/ms on the caller's row; the LLM count posts nothing
+    # 10 ms at 0.005 tokens/ms on the caller's row
     assert posts == [('a', {'tokens': 0.05}, 0)]
     lines = {call.kwargs['description']: call.kwargs['amount'] for call in debit.await_args_list}
-    assert lines.get('gpu_inference', 0.0) == 0.0 and _LLM_INPUT not in lines
+    assert lines.get('gpu_inference', 0.0) == 0.0
     assert status.tokens.custom == {}
 
 
@@ -4065,10 +4017,13 @@ def test_a_new_monitoring_session_starts_with_no_posted_totals(fake_psutil, no_g
 
     _with_llm_rate(monkeypatch)
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'})
-    _window(tm, 0.0, 0.0, t1=(0.0, 0.0, 0.0, False))
-    tm.add_control_usage('a', timers={'gpu_compute': 200.0}, counters={_LLM_INPUT: 1500})
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['timers'] = {'gpu_compute': 200.0}
+    snapshot['counters'] = {_LLM_INPUT: 1500}
+    snapshot['traces'] = {'1': {'timers': {'gpu_compute': 200.0}, 'counters': {_LLM_INPUT: 1500}, 'closed': True}}
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
     _report(tm, monkeypatch)
-    # The GPU is priced; the proxy's LLM count is advisory (item 18), so nothing custom is posted
+    # The tree's GPU is priced; its LLM count is advisory, so nothing custom is posted
     assert tm._posted_fields == {'gpu_inference': 1.0} and tm._posted_custom == {}
     tm._posted_custom['custom_metric'] = 1.0  # a custom posting, as an older rule made, to see the reset clear it
 
@@ -4085,21 +4040,6 @@ def test_a_new_monitoring_session_starts_with_no_posted_totals(fake_psutil, no_g
             await tm._monitoring_task
 
     asyncio.run(body())
-
-
-def test_usage_added_for_a_control_shows_what_was_posted(fake_psutil, no_gpu, monkeypatch):
-    """add_control_usage takes the same conversion: 0.008 ms of GPU posts nothing and shows nothing; 100 ms posts 0.5."""
-    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'})
-    _window(tm, 0.0, 0.0, t1=(0.0, 0.0, 0.0, False))
-    tm.add_control_usage('a', timers={'gpu_compute': 0.008})
-    _report(tm, monkeypatch)
-    assert _posted_tokens(posts) == 0.0 and tm.control_tokens('a')['gpu_inference'] == 0.0
-
-    tm.add_control_usage('a', timers={'gpu_compute': 100.0})
-    _report(tm, monkeypatch)
-    assert ('a', {'tokens': 0.5}, 0) in posts
-    assert tm.control_tokens('a')['gpu_inference'] == pytest.approx(0.5)
-    assert status.tokens.gpu_inference == pytest.approx(0.5)
 
 
 def test_a_private_engine_shows_the_gpu_its_owner_is_debited(fake_psutil, no_gpu, monkeypatch):

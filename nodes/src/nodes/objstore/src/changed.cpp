@@ -53,7 +53,8 @@ Error IBaseInstance::checkChanged(Entry &object) noexcept {
     if (ccode = Url::toPath(object.url(), path)) return ccode;
 
     Text bucket, key;
-    endpoint.extractBucketAndKeyFromPath(path, bucket, key);
+    if (auto refused = endpoint.extractBucketAndKeyFromPath(path, bucket, key))
+        return refused;
 
     // Define a request to read the object header metadata
     const auto objectReq =

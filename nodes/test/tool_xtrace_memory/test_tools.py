@@ -193,7 +193,15 @@ def _ingest(client):
 def test_the_service_declares_an_xtrace_credential_and_no_key_org_or_endpoint():
     service = _parse_service_json(str(_NODE_DIR / 'services.json'))
 
-    assert service['credentials'] == {'type': 'xtrace'}
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'xtrace',
+        'properties': [
+            'xtrace_memory.apikey',
+            'xtrace_memory.region',
+            'xtrace_memory.orgId',
+            'xtrace_memory.customEndpoint',
+        ],
+    }
     declared = json.dumps([service['properties'], service['propertyDefinitions']])
     for gone in ('api_key', 'org_id', 'base_url'):
         assert gone not in declared

@@ -128,8 +128,16 @@ class TestSharedVoiceSchema:
     @pytest.mark.parametrize('svc, kind', sorted(_CREDENTIALS.items()))
     def test_the_service_declares_its_vendors_credential_and_no_key(self, svc, kind):
         data = parse_service_json(_DIR / svc)
-        assert data['credentials'] == {'type': kind}
-        assert 'apikey' not in json.dumps([data['properties'], data['propertyDefinitions']])
+        key = f'{data["prefix"]}.apikey'
+        assert {k: v for k, v in data['credentials'].items() if k not in ('label', 'description')} == {
+            'type': kind,
+            'properties': [key],
+        }
+        # The node's config holds no key: the key is the connection's form field, a secret (by its base)
+        assert 'apikey' not in json.dumps(data['properties'])
+        assert data['propertyDefinitions'][key]['base'] == 'llm.cloud.apikey'
+        common = parse_service_json(_DIR.parent / 'core' / 'services.common.llm.json')
+        assert common['propertyDefinitions']['llm.cloud.apikey']['secret'] is True
         # A pipe written with a key converts: the key is dropped, never refused
         assert 'apikey' in data['legacy']['dropped']
         assert all('apikey' not in profile for profile in data['legacy']['profiles'].values())

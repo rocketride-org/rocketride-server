@@ -23,19 +23,20 @@
 """
 The catalogue of credential types a connection can be of: each type's label, description and fields.
 
-The engine is the one parser of a type (``services.credentials.json`` and the types the registered nodes
-declare, through ``rocketlib.getCredentialTypes``); the catalogue is every type it parsed, as it resolved
+The engine is the one parser of a type (the types the registered nodes declare, through
+``rocketlib.getCredentialTypes``); the catalogue is every type it parsed, as it resolved
 it. The connection screens list it (the Agent Connections landing, Add Connection's service list, every
 connection form), and the connection commands check a connection's fields against it.
 
-It reads nothing a type says about where its key goes or what a request may reach (``origin``, ``auth``,
-``allow``, ``tls``, ``test``, ``defaultPort``, token flows): those are the egress proxy's, and a listing
-built here names a type's fields, never where they are sent. So the catalogue does not depend on the proxy
-serving a type, and keeps answering when the proxy's users'-credential code is removed.
+A resolved type is its connection's form: its label, description, fields and ``oneOf`` groups. A type
+with a scopes field is listed with ``scopePatterns: true``: its connections' scopes may hold patterns
+(``*``, ``logs-*``), which the connection screens offer and read.
 """
 
 import copy
 from typing import Any, Dict, List, Mapping, Tuple
+
+from ai.egress.credential_types import SCOPES_FIELD
 
 
 def catalogue_types() -> Dict[str, Mapping[str, Any]]:
@@ -92,8 +93,8 @@ def listing_entry(name: str, resolved: Mapping[str, Any]) -> Dict[str, Any]:
         resolved: The resolved type.
 
     Returns:
-        ``{type, label, description, fields}``, plus ``scopePatterns: true`` on a type whose scopes may be
-        patterns (a storage type: ``*`` is every bucket in the account).
+        ``{type, label, description, fields}``, plus ``scopePatterns: true`` on a type with a scopes field:
+        its scopes may be patterns (``*`` is every bucket, collection or database it reaches).
     """
     entry: Dict[str, Any] = {
         'type': name,
@@ -101,6 +102,6 @@ def listing_entry(name: str, resolved: Mapping[str, Any]) -> Dict[str, Any]:
         'description': str(resolved.get('description') or ''),
         'fields': type_fields(resolved),
     }
-    if resolved.get('scopePatterns') is True:
+    if any(field.get('path') == SCOPES_FIELD for field in entry['fields']):
         entry['scopePatterns'] = True
     return entry

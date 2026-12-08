@@ -354,7 +354,10 @@ def _direct(request: Dict[str, Any], method: str, path: str) -> None:
 def test_the_service_declares_a_llamaparse_credential_and_no_key():
     service = _parse_service_json(str(NODE / 'services.json'))
 
-    assert service['credentials'] == {'type': 'llamaparse'}
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'llamaparse',
+        'properties': ['llamaparse.apikey', 'llamaparse.region', 'llamaparse.customEndpoint'],
+    }
     # No field holds a key (the Advanced block's description names api_key, as an option it refuses)
     declared = {
         *service['propertyDefinitions'],

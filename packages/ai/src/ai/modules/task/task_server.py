@@ -81,10 +81,8 @@ import heapq
 import os
 import socket
 import sys
-import threading
 import asyncio
 import copy
-import uuid
 from collections import deque
 from collections.abc import Mapping, MutableMapping
 from contextlib import asynccontextmanager
@@ -114,7 +112,6 @@ from ai.web import WebServer
 from ai.account.app_deploy import developer_id_required
 from ai.account.audience import org_audience, team_audience, user_audience
 from ai.account.base import OutOfCreditsError
-from ai.account.server_bus import TOPIC_EGRESS_FORGET_ROW, BusMessage, server_bus
 from ai.account.models import (
     AccountInfo,
     resolve_org_permissions,
@@ -191,12 +188,10 @@ from .address import (
     validate_segment,
 )
 
-from rocketlib import debug, error, warning
+from rocketlib import debug, warning
 
 if TYPE_CHECKING:
-    from ai.egress.http_relay import Traffic
-    from ai.egress.identity import Grant
-    from ai.egress.keyring import AccountRef, KeyringBackend
+    from ai.egress.keyring import KeyringBackend
     from ai.egress.service import EgressService
 
 
@@ -229,7 +224,7 @@ def _apply_source_defaults(pipeline: Dict[str, Any], source: str) -> Dict[str, A
 
 class EgressStartError(RuntimeError):
     """
-    The egress proxy is enabled (the default) and cannot start, so the server does not boot (R344 L11).
+    The egress service is enabled (the default) and cannot start, so the server does not boot.
 
     The message names the setting that is malformed or the error that
     stopped it. ``eaas`` turns it into the boot's own refusal.
@@ -241,8 +236,7 @@ class EgressStartError(RuntimeError):
             cause: What stopped it: a setting and what it must be, or an error's kind and text.
         """
         super().__init__(
-            f'The egress proxy cannot start: {cause}. Fix it, or set "egress": {{"enabled": false}} to run '
-            'without it (then no node that needs a credential can run on this server)'
+            f'The egress service cannot start: {cause}. Fix it, or set "egress": {{"enabled": false}} to run without it'
         )
 
 
@@ -766,9 +760,8 @@ class TaskServer(DAPBase):
         _release_tasks: Background work cancelled at shutdown: IGlobal releases
             (``TaskEngine.release_globals``) still on their way to an engine,
             and hold bookkeeping (``_in_background``)
-        _egress: The egress proxy (egress proxy plan §2), or None while none runs
-        _egress_loop: The server's loop, where the proxy's meter books usage
-        _egress_engines: The engine launches the egress proxy knows, by the id
+        _egress: The egress service (engine tokens), or None while none runs
+        _egress_engines: The engine launches the egress service knows, by the id
             each was registered under (``egress_admit``)
         _default_keyring: The keyring this server registered when none was
             (the OSS ``credentials.json``), or None
@@ -776,31 +769,15 @@ class TaskServer(DAPBase):
         _server: Reference to parent web server for statistics
     """
 
-    # The egress proxy, None until start_egress() starts one and again once
+    # The egress service, None until start_egress() starts one and again once
     # shutdown() stops it. A class default rather than an __init__ assignment,
     # so the hold and teardown paths that consult it read None on every server
     # that never started one, a server built without __init__ included
     _egress: Optional['EgressService'] = None
 
-    # The server's loop, where the egress proxy's meter books usage: taken by
-    # start_egress(), which runs on it. A class default for the same reason
-    _egress_loop: Optional[asyncio.AbstractEventLoop] = None
-
     # The keyring this server registered (the OSS file), so its stop removes
     # that one and never an extension's; a class default for the same reason
     _default_keyring: Optional['KeyringBackend'] = None
-
-    # This process's id on the server bus, carried in each envelope it sends
-    # so it skips its own messages (R320): minted on first use, one per
-    # server process. A class default for the same reason
-    _bus_sender: Optional[str] = None
-    # Guards that first use: forgets publish from worker threads
-    # (cmd_credentials runs egress_forget_row in asyncio.to_thread)
-    _bus_sender_lock = threading.Lock()
-
-    # Ends this process's subscription to keyring row forgets, taken by
-    # subscribe_egress_bus() and called by _stop_egress(); a class default for the same reason
-    _bus_unsubscribe: Optional[Callable[[], None]] = None
 
     def __init__(self, server: WebServer, **kwargs) -> None:
         """
@@ -880,10 +857,8 @@ class TaskServer(DAPBase):
         # The runtime every Task of this process starts with (see launcher())
         self._launcher: Optional[Launcher] = None
 
-        # The engine launches the egress proxy knows (start_egress() starts the
-        # proxy): its holds question names an engine by the id it was
-        # registered under, and an engine that has left the pool may still be
-        # running, so the pool cannot answer it
+        # The engine launches the egress service knows (start_egress() starts
+        # it), by the id each was registered under
         self._egress_engines: Dict[str, TaskEngine] = {}
 
         # Initialize DAP base class with server identification
@@ -3656,45 +3631,28 @@ class TaskServer(DAPBase):
         """This server's node id (plan 7.4): the first segment of every wire traceId, taken once at startup."""
         return self._node_id
 
-    # ==== The egress proxy (egress proxy plan §2, §3) =============================
+    # ==== The egress service ======================================================
 
     def start_egress(self) -> None:
         """
-        Start the egress proxy with the server: on its own thread, loop and listeners.
+        Start the egress service with the server: it issues the engines' tokens and keeps its core.
 
-        Configured by the optional ``egress`` section of the server config
-        (``{"enabled": bool, "host": str, "ports": {...}, "allow_private":
-        bool}``): on by default, bound to 127.0.0.1, every listener on a port
-        the system picks. Enabled and not startable (a malformed setting, a
-        port in use, any error building or starting it), it raises
-        :class:`EgressStartError` and the server does not boot (R344 L11): a
-        server running on without it would refuse every node that needs a
-        credential, with the cause only in its log. Only ``enabled`` false
-        runs the server without it: its engines get no egress block in their
-        task files, and a credentialed node is refused naming the setting
-        (``task_credentials.EGRESS_OFF``).
+        The service opens no listener: the database doors' listener is not
+        wired, so its core runs with none and an engine's task file names no
+        port. Configured by the optional ``egress`` section of the server
+        config (``{"enabled": bool, "host": str, "ports": {...}}``): on by
+        default, with 127.0.0.1 as its host. Enabled and not startable (a
+        malformed setting, such as a host that is neither loopback nor a
+        wildcard, or a core that does not start), it raises
+        :class:`EgressStartError` and the server does not boot. Only
+        ``enabled`` false runs the server without it: its engines get no
+        egress block in their task files.
 
         Raises:
-            EgressStartError: The proxy is enabled and cannot start; the
+            EgressStartError: The service is enabled and cannot start; the
                 message names the setting or the error.
-
-        ``allow_private`` is whether a connection may reach loopback and the
-        private ranges (a local model server, a Qdrant on the LAN). Unset,
-        it follows where the server runs: allowed on a server that is not
-        hosted, where the network is its operator's own, and refused on the
-        hosted one, where it is the provider's. Link-local and metadata
-        addresses are refused either way (``ai.egress.destination``).
-
-        ``refused_ranges`` lists the cluster's own ranges (its pods and
-        services) as CIDR blocks, refused on every lane even where private
-        addresses are allowed (R98 item 32). The hosted server must name
-        them, and says so when it does not; a value that is not a list of
-        CIDR blocks stops the boot.
         """
-        # Step 1: the operator's settings; turned off, there is nothing to
-        # start. Enabled (the default) and not startable, the server does not
-        # boot (R344 L11): a half-working server would refuse every node that
-        # needs a credential, with the cause only in its log
+        # Step 1: the operator's settings; turned off, there is nothing to start
         settings = self._config.get('egress')
         if settings is None:
             settings = {}
@@ -3703,370 +3661,65 @@ class TaskServer(DAPBase):
         enabled = settings.get('enabled', True)
         if not isinstance(enabled, bool):
             raise EgressStartError('the "egress.enabled" setting must be true or false')
-        if not enabled:
-            debug('The egress proxy is turned off by the server config')
-            return
-        allow_private = settings.get('allow_private')
-        if allow_private is None:
-            allow_private = not _is_saas_engine()
-        elif not isinstance(allow_private, bool):
-            raise EgressStartError('the "egress.allow_private" setting must be true or false')
-        # The cluster's own ranges (its pods and services), refused on every
-        # lane even where private addresses are allowed (R98 item 32). The
-        # hosted server must name them; checked as CIDR blocks when the service is built
-        # Left out or null is none; any other value that is not a list (an
-        # empty string, false, 0, an object) is refused, never read as none
-        refused_ranges = settings.get('refused_ranges')
-        if refused_ranges is None:
-            refused_ranges = []
-        if not isinstance(refused_ranges, list):
-            raise EgressStartError('the "egress.refused_ranges" setting must be a list of CIDR blocks')
-        if _is_saas_engine() and not refused_ranges:
-            warning(
-                'The egress proxy runs on the hosted server without "egress.refused_ranges": '
-                "set the cluster's pod and service ranges so no connection can name them"
-            )
 
-        # Step 2: build and start it. Imported here, so its libraries load only
-        # when it starts and one that is missing is a proxy that does not
-        # start, not a server that cannot import its task module. Its account
-        # store reads the keyring at each lookup, so a keyring registered
-        # later (the SaaS extension's) is the one it uses. Its meter books on
-        # this loop, the one the server starts it from (plan §11)
+        # The keyring is the connections' store, whatever the egress setting: nodes read their connections
+        # through the credential call, which needs it
+        self._register_default_keyring()
+
+        # Settings of the removed egress proxy, which no longer apply: said once, never silently ignored
+        for removed in ('allow_private', 'refused_ranges'):
+            if removed in settings:
+                warning(f'The "egress.{removed}" setting no longer applies: the egress proxy is removed')
+        if not enabled:
+            # It once kept credentials out of engines (a credentialed node was refused at start); it no longer does
+            warning(
+                'The "egress.enabled" setting is false, which no longer keeps credentials out of engines: '
+                'a node reads its connection itself, whatever this setting says'
+            )
+            debug('The egress service is turned off by the server config')
+            return
+
+        # Step 2: build and start it. Imported here, so a module that cannot
+        # load is a service that does not start, not a server that cannot
+        # import its task module
         try:
             from ai.egress.service import EgressService
-            from ai.egress.task_identity import KeyringAccountStore
 
-            self._egress_loop = asyncio.get_running_loop()
-            self._register_default_keyring()
             service = EgressService(
-                holds=self._egress_holds,
-                binding=self._egress_binding,
-                accounts=KeyringAccountStore(self._egress_credential),
                 host=settings.get('host') or '127.0.0.1',
                 ports=settings.get('ports') or None,
-                meter=self._egress_meter,
-                allow_private=allow_private,
-                # On the hosted server a database on a public host is reached over verify-full TLS only (E6, R75)
                 hosted=_is_saas_engine(),
-                extra_refused=refused_ranges,
             )
             service.start()
         except Exception as e:
-            # A port in use, a library missing, a range that is no CIDR block:
-            # by its kind and text (a server setting, never a secret)
+            # A bad host, a core that does not start, a library missing: by its kind and text (a server setting,
+            # never a secret)
             raise EgressStartError(f'{type(e).__name__}: {e}') from e
 
-        # Step 3: set only once it runs: task_file_block and register_engine
-        # assume a started service
+        # Step 3: set only once it runs: task_file_block and register_engine assume a started service
         self._egress = service
-        debug(f'The egress proxy is listening on {service.ports}')
-
-        # Step 4: NOT the server bus here. The task module starts the proxy
-        # before account.init_account installs the deployment's bus (SaaS's
-        # Redis one), so a subscription taken now would be on the in-process
-        # bus and hear no other process; subscribe_egress_bus() takes it after
-
-    def subscribe_egress_bus(self) -> None:
-        """
-        Subscribe the running egress proxy to the keyring row forgets other server processes publish (R320).
-
-        Called once by ``eaas.run`` right after ``account.init_account``,
-        which is where a multi-process deployment installs its server bus
-        (``install_server_bus``), and before any command is served, so the
-        subscription is on the bus every process shares. On OSS the bus is
-        the in-process one, as before. With no proxy running (turned off by
-        its operator) there is nothing to subscribe, and it returns quietly.
-        A second call replaces the first subscription.
-        """
-        if self._egress is None:
-            return
-        self._subscribe_forget_row()
-
-    def _subscribe_forget_row(self) -> None:
-        """
-        Subscribe this process's egress proxy to the keyring row forgets on the server bus (R320).
-
-        Called by ``subscribe_egress_bus`` once the proxy runs and the
-        deployment's bus is installed. A bus that cannot subscribe is a loud
-        error and not a stopped boot: this proxy then hears no other
-        process's forget, and each such row's grants here still lapse within
-        the 60 s grant TTL, as before the bus existed.
-        """
-        # Step 1: one subscription per process; a second call replaces the first
-        previous = self._bus_unsubscribe
-        self._bus_unsubscribe = None
-        if previous is not None:
-            previous()
-
-        # Step 2: the subscription, with the hook a networked bus calls after a gap
-        try:
-            self._bus_unsubscribe = server_bus().subscribe(
-                TOPIC_EGRESS_FORGET_ROW, self._on_bus_forget_row, on_gap=self._on_bus_gap
-            )
-        except Exception as e:
-            # its type only: a transport's error text is not ours to log
-            error(
-                'The egress proxy is not subscribed to keyring row forgets from other server processes: '
-                f'{type(e).__name__}; a row deleted or changed there keeps its grants here for up to the 60 s grant TTL'
-            )
-
-    def _bus_sender_id(self) -> str:
-        """
-        This process's id on the server bus, minted on first use.
-
-        Minted under a lock: two threads at first use would otherwise each
-        mint one, and the message sent under the id replaced would come back
-        as another process's.
-
-        Returns:
-            A random id, the same for every message this server process sends.
-        """
-        with self._bus_sender_lock:
-            if self._bus_sender is None:
-                self._bus_sender = uuid.uuid4().hex
-            return self._bus_sender
-
-    def _on_bus_forget_row(self, message: BusMessage) -> None:
-        """
-        A keyring row was deleted or changed on some server process: this process's egress proxy drops what it kept from it.
-
-        Runs on the bus's thread, never on the server's loop, since the
-        forget waits for the proxy's own loop. The message was validated by
-        the bus (exactly ``row_id``, a bounded string). One this process sent
-        itself is skipped: ``egress_forget_row`` already forgot the row here
-        before its command answered. Never raises.
-
-        Args:
-            message: The bus's message on ``TOPIC_EGRESS_FORGET_ROW``.
-        """
-        # Step 1: our own message; the row is already gone here
-        if message.sender == self._bus_sender:
-            return
-
-        # Step 2: no proxy (stopped, or never started), nothing to drop
-        service = self._egress
-        if service is None:
-            return
-
-        # Step 3: the local forget, as for a command on this process
-        try:
-            service.forget_row(message.payload['row_id'])
-        except Exception as e:
-            # its type only, and not the row: what the bus carried is data
-            warning(
-                f'The egress proxy did not apply a keyring row forget from another server process: {type(e).__name__}'
-            )
-
-    def _on_bus_gap(self, topic: str) -> None:
-        """
-        The server bus reconnected after a gap: keyring row forgets sent meanwhile may never have arrived.
-
-        Nothing can be replayed (the bus delivers at most once). A row
-        deleted or changed during the gap keeps its cached grants in this
-        proxy for at most the 60 s grant TTL, after which its next request
-        reads the keyring again; an already open database session or stream
-        on such a row stays until it closes.
-
-        Args:
-            topic: The subscription's topic.
-        """
-        warning(
-            f'The server bus reconnected after a gap: {topic} messages sent meanwhile may be lost, so a keyring row '
-            'deleted or changed on another server process may keep its grants in this egress proxy for up to the '
-            '60 s grant TTL'
-        )
+        debug('The egress service started: it issues engine tokens and opens no listener')
 
     async def _stop_egress(self) -> None:
-        """Stop the egress proxy, if one runs; every token it knows dies with it, and the keyring this server registered."""
+        """Stop the egress service, if one runs; every token it knows dies with it, and the keyring this server registered."""
         # Step 1: the keyring this server registered goes with it; one an
         # extension registered stays theirs
         self._unregister_default_keyring()
-
-        # Step 1b: other processes' row forgets no longer reach a proxy that is stopping
-        unsubscribe = self._bus_unsubscribe
-        self._bus_unsubscribe = None
-        if unsubscribe is not None:
-            try:
-                unsubscribe()
-            except Exception as e:
-                warning(f'The egress proxy did not leave the server bus cleanly: {type(e).__name__}')
 
         # Step 2: nothing running
         service = self._egress
         if service is None:
             return
 
-        # Step 2: no launch may register on a proxy that is stopping
+        # Step 2: no launch may register on a service that is stopping
         self._egress = None
         self._egress_engines.clear()
 
-        # Step 3: stop blocks until its listeners have closed, so off the loop
+        # Step 3: stop blocks until the core's thread has ended, so off the loop
         try:
             await asyncio.to_thread(service.stop)
         except Exception as e:
-            warning(f'The egress proxy did not stop cleanly: {e!r}')
-
-    def _egress_holds(self, engine_id: str, control_id: str) -> bool:
-        """
-        The egress proxy's question: whether the engine launch ``engine_id`` holds the control ``control_id`` now.
-
-        Runs on the proxy's own thread, never on the server's loop, so it
-        only reads: one lookup in the launches the proxy knows and one in the
-        engine's holds, each a single dictionary read the server's loop
-        cannot tear. It takes no lock and never waits.
-
-        Args:
-            engine_id: The id the launch was registered under (``egress_admit``).
-            control_id: The control the label names (``=control/<32 hex>``),
-                which is its registry key and so its key in the engine's holds.
-
-        Returns:
-            True while that launch runs and the control holds its engine.
-        """
-        engine = self._egress_engines.get(engine_id)
-        return engine is not None and engine.holds_control(control_id)
-
-    def _egress_binding(self, engine_id: str, correlation_id: str) -> Optional[str]:
-        """
-        The egress proxy's binding question (R396): which control the binding ``correlation_id`` of launch ``engine_id`` works for now.
-
-        The proxy uses a label only inside a request of the label's own
-        control, so node code serving one holder of a shared engine cannot
-        spend another holder's credential. The answer comes from the server's
-        own record of the bindings it sent that launch, never from the
-        engine. Runs on the proxy's own thread, so it only reads, as
-        ``_egress_holds`` does (``TaskEngine.binding_control_key``).
-
-        Args:
-            engine_id: The id the launch was registered under (``egress_admit``).
-            correlation_id: The binding the request names; empty for engine-level work.
-
-        Returns:
-            The control's id (``=control/<32 hex>``): an open binding's control,
-            or for engine-level work (and a binding not open on that launch)
-            the one control holding a private engine. None when the launch is
-            not running, or such work speaks for no one control there.
-        """
-        engine = self._egress_engines.get(engine_id)
-        return engine.binding_control_key(correlation_id) if engine is not None else None
-
-    def _egress_meter(self, grant: 'Grant', traffic: 'Traffic') -> None:
-        """
-        The egress proxy's meter: one request it sent on, handed to the server's loop to be booked (plan §11).
-
-        Runs on the proxy's own thread, once per request, so it never touches
-        an engine or its ``TaskMetrics`` here and never waits: it schedules
-        ``_egress_book`` on the server's loop and returns. Only the traffic
-        crosses; the grant, which holds the real key, stays on the proxy.
-
-        Args:
-            grant: What the request's label reached; not used.
-            traffic: What the request moved, with its control, node and calling engine.
-        """
-        loop = self._egress_loop
-        if loop is None:
-            return
-        try:
-            loop.call_soon_threadsafe(self._egress_book, traffic)
-        except RuntimeError:
-            # The server's loop has closed: the server is stopping, and there
-            # is no report left to post the usage in
-            pass
-
-    def _egress_book(self, traffic: 'Traffic') -> None:
-        """
-        Write a request's audit line, and book what it moved on its control, on the engine that made it.
-
-        Runs on the server's loop (``_egress_meter`` schedules it). The engine
-        is the calling launch, found as ``_egress_holds`` finds it; a launch
-        that has ended, or whose control no longer holds it, gets nothing
-        booked. Its ``TaskMetrics`` converts the counters at their rates in
-        its next report; with no rate row (none is seeded for these names),
-        they convert to nothing. A control with no request on that engine yet
-        (a listener's own loop calling its provider) has them booked under
-        its own attribution (R90).
-
-        Args:
-            traffic: What the request moved.
-        """
-        # Step 1: the audit line, whatever is booked: never a body, a header,
-        # a key or a label
-        debug(f'[egress] {traffic.audit()}')
-
-        # Step 2: the calling engine, while its control still holds it
-        engine = self._egress_engines.get(traffic.engine_id)
-        if engine is None or not engine.holds_control(traffic.control_id):
-            debug(
-                f'[egress] Usage for control {traffic.control_id} dropped: '
-                f'it no longer holds engine launch {traffic.engine_id}'
-            )
-            return
-
-        # Step 3: the quantities, on that engine's metrics
-        counters = traffic.counters()
-        if counters and not engine.add_control_usage(traffic.control_id, counters=counters):
-            debug(
-                f'[egress] Usage for control {traffic.control_id} dropped: '
-                f'engine launch {traffic.engine_id} has no metrics, or the control is not registered'
-            )
-
-    def _egress_credential(
-        self, control_id: str, node_id: str
-    ) -> Optional[Tuple['AccountRef', Tuple[str, ...], Tuple[str, ...]]]:
-        """
-        The egress proxy's account question: the keyring row, scope names and targets a live control resolved for one node.
-
-        Runs on the proxy's own thread, so it only reads, as ``_egress_holds``
-        does: one lookup in the registry and one in the control's
-        credentials. A spec put on the control (``put_spec``) replaces that
-        map whole in one assignment and never changes a record in place, so
-        the row, the names and the targets come from one record of one spec.
-        It takes no lock and never waits.
-
-        Args:
-            control_id: The control the label names (its registry key).
-            node_id: The label's account part: a node of that control.
-
-        Returns:
-            ``(row, scope names, targets)``: the names are the short names
-            the node's label may carry; the targets (its collections) never
-            travel in a label, and the proxy reads them for the type's rules;
-            None for a per-call node (every target its connection lists).
-            None when no such control is registered or the node has no credential.
-        """
-        control = self._task_control.get(control_id)
-        if control is None:
-            return None
-        credential = control.credentials.get(node_id)
-        if credential is None:
-            return None
-        # A per-call node's targets are None: every target its connection lists
-        return (
-            credential.account,
-            credential.scopes.names,
-            None if credential.scopes.per_call else credential.scopes.targets,
-        )
-
-    def _credential_value_of(self) -> Optional[Callable[[str, str, str, Tuple[str, ...]], Dict[str, Any]]]:
-        """
-        What computes a credentialed node's resolved value, for this server's runtime; None with no egress proxy.
-
-        Returns:
-            ``(control_id, node_id, credential type, scopes) -> value``, the
-            egress service's ``credential_value`` for the runtime this
-            server's engines run under (``runtime`` in its config; spawn when
-            unset), or None.
-        """
-        service = self._egress
-        if service is None:
-            return None
-        runtime = self._config.get('runtime') or 'spawn'
-
-        def value_of(control_id: str, node_id: str, kind: str, scopes: Tuple[str, ...]) -> Dict[str, Any]:
-            return service.credential_value(control_id, node_id, kind, scopes, runtime)
-
-        return value_of
+            warning(f'The egress service did not stop cleanly: {e!r}')
 
     def _register_default_keyring(self) -> None:
         """
@@ -4108,9 +3761,9 @@ class TaskServer(DAPBase):
 
     def egress_admit(self, engine: TaskEngine, runtime: str) -> Optional[Dict[str, Any]]:
         """
-        Register an engine launch with the egress proxy: the ``egress`` block of its task file.
+        Register an engine launch with the egress service: the ``egress`` block of its task file.
 
-        The proxy mints the launch's token and keeps only its hash; the token
+        The service mints the launch's token and keeps only its hash; the token
         goes into the block and from there into the task file alone. The
         launch is known by its engine id (``next_engine_id``), minted at every
         start and never reused while the server runs, so the end of one launch
@@ -4141,7 +3794,7 @@ class TaskServer(DAPBase):
 
     def egress_revoke(self, engine: TaskEngine) -> None:
         """
-        The engine launch ended: the egress proxy refuses its token from now on.
+        The engine launch ended: the egress service refuses its token from now on.
 
         Called once per run by the engine's own end (``TaskEngine._terminated``),
         however it ended. Never raises, so the end it is part of always runs.
@@ -4160,74 +3813,7 @@ class TaskServer(DAPBase):
         try:
             service.revoke_engine(engine_id)
         except Exception as e:
-            warning(f'The egress proxy did not revoke engine {engine_id}: {e!r}')
-
-    def egress_forget_control(self, control_id: str) -> None:
-        """
-        A control released an engine, or its credentials were resolved again: the egress proxy drops what it cached for it.
-
-        Its next request through the proxy asks ``holds`` and the keyring
-        again, which a control that no longer holds the calling engine fails.
-        Called by ``TaskEngine.release``, the one place a hold drops, and by
-        ``_apply_spec`` for a control with credentials. Never raises.
-
-        Args:
-            control_id: The control's id (its registry key).
-        """
-        service = self._egress
-        if service is None:
-            return
-        try:
-            service.forget_control(control_id)
-        except Exception as e:
-            warning(f'The egress proxy did not forget control {control_id}: {e!r}')
-
-    def egress_forget_row(self, row_id: str) -> None:
-        """
-        A keyring row was deleted, or its secret, fields, scopes or status changed: the egress proxy drops what it kept from it.
-
-        Its cached grants, its token flows' tokens and loaded keys, and its
-        open database sessions go; its next request reads the row as it is
-        now. Called by ``rrext_credentials`` after the keyring's write, on a
-        worker thread. It waits for this process's proxy to apply it, so the
-        row is gone here before the command answers, and never raises.
-
-        Then it publishes the row's id on the server bus (R320), so every
-        other server process's proxy drops the row too, each on its own
-        time; this call does not wait for them. The bus delivers at most
-        once: a publish that fails is logged as an error, by its type, and
-        does not fail the command, and the other processes then keep the
-        row's cached grants for at most the 60 s grant TTL, after which each
-        reads the keyring again. A database session or stream another
-        process already holds open on the row stays until it closes.
-
-        Args:
-            row_id: The row's id in the keyring; an empty one does nothing.
-        """
-        if not row_id:
-            return
-
-        # Step 1: this process's proxy, before the command answers
-        service = self._egress
-        if service is not None:
-            try:
-                service.forget_row(row_id)
-            except Exception as e:
-                # its type only: a cache change's error text could quote what the row held
-                warning(f'The egress proxy did not forget keyring row {row_id}: {type(e).__name__}')
-
-        # Step 2: every other process's proxy. Published even with no proxy
-        # here, since the processes that run one still hold the row. Our own
-        # subscription skips the message by its sender
-        try:
-            server_bus().publish(TOPIC_EGRESS_FORGET_ROW, {'row_id': row_id}, sender=self._bus_sender_id())
-        except Exception as e:
-            # by its type only, never the payload; loud, since other processes
-            # keep the row's grants until the TTL lapses
-            error(
-                'The server bus did not carry a keyring row forget to the other server processes: '
-                f'{type(e).__name__}; their egress proxies keep the row for up to the 60 s grant TTL'
-            )
+            warning(f'The egress service did not revoke engine {engine_id}: {e!r}')
 
     def _note_launch_owner(self, control: TaskControl, conn: Any) -> None:
         """Record that ``conn`` launched ``control`` (auto-terminated when it disconnects)."""
@@ -5154,7 +4740,7 @@ class TaskServer(DAPBase):
         # ``credential`` (egress proxy plan §4). Before the global key, which
         # hashes that value: it names this control, so a pipeline with a
         # credential never shares an IGlobal with another control
-        await resolve_credentials(control, self._credential_value_of())
+        await resolve_credentials(control)
 
         # Step 6: the config the open will carry, built once here: an env
         # value that does not fit the typed leaf its placeholder sits on is
@@ -5306,7 +4892,6 @@ class TaskServer(DAPBase):
         running = None if control.moved else control.task
         old_key = control.global_key
         old_names = control.index_map
-        had_credentials = bool(control.credentials)
 
         # Step 2: an engine change is another key, or an engine of the same key
         # that cannot serve the new spec: one that is not running (stopped,
@@ -5330,13 +4915,9 @@ class TaskServer(DAPBase):
 
         # Step 3: the spec goes on the control, every cache with it. The key
         # is compared after: a submit's credential values named the call's
-        # own control until put_spec made them this one's. The proxy drops
-        # what it cached of a control whose credentials were resolved again,
-        # so a row chosen or rotated since reaches its next request
+        # own control until put_spec made them this one's
         control.put_spec(spec)
         changes_globals = control.global_key != old_key
-        if had_credentials or control.credentials:
-            self.egress_forget_control(control.control_id)
 
         # Step 4: another engine: the next request starts or joins it, and
         # the engine left keeps the hold only for the requests open there.

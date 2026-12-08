@@ -282,7 +282,10 @@ def _direct(request: Dict[str, Any], path: str) -> None:
 def test_the_service_declares_a_reducto_credential_and_no_key():
     service = _parse_service_json(str(NODE / 'services.json'))
 
-    assert service['credentials'] == {'type': 'reducto'}
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'reducto',
+        'properties': ['reducto.apikey', 'reducto.customEndpoint'],
+    }
     assert 'api_key' not in json.dumps([service['properties'], service['propertyDefinitions']])
     # A pipe written with a key converts: the key is dropped, never refused
     assert 'api_key' in service['legacy']['dropped']

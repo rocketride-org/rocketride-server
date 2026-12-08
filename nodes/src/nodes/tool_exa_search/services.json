@@ -18,6 +18,13 @@
 	//		key is the node's connection's (see "credentials"), never its config's.
 	//
 	"propertyDefinitions": {
+		"tool_exa_search.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
 		"tool_exa_search.numResults": {
 			"param": true,
 			"type": "integer",
@@ -65,13 +72,16 @@
 	"properties": ["type", "tool_exa_search.numResults", "tool_exa_search.useAutoprompt", "tool_exa_search.searchType", "tool_exa_search.includeText"],
 	//
 	// Optional:
-	//		The connection this node reaches Exa with: a keyring connection of
-	//		the shared "exa" type (core/services.credentials.json), which holds
-	//		the API key. The node's config names none and holds no key: each
-	//		level (a person, a team, the workspace) chooses a connection for the
-	//		node, and the node fetches its key when the pipeline starts.
+	//		The fields of this node's Exa connection: its API key. They are
+	//		this node's own fields, defined above; beginGlobal reads them with
+	//		self.server.credentials('exa').
 	//
-	"credentials": { "type": "exa" },
+	"credentials": {
+		"type": "exa",
+		"label": "Exa",
+		"description": "The Exa API, with an API key.",
+		"properties": ["tool_exa_search.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "connection" is the
