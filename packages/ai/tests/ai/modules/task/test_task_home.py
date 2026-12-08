@@ -66,7 +66,7 @@ from . import test_task_engine as engine_tests
 from .test_egress_wiring import _LaunchStop, _launchable, _server
 
 #: The operator's home folder's name: a distinctive string no other variable holds
-_OPERATOR = 'operator-r455'
+_OPERATOR = 'operator-home-x7'
 
 #: The XDG names a launch's own home sets, and no other
 _LAUNCH_XDG = {'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME'}
@@ -317,17 +317,17 @@ _LITERAL_DEFAULTS = [
     pytest.param(
         'windows',
         {
-            'USERPROFILE': r'C:\Users\op-r455-absent',
-            'APPDATA': r'C:\Users\op-r455-absent\AppData\Roaming',
+            'USERPROFILE': r'C:\Users\op-absent',
+            'APPDATA': r'C:\Users\op-absent\AppData\Roaming',
             'LOCALAPPDATA': r'D:\Local',
             'HOME': '/elsewhere',
         },
         {
-            'EASYOCR_MODULE_PATH': r'C:\Users\op-r455-absent\.EasyOCR',
-            'DOCTR_CACHE_DIR': r'C:\Users\op-r455-absent\.cache\doctr',
-            'NLTK_DATA': r'C:\Users\op-r455-absent\AppData\Roaming\nltk_data',
-            'HF_HOME': r'C:\Users\op-r455-absent\.cache\huggingface',
-            'TORCH_HOME': r'C:\Users\op-r455-absent\.cache\torch',
+            'EASYOCR_MODULE_PATH': r'C:\Users\op-absent\.EasyOCR',
+            'DOCTR_CACHE_DIR': r'C:\Users\op-absent\.cache\doctr',
+            'NLTK_DATA': r'C:\Users\op-absent\AppData\Roaming\nltk_data',
+            'HF_HOME': r'C:\Users\op-absent\.cache\huggingface',
+            'TORCH_HOME': r'C:\Users\op-absent\.cache\torch',
             'UV_CACHE_DIR': r'D:\Local\uv\cache',
             'PIP_CACHE_DIR': r'D:\Local\pip\Cache',
         },
@@ -335,15 +335,15 @@ _LITERAL_DEFAULTS = [
     ),
     pytest.param(
         'windows',
-        {'USERPROFILE': r'C:\Users\op-r455-absent', 'XDG_CACHE_HOME': r'X:\xdg'},
+        {'USERPROFILE': r'C:\Users\op-absent', 'XDG_CACHE_HOME': r'X:\xdg'},
         {
-            'EASYOCR_MODULE_PATH': r'C:\Users\op-r455-absent\.EasyOCR',
-            'DOCTR_CACHE_DIR': r'C:\Users\op-r455-absent\.cache\doctr',
-            'NLTK_DATA': r'C:\Users\op-r455-absent\nltk_data',
+            'EASYOCR_MODULE_PATH': r'C:\Users\op-absent\.EasyOCR',
+            'DOCTR_CACHE_DIR': r'C:\Users\op-absent\.cache\doctr',
+            'NLTK_DATA': r'C:\Users\op-absent\nltk_data',
             'HF_HOME': r'X:\xdg\huggingface',
             'TORCH_HOME': r'X:\xdg\torch',
-            'UV_CACHE_DIR': r'C:\Users\op-r455-absent\AppData\Local\uv\cache',
-            'PIP_CACHE_DIR': r'C:\Users\op-r455-absent\AppData\Local\pip\Cache',
+            'UV_CACHE_DIR': r'C:\Users\op-absent\AppData\Local\uv\cache',
+            'PIP_CACHE_DIR': r'C:\Users\op-absent\AppData\Local\pip\Cache',
         },
         id='windows-xdg-no-appdata',
     ),
