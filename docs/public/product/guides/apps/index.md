@@ -202,8 +202,8 @@ A local build only checks that the app compiles. Nothing serves `./dist/`, and h
 
 The shell loads a version's build output as subresources, so the server serves each file by its extension:
 
-- Scripts (`.js`, `.mjs`), CSS, JSON, `.wasm`, `.txt`, fonts and raster images, audio and video are served inline.
-- Every other file, including HTML, SVG, XML, PDF and any extension the server does not list, is served as a download, in a sandbox. An `<img>` still shows an SVG, but opening the file's URL does not render it.
+- These extensions are served inline: `.js`, `.mjs`, `.cjs`, `.css`, `.json`, `.map`, `.wasm`, `.txt`, `.woff`, `.woff2`, `.ttf`, `.otf`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.ico`, `.mp4`, `.webm`, `.mp3`, `.wav` and `.ogg`.
+- Every other file is served as a download, in a sandbox. That includes HTML, SVG, XML and PDF, and any extension not listed above, such as `.bmp` or `.flac`. An `<img>` still shows an SVG, but opening the file's URL does not render it.
 - A request to register a file as a service worker gets a 404. An app cannot install a service worker from its build output.
 
 Files are cached by the browser for at most an hour.
