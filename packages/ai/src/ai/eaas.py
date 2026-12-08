@@ -9,7 +9,7 @@ Primary Responsibilities:
 -------------------------
 1. Acts as the mid-tier of the pipeline stack, bridging the frontend ALB layer with backend engine nodes.
 2. Accepts incoming WebSocket connections on `/task/service`.
-3. On receiving a 'launch' or 'execute' command, it initiates a new backend engine with the appropriate pipeline configuration.
+3. On receiving an 'execute' command, it initiates a new backend engine with the appropriate pipeline configuration.
 4. On 'terminate', it stops the task and tears down associated WebSocket connections.
 5. Commands with no handler on the connection are refused explicitly rather than silently accepted.
 
@@ -83,6 +83,56 @@ def _require_current_settings() -> None:
         check_server_environment(hosted=_is_saas_engine())
     except EnvironmentError as e:
         raise SystemExit(str(e))
+
+
+#: The interpreter's switch interval when RR_SWITCH_INTERVAL_MS names none, in milliseconds (Python's own is 5).
+DEFAULT_SWITCH_INTERVAL_MS = 1.0
+
+#: The values RR_SWITCH_INTERVAL_MS may take, in milliseconds.
+SWITCH_INTERVAL_RANGE_MS = (0.5, 5.0)
+
+
+def switch_interval_seconds(environ: Any = os.environ) -> float:
+    """
+    The interpreter's switch interval for this server, in seconds: RR_SWITCH_INTERVAL_MS, else 1 ms.
+
+    One thread's CPU-bound work (a frame-sized bound list being written, a
+    large result being shaped) makes every I/O-bound thread wait up to the
+    switch interval each time it takes the interpreter back, so a shorter interval
+    keeps other callers' reads short with the busy call no slower. The value trades a little switching overhead in CPU-heavy
+    work for shorter waits for everything else; an operator can put it back
+    without a release.
+
+    Args:
+        environ: The environment it is read from.
+
+    Returns:
+        The interval in seconds.
+
+    Raises:
+        SystemExit: The value is not a number from 0.5 to 5: the server does not start.
+    """
+    text = str(environ.get('RR_SWITCH_INTERVAL_MS', '') or '').strip()
+    if not text:
+        return DEFAULT_SWITCH_INTERVAL_MS / 1000.0
+    low, high = SWITCH_INTERVAL_RANGE_MS
+    try:
+        value = float(text)
+    except ValueError:
+        value = float('nan')
+    if not low <= value <= high:
+        raise SystemExit(
+            f'RR_SWITCH_INTERVAL_MS is {text!r}: it must be a number of milliseconds from {low:g} to {high:g} '
+            f'(the interpreter switch interval; unset means {DEFAULT_SWITCH_INTERVAL_MS:g})'
+        )
+    return value / 1000.0
+
+
+def _set_switch_interval() -> None:
+    """Set the interpreter's switch interval once, at server start, and say so (RR_SWITCH_INTERVAL_MS)."""
+    seconds = switch_interval_seconds()
+    _sys.setswitchinterval(seconds)
+    print(f'  Switch interval: {seconds * 1000:g} ms')
 
 
 def _require_writable_task_data(path: str = CONST_TASK_DATA_PATH) -> None:
@@ -252,6 +302,10 @@ async def run(config: Dict[str, Any] = None) -> None:
     # After WebServer, which loads the engine's .env: a retired ROCKETRIDE_*
     # spelling of a server setting refuses the start before anything reads one
     _require_current_settings()
+
+    # After the .env is loaded (RR_SWITCH_INTERVAL_MS may live there), before anything runs: one value for the
+    # whole server process
+    _set_switch_interval()
 
     # After WebServer, which loads the engine's .env (RR_PROC_PRIVATE may live
     # there), and before serving, so before any task exists.

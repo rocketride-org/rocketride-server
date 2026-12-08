@@ -3,12 +3,15 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Filtered HNSW regressions for both PostgreSQL vector stores and their tools.
+"""Filtered HNSW regressions for store_postgres and its tools.
 
 Uses the same RR_TEST_PG_DSN / RR_REQUIRE_DB_TESTS setup as the write suite.
 The fixture deliberately puts more excluded neighbours ahead of the eligible
 documents than HNSW's default candidate budget. EXPLAIN checks the executed
 query, so a sequential scan cannot accidentally make the regression pass.
+
+rocketride_vector shares this search SQL no longer in the engine: the server's
+vector backend runs it (R7) and carries these cases.
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -20,10 +23,9 @@ from .test_vector_store_writes_live import _doc
 from .test_vector_store_writes_live import store_env as _shared_store_env
 
 store_env = _shared_store_env
-# One xdist worker runs every module that creates tables in the RR_TEST_PG_DSN
-# database (see the group in test_rocketride_db_live.py).
+# One xdist worker runs every module that creates tables in the RR_TEST_PG_DSN database.
 pytestmark = [
-    pytest.mark.parametrize('store_env', ['rocketride_vector', 'store_postgres'], indirect=True),
+    pytest.mark.parametrize('store_env', ['store_postgres'], indirect=True),
     pytest.mark.xdist_group('rocketride_pg_live'),
 ]
 

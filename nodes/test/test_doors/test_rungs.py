@@ -493,7 +493,12 @@ async def rig(tmp_path_factory):
     from rocketride import RocketRideClient
 
     # Step 1: a server on this machine, and a store on its disk
-    uri = os.getenv('ROCKETRIDE_URI', 'http://127.0.0.1:5565')
+    # Opt-in on an explicit server: the rung test deploys probes, publishes to @public and writes databases there
+    uri = os.getenv('ROCKETRIDE_URI', '')
+    if not uri or os.getenv('RR_TEST_LIVE_SERVER') != '1':
+        pytest.skip(
+            'set ROCKETRIDE_URI to a test server and RR_TEST_LIVE_SERVER=1 to run (the nodes:test bracket sets both)'
+        )
     if urlparse(uri).hostname not in LOCAL_HOSTS:
         pytest.skip(f'{uri} is not on this machine; the rung test deploys to @public')
     store = _store_root()

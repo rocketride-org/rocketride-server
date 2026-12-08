@@ -397,6 +397,48 @@ holds the collection only, written in (a credential scope is never `${...}`):
 keep their server settings in config, several of them profile-based (`chroma`, `pinecone`,
 `weaviate`); their schemas (`.rocketride/schema/<provider>.json`) give each one's fields.
 
+### RocketRide Cloud Database Nodes
+
+`rocketride_sql` (relational, SQL), `rocketride_vector` (vector store) and `rocketride_graph`
+(Apache AGE graph, Cypher) use the managed database RocketRide keeps for each organization,
+team and person. Their config has no host, user, password, database name or connection: the
+node names only a `scope`, and the server picks the database, holds the connection and runs
+every statement. No connection string reaches the task.
+
+```json
+"config": { "scope": "@org", "table": "orders" }
+```
+
+| `scope` | A request with a caller (webhook, chat, dropper, tool call; any rung) | A run with no caller (listener, scan; on demand or scheduled) |
+| --- | --- | --- |
+| `@org` (default; also what an absent or `""` `scope` means) | the caller's organization | the run's organization |
+| `@team` | the caller's default team (first in their team order); refused with no team | a person's run: the run's team; a team deployment: that team; an org deployment: refused |
+| `@me` | the caller's own database in the caller's organization | a person's run: that person; a team or org deployment: refused |
+| `@<team name>` | that team of the caller's organization, any case, members only | refused |
+| `=team/<team id>` | that team of the caller's organization by id: a team the caller is a member of (any team for an org admin) | a person's run: one of that person's teams (any team for an org admin); a team deployment: its own team only; an org deployment: refused |
+
+- One database per scope backs all three nodes: `rocketride_sql` sees `rocketride_vector`'s
+  collection tables, and graphs live in the same database. Each scope is a separate database,
+  created empty on first use; switching scope moves no data.
+- Nothing crosses an organization: a caller from another organization reaches their own
+  organization's databases, never the publisher's. A named team needs membership only.
+- `""` (or no `scope`) is read as `@org`, the organization's database shared by every caller,
+  never a database per caller. Only `@me` gives every caller a database of their own; use it
+  only when callers' data must stay apart. Keep `@org` for shared data.
+- A pipeline saved with the old values is converted, with a warning, when it is next validated,
+  started or published: `org` becomes `@org`, `team` becomes `@team`, `user` becomes `@me` and
+  `""` becomes `@org`. A `target` (the old hidden field that named another team's or person's
+  database by id) is converted only with `team`: `team` with a team's id becomes
+  `=team/<that id>`. A person's id (with `user`), a target with any other scope, or a team id
+  no scope can carry is refused, with a message naming the fix. Write the scope words; never
+  write the old values or `target`.
+- A self-hosted server without a database broker serves `rocketride_sql` and `rocketride_vector`
+  from a SQLite file per scope and refuses `rocketride_graph` ("the graph door needs Postgres
+  with Apache AGE; set RR_DB_BROKER_URL and RR_DB_BROKER_TOKEN"). For a database of your own,
+  use `db_postgres`, `postgres` (pgvector), `graph_neo4j` or `graph_falkordb` instead.
+- The other fields (`table`, `collection`, `graph`, `db_description`, `allow_execute`, ...) are in
+  `.rocketride/schema/<provider>.json`.
+
 ### Response Nodes
 
 The `laneName` identifies the key in the JSON response returned to the client:
@@ -567,6 +609,7 @@ Space each parallel agent 160px apart on the y-axis. The response node sits at t
 | Existing Postgres | `postgres`                  |
 | Hybrid search     | `weaviate`, `elasticsearch` |
 | Large scale       | `milvus`                    |
+| No setup, managed | `rocketride_vector`         |
 
 ---
 
