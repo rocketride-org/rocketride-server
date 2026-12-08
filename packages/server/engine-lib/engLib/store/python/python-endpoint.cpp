@@ -126,7 +126,7 @@ Error IPythonEndpointBase::beginEndpoint(OPEN_MODE openMode_) noexcept {
         auto python = localfcn()->Error {
             // A lifecycle callback is node code the engine calls directly,
             // with no chain mark: marked so the caller restriction in
-            // getPipe fires inside it as it does on a lane (R577)
+            // getPipe fires inside it as it does on a lane
             if (py::hasattr(m_pyEndpoint, "beginEndpoint")) {
                 LifecycleScope lifecycle;
                 m_pyEndpoint.attr("beginEndpoint")();
@@ -221,7 +221,7 @@ Error IPythonEndpointBase::endEndpoint() noexcept {
                 // This may actually fail, so grab the return code
                 ccode = _callChk([&] {
                     if (py::hasattr(m_pyEndpoint, "endEndpoint")) {
-                        LifecycleScope lifecycle;  // R577
+                        LifecycleScope lifecycle;
                         m_pyEndpoint.attr("endEndpoint")();
                     }
                     return Error{};

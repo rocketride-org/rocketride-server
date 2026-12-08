@@ -508,7 +508,7 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
 
         // Begin it
         if (py::hasattr(slot.global, "beginGlobal")) {
-            LifecycleScope lifecycle;  // R577
+            LifecycleScope lifecycle;
             slot.global.attr("beginGlobal")();
         }
         return {};
@@ -535,7 +535,7 @@ Error IPythonGlobalBase::endSlot(GlobalSlot &slot) noexcept {
     if (slot.built) {
         const auto python = localfcn()->Error {
             if (py::hasattr(slot.global, "endGlobal")) {
-                LifecycleScope lifecycle;  // R577
+                LifecycleScope lifecycle;
                 slot.global.attr("endGlobal")();
             }
             return {};
@@ -636,7 +636,7 @@ ErrorOr<IPythonGlobalBase::SlotPtr> IPythonGlobalBase::acquireSlot(
         // go round again, which creates a fresh slot under the same key. The
         // released one ends exactly as before, by its last binding's release.
         // The erase is what makes this terminate - a bare `continue` would
-        // find the same entry for ever (R576)
+        // find the same entry for ever
         if (slot->released.load()) {
             std::lock_guard<std::mutex> guard(m_slotsLock);
             if (auto it = m_slots.find(key);
@@ -839,7 +839,7 @@ void IPythonGlobalBase::releaseKey(const Text &controlId,
     // fingerprint of the control going at once used to cost. A release with
     // no globalKey still means every slot of the control - a control leaving
     // the registry and a dropped hold send none, and an older server sends
-    // none at all (R578)
+    // none at all
     std::vector<SlotPtr> slots;
     _block() {
         std::lock_guard<std::mutex> guard(m_slotsLock);

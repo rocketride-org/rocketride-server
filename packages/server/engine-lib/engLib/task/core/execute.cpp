@@ -37,6 +37,94 @@ static application::Opt OutputArgs{"--args"};
 
 //-------------------------------------------------------------------------
 /// @details
+///		THE FIRST PLACE A TASK'S JSON COULD SPELL THE ENGINE'S `$ENV[...]`
+///		MACRO, as a path for the refusal's sentence.
+///
+///		`expandTree` turns a string starting with `$ENV[NAME]` into the task
+///		process's value of NAME (apLib/util/Vars.hpp expandEnvInplace), which
+///		on a hosted engine is whatever the platform left in a task's
+///		environment. The server refuses such a pipeline at every start and
+///		at validate, but a task can reach an engine without passing that
+///		check - a `.task` file on disk, an older host - so the engine
+///		refuses it too.
+///
+///		WIDER THAN THE ENGINE'S OWN TRIGGER, deliberately: the trigger wants
+///		the text at the START of a string after the `%name%` macros are
+///		substituted, and this looks for it ANYWHERE, in any case, in a
+///		member's NAME as well as its value. A task that carries the text
+///		anywhere is refused rather than expanded, which is safe to do
+///		because the server already refuses every pipeline holding it, so
+///		nothing that legitimately reaches a hosted engine contains it
+///	@param[in]	value
+///		The node of the task's JSON being read
+///	@param[in]	at
+///		The path to that node, for the sentence
+///	@param[out]	where
+///		The first place found; untouched when none is
+///	@returns
+///		True when the macro could be spelled somewhere under `value`
+//-------------------------------------------------------------------------
+static bool findEnvMacro(const json::Value &value, const Text &at,
+                         Text &where) noexcept {
+    // "$env[" in any case, anywhere in the text. Written out rather than
+    // through a case-insensitive compare helper, because the needle is
+    // ASCII and the haystack is UTF-8 of unknown origin: lowering only
+    // A-Z cannot mangle a multi-byte sequence
+    const auto spells = [](const std::string &text) {
+        static const char needle[] = "$env[";
+        const size_t length = sizeof(needle) - 1;
+        if (text.size() < length) return false;
+        const auto lower = [](char chr) -> char {
+            return (chr >= 'A' && chr <= 'Z') ? char(chr - 'A' + 'a') : chr;
+        };
+        for (size_t start = 0; start + length <= text.size(); ++start) {
+            size_t same = 0;
+            while (same < length && lower(text[start + same]) == needle[same])
+                ++same;
+            if (same == length) return true;
+        }
+        return false;
+    };
+
+    const auto path = [&at](TextView part) -> Text {
+        return at.empty() ? Text{part} : _ts(at, ".", part);
+    };
+
+    if (value.isArray()) {
+        size_t index = 0;
+        for (const auto &item : value) {
+            if (findEnvMacro(item, path(_ts(index)), where)) return true;
+            ++index;
+        }
+        return false;
+    }
+
+    if (value.isObject()) {
+        for (const auto &name : value.getMemberNames()) {
+            // The NAME as well: a member whose key spells it is expanded
+            // the same way, and naming the key is naming no value
+            if (spells(name)) {
+                where = path(name);
+                return true;
+            }
+            if (findEnvMacro(value[name], path(name), where)) return true;
+        }
+        return false;
+    }
+
+    if (value.isString() && spells(value.asString())) {
+        where = at.empty() ? Text{"the task"} : at;
+        return true;
+    }
+    return false;
+}
+
+bool envMacroAt(const json::Value &task, Text &where) noexcept {
+    return findEnvMacro(task, {}, where);
+}
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Given a json job configuration, execute it
 ///	@param[in]	value
 ///		Complete json task configuration
@@ -49,6 +137,28 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     // for the Python data server. Without its line the task does not run;
     // the cause is the task's error
     if (auto ccode = launch::merge(value)) return ccode;
+
+    // ON A HOSTED ENGINE, A TASK MAY NOT CARRY THE $ENV[...] MACRO.
+    // Expanding it would hand a tenant's task whatever the platform left in
+    // the task's environment. Refused LOUDLY, naming where it was found and
+    // never what it held, rather than quietly not expanded: a task that
+    // carried one was written expecting a value, and silently giving it an
+    // empty one is a pipeline that runs on nothing.
+    //
+    // ONLY a task's JSON, and only hosted. An operator's own config files go
+    // through the same json::parse() expansion on every engine and are left
+    // exactly as they were - including this engine's own, which may use it -
+    // and a self-hosted engine expands a task's macros as it always has,
+    // because there the environment is the operator's own
+    if (application::hosted()) {
+        Text where;
+        if (envMacroAt(value, where))
+            return APERRL(Job, Ec::InvalidParam,
+                          "This engine serves hosted accounts and does not "
+                          "read its environment for a task: remove the "
+                          "$ENV[...] macro at",
+                          where);
+    }
 
     // Expand any macros
     value.expandTree(config::vars());

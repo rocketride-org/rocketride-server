@@ -34,6 +34,22 @@ const char **argv() noexcept;
 const std::vector<Text> &args() noexcept;
 bool elevated() noexcept;
 
+//-----------------------------------------------------------------------------
+/// @details
+///		Whether this process runs HOSTED, serving accounts that are not its
+///		operator's: the server is started `--saas` and its tasks `--hosted`,
+///		and neither can be removed by a pipeline (a pipeline's own copy of
+///		an option the engine sets is not passed on). Read from the command
+///		line, so nothing a task carries can change the answer.
+///
+///		Asked by the rules that hold only where a caller is a tenant - the
+///		process's dumpable flag, and the refusal of the engine's `$ENV[...]`
+///		macro in a task's JSON - and declared here, beside args(), because
+///		it was a file-local copy in the Linux platform's init and a second
+///		copy elsewhere would be one more place to disagree
+//-----------------------------------------------------------------------------
+ROCKETRIDE_CORE_API bool hosted() noexcept;
+
 int detectExecPath() noexcept;
 
 #if ROCKETRIDE_PLAT_WIN

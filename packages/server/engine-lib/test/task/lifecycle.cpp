@@ -86,3 +86,73 @@ TEST_CASE("task::execute does not end a task that failed to begin") {
     REQUIRE(task.executions == 0);
     REQUIRE(task.ends == 0);
 }
+
+//-----------------------------------------------------------------------------
+// WHAT COUNTS AS SPELLING THE ENGINE'S $ENV[...] MACRO IN A TASK
+//
+// A hosted engine refuses a task whose JSON holds it, rather than expanding
+// it into whatever the platform left in the task's environment. The rule
+// pinned here is what counts as holding it; whether this engine is hosted is
+// read from its command line, which a case does not change
+//-----------------------------------------------------------------------------
+TEST_CASE("task::envMacroAt finds the macro wherever a task could carry it") {
+    const auto found = [](TextView body) {
+        auto parsed = json::parseData(body);
+        REQUIRE_NO_ERROR(parsed);
+        Text where;
+        const bool held = task::envMacroAt(*parsed, where);
+        return std::make_pair(held, where);
+    };
+
+    SECTION("a plain value, and the path names it") {
+        auto [held, where] = found(R"({"config": {"key": "$ENV[OPENAI_KEY]"}})");
+        REQUIRE(held);
+        REQUIRE(where == "config.key");
+    }
+
+    SECTION("in any case, because the engine's own trigger is one spelling") {
+        REQUIRE(found(R"({"a": "$env[x]"})").first);
+        REQUIRE(found(R"({"a": "$Env[x]"})").first);
+        REQUIRE(found(R"({"a": "$ENV[x]"})").first);
+    }
+
+    SECTION("not only at the start of the value") {
+        REQUIRE(found(R"({"a": "prefix $ENV[x] suffix"})").first);
+    }
+
+    SECTION("a member's NAME as well as its value") {
+        auto [held, where] = found(R"({"$ENV[x]": "harmless"})");
+        REQUIRE(held);
+        REQUIRE(where == "$ENV[x]");
+    }
+
+    SECTION("inside an array, with the index in the path") {
+        auto [held, where] = found(R"({"args": ["--flag", "$ENV[x]"]})");
+        REQUIRE(held);
+        REQUIRE(where == "args.1");
+    }
+
+    SECTION("at any depth") {
+        auto [held, where] =
+            found(R"({"a": {"b": {"c": [{"d": "$ENV[x]"}]}}})");
+        REQUIRE(held);
+        REQUIRE(where == "a.b.c.0.d");
+    }
+
+    SECTION("a task that does not carry it is not refused") {
+        REQUIRE_FALSE(found(R"({"config": {"key": "plain", "n": 7}})").first);
+        // The engine's OTHER macro form is not this rule's business: %name%
+        // is substituted from the engine's own table, not from the
+        // environment
+        REQUIRE_FALSE(found(R"({"config": {"key": "%trace%"}})").first);
+        // Nor is a mention that cannot expand: no bracket
+        REQUIRE_FALSE(found(R"({"config": {"key": "$ENV"}})").first);
+    }
+
+    SECTION("the first place is the one named, so the sentence is one path") {
+        auto [held, where] =
+            found(R"({"a": "$ENV[x]", "b": "$ENV[y]"})");
+        REQUIRE(held);
+        REQUIRE(where == "a");
+    }
+}

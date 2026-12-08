@@ -181,7 +181,7 @@ py::object &IPythonInstanceBase::boundInstance() {
 ///							caller's first touch
 ///			instance		this IPythonInstanceBase class which allows
 ///							access to instance functions, through a
-///							handle held to this binding (R325)
+///							handle held to this binding
 ///			_caller			the binding's caller context from the pipe,
 ///							when the opener set one
 ///
@@ -258,7 +258,7 @@ Error IPythonInstanceBase::beginBinding() noexcept {
 
         // If it has a begin instance, call it
         if (m_pyMethods & PythonMethod::BeginInstance) {
-            LifecycleScope lifecycle;  // R577
+            LifecycleScope lifecycle;
             m_pyInstance.attr("beginInstance")();
         }
         return {};
@@ -287,7 +287,7 @@ Error IPythonInstanceBase::beginBinding() noexcept {
 ///		fails on its way out still leaves nothing behind
 //-------------------------------------------------------------------------
 //-------------------------------------------------------------------------
-// THE LIFECYCLE MARK (R577)
+// THE LIFECYCLE MARK
 //
 // A counter rather than a flag: a lifecycle callback can reach another
 // (endInstance ending a sub-pipe whose own endInstance runs), and an inner
@@ -317,7 +317,7 @@ Error IPythonInstanceBase::endBinding() noexcept {
             // name a caller= to getPipe and choose whose IGlobal the new
             // tree's nodes run on. The mark says "a node's lifecycle
             // callback is running on this thread" so that guard fires
-            // (R577)
+            //
             LifecycleScope lifecycle;
             instance.attr("endInstance")();
         }

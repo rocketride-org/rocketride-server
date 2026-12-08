@@ -32,6 +32,29 @@ extern Error executeTask(const file::Path &path, json::Value &value) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details
+///		THE FIRST PLACE A TASK'S JSON COULD SPELL THE ENGINE'S `$ENV[...]`
+///		MACRO, which `expandTree` would turn into the task process's value
+///		of that variable. A hosted engine refuses such a task rather than
+///		expand it, naming where it was found and never what it held.
+///
+///		Declared here, rather than kept inside executeTask, so the rule can
+///		be driven directly by a case: what counts as spelling the macro - a
+///		member's NAME as well as its value, at any depth, in any case,
+///		inside an array - is the part worth pinning, while whether this
+///		engine is hosted is read from its command line and is not a unit
+///		test's to change
+///	@param[in]	task
+///		The task's JSON
+///	@param[out]	where
+///		The path to the first place found; untouched when there is none
+///	@returns
+///		True when the macro could be spelled somewhere in the task
+//-------------------------------------------------------------------------
+ROCKETRIDE_CORE_API bool envMacroAt(const json::Value &task,
+                                    Text &where) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Forward declare so that python dbgconn can see it
 //-------------------------------------------------------------------------
 extern Error executeArguments(std::vector<Text> args) noexcept;

@@ -51,7 +51,7 @@ class IPythonInstanceBase;
 ///		`InChain::isInside` true for that pipe, which putPipe uses to
 ///		refuse a node putting its own pipe back - a behaviour change wider
 ///		than the hole being closed. So the lifecycle window has its own
-///		mark, and only the guards that should fire on it read it (R577)
+///		mark, and only the guards that should fire on it read it
 //-------------------------------------------------------------------------
 class ROCKETRIDE_CORE_API LifecycleScope {
 public:

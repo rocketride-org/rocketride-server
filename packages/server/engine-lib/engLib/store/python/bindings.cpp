@@ -509,7 +509,7 @@ static ParentBinding parentBinding(const py::object &parent) {
 }
 
 //-----------------------------------------------------------------------------
-// ONE DECLARATION OF THE INSTANCE API, FOR TWO CLASSES (R325)
+// ONE DECLARATION OF THE INSTANCE API, FOR TWO CLASSES
 //
 // IServiceFilterInstance (a pipe, an instance reached from one) and
 // IBoundInstance (a node's `self.instance`) carry the same members, declared
@@ -901,7 +901,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     engLib.PYBIND_FUNCTION(processArguments, [](py::object &argv) {
         // Call the working function. A pipeline task refuses to start
         // without the engine's metrics bound (pipe.global.cpp); other
-        // engine commands need none (R389)
+        // engine commands need none
         engine::python::executePythonArguments(argv);
     });
 
@@ -971,7 +971,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // fingerprint it is retiring on a release that follows a
         // configuration change; the other releases, and an older server,
         // name none, and then every slot of the control goes as before
-        // (R578)
+        //
         const Text fingerprint = globalKey.cast<std::string>();
 
         // The slot locks are taken with the GIL released, as the sweep
@@ -1772,7 +1772,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
         // A new binding. With a parent, it joins the request tree the
         // parent instance is serving; a tree is never named by its id from
         // Python, so a node joins only a tree it holds an instance of, and
-        // only while that instance's binding lasts (R325)
+        // only while that instance's binding lasts
         // The pipe comes back as a handle held to the new binding (R351): a
         // kept sub-pipe used after its putPipe() acts for no caller, as a
         // node's own handle does
@@ -1824,7 +1824,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // A LIFECYCLE CALLBACK IS NODE CODE TOO: it is called
                 // directly by the engine, with no chain mark, so asking
                 // InChain alone left endInstance and its kin outside the
-                // restriction (R577)
+                // restriction
                 if (!callerObject.is_none()
                     && (InChain::innermost() || LifecycleScope::inside()))
                     throw APERR(Ec::InvalidParam,
@@ -1915,7 +1915,7 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                 // serve another caller, whose binding this would end), or a
                 // raw pipe. Every refusal below is a RuntimeError, as a
                 // stale handle's is (BoundState::fail), so one except clause
-                // catches every put that is not the binding's own (R367)
+                // catches every put that is not the binding's own
                 static constexpr const char *putBackAlready =
                     "putPipe: this pipe was already put back; its slot may "
                     "be serving another call";

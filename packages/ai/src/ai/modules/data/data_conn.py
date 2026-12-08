@@ -1842,7 +1842,7 @@ class DataConn(DAPConn):
         # CHANGE, carrying the key it is retiring, so only slots built from
         # that configuration go; the releases for a control leaving the
         # registry and for a dropped hold send none, and so does an older
-        # server, which still means every slot of the control (R578). Anything
+        # server, which still means every slot of the control. Anything
         # that is not a non-empty string is treated as absent rather than
         # refused: a release must not fail over a key it did not need
         control_id = args.get('controlId')
