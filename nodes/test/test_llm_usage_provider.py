@@ -23,6 +23,7 @@ ollama): the usage is that provider's either way. Every other node's name
 is its own.
 """
 
+import ast
 import re
 from pathlib import Path
 
@@ -55,6 +56,42 @@ def _llm_nodes() -> list:
 _LLM_NODES = _llm_nodes()
 
 
+def _is_the_provider(node) -> bool:
+    """Whether an expression is self.config.node.provider."""
+    return ast.unparse(node) == 'self.config.node.provider'
+
+
+def _chat_gets_the_provider(iglobal: Path) -> bool:
+    """
+    Whether the IGlobal builds its Chat with the node's own provider name as the first argument.
+
+    The name may be passed as it is or through a local the IGlobal assigned it to
+    (provider = self.config.node.provider), so the check reads the code's
+    structure rather than its text.
+    """
+    tree = ast.parse(iglobal.read_text(encoding='utf-8'))
+    locals_of_provider = {
+        target.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign) and _is_the_provider(node.value)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'Chat'
+    ]
+    return bool(calls) and all(
+        call.args
+        and (
+            _is_the_provider(call.args[0])
+            or (isinstance(call.args[0], ast.Name) and call.args[0].id in locals_of_provider)
+        )
+        for call in calls
+    )
+
+
 def test_the_sweep_sees_every_llm_and_vision_node_including_the_openai_compatible_ones():
     names = {node_dir.name for node_dir, _protocols in _LLM_NODES}
     assert {'llm_openai', 'llm_anthropic', 'llm_vision_openai', 'llm_vision_gemini'} <= names
@@ -73,8 +110,7 @@ def test_each_llm_node_names_itself_on_its_usage_counters(node_dir, protocols):
         assert named != 'openai' or protocol in ('llm_openai', 'image_vision_openai'), (protocol, named)
 
     # The IGlobal builds its Chat with the node's own provider name
-    iglobal = (node_dir / 'IGlobal.py').read_text(encoding='utf-8')
-    assert 'Chat(self.config.node.provider' in iglobal, node_dir.name
+    assert _chat_gets_the_provider(node_dir / 'IGlobal.py'), node_dir.name
 
     # The Chat hands that name on to ChatBase, which keeps it as usage_provider
     chats = [
