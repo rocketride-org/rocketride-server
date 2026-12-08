@@ -363,10 +363,12 @@ def test_frames_mode_sorts_the_list_into_the_filter_chain():
         (1.5, 'fps=3/2'),
         (1 / 1500, 'fps=1/1500'),
         (1 / 3600, 'fps=1/3600'),
+        (1 / 1234.567, 'fps=1000/1234567'),
+        (1 / 2_592_000, 'fps=1/2592000'),
     ],
 )
 def test_interval_mode_hands_ffmpeg_the_exact_rate(fps, expected):
-    """A fractional interval is not rounded (#3858), and a long one keeps its rate: 3600 s is not fps=0."""
+    """A fractional interval is not rounded (#3858), and a long one keeps its rate: 30 days is not fps=0."""
     assert _vf(_extractor([], fps=fps)) == f'{expected},showinfo'
 
 
