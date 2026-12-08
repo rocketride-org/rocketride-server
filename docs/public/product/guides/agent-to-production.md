@@ -10,7 +10,7 @@ This guide follows a single agent from the first edit to a deployed, observable 
 
 The agent is the one from the [Upgrade page](/operate/upgrading#6-review-what-changed-with-rocketride-diff): a chat source, a RocketRide agent, an Anthropic model and in-run memory. Save it as `agent.pipe` first.
 
-The commands below were run against an engine in Docker (image `ghcr.io/rocketride-org/rocketride-engine`, engine 3.6.0.38) with Python SDK and CLI 1.6.0. The deploy steps ran against that self-hosted engine, not against RocketRide Cloud. The model key steps follow the 4.0 engine's connections and were not run.
+The outputs shown were recorded on engine 3.6 (image `ghcr.io/rocketride-org/rocketride-engine`, engine 3.6.0.38) in Docker, with Python SDK and CLI 1.6.0. The deploy steps ran against that self-hosted engine, not against RocketRide Cloud.
 
 ## 1. Build it in the IDE on a local engine
 
@@ -34,7 +34,7 @@ rocketride list
 rocketride stop --token <token>
 ```
 
-`validate` prints `agent.pipe: valid`. `start` prints `Pipeline started.` and a task token, and the run keeps going on the engine. `list` shows the active task with `Status: Chat ready - system is ready to accept questions`. If no connection is chosen for `llm_1`, the start is refused with `TASK_AUTH_REQUIRED` naming the node. See the [CLI reference](/connect/cli) for every command.
+The first `validate` reports that `llm_1` has no connection chosen, prints `agent.pipe: invalid` and exits 1. That is expected: it records what the pipeline needs. Choose the connection for `llm_1` in Settings > Agent Connections, and `validate` then prints `agent.pipe: valid`. `start` prints `Pipeline started.` and a task token, and the run keeps going on the engine. `list` shows the active task with `Status: Chat ready - system is ready to accept questions`. If no connection is chosen for `llm_1`, the start is refused with `TASK_AUTH_REQUIRED` naming the node. See the [CLI reference](/connect/cli) for every command.
 
 ## 3. Call it from code
 
@@ -79,7 +79,7 @@ claude mcp add --transport http rocketride-local http://localhost:5565/mcp \
 
 These values are for the Docker engine from step 1. The extension's Local engine starts on a new port in each VS Code window, so point MCP clients and deploy commands at the Docker engine. To use that engine from the extension, choose Direct Connect, set Host URL to `http://localhost:5565` and API Key to `rr_local`.
 
-When this guide was tested, the local engine's tools included `list_components`, `describe_component`, `resolve_config`, `validate_pipeline`, `describe_pipeline`, `run_pipeline`, `run_dropper_pipe`, `send_data`, `terminate`, the `store_*` tools, `save_template`, `load_template`, the `deploy_*` tools, `monitor`, `list_running_pipelines`, `log_chapters`, `log_read`, `log_traces`, `log_trace`, `scaffold_node` and `list_integrations`. [Use RocketRide with Claude Code](/guides/claude-code) shows a validated run.
+On engine 3.6, the local engine's tools included `list_components`, `describe_component`, `resolve_config`, `validate_pipeline`, `describe_pipeline`, `run_pipeline`, `run_dropper_pipe`, `send_data`, `terminate`, the `store_*` tools, `save_template`, `load_template`, the `deploy_*` tools, `monitor`, `list_running_pipelines`, `log_chapters`, `log_read`, `log_traces`, `log_trace`, `scaffold_node` and `list_integrations`. [Use RocketRide with Claude Code](/guides/claude-code) shows a validated run.
 
 ## 5. Review changes like code
 
@@ -96,9 +96,9 @@ export ROCKETRIDE_DEPLOY_URI=ws://localhost:5565
 export ROCKETRIDE_DEPLOY_APIKEY=rr_local
 ```
 
-Without them, `rocketride deploy add` stops with `No deployment target configured`. Deploying also needs a pipeline `name` in the file; without one it stops with `pipeline.name is required`. Add it at the top level of `agent.pipe`, for example `"name": "quick-agent"`. The `project_id` is already there: every run needs one.
+Without them, `rocketride deploy add` stops with `No deployment target configured`. The CLI names the pipeline from its top-level `name` field, or from the file name when there is none, so this file deploys as `agent`. The run below added `"name": "quick-agent"` at the top level of `agent.pipe`. The `project_id` is already there: every run needs one.
 
-On the Docker engine from step 1, deploy versions, their history and schedules live in `/home/rocketride/.rocketlib/store` inside the container. That command does not mount it, so they are lost when the container is replaced. Before the first deploy, add the store volume and set its owner as [Upgrade](/operate/upgrading#4-upgrade-the-engine) describes.
+On the Docker engine from step 1, deploy versions, their history and schedules live in the engine's file store inside the container. That command does not mount it, so they are lost when the container is replaced. Before the first deploy, add the store volume and set its owner as [Persistence](/operate/self-hosting/docker#persistence) describes.
 
 ```bash
 rocketride deploy add agent.pipe --comment "v1"
@@ -113,6 +113,8 @@ Published <project_id> v1 to team @me.
 <project_id>  v1  enabled  quick-agent
   Team: user~local
 ```
+
+This output and the history below were recorded on engine 3.6. On 4.0, `deploy add` also prints `Project: <project_id>`, the id the next commands take, and the team shows as `=user/<uid>` instead of `user~local`.
 
 Ship a change by adding a version and pointing the team at it. `--deploy-to @me` does both in one command:
 
@@ -191,7 +193,7 @@ The run shows as `cancelled` here because the script ended it with `terminate()`
 
 ## What to plan for
 
-- Each run executes in its own process. A run that crashes stops: it is not resumed from where it stopped, it is not retried for you, and there are no checkpoints. Start it again yourself, and design agents so a second run is safe.
+- Each pipeline runs in its own engine process, separate from other pipelines. Callers of the same pipeline share it. A run that crashes stops: it is not resumed from where it stopped, it is not retried for you, and there are no checkpoints. Start it again yourself, and design agents so a second run is safe.
 - Deploy history and rollback are by version: rolling back means publishing an earlier version.
 - Events and logs are for reading runs. A watcher you write must store anything it needs beyond the retention window.
 

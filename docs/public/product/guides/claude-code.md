@@ -32,7 +32,7 @@ claude mcp add --transport http rocketride-local http://localhost:5565/mcp \
   --header "Authorization: Bearer rr_local"
 ```
 
-`claude mcp list` shows the server as pending approval until you run `claude` once and approve it. After that Claude Code can call the engine's MCP tools. They include `list_components` and `describe_component` to look up nodes, `validate_pipeline` to check a pipeline, `run_pipeline` and `send_data` to run one, `monitor`, `log_read` and `log_traces` to read runs, and the `deploy_*` tools. For RocketRide Cloud use the hosted server instead; see [Connect a Client](/connect/mcp/http/connect).
+Claude Code can then call the engine's MCP tools. They include `list_components` and `describe_component` to look up nodes, `validate_pipeline` to check a pipeline, `run_pipeline` and `send_data` to run one, `monitor`, `log_read` and `log_traces` to read runs, and the `deploy_*` tools. For RocketRide Cloud use the hosted server instead; see [Connect a Client](/connect/mcp/http/connect).
 
 ## 3. Give Claude Code the docs
 
@@ -120,11 +120,11 @@ Claude Code can write and run this script for you. The same `agent.pipe` runs on
 | What it is | A pre-built agent harness that runs in infrastructure Anthropic manages. | An open source engine (MIT) you run in Docker, on your own hosts, or use as RocketRide Cloud. |
 | Models | Claude models. Anthropic's page lists only Claude models as supported. | Any provider that has an LLM node. The model is one node in the pipeline, so changing it is a config change. |
 | Agent loop and tools | Built in: bash, file operations, web search and fetch, MCP servers. Skills and MCP servers are part of the agent definition. | The RocketRide agent node, plus CrewAI, LangChain, LlamaIndex and Deep Agents agents as nodes, with tools you wire to them, including MCP tools. |
-| Where it runs | Anthropic's cloud sandbox, or sandboxes on your infrastructure. Anthropic also documents self-hosted sandboxes. | Your machine, your servers or RocketRide Cloud. The same `.pipe` file runs on all of them. |
-| Long-running and stateful work | Anthropic positions it for long-running and asynchronous work. Sessions are stateful, and transcripts persist until you delete them. | A run executes in its own process. A crashed run stops and is not resumed or retried for you; there are no checkpoints. Schedules exist for deployed pipelines. |
+| Where it runs | Anthropic's cloud sandbox, or sandboxes on your infrastructure. Anthropic also offers the whole service self-hosted, as self-hosted Managed Agents. | Your machine, your servers or RocketRide Cloud. The same `.pipe` file runs on all of them. |
+| Long-running and stateful work | Anthropic positions it for long-running and asynchronous work, with recurring runs on a cron schedule through scheduled deployments. Sessions are stateful, and transcripts persist until you delete them. | Each pipeline runs in its own engine process, separate from other pipelines. Callers of the same pipeline share it. A crashed run stops and is not resumed or retried for you; there are no checkpoints. Schedules exist for deployed pipelines. |
 | Data handling | Anthropic states it is not eligible for Zero Data Retention, except self-hosted Managed Agents under Legacy ZDR. | The engine runs where you put it. What leaves it is what your nodes send to model and tool providers. |
 
-When Managed Agents fits better: you want Claude only, you want Anthropic to run the sandbox, and your tasks are long-running, asynchronous sessions. When RocketRide fits better: you want to choose or mix models, run on your own hardware or in Cloud with the same file, put several agents and frameworks in one app, and read each run's log and trace from one place. They are not exclusive: a Claude Code session can use either.
+When Managed Agents fits better: you want Claude only, you want Anthropic's harness (run by Anthropic or self-hosted), and your tasks are long-running, asynchronous or scheduled sessions. When RocketRide fits better: you want to choose or mix models, run the same file on your machine, your servers or in Cloud, put several agents and frameworks in one app, and read each run's log and trace from one place. They are not exclusive: a Claude Code session can use either.
 
 ## Related
 
