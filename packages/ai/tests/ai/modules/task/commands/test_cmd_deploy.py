@@ -200,6 +200,28 @@ class TestPublish:
         account_stub.audit.assert_awaited()
 
     @pytest.mark.asyncio
+    async def test_publish_answers_what_the_conversion_said_under_validates_field(self, account_stub):
+        """A sealed block's notice reaches the publisher as `conversion`; the artifact row never carries it."""
+        notice = {'id': 'graph_1', 'message': 'Graph had sealed settings from an earlier version (token.token); ...'}
+        account_stub.deployments_publish = AsyncMock(
+            return_value={'version': 3, 'sha256': 'abc', 'conversion': [notice]}
+        )
+        conn = _make_conn(_account_info())
+
+        resp = await conn._deploy_add_pipe({}, {'pipeline': PIPE})
+
+        assert resp['body']['conversion'] == [notice]
+        assert resp['body']['artifact'] == {'version': 3, 'sha256': 'abc'}
+
+    @pytest.mark.asyncio
+    async def test_publish_with_nothing_to_say_answers_no_conversion(self, account_stub):
+        conn = _make_conn(_account_info())
+
+        resp = await conn._deploy_add_pipe({}, {'pipeline': PIPE})
+
+        assert 'conversion' not in resp['body']
+
+    @pytest.mark.asyncio
     async def test_publish_withdraws_stale_pending_reviews(self, account_stub):
         """Deploying supersedes pending reviews (plan S8): older versions still in 'submit' return to 'private'."""
         # v4 is a NEWER submission (another deploy landed and submitted while

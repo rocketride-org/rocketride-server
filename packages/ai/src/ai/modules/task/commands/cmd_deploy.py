@@ -853,6 +853,9 @@ class DeployCommands(_DeployBase):
             comment=str(args.get('comment') or ''),
             metadata=metadata,
         )
+        # What the conversion said on publish (a sealed block's settings the version is frozen
+        # without among it): answered to the publisher under validate's own field, never stored
+        conversion = entry.pop('conversion', None) if isinstance(entry, dict) else None
         # The content beside the artifact: the files the block declares and
         # the readme references, in their layout. The registry row was
         # allocated first because the version names the content paths; a
@@ -888,6 +891,8 @@ class DeployCommands(_DeployBase):
         # the caller always sees which organization the registry write
         # landed in — cross-org targeting goes through an org switch.
         body: Dict[str, Any] = {'artifact': entry, 'orgId': org_id, 'fullName': full_name}
+        if conversion:
+            body['conversion'] = conversion
         await self._notify_deploy_changed(org_id, '', project_id, 'add')
 
         # The version, its content, its state and its audit row are behind,
