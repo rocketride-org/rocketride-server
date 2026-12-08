@@ -137,6 +137,11 @@ interface Placed {
 	marker: string;
 	/** The key it sits under in the file now, as a refusal names it. */
 	where: string;
+	/**
+	 * Whether the file's text hides it now by itself (see `ownSpans`). One the file shows to the next run
+	 * anyway, hidden now only because this run hid it in another file, is not the write's to keep hidden.
+	 */
+	guarded: boolean;
 }
 
 /** One open object or array while JSON text is scanned. */
@@ -457,8 +462,8 @@ export class SecretMarkers {
 	 * Puts back the value of each marker, before a write. A marker goes back only into a file whose text
 	 * now would show it, so a key read from one file never lands in another, such as app source. A whole
 	 * file's content is also refused when a value would land where a read of that content would not hide
-	 * it: renaming `API_KEY=<marker>` to `NOTE=<marker>` would show a short key on the next read, since a
-	 * value this run hid is hidden wherever it appears only when it looks like a key (see KNOWN_MIN_CHARS).
+	 * it: renaming `API_KEY=<marker>` to `NOTE=<marker>` would show the key on a read in the next run,
+	 * which hides by the text alone (see `refuseShown`).
 	 * Whole content is the model's own text but for what its markers put back, so those values are the
 	 * only hidden ones it can carry; a check on the old values' text anywhere in it would refuse a guess
 	 * the model typed, and so tell it the guess was right.
@@ -507,10 +512,10 @@ export class SecretMarkers {
 		// Anchors never cut a marker (see `anchors`), so a value is either inside a match or clear of every one
 		const shift = (at: number): number => spans.reduce((moved, m) => (m.end <= at ? moved + out.length - (m.end - m.start) : moved), 0);
 		const kept: Placed[] = [];
-		for (const span of this.spans(path, text)) {
+		for (const span of this.ownSpans(path, text)) {
 			if (spans.some((m) => span.start < m.end && m.start < span.end)) continue;
 			const moved = shift(span.start);
-			kept.push({ start: span.start + moved, end: span.end + moved, marker: this.markerFor(text.slice(span.start, span.end)), where: whereOf(text, span) });
+			kept.push({ start: span.start + moved, end: span.end + moved, marker: this.markerFor(text.slice(span.start, span.end)), where: whereOf(text, span), guarded: true });
 		}
 		this.refuseShown(path, updated, [...landed, ...kept], refuse);
 		return updated;
@@ -523,11 +528,13 @@ export class SecretMarkers {
 	private place(text: string, path: string, current: string | null, refuse: (why: string) => Error): { out: string; placed: Placed[] } {
 		// step: each marker the file holds now, and the key it sits under there, for a refusal to name
 		const held = new Map<string, string>();
+		const guarded = new Set<string>();
 		if (current !== null) {
 			for (const span of this.spans(path, current)) {
 				const marker = this.markerFor(current.slice(span.start, span.end));
 				if (!held.has(marker)) held.set(marker, whereOf(current, span));
 			}
+			for (const span of this.ownSpans(path, current)) guarded.add(this.markerFor(current.slice(span.start, span.end)));
 		}
 		const placed: Placed[] = [];
 		let out = '';
@@ -539,7 +546,7 @@ export class SecretMarkers {
 			const where = held.get(marker);
 			if (where === undefined) throw refuse(`${marker} stands for a key from another file. A marker can only go back into a file that already holds its value. Write no key here: tell the user to add it as a connection in Agent Connections and choose it for the node that needs it.`);
 			out += text.slice(from, m.index);
-			placed.push({ start: out.length, end: out.length + value.length, marker, where });
+			placed.push({ start: out.length, end: out.length + value.length, marker, where, guarded: guarded.has(marker) });
 			out += value;
 			from = m.index + marker.length;
 		}
@@ -548,15 +555,19 @@ export class SecretMarkers {
 
 	/**
 	 * Refuses a write that leaves a hidden value where a read of the new text would show it, naming the
-	 * marker and the key it came from, never the value.
+	 * marker and the key it came from, never the value. Hidden means hidden by the new text itself (see
+	 * `ownSpans`): this run's memory of a value ends with the run, and the next run's read starts from the
+	 * text alone, so `password:` renamed to `user:` over `Tr0ub4dor&3` is refused though this run would
+	 * still hide the value.
 	 *
 	 * @param text - The file's new text, values in place.
 	 * @param placed - Where each value put back, or left in place by an edit, sits in `text`.
 	 */
 	private refuseShown(path: string, text: string, placed: Placed[], refuse: (why: string) => Error): void {
-		if (placed.length === 0) return;
-		const hidden = this.spans(path, text);
-		for (const p of placed) {
+		const checked = placed.filter((p) => p.guarded);
+		if (checked.length === 0) return;
+		const hidden = this.ownSpans(path, text);
+		for (const p of checked) {
 			if (hidden.some((span) => span.start <= p.start && p.end <= span.end)) continue;
 			throw refuse(`${p.marker} (${p.where}) would land on ${lineOf(text, p.start)} of ${path} where a read would not hide it, so its key would show. Keep the marker under a secret-named field, as the file holds it now. To keep the key somewhere else, tell the user to add it as a connection in Agent Connections and choose it for the node that needs it.`);
 		}
@@ -587,6 +598,16 @@ export class SecretMarkers {
 		const found = mergeSpans([...fields, ...shapes]);
 		for (const span of found) this.markerFor(text.slice(span.start, span.end));
 		return mergeSpans([...found, ...this.known(text)]);
+	}
+
+	/**
+	 * Where a read in a new run would hide a secret value in a file's text: its secret fields, what
+	 * `findSecrets` finds, and other copies of those values (see `spans`), but nothing this run remembers
+	 * from another file. A write keeps a value hidden only when the new text hides it here.
+	 * @returns The spans, in order, none overlapping.
+	 */
+	private ownSpans(path: string, text: string): Found[] {
+		return new SecretMarkers().spans(path, text);
 	}
 
 	/** Spans of every value this run already hid that looks like a key (see KNOWN_MIN_CHARS), in order. */
