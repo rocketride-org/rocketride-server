@@ -161,6 +161,14 @@ REASON_NONE = 'no credential of this type'
 REASON_NO_KEYRING = 'no keyring on this server'
 REASON_NEEDS_ACCESS = 'needs additional access'
 REASON_LISTS_NOTHING = 'chosen connection lists no target for a per-call scope'
+#: The one reason a refusal gives for a node whose ladder is not the person told's (another person's run, or a
+#: run no person is told of), whatever the ladder found: none chosen, none at all, a choice no longer usable, a
+#: connection for another value, or one that does not allow enough. Never in a validation (its ladder is always
+#: the validating person's own), so it has no code there
+REASON_UNAVAILABLE = 'no connection in this run'
+
+#: What a refusal says of such a node: the words ``credential.get`` answers a node with no usable connection with
+UNAVAILABLE_TEXT = 'the node has no connection of this type in this run'
 
 #: What a per-call node's requirement and its refusal's scopes hold in place of
 #: its targets: "any target its connection lists". It can never be a target
@@ -776,22 +784,36 @@ def _config_value(config: Mapping[str, Any], path: str) -> Any:
     return value
 
 
-def match_problem(node_id: str, decl: CredentialDecl, account: AccountRef, config: Mapping[str, Any]) -> Optional[str]:
+def match_problem(
+    node_id: str,
+    decl: CredentialDecl,
+    account: AccountRef,
+    config: Mapping[str, Any],
+    *,
+    shown: bool = True,
+) -> Optional[str]:
     """
     Why a node's chosen connection is not the one its config names (``matches``), or None.
 
     Each pair compares the connection's field with the node config's value at
-    its path; both are non-secret (a connection's shown field, a config
-    value of the person's own ``.pipe``), so the sentence names both. A side
-    that holds no text is not compared: the node refuses a missing value
-    itself, and a connection saved before its type had the field is the
-    type's to require.
+    its path. A side that holds no text is not compared: the node refuses a
+    missing value itself, and a connection saved before its type had the
+    field is the type's to require.
+
+    To a person who can view the connection (``shown``) the sentence names
+    both values and the connection: it is their own row, their home team's,
+    a team's they administer or the org's. To anyone else it names the
+    level that chose it alone, and nothing the row holds: not its name, not
+    its value. The config's own value is the person's own ``.pipe``, so it
+    is named either way. A user-level row no one may view has no such
+    sentence: its run's refusal gives :data:`UNAVAILABLE_TEXT` instead.
 
     Args:
         node_id: The node's id.
         decl: Its declaration.
         account: The connection the ladder chose for it.
         config: Its config as the ``.pipe`` stores it.
+        shown: The person told can view the connection.
 
     Returns:
         The refusal's sentence, or None when every pair agrees.
@@ -801,11 +823,21 @@ def match_problem(node_id: str, decl: CredentialDecl, account: AccountRef, confi
         held = _config_value(config, path)
         if not isinstance(wanted, str) or not wanted or not isinstance(held, str) or not held:
             continue
-        if held != wanted:
+        if held == wanted:
+            continue
+        if shown:
             return (
                 f'Node "{node_id}": its {path} is "{held}", but its {decl.type} connection "{account.name}" is for '
                 f'the {field_name} "{wanted}": choose a {decl.type} connection for "{held}", or set {path} to "{wanted}"'
             )
+        if account.scope not in _LEVEL_CHOOSER:
+            return f'Node "{node_id}": {UNAVAILABLE_TEXT}'
+        chooser, ask = _LEVEL_CHOOSER[account.scope]
+        label = _type_label(decl.type)
+        return (
+            f'Node "{node_id}": its {path} is "{held}", but the {label} connection {chooser} chose for it is for '
+            f'another {field_name}: {ask} to change it, or choose a {label} connection of your own for "{held}"'
+        )
     return None
 
 
@@ -1472,10 +1504,6 @@ _LEVEL_CHOOSER = {
     'org': ('your organization', 'ask an organization admin'),
 }
 
-#: What a refusal says of a connection chosen on another person's ladder, or one the person told may not
-#: see at the user level: no type, no level, nothing the row holds.
-ANOTHER_PERSONS = "the connection chosen for this run's person does not allow everything the node needs"
-
 
 @dataclass(frozen=True)
 class MissingDetail:
@@ -1486,8 +1514,6 @@ class MissingDetail:
         level: Whose row the node's connection is: ``user``, ``team`` or ``org``.
         shown: The person the refusal is told to can view that row (their credentials ``list`` shows it): the
             sentence then says what it lacks. Otherwise it names the level alone.
-        others: The ladder walked is another person's (a restart by someone other than the run's person): the
-            sentence names neither the level nor the type (:data:`ANOTHER_PERSONS`).
         tiers: What the row does not allow of the node's names (``read``, ``write``), for a shown row.
         targets: What the row does not list of the node's targets (a database), for a shown row.
         noun: What one of the node's targets is (``database``, ``collection``): its scope field's name in
@@ -1496,10 +1522,29 @@ class MissingDetail:
 
     level: str
     shown: bool = False
-    others: bool = False
     tiers: Tuple[str, ...] = ()
     targets: Tuple[str, ...] = ()
     noun: str = 'target'
+
+
+def unavailable(node_id: str, decl: 'CredentialDecl', scopes: NodeScopes) -> Dict[str, Any]:
+    """
+    The one entry a refusal gives for a node whose ladder is not the told person's own, whatever it found.
+
+    The same for none chosen, none at all, a choice no longer usable, a connection for another value and
+    one that does not allow enough, so no entry tells one from another: the node, its type, the reason
+    :data:`REASON_UNAVAILABLE` and everything the node needs, read from the ``.pipe``. No connection id,
+    level, name or value.
+
+    Args:
+        node_id: The node's id.
+        decl: Its declaration.
+        scopes: Its scopes.
+
+    Returns:
+        The entry.
+    """
+    return CredentialMissing(node_id, decl.type, REASON_UNAVAILABLE).asking(scopes)
 
 
 def target_noun(decl: 'CredentialDecl') -> str:
@@ -1523,7 +1568,7 @@ def target_noun(decl: 'CredentialDecl') -> str:
 
 
 def missing_detail(
-    decl: 'CredentialDecl', scopes: NodeScopes, beyond: Iterable[str], level: str, *, shown: bool, others: bool
+    decl: 'CredentialDecl', scopes: NodeScopes, beyond: Iterable[str], level: str, *, shown: bool
 ) -> MissingDetail:
     """
     The detail of one entry: what the row lacks split into tiers and targets, kept only for a shown row.
@@ -1534,17 +1579,14 @@ def missing_detail(
         beyond: What the row does not allow (:func:`needs_beyond`).
         level: Whose row it is.
         shown: The person told can view the row.
-        others: The ladder walked is another person's.
 
     Returns:
         The detail.
     """
-    shown = shown and not others
     missing = list(beyond) if shown else []
     return MissingDetail(
         level=level,
         shown=shown,
-        others=others,
         tiers=tuple(name for name in missing if name in scopes.names),
         targets=tuple(name for name in missing if name not in scopes.names),
         noun=target_noun(decl),
@@ -1564,9 +1606,10 @@ def _access_text(entry: Mapping[str, Any], detail: MissingDetail) -> str:
     """
     label = _type_label(entry['type'])
 
-    # Step 1: another person's ladder, or a person's own row the one told may not see: nothing of it
-    if detail.others or (not detail.shown and detail.level not in _LEVEL_CHOOSER):
-        return ANOTHER_PERSONS
+    # Step 1: a person's own row the one told may not see: nothing of it (a run gives the
+    # :func:`unavailable` entry instead; this keeps any other caller to the same words)
+    if not detail.shown and detail.level not in _LEVEL_CHOOSER:
+        return UNAVAILABLE_TEXT
 
     # Step 2: a team's or the org's row the one told may not see: its level only
     if not detail.shown:
@@ -1603,8 +1646,9 @@ def missing_text(entry: Mapping[str, Any], detail: Optional[MissingDetail] = Non
     machine-readable and stays as it is; the sentence says what to do for the two reasons a person fixes by
     choosing or creating a connection, naming the type by its label ("choose a Neo4J connection"), and, with a
     ``detail``, for a chosen connection that does not allow what the node needs: what it lacks when the person
-    told can view it, its level alone when they cannot, nothing of it on another person's ladder. It names no
-    place to do it: where connections live differs between the web app, VS Code and the desktop.
+    told can view it, its level alone when they cannot. :data:`REASON_UNAVAILABLE`, the one entry on another
+    person's ladder, reads :data:`UNAVAILABLE_TEXT`. It names no place to do it: where connections live differs
+    between the web app, VS Code and the desktop.
 
     Args:
         entry: A ``missing`` entry (:class:`CredentialMissing`).
@@ -1619,6 +1663,8 @@ def missing_text(entry: Mapping[str, Any], detail: Optional[MissingDetail] = Non
         reason = f'{REASON_NOT_CHOSEN}: choose a {_type_label(entry["type"])} connection'
     elif reason == REASON_NONE:
         reason = f'no {_type_label(entry["type"])} connection yet: create one'
+    elif reason == REASON_UNAVAILABLE:
+        reason = UNAVAILABLE_TEXT
     elif detail is not None and reason in (REASON_NEEDS_ACCESS, REASON_LISTS_NOTHING):
         reason = _access_text(entry, detail)
     return f'"{entry["node"]}" ({entry["type"]}: {reason})'
@@ -2388,9 +2434,9 @@ async def check_credentials(
         chosen: Dict[str, Any] = {'level': account.scope}
         if shown:
             chosen['connection'] = {'id': account.row_id, 'name': account.name}
-        # A connection other than the one the config names (``matches``, R344 A2): the start's
-        # own refusal, and the entry keeps the connection, so the person sees which one it is
-        mismatch = match_problem(node_id, decl, account, stored)
+        # A connection other than the one the config names (``matches``, R344 A2): the start's own
+        # refusal, which names the connection and its value only to a person who can view it
+        mismatch = match_problem(node_id, decl, account, stored, shown=shown)
         if mismatch is not None:
             found.append({'id': node_id, 'message': mismatch})
             looked[index] = {'status': 'unbound', **chosen, 'reason': 'connection_mismatch', 'message': mismatch}
@@ -2399,7 +2445,7 @@ async def check_credentials(
         # reason (the start's refusal), never "insufficient", since it has no targets to miss
         if ctype is not None and lists_no_target(ctype, account.scopes, scopes):
             entry = CredentialMissing(node_id, decl.type, REASON_LISTS_NOTHING, scopes=[PER_CALL_SCOPE]).entry
-            detail = missing_detail(decl, scopes, (), account.scope, shown=shown, others=False)
+            detail = missing_detail(decl, scopes, (), account.scope, shown=shown)
             message = f'The pipeline needs a credential for {missing_text(entry, detail)}'
             found.append({'id': node_id, 'message': message})
             looked[index] = {
@@ -2412,7 +2458,7 @@ async def check_credentials(
         beyond = needs_beyond(ctype, account.scopes, scopes) if ctype is not None else []
         if beyond:
             entry = CredentialMissing(node_id, decl.type, REASON_NEEDS_ACCESS, scopes=beyond).entry
-            detail = missing_detail(decl, scopes, beyond, account.scope, shown=shown, others=False)
+            detail = missing_detail(decl, scopes, beyond, account.scope, shown=shown)
             found.append(
                 {'id': node_id, 'message': f'The pipeline needs a credential for {missing_text(entry, detail)}'}
             )
@@ -2648,11 +2694,20 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
     ``told``, when their own credentials ``list`` shows its row
     (:func:`levels_seen`) and the ladder walked is their own. Then its entry
     carries ``credentialId`` and, in ``scopes``, what the row lacks, and its
-    sentence says so. To anyone else, and when no one is told, the entry
-    carries no ``credentialId`` and, in ``scopes``, the node's whole needs
-    from the ``.pipe``, never anything of the row; its sentence names the
-    level alone, or, on another person's ladder (a restart by someone other
-    than the run's person), nothing of the connection at all.
+    sentence says so (a connection for another value: both values and its
+    name). A team's or the org's row they cannot view (their dev team), or
+    on a run no one is told of, is named by its level alone: no
+    ``credentialId``, and in ``scopes`` the node's whole needs from the
+    ``.pipe``, never anything of the row.
+
+    On another person's ladder (a restart by someone other than the run's
+    person), every outcome is ONE entry (:func:`unavailable`): none chosen,
+    none at all, a choice no longer usable, a connection for another value,
+    and one that does not allow enough read the same, in the same
+    ``TASK_AUTH_REQUIRED``, so none tells whether that person holds or chose
+    a connection. A run no one is told of gives the same entry for the three
+    outcomes with no usable choice, and for a person's own row. A server
+    with no keyring says so to anyone.
 
     Args:
         control: The control, its env, config and caller set.
@@ -2676,8 +2731,10 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
     missing: List[Dict[str, Any]] = []
     # The sentence's detail of each entry that has one, by its place in missing
     details: Dict[int, MissingDetail] = {}
-    # The ladder walked is someone else's when the person told is not the run's person
+    # The ladder walked is someone else's when the person told is not the run's person; it is the
+    # told person's own only when someone is told and is that person
     others = told is not None and str(getattr(told, 'userId', '') or '') != str(control.userId or '')
+    own = told is not None and not others
     owners = {'user': control.userId, 'team': control.env_team, 'org': control.orgId}
     seen: Optional[FrozenSet[Tuple[str, str]]] = None
     needs: List[Dict[str, Any]] = []
@@ -2748,21 +2805,40 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
         publisher = ''
     await record_requirements(control.orgId, key, needs, control.userId, served_org=publisher)
 
+    async def shown_to_told(account: AccountRef) -> bool:
+        """Whether the person told can view the row: their own list's reach, read once, and never on another's ladder."""
+        nonlocal seen
+        if seen is None:
+            seen = await levels_seen(told) if own else frozenset()
+        return own and (account.scope, owners.get(account.scope) or '') in seen
+
     for node_id, decl, scopes, value, stored in resolved_nodes:
         # Step 6: the row the ladder gives the person for it, kept with its
         # scopes and value as one record; a node with none joins the
-        # refusal, saying what it needs
+        # refusal, saying what it needs. To anyone but the run's own person
+        # every outcome of the ladder is one entry (:func:`unavailable`), so
+        # none tells whether that ladder holds or chose a connection. A
+        # server with no keyring says so to anyone: it is no one's ladder
         try:
             account = await select_account(control, node_id, decl)
         except CredentialMissing as exc:
-            missing.append(exc.asking(scopes))
+            own_word = own or exc.entry.get('reason') == REASON_NO_KEYRING
+            missing.append(exc.asking(scopes) if own_word else unavailable(node_id, decl, scopes))
             continue
 
         # The connection is the one the node's config names (``matches``): a
         # node labelled for one account never runs on another's connection
-        # (R344 A2), refused naming both
-        problem = match_problem(node_id, decl, account, stored)
-        if problem is not None:
+        # (R344 A2). Refused naming both to a person who can view it; naming
+        # the level alone for a team's or the org's row they cannot (their dev
+        # team, or a run no one is told of); on another person's ladder, or a
+        # person's own row no one may view, it is the one entry and the run
+        # goes on to the next node
+        if match_problem(node_id, decl, account, stored) is not None:
+            shown = await shown_to_told(account)
+            if others or (not shown and account.scope not in _LEVEL_CHOOSER):
+                missing.append(unavailable(node_id, decl, scopes))
+                continue
+            problem = match_problem(node_id, decl, account, stored, shown=shown)
             raise TaskError(TaskError.INVALID_ARGUMENT, problem, field=node_id)
 
         # Every name and target it needs within what that connection allows
@@ -2775,18 +2851,19 @@ async def resolve_credentials(control: 'TaskControl', told: Any = None) -> None:
         nothing = lists_no_target(ctype, account.scopes, scopes)
         beyond = [] if nothing else needs_beyond(ctype, account.scopes, scopes)
         if nothing or beyond:
-            # Whether the person told can view the row: their own list's reach, read once
-            if seen is None:
-                seen = frozenset() if others else await levels_seen(told)
-            shown = not others and (account.scope, owners.get(account.scope) or '') in seen
+            shown = await shown_to_told(account)
+            if others or (not shown and account.scope not in _LEVEL_CHOOSER):
+                # Another person's ladder, or a person's own row no one may view: the one entry
+                missing.append(unavailable(node_id, decl, scopes))
+                continue
             reason = REASON_LISTS_NOTHING if nothing else REASON_NEEDS_ACCESS
             if shown:
                 lacks = [PER_CALL_SCOPE] if nothing else beyond
                 entry = CredentialMissing(node_id, decl.type, reason, scopes=lacks, credential_id=account.row_id).entry
             else:
-                # Reduced: no connection, and the node's whole needs from the .pipe, nothing of the row
+                # The level alone: no connection, and the node's whole needs from the .pipe, nothing of the row
                 entry = CredentialMissing(node_id, decl.type, reason).asking(scopes)
-            details[len(missing)] = missing_detail(decl, scopes, beyond, account.scope, shown=shown, others=others)
+            details[len(missing)] = missing_detail(decl, scopes, beyond, account.scope, shown=shown)
             missing.append(entry)
             continue
         credentials[node_id] = NodeCredential(account, scopes, value)
