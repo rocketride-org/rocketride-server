@@ -38,8 +38,9 @@ of a hosted engine runs a tenant's pipeline code,
 so its environment never carries those values (task_engine
 ``_passing_subprocess_env``): ``TaskEngine._build_subprocess_env`` makes a
 fresh, empty folder for the launch instead (``make_task_home``) and points the
-home names at it (``task_home_env``), and the launch's end removes it
-(``remove_task_home``, from ``TaskEngine._terminated``).
+home names at it (``task_home_env``), and the launch's end removes it, best
+effort (``remove_task_home``, from ``TaskEngine._terminated``: a failure is
+logged and the folder left for a later server start's sweep).
 
 The folder sits beside the launch's task file, under the system temp folder
 the server already writes each task file to (``launcher.subprocess.write_task_file``),
@@ -127,8 +128,10 @@ _TASK_HOME_WINDOWS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
 #: home. Downloaded models, not credentials: the launch keeps each where it is today, under the OPERATOR's home,
 #: so launches in one container share what any of them downloaded. Each default, as its library derives it:
 #:
-#: - ``EASYOCR_MODULE_PATH``: ``~/.EasyOCR`` (easyocr/config.py; its generic fallback name, MODULE_PATH, does
-#:   not pass: EASYOCR_MODULE_PATH, always set, comes first)
+#: - ``EASYOCR_MODULE_PATH``: ``~/.EasyOCR`` (easyocr/config.py, which reads EASYOCR_MODULE_PATH, then its
+#:   generic fallback name MODULE_PATH, then that default). MODULE_PATH passes only by the operator's opt-in;
+#:   when it is passed and EASYOCR_MODULE_PATH is not set, EASYOCR_MODULE_PATH takes its value, so the folder
+#:   the operator chose is the one the task reads, not the default
 #: - ``DOCTR_CACHE_DIR``: ``~/.cache/doctr`` (doctr/utils/data.py; not XDG_CACHE_HOME)
 #: - ``NLTK_DATA``: ``~/nltk_data``; on Windows ``~\nltk_data`` when that folder exists, else
 #:   ``%APPDATA%\nltk_data``. nltk.data.path lists NLTK_DATA, then ``~/nltk_data``, then folders under sys.prefix,
@@ -367,8 +370,29 @@ def _make_cache_folder(path: str) -> None:
         warning(f'The model cache {path} could not be made ({type(error).__name__}: {error}); its library will skip it')
 
 
+def _passed_value(passed: Mapping[str, str], name: str) -> str:
+    """
+    A variable's value in what the task's filter passed, the name matched case-insensitively as the filter matches it.
+
+    Args:
+        passed: What the filter passed, names as spelled.
+        name: The name, upper-case.
+
+    Returns:
+        Its value, or ``''`` when it did not pass.
+    """
+    for key, value in passed.items():
+        if key.upper() == name:
+            return value
+    return ''
+
+
 def model_cache_env(
-    environ: Optional[Mapping[str, str]] = None, *, windows: Optional[bool] = None, macos: Optional[bool] = None
+    environ: Optional[Mapping[str, str]] = None,
+    *,
+    passed: Optional[Mapping[str, str]] = None,
+    windows: Optional[bool] = None,
+    macos: Optional[bool] = None,
 ) -> Dict[str, str]:
     """
     The model-cache variables a hosted launch gets set, so each cache stays where it is today.
@@ -382,13 +406,17 @@ def model_cache_env(
     otherwise read as the launch's. A variable unset or set empty is returned
     set to its library's default under the operator's home
     (``model_cache_defaults``), so the task reads and fills the folder it did
-    before its launch had a home of its own, never the launch's fresh one. Of
-    those defaults only NLTK_DATA's folder is made here (nltk skips a search
-    folder that does not exist; the other libraries make their own), best
-    effort.
+    before its launch had a home of its own, never the launch's fresh one.
+    One exception: EASYOCR_MODULE_PATH unset or empty, while the filter
+    passed a non-empty MODULE_PATH (EasyOCR's fallback name, passed only by
+    the operator's opt-in), is returned set to MODULE_PATH's value as given,
+    so EasyOCR keeps the folder the operator chose. Of the defaults only
+    NLTK_DATA's folder is made here (nltk skips a search folder that does not
+    exist; the other libraries make their own), best effort.
 
     Args:
         environ: The server's environment (default: this process's).
+        passed: What the task's filter passed (``filter_subprocess_env``), read for MODULE_PATH; None for nothing.
         windows: Derive the defaults as on Windows; None for this process's platform.
         macos: Derive the defaults as on macOS; None for this process's platform.
 
@@ -405,6 +433,10 @@ def model_cache_env(
             env[name] = folder
         elif name in _EXPANDS_TILDE and value.startswith('~'):
             env[name] = _expand_operator_tilde(value, home, windows=windows)
+    # EasyOCR reads EASYOCR_MODULE_PATH before MODULE_PATH, so a default there would hide the opted-in folder
+    module_path = _passed_value(passed or {}, 'MODULE_PATH')
+    if module_path and 'EASYOCR_MODULE_PATH' in env:
+        env['EASYOCR_MODULE_PATH'] = module_path
     if 'NLTK_DATA' in env:
         _make_cache_folder(env['NLTK_DATA'])
     return env

@@ -92,6 +92,15 @@ class BaseStoreTest:
         assert content == data
 
     @pytest.mark.asyncio
+    async def test_write_bytes_round_trips_every_byte_value(self, store):
+        """What a backend's own write_bytes stores, its own read_bytes returns byte-identical: every value 0x00-0xFF."""
+        payload = bytes(range(256)) * 2
+
+        await store.write_bytes('bytes/every-value.bin', payload)
+
+        assert await store.read_bytes('bytes/every-value.bin') == payload
+
+    @pytest.mark.asyncio
     async def test_overwrite_existing_file(self, store):
         """Test overwriting an existing file."""
         filename = 'overwrite.txt'

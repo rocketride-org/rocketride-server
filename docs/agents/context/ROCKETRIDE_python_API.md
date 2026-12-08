@@ -427,7 +427,7 @@ result = await client.submit(filepath='docBrain.pipe', data=b'...')
 
 ### `async terminate(token: str) -> None`
 
-Terminate a running pipeline. `token` is the control id; the control is removed at once and its id is dead afterwards. Termination is graceful (in-flight items finish) and final — start a new pipeline for further processing.
+Terminate a running pipeline. `token` is the control id; the control is removed at once and its id is dead afterwards. Termination is immediate and final. When no other control holds the pipeline's engine, the server stops the engine at once: it signals the engine process to stop and kills it if it has not exited within 5 seconds. Nothing waits for items in flight, and an object still open on the control (an upload, for example) can no longer be written or closed. When other controls hold the same engine, only this control goes and the engine keeps serving them. Start a new pipeline for further processing.
 
 ### `async restart(*, project_id: str, source: str, pipeline: PipelineConfig, token: Optional[str] = None, team_id: str = '', env: Dict[str, str] = None) -> None`
 
@@ -443,7 +443,7 @@ await client.send(token, 'next request')  # the same id; this request starts the
 
 ### `async get_task_status(token: str) -> TASK_STATUS`
 
-Get the current status of a running pipeline. `token` is the control id. Returns a dict with `state` (`'starting'`, `'running'`, `'waiting'`, `'completed'`, `'failed'`, `'terminated'`) and `controlId`, plus progress, error, timing, and performance fields when available.
+Get the current status of a running pipeline. `token` is the control id. Returns a dict with `state` and `controlId`, plus progress, error, timing, and performance fields when available. `state` is an int, a `TASK_STATE` value (`from rocketride import TASK_STATE`): `0` NONE, `1` STARTING, `2` INITIALIZING, `3` RUNNING, `4` STOPPING, `5` COMPLETED, `6` CANCELLED. A run ends in COMPLETED when its engine exits cleanly, and in CANCELLED when it is stopped or fails (`exitCode`, `exitMessage` and `status` say which). Compare with the enum's value (`status['state'] == TASK_STATE.RUNNING.value`), or read `completed`, which turns true once the run ends.
 
 A control a `restart()` moved off its engine reads stopped until its next request: `state` CANCELLED, `completed` true, `status` `'Stopped'`, `engine.availability` `'stopped'`, and `awaitingRequestAfterRestart: True`, which tells it apart from a run that ended. The field is absent from every other status, so read it with `status.get('awaitingRequestAfterRestart')`; the `TASK_STATUS` model defaults it to `None` and leaves it out of `model_dump()` while it is `None`. The same body reaches `summary` monitors as an `apaevt_status_update` when the restart moves the control.
 
@@ -1357,7 +1357,7 @@ pipeline = {
 
 ### Task Status
 
-`{'state': str, 'progress': dict, 'error': str, ...}` — `state` is `'starting'`, `'running'`, `'waiting'`, `'completed'`, `'failed'`, or `'terminated'`; plus timing/performance fields. `awaitingRequestAfterRestart` (`True`) appears only on a control a restart moved off its engine, which reads stopped until its next request starts or joins the engine of its new pipeline.
+`{'state': int, 'completed': bool, 'status': str, 'errors': list, ...}` — `state` is a `TASK_STATE` value: `0` NONE, `1` STARTING, `2` INITIALIZING, `3` RUNNING, `4` STOPPING, `5` COMPLETED, `6` CANCELLED; plus timing/performance fields. `awaitingRequestAfterRestart` (`True`) appears only on a control a restart moved off its engine, which reads stopped until its next request starts or joins the engine of its new pipeline.
 
 ### List Envelope
 

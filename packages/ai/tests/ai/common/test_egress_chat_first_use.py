@@ -20,6 +20,7 @@ pattern runs, and runs in linear time; every chat's failure warning
 (``ChatBase._with_retries``) goes through it too.
 """
 
+import types
 import re
 import time
 
@@ -501,3 +502,137 @@ def test_every_chats_failure_warning_carries_the_sanitized_message(monkeypatch):
         f'Chat failed for model={chat.call.model} (RuntimeError): '
         'Error code: 401 - Incorrect API key provided: <redacted>. See <url>.'
     ]
+
+
+# =============================================================================
+# A provider's refusal of the key is not a transient error
+# =============================================================================
+
+
+#: What a provider really answers when the key is wrong: the status, and its own name in the body.
+_REFUSED_KEY = (
+    "Error code: 401 - {'error': {'message': 'Incorrect API key provided: sk-***. "
+    "You can find your API key at https://platform.openai.com/account/api-keys', "
+    "'type': 'invalid_request_error', 'code': 'invalid_api_key'}}"
+)
+
+
+def _chat():
+    """A ChatBase with no provider behind it; only its error judgement is under test."""
+    from ai.common.chat import ChatBase
+
+    return ChatBase('test', {'model': 'test-model', 'modelOutputTokens': 4096}, {})
+
+
+def test_a_refusal_of_the_key_is_not_retryable_though_it_names_the_provider():
+    """The status decides, not the provider's name appearing in the message.
+
+    A refusal names the provider, and the provider's name was a retryable word, so the refusal
+    read as transient and the call was retried.
+    """
+    chat = _chat()
+
+    assert chat.is_retryable_error(Exception(_REFUSED_KEY)) is False
+    # The same for the other refusals that re-send a credential
+    assert chat.is_retryable_error(Exception('403 Forbidden: permission denied for this model')) is False
+    assert chat.is_retryable_error(Exception('openai.AuthenticationError: invalid api key')) is False
+
+
+def test_a_transient_error_is_still_retryable():
+    """The control: the judgement still says yes to what it should, so the test above means something."""
+    chat = _chat()
+
+    assert chat.is_retryable_error(Exception('Connection reset by peer')) is True
+    assert chat.is_retryable_error(Exception('429 Too Many Requests')) is True
+    assert chat.is_retryable_error(Exception('503 Service Unavailable - model overloaded')) is True
+
+
+def test_a_rejected_key_is_sent_once_and_not_once_per_attempt():
+    """What the defect cost: the retry loop sent a key the provider had already refused, six times."""
+    chat = _chat()
+    sent = []
+
+    def call():
+        sent.append('attempt')
+        raise Exception(_REFUSED_KEY)
+
+    with pytest.raises(Exception, match='Incorrect API key'):
+        chat._with_retries(call)
+
+    assert sent == ['attempt'], f'the refused key was sent {len(sent)} times'
+
+
+def test_a_transient_failure_is_still_attempted_more_than_once(monkeypatch):
+    """The control for the count: a retryable error still gets its retries.
+
+    The backoff is patched out, not shortened. The real loop waits 1, 2, 4 then 8 seconds between
+    its attempts, which added fifteen seconds to every run of this file and bought nothing: what
+    is asserted is the number of attempts, not the time between them. The classifier, the loop
+    and the attempt count are all the real ones; only the waiting is skipped, and the delays it
+    was asked for are recorded so the backoff itself is still observable.
+    """
+    from ai.common import chat as chat_module
+    from ai.constants import CONST_CHAT_MAX_RETRIES
+
+    waited: list = []
+    monkeypatch.setattr(chat_module.time, 'sleep', waited.append)
+
+    chat = _chat()
+    sent = []
+
+    def call():
+        sent.append('attempt')
+        raise Exception('Connection reset by peer')
+
+    with pytest.raises(Exception, match='Connection reset'):
+        chat._with_retries(call)
+
+    assert len(sent) == CONST_CHAT_MAX_RETRIES, f'a transient error was attempted {len(sent)} times'
+    # The backoff still grew between attempts, which the skipped sleeps would otherwise hide
+    assert waited == sorted(waited) and len(waited) == CONST_CHAT_MAX_RETRIES - 1, waited
+
+
+def test_digits_that_merely_contain_401_or_403_are_still_retryable():
+    """A status is matched as a status, never as digits sitting inside another number.
+
+    The first version of this check read '401' and '403' as substrings of the message, which made
+    every one of these non-retryable -- a transient failure that had been retried before, and
+    would no longer be. The verdict has to come from a status in a status position, or from the
+    exception's own status attribute, not from four characters appearing anywhere in the text.
+    """
+    chat = _chat()
+
+    assert chat.is_retryable_error(Exception('Connection reset by peer on port 4010')) is True
+    assert chat.is_retryable_error(Exception('Request timed out after 4031 ms')) is True
+    assert chat.is_retryable_error(Exception('503 Service Unavailable (request id req_401abc)')) is True
+    assert chat.is_retryable_error(Exception('502 Bad Gateway from upstream 10.4.0.3 after 4030 ms')) is True
+
+
+def test_a_status_in_a_status_position_is_a_refusal():
+    """The spellings a provider actually uses, each as a whole number after a status word."""
+    chat = _chat()
+
+    for message in ('Error code: 401 - bad key', 'status 403', 'HTTP 401 returned', 'status code: 403'):
+        assert chat.is_retryable_error(Exception(message)) is False, message
+
+
+def test_the_exceptions_own_status_decides_when_it_carries_one():
+    """An SDK error object says 401 in a field; the text need not say it at all."""
+    chat = _chat()
+
+    class _WithStatus(Exception):
+        status_code = 401
+
+    class _WithResponse(Exception):
+        def __init__(self):
+            super().__init__('the provider refused')
+            self.response = types.SimpleNamespace(status_code=403)
+
+    assert chat.is_retryable_error(_WithStatus('refused')) is False
+    assert chat.is_retryable_error(_WithResponse()) is False
+
+    # The control: the same shapes with a transient status are still retried
+    class _Transient(Exception):
+        status_code = 503
+
+    assert chat.is_retryable_error(_Transient('overloaded')) is True
