@@ -65,31 +65,39 @@ def _chat_gets_the_provider(iglobal: Path) -> bool:
     """
     Whether the IGlobal builds its Chat with the node's own provider name as the first argument.
 
-    The name may be passed as it is or through a local the IGlobal assigned it to
-    (provider = self.config.node.provider), so the check reads the code's
-    structure rather than its text.
+    The name may be passed as it is or through a local of the same function that
+    is only ever assigned that name (provider = self.config.node.provider), so
+    the check reads the code's structure rather than its text; a local assigned
+    anything else anywhere in the function does not count.
     """
     tree = ast.parse(iglobal.read_text(encoding='utf-8'))
-    locals_of_provider = {
-        target.id
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Assign) and _is_the_provider(node.value)
-        for target in node.targets
-        if isinstance(target, ast.Name)
-    }
-    calls = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'Chat'
-    ]
-    return bool(calls) and all(
-        call.args
-        and (
-            _is_the_provider(call.args[0])
-            or (isinstance(call.args[0], ast.Name) and call.args[0].id in locals_of_provider)
-        )
-        for call in calls
-    )
+    calls = 0
+    for function in (node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        # Each local's assignments in this function: a name counts only if every one is the provider
+        assigned: dict = {}
+        for node in ast.walk(function):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        assigned.setdefault(target.id, []).append(_is_the_provider(node.value))
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and isinstance(node.target, ast.Name):
+                assigned.setdefault(node.target.id, []).append(
+                    isinstance(node, ast.AnnAssign) and node.value is not None and _is_the_provider(node.value)
+                )
+            elif isinstance(node, (ast.For, ast.AsyncFor, ast.NamedExpr, ast.withitem)):
+                bound = node.optional_vars if isinstance(node, ast.withitem) else node.target
+                for target in ast.walk(bound) if bound is not None else ():
+                    if isinstance(target, ast.Name):
+                        assigned.setdefault(target.id, []).append(False)
+        aliases = {name for name, values in assigned.items() if values and all(values)}
+        for call in (node for node in ast.walk(function) if isinstance(node, ast.Call)):
+            if not (isinstance(call.func, ast.Name) and call.func.id == 'Chat'):
+                continue
+            calls += 1
+            first = call.args[0] if call.args else None
+            if first is None or not (_is_the_provider(first) or (isinstance(first, ast.Name) and first.id in aliases)):
+                return False
+    return calls > 0
 
 
 def test_the_sweep_sees_every_llm_and_vision_node_including_the_openai_compatible_ones():
