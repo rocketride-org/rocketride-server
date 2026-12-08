@@ -1169,8 +1169,13 @@ def _save_warnings(ctype: Optional[CredentialType], fields: Mapping[str, Any]) -
     if ctype is None or not {CUSTOM_ENDPOINT_FIELD, REGION_FIELD} <= set(ctype.fields):
         return []
     endpoint, region = fields.get(CUSTOM_ENDPOINT_FIELD), fields.get(REGION_FIELD)
-    if not endpoint or region in (None, '', ctype.defaults.get(REGION_FIELD)):
+    # Judged as the node reads them: an endpoint of spaces alone is none (the node strips it and uses the
+    # region), and a region equal to the form's default after trimming was not chosen
+    if not isinstance(endpoint, str) or not endpoint.strip():
         return []
+    if not isinstance(region, str) or region.strip() in ('', ctype.defaults.get(REGION_FIELD)):
+        return []
+    region = region.strip()
     return [
         f'The custom endpoint is used and the region "{region}" is not: requests go to the custom endpoint. '
         'Clear the custom endpoint to use the region.'

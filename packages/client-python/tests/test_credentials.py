@@ -157,6 +157,10 @@ async def test_create_sends_fields_and_secret_fields_apart_and_returns_the_summa
 @pytest.mark.asyncio
 async def test_a_save_answer_carries_its_warnings_unchanged():
     """A create or update the server saved with warnings hands them back as the server words them."""
+    from rocketride.types.credentials import CredentialSummary
+
+    # The member is declared, optional, on the summary both answers share (without it this fails)
+    assert 'warnings' in CredentialSummary.__optional_keys__ and 'warnings' in CredentialRecord.__optional_keys__
     warnings = ['The custom endpoint is used and the region "eu" is not: requests go to the custom endpoint.']
     created = await CredentialsApi(FakeClient({**SUMMARY, 'warnings': warnings})).create(
         type='llamaparse', scope='user', name='parse-eu', fields={'region': 'eu'}, secret_fields={'apikey': 'k'}

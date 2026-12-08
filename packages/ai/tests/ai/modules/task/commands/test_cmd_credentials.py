@@ -2236,6 +2236,36 @@ async def test_an_update_warns_from_the_fields_the_save_leaves(keyring, monkeypa
     assert 'warnings' not in body and keyring.rows['regional-1'].fields['region'] == 'eu'
 
 
+@pytest.mark.asyncio
+async def test_an_update_back_to_the_default_region_beside_an_endpoint_warns_of_nothing(keyring, monkeypatch):
+    """The default region was not chosen: an endpoint beside it says nothing, after an update as after a create."""
+    _regional_type(monkeypatch)
+    _held(keyring, 'regional-1', 'regional', {'region': 'eu', 'customEndpoint': _ENDPOINT})
+    keyring.secrets['regional-1'] = json.dumps({'apikey': APIKEY})
+
+    to_default = {'region': 'na', 'customEndpoint': _ENDPOINT}
+    stating = {name: value for name, value in to_default.items() if name in _sending('regional')}
+    body = await _call(
+        _conn(),
+        'update',
+        credentialId='regional-1',
+        fields=to_default,
+        secretFields={'apikey': ROTATED},
+        destination=stating,
+    )
+    assert 'warnings' not in body and keyring.rows['regional-1'].fields['region'] == 'na'
+
+
+def test_an_endpoint_or_region_of_spaces_alone_is_judged_as_the_node_reads_it(monkeypatch):
+    """The node strips the endpoint: one of spaces is none, so the region is used and nothing is said."""
+    _regional_type(monkeypatch)
+    ctype = cmd_credentials.credential_types().get('regional')
+    assert cmd_credentials._save_warnings(ctype, {'region': 'eu', 'customEndpoint': '   '}) == []
+    assert cmd_credentials._save_warnings(ctype, {'region': ' na ', 'customEndpoint': _ENDPOINT}) == []
+    # The region named in the words is the one the node would have used, without its spaces
+    assert cmd_credentials._save_warnings(ctype, {'region': ' eu ', 'customEndpoint': _ENDPOINT}) == [_NOT_USED]
+
+
 def test_a_type_without_both_fields_warns_of_nothing():
     """S3's region is its own (it signs for it); a type with no custom endpoint has nothing its region yields to."""
     from ....egress.types_fixture import BEARER, field, kind

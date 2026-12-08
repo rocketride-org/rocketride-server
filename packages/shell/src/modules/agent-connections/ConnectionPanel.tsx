@@ -320,8 +320,9 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 	 * @param submitted - The fields' config, validated by the form.
 	 */
 	const persist = async (submitted: IConfigTree): Promise<void> => {
-		// The name by the keyring's rule; no new sign-in connection; nothing twice
-		if (credentialNameProblem(name) !== null || busy || needsSignIn) return;
+		// The name by the keyring's rule; no new sign-in connection; nothing twice, and nothing once the
+		// connection is added and shown with its warnings (its fields are locked, and Done hands it on)
+		if (credentialNameProblem(name) !== null || busy || needsSignIn || added) return;
 		// Every bucket is "*", whatever the form (which no longer draws the list) hands back
 		const values = scopeChoice === 'every' ? withScopeChoice(submitted, 'every', []) : submitted;
 		setBusy('saving');
@@ -391,7 +392,9 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 		setTested(null);
 		const against = { config, baseline };
 		try {
-			const target: ConnectionTestTarget = current ? { connectionId: current.id } : { input: buildConnectionCreate(type.type, level, name, fields ?? [], config) };
+			// The saved connection: the one open for editing, or the one just added and shown with its warnings
+			const saved = current ?? added;
+			const target: ConnectionTestTarget = saved ? { connectionId: saved.id } : { input: buildConnectionCreate(type.type, level, name, fields ?? [], config) };
 			setTested({ result: await actions.test(target), ...against });
 		} catch (caught) {
 			// A test that could not run reads as a failed one, in the same words
@@ -453,7 +456,8 @@ export function ConnectionPanel({ type: givenType, services, level, connection, 
 
 	/** Closes a panel whose connection was just added with warnings: the opener takes it, as an add without them does. */
 	const handleDone = (): void => {
-		if (added) onCreated?.(added);
+		if (added && onCreated) onCreated(added);
+		else onClose();
 	};
 
 	// --- Footer: [Delete] left · [Save]/[Add connection] on change · [Cancel]; [Done] alone once added with warnings ---
