@@ -11,6 +11,7 @@ Tests cover:
 
 import asyncio
 import configparser
+import ctypes
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 
@@ -26,7 +28,13 @@ import pytest
 
 from ai.account.file_store import FileStore
 from ai.account.models import RequestContext
-from ai.account.store import STORE_MAX_RETRY_ATTEMPTS, Store, StorageError, StorageNotFoundError
+from ai.account.store import (
+    STORE_MAX_RETRY_ATTEMPTS,
+    Store,
+    StorageError,
+    StorageNotFoundError,
+    VersionMismatchError,
+)
 from ai.account.store_providers.azure import AzureBlobStore
 from ai.account.store_providers.filesystem import FilesystemStore
 from ai.account.store_providers.filesystem.filesystem import _os_path
@@ -904,6 +912,50 @@ class TestFilesystemStore(BaseStoreTest):
         await started.write_object('runs/catalog.json', b'{}')
         assert await started.read_bytes('runs/catalog.json') == b'{}'
 
+    @pytest.mark.parametrize('link', ['junction', 'symlink'])
+    @pytest.mark.asyncio
+    async def test_the_start_up_sweep_never_follows_a_link_out_of_the_root(self, temp_dir, link):
+        """A junction or symlink inside the root naming a folder outside it is not descended: an old temporary beyond it stays."""
+        from ai.account.store_providers.filesystem import filesystem
+
+        stale_age = filesystem._STALE_TEMPORARY_SECONDS * 2
+        outside = Path(tempfile.mkdtemp())
+        linked = Path(temp_dir) / 'elsewhere'
+        try:
+            beyond = outside / '.rr-create-beyond01.new'
+            beyond.write_bytes(b'not the store content')
+            self._age(beyond, stale_age)
+            inside = Path(temp_dir) / 'runs' / '.rr-create-stale001.new'
+            inside.parent.mkdir()
+            inside.write_bytes(b'content')
+            self._age(inside, stale_age)
+
+            # The link: a junction needs no privilege on Windows; a symlink may need one there
+            if link == 'junction':
+                if sys.platform != 'win32':
+                    pytest.skip('a directory junction is a Windows link')
+                import _winapi
+
+                _winapi.CreateJunction(str(outside), str(linked))
+            else:
+                try:
+                    os.symlink(outside, linked, target_is_directory=True)
+                except (OSError, NotImplementedError) as e:
+                    pytest.skip(f'cannot create a directory symlink here: {e}')
+
+            self._started(temp_dir)
+
+            assert not inside.exists(), 'the sweep ran over the root itself'
+            assert beyond.exists(), 'a temporary outside the root, reached through a link, is never removed'
+        finally:
+            # The link goes first (never its target's content), then the folder outside
+            if os.path.lexists(linked):
+                try:
+                    os.unlink(linked)
+                except OSError:
+                    os.rmdir(linked)
+            shutil.rmtree(outside, ignore_errors=True)
+
     # ---- write_file and write_file_atomic replace the file whole (R461) -----
 
     @pytest.mark.parametrize('how', ['write_file', 'write_file_atomic'])
@@ -924,6 +976,85 @@ class TestFilesystemStore(BaseStoreTest):
 
         assert await store.read_file('doc/catalog.json') == '{"v": 1, "the": "old content"}'
         assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+
+    @pytest.mark.asyncio
+    async def test_write_file_atomic_past_a_reader_that_holds_the_file_writes_in_place_at_a_new_version(
+        self, store, temp_dir, monkeypatch
+    ):
+        """Every replace refused, as a Windows reader that does not share delete refuses it: the write still lands, in place, at a version past the old one."""
+        from ai.account.store_providers.filesystem import filesystem
+
+        version = await store.write_file_atomic('doc/catalog.json', 'the old content')
+
+        def held_open(source, destination):
+            raise PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+        monkeypatch.setattr(filesystem, '_REPLACE_RETRIES', 1)
+        monkeypatch.setattr(filesystem, '_REPLACE_RETRY_SECONDS', 0)
+        monkeypatch.setattr(filesystem, '_A_READER_REFUSES_A_REPLACE', True)
+        monkeypatch.setattr(filesystem, '_replace_past_readers_sharing_delete', lambda *args: False)
+        monkeypatch.setattr(os, 'replace', held_open)
+        copies = self._spy_copies(monkeypatch)
+        new_version = await store.write_file_atomic('doc/catalog.json', 'the new content', expected_version=version)
+        monkeypatch.undo()
+
+        assert len(copies) == 1, 'written in place once the retries ran out'
+        assert new_version != version
+        assert await store.read_file('doc/catalog.json') == 'the new content'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+
+        # The version moved: a writer holding the old one is refused, one holding the new one writes
+        with pytest.raises(VersionMismatchError):
+            await store.write_file_atomic('doc/catalog.json', 'a stale writer', expected_version=version)
+        await store.write_file_atomic('doc/catalog.json', 'the third content', expected_version=new_version)
+        assert await store.read_file('doc/catalog.json') == 'the third content'
+
+    @pytest.mark.skipif(sys.platform != 'win32', reason='Windows refuses a rename over a file another handle holds')
+    @pytest.mark.asyncio
+    async def test_windows_write_file_atomic_past_a_plain_reader_writes_in_place(self, store, temp_dir, monkeypatch):
+        """The real refusal, a plain open that does not share delete: write_file_atomic still writes, at a new version."""
+        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
+        version = await store.write_file_atomic('doc/catalog.json', 'the old content')
+        copies = self._spy_copies(monkeypatch)
+        with open(Path(temp_dir) / 'doc' / 'catalog.json', 'rb'):
+            new_version = await store.write_file_atomic('doc/catalog.json', 'the new content', expected_version=version)
+        assert len(copies) == 1 and new_version != version
+        assert await store.read_file('doc/catalog.json') == 'the new content'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+
+    @pytest.mark.parametrize('how', ['write_file', 'write_file_atomic'])
+    @pytest.mark.asyncio
+    async def test_a_text_write_stores_the_text_as_given_with_no_newline_translation(self, store, how):
+        """Line ends are stored as sent on every platform (no CRLF on Windows), as every other store stores them."""
+        await getattr(store, how)('doc/notes.txt', 'one\ntwo\r\nthree\n')
+        assert await store.read_bytes('doc/notes.txt') == b'one\ntwo\r\nthree\n'
+
+    @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX permission bits')
+    @pytest.mark.parametrize('how', ['write_file', 'write_file_atomic'])
+    @pytest.mark.asyncio
+    async def test_posix_a_text_write_keeps_the_mode_of_the_file_it_replaces(self, store, temp_dir, how):
+        """The replace puts a new file in place: the old file's mode carries over to it, as the write in place kept it."""
+        await store.write_file('doc/secret.txt', 'the old content')
+        path = Path(temp_dir) / 'doc' / 'secret.txt'
+        os.chmod(path, 0o640)
+        await getattr(store, how)('doc/secret.txt', 'the new content')
+        assert path.stat().st_mode & 0o7777 == 0o640
+        assert path.read_text() == 'the new content'
+
+    @pytest.mark.parametrize('how', ['write_file', 'write_file_atomic'])
+    @pytest.mark.asyncio
+    async def test_a_text_write_through_a_symlink_in_the_store_replaces_the_file_it_names(self, store, temp_dir, how):
+        """A symlink in the store is written through, as the write in place wrote it: the link stays, the file it names takes the content."""
+        real = Path(temp_dir) / 'doc' / 'real.txt'
+        link = Path(temp_dir) / 'doc' / 'link.txt'
+        await store.write_file('doc/real.txt', 'the old content')
+        try:
+            os.symlink(real, link)
+        except (OSError, NotImplementedError) as e:
+            pytest.skip(f'cannot create a symlink here: {e}')
+        await getattr(store, how)('doc/link.txt', 'the new content')
+        assert link.is_symlink()
+        assert real.read_text() == 'the new content'
 
     # ---- The store's own readers share delete on Windows (R499) -------------
 
@@ -952,6 +1083,116 @@ class TestFilesystemStore(BaseStoreTest):
         assert held == b'the old content'
         assert await store.read_bytes('doc/catalog.json') == b'the new content'
         assert sorted(os.listdir(Path(temp_dir) / 'doc')) == ['catalog.json']
+
+    # ---- A name outside the Basic Multilingual Plane --------------------------
+
+    #: A file name with a character outside the Basic Multilingual Plane: two UTF-16 code units, one Python character
+    _ASTRAL_NAME = 'report-\U0001f600.txt'
+
+    @pytest.mark.parametrize('how', ['write_object', 'write_file', 'write_file_atomic'])
+    @pytest.mark.asyncio
+    async def test_a_write_to_a_name_outside_the_basic_multilingual_plane_lands(self, store, temp_dir, how):
+        """Created and then replaced, under a name with an emoji: the content lands under that exact name, no temporary left."""
+        path = f'doc/{self._ASTRAL_NAME}'
+        for content in ('the old content', 'the new content'):
+            if how == 'write_object':
+                await store.write_object(path, content.encode('utf-8'))
+            else:
+                await getattr(store, how)(path, content)
+        assert await store.read_bytes(path) == b'the new content'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == [self._ASTRAL_NAME]
+
+    @pytest.mark.skipif(sys.platform != 'win32', reason='only Windows refuses a replace while a reader holds the file')
+    @pytest.mark.parametrize('how', ['write_object', 'write_file', 'write_file_atomic'])
+    @pytest.mark.asyncio
+    async def test_windows_a_replace_past_the_stores_own_reader_succeeds_for_a_name_outside_the_basic_multilingual_plane(
+        self, store, temp_dir, monkeypatch, how
+    ):
+        """The rename past readers that share delete sizes the name in UTF-16 units: an emoji name is replaced in one step, under its exact name."""
+        monkeypatch.setattr('ai.account.store_providers.filesystem.filesystem._REPLACE_RETRY_SECONDS', 0)
+        path = f'doc/{self._ASTRAL_NAME}'
+        await store.write_object(path, b'the old content')
+        copies = self._spy_copies(monkeypatch)
+
+        opened = await store.open_read(path)
+        try:
+            if how == 'write_object':
+                await store.write_object(path, b'the new content')
+            else:
+                await getattr(store, how)(path, 'the new content')
+            held = await store.read_chunk(path, opened['context'], 0)
+        finally:
+            await store.close_read(path, opened['context'])
+
+        assert copies == [], 'replaced in one step, never copied in place'
+        assert held == b'the old content'
+        assert await store.read_bytes(path) == b'the new content'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == [self._ASTRAL_NAME]
+
+    @pytest.mark.skipif(
+        sys.platform != 'win32', reason='the rename is a Windows call; elsewhere it answers False first'
+    )
+    @pytest.mark.parametrize(
+        'error',
+        [ValueError('string too long'), OSError(5, 'Access is denied'), ctypes.ArgumentError('argument 3')],
+        ids=['ValueError', 'OSError', 'ArgumentError'],
+    )
+    def test_windows_the_rename_past_readers_answers_false_whatever_it_raises(self, temp_dir, monkeypatch, error):
+        """A failure inside the rename never escapes: it answers False, and the handle it opened is closed."""
+        from ai.account.store_providers.filesystem import filesystem
+
+        closed = []
+
+        def refused(*args):
+            raise error
+
+        monkeypatch.setattr(filesystem, '_create_file_sharing_all', lambda path, access: 4242)
+        monkeypatch.setattr(
+            filesystem, '_kernel32', SimpleNamespace(SetFileInformationByHandle=refused, CloseHandle=closed.append)
+        )
+        target = Path(temp_dir) / self._ASTRAL_NAME
+        assert filesystem._replace_past_readers_sharing_delete(str(target) + '.new', target) is False
+        assert closed == [4242]
+
+    @pytest.mark.parametrize('how', ['write_object', 'write_file', 'write_file_atomic'])
+    @pytest.mark.asyncio
+    async def test_a_rename_past_readers_that_raises_falls_back_to_the_retries_and_the_in_place_copy(
+        self, store, temp_dir, monkeypatch, how
+    ):
+        """The rename's call raising ValueError (the old sizing bug) does not fail the write: the in-place copy runs as before."""
+        from ai.account.store_providers.filesystem import filesystem
+
+        path = f'doc/{self._ASTRAL_NAME}'
+        await store.write_object(path, b'the old content')
+
+        def held_open(source, destination):
+            raise PermissionError(13, 'The process cannot access the file because it is being used by another process')
+
+        def too_long(*args):
+            raise ValueError('string too long')
+
+        monkeypatch.setattr(filesystem, '_REPLACE_RETRIES', 1)
+        monkeypatch.setattr(filesystem, '_REPLACE_RETRY_SECONDS', 0)
+        monkeypatch.setattr(filesystem, '_A_READER_REFUSES_A_REPLACE', True)
+        # Off Windows these names do not exist and the rename answers False before using them
+        monkeypatch.setattr(filesystem, '_create_file_sharing_all', lambda path, access: 4242, raising=False)
+        monkeypatch.setattr(
+            filesystem,
+            '_kernel32',
+            SimpleNamespace(SetFileInformationByHandle=too_long, CloseHandle=lambda handle: True),
+            raising=False,
+        )
+        monkeypatch.setattr(os, 'replace', held_open)
+        copies = self._spy_copies(monkeypatch)
+        if how == 'write_object':
+            await store.write_object(path, b'the new content')
+        else:
+            await getattr(store, how)(path, 'the new content')
+        monkeypatch.undo()
+
+        assert len(copies) == 1, 'written in place once the retries ran out'
+        assert await store.read_bytes(path) == b'the new content'
+        assert sorted(os.listdir(Path(temp_dir) / 'doc')) == [self._ASTRAL_NAME]
 
 
 # ============================================================================

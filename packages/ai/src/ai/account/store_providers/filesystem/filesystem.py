@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import threading
@@ -115,6 +116,39 @@ def _keep_temporary(temporary: str) -> str:
     return kept
 
 
+def _is_link_or_junction(path: str) -> bool:
+    """
+    Whether a folder entry is a link the start-up sweep must not descend: a symlink, or on Windows any reparse point.
+
+    ``os.walk(followlinks=False)`` stops at a symlink, but before Python 3.12 it descends a Windows directory
+    junction, which can name a folder anywhere. The reparse-point attribute covers junctions and every other
+    Windows link. An entry that cannot be examined is treated as a link (not descended).
+
+    Args:
+        path: The entry's path.
+
+    Returns:
+        True when the sweep must not descend it.
+    """
+    try:
+        if os.path.islink(path):
+            return True
+        attributes = getattr(os.stat(path, follow_symlinks=False), 'st_file_attributes', 0)
+    except OSError:
+        return True
+    return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _is_within(folder: str, real_root: str) -> bool:
+    """Whether a folder, its links resolved, is the root (already resolved) or under it."""
+    try:
+        real = os.path.realpath(folder)
+        return os.path.normcase(os.path.commonpath([real_root, real])) == os.path.normcase(real_root)
+    except (OSError, ValueError):
+        # Another drive, or a path that cannot be resolved: not provably inside
+        return False
+
+
 def _sweep_stale_temporaries(root: Path) -> int:
     """
     Remove the temporaries a crash left under the store's root: the start-up sweep, run once on a worker thread.
@@ -123,6 +157,10 @@ def _sweep_stale_temporaries(root: Path) -> int:
     with one warning naming it (relative to the root). A kept temporary (``_is_kept``) is never removed: it holds
     the only whole copy of a write's new content. The lock folder (``_LOCK_DIR``) is not walked. A file that cannot
     be removed is logged and left; nothing here raises.
+
+    The sweep stays inside the root's own tree: it never descends a symlink or a Windows junction
+    (``_is_link_or_junction``; ``os.walk`` follows junctions before Python 3.12), and before removing a temporary
+    it checks that the temporary's folder, its links resolved, is under the root (``_is_within``).
 
     Args:
         root: The store's root (its canonical spelling).
@@ -136,17 +174,28 @@ def _sweep_stale_temporaries(root: Path) -> int:
     try:
         cutoff = time.time() - _STALE_TEMPORARY_SECONDS
         top = str(root)
-        for folder, folders, names in os.walk(top):
-            # The lock folder holds only lock files, and is not the store's to sweep
-            if folder == top:
-                folders[:] = [name for name in folders if name != _LOCK_DIR]
+        real_root = os.path.realpath(top)
+        for folder, folders, names in os.walk(top, followlinks=False):
+            # The lock folder holds only lock files, and is not the store's to sweep; a link or junction can lead
+            # out of the root, so it is never descended
+            folders[:] = [
+                name
+                for name in folders
+                if not (folder == top and name == _LOCK_DIR) and not _is_link_or_junction(os.path.join(folder, name))
+            ]
+            inside = None
             for name in names:
                 if not _is_temporary(Path(name)) or _is_kept(name):
                     continue
                 path = os.path.join(folder, name)
                 relative = Path(path).relative_to(root).as_posix()
                 try:
-                    if os.stat(path).st_mtime > cutoff:
+                    if os.stat(path, follow_symlinks=False).st_mtime > cutoff:
+                        continue
+                    # Checked once per folder, and only when it holds a stale temporary
+                    if inside is None:
+                        inside = _is_within(folder, real_root)
+                    if not inside:
                         continue
                     os.unlink(path)
                 except FileNotFoundError:
@@ -277,6 +326,12 @@ def _replace_past_readers_sharing_delete(temporary: str, target: Path) -> bool:
     refused by a handle that does not share delete, and unsupported on some volumes (FAT, some network shares) and
     on Windows before 10 1709; then this answers False and the caller goes on as before.
 
+    The name is passed as Windows holds it, in UTF-16 code units: a character outside the Basic Multilingual Plane
+    (an emoji) is two units, so the buffer and ``FileNameLength`` (in bytes) are sized from the UTF-16-LE encoding,
+    never from the count of Python characters. Any failure here (an open refused, a name that does not encode, a
+    ``ctypes`` error) answers False, so the caller's retries and in-place copy run as they did before this rename
+    existed: this step can only make a write succeed sooner, never make one fail.
+
     Args:
         temporary: The finished temporary beside the target.
         target: The file it replaces.
@@ -288,27 +343,32 @@ def _replace_past_readers_sharing_delete(temporary: str, target: Path) -> bool:
         return False
     try:
         handle = _create_file_sharing_all(temporary, _DELETE)
-    except OSError:
+    except Exception:
         return False
     try:
-        name = str(target)
+        # The target's name in UTF-16 code units, as the call reads it; a lone surrogate (a name Windows allows but
+        # that is not valid Unicode) passes through as the unit it is
+        encoded = str(target).encode('utf-16-le', 'surrogatepass')
 
         class _RenameInfo(ctypes.Structure):
-            """``FILE_RENAME_INFO`` with room for the target's name."""
+            """``FILE_RENAME_INFO`` with room for the target's name and its terminating null."""
 
             _fields_ = [
                 ('Flags', wintypes.DWORD),
                 ('RootDirectory', wintypes.HANDLE),
                 ('FileNameLength', wintypes.DWORD),
-                ('FileName', wintypes.WCHAR * (len(name) + 1)),
+                ('FileName', wintypes.WCHAR * (len(encoded) // 2 + 1)),
             ]
 
-        info = _RenameInfo(
-            _FILE_RENAME_FLAG_REPLACE_IF_EXISTS | _FILE_RENAME_FLAG_POSIX_SEMANTICS, None, len(name) * 2, name
-        )
+        # The structure starts zeroed, so the unit after the name is its terminating null
+        info = _RenameInfo(_FILE_RENAME_FLAG_REPLACE_IF_EXISTS | _FILE_RENAME_FLAG_POSIX_SEMANTICS, None, len(encoded))
+        ctypes.memmove(ctypes.addressof(info) + _RenameInfo.FileName.offset, encoded, len(encoded))
         return bool(
             _kernel32.SetFileInformationByHandle(handle, _FILE_RENAME_INFO_EX, ctypes.byref(info), ctypes.sizeof(info))
         )
+    except Exception:
+        # Whatever went wrong, the target is as it was: the caller goes on as before
+        return False
     finally:
         _kernel32.CloseHandle(handle)
 
@@ -439,15 +499,47 @@ def _move_version_past(path: str, before_ns: int) -> bool:
     return False
 
 
+def _carry_over_mode_and_owner(temporary: str, replaced: os.stat_result) -> None:
+    """
+    POSIX: give the temporary the replaced file's permission bits, and its owner and group where this process may.
+
+    A write in place keeps the file's mode, owner and group; a replace puts a new file in its place, so they are
+    copied onto it first. Giving a file to another owner needs privilege: a refused ``chown`` leaves the temporary
+    owned by this process (the store's own files already are). Hard links to the replaced file cannot carry over:
+    they keep naming the old content.
+
+    Args:
+        temporary: The finished temporary, before it takes the name.
+        replaced: The status of the file it replaces.
+    """
+    try:
+        os.chown(temporary, replaced.st_uid, replaced.st_gid)
+    except OSError:
+        pass
+    # After chown, which can clear the set-id bits
+    os.chmod(temporary, stat.S_IMODE(replaced.st_mode))
+
+
 def _replace_whole(
-    target: Path, data: bytes, prepare: Optional[Callable[[str], None]] = None, in_place: bool = True
+    target: Path,
+    data: bytes,
+    prepare: Optional[Callable[[str], None]] = None,
+    in_place: bool = True,
+    keep_mode: bool = False,
 ) -> None:
     """
     Store ``data`` as the whole file: written to a temporary beside the target, which then takes its name.
 
-    THE whole-object write of this store (``write_object``, ``write_object_if_version``): one blocking unit, for a
-    worker thread. A reader sees the old file or the whole new one (``_replace_or_write_in_place`` says when a
-    Windows reader's hold makes it an in-place write instead, unless ``in_place`` is False).
+    THE whole-object write of this store (``write_object``, ``write_object_if_version``, ``write_file``,
+    ``write_file_atomic``): one blocking unit, for a worker thread. A reader sees the old file or the whole new one
+    (``_replace_or_write_in_place`` says when a Windows reader's hold makes it an in-place write instead, unless
+    ``in_place`` is False). The target is a resolved path (``FilesystemStore._get_full_path``), so a symlink in the
+    store is written through: the file it names is replaced and the link stays.
+
+    ``keep_mode`` is for the text writes (``write_file``, ``write_file_atomic``), which once opened the file and
+    wrote it in place: on POSIX the replaced file's mode, and its owner where this process may set it, carry over
+    to the new file (``_carry_over_mode_and_owner``), as they did. Hard links cannot: a replace gives the name a
+    new file, and another link keeps the old content.
 
     Args:
         target: The file to replace.
@@ -456,18 +548,28 @@ def _replace_whole(
             write, and the target is left as it was.
         in_place: False for a conditional write: never an in-place copy past a reader's hold; the write fails
             instead and the target is left as it was.
+        keep_mode: True to keep the replaced file's mode and owner (POSIX).
 
     Raises:
         _KeptTemporary: The in-place write failed partway; the temporary is kept, named in the message.
         OSError: If the write or the replace fails.
     """
+    replaced = None
+    if keep_mode and os.name != 'nt':
+        try:
+            replaced = os.stat(target)
+        except FileNotFoundError:
+            pass
     target.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(dir=str(target.parent), prefix=_CREATE_PREFIX, suffix=_CREATE_SUFFIX)
     try:
         with os.fdopen(descriptor, 'wb') as f:
             f.write(data)
         if os.name != 'nt':
-            os.chmod(temporary, _NEW_FILE_MODE)
+            if replaced is not None:
+                _carry_over_mode_and_owner(temporary, replaced)
+            else:
+                os.chmod(temporary, _NEW_FILE_MODE)
         if prepare is not None:
             prepare(temporary)
         if _replace_or_write_in_place(temporary, target, in_place):
@@ -481,16 +583,24 @@ def _replace_whole(
             _remove_temporary(temporary)
 
 
-def _replace_at_new_version(target: Path, data: bytes, filename: str, before_ns: Optional[int]) -> str:
+def _replace_at_new_version(
+    target: Path, data: bytes, filename: str, before_ns: Optional[int], in_place: bool = False, keep_mode: bool = False
+) -> str:
     """
     Replace the file whole with ``data`` at a version that moved past the replaced one: the versioned write's last step.
 
     THE versioned whole-file write of this store (``write_object_if_version``, ``write_file_atomic``), called with
-    the path's exclusive lock held: one blocking unit, for a worker thread. The bytes go through ``_replace_whole``
-    with ``in_place`` False, so the file is replaced in one step or not at all, never truncated. The new content's
-    modification time is set on the temporary BEFORE it takes the name, to the first step past the replaced time
-    that the volume keeps (``_move_version_past``); when no step moves it, the write stops and the file is left as
-    it was. After the replace the time is read again, as a last check that the volume kept it through the rename.
+    the path's exclusive lock held: one blocking unit, for a worker thread. The bytes go through ``_replace_whole``.
+    The new content's modification time is set on the temporary BEFORE it takes the name, to the first step past
+    the replaced time that the volume keeps (``_move_version_past``); when no step moves it, the write stops and
+    the file is left as it was. After the write the time is read again: a volume that did not keep it through the
+    rename, or an in-place copy (which writes a time of its own), is moved past the replaced version there.
+
+    ``in_place`` False (``write_object_if_version``): the file is replaced in one step or not at all, never
+    truncated; past a Windows reader that holds the file beyond the retries the write fails and the file is as it
+    was. ``in_place`` True (``write_file_atomic``, which always wrote in place before it replaced): past such a
+    reader the content is copied in place, as ``write_object`` does, and the version still moves past the replaced
+    one; a copy that fails partway keeps the temporary (``_KeptTemporary``).
 
     Args:
         target: The file to replace.
@@ -498,6 +608,8 @@ def _replace_at_new_version(target: Path, data: bytes, filename: str, before_ns:
         filename: The caller's name for the file, for the messages.
         before_ns: The replaced file's modification time in nanoseconds, or None when there was no file (any time
             is then a new version).
+        in_place: True to copy in place past a Windows reader's hold rather than fail.
+        keep_mode: Passed to ``_replace_whole``: keep the replaced file's mode and owner (POSIX).
 
     Returns:
         The new version (the file's modification time, as ``str(st_mtime)``).
@@ -515,11 +627,12 @@ def _replace_at_new_version(target: Path, data: bytes, filename: str, before_ns:
                 f'current one, so the new content could not take a new version. The file is unchanged'
             )
 
-    # The replace is whole or nothing: never an in-place copy past a reader's hold
-    _replace_whole(target, data, prepare=moved_on, in_place=False)
+    # Whole or nothing unless the caller allows the in-place copy past a reader's hold
+    _replace_whole(target, data, prepare=moved_on, in_place=in_place, keep_mode=keep_mode)
 
-    # The version moved (a rename keeps the temporary's time); a volume that did not keep it is moved on here, or
-    # the call fails naming what the file now holds
+    # The version moved (a rename keeps the temporary's time); a volume that did not keep it, or an in-place copy
+    # that wrote a time no later than the replaced one, is moved on here, or the call fails naming what the file
+    # now holds
     after = target.stat()
     if before_ns is not None and not _version_moved(before_ns, after.st_mtime_ns):
         try:
@@ -646,6 +759,10 @@ class FilesystemStore(IStore):
         ``write_object``'s, an in-place copy past a Windows reader that holds the file beyond the retries. The
         text is stored as given (no newline translation), as every other store stores it.
 
+        What the open-and-write this replaced kept is kept where a replace can (``keep_mode``): a symlink in the
+        store is written through (the path is resolved first, as it always was), and on POSIX the file's mode, and
+        its owner where this process may set it, carry over. A hard link to the old file keeps the old content.
+
         Args:
             filename: Relative path to the file.
             data: The file's whole content.
@@ -654,7 +771,7 @@ class FilesystemStore(IStore):
             StorageError: If the write fails.
         """
         try:
-            await asyncio.to_thread(_replace_whole, self._get_full_path(filename), data.encode('utf-8'))
+            await asyncio.to_thread(_replace_whole, self._get_full_path(filename), data.encode('utf-8'), keep_mode=True)
         except Exception as e:
             raise StorageError(f'Failed to write file {filename}: {e}') from e
 
@@ -748,9 +865,12 @@ class FilesystemStore(IStore):
         Uses file locking to prevent race conditions during read-check-write sequence. The write replaces the
         file whole (``_replace_at_new_version``): its UTF-8 bytes go to a temporary beside it, given a
         modification time past the replaced one, which then takes the file's name in one step. A write that
-        fails leaves the file exactly as it was, never truncated; past a Windows reader that holds the file
-        beyond the retries the write fails rather than copying in place. A caller cancelled meanwhile does not
-        stop the write: it runs to its end before the lock is released.
+        fails before the replace leaves the file exactly as it was, never truncated. Past a Windows reader that
+        holds the file beyond the retries the content is copied in place, as ``write_object`` does and as this
+        write always wrote, and the version still moves past the replaced one; only a copy that fails partway
+        can leave the file short, and its temporary is then kept and named in the error. A symlink at the path
+        is written through, and the file's mode and owner carry over (``write_file``). A caller cancelled
+        meanwhile does not stop the write: it runs to its end before the lock is released.
 
         Args:
             filename: Relative path to the file.
@@ -797,9 +917,9 @@ class FilesystemStore(IStore):
                             actual_version=current_mtime,
                         )
 
-                # Replace the file whole while holding the lock, its version moved past the replaced one, and
-                # return that version: one blocking unit that runs to its end, so a cancel never releases the lock
-                # under a write still running
+                # Replace the file whole while holding the lock (in place past a reader that holds it, as this
+                # write always could), its version moved past the replaced one, and return that version: one
+                # blocking unit that runs to its end, so a cancel never releases the lock under a write still running
                 return await run_to_end(
                     asyncio.to_thread(
                         _replace_at_new_version,
@@ -807,6 +927,8 @@ class FilesystemStore(IStore):
                         data.encode('utf-8'),
                         filename,
                         before.st_mtime_ns if before is not None else None,
+                        in_place=True,
+                        keep_mode=True,
                     )
                 )
 
