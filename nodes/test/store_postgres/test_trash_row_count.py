@@ -56,23 +56,21 @@ class _FakeClient:
         pass
 
 
-def _store(monkeypatch):
-    """The store_postgres Store on a fake client, reached through its connection's login."""
+def _store():
+    """The store_postgres Store on a fake client, opened through the caller's login."""
     import nodes.store_postgres.postgres as driver
 
-    monkeypatch.setattr(driver.psycopg2, 'connect', lambda *a, **kw: _FakeClient())
-    monkeypatch.setattr(driver, 'register_vector', lambda client: None)
-    # The server opens the database with the driver's connect
-    server = SimpleNamespace(db_connect=lambda connect, database, **kwargs: connect())
+    # The caller's login opens the store's own session: here, the fake client
+    login = SimpleNamespace(connect=_FakeClient)
     settings = resolveConfig(rocketlib.getServiceSchema('postgres'), {'collection': 'pg_vec'})
-    return driver.Store('postgres', settings, {}, server)
+    return driver.Store('postgres', settings, {}, login)
 
 
 @pytest.mark.parametrize('method', ['markDeleted', 'markActive'])
 @pytest.mark.parametrize('rowcount, matched', [(3, 3), (0, 0), (-1, None)])
-def test_trash_reports_the_row_count_and_none_when_it_is_unknown(monkeypatch, method, rowcount, matched):
+def test_trash_reports_the_row_count_and_none_when_it_is_unknown(method, rowcount, matched):
     """The UPDATE's row count is matched_chunks; psycopg2's -1 (not known) is None, never a claimed 0."""
-    store = _store(monkeypatch)
+    store = _store()
     store.client.rowcount = rowcount
 
     assert getattr(store, method)(['a']) == matched

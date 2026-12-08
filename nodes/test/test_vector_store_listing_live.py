@@ -16,11 +16,12 @@ rocketride_vector's listing SQL runs in the server's vector backend now (R7),
 which carries these cases; the node's side is its door tests.
 """
 
+import os
 import types
 
 import pytest
 
-from .test_vector_store_writes_live import _doc, _resolved
+from .test_vector_store_writes_live import _DirectLogin, _doc, _resolved
 from .test_vector_store_writes_live import store_env as _shared_store_env
 
 # pytest registers a fixture under the name it is bound to in the module, so the
@@ -291,8 +292,10 @@ def test_stats_tool_loads_the_control_row_for_a_reader_that_never_wrote(store_en
     store, _, _ = store_env
     _seed(store)
     # A second store on the same table, never written through: model unknown until stats checks.
-    # store_postgres registers as postgres, and opens the reader on the same connection (self.server) as the first store
-    reader = type(store)('postgres', _resolved('postgres', _reader_config(store)), {}, store.server)
+    # store_postgres registers as postgres; the reader opens its own session with a login on the same test database
+    # (store_env skips unless RR_TEST_PG_DSN is set)
+    login = _DirectLogin(os.environ['RR_TEST_PG_DSN'])
+    reader = type(store)('postgres', _resolved('postgres', _reader_config(store)), {}, login)
     try:
         assert (reader.modelName, reader.vectorSize) == ('', 0)
         stats = _tools(reader, allow_write=False).stats({})
