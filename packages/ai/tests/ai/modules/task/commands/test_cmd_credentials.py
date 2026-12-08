@@ -4490,6 +4490,49 @@ async def test_a_save_that_would_leave_no_oneof_group_after_another_save_is_refu
 
 
 @pytest.mark.asyncio
+async def test_a_scope_edit_alone_that_would_leave_no_oneof_group_after_another_save_is_refused_inside_the_write(
+    keyring, monkeypatch
+):
+    """
+    A scope edit changes nothing else, and is checked inside the write too.
+
+    The form loaded [logs, docs] and removes docs; another save removed logs
+    after the command read the row. The check on the row as read sees logs
+    kept; the write applies the edit to [docs] and would keep none.
+    """
+    from ....egress.types_fixture import BEARER, kind
+
+    schemas = {
+        'scopedone': {
+            **kind(BEARER, names=('url', 'token'), scoped=True, oneOf=[['token'], ['scopes']]),
+            'type': 'scopedone',
+        }
+    }
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    conn = _conn()
+    url = 'https://scoped.example.com'
+    await _call(
+        conn,
+        'create',
+        **_create_args(type='scopedone', fields={'url': url, 'scopes': ['logs', 'docs']}, secretFields={}),
+    )
+    (created,) = keyring.created
+    row_id = created.get('id') or 'new-1'
+
+    _another_save_lands_first(keyring, monkeypatch, row_id, fields={'scopes': ('docs',)})
+    with pytest.raises(TaskError) as refused:
+        await _call(
+            conn, 'update', credentialId=row_id, fields={'url': url, 'scopes': ['logs']}, scopesLoaded=['logs', 'docs']
+        )
+    assert (refused.value.field, 'holds none of token or scopes' in str(refused.value)) == ('fields', True)
+    # The check went in with the write, and nothing was written: the row is what the other save left
+    assert keyring.updated[-1].get('scope_edit') is not None
+    assert keyring.rows[row_id].scopes == ('docs',)
+
+
+@pytest.mark.asyncio
 async def test_a_fields_save_that_would_pair_a_stale_certificate_with_a_rotated_key_is_refused_inside_the_write(
     keyring, monkeypatch
 ):
