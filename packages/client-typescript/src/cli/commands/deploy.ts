@@ -242,6 +242,10 @@ Examples:
 					out.line(`Project: ${artifact.projectId}`);
 				}
 				out.line('Deploying activates nothing - publish a rung to serve it.');
+				if (result.conversion?.length) {
+					out.line('Conversion notices:');
+					for (const notice of result.conversion) out.line(`  - ${notice.message}`);
+				}
 				out.result({ projectId: artifact?.projectId, version: artifact?.version, name: artifact?.name });
 				return 0;
 			});

@@ -162,6 +162,11 @@ async def run_deploy(args) -> int:
             if artifact.get('projectId'):
                 out.line(f'Project: {artifact["projectId"]}')
             out.line('Deploying activates nothing - publish a rung to serve it.')
+            notices = result.get('conversion') or []
+            if notices:
+                out.line('Conversion notices:')
+                for notice in notices:
+                    out.line(f'  - {notice.get("message", "")}')
             out.result(
                 {
                     'projectId': artifact.get('projectId'),
