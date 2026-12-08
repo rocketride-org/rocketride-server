@@ -149,20 +149,18 @@ live:
 ```
 
 The `pathWhitelist` limits the paths the agent can read and write to `memory/`.
-Listing with no path still shows the top level of the file store; add
-`"allowList": false` to `fs_1` if the agent must not see it.
+Listing with no path still shows the top level of the node storage folder,
+where other nodes keep files too; add `"allowList": false` to `fs_1` if the
+agent must not see it.
 
 The agent reads the file at the start of a chat and writes to it when asked to
 remember something, so the notes carry over to later chats and engine
 restarts. Keep in mind:
 
 - It works because the agent follows its instructions; nothing forces it.
-- Every chat with the same pipeline shares one file store. Naming a file per user (for
-  example `memory/<user_id>.md`) only separates the notes; it does not stop one
-  user from asking the agent to read another user's file. If users must not see
-  each other's notes, keep the notes in your application or run a separate
-  pipeline for each user: the store belongs to whoever started the pipeline (for
-  a team deploy, to that deployment), not to the key that sends the question.
+- The server picks the folder from the caller: each caller has their own, so
+  two people chatting with one team deployment each get their own notes. Every
+  chat and every pipeline of the same caller shares that folder.
 - Two chats writing at the same moment can overwrite each other.
 - In Docker, the file store is inside the container (under
   `/home/rocketride/.rocketlib/store`), not on the `/opt/data` volume: it
