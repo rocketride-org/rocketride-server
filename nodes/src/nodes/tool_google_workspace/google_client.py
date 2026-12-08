@@ -57,6 +57,7 @@ import binascii
 import json
 import threading
 import time as _time
+import weakref
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -470,14 +471,12 @@ def build_service(svc: GoogleService, auth_type: str, cfg: dict, scopes: list[st
     return build(svc.api, svc.version, credentials=creds, cache_discovery=False)
 
 
-_thread_transport = threading.local()
-
-# Worker threads are pooled and outlive the credentials they serve, so the
-# per-thread cache is bounded rather than open ended: an unbounded map would pin
-# an AuthorizedHttp — and the sockets it holds — for every credential the thread
-# had ever seen. Weak keys would not bound it either, because the cached
+# A worker thread's cache is bounded rather than open ended: an unbounded map
+# would pin an AuthorizedHttp, and the sockets it holds, for every credential the
+# thread had ever seen. Weak keys would not bound it either, because the cached
 # AuthorizedHttp keeps a strong reference to its own credentials, so a weakly
-# held key can never be collected while its entry is stored.
+# held key can never be collected while its entry is stored. One caller's
+# credentials are one per access tier, so the bound is rarely reached.
 _TRANSPORT_CACHE_MAX = 8
 
 # googleapiclient's build_http() gives the service transport a timeout (its own
@@ -500,51 +499,124 @@ def _close_transport(http: Any) -> None:
         pass
 
 
-def _request_http(request: Any):
-    """Per-thread transport for a request built on a shared service handle.
+def _ca_certs() -> str:
+    """The trust roots a transport is built with: certifi's, else httplib2's own, never HTTPLIB2_CA_CERTS."""
+    try:
+        import certifi
+
+        return certifi.where()
+    except ImportError:
+        from httplib2 import certs
+
+        return certs.BUILTIN_CA_CERTS
+
+
+class ThreadTransports:
+    """One caller's request transports: one per worker thread and credential, all closed when the caller ends.
 
     googleapiclient services carry one httplib2 transport and every request
     built from a service inherits it. httplib2 is not thread safe: concurrent
     ``execute()`` calls on the same handle can interleave on one TLS
     connection, which surfaces as ``[SSL] record layer failure`` when an agent
-    executor runs a wave of tool calls in parallel threads. Rebuild the
-    authorized transport once per thread so parallel calls never share a
-    connection. Returns None (keep the request's own transport) when there is
-    nothing to rebuild from.
+    executor runs a wave of tool calls in parallel threads. So each worker
+    thread gets its own authorized transport, built once and reused.
 
-    The rebuilt transport inherits the service transport's timeout, so it cannot
-    silently fall back to httplib2's indefinite default.
+    The IGlobal owns one of these, beside the services it builds, and adopts
+    each service into it (``adopt``); ``execute`` finds it through the
+    request's transport. Nothing of a caller's is kept at module scope, and
+    ``close`` releases every transport this caller's threads still hold.
+    """
 
-    Entries are keyed by ``id(creds)``, which is safe precisely because the
-    cached transport keeps that credential object alive: no stored key can be
-    recycled onto a different credential. Past ``_TRANSPORT_CACHE_MAX`` the
-    least recently used entry is dropped and its connections closed.
+    def __init__(self) -> None:
+        """Start with no transports; each thread builds its own on its first request."""
+        self._local = threading.local()
+        self._lock = threading.Lock()
+        # Every transport still cached by a thread. Weak, so a transport whose
+        # thread has ended goes with that thread's cache instead of piling up here.
+        self._live: 'weakref.WeakSet[Any]' = weakref.WeakSet()
+
+    def adopt(self, service: Any) -> Any:
+        """Route the requests built on ``service`` through this caller's per-thread transports.
+
+        Args:
+            service: A discovery service ``build_service`` returned.
+
+        Returns:
+            The same service.
+        """
+        shared = getattr(service, '_http', None)
+        if shared is not None:
+            shared.thread_transports = self
+        return service
+
+    def for_request(self, shared: Any) -> Any:
+        """This thread's transport for requests on the service transport ``shared``, built on first use.
+
+        The transport carries the service transport's timeout, so it cannot
+        silently fall back to httplib2's indefinite default, and reads nothing
+        from the environment: no proxy and no trust roots it names.
+
+        Entries are keyed by ``id(creds)``, which is safe precisely because the
+        cached transport keeps that credential object alive: no stored key can be
+        recycled onto a different credential. Past ``_TRANSPORT_CACHE_MAX`` the
+        least recently used entry is dropped and its connections closed.
+
+        Args:
+            shared: The service's own transport (``request.http``).
+
+        Returns:
+            The transport, or None (keep the request's own) when there is nothing to build from.
+        """
+        creds = getattr(shared, 'credentials', None)
+        if creds is None:
+            return None
+        timeout = getattr(getattr(shared, 'http', None), 'timeout', None) or _DEFAULT_HTTP_TIMEOUT_SEC
+        try:
+            import google_auth_httplib2
+            import httplib2
+        except ImportError:
+            return None
+        cache = getattr(self._local, 'by_creds', None)
+        if cache is None:
+            cache = OrderedDict()
+            self._local.by_creds = cache
+        key = id(creds)
+        http = cache.get(key)
+        if http is not None:
+            cache.move_to_end(key)
+            return http
+        http = google_auth_httplib2.AuthorizedHttp(
+            creds, http=httplib2.Http(timeout=timeout, proxy_info=None, ca_certs=_ca_certs())
+        )
+        cache[key] = http
+        with self._lock:
+            self._live.add(http)
+        while len(cache) > _TRANSPORT_CACHE_MAX:
+            _evicted_key, evicted = cache.popitem(last=False)
+            with self._lock:
+                self._live.discard(evicted)
+            _close_transport(evicted)
+        return http
+
+    def close(self) -> None:
+        """Close every transport this caller's threads still hold."""
+        with self._lock:
+            live, self._live = list(self._live), weakref.WeakSet()
+        for http in live:
+            _close_transport(http)
+
+
+def _request_http(request: Any):
+    """The calling thread's transport for a request, from the caller's ``ThreadTransports``.
+
+    Returns None (keep the request's own transport) for a request whose
+    service no caller adopted.
     """
     shared = getattr(request, 'http', None)
-    creds = getattr(shared, 'credentials', None)
-    if creds is None:
+    transports = getattr(shared, 'thread_transports', None)
+    if not isinstance(transports, ThreadTransports):
         return None
-    timeout = getattr(getattr(shared, 'http', None), 'timeout', None) or _DEFAULT_HTTP_TIMEOUT_SEC
-    try:
-        import google_auth_httplib2
-        import httplib2
-    except ImportError:
-        return None
-    cache = getattr(_thread_transport, 'by_creds', None)
-    if cache is None:
-        cache = OrderedDict()
-        _thread_transport.by_creds = cache
-    key = id(creds)
-    http = cache.get(key)
-    if http is not None:
-        cache.move_to_end(key)
-        return http
-    http = google_auth_httplib2.AuthorizedHttp(creds, http=httplib2.Http(timeout=timeout))
-    cache[key] = http
-    while len(cache) > _TRANSPORT_CACHE_MAX:
-        _evicted_key, evicted = cache.popitem(last=False)
-        _close_transport(evicted)
-    return http
+    return transports.for_request(shared)
 
 
 @lru_cache(maxsize=1)
