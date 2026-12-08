@@ -112,4 +112,8 @@ def test_the_chat_names_the_anthropic_api_and_builds_a_client_that_trusts_no_env
     glb, record = node
 
     assert glb._chat._llm.anthropic_api_url == 'https://api.anthropic.com'
-    assert record.clients == [{'trust_env': False}]
+    # One client, built with no environment and a cookie store that keeps nothing (every domain refused)
+    (built,) = record.clients
+    assert set(built) == {'trust_env', 'cookies'}
+    assert built['trust_env'] is False
+    assert built['cookies']._policy.allowed_domains() == ()
