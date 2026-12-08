@@ -38,7 +38,7 @@ from rocketride.schema import Question
 
 URI = os.environ.get('ROCKETRIDE_URI', 'ws://127.0.0.1:5565')
 APIKEY = os.environ.get('ROCKETRIDE_APIKEY', 'rr_local')
-HAS_LLM_KEY = bool(os.environ.get('ROCKETRIDE_ANTHROPIC_KEY'))
+RUN_MODEL_TESTS = os.environ.get('RUN_MODEL_TESTS') == '1'
 
 
 def build_pipeline(model='claude-haiku-4-5'):
@@ -51,7 +51,7 @@ def build_pipeline(model='claude-haiku-4-5'):
             {
                 'id': 'llm_1',
                 'provider': 'llm_anthropic',
-                'config': {'profile': model, model: {'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'}},
+                'config': {'profile': model, model: {}},
                 'input': [{'lane': 'questions', 'from': 'chat_1'}],
             },
             {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'llm_1'}]},
@@ -93,7 +93,7 @@ async def ask(text):
             await client.terminate(task['token'])
 
 
-@pytest.mark.skipif(not HAS_LLM_KEY, reason='ROCKETRIDE_ANTHROPIC_KEY not set')
+@pytest.mark.skipif(not RUN_MODEL_TESTS, reason='RUN_MODEL_TESTS not set')
 @pytest.mark.parametrize(
     'question, must_contain',
     [
@@ -136,12 +136,9 @@ def test_echo_pipeline_returns_the_text():
 
 Run the two structure tests with no engine. For the others, start an engine (the
 VS Code extension runs one, or see [Run the engine in Docker](/operate/self-hosting/docker))
-and set `ROCKETRIDE_URI`, `ROCKETRIDE_APIKEY` and `ROCKETRIDE_ANTHROPIC_KEY`.
-On engines that read a model key from the pipeline, the key is read from the
-environment and sent with the pipeline. Where the engine takes a model node's
-key from a connection instead, remove the `{'apikey': ...}` value so the entry
-reads `model: {}` and choose a connection for the node in Settings > Agent
-Connections; `ROCKETRIDE_ANTHROPIC_KEY` then only switches the model tests on.
+and set `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`. The model tests need an
+Anthropic connection chosen for the model node in Settings > Agent Connections;
+set `RUN_MODEL_TESTS=1` to run them.
 
 A run of this file against a local engine, with a small Claude model answering the
 two model questions, printed `5 passed`. With one wire pointed at a node that
@@ -166,8 +163,8 @@ Pipeline diff: 1 node changed
 
 Config
   llm_1
-    - config.claude-haiku-4-5 = {"apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"}
-    + config.claude-sonnet-4-5 = {"apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"}
+    - config.claude-haiku-4-5 = {}
+    + config.claude-sonnet-4-5 = {}
     ~ config.profile: claude-haiku-4-5 -> claude-sonnet-4-5
 ```
 
