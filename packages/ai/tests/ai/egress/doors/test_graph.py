@@ -916,7 +916,10 @@ def test_a_value_just_under_the_shaping_bound_is_shaped_at_the_floor_pool_within
     tracemalloc.start()
     try:
         base = tracemalloc.get_traced_memory()[0]
-        body, _ = backend.call('query', {'cypher': 'UNWIND range(1, n) AS i RETURN collect(i) AS c'}, None)
+        # The call's own deadline is the door's longest: shaping a value this size takes about half the 30-second
+        # default on an idle machine, and this test is about what shaping holds, not how fast it runs
+        cypher = {'cypher': 'UNWIND range(1, n) AS i RETURN collect(i) AS c', 'timeout': graph.MAX_GRAPH_TIMEOUT}
+        body, _ = backend.call('query', cypher, None)
         held = tracemalloc.get_traced_memory()[1] - base
     finally:
         tracemalloc.stop()
@@ -962,7 +965,8 @@ def test_an_annotated_value_at_its_token_bound_is_held_within_what_is_charged(mo
     sampler = threading.Thread(target=sample, daemon=True)
     sampler.start()
     try:
-        body, _ = backend.call('query', _READ, None)
+        # The door's longest deadline, as above: the parse of a value at the token bound takes about half the default
+        body, _ = backend.call('query', {**_READ, 'timeout': graph.MAX_GRAPH_TIMEOUT}, None)
     finally:
         done.set()
         sampler.join()
