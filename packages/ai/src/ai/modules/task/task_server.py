@@ -106,6 +106,7 @@ from ai.constants import (
     CONST_MAX_UNAUTHED_IPS,
 )
 from ai.common.parameters import validate_parameters
+from ai.common.utils.outbound import Outbound, OutboundSettingError, launch_members, read_settings
 from .pipeline import references_env, resolve_pipeline_env, substituted_env, validate_placeholders
 from .task_convert import ConvertResult, convert_pipeline
 from ai.common.dap import TransportWebSocket, DAPBase
@@ -302,6 +303,23 @@ class EgressStartError(RuntimeError):
         super().__init__(
             f'The egress service cannot start: {cause}. Fix it, or set "egress": {{"enabled": false}} to run without it'
         )
+
+
+class OutboundStartError(EgressStartError):
+    """
+    The operator's outbound proxy or CA bundle cannot be used, so the server does not boot.
+
+    The message names the variable and what is wrong, never its value (a
+    proxy URL can carry a password). Turning the egress service off is no
+    way around it, so the advice ``EgressStartError`` gives is not given.
+    """
+
+    def __init__(self, cause: str) -> None:
+        """
+        Args:
+            cause: The variable and what is wrong with it.
+        """
+        RuntimeError.__init__(self, f'The outbound setting cannot be used: {cause}')
 
 
 @dataclass
@@ -942,6 +960,11 @@ class TaskServer(DAPBase):
     # The keyring this server registered (the OSS file), so its stop removes
     # that one and never an extension's; a class default for the same reason
     _default_keyring: Optional['KeyringBackend'] = None
+
+    # The operator's outbound proxy and CA bundle (RR_OUTBOUND_PROXY, RR_OUTBOUND_CA_FILE), read by
+    # start_egress(); every launch's egress block carries it to the engine's nodes. None when unset, and on a
+    # server built without __init__, for the same reason
+    _outbound: Optional[Outbound] = None
 
     # Teams and orgs whose runs were released for a deletion, by
     # ``Scope`` (a team always with its org), at the monotonic time of the release:
@@ -3845,6 +3868,20 @@ class TaskServer(DAPBase):
         if not isinstance(enabled, bool):
             raise EgressStartError('the "egress.enabled" setting must be true or false')
 
+        # The operator's outbound proxy and CA bundle: checked here, so a value the nodes could not use stops the
+        # start (the message names the variable, never the value). They reach the engines on the egress block
+        # alone, so with the service off they would reach none: refused rather than silently unused
+        try:
+            outbound = read_settings()
+        except OutboundSettingError as e:
+            raise OutboundStartError(str(e)) from None
+        if outbound is not None and not enabled:
+            raise OutboundStartError(
+                'RR_OUTBOUND_PROXY or RR_OUTBOUND_CA_FILE is set, but the "egress.enabled" setting is false: the '
+                'setting reaches the engines only on their egress block; turn the service on or unset both'
+            )
+        self._outbound = outbound
+
         # The keyring is the connections' store, whatever the egress setting: nodes read their connections
         # through the credential call, which needs it
         self._register_default_keyring()
@@ -3973,9 +4010,10 @@ class TaskServer(DAPBase):
         engine_id = str(engine.engine_id)
         self._egress_engines[engine_id] = engine
 
-        # Step 3: the token, and the block that carries it with the addresses
+        # Step 3: the token, and the block that carries it with the addresses, and the operator's outbound
+        # proxy and CA bundle when set (its credentials in a member the task file leaves out)
         token = service.register_engine(engine_id)
-        return service.task_file_block(token, runtime)
+        return {**service.task_file_block(token, runtime), **launch_members(self._outbound)}
 
     def egress_revoke(self, engine: TaskEngine) -> None:
         """
