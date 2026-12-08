@@ -91,7 +91,7 @@ def test_user_get_repos_with_username_under_app_auth_uses_users_endpoint():
     assert mock_call.call_args.args[1:] == ('GET', '/users/octocat/repos')
 
 
-@patch('tool_github.github_client.requests.request')
+@patch('requests.Session.request')
 def test_non_rate_limit_403(mock_request):
     """Test that a 403 that is not a rate limit raises GitHubAPIError immediately."""
     resp_403 = Mock(spec=requests.Response)
@@ -113,7 +113,7 @@ def test_non_rate_limit_403(mock_request):
 
 @patch('tool_github.github_client.time.time', return_value=1000.0)
 @patch('time.sleep')
-@patch('tool_github.github_client.requests.request')
+@patch('requests.Session.request')
 def test_rate_limit_429_retry_after(mock_request, mock_sleep, mock_time):
     """Test that a 429 response with Retry-After header correctly sleeps and retries."""
     resp_429 = Mock(spec=requests.Response)
@@ -140,7 +140,7 @@ def test_rate_limit_429_retry_after(mock_request, mock_sleep, mock_time):
 
 @patch('tool_github.github_client.time.time', return_value=1000.0)
 @patch('time.sleep')
-@patch('tool_github.github_client.requests.request')
+@patch('requests.Session.request')
 def test_rate_limit_403_reset(mock_request, mock_sleep, mock_time):
     """Test that a 403 secondary rate limit with X-RateLimit-Reset correctly sleeps and retries."""
     resp_403 = Mock(spec=requests.Response)
@@ -163,7 +163,7 @@ def test_rate_limit_403_reset(mock_request, mock_sleep, mock_time):
 
 @patch('tool_github.github_client.time.time', return_value=1000.0)
 @patch('time.sleep')
-@patch('tool_github.github_client.requests.request')
+@patch('requests.Session.request')
 @pytest.mark.parametrize('bad_value', ['malformed', '-5', 'NaN', 'Inf'])
 def test_rate_limit_retry_after_malformed(mock_request, mock_sleep, mock_time, bad_value):
     """Test that malformed/negative/non-finite Retry-After falls back to exponential backoff."""
@@ -193,7 +193,7 @@ def test_rate_limit_retry_after_malformed(mock_request, mock_sleep, mock_time, b
 
 @patch('tool_github.github_client.time.time', return_value=1000.0)
 @patch('time.sleep')
-@patch('tool_github.github_client.requests.request')
+@patch('requests.Session.request')
 def test_rate_limit_excessive_wait_fails_fast(mock_request, mock_sleep, mock_time):
     """Test that an excessive server-provided wait > DEFAULT_TIMEOUT fails fast."""
     resp_429 = Mock(spec=requests.Response)
@@ -243,7 +243,7 @@ def test_load_app_private_key_rejects_non_rsa(ec_private_key_pem):
         load_app_private_key(ec_private_key_pem)
 
 
-@patch('tool_github.github_client.requests.request')
+@patch('requests.Session.request')
 def test_mint_installation_token_success(mock_request, rsa_private_key_pem):
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding
@@ -255,7 +255,9 @@ def test_mint_installation_token_success(mock_request, rsa_private_key_pem):
     assert token == 'ghs_abc123'
     assert expiry == 1787572800.0  # 2026-08-24T12:00:00Z as epoch seconds
 
-    # Verify the mint call hit the right endpoint with a signed JWT bearer.
+    # Verify the mint call hit the right endpoint with a signed JWT bearer. The patch replaces
+    # requests.Session.request with a Mock, which is not a descriptor, so no session is bound
+    # into the arguments and these stay where they were.
     args, kwargs = mock_request.call_args
     assert args[0] == 'POST'
     assert args[1] == 'https://api.github.com/app/installations/67890/access_tokens'
@@ -284,7 +286,7 @@ def test_mint_installation_token_success(mock_request, rsa_private_key_pem):
     )
 
 
-@patch('tool_github.github_client.requests.request')
+@patch('requests.Session.request')
 def test_mint_installation_token_signature_is_bound_to_the_key(mock_request, rsa_private_key_pem):
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes
@@ -302,7 +304,7 @@ def test_mint_installation_token_signature_is_bound_to_the_key(mock_request, rsa
         other_key.public_key().verify(signature, signing_input.encode('ascii'), padding.PKCS1v15(), hashes.SHA256())
 
 
-@patch('tool_github.github_client.requests.request')
+@patch('requests.Session.request')
 def test_mint_installation_token_401(mock_request, rsa_private_key_pem):
     resp = Mock(spec=requests.Response)
     resp.ok = False
@@ -319,7 +321,7 @@ def test_mint_installation_token_401(mock_request, rsa_private_key_pem):
     assert exc_info.value.status_code == 401
 
 
-@patch('tool_github.github_client.requests.request')
+@patch('requests.Session.request')
 def test_mint_installation_token_network_error_raises_value_error(mock_request, rsa_private_key_pem):
     mock_request.side_effect = requests.ConnectionError('dns down')
 
@@ -330,7 +332,7 @@ def test_mint_installation_token_network_error_raises_value_error(mock_request, 
     assert isinstance(exc_info.value.__cause__, requests.ConnectionError)
 
 
-@patch('tool_github.github_client.requests.request')
+@patch('requests.Session.request')
 def test_mint_installation_token_missing_fields(mock_request, rsa_private_key_pem):
     mock_request.return_value = _mint_response({'token': 'ghs_abc123'})  # missing expires_at
 
@@ -338,7 +340,7 @@ def test_mint_installation_token_missing_fields(mock_request, rsa_private_key_pe
         mint_installation_token('12345', rsa_private_key_pem, '67890')
 
 
-@patch('tool_github.github_client.requests.request')
+@patch('requests.Session.request')
 def test_mint_installation_token_non_json_body_is_github_error(mock_request, rsa_private_key_pem):
     resp = _mint_response(None, status_code=200)
     resp.json.side_effect = ValueError('Expecting value: line 1 column 1 (char 0)')
@@ -350,7 +352,7 @@ def test_mint_installation_token_non_json_body_is_github_error(mock_request, rsa
     assert exc_info.value.status_code == 200
 
 
-@patch('tool_github.github_client.requests.request')
+@patch('requests.Session.request')
 def test_mint_installation_token_non_object_body_is_github_error(mock_request, rsa_private_key_pem):
     mock_request.return_value = _mint_response(['not', 'an', 'object'])
 
@@ -358,7 +360,7 @@ def test_mint_installation_token_non_object_body_is_github_error(mock_request, r
         mint_installation_token('12345', rsa_private_key_pem, '67890')
 
 
-@patch('tool_github.github_client.requests.request')
+@patch('requests.Session.request')
 def test_mint_installation_token_malformed_expires_at_is_github_error(mock_request, rsa_private_key_pem):
     mock_request.return_value = _mint_response({'token': 'ghs_abc123', 'expires_at': 'soon'})
 
