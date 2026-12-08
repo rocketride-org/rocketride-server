@@ -56,9 +56,27 @@ _SCHEMA_KEYS = ('properties', 'params', 'capabilities')
 # Two runs naming the same node must not unpack it at once
 _unpacking = threading.Lock()
 
+# Whether start() has run in this process: until it has, what the server serves is not known, so nothing
+# built from the engine's answer for this process's custom services may be kept (credential_types)
+_started = False
+
+
+def started() -> bool:
+    """Whether this process has read the node index (start), so `custom()` is what it serves."""
+    return _started
+
 
 def start() -> None:
     """Keep what the index lists and nodes/ does not hold; an index it cannot use serves nothing."""
+    global _started
+    try:
+        _start()
+    finally:
+        _started = True
+
+
+def _start() -> None:
+    """The work of :func:`start`."""
     try:
         index = account.node_index()
         if index.get('contract') != CONST_NODES_CONTRACT:
@@ -68,11 +86,13 @@ def start() -> None:
             return
         nodes, providers, definitions = _served(index)
         # The engine parses them now: a definition it refuses would fail every catalogue call. A
-        # definition in the old node format is refused here, like one on disk. What it lists for
-        # each is the resolved schema a server-side lookup needs before the node is unpacked. The
-        # internal ones are asked for too: a pipeline names them like any other (`response`), and
-        # the listing a UI gets leaves them out
-        schemas = _schemas_of(getServiceDefinitions(list(definitions.values()), True), definitions)
+        # definition in the old node format is refused here, like one on disk, and so is a connection
+        # form that differs from the one the server's own nodes register for its type. A refused node
+        # is left out, named, and the others are served. What the engine lists for each is the
+        # resolved schema a server-side lookup needs before the node is unpacked. The internal ones
+        # are asked for too: a pipeline names them like any other (`response`), and the listing a UI
+        # gets leaves them out
+        schemas = _schemas_of(_listed(nodes, providers, definitions), definitions)
         _replace_stale(index)
     except Exception as e:
         warning(
@@ -95,6 +115,48 @@ def start() -> None:
 
     for problem in declaration_problems(definitions, schemas.get):
         warning(f'NODE_CREDENTIALS_INVALID: {problem}')
+
+
+def _listed(nodes: Dict[str, Any], providers: Dict[str, str], definitions: Dict[str, Any]) -> Any:
+    """
+    The engine's listing with the served definitions, leaving out each node the engine refuses.
+
+    One call lists them all. Only when the engine refuses that call is each node asked about alone:
+    a node it refuses is dropped from ``nodes``, ``providers`` and ``definitions`` (in place) with a
+    warning naming it and giving the engine's sentence, and the rest are listed together again. The
+    node's publisher has no channel from here: the warning, in the server's log, is what says it.
+
+    Args:
+        nodes: The served nodes, name -> index entry; a refused one is removed.
+        providers: Provider -> node name; a refused node's providers are removed.
+        definitions: Provider -> definition; a refused node's definitions are removed.
+
+    Returns:
+        What ``getServiceDefinitions`` listed for the nodes left.
+
+    Raises:
+        Exception: The engine refused the nodes left together, though it took each alone: the index
+            cannot be used, as before.
+    """
+    try:
+        return getServiceDefinitions(list(definitions.values()), True)
+    except Exception:  # noqa: BLE001 - each node is asked about alone next, and its refusal named
+        pass
+    for name in sorted(nodes):
+        own = [
+            definitions[provider] for provider, owner in providers.items() if owner == name and provider in definitions
+        ]
+        if not own:
+            continue
+        try:
+            getServiceDefinitions(own, True)
+        except Exception as e:  # noqa: BLE001 - the engine's sentence is the refusal; the node is left out
+            warning(f'NODE_REFUSED: {name} is not served: {e}')
+            del nodes[name]
+            for provider in [provider for provider, owner in providers.items() if owner == name]:
+                providers.pop(provider, None)
+                definitions.pop(provider, None)
+    return getServiceDefinitions(list(definitions.values()), True) if definitions else None
 
 
 def _schemas_of(listed: Any, providers: Iterable[str]) -> Dict[str, Dict[str, Any]]:

@@ -463,12 +463,38 @@ _answer: Optional[Mapping[str, Any]] = None
 _built: Optional[CredentialTypes] = None
 
 
-def _ask_engine() -> Mapping[str, Any]:
+def _served() -> Tuple[bool, List[Dict[str, Any]]]:
+    """
+    Whether this process knows the nodes the server serves, and their definitions.
+
+    A production install walks only the nodes it carries on disk (the C++
+    ones); every node of its own build's index reaches the engine as a
+    custom service (``ai.modules.task.node_store``), so the types those
+    nodes declare exist only when the engine is asked with them.
+
+    Returns:
+        ``(known, definitions)``: ``known`` is False until the node store
+        has read the index in this process; ``(True, [])`` where there is no
+        node store (the egress package run on its own).
+    """
+    try:
+        from ai.modules.task import node_store
+    except ImportError:
+        return True, []
+    return node_store.started(), node_store.custom()
+
+
+def _ask_engine(custom: List[Dict[str, Any]]) -> Mapping[str, Any]:
     """
     Ask the engine for its credential types: the one place that does.
 
+    Args:
+        custom: The served nodes' definitions, the engine's custom services
+            for the call: the types they declare settle with the registered
+            ones as a walk of every node would settle them.
+
     Returns:
-        ``rocketlib.getCredentialTypes([])`` as plain dicts; ``{}`` in a
+        ``rocketlib.getCredentialTypes(custom)`` as plain dicts; ``{}`` in a
         process with no engine (the egress package run on its own).
     """
     # Imported here: the egress package stands alone, and rocketlib's binding
@@ -477,17 +503,20 @@ def _ask_engine() -> Mapping[str, Any]:
         from rocketlib import IJson, getCredentialTypes
     except ImportError:
         return {}
-    return IJson.toDict(getCredentialTypes([]))
+    return IJson.toDict(getCredentialTypes(custom))
 
 
 def load_credential_types() -> Mapping[str, Any]:
     """
     The credential types the engine declares, ``{type: resolved type}``, asked for once per process.
 
-    A call's custom services are not asked for: these are the types every
-    caller sees. Kept beside the table, so a caller that reads a type as the
-    engine resolved it costs a lookup, not an engine call. An empty answer is
-    not kept: the engine is asked again next time.
+    Asked with the nodes the server serves (the node store's definitions),
+    so a production install, whose own Python nodes reach the engine only
+    so, sees every type they declare. Kept beside the table, so a caller
+    that reads a type as the engine resolved it costs a lookup, not an
+    engine call; kept only once the node store has read its index in this
+    process (an answer asked before then is used and not kept), and an
+    empty answer is never kept: the engine is asked again next time.
 
     Returns:
         The resolved types by name, shared by every caller: a read-only
@@ -498,8 +527,9 @@ def load_credential_types() -> Mapping[str, Any]:
     with _cache_lock:
         if _answer is not None:
             return _answer
-        answer = MappingProxyType(dict(_ask_engine()))
-        if answer:
+        known, custom = _served()
+        answer = MappingProxyType(dict(_ask_engine(custom)))
+        if answer and known:
             _answer = answer
         return answer
 
@@ -517,7 +547,8 @@ def _engine_table() -> CredentialTypes:
             return _built
         answer = load_credential_types()
         table = CredentialTypes.from_mapping(answer)
-        if answer:
+        # Kept only when the answer it was built from was kept (load_credential_types)
+        if answer and _answer is not None:
             _built = table
         return table
 

@@ -118,6 +118,53 @@ def test_an_index_it_cannot_use_serves_nothing(server, monkeypatch, broken):
     assert len(server['warnings']) == 1
 
 
+@pytest.mark.parametrize('index', ['usable', 'unusable'])
+def test_the_store_says_it_has_read_its_index_once_start_has_run_whatever_the_index(server, monkeypatch, index):
+    # Until then, nothing built from the engine's answer for this process's served nodes may be kept
+    monkeypatch.setattr(node_store, '_started', False)
+    if index == 'unusable':
+        monkeypatch.setattr(node_store.account, 'node_index', lambda: _index(CONST_NODES_CONTRACT + 1))
+    assert node_store.started() is False
+
+    node_store.start()
+
+    assert node_store.started() is True
+
+
+def test_a_node_the_engine_refuses_is_left_out_named_and_the_others_are_served(server, monkeypatch):
+    # A second served node, whose connection form the engine refuses (it differs from the server's own)
+    index = _index()
+    bad = {'protocol': 'provider_y://', 'icon': 'y.svg'}
+    index['nodes']['llm_y'] = {
+        'sha256': 'y',
+        'services': {'services.json': json.dumps(bad)},
+        'icons': {'y.svg': '<svg/>'},
+    }
+    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
+    sentence = 'The credential type openai defines the field "apikey" one way in nodes/llm_openai and another in llm_y'
+
+    def engine(custom, internal):
+        server['parsed'].append([definition['protocol'] for definition in custom])
+        if any(definition['protocol'] == 'provider_y://' for definition in custom):
+            raise RuntimeError(sentence)
+
+    monkeypatch.setattr(node_store, 'getServiceDefinitions', engine)
+
+    node_store.start()
+
+    # llm_x is served; llm_y is not, and the warning names it with the engine's sentence
+    assert node_store.custom() == [{**PACKAGED, 'icon': X_ICON}]
+    assert node_store.served('provider_x') is not None and node_store.served('provider_y') is None
+    assert server['warnings'] == [f'NODE_REFUSED: llm_y is not served: {sentence}']
+    # Together first; then each node alone; then the ones left, together
+    assert server['parsed'] == [
+        ['provider_x://', 'provider_y://'],
+        ['provider_x://'],
+        ['provider_y://'],
+        ['provider_x://'],
+    ]
+
+
 def test_a_run_gets_on_disk_only_the_nodes_its_pipeline_names_that_the_server_lacks(server):
     node_store.start()
 
@@ -270,6 +317,18 @@ def _unpacked_before(server, name, digest):
         file.write(digest)
 
 
+def test_a_pipeline_naming_a_node_whose_folder_is_another_releases_gets_this_releases_copy(server):
+    # The engine does not load a folder whose digest the index does not name, so the node is served;
+    # an earlier release's folder appearing after start (no replacement ran for it) is replaced at placing
+    node_store.start()
+    _unpacked_before(server, 'llm_x', 'older')
+
+    placed = node_store.place({'components': [{'provider': 'provider_x'}]})
+
+    assert placed == ['llm_x']
+    assert server['unpacked'] == [('llm_x', b'llm_x:x', 'x', server['nodes'])]
+
+
 def test_a_copy_an_earlier_release_unpacked_is_replaced_at_start(server):
     # The scan found webhook on disk: an earlier release's copy, not this index's
     _unpacked_before(server, 'webhook', 'older')
@@ -407,7 +466,7 @@ def test_node_config_falls_back_to_the_schema_of_a_served_node(server, monkeypat
     assert node_config.node_schema('provider_x') == own
 
 
-def test_an_index_it_cannot_use_keeps_no_schema(server, monkeypatch):
+def test_a_node_the_engine_refuses_keeps_no_schema(server, monkeypatch):
     def refuse(custom, internal):
         raise RuntimeError('InvalidParam: the definition is in the old node format')
 
@@ -415,8 +474,11 @@ def test_an_index_it_cannot_use_keeps_no_schema(server, monkeypatch):
 
     node_store.start()
 
+    # The one served node is refused alone and named; nothing is served and no schema is kept
     assert node_store.custom() == [] and node_store.schema('provider_x') is None
-    assert len(server['warnings']) == 1 and 'NODE_REGISTRY_UNAVAILABLE' in server['warnings'][0]
+    assert server['warnings'] == [
+        'NODE_REFUSED: llm_x is not served: InvalidParam: the definition is in the old node format'
+    ]
 
 
 def test_a_served_node_whose_credentials_block_breaks_a_rule_is_warned_about_once_at_start(server, monkeypatch):

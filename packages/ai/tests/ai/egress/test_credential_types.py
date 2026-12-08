@@ -310,11 +310,12 @@ def test_the_engine_is_asked_once_it_declares_types_and_its_answer_is_kept_besid
     asked = []
     schemas = fixture_schemas()
 
-    def ask():
+    def ask(custom):
         asked.append(1)
         return schemas
 
     monkeypatch.setattr(module, '_ask_engine', ask)
+    monkeypatch.setattr(module, '_served', lambda: (True, []))
     table = credential_types()
     answer = load_credential_types()
     assert 'qdrant' in table
@@ -332,6 +333,37 @@ def test_the_engine_is_asked_once_it_declares_types_and_its_answer_is_kept_besid
     assert len(asked) == 2
 
 
+def test_the_engine_is_asked_with_the_served_nodes_and_its_answer_is_kept_only_once_they_are_known(monkeypatch):
+    # A production install's own Python nodes reach the engine only as the node store's custom services:
+    # the types they declare exist only when it is asked with them, and an answer asked before the node
+    # store has read its index (the C++ nodes' types alone) must never stand for the process
+    monkeypatch.setattr(module, '_answer', None)
+    monkeypatch.setattr(module, '_built', None)
+    served = [{'protocol': 'llm_acme://', 'credentials': {'type': 'acme'}}]
+    known = {'value': False}
+    asked = []
+
+    def ask(custom):
+        asked.append(custom)
+        return {**fixture_schemas(), **({'acme': bearer()} if custom else {})}
+
+    monkeypatch.setattr(module, '_ask_engine', ask)
+    monkeypatch.setattr(module, '_served', lambda: (known['value'], served if known['value'] else []))
+
+    # Before: answered, not kept, so each lookup asks again
+    held = credential_types()
+    assert 'acme' not in held and 'acme' not in load_credential_types()
+    assert len(asked) == 2 and asked[-1] == []
+
+    # After: asked with the served definitions and kept, and the table held all along reads it
+    known['value'] = True
+    assert 'acme' in held and 'acme' in load_credential_types()
+    assert asked[-1] == served
+    kept = len(asked)
+    assert 'acme' in credential_types() and 'acme' in load_credential_types()
+    assert len(asked) == kept
+
+
 def test_an_empty_answer_is_not_kept_so_a_table_held_from_before_the_registry_fills_reads_it(monkeypatch):
     # A holder built as the server starts keeps the table it is handed: had the engine answered
     # none by then, the same object must read the engine's types once it declares them
@@ -340,11 +372,12 @@ def test_an_empty_answer_is_not_kept_so_a_table_held_from_before_the_registry_fi
     registry = {}
     asked = []
 
-    def ask():
+    def ask(custom):
         asked.append(1)
         return registry
 
     monkeypatch.setattr(module, '_ask_engine', ask)
+    monkeypatch.setattr(module, '_served', lambda: (True, []))
     held = credential_types()
     assert held.get('qdrant') is None and 'qdrant' not in held and load_credential_types() == {}
     # Each empty answer is asked again
