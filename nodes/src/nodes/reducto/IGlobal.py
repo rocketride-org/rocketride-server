@@ -48,6 +48,7 @@ class IGlobal(IGlobalBase):
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         debug('Reducto Global: Starting global initialization')
 
@@ -65,7 +66,7 @@ class IGlobal(IGlobalBase):
         base_url = str(creds.fields.get('customEndpoint') or '').strip().rstrip('/') or REDUCTO_API_BASE
 
         # One httpx client, shared by every parse's Reducto client
-        self._http_client = httpx.Client(trust_env=False, cookies=no_cookies())
+        self._http_client = httpx.Client(**httpx_kwargs(), cookies=no_cookies())
 
         # Initialize the parser on the connection
         debug('Reducto Global: Initializing parser')
