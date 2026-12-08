@@ -88,6 +88,11 @@ CHUNK_FIELDS = (
     'isDeleted',
 )
 
+# The chunk fields sent only when the document's metadata holds them (DocMetadata extras): the psycopg2 driver
+# stored a producer's own vectorSize and modelName as given; without them the server writes the embedding's
+# width and ''.
+OPTIONAL_CHUNK_FIELDS = ('vectorSize', 'modelName')
+
 # The most chunks the server's backend takes in one upsert (ai.egress.doors.vector
 # MAX_UPSERT_CHUNKS); a larger batch is written in slices of at most this many.
 UPSERT_MAX_CHUNKS = 25_000
@@ -705,6 +710,10 @@ class Store(DocumentStoreBase):
         trashed document, and None (also a metadata without it) is the NULL
         the driver stored, which no read returns as active.
 
+        ``vectorSize`` and ``modelName`` are sent only when the metadata holds
+        them (not None), so a producer's own values are stored as the driver
+        stored them; otherwise the server writes the embedding's width and ``''``.
+
         Args:
             doc: The document chunk.
 
@@ -712,7 +721,7 @@ class Store(DocumentStoreBase):
             The chunk dict.
         """
         meta = doc.metadata
-        return {
+        chunk = {
             'objectId': meta.objectId,
             'chunkId': meta.chunkId,
             'content': doc.page_content,
@@ -724,6 +733,11 @@ class Store(DocumentStoreBase):
             'tableId': meta.tableId,
             'isDeleted': meta.isDeleted,
         }
+        for key in OPTIONAL_CHUNK_FIELDS:
+            value = getattr(meta, key, None)
+            if value is not None:
+                chunk[key] = value
+        return chunk
 
     def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> None:
         """
@@ -770,9 +784,16 @@ class Store(DocumentStoreBase):
                 self.door.upsert(self.collection, part)
             self.door.commit()
         except BaseException:
-            # A failed commit leaves no transaction to roll back; anything else is rolled back here
+            # A failed commit leaves no transaction to roll back; anything else is rolled back here. A rollback
+            # that fails does not replace the error that stopped the write: it is named in a warning, and a
+            # transaction the door still holds open is let go with its handle (the server rolls it back on close)
             if self.door.in_transaction:
-                self.door.rollback()
+                try:
+                    self.door.rollback()
+                except Exception as e:
+                    warning(f'Rolling back the vector write failed: {e}')
+                    if self.door.in_transaction:
+                        self.door.close()
             raise
 
     def remove(self, objectIds: List[str]) -> None:

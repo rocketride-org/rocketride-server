@@ -492,6 +492,25 @@ def test_a_chunk_carries_exactly_the_doors_fields(door):
     assert tuple(chunks[0]) == CHUNK_FIELDS
 
 
+def test_a_producers_own_model_name_and_vector_size_are_stored_as_given(door):
+    """A document whose metadata holds modelName or vectorSize sends them, as the driver stored them.
+
+    One without them sends neither, so the server's defaults (the embedding's width and '') stay.
+
+    Fails before this change: both were dropped, and the server stored its defaults instead.
+    """
+    store = Store(door, SETTINGS)
+    given = _doc('given', [1.0, 0.0], modelName='upstream-model', vectorSize=5)
+    plain = _doc('plain', [0.0, 1.0])
+
+    store.addChunks([given, plain])
+
+    (_, chunks), _ = door.last('upsert')
+    assert (chunks[0]['modelName'], chunks[0]['vectorSize']) == ('upstream-model', 5)
+    assert tuple(chunks[1]) == CHUNK_FIELDS
+    assert driver.OPTIONAL_CHUNK_FIELDS == ('vectorSize', 'modelName')
+
+
 def test_a_numpy_embedding_reaches_the_door_as_it_is(door):
     # The door packs list[float] and numpy arrays alike; the node converts nothing
     store = Store(door, SETTINGS)
@@ -636,29 +655,30 @@ def test_get_sends_the_filter_with_its_limit_and_offset(door):
     assert [(doc.metadata.objectId, doc.metadata.chunkId) for doc in docs] == [('a', 1)]
 
 
-def test_a_returned_row_keeps_the_drivers_metadata_shape(door):
-    # A backend that returns the whole row (Postgres folds the column names) reads as the psycopg2 driver did
+def test_a_returned_row_keeps_the_drivers_metadata_shape(door, monkeypatch):
+    # A backend that returns the whole row (Postgres folds the column names) reads as the psycopg2 driver did.
+    # The door answers the folded spelling only: a camelCase copy of a key would hide a rename the node missed
     store = Store(door, SETTINGS)
-    door.collections['docs'] = {'dims': 2, 'metric': 'cosine', 'model': 'm', 'index': None, 'rows': []}
-    door._rows('docs').append(
-        {
-            'id': 9,
-            'objectid': 'a',
-            'chunkid': 0,
-            'content': 'x',
-            'embedding': [1.0, 0.0],
-            'parent': None,
-            'nodeid': None,
-            'permissionid': None,
-            'isDeleted': False,
-            'istable': None,
-            'tableid': None,
-            'modelname': 'm',
-            'vectorsize': 2,
-            'objectId': 'a',
-            'chunkId': 0,
-        }
-    )
+    folded = {
+        'id': 9,
+        'objectid': 'a',
+        'chunkid': 0,
+        'content': 'x',
+        'parent': None,
+        'nodeid': None,
+        'permissionid': None,
+        'isdeleted': False,
+        'istable': None,
+        'tableid': None,
+        'modelname': 'm',
+        'vectorsize': 2,
+    }
+
+    def get(collection, **kwargs):
+        door._log('get', collection, **kwargs)
+        return [dict(folded)]
+
+    monkeypatch.setattr(door, 'get', get)
 
     (doc,) = store.get(DocFilter(objectIds=['a']))
 
@@ -1004,6 +1024,47 @@ def test_a_slice_that_fails_writes_none_of_the_batch(door, monkeypatch):
 
     assert 'rollback' in door.names() and not door.in_transaction
     assert _ids(door._rows('docs')) == [('kept', 0)]
+
+
+@pytest.mark.parametrize('rollback_ends_it', [True, False])
+def test_a_rollback_that_fails_keeps_the_slice_error(door, monkeypatch, warnings, rollback_ends_it):
+    """The error that stopped a sliced write reaches the caller even when the rollback fails too.
+
+    The rollback's failure is named in a warning; a transaction the door still holds open after it
+    is let go by closing the door's handle (the server rolls it back on close).
+
+    Fails before this change: the rollback's error replaced the slice's.
+    """
+    store = Store(door, SETTINGS)
+    store.addChunks([_doc('kept', _unit(1, 0))])
+    monkeypatch.setattr(driver, 'UPSERT_MAX_CHUNKS', 2)
+    door.max_chunks = 2
+    vec = _unit(1, 0)
+    first = True
+    real_upsert = door.upsert
+
+    def second_slice_refused(collection, chunks):
+        nonlocal first
+        if not first:
+            raise RuntimeError('the second slice is refused')
+        first = False
+        return real_upsert(collection, chunks)
+
+    def rollback_lost():
+        door._log('rollback')
+        if rollback_ends_it:
+            door._snapshot = None
+        raise RuntimeError('rollback: no answer came')
+
+    door.upsert = second_slice_refused
+    door.rollback = rollback_lost
+
+    with pytest.raises(RuntimeError, match='second slice'):
+        store.addChunks([_doc('a', vec), _doc('a', vec, chunk_id=1), _doc('b', vec)])
+
+    assert 'rollback' in door.names()
+    assert any('Rolling back the vector write failed' in text and 'no answer came' in text for text in warnings)
+    assert ('close' in door.names()) is not rollback_ends_it
 
 
 def test_a_single_chunk_over_the_frame_fails_with_the_doors_error(door):

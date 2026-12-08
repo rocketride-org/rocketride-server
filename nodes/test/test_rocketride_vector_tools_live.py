@@ -28,8 +28,9 @@ the target server); the nodes:test bracket sets both for the server it starts:
                          default MYAPIKEY, as nodes:test)
     RR_REQUIRE_DB_TESTS  when set, an unreachable server fails instead of skipping
 
-The tables are fixed names, emptied through the tools before each test, so
-repeated runs leave one empty collection per scope behind and nothing else.
+The tables are fixed names, emptied through the tools before each test and
+again after it (every scope a write-enabled pipeline used), so repeated runs
+leave one empty collection per scope behind and nothing else.
 """
 
 from __future__ import annotations
@@ -126,7 +127,8 @@ async def rig():
     """
     A connected client and ``start(**pipeline options)``: a running pipeline's tool caller, emptied first.
 
-    Every pipeline started is terminated at the end.
+    At the end, every collection a write-enabled pipeline used is emptied, then every pipeline
+    started is terminated.
     """
     from rocketride import RocketRideClient
 
@@ -141,6 +143,8 @@ async def rig():
         pytest.skip(f'no server at {uri}: {e}')
 
     tokens: List[str] = []
+    # The scope and collection of every write-enabled pipeline: each is emptied again at the end
+    written: List[Dict[str, str]] = []
 
     async def start(**options):
         """Start one pipeline and return ``call(tool, **input)`` for its vector node."""
@@ -148,6 +152,10 @@ async def rig():
         token = result.get('token')
         assert token, f'client.use returned no token: {result}'
         tokens.append(token)
+        if options.get('allow_write'):
+            where = {'scope': options.get('scope', '@org'), 'collection': options.get('collection', TABLE)}
+            if where not in written:
+                written.append(where)
 
         async def call(tool: str, **input_args):
             return await client.tool(token=token, tool=tool, node_id=NODE_ID, input=input_args)
@@ -169,6 +177,12 @@ async def rig():
     try:
         yield start, empty
     finally:
+        # The documents a test wrote are deleted before its pipelines are terminated
+        for where in list(written):
+            try:
+                await empty(**where)
+            except Exception:  # noqa: BLE001 - best-effort teardown; the next run empties it first
+                pass
         for token in tokens:
             try:
                 await client.terminate(token)
