@@ -36,6 +36,20 @@ def test_a_write_outside_a_broken_whitelist_is_refused():
     inst.files.write.assert_not_called()
 
 
+def test_a_broken_whitelist_keeps_the_tools_listed_and_fails_the_call(monkeypatch):
+    def every(self):
+        # The engine base lists every @tool_function; the stub base has no such method
+        return {n: getattr(self, n) for n in dir(type(self)) if hasattr(getattr(type(self), n), '__tool_meta__')}
+
+    monkeypatch.setattr(IInstance.__mro__[1], '_collect_tool_methods', every, raising=False)
+    inst = _instance(_BROKEN)
+
+    assert {'read_file', 'write_file', 'list_directory'} <= set(inst._collect_tool_methods())
+    with pytest.raises(ValueError, match='invalid path whitelist regex'):
+        inst._collect_tool_methods()['read_file']({'path': 'secret/x.txt'})
+    inst.files.read.assert_not_called()
+
+
 def test_an_invalid_row_beside_a_valid_one_still_fails_the_call():
     rows = [{'whitelistPattern': '^docs/'}, {'whitelistPattern': '^docs/('}]
     inst = _instance({**_BROKEN, 'pathWhitelist': rows})

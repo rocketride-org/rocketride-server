@@ -300,7 +300,8 @@ class IInstance(IInstanceBase):
         flag = _ALLOW_FLAG_BY_TOOL.get(name)
         if flag is None:
             return True
-        return bool(getattr(self._policy(), flag, False))
+        # tool.query reads the gates only: an invalid whitelist fails the call with its error, not the catalog
+        return bool(getattr(call_policy(self.settings, paths=False), flag, False))
 
     def _prepare(
         self,

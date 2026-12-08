@@ -102,12 +102,13 @@ def sink_config(cfg: Mapping) -> tuple[str, bool, int, OnConflict]:
     return target_dir, emit_url, url_expires_in, on_conflict
 
 
-def call_policy(settings: Mapping) -> CallPolicy:
+def call_policy(settings: Mapping, *, paths: bool = True) -> CallPolicy:
     """
     The policy one call's settings describe.
 
     Args:
         settings: The call's resolved settings, under whichever definition the node runs.
+        paths: False leaves the whitelist uncompiled (empty), for a reader of the gates only.
 
     Returns:
         The call's gates, whitelist and sink settings.
@@ -120,7 +121,7 @@ def call_policy(settings: Mapping) -> CallPolicy:
         allow_mkdir=settings.get('allowMkdir', True),
         allow_stat=settings.get('allowStat', True),
         allow_delete=settings.get('allowDelete', False),
-        path_patterns=tuple(build_path_patterns(settings)),
+        path_patterns=tuple(build_path_patterns(settings)) if paths else (),
         target_dir=target_dir,
         emit_url=emit_url,
         url_expires_in=url_expires_in,
