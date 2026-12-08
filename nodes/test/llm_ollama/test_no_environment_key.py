@@ -153,6 +153,16 @@ def test_the_servers_certificate_is_checked_against_the_system_trust_store(envir
         chat.close()
 
 
+def test_a_reasoning_stream_sends_through_the_chats_own_client(environment):
+    """The raw openai client of the reasoning stream sends through the chat's client, so endGlobal closes it too."""
+    chat = _chat()
+
+    raw = chat.raw_openai_client()
+
+    assert raw._client is chat._http_client
+    assert chat._raw_http_client is None
+
+
 def test_a_chat_that_fails_to_build_closes_its_client(environment, monkeypatch):
     """No endGlobal follows a failed start, so the half-built chat closes the client it opened."""
     import httpx
