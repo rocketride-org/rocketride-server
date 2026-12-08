@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -3069,6 +3070,27 @@ async def test_on_rrext_validate_converted_config_resolves_for_the_whole_catalog
     # that silently covered nothing would pass for the wrong reason
     assert listed, 'the engine listed no services'
 
+    # HOW MANY is part of the result. The engine finds its nodes relative to
+    # its own location (<exe>/../../nodes/src/nodes), so an engine run from a
+    # folder with no nodes beside it serves only the services compiled into
+    # it - a handful - and every assertion below would pass over a catalogue
+    # of almost nothing. So the count rides in the messages: a catalogue
+    # smaller than the node folders in the tree is itself the fault
+    node_folders = next(
+        (
+            parent / 'nodes' / 'src' / 'nodes'
+            for parent in Path(__file__).resolve().parents
+            if (parent / 'nodes' / 'src' / 'nodes').is_dir()
+        ),
+        None,
+    )
+    expected = len([path for path in node_folders.iterdir() if path.is_dir()]) if node_folders else 0
+    catalogue = f'{len(listed)} services listed, {expected} node folders in the tree'
+    assert not expected or len(listed) >= expected // 2, (
+        f'the engine served almost no catalogue ({catalogue}): it is probably running '
+        f'from a folder with no nodes beside it, so this case would check nothing'
+    )
+
     covered = []
     unresolvable = []
     faults = []
@@ -3112,7 +3134,7 @@ async def test_on_rrext_validate_converted_config_resolves_for_the_whole_catalog
     # One message with everything, rather than failing on the first: which
     # nodes are affected is the useful part of this case, and a run that stops
     # at the first makes a catalogue-wide fault look like one node's
-    assert not faults, 'validate echoed a config its own node refuses:\n' + '\n'.join(faults)
+    assert not faults, f'validate echoed a config its own node refuses ({catalogue}):\n' + '\n'.join(faults)
 
     # And the coverage is part of the result, not a detail of it. Without
     # this, a change that quietly stopped echoing pipelines would turn the
@@ -3120,8 +3142,8 @@ async def test_on_rrext_validate_converted_config_resolves_for_the_whole_catalog
     # catalogue-wide test. The webhook source is named because it is the one
     # service this case cannot do without: if its own echo stops being
     # checked, nothing here is
-    assert 'webhook' in covered, f'the source itself was not covered; not reached: {unresolvable}'
+    assert 'webhook' in covered, f'the source itself was not covered ({catalogue}); not reached: {unresolvable}'
     assert not unresolvable, (
-        f'{len(covered)} of {len(listed)} services covered; validate echoed no '
-        f'pipeline for, or the engine resolved no schema for: {unresolvable}'
+        f'{len(covered)} of {len(listed)} services covered ({catalogue}); validate '
+        f'echoed no pipeline for, or the engine resolved no schema for: {unresolvable}'
     )
