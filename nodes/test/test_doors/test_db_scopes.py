@@ -214,9 +214,14 @@ def doors(tmp_path):
         try:
             yield server
         finally:
-            # Out through the tests' way in: a second setNodeGateway is refused (R389)
-            _test_gateway(None, unset=True)
-            install(None)
+            # The service's handles, backends and pools closed on the server's loop before the loop closes,
+            # a failed test's included
+            try:
+                server._run(service.aclose())
+            finally:
+                # Out through the tests' way in: a second setNodeGateway is refused
+                _test_gateway(None, unset=True)
+                install(None)
 
 
 @pytest.fixture
@@ -377,6 +382,27 @@ def test_a_statement_chain_neither_writes_through_a_read_nor_runs_as_one_execute
     for result in report[2:5]:
         assert not result['ok'], f'a statement chain ran: {result}'
     assert report[5]['ok'] and _first_cell(report[5]) == 1, report[5]
+
+
+def test_the_probe_passes_a_reads_row_mode_and_asks_the_vector_door_for_its_count(probe):
+    """
+    The probe's own calls, as the rung suites use them: a read in ``rowMode: 'array'`` answers rows as lists, and
+    ``vector.count`` answers the collection's row count (the door answers a count only when asked for one).
+    """
+    ops = [
+        {'op': 'db.execute', 'sql': 'CREATE TABLE marks (v TEXT)'},
+        {'op': 'db.execute', 'sql': "INSERT INTO marks VALUES ('kept')"},
+        {'op': 'db.read', 'sql': 'SELECT v FROM marks', 'rowMode': 'array'},
+        {'op': 'vector.ensure', 'collection': 'doors_count', 'dims': 3},
+        {'op': 'vector.count', 'collection': 'doors_count'},
+    ]
+    report = probe([_call(PUBLICATION, ops, CAROL)])[0]
+    for result in report:
+        assert result['ok'], f'{result["op"]} failed: {result}'
+
+    # The read's rows are lists; the count is a number (the new collection holds its setup row, if any)
+    assert report[2]['value']['rows'] == [['kept']], report[2]
+    assert isinstance(report[4]['value'], int), report[4]
 
 
 def test_a_database_that_cannot_be_opened_is_named_without_its_place(probe, tmp_path):

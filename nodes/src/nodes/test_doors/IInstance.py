@@ -523,8 +523,9 @@ class IInstance(IInstanceBase):
         return self._database(op).execute(op['sql'], op.get('params'), **options)
 
     def _op_db_read(self, op: Dict[str, Any]) -> Dict[str, Any]:
-        """``self.database[...].read(sql, params, max_rows=, timeout=, generated=)``."""
-        options = self._options(op, {'maxRows': 'max_rows', 'timeout': 'timeout', 'generated': 'generated'})
+        """``self.database[...].read(sql, params, row_mode=, max_rows=, timeout=, generated=)``."""
+        names = {'rowMode': 'row_mode', 'maxRows': 'max_rows', 'timeout': 'timeout', 'generated': 'generated'}
+        options = self._options(op, names)
         return self._database(op).read(op['sql'], op.get('params'), **options)
 
     def _op_db_explain(self, op: Dict[str, Any]) -> Dict[str, Any]:
@@ -571,8 +572,8 @@ class IInstance(IInstanceBase):
         return self._vector(op).info(op['collection'])
 
     def _op_vector_count(self, op: Dict[str, Any]) -> int:
-        """The collection's chunk count: ``self.vector[...].info(collection)['count']``."""
-        return int(self._vector(op).info(op['collection'])['count'])
+        """The collection's chunk count: ``self.vector[...].info(collection, count=True)['count']``."""
+        return int(self._vector(op).info(op['collection'], count=True)['count'])
 
     def _op_vector_upsert(self, op: Dict[str, Any]) -> Dict[str, Any]:
         """``self.vector[...].upsert(collection, chunks)``."""

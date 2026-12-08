@@ -180,6 +180,10 @@ class _DoorQueryError(_DoorError):
         self.kind = kind
 
 
+class _DoorMemoryError(_DoorQueryError):
+    """rocketlib ``DoorMemoryError``: the server's memory for door results held the call back."""
+
+
 class _LiveGraphDoor:
     """``self.graph`` over the gateway's AGE backend, in process.
 
@@ -304,6 +308,7 @@ def rr_env(_own_modules_isolated, monkeypatch):
     rocketlib.DoorError = _DoorError
     rocketlib.DoorRefused = _DoorRefused
     rocketlib.DoorQueryError = _DoorQueryError
+    rocketlib.DoorMemoryError = _DoorMemoryError
     rocketlib.OPEN_MODE = types.SimpleNamespace(CONFIG=object())
     rocketlib_types = types.ModuleType('rocketlib.types')
     rocketlib_types.IInvokeLLM = types.SimpleNamespace(Ask=lambda **kw: kw)
