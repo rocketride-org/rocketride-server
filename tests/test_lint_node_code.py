@@ -542,6 +542,41 @@ def test_a_client_inside_a_try_is_reported_once(tmp_path):
     assert rules(node) == ['http-client', 'http-client']
 
 
+def test_a_client_built_in_a_definitions_own_header_is_read(tmp_path):
+    """A decorator, a default, an annotation or a base runs where the definition stands.
+
+    Two cases with two causes. A definition at a function's top level was never read: the walker
+    recursed straight into the body. One inside an ``if`` or ``try`` was read only by accident of
+    the wide walk that also caused the double report -- so narrowing that walk takes the accident
+    away, and the header is read deliberately instead.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'top_level.py': """
+                import httpx
+
+                @deco(httpx.Client())
+                def inner():
+                    pass
+            """,
+            'inside_an_if.py': """
+                import httpx
+
+                def build(h):
+                    if h:
+                        @deco(httpx.Client())
+                        def inner():
+                            pass
+
+                        return inner
+            """,
+        },
+    )
+    # trust_env and the cookie store, once each, for each of the two clients
+    assert rules(node) == ['http-client', 'http-client', 'http-client', 'http-client']
+
+
 def test_a_client_built_in_an_except_clause_is_read(tmp_path):
     """A handler's type belongs to the handler, so nothing else reaches it.
 

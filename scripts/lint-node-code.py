@@ -2053,11 +2053,19 @@ class FileLint:
             bound = http_bindings(body, inherited)
             mappings = header_mappings(body, visible)
             for stmt in own_statements(body):
-                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    scope(stmt.body, bound if shares else inherited, mappings if shares else visible)
-                    continue
-                if isinstance(stmt, ast.ClassDef):
-                    scope(stmt.body, bound, mappings, shares=False)
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    # A definition's own header runs where the definition stands: a decorator, a
+                    # default, an annotation, a base. A client built in one of those belongs to
+                    # this scope, and recursing straight into the body walked past it. One inside
+                    # an if or a try was read only by accident of the wide walk below, which
+                    # narrowing that walk takes away, so it is read deliberately here.
+                    for sub in own_expressions(stmt):
+                        if isinstance(sub, ast.Call):
+                            check(sub, builds(sub, bound), mappings)
+                    if isinstance(stmt, ast.ClassDef):
+                        scope(stmt.body, bound, mappings, shares=False)
+                    else:
+                        scope(stmt.body, bound if shares else inherited, mappings if shares else visible)
                     continue
                 # The statement's OWN expressions. own_statements already yields the statements
                 # inside an if / try / with / for, so walking the whole subtree here reached a
