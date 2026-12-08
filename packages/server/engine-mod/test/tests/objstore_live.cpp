@@ -460,11 +460,23 @@ TEST_CASE("objstore-live: the connection's TLS settings decide what is "
 
         // THE CONTROL, in the same section, because a transport failure
         // reads the same whether the certificate was refused or the port
-        // was dead: the SAME endpoint with verification OFF connects. The
-        // SDK's certificate-error text is not available portably here -
-        // what comes back is "could not be reached" either way - so the
-        // pair is what tells them apart
-        REQUIRE_NO_ERROR(read(tlsConnection(expired, "", false)));
+        // was dead: the SAME endpoint with verification OFF is REACHED.
+        // The SDK's certificate-error text is not available portably
+        // here - what comes back is "could not be reached" either way -
+        // so this pair is what tells them apart.
+        //
+        // REACHED, not "reads the seeded object": what the store answers
+        // is its own business and the harness's. Its broken-TLS endpoints
+        // are separate instances with their own state and no bucket of
+        // ours, so the answer there is "no such bucket" - which IS an
+        // answer, over TLS, from the store. A dead port cannot give one:
+        // it gives the reachability failure above. So the control rules
+        // out that class rather than requiring a successful read
+        const auto reached = read(tlsConnection(expired, "", false));
+        INFO(reached.message());
+        REQUIRE(reached.code() != Ec::RequestFailed);
+        REQUIRE(reached.message().find("could not be reached") ==
+                Text::npos);
     }
 
     SECTION("a certificate naming another host is refused") {
@@ -480,10 +492,15 @@ TEST_CASE("objstore-live: the connection's TLS settings decide what is "
         INFO(refused.message());
         REQUIRE(refused.code() == Ec::RequestFailed);
 
-        // THE SAME CONTROL: with verification off the same endpoint
-        // connects, so the refusal above was the certificate's name and
-        // not a dead port
-        REQUIRE_NO_ERROR(read(tlsConnection(wrong, "", false)));
+        // THE SAME CONTROL, read the same way: with verification off the
+        // store ANSWERS, so the refusal above was the certificate's name
+        // and not a dead port. Any answer will do, "no such bucket"
+        // included; what may not happen is the reachability failure
+        const auto reached = read(tlsConnection(wrong, "", false));
+        INFO(reached.message());
+        REQUIRE(reached.code() != Ec::RequestFailed);
+        REQUIRE(reached.message().find("could not be reached") ==
+                Text::npos);
     }
 }
 
