@@ -385,6 +385,16 @@ describe('packAppSource .npmrc content check (R469)', () => {
 		expect(npmrcHoldsToken(new TextEncoder().encode(content))).toBe(false);
 	});
 
+	// `${NPM_TOKEN}` alone, scoped or bare, holds no secret; anything more or other is a credential.
+	it.each<[string, boolean]>([
+		['//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n', false],
+		['_authToken = \t${NPM_TOKEN} \r\n', false],
+		['//registry.npmjs.org/:_authToken=${NPM_TOKEN}x\n', true],
+		['_authToken=$NPM_TOKEN\n', true],
+	])('npmrcHoldsToken reads an environment reference: %j is %s', (content, expected) => {
+		expect(npmrcHoldsToken(new TextEncoder().encode(content))).toBe(expected);
+	});
+
 	it.each<[string, boolean]>([
 		['.npmrc', true],
 		['apps/clock/.NPMRC. ', true],

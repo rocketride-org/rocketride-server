@@ -90,11 +90,14 @@ const CREDENTIALS_FILE_NAMES = new Set(['.dev.vars', '.netrc']);
 
 /**
  * A registry credential in an `.npmrc`: an `_authToken`, `_auth` or `_password` key on any line, bare or under
- * a registry scope (`//registry.npmjs.org/:_authToken=...`), in any case, commented out or not (R469). ASCII
- * only: a byte outside ASCII never decodes to an ASCII character, so the answer over the decoded text is the
- * Python copies' answer over the raw bytes.
+ * a registry scope (`//registry.npmjs.org/:_authToken=...`), in any case, commented out or not (R469). A value
+ * that is exactly an environment reference (`${NPM_TOKEN}`, spaces or tabs around it, an optional `\r` before
+ * the line ends) holds no secret and is not one. A line ends at `\n` or the end of the content only (no `m`
+ * flag, whose `$` would also end a line at `\r` or U+2028), so every copy reads the same lines. ASCII only: a
+ * byte outside ASCII never decodes to an ASCII character, so the answer over the decoded text is the Python
+ * copies' answer over the raw bytes.
  */
-const NPMRC_AUTH_LINE = /(?:^|[^A-Za-z0-9_])(?:_authtoken|_auth|_password)[ \t]*=/im;
+const NPMRC_AUTH_LINE = /(?:^|[^A-Za-z0-9_])(?:_authtoken|_auth|_password)[ \t]*=(?![ \t]*\$\{[A-Za-z_][A-Za-z0-9_]*\}[ \t]*\r?(?:\n|$))/i;
 
 /** The conventionally secret-free templates a project commits beside its `.env` files. */
 const ENV_FILE_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.template']);
@@ -199,8 +202,11 @@ export function isNpmrcFile(path: string): boolean {
  *
  * A credential is an `_authToken`, `_auth` or `_password` key on any line,
  * bare or under a registry scope (`//registry.npmjs.org/:_authToken=...`), in
- * any case, commented out or not. An `.npmrc` without one is plain registry
- * config and packs. The pattern is ASCII only and UTF-8 decoding never turns
+ * any case, commented out or not. A value that is exactly an environment
+ * reference (`${NPM_TOKEN}`, spaces or tabs around it, an optional `\r`
+ * before the line ends) holds no secret and is not one; `${NPM_TOKEN}x`,
+ * `$NPM_TOKEN` and a literal value are. An `.npmrc` without one is plain
+ * registry config and packs. The pattern is ASCII only and UTF-8 decoding never turns
  * a non-ASCII byte into an ASCII character, so the answer is the one the
  * Python SDK and the server give over the raw bytes. Mirrors their
  * `npmrc_holds_token`.

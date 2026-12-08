@@ -127,9 +127,14 @@ _ENV_JSON_SUFFIX = '.env.json'
 _CREDENTIALS_FILE_NAMES = frozenset({'.dev.vars', '.netrc'})
 
 # A registry credential in an `.npmrc`: an `_authToken`, `_auth` or `_password` key on any line, bare or
-# under a registry scope (`//registry.npmjs.org/:_authToken=...`), in any case, commented out or not (R469)
+# under a registry scope (`//registry.npmjs.org/:_authToken=...`), in any case, commented out or not (R469).
+# A value that is exactly an environment reference (`${NPM_TOKEN}`, spaces or tabs around it, an optional `\r`
+# before the line ends) holds no secret and is not one. A line ends at `\n` or the end of the content only, so
+# every copy reads the same lines.
 _NPMRC_AUTH_LINE = re.compile(
-    rb'(?:^|[^A-Za-z0-9_])(?:_authtoken|_auth|_password)[ \t]*=', re.IGNORECASE | re.MULTILINE
+    rb'(?:^|[^A-Za-z0-9_])(?:_authtoken|_auth|_password)[ \t]*='
+    rb'(?![ \t]*\$\{[A-Za-z_][A-Za-z0-9_]*\}[ \t]*\r?(?:\n|\Z))',
+    re.IGNORECASE,
 )
 
 # The conventionally secret-free templates a project commits beside its .env files
@@ -273,8 +278,11 @@ def npmrc_holds_token(content: bytes) -> bool:
     A credential is an ``_authToken``, ``_auth`` or ``_password`` key on any
     line, bare or under a registry scope
     (``//registry.npmjs.org/:_authToken=...``), in any case, commented out or
-    not. An ``.npmrc`` without one is plain registry config and packs. The
-    bytes are read as they are (no decoding), as the server's door reads them.
+    not. A value that is exactly an environment reference (``${NPM_TOKEN}``,
+    spaces or tabs around it, an optional ``\\r`` before the line ends) holds
+    no secret and is not one; ``${NPM_TOKEN}x``, ``$NPM_TOKEN`` and a literal
+    value are. An ``.npmrc`` without one is plain registry config and packs.
+    The bytes are read as they are (no decoding), as the server's door reads them.
     Mirrors the TypeScript ``npmrcHoldsToken`` and the server's
     ``npmrc_holds_token``.
 

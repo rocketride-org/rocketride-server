@@ -550,7 +550,8 @@ files `.dev.vars` and `.netrc` — naming the file: remove it or add it to
 `.gitignore`. The templates `.env.example`, `.env.sample` and
 `.env.template` ship fine, and so does an `.npmrc` that holds registry
 settings and no token; an `.npmrc` with an `_authToken`, `_auth` or
-`_password` line on any registry is refused the same way. The server build runs rsbuild
+`_password` line on any registry is refused the same way, unless its value
+is only an environment reference (`_authToken=${NPM_TOKEN}`). The server build runs rsbuild
 with `.env` loading off, so a `PUBLIC_*` value in a `.env` file never reaches
 the bundle. Credentials live in Agent Connections; public build-time
 settings (a feature flag, a public endpoint) go in the app's own source — a

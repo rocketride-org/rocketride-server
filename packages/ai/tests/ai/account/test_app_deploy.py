@@ -917,6 +917,22 @@ def test_npmrc_holds_token_passes_plain_registry_config(content):
 
 
 @pytest.mark.parametrize(
+    'content, expected',
+    [
+        ('//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n', False),
+        ('_authToken = \t${NPM_TOKEN} \r\n', False),
+        ('//registry.npmjs.org/:_authToken=${NPM_TOKEN}x\n', True),
+        ('_authToken=$NPM_TOKEN\n', True),
+    ],
+)
+def test_npmrc_holds_token_passes_a_value_that_is_only_an_environment_reference(content, expected):
+    """``${NPM_TOKEN}`` alone, scoped or bare, holds no secret; anything more or other is a credential (R469)."""
+    from ai.account.file_store import npmrc_holds_token
+
+    assert npmrc_holds_token(content.encode('utf-8')) is expected
+
+
+@pytest.mark.parametrize(
     'path, expected',
     [
         ('.npmrc', True),
