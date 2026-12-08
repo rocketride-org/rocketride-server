@@ -61,12 +61,15 @@ def _load_iglobal():
     pkg.__path__ = [str(_DIR)]
     sys.modules['cloud_tts'] = pkg
     try:
+        loaded = {}
         for name in ('openai_tts', 'elevenlabs_tts', 'rime_tts', 'IGlobal'):
             spec = importlib.util.spec_from_file_location(f'cloud_tts.{name}', _DIR / f'{name}.py')
             module = importlib.util.module_from_spec(spec)
             sys.modules[f'cloud_tts.{name}'] = module
             spec.loader.exec_module(module)
-        return sys.modules['cloud_tts.IGlobal']
+            loaded[name] = module
+        # The test's own copies: once the import is done the package alias is gone, so tests use these
+        return loaded
     finally:
         for name in [name for name in sys.modules if name == 'cloud_tts' or name.startswith('cloud_tts.')]:
             if name not in _saved:
@@ -78,7 +81,8 @@ def _load_iglobal():
                 sys.modules[name] = mod
 
 
-_ig = _load_iglobal()
+_MODULES = _load_iglobal()
+_ig = _MODULES['IGlobal']
 
 
 class TestResolveEngine:
@@ -98,7 +102,7 @@ class TestResolveEngine:
 
 class TestEngineRegistry:
     def test_each_vendor_wired_to_its_own_synth(self):
-        from cloud_tts import elevenlabs_tts, openai_tts
+        elevenlabs_tts, openai_tts = _MODULES['elevenlabs_tts'], _MODULES['openai_tts']
 
         assert _ig._ENGINES['openai']['synthesize'] is openai_tts.synthesize
         assert _ig._ENGINES['elevenlabs']['synthesize'] is elevenlabs_tts.synthesize
@@ -197,14 +201,14 @@ class TestRimeVendorContract:
     """
 
     def test_posts_to_rime_endpoint(self, fake_client):
-        from cloud_tts import rime_tts
+        rime_tts = _MODULES['rime_tts']
 
         rime_tts.synthesize(fake_client, 'Hello from RocketRide', 'coda', 'astra')
         assert fake_client.last.url == _RIME_PATH
         assert fake_client.last.timeout == 120
 
     def test_body_uses_rime_field_names(self, fake_client):
-        from cloud_tts import rime_tts
+        rime_tts = _MODULES['rime_tts']
 
         rime_tts.synthesize(fake_client, 'hi', 'mistv3', 'cove')
         body = fake_client.last.json
@@ -213,27 +217,27 @@ class TestRimeVendorContract:
         assert 'model' not in body and 'model_id' not in body and 'voice' not in body
 
     def test_no_key_and_mpeg_accept(self, fake_client):
-        from cloud_tts import rime_tts
+        rime_tts = _MODULES['rime_tts']
 
         rime_tts.synthesize(fake_client, 'hi', 'coda', 'astra')
         # The only header is the format: the key rides on the node's client
         assert fake_client.last.headers == {'Accept': 'audio/mpeg'}
 
     def test_returns_response_bytes(self, fake_client):
-        from cloud_tts import rime_tts
+        rime_tts = _MODULES['rime_tts']
 
         fake_client.response = _FakeResponse(content=b'REALMP3')
         assert rime_tts.synthesize(fake_client, 'hi', 'coda', 'astra') == b'REALMP3'
 
     def test_raises_on_http_error(self, fake_client):
-        from cloud_tts import rime_tts
+        rime_tts = _MODULES['rime_tts']
 
         fake_client.response = _FakeResponse(raise_exc=RuntimeError('boom'))
         with pytest.raises(RuntimeError):
             rime_tts.synthesize(fake_client, 'hi', 'coda', 'astra')
 
     def test_text_passed_verbatim_as_json(self, fake_client):
-        from cloud_tts import rime_tts
+        rime_tts = _MODULES['rime_tts']
 
         rime_tts.synthesize(fake_client, 'Hello from RocketRide', 'coda', 'astra')
         assert fake_client.last.json['text'] == 'Hello from RocketRide'
@@ -246,7 +250,7 @@ class TestRimeDispatch:
         assert _ig._resolve_engine('TTS_RIME://X') == 'rime'
 
     def test_registry_entry_wired_to_rime_synth(self):
-        from cloud_tts import rime_tts
+        rime_tts = _MODULES['rime_tts']
 
         spec = _ig._ENGINES['rime']
         assert spec['synthesize'] is rime_tts.synthesize
