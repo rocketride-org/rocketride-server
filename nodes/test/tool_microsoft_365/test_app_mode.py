@@ -198,8 +198,10 @@ def _resolved(service: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     }
     try:
         listed = IJson.toDict(getServiceDefinitions([custom], True))
-    except Exception as error:  # registered by an earlier test in this process
-        if 'already registered' not in str(error):
+    except Exception as error:
+        # Only this test type, registered by an earlier call in this process, is let through; every
+        # other refusal (a form the engine will not take among them) is the test's failure
+        if f'The custom service {test_type} is already registered' not in str(error):
             raise
         listed = IJson.toDict(getServiceDefinitions([], True))
     entry = listed['services'][test_type]
