@@ -101,11 +101,9 @@ TEST_CASE("store::bindings") {
         {
             egress::BindingScope scope{(*pipe)->binding()};
             REQUIRE(egress::currentBinding() == Text{id});
-            REQUIRE(egress::sentBinding() == Text{id});
         }
-        // The scope ended: engine-level work again, which names NoBinding
+        // The scope ended: engine-level work again, which names none
         REQUIRE(egress::currentBinding().empty());
-        REQUIRE(egress::sentBinding() == Text{egress::NoBinding});
 
         // A frozen Caller's attribute reads the same; no text there is none
         {

@@ -149,19 +149,6 @@ test::StandInReply s3Reply(const test::StandInRequest &request) {
 }
 
 //-------------------------------------------------------------------------
-// Uninstalls the egress section when it goes: on a passing test and on a
-// failed assertion alike. Only the hidden real-proxy case at the end of
-// this file installs one now - a node that talks to the provider itself
-// needs no proxy, and the ordinary cases install none
-//-------------------------------------------------------------------------
-struct InstalledProxy {
-    InstalledProxy() = default;
-    InstalledProxy(const InstalledProxy &) = delete;
-    InstalledProxy &operator=(const InstalledProxy &) = delete;
-    ~InstalledProxy() { egress::uninstall(); }
-};
-
-//-------------------------------------------------------------------------
 // The s3 connection as the server serves it over the credentials channel:
 // the stand-in server IS the provider, so its own URL is the endpoint, and
 // the node signs with the keys below itself
@@ -245,8 +232,12 @@ void requireProvider(const test::StandInRequest &request) {
     REQUIRE(request.has("x-amz-date"));
 
     // Nothing of the egress proxy's: no credential label, no engine token
-    REQUIRE(!request.has(egress::CredentialHeader));
-    REQUIRE(!request.has(egress::EngineHeader));
+    // Written out, because the constants that named them went with the
+    // proxy: a node that started sending either again is the fault this
+    // guards against
+    REQUIRE(!request.has("x-rr-credential"));
+    REQUIRE(!request.has("x-rr-engine"));
+    REQUIRE(!request.has("x-rr-binding"));
 
     // Never an aws-chunked body: a checksum is a header or nothing
     REQUIRE(!request.has("x-amz-trailer"));
@@ -1925,30 +1916,6 @@ namespace objstoreTest {
 
 //-------------------------------------------------------------------------
 /// @details
-///		The real egress proxy (R329): the rig file RR_TEST_EGRESS_RIG names,
-///		written by packages/ai/tests/ai/egress/test_e5_real_proxy.py, which
-///		runs the Python proxy with a stand-in S3 behind it: {"egress": <the
-///		task file's egress section>, "credential": <the node's resolved
-///		credential>, "bucket": <the granted bucket>, "expect": "served" or
-///		"refused"}
-//-------------------------------------------------------------------------
-json::Value realProxyRig() {
-    const auto *path = std::getenv("RR_TEST_EGRESS_RIG");
-    if (!path || !*path)
-        FAIL(
-            "RR_TEST_EGRESS_RIG names no rig file: this case runs only under "
-            "test_e5_real_proxy.py, which starts the real proxy");
-    std::ifstream file{path};
-    REQUIRE(file);
-    const Text text{std::istreambuf_iterator<char>{file},
-                    std::istreambuf_iterator<char>{}};
-    auto rig = json::parse(text);
-    REQUIRE_NO_ERROR(rig);
-    return *rig;
-}
-
-//-------------------------------------------------------------------------
-/// @details
 ///		Every object under a path, as bucket/key, its folders walked
 //-------------------------------------------------------------------------
 void objectsUnder(ServiceEndpoint &endpoint, const Text &path,
@@ -1964,126 +1931,6 @@ void objectsUnder(ServiceEndpoint &endpoint, const Text &path,
 }
 
 }  // namespace objstoreTest
-
-// Named apart from the "objstore: " cases: a name wildcard ("objstore:*")
-// runs a hidden case too, and this one needs the rig.
-//
-// NOT CONVERTED with the rest of this file: it is driven by
-// packages/ai/tests/ai/egress/test_e5_real_proxy.py, which writes the rig
-// and puts the resolved credential in it, so its shape is that test's to
-// change and not this one's. A node that asks for its connection over the
-// credentials channel has no use for the relay the rig starts, so this case
-// holds until the Python half is moved with it
-TEST_CASE(
-    "real egress proxy (objstore): an object is written, listed, "
-    "read, removed and then seen deleted",
-    "[.objstore-real-proxy]") {
-    using namespace objstoreTest;
-    // SKIPPED, NOT FAILED, until it retires with the proxy - as the azure
-    // case beside it is, and for the same reason: this node asks the
-    // server for its connection and signs with the connection's own key,
-    // so the rig's relay has nothing left to prove about it, and the
-    // Python half that names this tag is not this file's to change
-    SKIP("the object store node no longer reaches its store through a "
-         "proxy: this case retires with the proxy's own tests");
-
-    const auto rig = realProxyRig();
-    const auto bucket = rig.lookup<Text>("bucket");
-    const bool served = rig.lookup<Text>("expect") == "served";
-    // The object's name: a.txt, or one holding "%" and a literal "%2F" (R344,
-    // O12a/c: names that worked before E5 reach the store as written)
-    const Text name =
-        rig.isMember("name") ? rig.lookup<Text>("name") : Text{"a.txt"};
-
-    egress::uninstall();
-    json::Value section = json::ValueType::objectValue;
-    section["egress"] = rig["egress"];
-    REQUIRE_NO_ERROR(egress::install(section));
-    InstalledProxy installed;
-
-    auto settings = [&](TextView mode) {
-        json::Value service = json::ValueType::objectValue;
-        service["type"] = "objstore";
-        service["name"] = "S3";
-        service["mode"] = Text{mode};
-        service["parameters"] = json::ValueType::objectValue;
-        service["buckets"].append(bucket);
-        service["include"].append(_ts(bucket, "/*"));
-        service["credential"] = rig["credential"];
-        return service;
-    };
-
-    auto job = jobFor(settings("source"));
-    auto endpoint = sourceEndpoint(job);
-    REQUIRE_NO_ERROR(endpoint);
-    auto pipe = (*endpoint)->getPipe();
-    REQUIRE_NO_ERROR(pipe);
-
-    if (!served) {
-        // A grant whose secret the store does not take: the store's own 403
-        // is an error, never an object that is gone
-        auto absent = objectEntry(_ts(bucket, "/src/", name));
-        auto refused = (*pipe)->stat(absent);
-        REQUIRE(refused.hasCcode());
-        (*endpoint)->putPipe(*pipe);
-        return;
-    }
-
-    // Written as a target into the bucket
-    {
-        auto target = settings("target");
-        target["parameters"]["storePath"] = bucket;
-        target["include"] = json::ValueType::arrayValue;
-        json::Value config;
-        config["config"]["service"] = target;
-        IFilterTest filter({}, config);
-        REQUIRE_NO_ERROR(filter.connect(OPEN_MODE::TARGET));
-        auto object = filter.openObject(_ts("src/", name));
-        REQUIRE_NO_ERROR(object);
-        REQUIRE_NO_ERROR(filter.writeTagBeginStream(*object));
-        REQUIRE_NO_ERROR(
-            filter.writeTagData(*object, ObjectBody.size(), ObjectBody.data()));
-        REQUIRE_NO_ERROR(filter.writeTagEndStream(*object));
-        REQUIRE_NO_ERROR(filter.closeObject(*object));
-    }
-
-    // Listed: the one object, wherever the target keyed it in the bucket
-    std::vector<Text> objects;
-    objectsUnder(*endpoint, bucket, objects);
-    REQUIRE(objects.size() == 1);
-    REQUIRE(objects[0].ends_with(_ts("/", name).c_str()));
-    auto entry = objectEntry(objects[0]);
-
-    // There, and read whole
-    auto missing = (*pipe)->stat(entry);
-    REQUIRE_NO_ERROR(missing);
-    REQUIRE(!missing.value());
-
-    json::Value targetJob;
-    targetJob["taskId"] = job["taskId"];
-    targetJob["config"] = json::ValueType::objectValue;
-    auto nullTarget =
-        IServiceEndpoint::getTargetEndpoint({.jobConfig = targetJob,
-                                             .taskConfig = targetJob["config"],
-                                             .openMode = OPEN_MODE::TARGET});
-    REQUIRE_NO_ERROR(nullTarget);
-    auto nullPipe = (*nullTarget)->getPipe();
-    REQUIRE_NO_ERROR(nullPipe);
-    REQUIRE_NO_ERROR((*nullPipe)->open(entry));
-    REQUIRE_NO_ERROR((*pipe)->renderObject(*nullPipe, entry));
-    REQUIRE_NO_ERROR((*nullPipe)->close());
-    (*nullTarget)->putPipe(*nullPipe);
-    REQUIRE(!entry.objectFailed());
-
-    // Removed, and then the store's own 404 in a bucket that is there, both
-    // passed on by the proxy, is a deleted object
-    REQUIRE_NO_ERROR((*pipe)->removeObject(entry));
-    missing = (*pipe)->stat(entry);
-    REQUIRE_NO_ERROR(missing);
-    REQUIRE(missing.value());
-
-    (*endpoint)->putPipe(*pipe);
-}
 
 namespace objstoreTest {
 //-------------------------------------------------------------------------

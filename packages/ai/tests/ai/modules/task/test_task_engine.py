@@ -98,7 +98,6 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
         trace_owners=TraceOwners(),
         egress_admit=lambda engine, runtime: None,
         egress_revoke=lambda engine: None,
-        egress_forget_control=lambda control_id: None,
     )
     t.id = 'task-test'
     t.engine_key = 'enginehash:user-1'
