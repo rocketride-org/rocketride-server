@@ -40,7 +40,9 @@ import ai.modules.task.commands.cmd_deploy as cmd_mod
 import ai.modules.task.commands.cmd_pipe as pipe_mod
 from ai.modules.task.commands.cmd_deploy import DeployCommands
 from ai.modules.task.commands.cmd_pipe import DeployPipeCommands
+from ai.account.audience import PUBLIC_AUDIENCE, org_audience, team_audience, user_audience
 from ai.account.models import resolve_team_permissions
+from ai.account.store import StorageError
 from ai.modules.task.task_control import RESOLVE_READ, DeploymentRef
 
 
@@ -937,14 +939,15 @@ class TestReads:
 
     @pytest.mark.asyncio
     async def test_artifact_needs_task_monitor_and_integer_version(self, account_stub):
-        # The artifact BODY is the full pipeline JSON, so reading it requires
-        # task.monitor on a team (the gate develop shipped), not bare org
-        # membership — a member with no team grant is refused.
+        # The artifact BODY is the full pipeline JSON: a member with no grant on a team that points at
+        # the project is answered as for a version that does not exist (R518), never shown the body
+        _trail(account_stub, [{'action': 'deploy', 'teamId': team_audience('team-1')}])
         denied = _make_conn(_account_info(teams=[{'id': 'team-1', 'name': 'D', 'permissions': []}]))
-        with pytest.raises(PermissionError):
+        with pytest.raises(StorageError, match='acme.proj-1 v1: not in the registry'):
             await denied._deploy_artifact({}, {'projectId': 'proj-1', 'version': 1})
+        account_stub.deployments_artifact.assert_not_awaited()
         # With the grant it reads; a non-int version is still refused, and the
-        # shape check precedes the gate (so it raises ValueError, not Permission).
+        # shape check precedes the gate (so it raises ValueError, not the gate's answer).
         conn = _make_conn(_account_info(teams=[{'id': 'team-1', 'name': 'D', 'permissions': ['task.monitor']}]))
         result = await conn._deploy_artifact({}, {'projectId': 'proj-1', 'version': 1})
         assert result['body']['project_id'] == 'proj-1'
@@ -1039,6 +1042,128 @@ class TestReads:
 # ============================================================================
 # state / schedules
 # ============================================================================
+
+
+def _trail(account_stub, rows, versions=None):
+    """
+    Give the stub a project history (and versions) the artifact gate reads (R518).
+
+    The history stub applies the list filter the gate sends as both editions do: a list under
+    ``filters.teamId`` is set membership on the row's ``teamId``.
+    """
+
+    async def history(org_id, project_id, team_id=None, list_args=None):
+        wanted = ((list_args or {}).get('filters') or {}).get('teamId')
+        kept = [r for r in rows if not isinstance(wanted, list) or r.get('teamId') in wanted]
+        return {'rows': kept[:1], 'total': len(kept), 'page': 1, 'pageSize': 1}
+
+    account_stub.deployments_history = AsyncMock(side_effect=history)
+    account_stub.deployments_versions = AsyncMock(return_value=list(versions or [{'version': 3}]))
+
+
+def _monitor(team_id='team-1', *, user_id='user-1', admin=False, grant=True):
+    """A conn whose caller monitors one team (or holds no grant on it), optionally an org admin."""
+    info = _account_info(
+        teams=[{'id': team_id, 'name': 'T', 'permissions': ['task.monitor'] if grant else []}], user_id=user_id
+    )
+    if admin:
+        info.organization['permissions'] = ['org.admin']
+    return _make_conn(info)
+
+
+class TestArtifactReaders:
+    """Who may read a deployed version's artifact (R518): admins, its publisher, and the audiences that point or pointed at it."""
+
+    @staticmethod
+    async def _read(conn):
+        return await conn._deploy_artifact({}, {'projectId': 'proj-1', 'version': 3})
+
+    @pytest.mark.asyncio
+    async def test_a_monitor_on_an_unrelated_team_is_answered_as_a_missing_version(self, account_stub):
+        _trail(account_stub, [{'action': 'deploy', 'teamId': team_audience('team-2')}])
+        with pytest.raises(StorageError) as refused:
+            await self._read(_monitor('team-1'))
+        # The same words the registry gives a version it does not hold, and the body never loaded
+        assert str(refused.value) == 'acme.proj-1 v3: not in the registry'
+        account_stub.deployments_artifact.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_monitor_on_a_team_that_points_at_it_now_reads(self, account_stub):
+        _trail(account_stub, [{'action': 'deploy', 'teamId': team_audience('team-1')}])
+        result = await self._read(_monitor('team-1'))
+        assert result['body']['project_id'] == 'proj-1'
+
+    @pytest.mark.asyncio
+    async def test_a_monitor_on_a_team_that_pointed_at_it_before_reads(self, account_stub):
+        # The pointer moved on and was removed: the team's history rows still say it pointed here
+        _trail(
+            account_stub,
+            [
+                {'action': 'remove', 'teamId': team_audience('team-1')},
+                {'action': 'deploy', 'teamId': team_audience('team-2')},
+                {'action': 'deploy', 'teamId': team_audience('team-1')},
+            ],
+        )
+        result = await self._read(_monitor('team-1'))
+        assert result['body']['project_id'] == 'proj-1'
+
+    @pytest.mark.asyncio
+    async def test_a_member_without_monitor_on_a_pointing_team_is_refused(self, account_stub):
+        _trail(account_stub, [{'action': 'deploy', 'teamId': team_audience('team-1')}])
+        with pytest.raises(StorageError):
+            await self._read(_monitor('team-1', grant=False))
+
+    @pytest.mark.asyncio
+    async def test_the_publisher_reads_with_no_grant_anywhere(self, account_stub):
+        _trail(account_stub, [], versions=[{'version': 3, 'publishedBy': {'userId': 'user-1', 'display': 'R'}}])
+        result = await self._read(_monitor('team-1', grant=False))
+        assert result['body']['project_id'] == 'proj-1'
+
+    @pytest.mark.asyncio
+    async def test_another_versions_publisher_is_not_this_ones(self, account_stub):
+        _trail(account_stub, [], versions=[{'version': 4, 'publishedBy': {'userId': 'user-1'}}, {'version': 3}])
+        with pytest.raises(StorageError):
+            await self._read(_monitor('team-1', grant=False))
+
+    @pytest.mark.asyncio
+    async def test_an_org_admin_reads_without_a_history_read(self, account_stub):
+        _trail(account_stub, [])
+        result = await self._read(_monitor('team-9', grant=False, admin=True))
+        assert result['body']['project_id'] == 'proj-1'
+        account_stub.deployments_history.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_owner_of_a_personal_space_that_points_at_it_reads(self, account_stub):
+        _trail(account_stub, [{'action': 'deploy', 'teamId': user_audience('user-1')}])
+        result = await self._read(_monitor('team-1', grant=False))
+        assert result['body']['project_id'] == 'proj-1'
+
+    @pytest.mark.asyncio
+    async def test_another_users_personal_space_admits_no_one_else(self, account_stub):
+        _trail(account_stub, [{'action': 'deploy', 'teamId': user_audience('user-2')}])
+        with pytest.raises(StorageError):
+            await self._read(_monitor('team-1'))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('audience', [org_audience('org-1'), PUBLIC_AUDIENCE], ids=['org', 'public'])
+    async def test_an_org_or_public_pointer_admits_only_admins_and_the_publisher(self, account_stub, audience):
+        _trail(account_stub, [{'action': 'deploy', 'teamId': audience}])
+        with pytest.raises(StorageError):
+            await self._read(_monitor('team-1'))
+        assert (await self._read(_monitor('team-1', admin=True)))['body']['project_id'] == 'proj-1'
+
+    @pytest.mark.asyncio
+    async def test_the_history_read_asks_exactly_the_callers_audiences_as_a_list(self, account_stub):
+        # A list filter is set membership on both editions (the SQL path's IN); a scalar would be a
+        # substring match on the file edition, so the gate always sends a list
+        _trail(account_stub, [{'action': 'deploy', 'teamId': team_audience('team-1')}])
+        await self._read(_monitor('team-1'))
+        org_id, project_id, team_id, list_args = account_stub.deployments_history.await_args.args
+        assert (org_id, project_id, team_id) == ('org-1', 'acme.proj-1', None)
+        assert list_args == {
+            'filters': {'teamId': [team_audience('team-1'), user_audience('user-1')]},
+            'page_size': 1,
+        }
 
 
 class TestPersonalDeploy:

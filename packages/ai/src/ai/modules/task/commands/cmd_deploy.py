@@ -76,6 +76,7 @@ from ai.account.audience import (
     user_audience,
 )
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle
+from ai.account.store import StorageError
 from ai.account.models import resolve_team_permissions, team_id_of_name
 from ai.account.pipe_bundle import (
     default_store_block,
@@ -1031,18 +1032,70 @@ class DeployCommands(_DeployBase):
         if not isinstance(version, int):
             raise ValueError('version is required and must be an integer')
 
-        # The artifact BODY is the full pipeline JSON — prompts and node
-        # configuration that can carry literal sensitive values. The registry
-        # is org+project scoped (one immutable version shared across teams via
-        # per-team pointers), so there is no single owning team on the artifact
-        # row. This gate requires task.monitor on SOME team (matches develop),
-        # which blocks a teamless org member but does NOT stop a monitor on one
-        # team from reading a project only ever deployed to another. Tightening
-        # to owning-team visibility needs a meta.json deployments lookup.
-        if not self._teams_with('task.monitor'):
-            raise PermissionError("Permission 'task.monitor' denied")
-        body = await account.deployments_artifact(self._org_id(), project_id, version)
+        # The artifact BODY is the full pipeline JSON: prompts and node configuration that can carry
+        # literal sensitive values. Only the readers _may_read_artifact admits see it; anyone else is
+        # answered exactly as for a version that does not exist, so a refusal says nothing of the project
+        org_id = self._org_id()
+        if not await self._may_read_artifact(org_id, project_id, version):
+            raise StorageError(f'{project_id} v{version}: not in the registry')
+        body = await account.deployments_artifact(org_id, project_id, version)
         return self.build_response(request, body=body)
+
+    async def _may_read_artifact(self, org_id: str, project_id: str, version: int) -> bool:
+        """
+        Whether the caller may read one deployed version's artifact (R518).
+
+        A version is one immutable copy shared by every audience that points at it, so it has no
+        owning team; who may read it is read from what the registry already stores, with no new
+        field:
+
+        - an org admin (``_is_org_admin``), always;
+        - the version's publisher (its ``publishedBy``);
+        - a member holding ``task.monitor`` on a team that points at the project now or did before
+          (any row of the project's history in that team's audience: every pointer move is
+          logged with it);
+        - the owner of a personal space (@me) that points or pointed at the project.
+
+        An @org or @public pointer names no team: its readers are the admins and the publisher.
+        A version that does not exist is decided as any other (the publisher check finds none);
+        the read that follows reports it missing.
+
+        Args:
+            org_id: The caller's organization.
+            project_id: The project's registry id.
+            version: The version asked for.
+
+        Returns:
+            True when the caller may read it.
+        """
+        # Step 1: the session read once, before the first await (R314): a second auth on the
+        # connection may replace it while this is suspended. An org admin reads every version
+        if self._is_org_admin():
+            return True
+        user_id = str(getattr(self._account_info, 'userId', '') or '')
+        # The audiences of the caller's that may have pointed here: a team they monitor, their own space
+        audiences = [team_audience(team_id) for team_id in self._teams_with('task.monitor')]
+        if user_id:
+            audiences.append(user_audience(user_id))
+
+        # Step 2: the version's publisher
+        if user_id:
+            for entry in await account.deployments_versions(org_id, project_id):
+                if entry.get('version') != version:
+                    continue
+                by = entry.get('publishedBy')
+                if isinstance(by, dict) and str(by.get('userId') or '') == user_id:
+                    return True
+                break
+
+        # Step 3: one of those audiences points or pointed at the project. One history read, filtered
+        # to exactly them (a list filter is set membership on both editions); one row is enough
+        if not audiences:
+            return False
+        trail = await account.deployments_history(
+            org_id, project_id, None, {'filters': {'teamId': audiences}, 'page_size': 1}
+        )
+        return bool(isinstance(trail, dict) and trail.get('total'))
 
     async def _deploy_history(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """The immutable audit trail for a project (optionally one team's)."""
