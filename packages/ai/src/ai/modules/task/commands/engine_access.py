@@ -32,7 +32,7 @@ without asking whether they are still on the team; this is where that question
 is asked.
 """
 
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from ..types import EngineState, TaskError, require_session
 
@@ -74,36 +74,43 @@ async def engine_for(
     if epoch is not None:
         require_session(conn, epoch, refusal or 'The session changed while the request was prepared: send it again')
 
-    # Step 1: a restart loads the team's current secrets: re-check the team.
-    # Starting a listener or a scan again is controlling a task: it needs
-    # task.control on the team, whatever the request asks for; a request
-    # source's engine needs the request's own permission. Refused, the run
-    # stays dormant
+    # Step 1: a restart loads the team's current secrets: re-check the team
     if control.dormant:
-        needed = 'task.control' if _starts_self_driven(control) else perm
-        conn.verify_team_permission(control.teamId, needed)
+        conn.verify_team_permission(control.teamId, perm)
+
+    def authorize(shape: Any) -> None:
+        """Refuse the start of a team pipe's listener or scan to a caller without task.control on that team."""
+        # The session the frame was resolved for, still (the waits before this may have let another in)
+        if epoch is not None:
+            require_session(conn, epoch, refusal or 'The session changed while the request was prepared: send it again')
+        if _team_self_driven(control, shape):
+            conn.verify_team_permission(control.teamId, 'task.control')
 
     # Step 2: the live engine, or the one started again under the same key
-    # (plan 7.2)
-    return await conn._server.ensure_engine(control)
+    # (plan 7.2). Starting a team pipe's listener or scan again is
+    # controlling a task: it needs task.control on the team, whatever the
+    # request asks for. Judged on the engine that will actually start, after
+    # the waits a restart can move the control in (``authorize``); refused,
+    # the run stays dormant
+    return await conn._server.ensure_engine(control, authorize=authorize)
 
 
-def _starts_self_driven(control: 'TaskControl') -> bool:
+def _team_self_driven(control: 'TaskControl', shape: Any) -> bool:
     """
-    Whether waking a dormant control starts an engine whose source drives itself (a listener or a scan).
+    Whether starting ``shape`` for ``control`` starts a team pipe's listener or scan.
 
-    The engine it starts is the one its spec moved to, when a restart moved
-    it (``moved_to``), else the stopped engine's own key and shape.
+    Only a control on the team rung: a person's own run (``@me``, a dev run)
+    keeps its billing team in ``teamId``, and its owner wakes it on the
+    request's own permission, as before.
 
     Args:
         control: The dormant control.
+        shape: The engine about to start (``EngineShape``).
 
     Returns:
-        True when that engine's source is a listener or a scan.
+        True when the control is on the team rung and the engine's source drives itself.
     """
-    moved = getattr(control, 'moved_to', None)
-    shape = moved if moved is not None else getattr(control, 'task', None)
-    return bool(getattr(shape, 'self_driven', False))
+    return getattr(control, 'rung', '') == 'team' and bool(getattr(shape, 'self_driven', False))
 
 
 async def wait_running(engine: 'TaskEngine') -> None:

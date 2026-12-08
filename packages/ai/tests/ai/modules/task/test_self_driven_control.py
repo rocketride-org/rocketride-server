@@ -33,6 +33,7 @@ and are not touched here.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Iterable, List
 from unittest.mock import MagicMock
 
@@ -254,3 +255,45 @@ async def test_a_data_only_frame_still_wakes_a_dormant_request_style_run(catalog
     data_only.verify_team_permission = verify
     assert await _open(data_only, control) == {'body': {'ok': True}}
     assert checked == ['task.data'] and not control.dormant
+
+
+@pytest.mark.asyncio
+async def test_a_data_only_member_wakes_their_own_dormant_me_listener(catalog, engines, sources, serving):
+    """A person's own run is not a team pipe: its teamId is only its billing team, and its owner wakes it on task.data."""
+    ts = _server()
+    deployment = DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id='docBrain')
+    control = await _start(
+        ts, _self_driven(LISTENER), user='user-a', run_kind='deploy', owner_kind='user', deployment=deployment, ttl=3600
+    )
+    assert control.rung == 'me' and control.task.self_driven
+    stopped = control.task
+    await _crash(stopped)
+    assert control.dormant
+
+    data_only = _data_conn(ts, control)
+    data_only.verify_team_permission = _verifier(['task.data'])
+    assert await _open(data_only, control) == {'body': {'ok': True}}
+    assert not control.dormant and control.task is not stopped
+
+
+@pytest.mark.asyncio
+async def test_a_restart_that_moves_a_dormant_team_run_onto_a_listener_while_the_wake_waits_is_judged_on_the_listener(
+    catalog, engines, sources, serving, monkeypatch
+):
+    """The wake authorizes the engine that will actually start, read after its waits, not the one it saw before them."""
+    ts = _server()
+    control, stopped = await _dormant_team_run(ts, _pipeline())
+    assert not stopped.self_driven
+    moved_onto = SimpleNamespace(self_driven=True, key='moved-onto-a-listener')
+
+    async def restart_meanwhile(waiting):
+        # A restart by the team's owner lands while the wake waits for drains
+        waiting.moved_to = moved_onto
+
+    monkeypatch.setattr(ts, 'settle_drains', restart_meanwhile)
+    data_only = _data_conn(ts, control)
+    data_only.verify_team_permission = _verifier(['task.data'])
+
+    with pytest.raises(PermissionError, match="Permission 'task.control' denied for team 'team-1'"):
+        await _open(data_only, control)
+    assert control.task is stopped and ts._engines == {}
