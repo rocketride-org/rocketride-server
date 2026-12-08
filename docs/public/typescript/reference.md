@@ -181,6 +181,23 @@ Returns mirror the Python table: `add`/`addApp` → `PublishResult`; `createApp`
 `DeployListEnvelope<T>`; `run` → `{ token, version }`; `artifact` →
 `PipelineConfig`; `preview` → `SchedulePreview`; `delete` → `DeployDeleteResult`.
 
+### Credentials (`client.credentials`)
+
+See [Connections](/clients/typescript/credentials) for the model. No method returns a secret.
+
+| Method | Description |
+| --- | --- |
+| `credentials.context(): Promise<ConnectionsContext>` | Who you are to the connection screens: `{ user, homeTeam, teamsAdministered, workspace, workspaceAdmin }`. |
+| `credentials.types(): Promise<CredentialTypeInfo[]>` | The credential types, by label, each with its fields and `sendingFields`. |
+| `credentials.agents(): Promise<AgentConnections[]>` | The agents with a node that needs a connection, each node with what it needs and the choices of the levels you see. |
+| `credentials.choose(agentKey, nodeId, changes: NodeChoiceChange[]): Promise<NodeChoices>` | Set or clear one node's choice, one change per level; `connectionId: null` clears. |
+| `credentials.allow(credentialId, scopes: string[]): Promise<CredentialRecord>` | Add scopes or targets to what a connection allows. |
+| `credentials.test(credentialId, scopes?, node?): Promise<CredentialTestResult>` | The current server answers `available: false` for every type; `scopes` and `node` are for compatibility only. |
+| `credentials.create(params: CreateCredentialParams): Promise<CredentialSummary>` | Add a connection for you, a team you administer, or the workspace. |
+| `credentials.list(filter?: CredentialListFilter): Promise<CredentialRecord[]>` | Every connection you can see, with `canEdit` and `usedBy`. |
+| `credentials.update(credentialId, changes: UpdateCredentialParams): Promise<CredentialRecord>` | Rename, change fields, send a new key (with `destination`), or enable or disable; `sendingTo` when it carried a key. |
+| `credentials.delete(credentialId): Promise<void>` | Delete a connection and every choice of it. |
+
 ### App publish ladder
 
 See [Deployments](/clients/typescript/deploy#app-publish-ladder) for the model.
@@ -364,6 +381,7 @@ constructor(expectJson?: boolean)  // default false
 - **PROTOCOL_CAPS**: Bit flags for `ServiceSummary.capabilities` (`GPU`, `INVOKE`, `NETWORK`, ...); `PROTOCOL_CAPS.MULTITENANT` (`1 << 17`) is retired: no node carries it and the server reads it nowhere. Engines on published rungs are shared by the pipeline's shape; `@spec` runs and pipelines whose entry source drives itself (a listener or poller) get an engine per owner. A pipeline with a RocketRide cloud database node takes the shared engine of its rung like any other.
 - **QuestionHistory**: `{ role: string, content: string }` · **QuestionExample**: `{ given: string, result: string }` · **QuestionType**/**QuestionText**.
 - **Deploy types**: `DeployArtifact`, `Deployment`, `DeploymentSchedule`, `DeployActor`, `DeployHistoryEntry`, `PublishResult`, `DeployListEnvelope<T>` (the generic list/versions/history envelope), `DeployListParams`, `SchedulePreview`, `AppVerifyReport`, `AppVerifyCheck` (from `rocketride`).
+- **Credential types**: `ConnectionsContext`, `ConnectionsTeam`, `CredentialTypeInfo`, `AgentConnections`, `AgentNode`, `NodeChoices`, `NodeChoiceChange`, `ConnectionLevel`, `CredentialSummary`, `CredentialRecord`, `CreateCredentialParams`, `UpdateCredentialParams`, `CredentialListFilter`, `CredentialScope`, `CredentialStatus`, `CredentialTestResult`, `CredentialTargetResult` (from `rocketride`); see [Connections](/clients/typescript/credentials).
 - **CreatedApp**: `deploy.createApp`'s result — `{ appId, folder, files, vendored, installed }` (from `rocketride`; Python's `create_app` returns the same keys as a plain dict). <!-- language-specific -->
 - **CreatedPipe**: `deploy.createPipe`'s result — `{ folder, pipePath, files }` (from `rocketride`; Python's `create_pipe` returns the same keys as a plain dict). <!-- language-specific -->
 - **PipeStoreBlock**, **BillingPlan**, **STORE_KEYS**, **STORE_MODES**: the pipeline `store` listing block and its plan shape, with the pure rules `defaultStoreBlock()`, `validateStoreBlock(store)`, `scanReadmeReferences(markdown)` and `pipeStoreFiles(store, readmeText, readmePath)` (from `rocketride`; browser-safe). <!-- language-specific -->
