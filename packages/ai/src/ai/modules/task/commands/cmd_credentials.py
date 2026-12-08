@@ -32,7 +32,7 @@
 # =============================================================================
 
 """
-CredentialsCommands: ``rrext_credentials``, the keyring for the caller (egress proxy plan §4; Agent Connections).
+CredentialsCommands: ``rrext_credentials``, the keyring for the caller (Agent Connections).
 
 A CONNECTION is a keyring credential: a named row of one credential type,
 owned by one LEVEL: the person (``user``), a team (``team``) or the
@@ -66,8 +66,7 @@ says what to do, for the caller of the connection:
   - ``list`` ``{type?, scope?, status?}``: every connection the caller can
     see (their own, their home team's, those of the teams they administer,
     the workspace's), whatever its status, with whether they may change it
-    (``canEdit``), how many choices name it (``usedBy``) and, for one the
-    proxy will not serve as it was saved, why (``problem``);
+    (``canEdit``) and how many choices name it (``usedBy``);
   - ``update`` ``{credentialId, name?, fields?, secretFields?,
     destination?, status?, scopesLoaded?}``: rename it, seal new secret
     fields (stating where they go, ``destination``), change its fields,
@@ -111,14 +110,14 @@ to read its fields' names, so no field ends both secret and not.
 
 A connection's fields and secret fields are named by the paths of its
 type's fields, as ``types`` answers them (``url``, ``apikey``): the names
-the egress proxy reads. ``create`` and ``update`` refuse any other name,
-a secret field sent as a plain one or the reverse, and fields or secret
-fields given without every required one, so no connection is kept that
-the proxy cannot use.
+a node reads. ``create`` and ``update`` refuse any other name, a secret
+field sent as a plain one or the reverse, and fields or secret fields
+given without every required one, so no connection is kept that a node
+cannot use.
 
 A type with scopes (``<type>.scopes`` among its fields: Qdrant's
 collections) keeps what a connection allows in the row's ``scopes``, the
-one place the egress proxy reads. The form sends them as the field
+one place a run's check reads. The form sends them as the field
 ``scopes``; ``create`` and ``update`` move that field into the row's scopes,
 and ``list`` answers it both as ``scopes`` and under ``fields``.
 """
@@ -185,8 +184,9 @@ if TYPE_CHECKING:
 #: Who a connection belongs to (its level), in the order the levels are listed and a run reads them.
 SCOPE_KINDS = ('user', 'team', 'org')
 
-#: Every status a credential may have. ``auth_required`` is the proxy's to set
-#: (an OAuth refresh refused), so a person sets only :data:`SETTABLE_STATUSES`.
+#: Every status a credential may have. ``auth_required`` marks a sign-in to
+#: renew (an OAuth refresh refused), never set by a person, who sets only
+#: :data:`SETTABLE_STATUSES`.
 STATUSES = ('active', 'disabled', 'auth_required')
 
 #: The statuses ``update`` sets.
@@ -399,8 +399,7 @@ async def _audit(caller: _Caller, action: str, data: Dict[str, Any]) -> None:
 
     One entry per change made, written as soon as the keyring has made it, as
     the deploy commands record theirs: a request that fails AFTER a write stood
-    (a later level of ``choose`` refused, the proxy's forget timing out, the
-    read-back of a new row) still leaves the entry of what stood, and a
+    (a later level of ``choose`` refused, the read-back of a new row) still leaves the entry of what stood, and a
     request refused before any write records nothing. The entry
     names ids and field NAMES only: never a secret, a field's value or a
     connection's name, which its owner may change and another may not see.
@@ -457,24 +456,24 @@ def _scope_list(value: Any, field: str = 'scopes', *, least: int = 0, usable: bo
     """
     Scopes from a request: catalog short names and targets (a collection's name), each once, in the order given.
 
-    A scope the egress proxy could never match in a request's path
-    (``rules.usable_target``: ``/``, ``\\``, ``%``, a dot segment) is
-    refused, so a connection never allows a target whose every request
-    would be refused.
+    A scope that is not one path segment (``scopes.usable_target``: ``/``,
+    ``\\``, ``%``, a dot segment) is refused, so a connection never allows
+    a target whose every request would be refused.
 
     Args:
         value: The request's list.
         field: The argument the refusal names.
         least: The fewest it must hold.
-        usable: Whether each must be one the proxy can match. False for a
-            list that only says what a form loaded (``scopesLoaded``): a
-            scope stored before that check may be among them.
+        usable: Whether each must be one path segment and each pattern well
+            formed. False for a list that only says what a form loaded
+            (``scopesLoaded``): a scope stored before those checks may be
+            among them.
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT``, not a list of that many texts
-            of 1 to 256 printable characters each, or a scope the proxy
-            cannot match (``rules.target_refusal``), or a pattern that is
-            not one (:func:`_check_patterns`).
+            of 1 to 256 printable characters each, or a scope that is not
+            one path segment (``scopes.target_refusal``), or a pattern that
+            is not one (:func:`_check_patterns`).
     """
     if (
         not isinstance(value, list)
@@ -631,8 +630,8 @@ def _sealed_secret(value: Any) -> str:
 
     A credential's secret may hold several fields: a database login's
     password beside its read-only user's (``readPassword``), an S3 key's
-    session token, a client key's password. The proxy reads every secret
-    field a row holds (``task_identity``, ``keyring.secret_fields``); which
+    session token, a client key's password. A node is handed every secret
+    field a row holds (``keyring.secret_fields``); which
     fields a type takes, and which it requires, is checked by
     :func:`_check_declared`.
     """
@@ -728,10 +727,10 @@ def _check_declared(
     """
     Refuse fields a connection of a type does not declare, by the paths the type's fields have.
 
-    The proxy reads a connection's fields and secret by those paths (Qdrant's
-    origin ``$url``, its placement's ``$apikey``), so a field kept under any
-    other name (``qdrant.url``, ``token``) would be listed and chosen, and
-    then refused at every request. Each of ``fields`` and ``secretFields``
+    A node reads a connection's fields and secret by those paths (Qdrant's
+    ``url`` and ``apikey``), so a field kept under any other name
+    (``qdrant.url``, ``token``) would be listed and chosen, and then missing
+    when the node reads it. Each of ``fields`` and ``secretFields``
     replaces what the connection held, so each one given holds every field
     of its kind the type requires; one not given is kept (an update that
     sends only a rotation keeps the fields). The caller trims the values
@@ -742,15 +741,15 @@ def _check_declared(
         kind: The credential type.
         fields: The non-secret fields given, by path, or None when not given.
         secrets: The secret fields given, by path, or None when not given.
-        field: The argument a type the proxy does not serve is refused as
+        field: The argument a type the server does not know is refused as
             (``type`` for a create, ``credentialId`` for an update).
 
     Returns:
         The fields to keep; None when ``fields`` was not given.
 
     Raises:
-        TaskError: ``TASK_INVALID_ARGUMENT`` for a type the proxy does not
-            serve; a name ``fields`` holds that is no non-secret field of the
+        TaskError: ``TASK_INVALID_ARGUMENT`` for a type the server does not
+            know; a name ``fields`` holds that is no non-secret field of the
             type, or one ``secretFields`` holds that is no secret field; or
             a required field of either kind left out or empty. The message
             names the fields, never a value.
@@ -935,7 +934,7 @@ def _held_plain(ctype: Optional[CredentialType], fields: Mapping[str, Any]) -> F
     which holds nothing.
 
     Args:
-        ctype: The connection's type; None (a type the proxy does not serve) trims nothing.
+        ctype: The connection's type; None (a type the server does not know) trims nothing.
         fields: The plain fields, by short name.
 
     Returns:
@@ -1017,7 +1016,7 @@ def _split_scopes(kind: str, fields: Dict[str, Any]) -> Tuple[Dict[str, Any], Op
     A request's fields apart from the scopes among them, for a type with scopes.
 
     The form sends what a connection allows as the field ``scopes``; the row
-    keeps it as its scopes, the one place the egress proxy reads.
+    keeps it as its scopes, the one place a run's check reads.
 
     Args:
         kind: The credential type.
@@ -1679,7 +1678,7 @@ class CredentialsCommands(DAPConn):
         ``scopes`` and ``credentialId``) is what this takes. The scopes are
         added to the connection's own; none is removed (``update`` with the
         ``scopes`` field replaces them). TODO: a sign-in connection's scopes
-        are granted by its provider's consent, not here (egress proxy plan §6).
+        are granted by its provider's consent, not here.
 
         Args:
             request: The DAP request.
@@ -1777,7 +1776,7 @@ class CredentialsCommands(DAPConn):
                 scopes, ``scopes`` among them is what the connection
                 allows); ``secretFields`` (the secret fields by path, every
                 required one included, each non-empty text, sealed together
-                as one JSON object, as many as the type declares (the proxy
+                as one JSON object, as many as the type declares (a node
                 reads every one); omitted or ``{}`` seals ``{}``, which only
                 a type requiring no secret field takes: a keyless local
                 server's).
@@ -1789,7 +1788,7 @@ class CredentialsCommands(DAPConn):
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
                 well formed, a field that is both secret and not, a type the
-                proxy does not serve, a field the type does not declare under
+                server does not know, a field the type does not declare under
                 that path and kind, a required field left out, a Basic user
                 holding ":" or none or two of the type's ``oneOf`` groups
                 (:func:`_check_auth_fields`), or an argument the keyring
@@ -1988,14 +1987,14 @@ class CredentialsCommands(DAPConn):
         Returns:
             The credential as it is now, as ``list`` shows it; for an
             update carrying a new key, also ``sendingTo``: where that key
-            goes, each plain sending field's value as the proxy reads it
+            goes, each plain sending field's value as a node reads it
             (``{"url": "https://..."}``), never a secret.
 
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
                 well formed, nothing to change, a field its type does not
-                declare under that path and kind (or a type the proxy no
-                longer serves, as ``credentialId``), a required field left
+                declare under that path and kind (or a type the server no
+                longer knows, as ``credentialId``), a required field left
                 out of the ``fields`` or ``secretFields`` given, or a field
                 both secret and not as the credential would be: the fields
                 given, else those it keeps, against the secret fields given,

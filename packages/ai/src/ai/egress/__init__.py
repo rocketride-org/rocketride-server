@@ -26,8 +26,9 @@ Credentials and the server-side services that use them.
 
 - The keyring (:mod:`.keyring`, :mod:`.credentials_file`, :mod:`.origins`):
   the stored connections and their secrets.
-- The credential types (:mod:`.credential_types`, :mod:`.rules`): the fields
-  each type's connection holds and the scopes it may grant.
+- The credential types (:mod:`.credential_types`): the fields each type's
+  connection holds and whether it holds scopes. What a connection's scopes
+  admit is :mod:`ai.common.scopes`.
 - A node's credential is read by the plain credential call
   (``self.server.credentials(type)``), which the server answers from the
   caller's keyring row.

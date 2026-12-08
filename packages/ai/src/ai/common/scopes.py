@@ -28,9 +28,9 @@ A connection's scopes and targets: what names may be, and what a connection allo
   collection, a database, a bucket) is a name a connection may list.
 - :func:`scopes_admit`: whether a connection's scopes allow a target,
   patterns included (``logs-*``, ``*``) for every type
-  (:func:`is_scope_pattern`, :func:`scope_pattern_problem`,
-  :func:`scope_pattern_regex`). The one rule for the server's start check
-  and for a node that checks a target before it sends anything.
+  (:func:`is_scope_pattern`, :func:`scope_pattern_problem`). The one rule
+  for the server's start check and for a node that checks a target before
+  it sends anything.
 
 Every expression runs on RE2 (``google-re2``), whose matching time is
 linear in the text whatever the pattern.
@@ -40,19 +40,8 @@ from __future__ import annotations
 
 from functools import lru_cache
 from typing import Any, Callable, FrozenSet, Iterable, List, Optional, Tuple
-from urllib.parse import quote
 
 import re2
-
-#: The token in a ``url`` rule that stands for the node's granted targets.
-SCOPES = '$scopes'
-
-#: What ``$scopes`` may stand for whatever the targets: any text in one path
-#: segment. Every form :func:`scopes_alternation` writes is such text (a usable
-#: target and its escapes hold no ``/``, and :func:`scope_pattern_regex` never
-#: reaches past the segment), so a rule with this in its place matches every
-#: path the rule matches for some grant, and only paths of the rule's shape.
-ANY_TARGETS = '[^/]*'
 
 #: RE2's options: a refused pattern is reported by the error raised, never
 #: logged to stderr (a substituted pattern holds the node's targets).
@@ -88,13 +77,14 @@ def compile_pattern(pattern: str) -> Any:
 
 def usable_target(target: Any) -> bool:
     """
-    Whether a target can stand in ``$scopes``: one non-empty path segment's worth of text.
+    Whether a target is one non-empty path segment's worth of text.
 
     A target holding ``/`` or ``\\``, a dot segment, or a control character
-    would let a rule match across segments or a server read the path another
-    way, so it is never matched: a request to it is refused. So is one
-    holding ``%``: a server decodes an escape before it routes, so ``a%62``
-    matched as it is would reach the collection ``ab``. Where a target is
+    would reach another path than its own where a node puts it in a URL, or
+    let a server read the path another way, so it is never matched: a
+    request to it is refused. So is one holding ``%``: a server decodes an
+    escape before it routes, so ``a%62`` would reach the collection ``ab``.
+    Where a target is
     taken (a connection's scopes, a node's), one that is not usable is
     refused with :func:`target_refusal`, and this keeps one stored before
     that from being matched.
@@ -116,8 +106,8 @@ def target_refusal(field: str) -> str:
 
     A connection's scopes (``rrext_credentials``, the keyring) and a node's
     (``task_credentials.node_scopes``) are refused with it as they are
-    given, so a node that validates and starts is one the proxy can serve,
-    never one whose every request is refused.
+    given, so a node that validates and starts never names a target whose
+    every request is refused.
 
     Args:
         field: The argument or field that holds the name (``scopes``,
@@ -128,17 +118,17 @@ def target_refusal(field: str) -> str:
         The message.
     """
     return (
-        f'{field} holds a name the egress proxy cannot match in a path: a name is one path segment, '
-        'not "." or "..", with no "/", "\\", "%" or control character'
+        f'{field} holds a name that is not one path segment: a name is not "." or "..", '
+        'and holds no "/", "\\", "%" or control character'
     )
 
 
 # ==== Scope patterns ==================================================================
 
-#: What makes a target a pattern on a type that takes them (``scopePatterns``):
-#: no bucket's, container's or GCS bucket's name holds one of these, so a name
-#: is never read as a pattern there. On any other type a target is a name,
-#: whatever it holds (a quoted database name may hold ``*``).
+#: What makes a target a pattern, on every type (:func:`scopes_admit`). A
+#: connection that lists a name holding one as it is (a quoted database name
+#: may hold ``*``) still admits that name: a target the list holds as it is
+#: is admitted before any pattern is read.
 _PATTERN_CHARS = frozenset('*?[]')
 
 #: What a class may list: the characters a bucket's, a container's or a GCS
@@ -148,18 +138,12 @@ _CLASS_MEMBERS = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ
 #: The kinds a range stays within: ``a-z``, ``A-Z``, ``0-9``.
 _RANGE_KINDS = ('abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '0123456789')
 
-#: One character of a name in a raw path, for a wildcard: any but ``/`` and
-#: ``%``, or ``%24``, the one escape of a character a name holds that a client
-#: sends (Azure's SDK sends ``$web`` as ``%24web``). Never an escaped ``/``,
-#: ``\\`` or ``%``: the object path's strict scope refuses those first anyway.
-_RAW_ANY = '(?:[^/%]|%24)'
-
 
 def is_scope_pattern(target: str) -> bool:
     """
     Whether a target is written as a pattern: it holds ``*``, ``?``, ``[`` or ``]``.
 
-    Only a type that takes patterns (``scopePatterns``) reads it as one.
+    Every type reads it as one (:func:`scopes_admit`).
 
     Args:
         target: A connection's or a node's target.
@@ -243,9 +227,9 @@ def scope_pattern_problem(pattern: str) -> Optional[str]:
     """
     Why a target written as a pattern is not one, as a phrase; None when it is.
 
-    The grammar of :func:`_pattern_tokens`. A save refuses a connection's or
-    a node's pattern with it, so one the proxy reads is always well formed;
-    one stored before is matched against nothing.
+    The grammar of :func:`_pattern_tokens`. A save refuses a connection's
+    pattern with it, so one a connection holds is well formed; one stored
+    before is matched against nothing.
 
     Args:
         pattern: The target.
@@ -266,57 +250,13 @@ def _class_text(members: FrozenSet[str], escape: Callable[[str], str]) -> str:
 
 
 @lru_cache(maxsize=1024)
-def scope_pattern_regex(pattern: str) -> Optional[str]:
-    """
-    A pattern as an RE2 expression over one raw path segment, for ``$scopes``.
-
-    A literal character matches itself and the forms a client escapes it in
-    (``$`` as ``%24``); a wildcard matches a name's characters and ``%24``
-    (:data:`_RAW_ANY`), never ``/``. ``*`` alone matches one or more, so it
-    never matches an empty segment. Nothing in it reaches past the segment:
-    the object path's strict scope is judged before any rule.
-
-    Args:
-        pattern: The pattern.
-
-    Returns:
-        The expression, a non-capturing group; None when it is not a pattern.
-    """
-    try:
-        tokens = _pattern_tokens(pattern)
-    except ValueError:
-        return None
-    if tokens == (('any',),):
-        return f'(?:{_RAW_ANY}+)'
-    parts: List[str] = []
-    for token in tokens:
-        if token[0] == 'lit':
-            forms = list(dict.fromkeys(re2.escape(form) for form in (token[1], quote(token[1], safe=''))))
-            parts.append(forms[0] if len(forms) == 1 else f'(?:{"|".join(forms)})')
-        elif token[0] == 'any':
-            parts.append(f'{_RAW_ANY}*')
-        elif token[0] == 'one':
-            parts.append(_RAW_ANY)
-        else:
-            _, negated, members = token
-            listed = _class_text(members, re2.escape)
-            if negated:
-                # Not "/" or "%" either; %24 only when "$" is not among those refused
-                parts.append(f'[^{listed}/%]' if '$' in members else f'(?:[^{listed}/%]|%24)')
-            else:
-                parts.append(f'(?:[{listed}]|%24)' if '$' in members else f'[{listed}]')
-    return f'(?:{"".join(parts)})'
-
-
-@lru_cache(maxsize=1024)
 def _name_regex(pattern: str) -> Optional[Any]:
     """
-    A pattern compiled with RE2 over a decoded name, for :func:`pattern_matches`.
+    A pattern compiled with RE2 over a name, for :func:`pattern_matches`.
 
-    RE2, as :func:`scope_pattern_regex` is for a raw path: its matching time
-    is linear in the name's length, so a pattern of many ``*`` (``*a*a*a*b``)
-    never holds the proxy's loop the way a backtracking engine would while it
-    tries each way to divide a name among them.
+    Its matching time is linear in the name's length, so a pattern of many
+    ``*`` (``*a*a*a*b``) never holds the caller's loop the way a backtracking
+    engine would while it tries each way to divide a name among them.
 
     Args:
         pattern: The pattern.
@@ -353,13 +293,13 @@ def _name_regex(pattern: str) -> Optional[Any]:
 
 def pattern_matches(pattern: str, name: str) -> bool:
     """
-    Whether a decoded name (a request's bucket) is one a pattern names.
+    Whether a name (a bucket, a collection, a database) is one a pattern names.
 
     A full match, in RE2 (:func:`_name_regex`): linear in the name's length.
 
     Args:
         pattern: The pattern (``logs-*``).
-        name: The name, decoded once, as the object path's strict scope reads it.
+        name: The name, as a node asks for it.
 
     Returns:
         True when the pattern is one and names it; False for one that is not.

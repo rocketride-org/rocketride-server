@@ -21,7 +21,7 @@
 # SOFTWARE.
 # =============================================================================
 
-"""Unit tests for ai.common.scopes: a type's allow and deny rules, the shared qdrant type's own, and the paths no rule is tried on."""
+"""Unit tests for ai.common.scopes: the names a connection may list, the pattern grammar, and the one rule that admits a target."""
 
 from __future__ import annotations
 
@@ -29,15 +29,11 @@ import re
 
 import pytest
 
-
-import re2
-
 from ai.common import scopes as rules_module
 from ai.common.scopes import (
     is_scope_pattern,
     pattern_matches,
     scope_pattern_problem,
-    scope_pattern_regex,
     scopes_admit,
     target_refusal,
     usable_target,
@@ -57,7 +53,7 @@ def test_a_name_that_is_one_path_segment_is_a_usable_target(name):
 def test_the_refusal_of_a_target_names_the_field_never_the_value():
     for field in ('scopes', 'fields.scopes', '"collection"'):
         refusal = target_refusal(field)
-        assert refusal.startswith(f'{field} holds a name the egress proxy cannot match in a path')
+        assert refusal.startswith(f'{field} holds a name that is not one path segment')
     # Every kind of name usable_target refuses is named in it, so a person knows what to change
     assert all(f'"{part}"' in target_refusal('scopes') for part in ('/', '\\', '%', '.', '..'))
 
@@ -103,26 +99,6 @@ def test_a_pattern_names_the_buckets_it_matches_and_no_other(pattern, names, oth
         assert not pattern_matches(pattern, name), name
 
 
-@pytest.mark.parametrize('pattern, names, others', SCOPE_PATTERNS)
-def test_a_patterns_path_form_matches_the_same_names_as_a_client_sends_them(pattern, names, others):
-    # In $scopes: a name as it is and as a client escapes it ($web as %24web), never another
-    expression = scope_pattern_regex(pattern)
-    for name in names:
-        for form in {name, name.replace('$', '%24')}:
-            assert re2.fullmatch(expression, form), form
-    for name in others:
-        assert not re2.fullmatch(expression, name), name
-
-
-def test_a_patterns_path_form_never_reaches_past_its_segment_or_an_empty_one():
-    # "*" is one or more of a name's characters: never "", "/", or an escape other than %24
-    for pattern in ('*', 'a*', '?', '[!x]'):
-        expression = scope_pattern_regex(pattern)
-        for segment in ('', 'a/b', 'a%2Fb', 'a%2fb', 'a%25', 'a%5Cb', '%00', '%78'):
-            assert not re2.fullmatch(expression, segment), (pattern, segment)
-    assert re2.fullmatch(scope_pattern_regex('*'), '%24web')
-
-
 def test_a_pattern_of_many_stars_is_matched_in_re2_and_names_nothing_it_does_not_spell():
     # A backtracking engine tries each way to divide the name among the stars before it says no,
     # holding the proxy's loop; RE2's time is linear in the name's length
@@ -136,7 +112,7 @@ def test_a_pattern_of_many_stars_is_matched_in_re2_and_names_nothing_it_does_not
 @pytest.mark.parametrize('pattern, reason', BROKEN_PATTERNS)
 def test_a_target_written_as_a_pattern_that_is_not_one_is_named_and_matches_nothing(pattern, reason):
     assert scope_pattern_problem(pattern) == reason
-    assert scope_pattern_regex(pattern) is None and not pattern_matches(pattern, 'a')
+    assert not pattern_matches(pattern, 'a')
 
 
 def test_a_list_admits_a_name_by_itself_or_by_a_pattern_and_a_nodes_pattern_by_itself_or_star():
