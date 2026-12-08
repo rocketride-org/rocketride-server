@@ -879,6 +879,8 @@ class MiscCommands(DAPConn):
             current=current,
             single=not full,
             unchecked=unchecked,
+            # The validating person: a connection their own list does not show is named by its level alone
+            told=getattr(self, '_account_info', None),
         )
 
     async def _record_validated_requirements(

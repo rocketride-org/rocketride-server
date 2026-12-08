@@ -2929,3 +2929,54 @@ def test_a_dev_team_connection_the_callers_list_cannot_show_is_named_by_its_leve
     # A session whose ladder reads its home team sees the connection by name, as its list does
     member = SimpleNamespace(devTeam='team-1', organization={'teams': [{'id': 'team-1'}]})
     assert cmd_misc._listable_bindings([bound], member, cmd_misc._ladder_team(member)) == [bound]
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_tells_a_person_who_cannot_view_the_chosen_connection_only_its_level(
+    monkeypatch, connections
+):
+    """
+    No home team: the ladder reads the dev team's choice, a connection the person's own list does not show.
+
+    The error names its level alone, and the node's entry carries no connection and, as ``missing``,
+    everything the node needs from the .pipe, never what that connection lacks.
+    """
+    served = rocketlib.getServiceDefinition
+
+    def with_a_tier(provider):
+        # The node needs a name the team's connection allows beside a collection it does not list
+        service = served(provider)
+        if provider == 'qdrant' and service:
+            service = {**service, 'credentials': {'type': 'qdrant', 'scopes': ['read', {'field': 'collection'}]}}
+        return service
+
+    monkeypatch.setattr(rocketlib, 'getServiceDefinition', with_a_tier)
+    connections.row = AccountRef('row-2', 'team', 'qdrant', 'team-store', '', {}, ('read', 'docs'))
+    connections.chosen[('team', 'team-1', 'dev:docBrain', 'more_1')] = 'row-2'
+    conn = _validate_conn(monkeypatch, env={}, schemas=True)
+    # A key scoped to no one team: no home team, so the ladder's team is the dev team, which they do not administer
+    conn._account_info = SimpleNamespace(
+        userId='user-2',
+        devTeam='team-1',
+        endpoints=['acme.*'],
+        organization={'id': 'org-1', 'teams': [{'id': 'team-1'}, {'id': 'team-2'}]},
+    )
+    pipeline = {'project_id': 'docBrain', 'source': 'more_1', 'components': [_qdrant('more_1', 'stinky')]}
+
+    reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': pipeline}})
+
+    errors = {entry['id']: entry['message'] for entry in reply['body']['errors']}
+    assert errors['more_1'] == (
+        'The pipeline needs a credential for "more_1" (qdrant: the Qdrant connection your team chose for it does not '
+        "allow everything the node needs; ask that team's admin to change it, or choose a connection of your own)"
+    )
+    [entry] = reply['body']['credentials']
+    assert entry == {
+        'id': 'more_1',
+        'provider': 'qdrant',
+        'type': 'qdrant',
+        'status': 'insufficient',
+        'level': 'team',
+        'missing': ['read', 'stinky'],
+    }
+    assert 'row-2' not in json.dumps(reply['body']) and 'team-store' not in json.dumps(reply['body'])
