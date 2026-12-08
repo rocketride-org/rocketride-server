@@ -39,7 +39,8 @@ from .IValidator import VALID_TABLE
 
 # SQL Queries
 SQL_QUERIES = {
-    'check_collection_exists': "SELECT EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public' AND tablename = %s)",
+    # CREATE TABLE leaves the name unquoted, so PostgreSQL stores it in lower case
+    'check_collection_exists': "SELECT EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public' AND tablename = lower(%s))",
     # fmt: off
     'create_collection': (
         'CREATE TABLE IF NOT EXISTS {collection} (id bigserial PRIMARY KEY, content text, objectId text, nodeId text, parent text, permissionId int, isDeleted boolean, chunkId int, isTable boolean, tableId int, vectorSize int, modelName text, embedding vector({vector_size}));'
