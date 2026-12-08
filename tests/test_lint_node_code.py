@@ -295,6 +295,163 @@ def test_a_memoised_function_keyed_by_a_token_a_name_holds_is_refused(tmp_path):
     assert rules(node) == ['module-cache']
 
 
+def test_a_name_given_something_else_is_no_longer_a_credential(tmp_path):
+    """The taint is read where the call is, so a name reassigned before it carries nothing.
+
+    This is what a flow-insensitive walker got wrong: it answered "was this name ever assigned
+    from a credential" over the whole function, so the call below was reported although the value
+    reaching it is a constant -- and the only way to satisfy it was to invent a second name.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import functools
+
+                @functools.cache
+                def compiled(value):
+                    return value
+
+                def label(creds):
+                    key = creds.fields['pat']
+                    key = 'public'
+                    return compiled(key)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_name_reassigned_after_the_call_is_still_a_credential_at_it(tmp_path):
+    """The other direction of the same question: what matters is the value at the call.
+
+    A walker that simply dropped the taint on any later assignment would miss this, which is the
+    shape that actually leaks -- the credential reaches the process-wide cache, and the name is
+    tidied up afterwards.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import functools
+
+                @functools.cache
+                def compiled(value):
+                    return value
+
+                def label(creds):
+                    key = creds.fields['pat']
+                    answer = compiled(key)
+                    key = 'public'
+                    return answer
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_credential_assigned_in_one_branch_is_a_credential_after_it(tmp_path):
+    """Branches join: tainted on either side is tainted at the call below both."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import functools
+
+                @functools.cache
+                def compiled(value):
+                    return value
+
+                def label(creds, hosted):
+                    if hosted:
+                        key = creds.fields['pat']
+                    else:
+                        key = 'public'
+                    return compiled(key)
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_credential_a_later_pass_of_a_loop_assigns_is_seen_on_the_first(tmp_path):
+    """A loop is iterated until the set stops growing, so the call sees what pass two would bring.
+
+    Reading the body once in statement order would call ``key`` clean at the call, because the
+    assignment that taints it comes after -- and on the second pass it carries the credential.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import functools
+
+                @functools.cache
+                def compiled(value):
+                    return value
+
+                def label(creds, rounds):
+                    key = 'public'
+                    for _ in rounds:
+                        answer = compiled(key)
+                        key = creds.fields['pat']
+                    return answer
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_credential_a_deferred_body_closes_over_is_still_refused(tmp_path):
+    """A nested function may run at any later point, so it is read with the whole function's taint.
+
+    Flow sensitivity cannot say when a closure runs, so it gets the flow-insensitive answer, which
+    is never less than before: the call below is reported even though the assignment that taints
+    the name comes after the ``def``.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import functools
+
+                @functools.cache
+                def compiled(value):
+                    return value
+
+                def label(creds):
+                    def later():
+                        return compiled(key)
+
+                    key = creds.fields['pat']
+                    return later
+            """
+        },
+    )
+    assert rules(node) == ['module-cache']
+
+
+def test_a_credential_in_one_element_of_an_unpacking_taints_only_its_own_name(tmp_path):
+    """``a, b = creds.token, 'public'`` binds each name from its own element, not from both."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import functools
+
+                @functools.cache
+                def compiled(value):
+                    return value
+
+                def label(creds):
+                    secret, public = creds.fields['pat'], 'public'
+                    return compiled(public), secret
+            """
+        },
+    )
+    assert rules(node) == []
+
+
 def test_a_per_caller_store_for_the_same_patterns_is_not_refused(tmp_path):
     """The fix the rule asks for: the store belongs to one control and goes when it ends."""
     node = write_node(

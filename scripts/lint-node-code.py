@@ -810,14 +810,130 @@ def taint_from(func: ast.AST, names: Set[str]) -> Set[str]:
             return tainted
 
 
-def function_taint(func: ast.AST) -> Set[str]:
-    """Return the names of ``func`` assigned from config, iterated until no new name is tainted."""
-    return taint_from(func, CONFIG_NAMES)
+def taint_at(func: ast.AST, names: Set[str]) -> Dict[int, FrozenSet[str]]:
+    """Which names are derived from ``names`` AT each node of ``func``, in execution order.
 
+    ``taint_from`` answers "is this name ever assigned from one of these" over the whole function
+    at once, so a name it taints stays tainted for every line, including the lines before the
+    assignment and the lines after the name has been given something else. That reports
+    ``cfg = self.config`` / ``cfg = 'public'`` / ``compiled(cfg)``, where nothing of the config
+    reaches the call, and the only way to satisfy it is to use a second name.
 
-def credential_taint(func: ast.AST) -> Set[str]:
-    """Return the names of ``func`` assigned from a credential the node fetched."""
-    return taint_from(func, CREDENTIAL_NAMES | CREDENTIAL_OF_A_CREDENTIAL)
+    This walks the statements in the order they run: an assignment taints its targets when its
+    value is tainted and UNTAINTS them when it is not, branches are joined by union, and a loop is
+    iterated until the set stops growing, so a name tainted on the second pass is tainted inside
+    the body on the first. Each node maps to the set in force where it is evaluated, and a
+    statement's own expressions see the set from BEFORE it runs.
+
+    What it does not do: follow a deferred body. The calls inside a nested ``def``, ``lambda`` or
+    class body are given the flow-insensitive set of the whole enclosing function, because that
+    body may run at any later point, by which time any assignment in the function may have
+    happened. That is never less taint than before this function existed.
+
+    Args:
+        func: The function (or module) whose body to walk.
+        names: The taint sources, as ``taint_from`` takes them.
+
+    Returns:
+        ``{id(node): the tainted names where that node is evaluated}``, for every node of ``func``.
+    """
+    at: Dict[int, FrozenSet[str]] = {}
+    deferred = frozenset(taint_from(func, names))
+
+    def mark(node: ast.AST, tainted: FrozenSet[str], later: bool) -> None:
+        """Record ``tainted`` for ``node`` and everything under it, deferred bodies excepted."""
+        at[id(node)] = deferred if later else tainted
+        for sub in ast.iter_child_nodes(node):
+            mark(
+                sub,
+                tainted,
+                later or isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)),
+            )
+
+    def reads(expr: Optional[ast.AST], tainted: FrozenSet[str]) -> bool:
+        """Whether ``expr`` reads a source or a name tainted here."""
+        return expr is not None and mentions_names(expr, names, set(tainted))
+
+    def bind(targets: Iterable[ast.AST], value: Optional[ast.AST], tainted: FrozenSet[str]) -> FrozenSet[str]:
+        """Taint or untaint what ``targets`` bind, by whether ``value`` reads a source."""
+        after = set(tainted)
+        for target in targets:
+            # a, b = creds.token, 'public' binds each name from its own element
+            if (
+                isinstance(target, (ast.Tuple, ast.List))
+                and isinstance(value, (ast.Tuple, ast.List))
+                and len(target.elts) == len(value.elts)
+            ):
+                for one, element in zip(target.elts, value.elts):
+                    after = set(bind([one], element, frozenset(after)))
+                continue
+            for name in assigned_names(target):
+                if reads(value, tainted):
+                    after.add(name)
+                else:
+                    after.discard(name)
+        return frozenset(after)
+
+    def block(body: List[ast.stmt], tainted: FrozenSet[str]) -> FrozenSet[str]:
+        """Walk a straight run of statements, carrying the set forward."""
+        for stmt in body:
+            tainted = statement(stmt, tainted)
+        return tainted
+
+    def loop(stmt: ast.AST, tainted: FrozenSet[str]) -> FrozenSet[str]:
+        """Walk a loop until its set stops growing, so a later pass's taint is seen on the first."""
+        current = tainted
+        while True:
+            entry = bind([stmt.target], stmt.iter, current) if hasattr(stmt, 'iter') else current
+            grown = frozenset(set(current) | set(block(stmt.body, entry)))
+            if grown == current:
+                return frozenset(set(current) | set(block(stmt.orelse, current)))
+            current = grown
+
+    def statement(stmt: ast.stmt, tainted: FrozenSet[str]) -> FrozenSet[str]:
+        """Record the set for one statement's own expressions, then what it leaves behind."""
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            mark(stmt, tainted, True)
+            return tainted
+        mark(stmt, tainted, False)
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            return bind(stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target], stmt.value, tainted)
+        if isinstance(stmt, ast.AugAssign):
+            # x += secret taints x; x += 'public' leaves x as it was
+            return bind([stmt.target], stmt.value, tainted) if reads(stmt.value, tainted) else tainted
+        if isinstance(stmt, ast.Delete):
+            after = set(tainted)
+            for target in stmt.targets:
+                for name in assigned_names(target):
+                    after.discard(name)
+            return frozenset(after)
+        if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+            return loop(stmt, tainted)
+        if isinstance(stmt, ast.If):
+            taken, otherwise = block(stmt.body, tainted), block(stmt.orelse, tainted)
+            return frozenset(set(taken) | set(otherwise))
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            after = tainted
+            for item in stmt.items:
+                if item.optional_vars is not None:
+                    after = bind([item.optional_vars], item.context_expr, after)
+            return block(stmt.body, after)
+        if isinstance(stmt, ast.Try):
+            # A handler may run after any statement of the body, so every branch joins
+            body = block(stmt.body, tainted)
+            joined = set(body) | set(block(stmt.orelse, body))
+            for handler in stmt.handlers:
+                joined |= set(block(handler.body, frozenset(set(tainted) | set(body))))
+            return block(stmt.finalbody, frozenset(joined))
+        return tainted
+
+    body = getattr(func, 'body', [])
+    if isinstance(func, ast.Lambda) or not isinstance(body, list):
+        mark(func, frozenset(), False)
+    else:
+        block(list(body), frozenset())
+    at.setdefault(id(func), frozenset())
+    return at
 
 
 def is_caller_record(expr: ast.AST) -> bool:
@@ -1768,9 +1884,9 @@ class FileLint:
             declared = {n for s in ast.walk(func) if isinstance(s, ast.Global) for n in s.names}
             if not declared:
                 continue
-            tainted = function_taint(func)
+            tainted = taint_at(func, CONFIG_NAMES)
             for sub in ast.walk(func):
-                if isinstance(sub, ast.Assign) and mentions_config(sub.value, tainted):
+                if isinstance(sub, ast.Assign) and mentions_config(sub.value, set(tainted.get(id(sub), ()))):
                     for t in sub.targets:
                         for name in assigned_names(t):
                             if name in declared:
@@ -1794,19 +1910,21 @@ class FileLint:
                     memo.add(func.name)
         if memo:
             for func in functions(self.tree):
-                tainted = function_taint(func)
-                credentials = credential_taint(func)
+                tainted = taint_at(func, CONFIG_NAMES)
+                credentials = taint_at(func, CREDENTIAL_NAMES | CREDENTIAL_OF_A_CREDENTIAL)
                 for sub in ast.walk(func):
                     if call_name(sub) in memo:
                         args = list(sub.args) + [k.value for k in sub.keywords]
-                        if any(mentions_config(a, tainted) for a in args):
+                        here = set(tainted.get(id(sub), ()))
+                        creds_here = set(credentials.get(id(sub), ()))
+                        if any(mentions_config(a, here) for a in args):
                             self.add(
                                 'module-cache',
                                 sub,
                                 f'"{call_name(sub)}" is memoised for the life of the process and called with '
                                 'config: the cache is keyed across controls',
                             )
-                        elif any(mentions_credential(a, credentials) for a in args):
+                        elif any(mentions_credential(a, creds_here) for a in args):
                             self.add(
                                 'module-cache',
                                 sub,
@@ -2133,10 +2251,10 @@ class FileLint:
             # Step 1: the attributes beginGlobal (and the methods it calls) build.
             built: Dict[str, ast.AST] = {}
             for method in method_closure(methods, 'beginGlobal'):
-                tainted = function_taint(method)
+                tainted = taint_at(method, CONFIG_NAMES)
                 for sub in ast.walk(method):
                     value = assigned_value(sub)
-                    if value is None or not opens(value, tainted):
+                    if value is None or not opens(value, set(tainted.get(id(sub), ()))):
                         continue
                     for t in write_targets(sub):
                         if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == 'self':
