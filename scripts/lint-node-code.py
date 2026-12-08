@@ -629,6 +629,74 @@ def catches_missing_import(handler: ast.excepthandler) -> bool:
     return False
 
 
+def _is_type_checking_test(test: ast.expr) -> bool:
+    """Whether an ``if``'s test is the ``TYPE_CHECKING`` flag, by either spelling.
+
+    ``TYPE_CHECKING`` is False whenever the program actually runs; only a type checker reads the
+    branch as taken. Both ``from typing import TYPE_CHECKING`` and ``typing.TYPE_CHECKING`` are
+    read. A negated or compound test (``if not TYPE_CHECKING``, ``if TYPE_CHECKING and x``) is
+    deliberately NOT read as one: this answer takes a name's run-time binding away, so it is only
+    given for the shape whose meaning is beyond doubt.
+    """
+    if isinstance(test, ast.Name):
+        return test.id == 'TYPE_CHECKING'
+    if isinstance(test, ast.Attribute):
+        return test.attr == 'TYPE_CHECKING'
+    return False
+
+
+def _collect_import_names(body: List[ast.stmt], type_only: bool, under_guard: set, at_run_time: set) -> None:
+    """Sort this scope's imported names into those only a type checker sees and those that run."""
+    for stmt in body:
+        if isinstance(stmt, ast.Import):
+            (under_guard if type_only else at_run_time).update(
+                alias.asname or alias.name.split('.')[0] for alias in stmt.names
+            )
+            continue
+        if isinstance(stmt, ast.ImportFrom):
+            (under_guard if type_only else at_run_time).update(alias.asname or alias.name for alias in stmt.names)
+            continue
+        # A nested function or class is its own scope, as in own_statements_guarded
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(stmt, ast.If) and _is_type_checking_test(stmt.test):
+            # The body is type-only; the `else` is what runs, so it keeps the enclosing answer
+            _collect_import_names(stmt.body, True, under_guard, at_run_time)
+            _collect_import_names(stmt.orelse, type_only, under_guard, at_run_time)
+            continue
+        for field in ('body', 'orelse', 'finalbody'):
+            _collect_import_names(getattr(stmt, field, None) or [], type_only, under_guard, at_run_time)
+        for handler in getattr(stmt, 'handlers', None) or []:
+            _collect_import_names(handler.body, type_only, under_guard, at_run_time)
+
+
+def type_only_imports(body: List[ast.stmt]) -> set:
+    """Names this scope imports ONLY under a ``TYPE_CHECKING`` guard, so nothing binds them at all.
+
+    The distinction this draws is between two bindings that look identical and mean opposite
+    things::
+
+        if TYPE_CHECKING:          try:
+            import requests            import requests
+        else:                      except OSError:
+            requests = None            requests = None
+
+    On the left, the ``else`` is the only branch that ever runs: the name is None every time the
+    program executes, a call through it raises ``AttributeError``, and no request is made and no
+    credential goes anywhere -- which is what these rules are about, so silence is the right
+    answer. On the right the import normally SUCCEEDS; the fallback is for the rare failure, so
+    the name does hold the library and the call below it really does reach out.
+
+    Keying on the value alone cannot tell them apart, and a pinned fixture for the left-hand shape
+    is what caught it: ``test_a_type_checking_guard_leaves_the_name_none_at_run_time``, whose
+    docstring says that if it ever starts reporting, that is a change of mind and not a bug fix.
+    """
+    under_guard: set = set()
+    at_run_time: set = set()
+    _collect_import_names(body, False, under_guard, at_run_time)
+    return under_guard - at_run_time
+
+
 def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, str]:
     """What each name in this scope is bound to, as far as the HTTP-client rules care.
 
@@ -638,6 +706,8 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
     that it shadows a binding of the same name from an enclosing scope.
     """
     bound = dict(inherited)
+    #: Names nothing binds at run time, so a None beside them is the whole truth, not a fallback
+    type_only = type_only_imports(body)
     for stmt, guarded in own_statements_guarded(body):
         if isinstance(stmt, ast.Import):
             for alias in stmt.names:
@@ -727,7 +797,14 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
                 # the tag away, leaving every call below it silent. Nothing is lost by keeping the
                 # tag: if the import really failed, `requests.get(...)` fails on None at run time,
                 # and a finding on the call is the right answer either way.
-                if bound.get(name) in LIBRARY_TAGS and _is_none_literal(value):
+                #
+                # EXCEPT when nothing binds the name at run time in the first place. Under a
+                # `if TYPE_CHECKING:` guard the `else` is the only branch that ever executes, so
+                # the name is None on every run, no call through it can reach the library, and
+                # there is no credential going anywhere to report. That shape and an import
+                # guard's fallback are written identically and mean opposite things, which is why
+                # this asks type_only_imports rather than reading the value again.
+                if bound.get(name) in LIBRARY_TAGS and _is_none_literal(value) and name not in type_only:
                     continue
                 # A name bound from importlib carries what it imported: `requests =
                 # importlib.import_module('requests')` is the library under its own name, and the

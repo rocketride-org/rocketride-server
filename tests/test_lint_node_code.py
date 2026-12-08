@@ -978,6 +978,68 @@ def test_assigning_none_to_the_librarys_name_is_a_fallback_under_any_handler(tmp
     ]
 
 
+def test_a_none_fallback_is_told_from_a_type_checking_guard_by_what_binds_the_name(tmp_path):
+    """The boundary of the rule above, which two files write identically and mean opposite things.
+
+    ``requests = None`` under an ``except`` is a FALLBACK: the import beside it normally succeeds,
+    so the name holds the library and the call below really does reach out. The same line under a
+    ``TYPE_CHECKING`` guard's ``else`` is the WHOLE truth: that branch is the only one that ever
+    runs, the name is None on every run, a call through it raises AttributeError, and no request is
+    made and no credential goes anywhere. Keying on the value alone cannot tell them apart, and the
+    first version of this rule reported both -- which broke
+    ``test_a_type_checking_guard_leaves_the_name_none_at_run_time``, a fixture pinned with the note
+    that if it ever starts reporting, that is a change of mind and not a bug fix.
+
+    The third file is where the subtraction that decides this could go wrong: a name imported under
+    the guard AND at run time is bound at run time, so its None IS a fallback and the call is
+    reported. Without this case, narrowing the rule to "never report a name the guard mentions"
+    would pass every other test here while going silent on a real call.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'type_only.py': """
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import requests
+                else:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'guarded.py': """
+                try:
+                    import requests
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'both.py': """
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import requests
+
+                try:
+                    import requests
+                except ImportError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'both.py:13 [http-client]',
+        'guarded.py:8 [http-client]',
+    ]
+
+
 def test_a_name_bound_from_importlib_carries_what_it_imported(tmp_path):
     """``requests = importlib.import_module('requests')`` is the library under its own name.
 

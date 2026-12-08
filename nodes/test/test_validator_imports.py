@@ -38,10 +38,54 @@ from pathlib import Path
 
 import pytest
 
-#: The node packages, and the engine's own, which CONFIG mode does have.
-_ENGINE_ROOTS = frozenset({'rocketlib', 'ai', 'nodes', 'engLib', 'depends'})
-
 NODES_ROOT = Path(__file__).resolve().parents[1] / 'src' / 'nodes'
+
+#: Roots that are the ENGINE's own, not a node's requirements: present in CONFIG mode, so an
+#: import of one must not be refused here.
+_PACKAGE_ROOTS = frozenset({'ai', 'nodes', 'engLib'})
+
+
+def _engine_lib_roots():
+    """The top-level modules the engine itself ships, read from the engine rather than listed here.
+
+    The first version of this named five roots by hand and was wrong on its first run: validators
+    import ``hosting`` (the engine's own ``lib/hosting.py``), which was not among them, so three
+    nodes were reported as needing a requirement that CONFIG mode lacks when they need nothing of
+    the kind. A hand-written list of someone else's directory is wrong the moment that directory
+    changes, and the failure it produces accuses the wrong code -- so the list is derived.
+
+    Read from beside the interpreter, as ``nodes/test/conftest.py`` derives its own paths, and
+    falls back to the source tree so the file is still meaningful when run another way.
+    """
+    roots = set(_PACKAGE_ROOTS)
+    candidates = [
+        Path(sys.executable).resolve().parent / 'lib',
+        NODES_ROOT.parents[1] / 'packages' / 'server' / 'engine-lib' / 'rocketlib-python' / 'lib',
+    ]
+    for lib in candidates:
+        if not lib.is_dir():
+            continue
+        # The engine's own modules (hosting, depends, rocketlib, ...) and the libraries it SHIPS
+        # in its interpreter. Both are present in CONFIG mode: json5 is bundled there, and eight
+        # validators read a services file through it. What CONFIG mode lacks is a NODE's own
+        # requirements, installed per node for a run, and that is all this test is about.
+        for directory in (lib, lib / 'site-packages'):
+            if not directory.is_dir():
+                continue
+            for entry in directory.iterdir():
+                if entry.name.startswith('__') or entry.suffix in ('.dist-info', '.pth', '.chm', '.md', '.txt'):
+                    continue
+                if entry.is_dir():
+                    roots.add(entry.name)
+                else:
+                    # foo.py, and an extension module such as _cffi_backend.cp312-win_amd64.pyd
+                    roots.add(entry.name.split('.')[0])
+        break
+    return frozenset(roots)
+
+
+#: The node packages, and the engine's own, which CONFIG mode does have.
+_ENGINE_ROOTS = _engine_lib_roots()
 
 
 def _validator_dirs():
@@ -86,8 +130,22 @@ def test_a_validator_survives_its_requirements_being_absent(node, monkeypatch):
     refused = _install_blocker(monkeypatch)
     warned: list = []
 
-    spec = importlib.util.spec_from_file_location(f'_{node.name}_validator_under_blocker', node / 'IValidator.py')
+    # Loaded under its REAL dotted name, and put in sys.modules before it executes.
+    #
+    # A synthetic name (`_tool_redis_validator_under_blocker`) has no package, so a validator's own
+    # `from .redis_client import ...` raised "attempted relative import with no known parent
+    # package" -- and this test reported that as the node needing a requirement, which is a false
+    # accusation of working code. It is the same defect that stops three tool_github files
+    # collecting on the tip, where _stubs.py loads a package module by path.
+    #
+    # The real name resolves the sibling through the actual `nodes.<node>` package. monkeypatch's
+    # setitem restores sys.modules afterwards, which the suite's sys.modules guard requires, and
+    # loading from the file rather than importing the name keeps the module FRESH: an import of
+    # `nodes.<node>.IValidator` that a previous test had already cached would run no imports at
+    # all, and the blocker would have nothing to refuse -- a test that passes by doing nothing.
+    spec = importlib.util.spec_from_file_location(f'nodes.{node.name}.IValidator', node / 'IValidator.py')
     module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
     try:
         spec.loader.exec_module(module)
     except ImportError as e:
@@ -100,7 +158,27 @@ def test_a_validator_survives_its_requirements_being_absent(node, monkeypatch):
     if hasattr(module, 'warning'):
         monkeypatch.setattr(module, 'warning', warned.append)
 
-    validator = module.IValidator()
+    # Some IValidator.py files hold only a shared BASE for a family of nodes --
+    # tool_microsoft_365 defines MicrosoftToolValidatorBase and no IValidator, and the sibling
+    # nodes that inherit it bring their own. Importing such a file is still exactly what this test
+    # is about, and it has already been proved above; there is simply nothing to instantiate. It is
+    # read from the module rather than listed here, so a family gained or renamed later needs no
+    # edit, and asserting the file holds ONE or the OTHER keeps a file that exports neither (a
+    # typo'd class name) from passing quietly.
+    concrete = getattr(module, 'IValidator', None)
+    if concrete is None:
+        bases = [
+            value
+            for name, value in vars(module).items()
+            if isinstance(value, type) and name.endswith('ValidatorBase') and name != 'IValidatorBase'
+        ]
+        assert bases, (
+            f'{node.name}: IValidator.py defines neither an IValidator nor a shared '
+            f'*ValidatorBase, so nothing in it can serve as the node validator'
+        )
+        return
+
+    validator = concrete()
     validator.glb = types.SimpleNamespace(logicalType=node.name, connConfig={})
 
     try:
