@@ -4,7 +4,7 @@ sidebar_label: OpenTelemetry Bridge
 sidebar_position: 13
 ---
 
-# OpenTelemetry Bridge (`rocketride otel`)
+# OpenTelemetry Bridge
 
 The OpenTelemetry bridge exports **live pipeline traces and metrics** from a running
 RocketRide engine to any OpenTelemetry collector over OTLP — Jaeger, Grafana Tempo, Datadog,

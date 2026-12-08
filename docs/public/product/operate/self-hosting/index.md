@@ -37,6 +37,9 @@ Download a release build, no build toolchain required.
    On Linux or macOS, this finds the latest server release and downloads the
    right archive for you (set `PLATFORM` to `darwin-arm64` on a Mac):
 
+   This downloads the engine archive only. It does not download the nodes zip
+   described below; download that separately from the same release.
+
    ```bash
    PLATFORM=linux-x64
    TAG=$(curl -fsSL "https://api.github.com/repos/rocketride-org/rocketride-server/releases?per_page=100" \
@@ -81,16 +84,26 @@ cd rocketride-engine
 
 The extracted archive is your runtime directory.
 
-On Linux, install the runtime dependencies (`libc++1`, `libc++abi1`, `libgomp1`)
-before starting:
+On Linux, install the runtime dependency `libgomp1` before starting. You do not
+need libc++: the engine ships its own in `./lib`.
 
 ```bash
 # Debian / Ubuntu
-sudo apt-get update && sudo apt-get install -y libc++1 libc++abi1 libgomp1
+sudo apt-get update && sudo apt-get install -y libgomp1
 # Fedora / RHEL
-sudo dnf install libcxx libcxxabi libgomp
+sudo dnf install -y libgomp
 # Alpine
-sudo apk add libc++ libgomp
+sudo apk add libgomp
+```
+
+The OCR nodes also load the OpenCV system libraries. If you use them, install
+these as well (the engine container image adds the same set):
+
+```bash
+# Debian / Ubuntu
+sudo apt-get install -y libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxcb1
+# Fedora / RHEL
+sudo dnf install -y mesa-libGL glib2 libSM libXext libXrender libxcb
 ```
 
 From inside the runtime directory, start the engine. This binds to `127.0.0.1`
@@ -115,7 +128,26 @@ send its output to a log file:
 nohup ./engine ./ai/eaas.py --host=127.0.0.1 > engine.log 2>&1 &
 ```
 
-On a server, run it as a systemd service instead.
+On a server, run it as a systemd service instead. This unit file is a minimal
+example (`/etc/systemd/system/rocketride.service`). Replace `/opt/rocketride-engine`
+with your runtime directory and `rocketride` with the user that owns it:
+
+```ini
+[Unit]
+Description=RocketRide engine
+After=network.target
+
+[Service]
+User=rocketride
+WorkingDirectory=/opt/rocketride-engine
+ExecStart=/opt/rocketride-engine/engine ./ai/eaas.py --host=127.0.0.1
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then run `sudo systemctl daemon-reload && sudo systemctl enable --now rocketride`.
 
 ## Verify it is running
 
