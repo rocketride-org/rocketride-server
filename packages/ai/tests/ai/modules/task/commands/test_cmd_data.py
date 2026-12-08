@@ -1297,6 +1297,45 @@ async def test_a_session_end_whose_engine_has_gone_logs_the_release_and_still_en
 
 
 @pytest.mark.asyncio
+async def test_a_release_for_a_slot_the_engine_reaped_and_gave_to_another_request_is_refused_and_ends_the_same_way(
+    catalog, engines, engine_log, session_end, monkeypatch
+):
+    """The engine reaped the session's pipe idle and handed its slot to another request. It matches a frame to its
+    binding by request id, so it refuses both frames of the release: each refusal is logged, the session ends, and the
+    slot's new holder is never cancelled or closed.
+    """
+    ts = _server()
+    control, mine, my_slot, other_slot = await _two_connections_with_a_pipe_each(ts)
+    kept = control.open_pipes[other_slot][0]
+
+    # The engine's view: the slot now serves another request; a frame naming an older request id is refused
+    holders = {my_slot: 'the-new-holder', other_slot: kept.correlation_id}
+    reached: List[Dict[str, Any]] = []
+
+    async def engine(self, request):
+        arguments = request['arguments']
+        slot, request_id = arguments.get('pipeId'), arguments['_caller']['correlationId']
+        if holders.get(slot) != request_id:
+            raise ValueError(f'{arguments["subcommand"].capitalize()} pipe with id {slot} is open for another request')
+        reached.append(arguments)
+        return {'body': {'ok': True}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', engine)
+    logged: List[str] = []
+    monkeypatch.setattr(mine, 'debug_message', logged.append)
+
+    await TaskConn.on_receive(mine, {'type': 'request', 'command': 'deauth', 'seq': 9, 'arguments': {}})
+    await _engine_releases()
+
+    assert mine._authenticated is False
+    released = [line for line in logged if f'Pipe {my_slot}, whose session ended' in line]
+    assert len(released) == 2 and all('is open for another request' in line for line in released)
+    # Nothing reached the slot's new holder, and the other connection's pipe is still open
+    assert reached == []
+    assert control.open_pipes[other_slot] == [kept]
+
+
+@pytest.mark.asyncio
 async def test_an_open_answered_while_the_session_ends_is_closed_once_the_next_person_is_in(
     catalog, engines, engine_log, session_end, monkeypatch
 ):
