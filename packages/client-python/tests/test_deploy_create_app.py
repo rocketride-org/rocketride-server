@@ -299,7 +299,7 @@ _NPMRC_WITHOUT_TOKEN = [case['content'] for case in _NPMRC_CASES if not case['re
 
 
 def _npmrc_refusal(path):
-    """The refusal the packer and the server's deploy door both word for a token-bearing .npmrc (R469)."""
+    """The refusal the packer and the server's deploy door both word for a token-bearing .npmrc."""
     return (
         f'{path} holds a registry credential (_authToken, _auth or _password): uploads never include one. '
         'Remove the line, or remove the file or add it to .gitignore. Credentials live in Agent Connections.'

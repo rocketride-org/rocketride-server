@@ -371,7 +371,7 @@ describe('packAppSource .env refusal', () => {
 	});
 });
 
-describe('packAppSource .npmrc content check (R469)', () => {
+describe('packAppSource .npmrc content check', () => {
 	// The one table of .npmrc contents the Python SDK's packer and the server's deploy door are tested against too,
 	// so the copies cannot drift: quoted keys, Unicode whitespace, array keys, comments, environment references.
 	const npmrcTable = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../testdata/contracts/npmrc_content_cases.json'), 'utf8')) as { cases: Array<{ content: string; refused: boolean }> };

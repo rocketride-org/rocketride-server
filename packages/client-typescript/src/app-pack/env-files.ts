@@ -30,8 +30,7 @@
  * in Agent Connections, not in files. The Python SDK mirrors this rule in
  * `rocketride._app_pack.is_env_file`, and the server applies it again at the
  * deploy door (`ai.account.file_store.is_env_file`). An `.npmrc` is refused by
- * its content instead, when it holds a registry credential (`npmrcHoldsToken`,
- * R469).
+ * its content instead, when it holds a registry credential (`npmrcHoldsToken`).
  */
 
 /**
@@ -67,7 +66,7 @@ const ENV_SHORT_STEM = /^(?:env|flaske|(?:en|fl)[0-9a-f]{4}$)/;
 const NETRC_SHORT_STEM = /^(?:netrc|ne[0-9a-f]{4}$)/;
 const DEV_VARS_SHORT_STEM = /^(?:dev|de[0-9a-f]{4})$/;
 
-/** Short-name stem of `.npmrc` (`NPMRC~1`), whose content check reads it by that name too (R469). */
+/** Short-name stem of `.npmrc` (`NPMRC~1`), whose content check reads it by that name too. */
 const NPMRC_SHORT_STEM = /^(?:npmrc|np[0-9a-f]{4}$)/;
 
 /** Name prefixes that make a file a `.env` file (`.env.local`, `.env-production`, `.env_local`, `.env~`). */
@@ -78,11 +77,11 @@ const ENV_FILE_NAMES = new Set(['.env', '.envrc', '.flaskenv']);
 
 /**
  * A `.env` file's name without its leading dot, followed by one or more known mode suffixes (`env.local`,
- * `env.production`, `env.development.local`); `env.ts` and `env.example` are not (R469).
+ * `env.production`, `env.development.local`); `env.ts` and `env.example` are not.
  */
 const BARE_ENV_NAME = /^env(?:\.(?:local|dev|development|prod|production|stage|staging|test|testing|ci|qa|uat|preview|preprod))+$/;
 
-/** The name suffix of a JSON env file (`x.env.json`, `prod.env.json`) (R469). */
+/** The name suffix of a JSON env file (`x.env.json`, `prod.env.json`). */
 const ENV_JSON_SUFFIX = '.env.json';
 
 /** Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins (R469). */
@@ -123,7 +122,7 @@ const ENV_FILE_TEMPLATES = new Set(['.env.example', '.env.sample', '.env.templat
  * `.env`, `.envrc` or `.flaskenv`, starts with `.env.`, `.env-`, `.env_` or
  * `.env~`, ends with `.env` (`prod.env`) or `.env.json` (`x.env.json`), is
  * `env.` without the leading dot followed by known mode suffixes
- * (`env.local`, `env.production`, `env.development.local`; R469), or is an
+ * (`env.local`, `env.production`, `env.development.local`), or is an
  * 8.3 short name whose stem only such a name gives (`ENV~1`, `ENV~1.LOC`,
  * `FLASKE~1`); any folder segment named `.env`, or with such a short name,
  * matches the whole path. The secret-free templates `.env.example`,
@@ -185,7 +184,7 @@ export function isCredentialsFile(path: string): boolean {
 
 /**
  * Whether a path's file name is `.npmrc`, the one file a pack is refused for
- * by its content (R469).
+ * by its content.
  *
  * Read as `isEnvFile` reads a name (any case, either reading of the name,
  * without leading whitespace or trailing dots and whitespace), and by its 8.3
@@ -208,7 +207,7 @@ export function isNpmrcFile(path: string): boolean {
 
 /**
  * Whether an `.npmrc`'s content holds a registry credential, which refuses
- * the pack carrying it (R469).
+ * the pack carrying it.
  *
  * The content is read as npm reads it (UTF-8, its ini parser): lines split at
  * `\r` and `\n`; a key is the text before a line's first `=`, the value the
@@ -367,7 +366,7 @@ export function envFileRefusal(path: string): string {
 
 /**
  * The refusal for a pack that would carry an `.npmrc` holding a registry
- * credential (R469), worded as the server's deploy door words its own.
+ * credential, worded as the server's deploy door words its own.
  *
  * @param path - The packed path whose content `npmrcHoldsToken` refuses.
  * @returns The message, naming the file.

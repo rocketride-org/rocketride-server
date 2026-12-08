@@ -999,7 +999,7 @@ def env_file_refusal(entry: str) -> str:
 
 def npmrc_token_refusal(entry: str) -> str:
     """
-    The one refusal for an upload that carries an ``.npmrc`` holding a registry credential (R469).
+    The one refusal for an upload that carries an ``.npmrc`` holding a registry credential.
 
     Shared by the deploy door (``_zip_guard``) and the build worker, worded
     as the SDK packers word theirs. An ``.npmrc`` without a credential ships;
@@ -1035,7 +1035,7 @@ def _zip_guard(archive: Any) -> str:
     the zip holds. The guard serves the pipe-bundle door too
     (``pipe_bundle.read_pipe_bundle``): a hand-made bundle could carry one.
 
-    An ``.npmrc`` is refused by its content, not its name (R469): one that
+    An ``.npmrc`` is refused by its content, not its name: one that
     holds a registry credential (``file_store.npmrc_holds_token``) refuses the
     upload when its bytes are streamed under the cap; a token-free one ships.
 
@@ -1064,7 +1064,7 @@ def _zip_guard(archive: Any) -> str:
             return f'zip entry has an unsafe path: {item.filename!r}'
         if item.is_dir():
             continue
-        # An .npmrc's bytes are kept as they stream (bounded by the same cap) for the content check (R469)
+        # An .npmrc's bytes are kept as they stream (bounded by the same cap) for the content check
         npmrc = bytearray() if is_npmrc_file(item.filename) else None
         # Decompress under the running cap — the declared size cannot be trusted.
         try:

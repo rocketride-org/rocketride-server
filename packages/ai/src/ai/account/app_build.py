@@ -1280,7 +1280,7 @@ class AppBuildWorker:
         # refused here by the same rule, before any entry reaches the scratch
         # workspace: the build never reads a developer's env file either. An
         # .npmrc holding a registry credential, retained before the door read
-        # its content (R469), is refused the same way.
+        # its content, is refused the same way.
         from ai.account.app_deploy import env_file_refusal, npmrc_token_refusal
         from ai.account.file_store import is_env_file, is_npmrc_file, npmrc_holds_token
 

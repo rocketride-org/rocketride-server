@@ -671,7 +671,7 @@ async def test_job_refuses_a_retained_zip_carrying_a_env_file(monkeypatch, build
 @pytest.mark.asyncio
 async def test_job_refuses_a_retained_zip_carrying_a_token_npmrc(monkeypatch, build_store, toolchain):
     """A transport zip retained before the deploy door read .npmrc contents
-    (R469) fails the build at 'materialize' when its .npmrc holds a registry
+    fails the build at 'materialize' when its .npmrc holds a registry
     credential, naming the entry, and the file never reaches the scratch
     workspace.
     """

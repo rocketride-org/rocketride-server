@@ -51,7 +51,7 @@
  *
  * A `.env` file that survives the filtering ({@link isEnvFile}) refuses the
  * whole pack, naming the file: an upload never carries one (R456). So does an
- * `.npmrc` holding a registry credential ({@link npmrcHoldsToken}, R469).
+ * `.npmrc` holding a registry credential ({@link npmrcHoldsToken}).
  *
  * This module statically imports Node built-ins and adm-zip/ignore — it is
  * exported ONLY on the `rocketride/app-pack` subpath so browser bundles of
@@ -492,7 +492,7 @@ export function readIncludeEntries(appFolder: string, workspaceRoot: string, onP
 // =============================================================================
 
 /**
- * The first packed `.npmrc` holding a registry credential (R469); only the
+ * The first packed `.npmrc` holding a registry credential; only the
  * `.npmrc` files are read.
  *
  * @param files - The selected files.
@@ -535,7 +535,7 @@ export function packAppSource(workspaceRoot: string, appRoot: string, onProgress
 		onProgress?.(`pack ABORTED — ${envFile.zipPath} is a .env file`);
 		throw new Error(envFileRefusal(envFile.zipPath));
 	}
-	// step: refuse an .npmrc holding a registry credential (R469): only the
+	// step: refuse an .npmrc holding a registry credential: only the
 	// .npmrc files are read here, and the server reads the same bytes again
 	const tokenFile = findTokenNpmrc(files);
 	if (tokenFile) {

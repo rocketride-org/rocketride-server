@@ -887,7 +887,7 @@ _NPMRC_WITHOUT_TOKEN = [case['content'] for case in _NPMRC_CASES if not case['re
 
 
 def _npmrc_refusal(entry):
-    """The refusal every door and packer words for an upload carrying a token-bearing .npmrc (R469)."""
+    """The refusal every door and packer words for an upload carrying a token-bearing .npmrc."""
     return (
         f'{entry} holds a registry credential (_authToken, _auth or _password): uploads never include one. '
         'Remove the line, or remove the file or add it to .gitignore. Credentials live in Agent Connections.'
@@ -929,7 +929,7 @@ def test_is_npmrc_file_reads_the_name_as_the_env_rule_does(path, expected):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('content', _NPMRC_WITH_TOKEN, ids=repr)
 async def test_add_refuses_an_npmrc_holding_a_registry_credential(registry, content_store, content):
-    """A zip whose .npmrc holds a credential is refused whole, naming the entry, before anything is stored (R469)."""
+    """A zip whose .npmrc holds a credential is refused whole, naming the entry, before anything is stored."""
     conn = _FakeConn()
     data = _app_zip(files={'apps/brandy-ui/.npmrc': content})
     result = await handle_app_add(conn, _add_request(data=data))
@@ -944,7 +944,7 @@ async def test_add_refuses_an_npmrc_holding_a_registry_credential(registry, cont
 @pytest.mark.asyncio
 @pytest.mark.parametrize('content', _NPMRC_WITHOUT_TOKEN, ids=repr)
 async def test_add_accepts_an_npmrc_without_a_credential(registry, content_store, content):
-    """A token-free .npmrc deploys and unpacks like any source file (R469)."""
+    """A token-free .npmrc deploys and unpacks like any source file."""
     conn = _FakeConn()
     result = await handle_app_add(conn, _add_request(data=_app_zip(files={'.npmrc': content})))
 
@@ -954,7 +954,7 @@ async def test_add_accepts_an_npmrc_without_a_credential(registry, content_store
 
 
 def test_a_pipe_bundle_carrying_a_token_npmrc_is_refused_by_the_same_guard():
-    """The pipe-bundle door shares ``_zip_guard``, so the .npmrc content check holds there too (R469)."""
+    """The pipe-bundle door shares ``_zip_guard``, so the .npmrc content check holds there too."""
     import re
 
     from ai.account.pipe_bundle import read_pipe_bundle

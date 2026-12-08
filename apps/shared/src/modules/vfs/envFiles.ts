@@ -34,7 +34,7 @@
  * one with no token is plain registry config, so it is protected only by hiding
  * its values (secretMarkers). This module sees names only; the SDK packers and
  * the server's deploy door refuse an `.npmrc` holding a registry credential by
- * its content (R469).
+ * its content.
  */
 
 /**
@@ -78,11 +78,11 @@ const ENV_NAMES = new Set(['.env', '.envrc', '.flaskenv']);
 
 /**
  * A `.env` file's name without its leading dot, followed by one or more known mode suffixes (`env.local`,
- * `env.production`, `env.development.local`); `env.ts` and `env.example` are not (R469).
+ * `env.production`, `env.development.local`); `env.ts` and `env.example` are not.
  */
 const BARE_ENV_NAME = /^env(?:\.(?:local|dev|development|prod|production|stage|staging|test|testing|ci|qa|uat|preview|preprod))+$/;
 
-/** The name suffix of a JSON env file (`x.env.json`, `prod.env.json`) (R469). */
+/** The name suffix of a JSON env file (`x.env.json`, `prod.env.json`). */
 const ENV_JSON_SUFFIX = '.env.json';
 
 /** Credential files refused like a `.env` file, by exact name: Wrangler's local secrets and machine logins. */

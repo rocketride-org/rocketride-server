@@ -300,12 +300,12 @@ _ENV_FILE_PREFIXES = ('.env.', '.env-', '.env_', '.env~')
 _ENV_FILE_NAMES = frozenset({'.env', '.envrc', '.flaskenv'})
 
 # A .env file's name without its leading dot, followed by one or more known mode suffixes (`env.local`,
-# `env.production`, `env.development.local`); `env.ts` and `env.example` are not (R469)
+# `env.production`, `env.development.local`); `env.ts` and `env.example` are not
 _BARE_ENV_NAME = re.compile(
     r'env(?:\.(?:local|dev|development|prod|production|stage|staging|test|testing|ci|qa|uat|preview|preprod))+'
 )
 
-# The name suffix of a JSON env file (`x.env.json`, `prod.env.json`) (R469)
+# The name suffix of a JSON env file (`x.env.json`, `prod.env.json`)
 _ENV_JSON_SUFFIX = '.env.json'
 
 # Whole names of the credentials files refused beside them: Wrangler's `.dev.vars`, `.netrc` logins (R469)
@@ -355,7 +355,7 @@ _ENV_SHORT_STEM = re.compile(r'env|flaske|(?:en|fl)[0-9a-f]{4}$')
 _NETRC_SHORT_STEM = re.compile(r'netrc|ne[0-9a-f]{4}$')
 _DEV_VARS_SHORT_STEM = re.compile(r'dev|de[0-9a-f]{4}')
 
-# Short-name stem of `.npmrc` (`NPMRC~1`), whose content check reads it by that name too (R469)
+# Short-name stem of `.npmrc` (`NPMRC~1`), whose content check reads it by that name too
 _NPMRC_SHORT_STEM = re.compile(r'npmrc|np[0-9a-f]{4}$')
 
 
@@ -438,7 +438,7 @@ def is_credentials_file(path: str) -> bool:
 
 def is_npmrc_file(path: str) -> bool:
     """
-    Whether a path's file name is ``.npmrc``, the one file an upload is refused for by its content (R469).
+    Whether a path's file name is ``.npmrc``, the one file an upload is refused for by its content.
 
     Read as :func:`is_env_file` reads a name (any case, either reading of the
     name, without leading whitespace or trailing dots and whitespace), and by
@@ -542,7 +542,7 @@ def _npmrc_read_line(line: str) -> tuple[bool, list[str]]:
 
 def npmrc_holds_token(content: bytes) -> bool:
     """
-    Whether an ``.npmrc``'s content holds a registry credential, which refuses the upload carrying it (R469).
+    Whether an ``.npmrc``'s content holds a registry credential, which refuses the upload carrying it.
 
     The content is read as npm reads it (UTF-8, its ini parser): lines split at
     ``\\r`` and ``\\n``; a key is the text before a line's first ``=``, the
@@ -595,8 +595,8 @@ def is_env_file(path: str) -> bool:
     ``.env``, ``.envrc`` or ``.flaskenv``, starts with ``.env.``, ``.env-``,
     ``.env_`` or ``.env~``, ends with ``.env`` (``prod.env``) or ``.env.json``
     (``x.env.json``), or is ``env.`` without the leading dot followed by known
-    mode suffixes (``env.local``, ``env.production``, ``env.development.local``;
-    R469); any folder segment named ``.env`` matches the whole path. The
+    mode suffixes (``env.local``, ``env.production``, ``env.development.local``);
+    any folder segment named ``.env`` matches the whole path. The
     secret-free templates ``.env.example``, ``.env.sample`` and
     ``.env.template`` are not env files (outside a ``.env`` folder).
     ``.environment``, ``.envoy.yaml``, ``environment.ts``, ``env.ts`` and
