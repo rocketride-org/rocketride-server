@@ -730,6 +730,18 @@ async def test_azure_write_bytes_still_pairs_with_read_bytes(azure_store, azure_
 
 
 @pytest.mark.asyncio
+async def test_s3_write_bytes_round_trips_every_byte_value(s3_store, s3_mock):
+    """S3's own write_bytes stores the bytes as given, and its own read_bytes returns them byte-identical."""
+    stored = {}
+    s3_mock.put_object.side_effect = lambda Bucket, Key, Body: stored.update({Key: bytes(Body)})
+    s3_mock.get_object.side_effect = lambda Bucket, Key: {'Body': Mock(read=Mock(return_value=stored[Key]))}
+    payload = bytes(range(256))
+    await s3_store.write_bytes('dist/app.bin', payload)
+    assert stored == {'p/dist/app.bin': payload}
+    assert await s3_store.read_bytes('dist/app.bin') == payload
+
+
+@pytest.mark.asyncio
 async def test_azure_read_file_with_metadata_returns_the_etag_of_the_download_itself(azure_store, azure_mocks):
     """Content and ETag come from ONE download: a second lookup could pair old content with a newer ETag."""
     _, mock_blob = azure_mocks
