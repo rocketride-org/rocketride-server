@@ -213,7 +213,7 @@ Error executeTaskManifestFile(const file::Path &path) noexcept {
     // still reads one takes it from the launch line held in launch.cpp or
     // from the task FILE on disk
     //
-    // The launch line it expects does ride through (R293, R294): executeTask's
+    // The launch line it expects does ride through: executeTask's
     // launch::merge takes the line, or refuses the manifest without one,
     // as it does a .json task
     if (manifestObject->isMember("launchLine"))

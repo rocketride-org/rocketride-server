@@ -22,7 +22,7 @@
 # =============================================================================
 
 """
-Every listener the service writes is one the gateway's reader knows (R343).
+Every listener the service writes is one the gateway's reader knows.
 
 This test used to read the C++ ``Listeners`` array out of
 ``engine-lib/engLib/egress/egress.cpp`` and compare the two lists, because the
