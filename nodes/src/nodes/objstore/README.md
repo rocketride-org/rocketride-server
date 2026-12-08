@@ -35,9 +35,9 @@ The store, its region and its access key are not the node's. They belong to an
 
 Choose a connection for the node at any level (you, a team, the workspace). The
 node never sees the key. Every request goes through the egress proxy, which
-checks that the connection grants it and signs it with the key. The server does
-not check a connection's address: whether a store on a private address
-(`localhost`, a LAN host) can be reached is the operator's network policy.
+checks that the connection grants it and signs it with the key. A store on a
+private address (`localhost`, a LAN host) is reached only where the RocketRide
+server allows private addresses.
 
 ### Buckets
 

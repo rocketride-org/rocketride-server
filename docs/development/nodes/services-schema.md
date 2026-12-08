@@ -245,38 +245,38 @@ token as before; one without a map loses it, with its secret notice.
 
 ## `credentials`: the node's connection type, and every place a type is pinned
 
-`"credentials": { "type": "<type>" }` makes the node hold no key in its
-config: in `beginGlobal` it reads the fields of the connection the caller's
-levels chose with the credential call (`self.server.credentials(type)`) and
-builds its own client. The node declares the type's form itself, in the same
-block: `"properties"` (the fields its connection holds, as any service's
-properties are written), and optionally `"label"`, `"description"` and
-`"oneOf"`. Every node that names the same type declares the same fields: the
-engine merges the forms and refuses a field two of them define differently. A
-field's short name is what the node reads from the fields it is handed. The
-type is pinned in several tests, and a change that misses one fails the gate.
+`"credentials": { "type": "<type>" }` makes the node hold no key: the egress
+proxy writes the key of the connection the caller's levels chose into each
+request. The type itself (origin or regions, auth placement, allow list) is
+defined once, in `nodes/src/nodes/core/services.credentials.json`, but its
+rules are pinned in several tests, and a change that misses one fails the gate.
 Change a type, or convert a node onto a new one, in one pass over:
 
-1. The node's own `"credentials"` block, and every other node's block that names
-   the same type. `nodes/src/nodes/core/services.credentials.json` still holds the
-   form of a type no node declares yet; a node's form replaces it.
+1. `nodes/src/nodes/core/services.credentials.json`: the type and any type-level
+   property definitions.
 2. `packages/ai/tests/ai/egress/credential_types.json`: the engine-resolved
-   snapshot (sorted keys, fields expanded; a type still in the shared file that
-   lists regions gets an engine-added `region` field after its own fields);
-   `packages/ai/tests/rocketlib/test_credential_types.py` compares it with the
-   engine.
-3. `packages/ai/tests/ai/egress/test_credential_types.py`: the forms as the
-   server reads them: fields, secret and required fields, `oneOf` groups, the
-   trim, and whether the type has scopes.
-4. `packages/server/engine-lib/test/store/tests/services.cpp`: the engine's
-   credential-type sections (a type answers its form's members only, merged
-   forms and their `oneOf` groups, a form's own rules, a shared type's regions,
-   a call's custom service). This is C++: the gate rebuilds compile-tests for
-   it.
-5. `tools/sync_models/src/sync_models.config.json` and
+   snapshot (sorted keys, fields expanded, an engine-added `region` field after
+   the type's own); `packages/ai/tests/rocketlib/test_credential_types.py`
+   compares it with the engine.
+3. `packages/ai/tests/ai/egress/test_credential_types.py`: the exact sets (every
+   type, bytes-only, optional auth, regions, gRPC, token flows), the per-type
+   tables (origin, placement, client base, allow rules) and `PLACED_PLAIN`
+   (every plain field a placement, origin or custom origin reads).
+4. `packages/ai/tests/ai/egress/test_rules.py`: each API-key type's allowed and
+   refused calls, and the dot-segment cases.
+5. `packages/ai/tests/ai/egress/test_relay_api_key_types.py` (an allowed and a
+   refused call per type, uploads) and `test_regions_and_hosts.py` (regions,
+   host templates, the path a region reaches).
+6. `packages/server/engine-lib/test/store/tests/services.cpp`: the engine's
+   credential-type sections (named lists, region checks, the API-key tool table
+   with each allow list). This is C++: the gate rebuilds compile-tests for it.
+   The engine checks a token flow's name only for its shape: whether a flow of
+   that name exists (`google-service-account-datastore`) is the proxy's call,
+   and the proxy is the authority on it.
+7. `tools/sync_models/src/sync_models.config.json` and
    `tools/sync_models/test/test_new_providers.py`: a node on a connection takes
    no `apikey` or endpoint from `extra_profile_fields`.
-6. The node's own side: its `services.json` (`credentials`, `test.connection`,
+8. The node's own side: its `services.json` (`credentials`, `test.connection`,
    `legacy`, no `env` on a moved field), `nodes/test/framework/pipeline.py`
    (its mock key goes), `nodes/test/test_c26_*_params.py` (no stored key),
    `examples/*.pipe` and `docs/agents/context/ROCKETRIDE_PIPELINES.md` (no key
@@ -284,11 +284,11 @@ Change a type, or convert a node onto a new one, in one pass over:
    secret it holds (`grep -rn '"provider": "<node>"'` over the engine's and
    `packages/ai`'s tests) needs another holder once the node converts: the
    engine's `pipeline_config.cpp` uses a fixture service of its own for this.
-7. A node whose `credentials` carries a [`when`](#credentialswhen-one-auth-mode-on-a-connection):
+9. A node whose `credentials` carries a [`when`](#credentialswhen-one-auth-mode-on-a-connection):
    its `services.json` pins each key the `when` names (a root setting, an enum
    listing every text), and its tests cover a pipe in each mode (the
    connection mode asks for a connection, every other mode runs with none);
-   `services.cpp` (item 4) holds the engine's shape check of `when`
+   `services.cpp` (item 6) holds the engine's shape check of `when`
    (`checkWhen`); and
    `packages/ai/tests/ai/modules/mcp/test_credentials_real_definitions.py`
    walks every shipped services file and fails on a `when` the server would
@@ -360,9 +360,9 @@ bad one where any bad `credentials` block is refused.
 When the declaration does not apply, the node is exactly a node whose service
 declares no credential: no connection is asked, nothing is refused at
 validate or start, it is not in the run's requirements or in Settings ›
-Agent Connections, and its `self.server.credentials(type)` call is refused
-(`credential.get: not_declared: the node does not declare this credential
-type`). One
+Agent Connections, and a call to `self.server.credential()` is refused in
+words ("this node has no connection: its service declares none, or its
+configuration selects a mode that uses none; name the one to use"). One
 function decides (`task_credentials.node_credential`); the shell asks the
 server, never the services file.
 
