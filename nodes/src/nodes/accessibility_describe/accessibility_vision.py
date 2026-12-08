@@ -126,7 +126,9 @@ class Chat(ChatBase):
         except Exception as e:
             # The SDK's text, sanitized: it is shown to the caller and logged. Not chained,
             # so no traceback shows the SDK's raw error
-            raise ValueError(f'Failed to initialize Google AI client: {sanitize_provider_message(str(e))}') from None
+            raise ValueError(
+                f'Failed to initialize Google AI client ({type(e).__name__}): {sanitize_provider_message(str(e))}'
+            ) from None
 
         self._modelTotalTokens = config.modelTotalTokens
 

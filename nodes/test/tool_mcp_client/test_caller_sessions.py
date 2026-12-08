@@ -247,7 +247,7 @@ class _FakeHttpClient:
     def _live(self):
         """Refuse a session the server no longer has, as the spec says: HTTP 404."""
         if self._sid not in self._server.sessions:
-            raise McpHttpStatusError(status=404, url=self.endpoint)
+            raise McpHttpStatusError(status=404)
 
     def list_tools(self):
         """The tools the server offers now."""

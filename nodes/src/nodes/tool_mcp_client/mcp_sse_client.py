@@ -60,11 +60,11 @@ if TYPE_CHECKING:
 
 try:
     from .mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
-    from .mcp_streamable_http_client import ERROR_BODY_LIMIT, ResponseLines, set_header, wire_headers
+    from .mcp_streamable_http_client import McpHttpStatusError, ResponseLines, set_header, wire_headers
     from .mcp_tools_list import fetch_all_tool_entries
 except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
     from mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
-    from mcp_streamable_http_client import ERROR_BODY_LIMIT, ResponseLines, set_header, wire_headers
+    from mcp_streamable_http_client import McpHttpStatusError, ResponseLines, set_header, wire_headers
     from mcp_tools_list import fetch_all_tool_entries
 
 
@@ -226,9 +226,9 @@ class McpSseClient:
         resp = self._http.post(self._endpoint_url, content=data, headers=headers, timeout=self._timeout_s)
         # The MCP SSE transport uses 202 Accepted; accept any 2xx.
         if not 200 <= resp.status_code < 300:
-            # The error is logged at startup: it quotes the start of the body, never a whole error page
-            body = resp.content[:ERROR_BODY_LIMIT]
-            raise RuntimeError(f'POST {self._endpoint_url} failed status={resp.status_code} body={body!r}')
+            # The error is logged at startup: it names the status only, since the message URL carries the session
+            # (and may carry a key) and the body is the server's own text
+            raise McpHttpStatusError(status=resp.status_code, body=resp.content)
 
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
         deadline = time.time() + self._timeout_s
@@ -346,9 +346,11 @@ class McpSseClient:
             resolved = urllib.parse.urljoin(base, data)
             # Validate the resolved URL stays on the same origin to prevent
             # auth-token theft via malicious absolute-URL redirects.
+            # The message names neither origin: an origin can carry a user and password, and this message is
+            # logged and shown to the caller
             if self._origin(resolved) != base:
                 raise McpProtocolError(
-                    f'MCP endpoint redirect rejected: resolved origin {self._origin(resolved)!r} does not match SSE origin {base!r}'
+                    "MCP endpoint redirect rejected: the message URL is not on the SSE endpoint's origin"
                 )
             self._endpoint_url = resolved
             return

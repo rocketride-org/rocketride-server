@@ -35,6 +35,7 @@ from openai import RateLimitError, APIConnectionError, DefaultHttpxClient
 from ai.common.chat import ChatBase, UNBOUND_MODEL
 from ai.common.provider_errors import first_use_error
 from openai import DefaultAsyncHttpxClient
+from rocketlib import warning
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
 
@@ -110,10 +111,16 @@ class Chat(ChatBase):
 
     def close(self) -> None:
         """Close the chat's own HTTP clients, and nothing another chat shares."""
-        # A start that failed may have built neither client
-        if self._http_client is not None:
-            self._http_client.close()
-        close_async_client(self._http_async_client)
+        # A start that failed may have built neither client. A sync close that fails is logged by its
+        # type alone and the async client is still closed: close never raises, so the error that ended
+        # a failed start is the one that goes up
+        try:
+            if self._http_client is not None:
+                self._http_client.close()
+        except Exception as e:
+            warning(f'Closing an HTTP client failed: {type(e).__name__}')
+        finally:
+            close_async_client(self._http_async_client)
 
     def is_retryable_error(self, error):
         """

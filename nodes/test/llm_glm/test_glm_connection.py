@@ -102,6 +102,36 @@ def test_a_failed_start_closes_both_clients(monkeypatch):
     assert llm.kwargs['http_async_client'].is_closed, 'the failed start left its async client open'
 
 
+def test_a_sync_close_that_fails_still_closes_the_async_client_and_the_start_error_goes_up(monkeypatch):
+    """The sync client's close raises: the async client is closed anyway, the close logs the type alone, and the
+    error that ended the failed start is the one raised.
+    """
+    real_sync = node_chat.DefaultHttpxClient
+    warned = []
+
+    def failing_close(**kwargs):
+        """The SDK's sync client, whose close raises with a provider-like text."""
+        client = real_sync(**kwargs)
+
+        def close():
+            raise OSError('reset by https://open.bigmodel.cn/?api_key=sk-leaked-0123456789abcdef')  # gitleaks:allow
+
+        client.close = close
+        return client
+
+    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'region': 'china'}}))
+    monkeypatch.setattr(node_chat, 'DefaultHttpxClient', failing_close)
+    monkeypatch.setattr(node_chat, 'ChatOpenAI', _FailingChatOpenAI)
+    monkeypatch.setattr(node_chat, 'warning', lambda message, *a, **kw: warned.append(str(message)), raising=False)
+
+    with pytest.raises(RuntimeError, match='could not be built'):
+        node.beginGlobal()
+
+    (llm,) = _ChatOpenAI.built
+    assert llm.kwargs['http_async_client'].is_closed, 'a failing sync close left the async client open'
+    assert warned == ['Closing an HTTP client failed: OSError']
+
+
 def test_an_unknown_region_is_refused_in_words_before_any_client_is_built(monkeypatch):
     """A region the node has no API for is refused by name, and no client is left behind: none was built."""
     built = []
