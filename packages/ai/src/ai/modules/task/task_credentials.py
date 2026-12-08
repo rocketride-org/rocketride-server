@@ -711,12 +711,11 @@ def read_when(
                     f'{where} names "{key}", which is a parameter: '
                     'a when setting must be configuration, which no call can set'
                 )
-            # A secret setting is lifted into the pipe's encrypted secureParameters once it is
-            # saved, and the server never decrypts: only whether it is set can be read
+            # A secret's text is never compared: only whether it is set can be read
             if leaf.descriptor.get('secret') is True and values != [None]:
                 raise ValueError(
-                    f'{where} gives "{key}" {values!r}, but "{key}" is a secret setting, which a saved pipe '
-                    'keeps encrypted: only [null] (whether it is set) can be listed'
+                    f'{where} gives "{key}" {values!r}, but "{key}" is a secret setting, whose text is never compared: '
+                    'only [null] (whether it is set) can be listed'
                 )
             # A setting that never holds text never equals one
             kind = leaf.descriptor.get('type')
@@ -989,53 +988,6 @@ def applies(decl: CredentialDecl, provider: str, stored: Any) -> bool:
     return when_holds(decl.when, provider, stored)
 
 
-def secured_paths(config: Any) -> FrozenSet[str]:
-    """
-    The paths a stored config holds encrypted: its ``secureParameters.secure`` list (plain text, never decrypted).
-
-    Args:
-        config: A component's config as stored.
-
-    Returns:
-        The dotted paths; none when the config holds no well-formed block.
-    """
-    block = config.get('secureParameters') if isinstance(config, Mapping) else None
-    listed = block.get('secure') if isinstance(block, Mapping) else None
-    return frozenset(path for path in listed if isinstance(path, str)) if isinstance(listed, list) else frozenset()
-
-
-def _secret_settings(provider: str, schema: Optional[Mapping[str, Any]], keys: Iterable[str]) -> FrozenSet[str]:
-    """
-    The keys among ``keys`` that the node's schema declares ``"secret": true`` at the root.
-
-    Only such a setting's path is listed in ``secureParameters.secure`` by the engine's
-    encrypt, so only its listing says the setting is set.
-
-    Args:
-        provider: The component's provider.
-        schema: The node's resolved schema; the engine's for ``provider`` when None.
-        keys: The ``when``'s keys.
-
-    Returns:
-        Those keys; none when no schema can be read (a listing then counts for nothing, so
-        the declaration applies: fail closed).
-    """
-    if schema is None:
-        try:
-            schema = node_config.node_schema(provider)
-        except Exception:
-            schema = None
-    if not isinstance(schema, Mapping):
-        return frozenset()
-    index = _index_schema(dict(schema))
-    found = set()
-    for key in keys:
-        leaf = index.leaves.get(key)
-        if leaf is not None and leaf.descriptor.get('secret') is True:
-            found.add(key)
-    return frozenset(found)
-
-
 def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[str, Any]] = None) -> bool:
     """
     Whether a ``when`` holds on a node's config: the one place that decides one.
@@ -1062,16 +1014,11 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
     rules it out, and a node that may need a connection is asked for one,
     a key that may be the connection's secret is dropped (fail closed).
 
-    A key a saved pipe holds encrypted (a ``"secret": true`` setting the
-    engine lifted into ``secureParameters``: named in its ``secure`` list,
-    absent from the tree) is PRESENT: an opaque set value, never null or
-    empty, equal to no text. The server never decrypts, and the node reads
-    the decrypted value, so a Slack pipe saved with its webhook URL stays in
-    webhook mode. :func:`read_when` lets a secret setting list only null. A
-    key the schema does not declare secret is never read so (the engine lists
-    none: a hand-edited list cannot turn a declaration off), and the engine
-    leaves an EMPTY secret in the tree unlisted, so the server reads it empty
-    as the node does.
+    A key is set only by a value in the config's tree. A ``secureParameters``
+    block is not read (D28): the converter removes one, unopened, before
+    anything reads a config, so a setting that lived only in it is empty here,
+    as it is to the node. :func:`read_when` lets a secret setting list only
+    null.
 
     Args:
         when: The ``when`` pairs (:func:`read_when`).
@@ -1104,15 +1051,8 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
         # its default; a key with neither cannot be determined
         values, missing = _stored_when_values(when, provider, config, schema), _UNKNOWN
 
-    # Step 4: each key whose value is determined holds one of its values. A secret key
-    # the config holds encrypted (named in secureParameters.secure, its tree holding none,
-    # as the engine's decrypt restores it) is set: opaque, never empty, no text. Only a
-    # key the schema declares secret: the engine lists no other, so a list naming one
-    # was edited by hand, and never turns a declaration off
-    secured = secured_paths(config) & _secret_settings(provider, schema, [key for key, _listed in when])
+    # Step 4: each key whose value is determined holds one of its values
     for key, listed in when:
-        if key in secured and key not in config:
-            return False
         value = values.get(key, missing)
         if value is _UNKNOWN:
             continue

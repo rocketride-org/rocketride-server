@@ -228,13 +228,9 @@ holds, the key goes at the root and from the blocks that take effect (the
 selected profile's or branch's, a root selector's default branch a current
 config does not store), never from the block of a mode the config does not
 select, which keeps its settings for a switch back; and a `warn` rule on it
-gives its notice. A key the pipe holds encrypted (its path in
-`secureParameters.secure`) goes from that list too, as a plainly dropped
-key's path does: the whole block goes when no setting the node still declares
-is left in it, and the notice names the key and the connection to make for
-it, and says to rotate the key if the pipe was shared; when such a setting
-stays, the block stays and its ciphertext with it until the pipe is saved
-again, which the notice says too. Where the `when` is false, the key is a
+gives its notice. A `secureParameters` block is
+never read: the conversion removes one, unopened, before anything reads the
+config (D28). Where the `when` is false, the key is a
 setting like any other: it is placed and kept, it is no sign of the old
 format, and no notice names it. So
 the key must still be a setting of the schema (a plain entry's key usually is
@@ -337,20 +333,13 @@ keep working with none:
   never empty, so `null` does not hold for it, and no enum value is it. A
   Slack pipe whose `webhookUrl` is `${ROCKETRIDE_SLACK_WEBHOOK_URL}` is in
   webhook mode, so `{"webhookUrl": [null]}` does not apply to it.
-- **A secret setting** (`"secret": true`) is lifted into the pipe's encrypted
-  `secureParameters` when the pipe is saved, and the server never decrypts:
-  a key whose path the `secure` list names (and the tree does not hold) is
-  SET, an opaque value that no text and no `null` matches. So a `when` lists
-  only `[null]` for a secret setting (whether it is set): a Slack pipe saved
-  with its webhook URL stays in webhook mode. The engine lifts only a secret
-  that holds a value: an empty one (`null`, blank text, `[]`, `{}`) stays in
-  the tree, unlisted, so the server reads it empty as the node does. A pipe
-  an older engine saved with an empty secret listed reads as set on the
-  server and empty in the node: its node says so at start, naming the
-  setting and both remedies (a variable that resolves empty is cleared or
-  given a value; a value saved empty is fixed by saving the pipe again),
-  and its next save unlists it. Only a setting the schema declares
-  secret is read so: a hand-edited list naming another key changes nothing.
+- **A secret setting** (`"secret": true`): a `when` lists only `[null]` for
+  it (whether it is set); its text is never compared. It is set only by a
+  value in the config's tree. A `secureParameters` block an earlier version
+  sealed is never read (D28): the conversion removes it unopened, so a
+  setting that lived only in it is empty, and a node whose mode it chose (a
+  Slack pipe saved with its webhook URL) needs its connection until the
+  setting is entered again.
 - **A config that does not resolve** (a pipe being edited) is read as
   stored: each key's root value, else the schema default; a key the schema
   declares with no default and the config does not set is empty, as the

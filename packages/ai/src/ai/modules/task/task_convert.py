@@ -1036,43 +1036,6 @@ def _conditional_drops(entries: Any, schema: Mapping[str, Any]) -> Dict[str, Any
     return found
 
 
-#: The block of a stored config that holds its secret settings encrypted: ``{"secure": [paths], "token": ...}``.
-SECURE_PARAMETERS = 'secureParameters'
-
-
-def _secure_list(config: Mapping[str, Any]) -> List[str]:
-    """The paths a stored config holds encrypted (its ``secureParameters.secure`` list, plain text), in order."""
-    block = config.get(SECURE_PARAMETERS) if isinstance(config, Mapping) else None
-    listed = block.get('secure') if isinstance(block, Mapping) else None
-    return [path for path in listed if isinstance(path, str)] if isinstance(listed, list) else []
-
-
-def _sealed_named(config: Mapping[str, Any], key: str, active: Set[str]) -> bool:
-    """
-    Whether the stored config holds ``key`` encrypted where it takes effect: stored, its value unreadable.
-
-    Read where :func:`_values_named` reads a plain value: a dotted ``key`` at exactly that path; a short
-    one at the root (alone, or a dotted path ending in it) or in a block in ``active``.
-
-    Args:
-        config: The stored config.
-        key: The key's short name, or a dotted path.
-        active: The names of the blocks that take effect (``_Component.active_blocks``).
-
-    Returns:
-        True when a listed path names it.
-    """
-    for path in _secure_list(config):
-        if '.' in key:
-            if path == key:
-                return True
-            continue
-        segments = path.split('.')
-        if segments[-1] == key and (len(segments) == 1 or segments[0] in active):
-            return True
-    return False
-
-
 def scope_rule_problems(rule: Any, plan: _Plan, dropped: Iterable[Any] = ()) -> List[str]:
     """
     What is wrong with a ``legacy.scopeFromPaths`` rule, read against the node's schema.
@@ -1315,26 +1278,6 @@ class _Component:
             names.add(self.legacy['default'])
         return names
 
-    def _holds_an_encrypted_dropped_key(self, config: Mapping[str, Any]) -> bool:
-        """
-        Whether the config holds, encrypted, a key the node drops: a sign it was saved before the conversion.
-
-        A listed path a plain ``legacy.dropped`` entry names (whole or by its last
-        segment), or one a conditional entry drops in this config
-        (:meth:`conditional_secure_paths`, read after :meth:`settle_dropped`).
-        The encrypted twin of :meth:`current_less_dropped`'s plaintext evidence.
-
-        Args:
-            config: The stored config.
-
-        Returns:
-            True when such a path is listed.
-        """
-        listed = _secure_list(config)
-        if any(path in self.always or path.split('.')[-1] in self.always for path in listed):
-            return True
-        return bool(self.conditional_secure_paths(config))
-
     def _reads_as_current(self, config: Mapping[str, Any]) -> bool:
         """
         Whether a config is current: it resolves as written, or once its plainly dropped keys are gone.
@@ -1459,14 +1402,8 @@ class _Component:
             # written). Read only for a config saved before the conversion: a current one without
             # the key cannot be told from one saved after the node lost it
             absent = rule.get('absent')
-            # A key held encrypted was stored: its value is sealed, not absent, so the default
-            # never stands in for it (the refusal cannot read it, and judges nothing)
-            if not values and isinstance(absent, str) and absent.strip() and not _sealed_named(config, key, active):
-                if (
-                    self.is_old_shape(config)
-                    or self.current_less_dropped(config) is not None
-                    or self._holds_an_encrypted_dropped_key(config)
-                ):
+            if not values and isinstance(absent, str) and absent.strip():
+                if self.is_old_shape(config) or self.current_less_dropped(config) is not None:
                     values = [absent]
             for value in values:
                 text = _endpoint_text(value)
@@ -2031,9 +1968,6 @@ class _Component:
         kept: Dict[str, Any] = {}
         gone: List[str] = []
         for key, value in config.items():
-            if key == SECURE_PARAMETERS:
-                kept[key] = value
-                continue
             if isinstance(key, str) and self._drops(key, None, names, active):
                 gone.append(key)
                 continue
@@ -2061,98 +1995,9 @@ class _Component:
             return True
         return self._is_dropped(key, block, names - self.always) and (block is None or block in active)
 
-    def conditional_secure_paths(self, config: Mapping[str, Any]) -> List[str]:
-        """
-        The paths in a stored config's ``secureParameters`` list whose conditional ``legacy.dropped`` key goes here.
-
-        A ``"secret": true`` key a saved pipe holds sits in
-        ``secureParameters`` (its path in the ``secure`` list), and the
-        engine's decrypt restores every listed path into the node's config.
-        A conditional key is still a setting of the schema, so
-        :func:`_strip_secure_paths` strips its path only when told (its
-        ``also``): at the root, or in a block that takes effect (M2), never in
-        a block of another mode, which keeps it. Read after
-        :meth:`settle_dropped`.
-
-        Args:
-            config: The stored config.
-
-        Returns:
-            The paths, in the list's order.
-        """
-        names = self.dropped - self.always
-        if not names:
-            return []
-        active = self._conditional_drop_blocks(config)
-        return [
-            path
-            for path in _secure_list(config)
-            if (
-                self._drops(path, None, names, active)
-                if '.' not in path
-                else self._drops(path.rsplit('.', 1)[1], path.rsplit('.', 1)[0], names, active)
-            )
-        ]
-
     def taken_here(self, paths: Iterable[str]) -> str:
         """' in this configuration' when one of ``paths`` goes on a conditional ``legacy.dropped`` entry, else ''."""
         return ' in this configuration' if any(self.dropped_on_condition(path) for path in paths) else ''
-
-    def split_secured(self, stripped: Iterable[str], also: Iterable[str]) -> Tuple[List[str], List[str]]:
-        """
-        The encrypted paths a strip removed: ``(the keys the node dropped, the settings it could not carry over)``.
-
-        A path ``legacy.dropped`` names (whole, bare or block-qualified, or by
-        its last segment, as :func:`_strip_secure_paths` matches it), or a
-        conditional key this config drops (``also``), was a key the node no
-        longer takes: a connection holds it now. Any other went because the
-        schema no longer declares a setting at that path: one the node may
-        still have under another name, whose ciphertext cannot be moved there.
-
-        Args:
-            stripped: The paths :func:`_strip_secure_paths` removed, in its order.
-            also: The conditional paths it was told to remove.
-
-        Returns:
-            The two lists, each in the order given.
-        """
-        forced = set(also)
-        keys = [
-            path for path in stripped if path in forced or path in self.dropped or path.split('.')[-1] in self.dropped
-        ]
-        return keys, [path for path in stripped if path not in keys]
-
-    def carry_notices(self, lost: Iterable[str]) -> List[str]:
-        """
-        One notice per encrypted setting a conversion could not carry over (:meth:`split_secured`), naming no value.
-
-        Its new name is ``legacy.renamed``'s target when the table maps the
-        old path (whole or by its last segment); else, for a path in an old
-        block (an old profile's ``default.credentialMap``), the setting the
-        rest of it names when the node still declares it (``credentialMap``):
-        the engine seals each value under its path, so the ciphertext cannot
-        be moved there without decrypting. Else the person is asked to enter
-        it again only if the node still needs it.
-
-        Args:
-            lost: The paths.
-
-        Returns:
-            The notices, in the order given.
-        """
-        renamed = self.legacy.get('renamed') or {}
-        declared = self.declared_paths()
-        notes: List[str] = []
-        for path in lost:
-            rule = next((renamed[name] for name in (path, path.split('.')[-1]) if name in renamed), None)
-            target = rule if isinstance(rule, str) else rule.get('to') if isinstance(rule, dict) else None
-            if not (isinstance(target, str) and target) and '.' in path and path.split('.', 1)[1] in declared:
-                target = path.split('.', 1)[1]
-            if isinstance(target, str) and target:
-                notes.append(f'{path} could not be carried over: enter {target} again')
-            else:
-                notes.append(f'{path} could not be carried over: if this node still needs it, enter it again')
-        return notes
 
     def _less_dropped(self, config: Mapping[str, Any]) -> Optional[Tuple[Dict[str, Any], List[str]]]:
         """
@@ -2287,18 +2132,6 @@ class _Component:
         if isinstance(profile, str) and self.selector_key not in view:
             mapped = (self.legacy.get('profileMap') or {}).get(profile)
             view[self.selector_key] = mapped if isinstance(mapped, str) else profile
-        # A key the old pipe holds encrypted, at the root or in its profile's block, is set
-        secured = [
-            path.rsplit('.', 1)[-1]
-            for path in _secure_list(config)
-            if '.' not in path or path.rsplit('.', 1)[0] == profile
-        ]
-        if secured:
-            view[SECURE_PARAMETERS] = {'secure': secured}
-            # The pipe's own encrypted value, not the profile's default the old merge put there
-            for key in secured:
-                if key in from_profile:
-                    view.pop(key, None)
         return view
 
     # ---- flatten ------------------------------------------------------------

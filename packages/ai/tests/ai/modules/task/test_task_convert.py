@@ -2723,6 +2723,18 @@ def test_the_drop_reads_only_the_places_a_version_wrote_a_block():
     assert task_convert._drop_sealed(inactive) == inactive
 
 
+def test_a_plain_value_beside_a_block_that_lists_its_path_is_kept_as_typed():
+    """The list says nothing: the block goes with its notice, and the value in the tree is the setting's."""
+    stored = {'profile': 'cloud', 'cloud': {'host': 'w.example.com', 'secureParameters': _sealed_block('host')}}
+
+    result, config = _converted('weaviate', stored)
+
+    assert result.errors == []
+    assert 'secureParameters' not in json.dumps(config)
+    assert 'w.example.com' in json.dumps(config)
+    assert len(_sealed_notices(result)) == 1
+
+
 def test_an_old_url_set_from_a_variable_keeps_its_key_for_a_run_to_derive():
     """
     A url set from a ${ROCKETRIDE_*} variable keeps its pin, the variable kept for a run to fill (the parity ruling).
@@ -3401,37 +3413,6 @@ def _carry(stored):
     return result, [entry['message'] for entry in result.warnings]
 
 
-def test_an_encrypted_setting_the_node_still_has_elsewhere_is_named_apart_from_the_dropped_key():
-    """
-    Only the dropped key is named with a connection; each listed path the schema no longer declares is its own.
-
-    endpoint went to url (legacy.renamed): its ciphertext cannot be moved there, so it is asked for again by its
-    new name; old.pass is mapped nowhere, so it is asked for only if the node still needs it. Neither is a key
-    a connection holds now.
-    """
-    stored = {'secureParameters': {'secure': ['apikey', 'endpoint', 'old.pass'], 'token': 'dGVzdA=='}}  # gitleaks:allow
-    result, messages = _carry(stored)
-
-    assert result.errors == []
-    assert 'secureParameters' not in config_of(result)
-    assert messages == [
-        'removed apikey, which fixture_carry no longer takes; the rest of its config is kept as written',
-        'fixture_carry no longer holds apikey: make a fixture_carry connection with that key and choose it for this '
-        'node (Settings > Agent Connections), and rotate the key if this pipe was shared',
-        'endpoint could not be carried over: enter url again',
-        'old.pass could not be carried over: if this node still needs it, enter it again',
-    ]
-
-
-def test_an_encrypted_setting_alone_gets_its_own_notice_and_no_connection_notice():
-    stored = {'region': 'eu', 'secureParameters': {'secure': ['endpoint'], 'token': 'dGVzdA=='}}  # gitleaks:allow
-    result, messages = _carry(stored)
-
-    assert result.errors == []
-    assert config_of(result) == {'region': 'eu'}
-    assert messages == ['endpoint could not be carried over: enter url again']
-
-
 # =============================================================================
 # A conditional legacy.dropped entry (D15): a key dropped only where its when holds
 # =============================================================================
@@ -4064,31 +4045,6 @@ def test_a_conditional_key_stays_in_an_unselected_block_another_settings_text_ha
     assert config_of(result) == config
 
 
-def test_a_refuse_rule_reads_a_key_dropped_on_its_condition_as_evidence_of_a_pipe_saved_before():
-    """
-    The conditional drops are settled before the refusal: a stored token the when drops shows a pre-conversion save.
-
-    A refuse rule's ``absent`` (the old default endpoint, never written) then counts for a pipe that stores no
-    endpoint; before, the refusal ran first, saw no dropped key, and the pipe converted on the refused default.
-    """
-    refuse = [{'key': 'serverbase', 'in': ['https://ghe.old.example'], 'absent': 'https://ghe.old.example'}]
-    refuse[0]['message'] = 'this pipe ran on the retired GitHub Enterprise host'
-    result, _ = _github({'pat': {'token': 'ghp_x'}}, refuse=refuse)
-    assert [entry['message'] for entry in result.errors] == ['this pipe ran on the retired GitHub Enterprise host']
-    # The same token held only ENCRYPTED (a listed pat.token) is the same sign of an earlier save
-    sealed = {'secureParameters': {'secure': ['pat.token'], 'token': 'ZW5j'}}
-    result, _ = _github(sealed, refuse=refuse)
-    assert [entry['message'] for entry in result.errors] == ['this pipe ran on the retired GitHub Enterprise host']
-    # No token, so no sign of an earlier save: the existing no-evidence path, no refusal
-    result, _ = _github({}, refuse=refuse)
-    assert result.errors == []
-    # The rule's own key held encrypted was stored, its value sealed: never read as absent, so the default
-    # does not stand in for it and nothing is refused (batch 5: db_firestore's and tool_gcs's sealed authType)
-    sealed_key = {'secureParameters': {'secure': ['pat.token', 'serverbase'], 'token': 'ZW5j'}}
-    result, _ = _github(sealed_key, refuse=refuse)
-    assert result.errors == []
-
-
 def test_a_current_config_never_reads_the_legacy_default_profile_as_a_block_to_drop_from():
     """
     A current chunker on strategy token keeps its sentence block's chunk_size, though sentence is the legacy default.
@@ -4166,95 +4122,3 @@ def test_l1_a_when_on_the_legacy_selector_reads_the_profile_an_old_pipe_selects(
 
 
 # ==== H1: a conditional key the pipe holds encrypted (secureParameters) =================================
-
-
-def _decrypted(config):
-    """The config as the engine's decrypt hands it to the node: every path the secure list names restored."""
-    out = copy.deepcopy(config)
-    block = out.pop('secureParameters', None) or {}
-    for path in block.get('secure') or []:
-        task_convert._set_path(out, path, f'<decrypted {path}>')
-    return out
-
-
-def test_a_conditional_drop_of_an_encrypted_token_removes_the_whole_block_when_no_secret_remains():
-    saved = {'secureParameters': {'secure': ['pat.token'], 'token': 'ZW5j'}}
-    result, converted = _github(saved)
-
-    assert result.errors == []
-    assert converted == {}
-    assert _messages(result.warnings) == [
-        'removed pat.token, which tool_github no longer takes in this configuration; '
-        'the rest of its config is kept as written',
-        'tool_github no longer holds pat.token: make a tool_github connection with that key and choose it for this '
-        'node (Settings > Agent Connections), and rotate the key if this pipe was shared',
-    ]
-    # Validates and starts: it resolves, and the decrypt restores nothing into it
-    assert resolveConfig(GITHUB_SCHEMA, _decrypted(converted)).to_dict()['credentialMap'] == []
-
-
-def test_a_pat_pipe_saved_with_an_empty_map_loses_its_encrypted_token_as_one_with_no_map_does():
-    """
-    The engine leaves an empty map in the tree, unlisted: the map is empty here as in the node, so the token goes.
-
-    Listed (as an older engine saved it), the empty map read as one with rows and the token stayed,
-    while the node read it empty and asked for a connection the server never chose.
-    """
-    saved = {'pat': {}, 'credentialMap': [], 'secureParameters': {'secure': ['pat.token'], 'token': 'ZW5j'}}
-    result, converted = _github(saved)
-
-    assert result.errors == []
-    assert converted == {'pat': {}, 'credentialMap': []}
-    assert _messages(result.warnings) == [
-        'removed pat.token, which tool_github no longer takes in this configuration; '
-        'the rest of its config is kept as written',
-        'tool_github no longer holds pat.token: make a tool_github connection with that key and choose it for this '
-        'node (Settings > Agent Connections), and rotate the key if this pipe was shared',
-    ]
-
-
-def test_a_conditional_drop_of_an_encrypted_token_keeps_the_block_another_secret_needs():
-    saved = {'authType': 'pat', 'secureParameters': {'secure': ['pat.token', 'app.privateKey'], 'token': 'ZW5j'}}
-    result, converted = _github(saved)
-
-    assert result.errors == []
-    assert converted == {'authType': 'pat', 'secureParameters': {'secure': ['app.privateKey'], 'token': 'ZW5j'}}
-    assert _messages(result.warnings)[-1] == (
-        'tool_github no longer holds pat.token: make a tool_github connection with that key and choose it for this '
-        'node (Settings > Agent Connections), and rotate the key if this pipe was shared. The old value stays, '
-        'encrypted and unused, in the stored pipe until the pipe is saved again'
-    )
-    # The decrypt restores the private key alone: the token is never decrypted into the node again
-    restored = _decrypted(converted)
-    assert restored == {'authType': 'pat', 'app': {'privateKey': '<decrypted app.privateKey>'}}
-    resolveConfig(GITHUB_SCHEMA, restored)
-
-
-def test_an_encrypted_map_keeps_the_token_as_a_plaintext_map_does():
-    """
-    A map the engine encrypted holds rows: the token's when is false, and nothing is stripped.
-
-    The engine lists a secret only when it holds a value (an empty one stays in
-    the tree, unlisted: PipelineConfig::encryptSection), so a listed map is a
-    map with rows, as a plaintext one is. A pipe an OLDER engine saved with an
-    empty map listed cannot be told from this here (the server never
-    decrypts): its token is kept, and the node's start says the map is saved
-    empty and to choose a connection or save the pipe again, which unlists it.
-    """
-    saved = {'secureParameters': {'secure': ['pat.token', 'credentialMap'], 'token': 'ZW5j'}}
-    result, converted = _github(saved)
-
-    assert result.errors == [] and not result.touched and converted == saved
-    # An old pipe whose profile block's map is encrypted reads it as set too
-    old = {
-        'profile': 'default',
-        'default': {'token': 'ghp_x'},
-        'secureParameters': {'secure': ['default.credentialMap']},
-    }
-    result, kept = _github(old)
-    assert kept['pat'] == {'token': 'ghp_x'}
-    # Its encrypted map cannot be moved to the root credentialMap (the engine seals each value under its
-    # path): the notice names the setting to enter again, and never calls it a key the node no longer takes
-    messages = _messages(result.warnings)
-    assert 'default.credentialMap could not be carried over: enter credentialMap again' in messages
-    assert not any('no longer takes' in message and 'credentialMap' in message for message in messages)
