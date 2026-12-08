@@ -43,7 +43,7 @@ from typing import Any, Dict
 
 from rocketlib import IInstanceBase, warning
 
-from .IGlobal import IGlobal, read_settings
+from .IGlobal import IGlobal, read_call_settings
 from .masky_driver import MaskyDriver
 from .masky_core import LIMITS, MaskyError, check_budget, estimate_turn, media_details, speech_over_limit, split_turns
 
@@ -76,16 +76,30 @@ class IInstance(IInstanceBase):
 
     def _call_settings(self) -> Dict[str, Any]:
         """
-        This call's node settings, read from its settings view with ``read_settings``.
+        This call's node settings: its own, read from its settings view, and its control's gates and budget.
+
+        Read-only mode, deletion, public sharing, the credit cap and the share page
+        are the control's, read from its configuration when it started; a call that
+        sends one has it ignored.
 
         Returns:
             The settings mapping (action, defaults, gates, budgets, per-action options).
 
         Raises:
-            ValueError: The credit cap or the base URL is unusable.
+            ValueError: The base URL is unusable.
         """
         if self._settings_map is None:
-            self._settings_map = read_settings(self.settings)
+            settings = read_call_settings(self.settings)
+            # The node's settings, never the call's
+            control = self.IGlobal
+            settings.update(
+                read_only=control.read_only,
+                allow_delete=control.allow_delete,
+                allow_public_sharing=control.allow_public_sharing,
+                max_credits_per_call=control.max_credits_per_call,
+                share=control.share,
+            )
+            self._settings_map = settings
         return self._settings_map
 
     def _driver(self) -> MaskyDriver | None:

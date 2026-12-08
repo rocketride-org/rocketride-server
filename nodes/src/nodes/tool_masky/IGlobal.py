@@ -72,33 +72,75 @@ def check_api_key(value: Any) -> str:
     return key
 
 
-def read_settings(cfg: Mapping) -> Dict[str, Any]:
-    """Read one call's node settings from its resolved view; raise ValueError on a semantic problem.
+#: The credit cap when the configuration gives none (the schema's default).
+DEFAULT_MAX_CREDITS_PER_CALL = 1.0
+
+#: Who may open a scene video's share page, in the schema's order.
+SHARE_CHOICES = ('private', 'public')
+
+
+def read_control_settings(cfg: Mapping) -> Dict[str, Any]:
+    """Read the settings that widen what a call may do with the account's key; raise ValueError on a bad one.
+
+    Read-only mode, deletion, public sharing, the credit cap and the scene video
+    share page are the node's configuration: ``IGlobal.beginGlobal`` reads them
+    once from the control's configuration, so no call can widen them. The
+    switches fail safe: read-only mode is off only when ``readOnly`` is exactly
+    false, and deletion and public sharing are on only when theirs are exactly
+    true. An absent or None cap or share page is its schema default (1 credit,
+    private). A value the node refuses names the setting, never the value.
+
+    Args:
+        cfg: The control's configuration.
+
+    Returns:
+        ``read_only``, ``allow_delete``, ``allow_public_sharing``, ``max_credits_per_call`` and ``share``.
+
+    Raises:
+        ValueError: The credit cap is not a finite number >= 0, or the share page is not one of its choices.
+    """
+    raw = cfg.get('maxCreditsPerCall')
+    if raw is None:
+        max_credits = DEFAULT_MAX_CREDITS_PER_CALL
+    elif isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw) or raw < 0:
+        raise ValueError('maxCreditsPerCall must be a finite number >= 0')
+    else:
+        max_credits = float(raw)
+
+    share = cfg.get('share')
+    if share is None:
+        share = 'private'
+    elif share not in SHARE_CHOICES:
+        raise ValueError(f'share must be one of: {", ".join(SHARE_CHOICES)}')
+
+    return {
+        'max_credits_per_call': max_credits,
+        # Permission switches for agent tools (all off by default). readOnly does not
+        # affect the pipeline action; allowPublicSharing also applies to scene_video.
+        'read_only': cfg.get('readOnly') is not False,
+        'allow_delete': cfg.get('allowDelete') is True,
+        'allow_public_sharing': cfg.get('allowPublicSharing') is True,
+        'share': share,
+    }
+
+
+def read_call_settings(cfg: Mapping) -> Dict[str, Any]:
+    """Read one call's own node settings from its resolved view; raise ValueError on a semantic problem.
 
     The resolver has already applied the defaults and checked every type, range
-    and enum, so the view is read as is. What remains is the base URL scheme and
-    a finite credit cap (JSON cannot carry one, a hand-built config can). The
-    instance runs this on its settings (``IInstance._call_settings``).
+    and enum, so the view is read as is. What remains is the base URL scheme.
+    The instance runs this on its settings (``IInstance._call_settings``) and
+    adds its control's settings (``read_control_settings``) over them.
     """
-    max_credits = float(cfg['maxCreditsPerCall'])
-    if not math.isfinite(max_credits) or max_credits < 0:
-        raise ValueError('maxCreditsPerCall must be a finite number >= 0')
-
     return {
         'server_name': cfg['serverName'],
         'base_url': validate_base_url(cfg['baseUrl']),
-        'max_credits_per_call': max_credits,
         'timeout_sec': cfg['timeoutSec'],
         'poll_interval_sec': cfg['pollIntervalSec'],
         'default_avatar': str(cfg['defaultAvatar'] or '').strip(),
         'default_look': str(cfg['defaultLook'] or '').strip(),
         'language': cfg['language'].strip(),
         'include_media_urls': cfg['includeMediaUrls'],
-        # Permission switches for agent tools (all off by default). readOnly does not
-        # affect the pipeline action; allowPublicSharing also applies to scene_video.
-        'read_only': cfg['readOnly'],
-        'allow_delete': cfg['allowDelete'],
-        'allow_public_sharing': cfg['allowPublicSharing'],
         'action': cfg['action'],
         # talking_head
         'output': cfg['output'],
@@ -111,7 +153,6 @@ def read_settings(cfg: Mapping) -> Dict[str, Any]:
         'seed': cfg['seed'],
         'silent': cfg['silent'],
         'expand_prompt': cfg['expandPrompt'],
-        'share': cfg['share'],
         'source_image_url': str(cfg['sourceImageUrl'] or '').strip(),
         'speech_line': str(cfg['speechLine'] or '').strip(),
         # image
@@ -123,6 +164,11 @@ def read_settings(cfg: Mapping) -> Dict[str, Any]:
         'turn_output': cfg['turnOutput'],
         'wait_for_turn': cfg['waitForTurn'],
     }
+
+
+def read_settings(cfg: Mapping) -> Dict[str, Any]:
+    """Every node setting from one full resolved view: the call's own and the control's, for the editor's checks."""
+    return {**read_call_settings(cfg), **read_control_settings(cfg)}
 
 
 def config_warnings(cfg: Mapping) -> List[str]:
@@ -154,9 +200,12 @@ def config_warnings(cfg: Mapping) -> List[str]:
 class IGlobal(IGlobalBase):
     """Global state for tool_masky: the account client and the pricing cache.
 
-    Every setting but the key, the tool namespace and the base URL is each call's:
-    the instance reads them with ``read_settings`` from its settings and works
-    through a call view of the driver (``MaskyDriver.for_call``), which also holds
+    Read-only mode, deletion, public sharing, the credit cap and the scene video
+    share page widen what a call may do with the key, so they are the node's
+    configuration, read here once (``read_control_settings``). Every other setting
+    but the key, the tool namespace and the base URL is each call's: the instance
+    reads them with ``read_call_settings`` from its settings, adds this control's,
+    and works through a call view of the driver (``MaskyDriver.for_call``), which also holds
     everything the call makes (images, jobs, conversations).
 
     One IGlobal serves every caller whose resolved configuration is identical,
@@ -167,6 +216,16 @@ class IGlobal(IGlobalBase):
     """
 
     driver: MaskyDriver | None = None
+    #: Whether every agent tool that changes or spends anything is hidden (the node's setting); on until the start reads it
+    read_only: bool = True
+    #: Whether the agent may delete conversations, turns and agent bindings (the node's setting)
+    allow_delete: bool = False
+    #: Whether anything may be made public, a public scene video share page included (the node's setting)
+    allow_public_sharing: bool = False
+    #: The most credits one render may cost; 0 turns the guard off (the node's setting)
+    max_credits_per_call: float = DEFAULT_MAX_CREDITS_PER_CALL
+    #: Who may open a scene video's share page (the node's setting)
+    share: str = 'private'
     # Names the Masky account in a caller's node state (a digest of the key and
     # the base URL), so a caller's live conversation is kept per account
     account: str = ''
@@ -181,6 +240,15 @@ class IGlobal(IGlobalBase):
         # ${ROCKETRIDE_MASKY_KEY} reference resolved per call, no process-env
         # fallback), the base URL an endpoint (env), the tool namespace the control's
         cfg = self.config
+
+        # The node's settings, not params: a call cannot widen them. A value the node
+        # refuses fails the start, naming the setting
+        control = read_control_settings(cfg)
+        self.read_only = control['read_only']
+        self.allow_delete = control['allow_delete']
+        self.allow_public_sharing = control['allow_public_sharing']
+        self.max_credits_per_call = control['max_credits_per_call']
+        self.share = control['share']
 
         try:
             # A ${ROCKETRIDE_...} placeholder with no saved value must not reach Masky as the key.

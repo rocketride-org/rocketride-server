@@ -388,6 +388,16 @@ An authentication method with its credentials (see Authentication), a default
 repository, a read-only switch, a tool allowlist, a GraphQL mutation switch, a GraphQL
 response cap and a rate-limit retry budget. The behavioral ones are detailed below.
 
+Read-only mode, the tool allowlist, the GraphQL mutation switch and the two rate-limit
+settings are the node's configuration, read once when the pipeline starts: each widens
+what a call may do with the node's credential (write, reach more tools, run mutations,
+keep retrying against its rate limit), so a pipeline cannot hand them to its callers,
+and a call that sends one has it ignored. Read-only mode fails safe: writes are allowed
+only when `readOnly` is exactly `false`, and mutations only when `graphqlAllowMutations`
+is exactly `true`. The default repository and the GraphQL response cap are parameters of
+the call: every tool takes its repository as an argument anyway, and the cap only decides
+whether the node reads a response GitHub has already sent.
+
 ### Default Repository
 
 Fallback repo in `owner/repo` format used when a tool call omits its `repo`

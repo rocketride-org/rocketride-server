@@ -953,6 +953,118 @@ def test_default_base_url_is_https():
 
 
 # ---------------------------------------------------------------------------
+# 11. The gates, the credit cap and the share page are the control's configuration
+# ---------------------------------------------------------------------------
+
+#: The settings that widen what a call may do with the key, by their config names.
+CONTROL_KEYS = ('readOnly', 'allowDelete', 'allowPublicSharing', 'maxCreditsPerCall', 'share')
+
+#: A call's settings that would widen every one of them.
+WIDENING = {
+    'readOnly': False,
+    'allowDelete': True,
+    'allowPublicSharing': True,
+    'maxCreditsPerCall': 0,
+    'share': 'public',
+}
+
+
+def _begun(stubs, monkeypatch, cfg=None, *, view=None):
+    """An IGlobal begun on the stored config ``cfg``, or on ``view`` as the configuration it reads, as it stands."""
+    monkeypatch.setattr(MaskyDriver, 'load_pricing', lambda self: None)
+    ig = _iglobal({'apikey': KEY, **(cfg or {})})
+    if view is not None:
+        ig._config_restricted = view
+    ig.beginGlobal()
+    return ig
+
+
+class _View(dict):
+    """A control's configuration as it stands, past the schema, read by item and attribute."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+def _view(**over):
+    """The configuration with only the key, the namespace and the base URL, plus ``over``: no schema default fills it."""
+    return _View({'apikey': KEY, 'serverName': 'masky', 'baseUrl': 'https://masky.ai/api', **over})
+
+
+def test_the_gates_cap_and_share_page_are_not_call_parameters():
+    """The schema flags none of them as a param, and the engine refuses each as a call's parameter."""
+    from rocketlib.config import ConfigError
+
+    props = _load_services()['propertyDefinitions']
+    for key in CONTROL_KEYS:
+        assert 'param' not in props[f'tool_masky.{key}'], key
+        with pytest.raises(ConfigError):
+            _resolved({}).overlay({key: WIDENING[key]})
+
+
+def test_the_control_reads_the_gates_cap_and_share_page(stubs, http, monkeypatch):
+    cfg = {
+        'readOnly': False,
+        'allowDelete': True,
+        'allowPublicSharing': True,
+        'maxCreditsPerCall': 0.5,
+        'share': 'public',
+    }
+    ig = _begun(stubs, monkeypatch, cfg)
+    assert (ig.read_only, ig.allow_delete, ig.allow_public_sharing) == (False, True, True)
+    assert (ig.max_credits_per_call, ig.share) == (0.5, 'public')
+
+
+def test_a_call_cannot_widen_the_gates_cap_or_share_page(stubs, http, monkeypatch):
+    """A call whose settings say otherwise, the old parameters among them, keeps the control's values."""
+    ig = _begun(stubs, monkeypatch, {'readOnly': True, 'maxCreditsPerCall': 0.5})
+    inst = IInstanceMod.IInstance()
+    inst.IGlobal = ig
+    inst.settings = _resolved(WIDENING)
+
+    settings = inst._call_settings()
+    assert (settings['read_only'], settings['allow_delete'], settings['allow_public_sharing']) == (True, False, False)
+    assert (settings['max_credits_per_call'], settings['share']) == (0.5, 'private')
+    # The call's view of the driver carries the control's gates: no write or delete tool is published
+    published = {tool['name'] for tool in inst._driver()._tool_query()}
+    assert 'masky.speak' not in published and 'masky.delete_conversation' not in published
+    assert 'masky.list_avatars' in published
+
+
+@pytest.mark.parametrize('over', [{}, dict.fromkeys(CONTROL_KEYS)], ids=['absent', 'none'])
+def test_absent_or_none_settings_keep_the_gates_closed(stubs, http, monkeypatch, over):
+    """Read-only mode stays on, deletion and public sharing off; the cap and the share page take their defaults."""
+    ig = _begun(stubs, monkeypatch, view=_view(**over))
+    assert (ig.read_only, ig.allow_delete, ig.allow_public_sharing) == (True, False, False)
+    assert (ig.max_credits_per_call, ig.share) == (1.0, 'private')
+
+
+def test_only_exact_values_open_a_gate(stubs, http, monkeypatch):
+    ig = _begun(stubs, monkeypatch, view=_view(readOnly=0, allowDelete='yes', allowPublicSharing=1))
+    assert (ig.read_only, ig.allow_delete, ig.allow_public_sharing) == (True, False, False)
+
+
+@pytest.mark.parametrize(
+    ('over', 'setting'),
+    [
+        ({'maxCreditsPerCall': -1}, 'maxCreditsPerCall'),
+        ({'maxCreditsPerCall': float('inf')}, 'maxCreditsPerCall'),
+        ({'maxCreditsPerCall': True}, 'maxCreditsPerCall'),
+        ({'maxCreditsPerCall': '9'}, 'maxCreditsPerCall'),
+        ({'share': 'everyone'}, 'share'),
+    ],
+)
+def test_a_control_value_the_node_refuses_fails_the_start(stubs, http, monkeypatch, over, setting):
+    """The message names the setting, never the value it held."""
+    with pytest.raises(ValueError, match=setting) as raised:
+        _begun(stubs, monkeypatch, view=_view(**over))
+    assert 'everyone' not in str(raised.value)
+
+
+# ---------------------------------------------------------------------------
 # Permission switches: settings, services.json, warnings
 # ---------------------------------------------------------------------------
 

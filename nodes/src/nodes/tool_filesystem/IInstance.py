@@ -36,13 +36,13 @@ with no caller; nothing outside that folder is reachable):
   * ``create_directory(path)``
   * ``stat_file(path)``
 
-Each method checks the corresponding allow-flag of the call's policy (built
-from its settings, see ``policy.py``), validates the path against the call's
-regex whitelist, and then calls ``self.files``. Every path is relative to the
+Each method checks the corresponding allow-flag of the node's policy (read
+from its configuration when the control starts, see ``IGlobal.py`` and
+``policy.py``, so no call can widen it), validates the path against the
+node's regex whitelist, and then calls ``self.files``. Every path is relative to the
 folder, which every node reaching the scope shares: the agent sees the other
 nodes' folders there (``tool_gcs/`` holds that node's downloads), and the
-whitelist is how a pipeline narrows what the agent may touch. The node has no
-IGlobal: the control holds nothing.
+whitelist is how a pipeline narrows what the agent may touch.
 A refusal from the store (``DoorError`` carrying the server's reason, or a
 ``ValueError`` from the node's own checks) propagates to the agent as a tool
 error.
@@ -61,10 +61,12 @@ if TYPE_CHECKING:
     # ``rocketlib`` (which predate ``Entry``) importable at runtime.
     from rocketlib import Entry
 
+    from .IGlobal import IGlobal
+
 from ai.common.avi.descriptor import descriptor_from_payload
 from ai.common.utils import optional_str, register_debugger_thread, require_dict, require_str
 
-from .policy import CallPolicy, OnConflict, call_policy
+from .policy import NodePolicy, OnConflict
 
 # Cap on bytes returned by a single read_file call. The underlying FileStore
 # defaults to 100 MB, which can blow the agent's context window or OOM the
@@ -79,7 +81,7 @@ MAX_READ_LIMIT = 4 * 1024 * 1024  # 4 MB
 MAX_COLLISION_SUFFIX = 100
 
 
-# Map each @tool_function name to the call policy's allow-flag that gates it.
+# Map each @tool_function name to the node policy's allow-flag that gates it.
 # Used by ``_collect_tool_methods`` to hide disabled tools from the agent
 # at ``tool.query`` discovery time (not just at invocation).
 _ALLOW_FLAG_BY_TOOL = {
@@ -93,19 +95,19 @@ _ALLOW_FLAG_BY_TOOL = {
 
 
 class IInstance(IInstanceBase):
-    # This call's policy, built from its settings on first use
-    _call_policy: CallPolicy | None = None
+    IGlobal: IGlobal
 
-    def _policy(self) -> CallPolicy:
+    def _policy(self) -> NodePolicy:
         """
-        This call's gates, path whitelist and sink settings.
+        The node's gates, path whitelist and sink settings.
+
+        Every call reads the control's policy, never its own settings, so a
+        call that sends one of these settings has it ignored.
 
         Returns:
-            The policy, built once per call from its settings.
+            The policy the control read from its configuration when it started.
         """
-        if self._call_policy is None:
-            self._call_policy = call_policy(self.settings)
-        return self._call_policy
+        return self.IGlobal.policy
 
     # ------------------------------------------------------------------
     # Tool methods
@@ -324,7 +326,7 @@ class IInstance(IInstanceBase):
         intentionally — defence-in-depth against direct method calls that
         bypass the tool dispatcher.
         """
-        # Step 1: the arguments, and the call's allow-flag for this tool
+        # Step 1: the arguments, and the node's allow-flag for this tool
         args = require_dict(args) if args is not None else {}
         flag_attr = _ALLOW_FLAG_BY_TOOL.get(tool_name)
         if flag_attr is None:

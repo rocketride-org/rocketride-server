@@ -54,7 +54,7 @@ def table_problem(collection: Any) -> Optional[str]:
     Say what is wrong with a table (collection) name, or None when it is valid.
 
     Args:
-        collection: The configured or per-call collection name.
+        collection: The configured collection name.
 
     Returns:
         The sentence to report, or None.
@@ -86,7 +86,7 @@ class IValidator(IValidatorBase):
             ConfigError: The stored configuration does not fit the schema.
         """
         # The stored values, parameters included: a save-time check reads what
-        # the form holds (the collection a call may override is one of them)
+        # the form holds
         config: Mapping = self._resolved()
         for problem in (table_problem(config['collection']), scope_problem(config['scope'])):
             if problem is not None:

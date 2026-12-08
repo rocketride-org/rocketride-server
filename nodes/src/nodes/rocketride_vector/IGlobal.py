@@ -33,34 +33,39 @@
 # The table is a managed database, so the whole tool surface is opt-in through
 # the expose_tools setting (off by default), and the write tools (upsert,
 # delete, soft_delete, restore) also need the allow_write setting (off by
-# default). The data lanes are always available.
+# default). Both are the node's configuration, read here once, so no call can
+# turn them on. The data lanes are always available.
 # ------------------------------------------------------------------------------
 from rocketlib import IGlobalBase
 
 from ai.common.door_scope_words import scope_problem
 
+from .IValidator import table_problem
+
 
 class IGlobal(IGlobalBase):
-    """The node's configuration defaults, read by the tool mixin; no store, no connection."""
+    """The node's configuration: the tool switches, read once; no store, no connection."""
 
     # The label tool messages carry, when a call sets no serverName.
     serverName: str = 'rrvector'
 
-    # Read by VectorStoreToolMixin when the engine lists or dispatches tools.
-    # A call's expose_tools setting decides; this class default
-    # keeps the tool surface off when nothing is configured, because objdir
-    # and get together return the whole table of the managed database
-    # to any caller of the pipeline's tool path.
+    #: The table every call reads and writes, trimmed (the node's Table setting, never a call's)
+    collection: str = ''
+
+    #: Whether the node offers its tool functions at all (the node's setting). Read by
+    #: IInstance when the engine lists or dispatches tools; off unless the config turns
+    #: it on, because objdir and get together return the whole table of the managed
+    #: database to any caller of the pipeline's tool path.
     expose_tools: bool = False
 
-    # Read by VectorStoreToolMixin before a write tool runs. A call's
-    # allow_write setting decides; this class default keeps writes off
-    # when nothing is configured.
+    #: Whether the write tools (upsert, delete, soft_delete, restore) may change the
+    #: table (the node's setting). Read by IInstance before a write tool runs; off
+    #: unless the config turns it on.
     allow_write: bool = False
 
     def beginGlobal(self) -> None:
         """
-        Refuse a scope that is not one of the resolver's words, before any call reaches the door.
+        Refuse a scope that is not one of the resolver's words, read and check the table, and read the two tool switches.
 
         The scope is configuration, never a parameter (C3), so it is checked
         once here. A value from before the doors (``org``, ``team``, ``user``)
@@ -68,8 +73,25 @@ class IGlobal(IGlobalBase):
         sentence names every form the setting takes instead.
 
         Raises:
-            ValueError: The configured scope is not a scope word.
+            ValueError: The configured scope is not a scope word, or the
+                configured table is absent, blank or not a valid table name.
         """
-        problem = scope_problem(self.config['scope'])
+        config = self.config
+        problem = scope_problem(config['scope'])
         if problem is not None:
             raise ValueError(problem)
+
+        # The table is the node's setting, not a param: a call cannot reach another table in the
+        # scope's database. It is interpolated into the server's DDL, so an absent, None, blank or
+        # invalid name fails the start; the message names the setting and the rule, never the value
+        collection = config.get('collection')
+        problem = table_problem(collection)
+        if problem is not None:
+            raise ValueError(f'rocketride_vector: the Table setting is not a valid table name. {problem}')
+        self.collection = collection.strip()
+
+        # The tool switches are the node's settings, not params: a call cannot open the
+        # table to tools or turn writes on. Fail safe: only an explicit true turns one on;
+        # an absent or None value keeps it off, whatever the schema's default says
+        self.expose_tools = config.get('expose_tools') is True
+        self.allow_write = config.get('allow_write') is True

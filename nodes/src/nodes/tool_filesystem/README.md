@@ -83,6 +83,14 @@ invocation, and the allow-flag is re-checked at invocation as defence-in-depth.
 
 ## Configuration
 
+Every setting below is the node's configuration, read once when the node starts, never
+a parameter of one call: each widens what a call may do in the caller's node storage
+folder, so a pipeline cannot hand it to its callers. A call that sends one has it
+ignored. A toggle is on only when the configuration holds exactly `true`; a value the
+node refuses (a whitelist pattern that is not a valid regular expression, a conflict
+policy outside its choices, a URL expiry outside 1 to 3600) fails the node's start
+with a message that names the setting.
+
 ### File System (`tool_filesystem://`)
 
 Leave the allow toggles at their defaults unless the pipeline calls for less: disable
@@ -94,7 +102,8 @@ caller shares.
 operation must match at least one pattern. Patterns use `re.search` semantics — a
 partial match anywhere in the path is enough, so a pattern like `secret` also matches
 `notsecret/file.txt`. Anchor with `^` and `$` for a full-path match (e.g. `^docs/.*$`).
-Invalid regexes are skipped with a logged warning. An empty `path` on `list_directory`
+An invalid regex fails the node's start (skipping it would leave a whitelist that
+allows more than the one written); a blank row is ignored. An empty `path` on `list_directory`
 means the folder root and bypasses the whitelist check (an empty string can't match a
 non-trivial regex). To keep an agent away from the files other nodes keep in the
 folder, give it a folder of its own, such as `^work/`.
@@ -139,8 +148,8 @@ metadata. The signed URL is minted server-side via the store's `get_url` (no age
 `task.store` permission needed); **URL expiry (seconds)** (`urlExpiresIn`, default
 3600, max 3600) sets its TTL.
 
-**Guards**: the sink honours the account's `allowWrite` setting and the same path
-whitelist as the File System tool's `write_file`. Every candidate path is
+**Guards**: the sink writes through its own **Path Whitelist** (`pathWhitelist`),
+checked the same way as the File System tool's `write_file`. Every candidate path is
 whitelist-checked *before* it is probed, so a path the whitelist would reject never
 reveals whether files exist in the store. Media chunks stream straight to the store,
 so memory stays bounded regardless of file size; the file is created only once the

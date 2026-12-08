@@ -243,7 +243,7 @@ def _rejected(result, error: Exception | None) -> bool:
 class IInstance(IInstanceBase):
     IGlobal: IGlobal
 
-    # This call's options, read from its settings on first use (see _options)
+    # This call's options, gathered on first use (see _options)
     _call_options: SimpleNamespace | None = None
 
     def _options(self) -> SimpleNamespace:
@@ -251,31 +251,30 @@ class IInstance(IInstanceBase):
         This call's options: the default repository, the read-only gate, the tool allowlist,
         the GraphQL mutation gate and response cap, and the rate-limit retry policy.
 
-        The control holds only the credentials; every option is a per-call setting,
-        checked here as the control used to check it at start.
+        The read-only gate, the allowlist, the mutation gate and the retry policy are
+        the control's, read from its configuration when it started: a call that sends
+        one has it ignored. The default repository and the response cap are the call's
+        own settings, checked here.
 
         Returns:
-            The options, built once per call.
+            The options, gathered once per call.
 
         Raises:
-            ValueError: ``defaultRepo`` is not ``owner/repo``, or ``tools`` names a tool
-                this node does not implement.
+            ValueError: ``defaultRepo`` is not ``owner/repo``.
         """
         if self._call_options is None:
             from . import node_config
 
-            settings = self.settings
-            options = node_config.read_options(settings)
+            options = node_config.read_options(self.settings)
+            control = self.IGlobal
             self._call_options = SimpleNamespace(
                 default_repo=options['defaultRepo'],
-                read_only=settings.readOnly,
-                tools=validate_tool_names(options['tools']),
                 graphql_max_bytes=options['graphqlMaxResponseBytes'],
-                graphql_allow_mutations=options['graphqlAllowMutations'],
-                retry_policy=github_client.RetryPolicy(
-                    budget_seconds=options['rateLimitBudgetSeconds'],
-                    max_retries=options['rateLimitMaxRetries'],
-                ),
+                # The node's settings, never the call's
+                read_only=control.read_only,
+                tools=control.tools,
+                graphql_allow_mutations=control.graphql_allow_mutations,
+                retry_policy=control.retry_policy,
             )
         return self._call_options
 
@@ -2206,8 +2205,8 @@ def tool_names() -> frozenset[str]:
 def validate_tool_names(names: Iterable[str]) -> frozenset[str]:
     """``names`` as a set when each is a tool this node implements; unknown names fail, listing the valid ones.
 
-    A call's options (``IInstance._options``) parse the ``tools`` allowlist and check it
-    here, next to the tool definitions, when the call first needs them.
+    The control (``IGlobal.beginGlobal``) parses the ``tools`` allowlist from its
+    configuration and checks it here, next to the tool definitions, when it starts.
     """
     names = frozenset(names)
     valid = tool_names()

@@ -81,16 +81,17 @@
 	// Optional:
 	//     Local property definitions. The node reaches its database through
 	//     the vector door, which names only a scope, so every property is
-	//     stored flat: no host, user, password or connection string.
+	//     stored flat: no host, user, password or connection string. The
+	//     scope, the table and the two tool switches are the node's own
+	//     settings, never a call's: a call cannot reach another table, open
+	//     the table to tools or turn writes on.
 	//
 	"propertyDefinitions": {
 		"rrvector.collection": {
 			"title": "Table",
-			"description": "Name of the table to store vectors in your RocketRide cloud database.",
+			"description": "Name of the table to store vectors in your RocketRide cloud database. Every call reads and writes this table: a call cannot name another.",
 			"type": "string",
-			"default": "rocketride",
-			"param": true,
-			"tool": false
+			"default": "rocketride"
 		},
 		"rrvector.score": {
 			"title": "Score threshold",
@@ -154,17 +155,13 @@
 			"type": "boolean",
 			"title": "Expose as tools",
 			"default": false,
-			"description": "Offer this table to agents and apps as tool functions: search, objdir, list_documents, get and stats, plus upsert, delete, soft_delete and restore when writes through tools are allowed. Leave OFF unless a trusted application or agent in this pipeline is meant to read the table through tools; objdir and get together return the whole table, not only the matches the questions lane returns. The documents and questions lanes are unaffected.",
-			"param": true,
-			"tool": false
+			"description": "Offer this table to agents and apps as tool functions: search, objdir, list_documents, get and stats, plus upsert, delete, soft_delete and restore when writes through tools are allowed. Leave OFF unless a trusted application or agent in this pipeline is meant to read the table through tools; objdir and get together return the whole table, not only the matches the questions lane returns. The documents and questions lanes are unaffected."
 		},
 		"rrvector.allow_write": {
 			"type": "boolean",
 			"title": "Allow writes through tools",
 			"default": false,
-			"description": "Permit the upsert, delete, soft_delete and restore tool functions to change this table in your RocketRide cloud database. Applies only while Expose as tools is on. Leave OFF unless a trusted application or agent needs to manage documents through tools; the documents lane and the read tools (search, objdir, list_documents, get, stats) are unaffected.",
-			"param": true,
-			"tool": false
+			"description": "Permit the upsert, delete, soft_delete and restore tool functions to change this table in your RocketRide cloud database. Applies only while Expose as tools is on. Leave OFF unless a trusted application or agent needs to manage documents through tools; the documents lane and the read tools (search, objdir, list_documents, get, stats) are unaffected."
 		}
 	},
 	//

@@ -88,7 +88,7 @@ def _install_tool_filesystem_pkg_stub() -> None:
 
     The synthesised package's ``__path__`` points at the real node directory,
     so a subsequent ``import tool_filesystem.IInstance`` finds the production
-    ``IInstance.py`` and its ``policy.py`` (stdlib plus ``rocketlib.warning``)
+    ``IInstance.py`` and its ``policy.py`` (stdlib only)
     without executing the package ``__init__``.
     """
     if 'tool_filesystem' in sys.modules:
@@ -112,7 +112,7 @@ try:
         MAX_READ_LIMIT,
         IInstance,
     )
-    from tool_filesystem.policy import CallPolicy  # noqa: E402
+    from tool_filesystem.policy import NodePolicy  # noqa: E402
 finally:
     if _saved_rl is not None:
         sys.modules['rocketlib'] = _saved_rl
@@ -145,18 +145,19 @@ def file_store():
 
 @pytest.fixture
 def instance(file_store):
-    """Construct an ``IInstance`` wired to a default call policy and the files double.
+    """Construct an ``IInstance`` wired to a control whose policy allows reads, and the files double.
 
-    The engine normally binds the call's settings (the policy is built from
-    them) and the server answers ``self.files``; for unit tests a subclass
-    takes the double as its ``files`` door. ``allow_read`` defaults to True.
+    The control reads the node's policy from its configuration when it starts,
+    and the server answers ``self.files``; for unit tests a subclass takes
+    the double as its ``files`` door and the control is a stand-in holding
+    only the policy, with ``allow_read`` on.
 
     Returns:
         IInstance whose ``self.files`` is the double.
     """
     inst = type('IInstanceUnderTest', (IInstance,), {'files': None})()
     inst.files = file_store
-    inst._call_policy = CallPolicy()
+    inst.IGlobal = types.SimpleNamespace(policy=NodePolicy(allow_read=True))
     return inst
 
 

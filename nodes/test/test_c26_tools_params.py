@@ -46,34 +46,16 @@ _RESPONSE = ['laneName']
 #: The scan_cropper scan types, each with its own detection branch.
 _SCANS = ('album', 'detail', 'loose', 'textured')
 
-#: The File System tool's gates and whitelist, every one caller-only.
-_FILESYSTEM_GATES = ['allowRead', 'allowWrite', 'allowList', 'allowMkdir', 'allowStat', 'allowDelete', 'pathWhitelist']
-
 #: The HTTP Request tool's caller-only setting: the default headers. The methods, the URL whitelist, the
 #: authentication (the API key's header among it) and the limits are the node's configuration, never a call's.
 _HTTP_REQUEST_PARAMS = ['defaultHeaders']
 
-#: The GitHub tool's caller-only options.
-_GITHUB_GATES = [
-    'readOnly',
-    'tools',
-    'graphqlAllowMutations',
-    'graphqlMaxResponseBytes',
-    'rateLimitBudgetSeconds',
-    'rateLimitMaxRetries',
-]
+#: The GitHub tool's caller-only option. The read-only gate, the tool allowlist, the mutation gate and the
+#: rate-limit retry policy are the node's configuration, never a call's.
+_GITHUB_GATES = ['graphqlMaxResponseBytes']
 
-#: Masky's caller-only settings: the budgets, the gates, the pipeline action and the share page.
-_MASKY_CALLER_ONLY = [
-    'maxCreditsPerCall',
-    'timeoutSec',
-    'pollIntervalSec',
-    'readOnly',
-    'allowDelete',
-    'allowPublicSharing',
-    'action',
-    'share',
-]
+#: Masky's caller-only settings: the timeouts and the pipeline action.
+_MASKY_CALLER_ONLY = ['timeoutSec', 'pollIntervalSec', 'action']
 
 #: Every Masky setting but the key, the namespace and the base URL.
 _MASKY_PARAMS = [
@@ -173,8 +155,8 @@ SCHEMAS = {
     ),
     'tool_python': (['timeout', 'allowedModules'], ['timeout', 'allowedModules'], {}),
     'tool_guild': (
-        ['agent', 'resultMode', 'timeout', 'maxSessions'],
-        ['maxSessions'],
+        ['agent', 'resultMode', 'timeout'],
+        [],
         {'apiKeyId': 'k1', 'apiKeySecret': 'k2', 'owner': 'acme', 'workspace': 'ws'},
     ),
     'authoritative-overlay': (['regulator_type', 'cik'], ['regulator_type', 'cik'], {}),
@@ -263,12 +245,6 @@ SCHEMAS = {
     ),
     'tool_bland_ai': (['voice', 'maxDuration', 'language', 'record'], ['maxDuration', 'record'], {}),
     'tool_cognee': (['search_type', 'top_k', 'request_timeout'], [], {}),
-    'tool_filesystem': (_FILESYSTEM_GATES, _FILESYSTEM_GATES, {}),
-    'filestore': (
-        ['targetDir', 'onConflict', 'emitUrl', 'urlExpiresIn', 'pathWhitelist'],
-        ['targetDir', 'onConflict', 'urlExpiresIn', 'pathWhitelist'],
-        {},
-    ),
     'tool_git': (['safeMode', 'readOnlyMode'], ['safeMode', 'readOnlyMode'], {}),
     'tool_http_request': (_HTTP_REQUEST_PARAMS, _HTTP_REQUEST_PARAMS, {}),
     'tool_github': (['defaultRepo', *_GITHUB_GATES], _GITHUB_GATES, {}),

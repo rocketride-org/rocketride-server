@@ -81,8 +81,6 @@
 			"description": "Max seconds to wait for a session to finish before raising. Guild's own turn timeout is 3600s; a timeout here does NOT cancel the session on Guild's side: the session id is reported so the run stays traceable."
 		},
 		"tool_guild.maxSessions": {
-			"param": true,
-			"tool": false,
 			"type": "integer",
 			"title": "Max sessions per run",
 			"default": 10,

@@ -22,17 +22,19 @@
 # =============================================================================
 
 """
-The per-call policy of the File System node: its gates, its path whitelist and its sink settings.
+The File System node's policy: its gates, its path whitelist and its sink settings.
 
-Every key either definition of the node declares is a per-call parameter:
-the agent tool's allow-flags and path whitelist (services.tool.json) and the
-pipeline sink's target directory, signed-URL switch and lifetime and conflict
-policy (services.store.json). The instance builds one ``CallPolicy`` from its
-settings and enforces it before every tool call and every sink write; the
-control holds nothing (the files go through the instance's ``self.files``).
+Every one of them is the node's configuration, never a call's: the agent
+tool's allow-flags and path whitelist (services.tool.json) and the pipeline
+sink's target directory, conflict policy, signed-URL switch and lifetime and
+path whitelist (services.store.json). Each widens what a call may do in the
+caller's ``.node-storage`` folder, so ``IGlobal`` reads them once from the
+control's configuration with :func:`node_policy`, and the instance enforces
+that policy before every tool call and every sink write.
 
-Each value is read with ``get`` and its schema default, since a call's
-settings hold only the keys of the definition in use.
+The switches fail safe: only an explicit true turns one on, and an absent or
+None value keeps it off, whatever the schema's default says. A value the
+checks here refuse fails the node's start with a sentence naming the setting.
 """
 
 from __future__ import annotations
@@ -40,9 +42,13 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from enum import IntEnum
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
-from rocketlib import warning
+#: The logical type of the File Store sink (services.store.json). It declares no write switch: writing is its job.
+SINK_TYPE = 'filestore'
+
+#: The longest lifetime, in seconds, of a signed download URL the sink emits (the schema's maximum).
+MAX_URL_EXPIRES_IN = 3600
 
 
 class OnConflict(IntEnum):
@@ -57,71 +63,149 @@ class OnConflict(IntEnum):
     SKIP = 2
 
 
-class CallPolicy(NamedTuple):
-    """One call's gates, compiled path whitelist and sink settings."""
+class NodePolicy(NamedTuple):
+    """The node's gates, compiled path whitelist and sink settings. Every gate defaults to off."""
 
-    allow_read: bool = True
-    allow_write: bool = True
-    allow_list: bool = True
-    allow_mkdir: bool = True
-    allow_stat: bool = True
+    allow_read: bool = False
+    allow_write: bool = False
+    allow_list: bool = False
+    allow_mkdir: bool = False
+    allow_stat: bool = False
     allow_delete: bool = False
     path_patterns: tuple[re.Pattern, ...] = ()
     target_dir: str = 'output/'
     emit_url: bool = False
-    url_expires_in: int = 3600
+    url_expires_in: int = MAX_URL_EXPIRES_IN
     on_conflict: OnConflict = OnConflict.UNIQUE
 
 
 def build_path_patterns(cfg: Mapping) -> list[re.Pattern]:
-    """Compile the repeated ``whitelistPattern`` rows into regexes; an invalid one is skipped with a warning."""
+    """
+    Compile the repeated ``whitelistPattern`` rows into regexes.
+
+    A blank row is the editor's empty row and is skipped. Anything else that is
+    not a valid pattern is refused: skipping it would leave a whitelist that
+    allows more than the one the builder wrote, or none at all.
+
+    Args:
+        cfg: The control's configuration.
+
+    Returns:
+        The compiled patterns, in order.
+
+    Raises:
+        ValueError: The whitelist is not a list of rows, or a row holds no valid regular expression.
+    """
+    rows = cfg.get('pathWhitelist')
+    if rows is None:
+        return []
+    if not isinstance(rows, (list, tuple)):
+        raise ValueError('The path whitelist (pathWhitelist) must be a list of patterns.')
+
     patterns: list[re.Pattern] = []
-    for row in cfg.get('pathWhitelist') or []:
-        if not hasattr(row, 'get'):
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise ValueError('The path whitelist (pathWhitelist) holds a row that is not a pattern.')
+        pattern = row.get('whitelistPattern')
+        if pattern is None:
             continue
-        pat_str = str(row.get('whitelistPattern') or '').strip()
-        if pat_str:
-            try:
-                patterns.append(re.compile(pat_str))
-            except re.error as e:
-                warning(f'tool_filesystem: invalid path whitelist regex {pat_str!r}: {e}')
+        if not isinstance(pattern, str):
+            raise ValueError('The path whitelist (pathWhitelist) holds a pattern that is not text.')
+        pattern = pattern.strip()
+        if not pattern:
+            continue
+        try:
+            patterns.append(re.compile(pattern))
+        except re.error:
+            # The pattern itself stays out of the message: the error names the setting
+            raise ValueError(
+                'The path whitelist (pathWhitelist) holds a pattern that is not a valid regular expression.'
+            ) from None
 
     return patterns
 
 
 def sink_config(cfg: Mapping) -> tuple[str, bool, int, OnConflict]:
-    """Read the sink lane settings as ``(target_dir, emit_url, url_expires_in, on_conflict)``.
-
-    The schema validates the values (``urlExpiresIn`` within 1..3600, the
-    conflict policy one of the enum values); the tool definition declares
-    none of them, so each falls back to the sink's schema default.
     """
-    target_dir = cfg.get('targetDir', 'output/')
-    emit_url = cfg.get('emitUrl', False)
-    url_expires_in = cfg.get('urlExpiresIn', 3600)
-    on_conflict = OnConflict[cfg.get('onConflict', 'unique').upper()]
+    Read the sink settings as ``(target_dir, emit_url, url_expires_in, on_conflict)``.
+
+    An absent or None value takes the sink's schema default; the download-URL
+    switch is on only when it is exactly true. The tool definition declares
+    none of these, so there each is its default.
+
+    Args:
+        cfg: The control's configuration.
+
+    Returns:
+        The target directory, whether to emit a signed URL, its lifetime and the conflict policy.
+
+    Raises:
+        ValueError: A value is not one the sink can use.
+    """
+    target_dir = cfg.get('targetDir')
+    if target_dir is None:
+        target_dir = 'output/'
+    elif not isinstance(target_dir, str):
+        raise ValueError('The target directory (targetDir) must be text.')
+
+    emit_url = cfg.get('emitUrl') is True
+
+    url_expires_in = cfg.get('urlExpiresIn')
+    if url_expires_in is None:
+        url_expires_in = MAX_URL_EXPIRES_IN
+    elif (
+        not isinstance(url_expires_in, int)
+        or isinstance(url_expires_in, bool)
+        or not 1 <= url_expires_in <= MAX_URL_EXPIRES_IN
+    ):
+        raise ValueError(
+            f'The URL expiry (urlExpiresIn) must be a whole number of seconds from 1 to {MAX_URL_EXPIRES_IN}.'
+        )
+
+    choice = cfg.get('onConflict')
+    if choice is None:
+        on_conflict = OnConflict.UNIQUE
+    elif isinstance(choice, str) and choice.upper() in OnConflict.__members__:
+        on_conflict = OnConflict[choice.upper()]
+    else:
+        names = ', '.join(member.name.lower() for member in OnConflict)
+        raise ValueError(f'The conflict policy (onConflict) must be one of: {names}.')
+
     return target_dir, emit_url, url_expires_in, on_conflict
 
 
-def call_policy(settings: Mapping) -> CallPolicy:
+def _definition(cfg: Mapping) -> str:
+    """The logical type of the definition the node runs under, from the configuration's node record ('' if none)."""
+    node: Any = cfg.get('node')
+    return str(getattr(node, 'provider', '') or '')
+
+
+def node_policy(cfg: Mapping) -> NodePolicy:
     """
-    The policy one call's settings describe.
+    The policy the control's configuration describes, read once when the node starts.
+
+    The tool's switches are on only when the configuration holds exactly true.
+    The File Store sink declares no write switch: writing is what it is wired
+    for, so under its definition the sink writes, through the same whitelist.
 
     Args:
-        settings: The call's resolved settings, under whichever definition the node runs.
+        cfg: The control's configuration (``IGlobal.config``), under whichever definition the node runs.
 
     Returns:
-        The call's gates, whitelist and sink settings.
+        The node's gates, whitelist and sink settings.
+
+    Raises:
+        ValueError: A setting holds a value the node refuses; the message names the setting.
     """
-    target_dir, emit_url, url_expires_in, on_conflict = sink_config(settings)
-    return CallPolicy(
-        allow_read=settings.get('allowRead', True),
-        allow_write=settings.get('allowWrite', True),
-        allow_list=settings.get('allowList', True),
-        allow_mkdir=settings.get('allowMkdir', True),
-        allow_stat=settings.get('allowStat', True),
-        allow_delete=settings.get('allowDelete', False),
-        path_patterns=tuple(build_path_patterns(settings)),
+    target_dir, emit_url, url_expires_in, on_conflict = sink_config(cfg)
+    return NodePolicy(
+        allow_read=cfg.get('allowRead') is True,
+        allow_write=_definition(cfg) == SINK_TYPE or cfg.get('allowWrite') is True,
+        allow_list=cfg.get('allowList') is True,
+        allow_mkdir=cfg.get('allowMkdir') is True,
+        allow_stat=cfg.get('allowStat') is True,
+        allow_delete=cfg.get('allowDelete') is True,
+        path_patterns=tuple(build_path_patterns(cfg)),
         target_dir=target_dir,
         emit_url=emit_url,
         url_expires_in=url_expires_in,

@@ -387,8 +387,56 @@ def read_tools(raw) -> frozenset:
     return names
 
 
+def _whole_number(cfg, key: str, default: int, highest: int) -> int:
+    """An integer setting from 0 to ``highest``; absent or None is ``default``, anything else fails naming ``key``."""
+    value = cfg.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= highest:
+        raise ValueError(f'tool_github: {key} must be a whole number from 0 to {highest}')
+    return value
+
+
+def read_control_options(cfg) -> dict:
+    """
+    Read the options that widen what a call may do with the node's credential.
+
+    The read-only gate, the tool allowlist, the GraphQL mutation gate and the
+    rate-limit retry policy are the node's configuration, read once when the
+    control starts, so no call can widen them. The gates fail safe: writes are
+    allowed only when ``readOnly`` is exactly false, and mutations only when
+    ``graphqlAllowMutations`` is exactly true; absent or None keeps each closed.
+    An absent or None retry setting is its schema default.
+
+    Args:
+        cfg: The control's configuration (``IGlobal.config``).
+
+    Returns:
+        ``readOnly``, ``tools`` (the names; empty means every tool), ``graphqlAllowMutations``,
+        ``rateLimitBudgetSeconds`` and ``rateLimitMaxRetries``.
+
+    Raises:
+        ValueError: ``tools`` is not a list of names, or a retry setting is out of its range.
+    """
+    return {
+        'readOnly': cfg.get('readOnly') is not False,
+        'tools': read_tools(cfg.get('tools')),
+        'graphqlAllowMutations': cfg.get('graphqlAllowMutations') is True,
+        'rateLimitBudgetSeconds': _whole_number(
+            cfg, 'rateLimitBudgetSeconds', github_client.DEFAULT_RETRY_BUDGET_SECONDS, 600
+        ),
+        'rateLimitMaxRetries': _whole_number(cfg, 'rateLimitMaxRetries', github_client.DEFAULT_MAX_RETRIES, 10),
+    }
+
+
 def read_options(cfg) -> dict:
-    """Read the non-auth options of the resolved config (the scalars arrive typed and ranged)."""
+    """
+    Read a call's own options: the default repository and the GraphQL response cap.
+
+    Neither widens what a call may do with the credential: every tool takes the
+    repository as an argument anyway, and the cap only decides whether the node
+    reads a response GitHub has already sent. The scalars arrive typed and ranged.
+    """
     default_repo = _text(cfg.get('defaultRepo'))
     try:
         credentials.check_scope(default_repo, None)
@@ -396,9 +444,5 @@ def read_options(cfg) -> dict:
         raise ValueError('tool_github: defaultRepo must be a repository in owner/repo form') from None
     return {
         'defaultRepo': default_repo,
-        'tools': read_tools(cfg.get('tools')),
-        'graphqlAllowMutations': cfg.graphqlAllowMutations,
         'graphqlMaxResponseBytes': cfg.graphqlMaxResponseBytes,
-        'rateLimitBudgetSeconds': cfg.rateLimitBudgetSeconds,
-        'rateLimitMaxRetries': cfg.rateLimitMaxRetries,
     }

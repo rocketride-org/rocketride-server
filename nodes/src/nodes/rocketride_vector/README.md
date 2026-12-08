@@ -79,10 +79,13 @@ row and is refused by every function that takes object IDs.
 ## Configuration
 
 The node provides a table, cosine similarity, a score threshold, and HNSW
-index defaults. Table, Score threshold, Similarity Metric, HNSW m and HNSW
+index defaults. Score threshold, Similarity Metric, HNSW m and HNSW
 ef_construction are per-call parameters: the configured value is the default,
-and a call that sets one uses its own (for example, its own table). Database
-is configuration only, so a call or an agent cannot switch databases.
+and a call that sets one uses its own. Database, Table, Expose as tools and
+Allow writes through tools are configuration only, so a call or an agent
+cannot switch databases, reach another table, open the table to tools, or turn
+writes on. To use several tables, give each its own node. A Table that is not a
+valid table name fails the pipeline's start.
 
 The node never connects to a database itself and holds no connection string,
 user, or password. It names only whose database it uses (Database, below), and
@@ -103,7 +106,9 @@ and embeddings. Choose a distinct table when separate corpora need separate
 retrieval indexes or retention behavior. The node accepts only an unquoted
 PostgreSQL identifier: it must start with a letter or underscore, use only
 letters, digits, and underscores, and be at most 63 characters. Invalid names
-are rejected during configuration validation and at startup.
+are rejected during configuration validation and at startup. Table is the
+node's setting, not a per-call parameter: the node reads it when the pipeline
+starts, and a call cannot name another table in the database.
 
 ### Score threshold and similarity metric
 
@@ -146,7 +151,9 @@ Off by default. When off, the node offers no tool functions: an agent's call
 fails with "not found in tool catalog", an app's with the engine's "No handler
 found for tool" error, and a direct call returns a failure object. The
 documents and questions lanes are unaffected. Turn it on only for a pipeline
-whose agent or app is meant to read this table through tools. These reads are
+whose agent or app is meant to read this table through tools. It is the node's
+setting, not a per-call parameter: the node reads it when the pipeline starts,
+only the value `true` turns it on, and a call cannot change it. These reads are
 not restricted to the matches above the questions lane's score threshold;
 `list_documents` lists every document, `objdir` one object ID per distinct
 parent path.
@@ -158,7 +165,9 @@ Off by default, and read only while Expose as tools is on. When off, `upsert`,
 with "not found in tool catalog", an app's with the engine's "No handler found
 for tool" error. `search`, `objdir`, `list_documents`, `get`, and `stats` keep
 working, and the documents lane still writes. Turn it on only for a pipeline
-whose agent or app is meant to manage the documents in this table.
+whose agent or app is meant to manage the documents in this table. Like Expose
+as tools, it is the node's setting, not a per-call parameter: only the value
+`true` turns it on, and a call cannot change it.
 
 ### Database scope
 
@@ -405,7 +414,7 @@ more than 4,300 digits in it fails the node's own reading of the reply
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `rrvector.allow_write` | `boolean` | **Allow writes through tools**<br/>Permit the upsert, delete, soft_delete and restore tool functions to change this table in your RocketRide cloud database. Applies only while Expose as tools is on. Leave OFF unless a trusted application or agent needs to manage documents through tools; the documents lane and the read tools (search, objdir, list_documents, get, stats) are unaffected. | `false` |
-| `rrvector.collection` | `string` | **Table**<br/>Name of the table to store vectors in your RocketRide cloud database. | `"rocketride"` |
+| `rrvector.collection` | `string` | **Table**<br/>Name of the table to store vectors in your RocketRide cloud database. Every call reads and writes this table: a call cannot name another. | `"rocketride"` |
 | `rrvector.expose_tools` | `boolean` | **Expose as tools**<br/>Offer this table to agents and apps as tool functions: search, objdir, list_documents, get and stats, plus upsert, delete, soft_delete and restore when writes through tools are allowed. Leave OFF unless a trusted application or agent in this pipeline is meant to read the table through tools; objdir and get together return the whole table, not only the matches the questions lane returns. The documents and questions lanes are unaffected. | `false` |
 | `rrvector.hnsw_ef_construction` | `integer` | **HNSW ef_construction**<br/>HNSW build-time candidate list size used when the index is first created. | `64` |
 | `rrvector.hnsw_m` | `integer` | **HNSW m**<br/>HNSW graph degree (max connections per layer) used when the index is first created. | `16` |

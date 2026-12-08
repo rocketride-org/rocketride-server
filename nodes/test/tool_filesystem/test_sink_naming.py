@@ -237,15 +237,22 @@ class TestSinkConfig:
         assert mod.sink_config({'onConflict': 'skip'})[3] is mod.OnConflict.SKIP
         assert mod.sink_config({'onConflict': 'overwrite'})[3] is mod.OnConflict.OVERWRITE
 
-    def test_a_call_policy_reads_every_gate_and_the_sink_settings(self):
-        """A call's settings carry the tool's gates or the sink's values; an absent key takes its schema default."""
+    def test_the_node_policy_reads_every_gate_and_the_sink_settings(self):
+        """The control's configuration carries the tool's gates or the sink's values; a gate it lacks is off."""
         mod = _load_real_policy_module()
-        policy = mod.call_policy(
+        policy = mod.node_policy(
             {'allowDelete': True, 'targetDir': 'exports/', 'pathWhitelist': [{'whitelistPattern': '^a'}]}
         )
-        assert (policy.allow_read, policy.allow_write, policy.allow_delete) == (True, True, True)
+        assert (policy.allow_read, policy.allow_write, policy.allow_delete) == (False, False, True)
         assert (policy.target_dir, policy.on_conflict) == ('exports/', mod.OnConflict.UNIQUE)
         assert [p.pattern for p in policy.path_patterns] == ['^a']
+
+    def test_the_sink_definition_writes_without_a_write_switch(self):
+        """The File Store declares no write switch, so under its definition the sink writes."""
+        mod = _load_real_policy_module()
+        policy = mod.node_policy({'node': types.SimpleNamespace(provider=mod.SINK_TYPE)})
+        assert policy.allow_write is True
+        assert not (policy.allow_read or policy.allow_delete)
 
     def test_members_cover_exactly_the_services_json_enum(self):
         """Member names are what resolves the dropdown value, so a new choice needs a member.
@@ -343,25 +350,27 @@ def _sink_instance(
     on_conflict='unique',
     instance_class=None,
 ):
-    """Build an IInstance wired to a call policy, a ``self.files`` double and a mocked engine ``instance``.
+    """Build an IInstance wired to a control's policy, a ``self.files`` double and a mocked engine ``instance``.
 
     ``instance_class`` replaces the node class the package import gives, for a
     test that needs the node built on a particular base.
     """
     _install_iinstance_stubs()
     from tool_filesystem.IInstance import IInstance
-    from tool_filesystem.policy import CallPolicy, OnConflict
+    from tool_filesystem.policy import NodePolicy, OnConflict
 
     inst = with_files(instance_class or IInstance)()
     inst.files = file_store
-    # The gates and the sink settings are the call's (built from its settings by the engine binding)
-    inst._call_policy = CallPolicy(
-        allow_write=allow_write,
-        path_patterns=tuple(path_patterns or ()),
-        target_dir=target_dir,
-        emit_url=emit_url,
-        url_expires_in=url_expires_in,
-        on_conflict=OnConflict[on_conflict.upper()],
+    # The gates and the sink settings are the control's (read from its configuration when it starts)
+    inst.IGlobal = types.SimpleNamespace(
+        policy=NodePolicy(
+            allow_write=allow_write,
+            path_patterns=tuple(path_patterns or ()),
+            target_dir=target_dir,
+            emit_url=emit_url,
+            url_expires_in=url_expires_in,
+            on_conflict=OnConflict[on_conflict.upper()],
+        )
     )
     inst.instance = MagicMock()
     inst.instance.getListeners.return_value = list(listeners)
