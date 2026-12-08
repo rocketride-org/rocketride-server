@@ -3630,7 +3630,7 @@ class TaskServer(DAPBase):
         """This server's node id (plan 7.4): the first segment of every wire traceId, taken once at startup."""
         return self._node_id
 
-    # ==== The egress service (egress proxy plan §2, §3) ===========================
+    # ==== The egress service ======================================================
 
     def start_egress(self) -> None:
         """

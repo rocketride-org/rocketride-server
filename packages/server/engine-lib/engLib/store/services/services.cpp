@@ -690,7 +690,10 @@ static Text formChange(const json::Value &before, const json::Value &after) {
 //	custom services (a production install's Python nodes arrive so) may
 //	declare forms and reference types: the forms they declare settle with
 //	the registered declarers of their type by the same merge, for the call
-//	alone (settleCallTypes).
+//	alone (settleCallTypes). There the merge may not change a type the
+//	registered nodes declare (a field, the label, the description or the
+//	oneOf groups): such a call is refused, so every node of one type
+//	declares the same form.
 //
 //	Service definition file
 //	-----------------------------------
@@ -1181,6 +1184,13 @@ ErrorOr<json::Value> IServices::expandProperties(ServiceContext &context,
 ErrorOr<json::Value> IServices::expandBranches(ServiceContext &context,
                                                json::Value branches) {
     const auto branchNames = branches.getMemberNames();
+
+    // Each branch is an object: a string or a number is refused, never read
+    // (isMember throws on one)
+    for (const auto &branchName : branchNames)
+        if (!branches[branchName].isObject())
+            return APERR(Ec::InvalidParam, "The selector branch", branchName,
+                         "is not an object, in", context.def.definitionPath);
 
     // Branch names become path segments at the parent level, so they
     // share its namespace
@@ -2585,10 +2595,11 @@ ErrorOr<json::Value> IServices::resolveCustomForm(ServiceDefinition &def,
 ///		each type one of them declares, the declarers are the registered
 ///		nodes that declare it (each one's kept form) and the call's, in
 ///		logical type order, merged by mergeForm; a field two of them
-///		define differently refuses the call. What is settled is the
-///		call's alone: it is
-///		read before the registered types while the call's scope lives,
-///		and never registered
+///		define differently refuses the call, and so does a merge that
+///		changes a registered type (formChange): a field it lacks, another
+///		label, description or oneOf. What is settled is the call's alone:
+///		it is read before the registered types while the call's scope
+///		lives, and never registered
 ///	@param[in,out] services
 ///		The call's custom services
 ///	@param[in,out] total

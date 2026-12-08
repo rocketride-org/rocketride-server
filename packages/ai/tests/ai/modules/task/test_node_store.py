@@ -173,9 +173,9 @@ def test_an_index_the_store_cannot_use_is_final_until_a_restart_and_both_caches_
     node_store.start()
 
     assert node_store.started() and node_store.custom() == [] and sorted(dropped) == ['catalogue', 'types']
-    if broken != 'contract':
-        (said,) = server['warnings']
-        assert said.startswith('NODE_REGISTRY_UNAVAILABLE: ') and 'until the server is restarted' in said
+    (said,) = server['warnings']
+    prefix = 'NODE_VERSION_MISMATCH: ' if broken == 'contract' else 'NODE_REGISTRY_UNAVAILABLE: '
+    assert said.startswith(prefix) and 'until the server is restarted' in said
 
 
 @pytest.mark.parametrize('index', ['usable', 'unusable'])
@@ -439,8 +439,38 @@ def test_a_node_importing_a_refused_node_is_left_out_naming_it(server, monkeypat
     assert 'NODE_REFUSED: llm_w is not served: it imports llm_x, which is not served' in server['warnings']
 
 
+def test_the_set_left_after_importers_are_dropped_is_asked_again_until_the_engine_takes_it(server, monkeypatch):
+    # tool_z is refused; llm_x imports it and is left out; embed_e is taken only beside llm_x, so the set
+    # left without llm_x is one the engine refuses: it is asked again, and embed_e is left out with its sentence
+    index = _index()
+    index['nodes']['llm_x']['requires'] = ['tool_z']
+    for name, protocol in (('tool_z', 'provider_z'), ('embed_e', 'provider_e')):
+        index['nodes'][name] = {
+            'sha256': name,
+            'services': {'services.json': json.dumps({'protocol': f'{protocol}://'})},
+            'icons': {},
+        }
+    monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
+
+    def engine(custom, internal):
+        protocols = [definition['protocol'] for definition in custom]
+        server['parsed'].append(protocols)
+        if 'provider_z://' in protocols:
+            raise RuntimeError('provider_z is refused')
+        if 'provider_e://' in protocols and 'provider_x://' not in protocols:
+            raise RuntimeError('provider_e needs provider_x')
+
+    monkeypatch.setattr(node_store, 'getServiceDefinitions', engine)
+
+    node_store.start()
+
+    assert node_store.custom() == []
+    assert 'NODE_REFUSED: llm_x is not served: it imports tool_z, which is not served' in server['warnings']
+    assert 'NODE_REFUSED: embed_e is not served: provider_e needs provider_x' in server['warnings']
+
+
 def test_a_copy_an_earlier_release_unpacked_is_replaced_at_start(server):
-    # The scan found webhook on disk: an earlier release's copy, not this index's
+    # webhook's folder on disk holds an earlier release's copy, which the engine does not load: not this index's
     _unpacked_before(server, 'webhook', 'older')
 
     node_store.start()
@@ -603,7 +633,8 @@ def test_a_served_node_whose_credentials_block_breaks_a_rule_is_warned_about_onc
     assert 'openai' in table
     monkeypatch.setattr(task_credentials, 'credential_types', lambda: table)
     monkeypatch.setattr(task_credentials, 'load_credential_types', lambda: schemas)
-    service = {**PACKAGED, 'credentials': {'type': 'openai', 'when': {'nope': ['x']}}}
+    # A served node declares the form of its type (a label is enough here: the engine is mocked)
+    service = {**PACKAGED, 'credentials': {'type': 'openai', 'label': 'OpenAI', 'when': {'nope': ['x']}}}
     index = _index()
     index['nodes']['llm_x']['services'] = {'services.json': json.dumps(service)}
     monkeypatch.setattr(node_store.account, 'node_index', lambda: index)
@@ -720,21 +751,20 @@ def test_of_two_served_nodes_defining_a_field_otherwise_the_later_by_name_is_dro
     assert said.startswith('NODE_REFUSED: served_conflict_b is not served: ') and '"apikey"' in said
 
 
-def test_a_served_node_referencing_a_type_a_later_served_node_declares_is_served_not_blamed(real_store):
+def test_a_served_node_that_only_references_a_type_is_refused_and_its_declarer_served(real_store):
+    # Placed by a run, its folder would be walked with no declarer of the type on disk, and no engine would start
     serve, warnings = real_store
-    plain = {'type': 'string', 'title': 'Key'}
     serve(
         {
-            # Sorts first and only references the type the next one declares; a third, conflicting, forces the
-            # node-at-a-time path
             'served_a_ref': _served_node('served_a_ref', 'servedref', declares=False),
             'served_b_decl': _served_node('served_b_decl', 'servedref'),
-            'served_c_bad': _served_node('served_c_bad', 'servedref', key=plain),
         }
     )
-    assert node_store.served('served_a_ref') is not None and node_store.served('served_b_decl') is not None
-    (said,) = warnings
-    assert said.startswith('NODE_REFUSED: served_c_bad is not served: ')
+    assert node_store.served('served_a_ref') is None and node_store.served('served_b_decl') is not None
+    assert warnings == [
+        'NODE_REFUSED: served_a_ref is not served: its credentials block declares no form for the type it uses '
+        '(servedref)'
+    ]
 
 
 def test_one_malformed_served_node_among_good_ones_is_the_only_one_dropped(real_store):
@@ -750,33 +780,3 @@ def test_one_malformed_served_node_among_good_ones_is_the_only_one_dropped(real_
     assert node_store.served('served_malformed') is None
     (said,) = warnings
     assert said.startswith('NODE_REFUSED: served_malformed is not served: ') and 'is not an object' in said
-
-
-def test_the_engines_own_openai_nodes_served_again_settle_to_its_registered_type(real_store):
-    """The mixed state of a server that unpacked one openai node: its siblings served beside the walked ones."""
-    import rocketlib
-
-    from ai.egress import credential_types as types_module
-
-    if any(
-        rocketlib.getServiceDefinition(p) is None for p in ('llm_openai', 'embedding_openai', 'image_vision_openai')
-    ):
-        pytest.skip('this engine carries no openai node (a production-layout engine; the probe covers it)')
-
-    def copy_of(provider: str, name: str) -> dict:
-        definition = json.loads(json.dumps(rocketlib.getServiceDefinition(provider)))
-        definition['protocol'] = f'{name}://'
-        definition['icon'] = 'x.svg'
-        return definition
-
-    serve, warnings = real_store
-    registered = rocketlib.IJson.toDict(rocketlib.getCredentialTypes([]))
-    serve(
-        {
-            'served_embedding': copy_of('embedding_openai', 'served_embedding'),
-            'served_vision': copy_of('image_vision_openai', 'served_vision'),
-            'served_llm': copy_of('llm_openai', 'served_llm'),
-        }
-    )
-    assert warnings == [] and len(node_store.custom()) == 3
-    assert types_module.load_credential_types()['openai'] == registered['openai']

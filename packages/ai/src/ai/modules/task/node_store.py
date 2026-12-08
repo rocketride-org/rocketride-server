@@ -89,22 +89,29 @@ def _start() -> None:
         index = account.node_index()
         if index.get('contract') != CONST_NODES_CONTRACT:
             warning(
-                f'NODE_VERSION_MISMATCH: node index contract {index.get("contract")}, engine reads {CONST_NODES_CONTRACT}'
+                f'NODE_VERSION_MISMATCH: node index contract {index.get("contract")}, engine reads '
+                f'{CONST_NODES_CONTRACT}; only the nodes the server carries are available until the server is restarted'
             )
             return
         nodes, providers, definitions = _served(index)
+        offered = set(nodes)
+        # A node that only references a type is refused before the engine is asked: once a run places
+        # it, the engine walks its folder, and with no declarer of the type on disk no engine starts
+        _drop_reference_only(nodes, providers, definitions)
         # The engine parses them now: a definition it refuses would fail every catalogue call. A
         # definition in the old node format is refused here, like one on disk, and so is a connection
         # form that differs from the one the server's own nodes register for its type. A refused node
         # is left out, named, and the others are served. What the engine lists for each is the
         # resolved schema a server-side lookup needs before the node is unpacked. The internal ones
         # are asked for too: a pipeline names them like any other (`response`), and the listing a UI
-        # gets leaves them out
-        offered = set(nodes)
-        schemas = _schemas_of(_listed(nodes, providers, definitions), definitions)
-        refused = offered - set(nodes)
-        # A node that imports a refused one cannot run either: it is left out too, naming why
-        _drop_dependents(index, nodes, providers, definitions, refused)
+        # gets leaves them out. A node that imports a refused one cannot run either: it is left out
+        # too, naming why, and the set left is asked again, until a call takes it as it stands
+        while True:
+            listing = _listed(nodes, providers, definitions)
+            refused = offered - set(nodes)
+            if not _drop_dependents(index, nodes, providers, definitions, refused):
+                break
+        schemas = _schemas_of(listing, definitions)
         # A refused node's package never replaces a copy on disk: the next start would load what this one refused
         _replace_stale(index, refused)
     except Exception as e:
@@ -185,10 +192,7 @@ def _listed(nodes: Dict[str, Any], providers: Dict[str, str], definitions: Dict[
         waiting = still
     for name in sorted(refused):
         warning(f'NODE_REFUSED: {name} is not served: {refused[name]}')
-        del nodes[name]
-        for provider in [provider for provider, owner in providers.items() if owner == name]:
-            providers.pop(provider, None)
-            definitions.pop(provider, None)
+        _leave_out(name, nodes, providers, definitions)
     return listing if accepted else None
 
 
@@ -244,7 +248,7 @@ def _drop_dependents(
     providers: Dict[str, str],
     definitions: Dict[str, Any],
     refused: Set[str],
-) -> None:
+) -> bool:
     """
     Leave out each served node that imports a refused one, directly or through another, with a warning naming it.
 
@@ -257,7 +261,11 @@ def _drop_dependents(
         providers: Provider -> node name; its providers are removed.
         definitions: Provider -> definition; its definitions are removed.
         refused: The names refused so far.
+
+    Returns:
+        Whether a node was left out: the set left is then one the engine has not yet taken together.
     """
+    dropped = False
     changed = True
     while changed:
         changed = False
@@ -267,11 +275,46 @@ def _drop_dependents(
                 continue
             warning(f'NODE_REFUSED: {name} is not served: it imports {", ".join(missing)}, which is not served')
             refused.add(name)
-            del nodes[name]
-            for provider in [provider for provider, owner in providers.items() if owner == name]:
-                providers.pop(provider, None)
-                definitions.pop(provider, None)
-            changed = True
+            _leave_out(name, nodes, providers, definitions)
+            changed = dropped = True
+    return dropped
+
+
+#: The members of a credentials block that declare its connection's form, as the engine reads them
+_FORM_KEYS = ('label', 'description', 'properties', 'oneOf')
+
+
+def _drop_reference_only(nodes: Dict[str, Any], providers: Dict[str, str], definitions: Dict[str, Any]) -> None:
+    """
+    Leave out each served node whose credentials block only references a type, with a warning naming it.
+
+    A run that names the node places its folder, and the engine walks every folder placed: there its
+    block must find a node on disk that declares the type, and a served sibling is not on disk, so no
+    engine would start. A node declares the form of the type it uses, as every node does.
+
+    Args:
+        nodes: The served nodes, name -> index entry; a node left out is removed.
+        providers: Provider -> node name; its providers are removed.
+        definitions: Provider -> definition; its definitions are removed.
+    """
+    for name in sorted(nodes):
+        for provider, owner in sorted(providers.items()):
+            block = definitions.get(provider, {}).get('credentials') if owner == name else None
+            if isinstance(block, dict) and not any(key in block for key in _FORM_KEYS):
+                warning(
+                    f'NODE_REFUSED: {name} is not served: its credentials block declares no form for the type it '
+                    f'uses ({block.get("type")})'
+                )
+                _leave_out(name, nodes, providers, definitions)
+                break
+
+
+def _leave_out(name: str, nodes: Dict[str, Any], providers: Dict[str, str], definitions: Dict[str, Any]) -> None:
+    """Remove a node, its providers and their definitions from the served set (in place)."""
+    del nodes[name]
+    for provider in [provider for provider, owner in providers.items() if owner == name]:
+        providers.pop(provider, None)
+        definitions.pop(provider, None)
 
 
 def _replace_stale(index: Dict[str, Any], refused: Iterable[str] = ()) -> None:
