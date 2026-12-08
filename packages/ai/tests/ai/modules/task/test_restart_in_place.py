@@ -2508,6 +2508,26 @@ async def test_another_person_restarting_with_the_same_pipeline_reordered_is_acc
 
 
 @pytest.mark.asyncio
+async def test_another_persons_accepted_restart_leaves_whose_run_it_is_unchanged(catalog, engines):
+    """
+    A teammate restarts user-a's team run unchanged: the run is still user-a's, and the restarter owns nothing of it.
+
+    No connection owns a control (``_set_caller_settings`` takes the restarter's conn and keeps nothing of it), so
+    every field that says whose run this is, who pays and whose environment it reads stays as its start set it.
+    """
+    ts = _server()
+    control = await _team_run(ts, _pipeline())
+    fields = ('client_id', 'userId', 'caller_id', 'teamId', 'orgId', 'env_team', 'owner_kind', 'run_kind', 'key')
+    before = {field: getattr(control, field) for field in fields}
+    assert before['client_id'] == 'user-a'
+
+    result = await _restart_as(ts, control, _pipeline(), _person('user-b'))
+
+    assert result['token'] == control.control_id and ts._task_control[control.key] is control
+    assert {field: getattr(control, field) for field in fields} == before
+
+
+@pytest.mark.asyncio
 async def test_another_person_restarting_unchanged_keeps_the_runs_environment_exactly(
     catalog, engines, deployments, monkeypatch
 ):
