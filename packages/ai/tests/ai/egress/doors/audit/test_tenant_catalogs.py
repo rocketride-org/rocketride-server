@@ -195,14 +195,18 @@ def _probe(conn: Any, sql: str, own_db: str) -> Tuple[Optional[str], int]:
 
 def _other_database_connect(conn: Any, own_db: str) -> Optional[Tuple[bool, bool]]:
     """
-    Whether the tenant role may CONNECT to the other tenant's database: (the query answered, CONNECT is granted).
+    Whether the tenant role may CONNECT to the other tenant's database: (the question was settled, CONNECT is granted).
 
-    None when no other tenant's database is known (``RR_AUDIT_PG_DSN_OTHER_ORG`` unset, or naming no tenant's).
+    A hardened server refuses the tenant the name-taking privilege function itself (SQLSTATE 42501): that settles
+    the question too, as not granted. None when no other tenant's database is known (``RR_AUDIT_PG_DSN_OTHER_ORG``
+    unset, or naming no tenant's).
     """
     other_db = _other_tenant()[1]
     if not other_db or other_db == own_db or other_db in _BUILT_IN:
         return None
     code, rows = _run(conn, "SELECT pg_catalog.has_database_privilege(%s, 'CONNECT')", (other_db,))
+    if code == _REFUSED:
+        return True, False
     if code is not None or not rows:
         return False, False
     return True, bool(rows[0][0])
@@ -240,5 +244,5 @@ def test_live_another_tenants_database_refuses_the_tenant_connect(tenant):
     if answer is None:
         pytest.skip("Set RR_AUDIT_PG_DSN_OTHER_ORG (another tenant's role on its own database) to check CONNECT")
     asked, may_connect = answer
-    assert asked, "has_database_privilege on another tenant's database failed"
+    assert asked, "the CONNECT question on another tenant's database was neither answered nor refused"
     assert may_connect is False, "another tenant's database accepts CONNECT from the tenant role"
