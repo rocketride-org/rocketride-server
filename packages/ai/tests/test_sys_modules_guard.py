@@ -25,6 +25,7 @@ The sys.modules guard (_sys_modules_guard.py, run by packages/ai/tests and nodes
 sessions run through it.
 """
 
+import importlib.machinery
 import json
 import os
 import subprocess
@@ -38,6 +39,14 @@ import pytest
 from . import _sys_modules_guard as guard
 
 GUARD_DIR = Path(guard.__file__).parent
+
+
+def _loaded(name: str, file: str) -> types.ModuleType:
+    """A module as the import system leaves one it loaded from ``file``: its ``__file__`` and its ``ModuleSpec``."""
+    module = types.ModuleType(name)
+    module.__file__ = file
+    module.__spec__ = importlib.machinery.ModuleSpec(name, None, origin=file)
+    return module
 
 
 class TestRules:
@@ -65,9 +74,27 @@ class TestRules:
         # A hand-built module named for a built-in one is still a stand-in
         assert guard.is_stand_in(types.ModuleType('sys'))
 
+    def test_a_hand_built_module_with_a_path_or_a_file_set_is_still_a_stand_in(self):
+        from unittest.mock import MagicMock
+
+        # A node package's stand-in: __path__ pointed at the node's folder, so its submodules import from disk
+        package = types.ModuleType('audio_player')
+        package.__path__ = ['/x/nodes/src/nodes/audio_player']
+        assert guard.is_stand_in(package)
+        # Left behind under a watched name, it is a leak
+        assert [name for name, _what in guard.changes({}, {'audio_player': package})] == ['audio_player']
+        filed = types.ModuleType('ai.stub')
+        filed.__file__ = '/x/ai/stub.py'
+        assert guard.is_stand_in(filed)
+        # A spec that is no ModuleSpec (a mock's) does not make it real either
+        package.__spec__ = MagicMock()
+        assert guard.is_stand_in(package)
+        # The same module with the ModuleSpec the import system sets is real, as json, a package, is
+        assert not guard.is_stand_in(_loaded('ai.stub', '/x/ai/stub.py'))
+        assert json.__path__ and not guard.is_stand_in(json)
+
     def test_a_drop_a_replacement_and_an_added_stand_in_are_leaks(self):
-        real, other = types.ModuleType('a'), json
-        real.__file__ = '/x/a.py'
+        real, other = _loaded('a', '/x/a.py'), json
         before = {'ai.x': real, 'ai.y': real}
         after = {'ai.y': other, 'ai.z': types.ModuleType('ai.z')}
         assert [name for name, _what in guard.changes(before, after)] == ['ai.x', 'ai.y', 'ai.z']
@@ -78,8 +105,7 @@ class TestRules:
     @staticmethod
     def _package():
         """A first-imported package as torch lays itself out: torch (a file), torch._C (a file), and what C built."""
-        torch, ext = types.ModuleType('torch'), types.ModuleType('torch._C')
-        torch.__file__, ext.__file__ = '/x/torch/__init__.py', '/x/torch/_C.pyd'
+        torch, ext = _loaded('torch', '/x/torch/__init__.py'), _loaded('torch._C', '/x/torch/_C.pyd')
         torch._C = ext
         return {'torch': torch, 'torch._C': ext}
 
@@ -98,8 +124,7 @@ class TestRules:
     def test_a_cffi_lib_its_package_registered_is_no_leak_and_one_not_on_its_parent_is(self):
         # pygit2's first import registers its cffi Lib object (not a module) at pygit2._libgit2.lib
         Lib = type('Lib', (), {'__module__': '_cffi_backend'})
-        package, ext = types.ModuleType('pygit2'), types.ModuleType('pygit2._libgit2')
-        package.__file__, ext.__file__ = '/x/pygit2/__init__.py', '/x/pygit2/_libgit2.pyd'
+        package, ext = _loaded('pygit2', '/x/pygit2/__init__.py'), _loaded('pygit2._libgit2', '/x/pygit2/_libgit2.pyd')
         lib = Lib()
         lib.__name__ = 'pygit2._libgit2.lib'
         ext.lib = lib

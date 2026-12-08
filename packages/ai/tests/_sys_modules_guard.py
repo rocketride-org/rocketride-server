@@ -95,6 +95,7 @@ each) and fails nothing: the survey mode. ``--<option>=off`` checks nothing.
 """
 
 import importlib
+import importlib.machinery
 import json
 import sys
 import types
@@ -147,12 +148,15 @@ def is_stand_in(mod: Any) -> bool:
     """
     Whether a ``sys.modules`` entry is a stand-in rather than a module loaded by the import system.
 
-    A real module is of a module type and carries a ``__file__``, a non-empty
-    ``__path__``, or an import spec with a loader (built-in and frozen
-    modules). A ``types.ModuleType`` built by hand, a ``Mock`` (a mock specced
-    on a module included: it passes ``isinstance`` and carries the module's
-    ``__file__``, but its own type is no module type), ``None`` (an import
-    blocker) or any other object is a stand-in.
+    A real module is of a module type, carries the import spec the import
+    system sets on every module it loads (a ``ModuleSpec``), and with it a
+    ``__file__``, a non-empty ``__path__``, or a spec with a loader (built-in
+    and frozen modules). A ``types.ModuleType`` built by hand is a stand-in
+    even with a ``__file__`` or a ``__path__`` set (a node package's stand-in
+    pointing ``__path__`` at the node's folder): its ``__spec__`` is None. So
+    is a ``Mock`` (a mock specced on a module included: it passes
+    ``isinstance`` and carries the module's ``__file__``, but its own type is
+    no module type), ``None`` (an import blocker) or any other object.
 
     Args:
         mod: The entry.
@@ -162,10 +166,12 @@ def is_stand_in(mod: Any) -> bool:
     """
     if not issubclass(type(mod), types.ModuleType):
         return True
+    spec = getattr(mod, '__spec__', None)
+    if not isinstance(spec, importlib.machinery.ModuleSpec):
+        return True
     if getattr(mod, '__file__', None) or getattr(mod, '__path__', None):
         return False
-    spec = getattr(mod, '__spec__', None)
-    return spec is None or getattr(spec, 'loader', None) is None
+    return spec.loader is None
 
 
 def changes(before: Dict[str, Any], after: Dict[str, Any]) -> List[Tuple[str, str]]:

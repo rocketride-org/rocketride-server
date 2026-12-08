@@ -75,10 +75,20 @@ def test_numpy_is_pinned_to_the_real_module():
     assert sys.modules['numpy'] is pinned
 
 
-def test_setdefault_cannot_replace_the_pinned_numpy():
+def test_a_stand_in_over_the_pinned_numpy_is_a_leak_the_guard_puts_back(monkeypatch):
+    """The guard, not the test, finds the pinned numpy replaced and puts the pinned module back.
+
+    monkeypatch restores numpy after the test too, so this test leaves nothing for the guard's own teardown check.
+    """
     pytest.importorskip('numpy')
     pinned = watch.GUARD.pinned['numpy']
-    sys.modules.setdefault('numpy', MagicMock())
+    before = watch.GUARD.watched_modules()
+    assert before['numpy'] is pinned
+    monkeypatch.setitem(sys.modules, 'numpy', MagicMock())
+    leaks = watch.rules.changes(before, watch.GUARD.watched_modules())
+    assert [name for name, _what in leaks] == ['numpy']
+    assert 'stand-in' in leaks[0][1]
+    watch.rules.put_back(before, leaks)
     assert sys.modules['numpy'] is pinned
 
 
