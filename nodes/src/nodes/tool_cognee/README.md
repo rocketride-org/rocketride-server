@@ -38,7 +38,7 @@ Choose a Cognee connection for the node (see Authentication), then set the datas
 
 ### Dataset and Allow dataset override
 
-**Dataset** defaults to `main` and is the scope used whenever a call omits `dataset`; a blank value prevents startup rather than widening the scope. Keep **Allow dataset override** disabled to stop agents from selecting a different dataset; it is enabled only by the boolean value `true`. Enable it only when the agent is intentionally allowed to work across separate memory scopes.
+**Dataset** defaults to `main` and is the scope used whenever a call omits `dataset`; a blank value prevents startup rather than widening the scope. Keep **Allow dataset override** disabled to stop agents from selecting a different dataset; it is enabled only by the boolean value `true`. Enable it only when the agent is intentionally allowed to work across separate memory scopes. Both are the node's settings, not per-call parameters: a call cannot change the configured dataset or turn the override on. With the override on, a call may name another dataset in its `dataset` argument; with it off, a call that names a different dataset is refused.
 
 ### Default recall strategy and Recall results (top_k)
 

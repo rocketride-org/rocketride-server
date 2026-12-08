@@ -246,8 +246,9 @@ class IInstance(IInstanceBase):
             return
 
         # EXECUTE: caller passes raw AQL; bypass LLM translation + safety check.
+        # The gate is the control's setting (IGlobal), never the call's.
         if question.type == QuestionType.EXECUTE:
-            if not self.settings['allow_execute']:
+            if not self.IGlobal.allow_execute:
                 warning('QuestionType.EXECUTE is disabled for this node (set allow_execute=true to enable).')
                 return
             try:

@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV15 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-07T03:25:58.602Z
-// Source commit: b6a3dba7f5d190831626aef9542ce1e395c41920
+// Generated:     2026-12-08T10:14:12.587Z
+// Source commit: 743db6f26a189d8650913d324523b420a538eff1
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:remint
 // =============================================================================
@@ -126,10 +126,29 @@ export interface MissingCredential {
     type: string;
     /** Why it cannot run, in words a person reads (no connection chosen, needs additional access, ...). */
     reason: string;
-    /** For a connection that does not allow enough: the scope names and targets it is missing. */
+    /**
+     * The scope names and targets the node needs. Beside `credentialId`: what
+     * that connection is missing. Without it: everything the node needs, read
+     * from the pipeline, never anything of a connection. A per-call node's can
+     * hold `/per-call`: a marker for any target its connection lists, never a
+     * name to allow (`allow` refuses it); for a connection the person can view
+     * that lists no target it is the whole list, and the connection must list
+     * a target, or another be chosen.
+     */
     scopes?: string[];
-    /** For a connection that does not allow enough: that connection's id. */
+    /**
+     * For a connection that does not allow enough: that connection's id.
+     * Absent when the connection chosen for the node is not one the person
+     * can view (their credentials `list` does not show it, or the run is
+     * another person's), and on every other reason.
+     */
     credentialId?: string;
+    /**
+     * The node's sentence, as the refusal's message words it (the node id, its
+     * type and what it lacks, such as `"db_1" (postgres: ...)`). Absent from an
+     * older server.
+     */
+    text?: string;
 }
 /**
  * The Settings section of the Agent Connections group's landing: where a
@@ -1822,11 +1841,15 @@ export interface CredentialTargetResult {
     scope?: string;
     /** Whether it passed: the provider answered one of the statuses the type expects. */
     ok: boolean;
-    /** The HTTP status the provider or the proxy answered; absent when none came back. */
+    /**
+     * The HTTP status the provider answered, or, from an older server that
+     * refused the request before the provider was reached, the proxy's own
+     * HTTP status, with `refusal` set; absent when none came back.
+     */
     status?: number;
     /** The provider's own error code (`ContainerNotFound`, `NoSuchBucket`, a gRPC status's name such as `NOT_FOUND`, `status_field`), or `timed_out` / `unreachable`. */
     code?: string;
-    /** The proxy's refusal code when the proxy refused it before the provider saw it (`request_not_allowed`; for gRPC, the status's name). */
+    /** A refusal code an older server sent when it refused a request before the provider saw it; never set now. */
     refusal?: string;
     /** What it found, in words a person reads; never a body, a header's value or a secret. */
     message: string;
@@ -4242,8 +4265,11 @@ export interface CredentialBinding {
     type: string;
     /**
      * `bound`: a connection is chosen and allows what the node asks for.
-     * `insufficient`: one is chosen but lacks `missing`. `unbound`: none is
-     * usable (`reason`). `unchecked`: not looked up (`reason`).
+     * `insufficient`: one is chosen but does not allow all the node needs
+     * (`missing`); a connection the caller cannot view that lists no target
+     * for a per-call node is reported so too. `unbound`: none is usable
+     * (`reason`; `lists_no_target` only for a connection the caller can
+     * view). `unchecked`: not looked up (`reason`).
      */
     status: "bound" | "unbound" | "insufficient" | "unchecked";
     /** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
@@ -4253,7 +4279,7 @@ export interface CredentialBinding {
         id: string;
         name: string;
     };
-    /** The scopes the node needs beyond the connection's: present when insufficient. */
+    /** What the node still needs: what its connection lacks when the connection is named (`connection` present), otherwise everything the node needs. Present when insufficient. */
     missing?: string[];
     /** Why: present when unbound or unchecked. */
     reason?: CredentialBindingReason;
@@ -5727,13 +5753,14 @@ declare class CredentialsApi {
      */
     allow(credentialId: string, scopes: string[]): Promise<CredentialRecord>;
     /**
-     * Runs a credential's test: one cheap request to its provider, through the
-     * egress proxy, for each target (at most ten).
+     * Asks for a credential's test. The current server answers that testing is
+     * not available (`available` false) for every type: a node reaches its
+     * provider itself, with its connection's fields.
      *
      * @param credentialId - An active connection of one of the person's levels.
-     * @param scopes - The targets to test (a node's own); omitted, the connection's own. A pattern among them runs the type's listing test.
-     * @param node - The component the Test runs for (`store_postgres`): a database lacking what it needs (`needs`, pgvector) fails.
-     * @returns Whether the provider accepted it, and why not, per target; `available: false` when its type has no test.
+     * @param scopes - For compatibility only; the current server ignores it. An older server tested these targets (a node's own; omitted, the connection's own), and a pattern among them ran the type's listing test.
+     * @param node - For compatibility only; the current server ignores it. An older server ran the Test for this component (`store_postgres`), and a database lacking what it needed (`needs`, pgvector) failed.
+     * @returns From the current server: `ok` and `available` false and a message that testing is not available, with no provider verdict. An older server answered whether the provider accepted it, and why not, per target.
      */
     test(credentialId: string, scopes?: string[], node?: string): Promise<CredentialTestResult>;
     /**
@@ -8151,12 +8178,24 @@ export declare class RocketRideClient extends DAPClient {
      */
     fsClose(handle: string, mode: "r" | "w"): Promise<void>;
     /**
-     * Delete a file.
+     * Delete a file; with `options.ifVersion`, only while it is at that version.
      *
      * @param path - Relative path within the account store
-     * @throws Error if file does not exist or delete fails
+     * @param options - `ifVersion`: a version {@link fsReadJsonVersioned}
+     *   returned. The server then deletes the file only while it is still at
+     *   that version (a file that is gone is a mismatch too). On S3 the version
+     *   is checked and then the file deleted, not in one atomic step: a writer
+     *   that replaces the file between the two can have its file deleted. The
+     *   version is an OPAQUE string: compare it for equality only, never parse
+     *   it. A server that predates versions ignores it and deletes
+     *   unconditionally.
+     * @throws CommandException if the file does not exist or the delete fails;
+     *   `code` is `STORE_VERSION_MISMATCH` when the file is at another version
+     *   or gone (the refused attempt deleted nothing)
      */
-    fsDelete(path: string): Promise<void>;
+    fsDelete(path: string, options?: {
+        ifVersion?: string;
+    }): Promise<void>;
     /**
      * List immediate children of a directory.
      *
@@ -8457,6 +8496,30 @@ export declare class RocketRideClient extends DAPClient {
      */
     fsReadJson<T = any>(path: string): Promise<T>;
     /**
+     * Read a JSON file with the version of exactly what was read.
+     *
+     * ONE round trip, like {@link fsReadJson}. Pass the version back as
+     * `ifVersion` to {@link fsWriteJson} / {@link fsWriteJsonVersioned} (or
+     * {@link fsDelete}) to have the server refuse the write when another
+     * writer changed the file in between.
+     *
+     * The version is an OPAQUE string: whatever the server's storage backend
+     * uses (an object store's ETag, a filesystem modification time). Compare
+     * it for equality only and never parse it.
+     *
+     * @param path - Relative path within the account store
+     * @returns The parsed value, and its version. The `version` KEY says
+     *   whether the server has versions: a server that does always answers
+     *   it (a string, or `null` when it has none to tell for this file), and
+     *   a server that predates versions never does, so `version` is then
+     *   absent (`'version' in result` is false). Absent means writes to that
+     *   server are never conditional.
+     */
+    fsReadJsonVersioned<T = any>(path: string): Promise<{
+        value: T;
+        version?: string | null;
+    }>;
+    /**
      * Write an object as JSON.
      *
      * ONE round trip (`fs_put_json`). The handle sequence this used to run —
@@ -8471,10 +8534,51 @@ export declare class RocketRideClient extends DAPClient {
      * documents (it always was — the object is serialised in full either
      * way). Large payloads still belong on the streaming handle API.
      *
+     * `options.ifVersion` makes the write conditional, as for
+     * {@link fsWriteJsonVersioned}, which also returns the file's new version.
+     *
      * @param path - Relative path within the account store
      * @param obj - Any JSON-serialisable value
+     * @param options - `ifVersion`: see {@link fsWriteJsonVersioned}
+     * @throws CommandException when the write fails; `code` is
+     *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
+     *   (the refused attempt wrote nothing; an earlier request whose answer
+     *   was lost, or on S3 an earlier attempt of the same call, may already
+     *   have stored the bytes, and another writer may since have replaced them)
      */
-    fsWriteJson(path: string, obj: any): Promise<void>;
+    fsWriteJson(path: string, obj: any, options?: {
+        ifVersion?: string | null;
+    }): Promise<void>;
+    /**
+     * Write an object as JSON in ONE round trip and return the file's new version.
+     *
+     * @param path - Relative path within the account store
+     * @param obj - Any JSON-serialisable value
+     * @param options - `ifVersion`: left out (or undefined), the write
+     *   replaces whatever is there, as {@link fsWriteJson} always has. A version
+     *   string (as {@link fsReadJsonVersioned} returned it): only while the file
+     *   is still at that version. `null`: only while no file is there. The
+     *   server decides atomically (on a filesystem store, among the writers
+     *   that take the store's lock, which the versioned calls do). The version
+     *   is an OPAQUE string: compare it for equality only, never parse it.
+     * @returns Three different answers:
+     *   - a string: the file's new version;
+     *   - `null`: the server has versions but none to tell for this write (an
+     *     unconditional write, or a create whose bytes another writer replaced
+     *     already or that could not be read back). A caller that conditions
+     *     its next write reads the version first;
+     *   - `undefined`: the server predates versions. It also ignored
+     *     `ifVersion` and wrote unconditionally, so nothing written to it is
+     *     conditional; a caller that must not overwrite reads before writing.
+     * @throws CommandException when the write fails; `code` is
+     *   `STORE_VERSION_MISMATCH` when the `ifVersion` condition did not hold
+     *   (the refused attempt wrote nothing; an earlier request whose answer
+     *   was lost, or on S3 an earlier attempt of the same call, may already
+     *   have stored the bytes, and another writer may since have replaced them)
+     */
+    fsWriteJsonVersioned(path: string, obj: any, options?: {
+        ifVersion?: string | null;
+    }): Promise<string | null | undefined>;
     /**
      * Retrieve a server dashboard snapshot.
      *

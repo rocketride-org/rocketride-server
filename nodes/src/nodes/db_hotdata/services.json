@@ -112,17 +112,13 @@
 			"type": "boolean",
 			"title": "Allow destructive loads",
 			"description": "Permit load_data to use replace, update or delete modes, which overwrite or remove existing rows. Off by default: load_data is append/upsert only, so an agent cannot destroy data another pipeline step loaded.",
-			"default": false,
-			"param": true,
-			"tool": false
+			"default": false
 		},
 		"hotdata.allow_execute": {
 			"type": "boolean",
 			"title": "Allow direct query execution",
 			"description": "Permit trusted callers to submit raw read-only SQL.",
-			"default": false,
-			"param": true,
-			"tool": false
+			"default": false
 		},
 		"hotdata.job_timeout_secs": {
 			"type": "integer",

@@ -105,6 +105,25 @@ context (mirroring Python's `dap_result`), plus three fields:
   value), so you can list them instead of parsing the message; a server that
   predates the field sends only the message.
 
+A `TASK_AUTH_REQUIRED` refusal (a run whose nodes have no connection they may
+use) also carries `missing`, one `MissingCredential` per node (read it as
+`err.missing ?? []`), with `pipelineKey` naming the agent and `authUrl` the
+page where its connections are chosen. Each entry has `node`, `type`, `reason`
+and `scopes`. When the node's chosen connection does not allow what it needs,
+the entry also has `credentialId`, that connection's id, and `scopes` is what
+the connection is missing. `credentialId` is absent when the connection chosen
+for the node is not one the person can view (their credentials `list` does not
+show it, or the run is another person's). `scopes` is then everything the node
+needs, read from the pipeline. `text` is the node's sentence, as the refusal's
+message words it (absent from an older server). A per-call node's `scopes` can
+hold `/per-call`: a marker for any target its connection lists, never a name to
+allow (the credentials `allow` command refuses it). For a connection the person
+can view that lists no target, it is the whole of `scopes`: the connection must
+list a target, or another be chosen. `authUrl` is absent on a server with no
+public web address (`RR_APP_URL` unset), where a client opens its own connection
+settings instead; `pipelineKey` is absent when the refusal names no agent, and
+`authUrl` then opens the Agents page.
+
 ```typescript
 try {
 	await pipe.open();

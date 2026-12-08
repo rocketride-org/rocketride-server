@@ -63,7 +63,8 @@ import pytest
 
 from ai.account.models import AccountInfo
 from ai.egress.doors.targets import Target, TargetResolver
-from tests.ai.egress.doors.test_service import FakeAccount, FakeEngine, FakeIdentity, _control
+from ai.egress.identity import EngineRef, IdentityError
+from tests.ai.egress.doors.test_service import FakeAccount, FakeEngine, _control
 
 #: Four rows of about 50 MB each, by shape.
 _SHAPES = {
@@ -80,6 +81,15 @@ _MEMORY_CLASS = 'memory'
 _OWNER_CAP_WORDS = "pipeline's share"
 
 _SERVED = '4 rows'
+
+
+class _EngineByToken:
+    """Engines by token (``token-<engine>``), as TaskIdentity proves them; any other token is refused."""
+
+    async def engine_for(self, token: Optional[str], peer: Optional[str]) -> EngineRef:
+        if not token or not token.startswith('token-e'):
+            raise IdentityError(401, 'unknown_engine', 'The request does not come from an engine of this server')
+        return EngineRef(token[len('token-') :])
 
 
 class _OneDatabase(TargetResolver):
@@ -215,14 +225,16 @@ def _run(shape: str, bindings: List[Tuple[str, str]]) -> _Run:
         pytest.skip('Set RR_TEST_PG_DSN')
     from ai.egress.doors.database import DatabaseBackend
     from ai.egress.doors.memory import MEMORY
-    from ai.egress.doors.service import DoorsService
+    from ai.egress.doors.service import MAX_CONNECTIONS_PER_ENGINE, DoorsService
 
     n = len(bindings)
-    engines = {'e1': FakeEngine(), 'e2': FakeEngine()}
+    # Each caller holds a connection of its own, and the listener keeps at most MAX_CONNECTIONS_PER_ENGINE per engine
+    # (a further one closes the engine's oldest): the callers are spread over as many engines as that takes
+    engines = {f'e{k + 1}': FakeEngine() for k in range(-(-n // MAX_CONNECTIONS_PER_ENGINE))}
     callers = []
     for i, (org, owner) in enumerate(bindings):
         caller = AccountInfo(userId=f'u{i}', organization={'id': org, 'name': org, 'permissions': [], 'teams': []})
-        engine = 'e1' if i % 2 == 0 else 'e2'
+        engine = f'e{i % len(engines) + 1}'
         control = _control(
             control_id=f'=control/c{i}',
             key=f'=control/c{i}',
@@ -243,7 +255,7 @@ def _run(shape: str, bindings: List[Tuple[str, str]]) -> _Run:
         nonlocal service
         asyncio.set_event_loop(loop)
         service = DoorsService(
-            identity=FakeIdentity(),
+            identity=_EngineByToken(),
             engine_of=engines.get,
             account=FakeAccount(limits={}),
             resolver=_OneDatabase(dsn),
@@ -279,7 +291,7 @@ def _run(shape: str, bindings: List[Tuple[str, str]]) -> _Run:
     path = json.dumps(sys.path)
     children = []
     for engine, cid in callers:
-        token = 'token-1' if engine == 'e1' else 'token-2'
+        token = f'token-{engine}'
         children.append(
             subprocess.Popen(
                 [sys.executable, '-c', _CLIENT, str(port), token, cid, _SHAPES[shape], path, _CURSOR_TIMEOUT],
@@ -326,6 +338,9 @@ def _run(shape: str, bindings: List[Tuple[str, str]]) -> _Run:
     grew = _peak() - before
     sampling.set()
     sampler.join(5)
+    # Every handle closed, rolling back, before the loop stops: its database backends end with the test, not with the
+    # process, so a later test in the same process does not count them
+    asyncio.run_coroutine_threadsafe(service.aclose(), loop).result(60)
     loop.call_soon_threadsafe(loop.stop)
     thread.join(30)
     return _Run(

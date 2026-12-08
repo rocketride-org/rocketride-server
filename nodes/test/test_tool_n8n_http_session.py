@@ -115,6 +115,7 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
     assert len(_Session.built) == 1
     http = _Session.built[0]
     assert http.trust_env is False
+    assert glb.verify_tls is True
 
     # Two requests each trigger a webhook and list workflows; every call rides the one session
     for _ in range(2):
@@ -127,7 +128,7 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
             payload_mode='simple',
             sync_timeout=30,
             async_timeout=120,
-            verify_tls=True,
+            verify_tls=glb.verify_tls,  # the control's setting, never the call's
             read_only=True,
         )
         assert inst.trigger_workflow({'workflow': 'enrich'})['success'] is True
