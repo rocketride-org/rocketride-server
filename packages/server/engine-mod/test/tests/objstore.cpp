@@ -625,6 +625,7 @@ TEST_CASE(
         engine::store::Path path{"docs"};
         auto unreachable = (*deadEndpoint)->scanObjects(path, noObject);
         REQUIRE(unreachable);
+        INFO(unreachable.message());
         REQUIRE(unreachable.message().find("The S3 store could not be "
                                            "reached") != Text::npos);
         REQUIRE(unreachable.message().find("For a store behind a private CA") !=
@@ -1139,13 +1140,16 @@ TEST_CASE(
 
     // A refused HeadObject is an error that says something, and drops the
     // client (R333). A HEAD's answer carries no body, so the store names
-    // neither a code nor a reason in it: all the node can report is that
-    // the request failed, which is what the proxy's own refusal header used
-    // to turn into a sentence (#3844 deleted that reader)
+    // neither a code nor a reason in it: the status is all there is, and
+    // the node turns it into the sentence the proxy's own refusal header
+    // used to carry (#3844 deleted that reader). A refusal stays a refusal
     auto ccode = (*pipe)->checkChanged(entry);
     REQUIRE(ccode);
-    REQUIRE(ccode.code() == Ec::RequestFailed);
-    REQUIRE_FALSE(ccode.message().empty());
+    INFO(ccode.message());
+    REQUIRE(ccode.code() == Ec::NoPermissions);
+    REQUIRE(ccode.message().find("refused this request (HTTP 403)") !=
+            Text::npos);
+    REQUIRE(ccode.message().find("permissions on this bucket") != Text::npos);
 
     // The next call makes its client again; an object of the same size and
     // time is unchanged. Its time is the response's own: a second

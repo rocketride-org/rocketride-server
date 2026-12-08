@@ -333,8 +333,13 @@ void requireProvider(const std::vector<test::StandInRequest> &requests) {
         INFO(request.method << " " << request.target);
         REQUIRE(request.path.starts_with("/"));
         REQUIRE_FALSE(request.path.starts_with("/h/"));
-        REQUIRE(request.header("authorization")
-                    .starts_with(_ts("SharedKey ", Account, ":")));
+        // The scheme and the account, decided outside the macro: the
+        // string's own starts_with cannot take a Text without ambiguity,
+        // and the library's startsWith is what the rest of the engine uses
+        const Text scheme = _ts("SharedKey ", Account, ":");
+        const bool signedByAccount =
+            request.header("authorization").startsWith(scheme);
+        REQUIRE(signedByAccount);
         REQUIRE(request.has("x-ms-version"));
         // The label and the engine's token are the proxy's, and there is no
         // proxy: neither may reach a provider
@@ -563,6 +568,67 @@ TEST_CASE(
     REQUIRE_ERROR(open(_ts(first, "-----BEGIN CERTIFICATE-----\nBBBB\n")),
                   Ec::InvalidParam, "is damaged after its first certificate");
     REQUIRE(rig.provider.requests().empty());
+}
+
+TEST_CASE(
+    "azure: which roots this engine adds a connection's CA beside, and what "
+    "an engine with none does (D105, D106)") {
+    // THE STATE THIS ENGINE IS ACTUALLY IN, observed rather than assumed,
+    // with a REAL certificate so the roots choice is what decides: the text
+    // decodes, so a refusal can only be about the roots.
+    //
+    //  - roots found (the engine ships cacert.pem, or a POSIX system
+    //    bundle exists): the bundle is built and holds BOTH, the
+    //    connection's certificate last
+    //  - none, on Windows: the certificate is trusted ALONE rather than
+    //    the connection being refused (D106) - the system trust is a store
+    //    that cannot be read into a PEM, and this is what the SDK would
+    //    have done with the certificate anyway
+    //  - none, elsewhere: refused, because trusting it INSTEAD of the
+    //    usual roots is not what the connection asked for
+    const auto certificate = test::TlsStandIn::unrelatedRootPem();
+    REQUIRE(!certificate.empty());
+
+    file::Path roots;
+    const bool haveRoots = egress::engineRootsFile(roots);
+    // The path is turned into one type before the macro: a Path's gen() and
+    // a Text have more than one common type, so a ternary of the two is
+    // ambiguous
+    const Text where = haveRoots ? Text{roots.gen()} : Text{"none"};
+    INFO("engine roots: " << where);
+
+    auto bundle = egress::TrustBundle::make(certificate);
+
+    // The platform rule, each side asserted rather than skipped
+    const bool windows = ROCKETRIDE_PLAT_WIN != 0;
+    if (!haveRoots && !windows) {
+        REQUIRE(bundle.hasCcode());
+        INFO(bundle.ccode().message());
+        REQUIRE(bundle.ccode().message().find("no CA bundle of its own") !=
+                Text::npos);
+        return;
+    }
+
+    REQUIRE_NO_ERROR(bundle);
+    REQUIRE(bundle->path());
+    auto written = file::fetchString(bundle->path());
+    REQUIRE_NO_ERROR(written);
+
+    // The connection's certificate is in it, and last
+    REQUIRE(written->find(certificate) != Text::npos);
+    REQUIRE(written->find(certificate) + certificate.size() >=
+            written->size() - 1);
+
+    // WITH roots, the engine's own come first and the file is longer than
+    // the certificate; WITHOUT them it is the certificate alone
+    if (haveRoots) {
+        auto rootsText = file::fetchString(roots);
+        REQUIRE_NO_ERROR(rootsText);
+        REQUIRE(written->size() > certificate.size());
+        REQUIRE(written->find(certificate) > 0);
+    } else {
+        REQUIRE(written->size() <= certificate.size() + 1);
+    }
 }
 
 TEST_CASE(

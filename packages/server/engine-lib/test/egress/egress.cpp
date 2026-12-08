@@ -590,3 +590,80 @@ TEST_CASE("egress: no log line carries the token") {
         egress::uninstall();
     }
 }
+
+TEST_CASE("egress: which roots a connection's CA is trusted beside (D105)") {
+    // THE THREE STATES D105 RULES ON, each put in front of the choice as
+    // paths: no network, no container, no provider, and no dependency on
+    // what this machine happens to have in /etc. The files hold no
+    // certificate because the choice reads none - it answers which FILE
+    // the roots are read from, and the bundle reads it afterwards
+    const auto folder = testPath() / "egress-roots";
+    if (!file::exists(folder)) REQUIRE_NO_ERROR(file::mkdir(folder));
+
+    const auto engineFile = folder / "cacert.pem";
+    const auto firstSystem = folder / "system-first.crt";
+    const auto secondSystem = folder / "system-second.crt";
+    const std::vector<file::Path> systemFiles{firstSystem, secondSystem};
+
+    const auto clear = [&] {
+        for (const auto &path : {engineFile, firstSystem, secondSystem})
+            if (file::exists(path)) REQUIRE_NO_ERROR(file::remove(path));
+    };
+
+    SECTION("the engine ships a bundle: that file, even beside a system one") {
+        clear();
+        write(engineFile, "engine roots\n");
+        write(firstSystem, "system roots\n");
+
+        file::Path chosen;
+        REQUIRE(egress::chooseRootsFile(engineFile, systemFiles, chosen));
+        REQUIRE(chosen == engineFile);
+    }
+
+    SECTION("no engine bundle: the first system candidate that exists") {
+        clear();
+        write(secondSystem, "system roots\n");
+
+        // The SECOND candidate alone, so the answer cannot be "the first
+        // of the list" by accident
+        file::Path chosen;
+        REQUIRE(egress::chooseRootsFile(engineFile, systemFiles, chosen));
+        REQUIRE(chosen == secondSystem);
+
+        // Both: the order of the list decides, not the file system's
+        write(firstSystem, "system roots\n");
+        file::Path again;
+        REQUIRE(egress::chooseRootsFile(engineFile, systemFiles, again));
+        REQUIRE(again == firstSystem);
+    }
+
+    SECTION("no roots source at all: none, and the answer is left alone") {
+        clear();
+
+        // `chosen` keeps what the caller had, so a caller that reads it
+        // without looking at the answer cannot pick up a path by accident
+        file::Path chosen{"untouched"};
+        REQUIRE_FALSE(egress::chooseRootsFile(engineFile, systemFiles, chosen));
+        REQUIRE(chosen == file::Path{"untouched"});
+    }
+
+    SECTION("the candidates are the platform's own, and fixed") {
+        // The files a default libcurl build looks for, in that order. NOT
+        // from the environment: a trust decision must not be redirectable
+        // by one, so the list is the same with SSL_CERT_FILE set
+        const std::vector<file::Path> expected{
+            file::Path{"/etc/ssl/certs/ca-certificates.crt"},
+            file::Path{"/etc/pki/tls/certs/ca-bundle.crt"},
+            file::Path{"/etc/ssl/ca-bundle.pem"},
+            file::Path{"/etc/ssl/cert.pem"},
+        };
+        REQUIRE(egress::systemRootsCandidates() == expected);
+
+        const auto decoy = (folder / "decoy.pem").gen();
+        plat::setEnv("SSL_CERT_FILE", decoy);
+        plat::setEnv("CURL_CA_BUNDLE", decoy);
+        REQUIRE(egress::systemRootsCandidates() == expected);
+        plat::setEnv("SSL_CERT_FILE", "");
+        plat::setEnv("CURL_CA_BUNDLE", "");
+    }
+}

@@ -85,6 +85,11 @@ Text certificatesDecode(TextView text) noexcept {
     return {};
 }
 
+}  // namespace
+
+// THE ROOTS CHOICE IS NAMED IN THE HEADER, so the three states D105 rules
+// on can be tested from paths alone. Everything around it stays internal:
+// the anonymous namespace closes here and opens again below
 //-------------------------------------------------------------------------
 /// @details
 ///		WHICH ROOTS a connection's CA is added beside (D105, D106), as a
@@ -140,6 +145,22 @@ std::vector<file::Path> systemRootsCandidates() noexcept {
         file::Path{"/etc/ssl/cert.pem"},                     // Alpine, macOS
     };
 }
+
+//-------------------------------------------------------------------------
+/// @details
+///		This engine's own answer to the choice above, so one caller and
+///		one test ask the same question of the same two sources
+///	@param[out]	chosen
+///		The file to read the roots from; untouched when none is found
+///	@returns
+///		True when a roots FILE was found
+//-------------------------------------------------------------------------
+bool engineRootsFile(file::Path &chosen) noexcept {
+    return chooseRootsFile(crypto::commonCertPath(), systemRootsCandidates(),
+                           chosen);
+}
+
+namespace {
 
 //-------------------------------------------------------------------------
 // CONSTANTS: the same as ai.egress (client.py, label.py); a change to one
@@ -615,8 +636,7 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
     // reaches to one issuer, which is not what it asked for
     Text bundle;
     file::Path roots;
-    if (chooseRootsFile(crypto::commonCertPath(), systemRootsCandidates(),
-                        roots)) {
+    if (engineRootsFile(roots)) {
         auto text = file::fetchString(roots);
         if (!text)
             return APERR(Ec::InvalidParam,

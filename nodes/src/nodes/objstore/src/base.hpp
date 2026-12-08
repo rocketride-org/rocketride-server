@@ -317,8 +317,14 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
     // person can act on, so it is named with the connection's two fields
     // and no value. The proxy used to report this as its own
     // upstream_unreachable with a sentence of its own; there is no proxy
-    // now, so the store's silence is the whole of what is known
-    if (_cast<int>(e.GetResponseCode()) == 0) {
+    // now, so the store's silence is the whole of what is known.
+    //
+    // ANY status below the first real one says nothing came back: the SDK
+    // leaves REQUEST_NOT_MADE (-1) on an error it never sent, and a
+    // default-constructed one reads 0. Measured: a connection refused by a
+    // closed port arrives as -1, which read as a status of its own and
+    // gave the person "the store answered HTTP -1 with no response body"
+    if (_cast<int>(e.GetResponseCode()) < 100) {
         const Text detail = Text{e.GetMessage()};
         // The advice is chosen BEFORE the macro: a preprocessor directive
         // cannot sit inside a macro's argument list
@@ -359,11 +365,12 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
                                _cast<int>(e.GetResponseCode()),
                                "); check the connection's key and its "
                                "permissions on this bucket"));
-        if (_cast<int>(e.GetResponseCode()) != 0)
-            return APERRLL(ServiceObjectStore, Ec::RequestFailed, _location,
-                           _ts("The store answered HTTP ",
-                               _cast<int>(e.GetResponseCode()),
-                               " with no response body"));
+        // Every status that reaches here is a real one: a code below the
+        // first HTTP status returned above
+        return APERRLL(ServiceObjectStore, Ec::RequestFailed, _location,
+                       _ts("The store answered HTTP ",
+                           _cast<int>(e.GetResponseCode()),
+                           " with no response body"));
     }
 
     // See https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html

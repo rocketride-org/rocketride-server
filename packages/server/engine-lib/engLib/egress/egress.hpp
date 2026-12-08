@@ -220,7 +220,10 @@ ROCKETRIDE_CORE_API ErrorOr<json::Value> credentialFields(
 ///		Windows engine therefore trusts the engine's roots plus the
 ///		connection's certificate and not the store; hosted engines are
 ///		Linux, and the node documentation says so for the two types that
-///		take a CA
+///		take a CA. A Windows engine that ships NO roots file of its own
+///		trusts the connection's certificate ALONE rather than failing
+///		(D106) - there is no PEM to add it to, and that is what the SDK
+///		would have done with the certificate anyway
 //-------------------------------------------------------------------------
 class ROCKETRIDE_CORE_API TrustBundle {
 public:
@@ -249,6 +252,46 @@ public:
 private:
     file::Path m_path;
 };
+
+//-------------------------------------------------------------------------
+/// @details
+///		WHICH ROOTS a connection's CA is added beside (D105, D106). The
+///		engine's own bundle when it ships one; otherwise the platform's
+///		system bundle, which is the file the transport would have used by
+///		default. Where neither exists the answer is NONE and the CALLER
+///		decides what that means: on Windows the system trust is a store
+///		that cannot be read into a PEM, so a connection's CA is verified
+///		against alone there (D106); anywhere else that would narrow what
+///		the connection reaches to one issuer, which is not what it asked
+///		for, so it fails.
+///
+///		Named here, rather than kept inside the bundle, because the three
+///		states are a decision about PATHS: a test can put each one in
+///		front of it without a network, a container or a provider
+///	@param[in]	engineFile
+///		The engine's own bundle (crypto::commonCertPath())
+///	@param[in]	systemFiles
+///		The platform's candidates, in order of preference
+///	@param[out]	chosen
+///		The file to read the roots from; untouched when none is found
+///	@returns
+///		True when a roots FILE was found
+//-------------------------------------------------------------------------
+ROCKETRIDE_CORE_API bool chooseRootsFile(
+    const file::Path &engineFile, const std::vector<file::Path> &systemFiles,
+    file::Path &chosen) noexcept;
+
+/// The platform's own CA bundle candidates, in order: the files a default
+/// libcurl build looks for, which is what the transport would have trusted
+/// had the connection named no CA. Not read from the environment, because a
+/// trust decision must not be redirectable by one
+ROCKETRIDE_CORE_API std::vector<file::Path> systemRootsCandidates() noexcept;
+
+/// THIS ENGINE's roots: chooseRootsFile over the engine's own bundle and
+/// the platform's candidates. True when a file was found, and `chosen` is
+/// then the file the roots are read from. What TrustBundle::make asks, and
+/// what a caller asks to say which of D105's three states it is in
+ROCKETRIDE_CORE_API bool engineRootsFile(file::Path &chosen) noexcept;
 
 /// Whether a connection's fields say to verify the endpoint's certificate.
 /// ON unless the value is the boolean false or the text "false": a value
