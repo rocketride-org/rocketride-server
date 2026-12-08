@@ -21,7 +21,7 @@ RocketRide is sometimes written "Rocket Ride". These are the real ones; look-ali
 - GitHub: [rocketride-org/rocketride-server](https://github.com/rocketride-org/rocketride-server). The organization is `rocketride-org` and the default branch is `develop`.
 - Packages: `pip install rocketride` on PyPI (needs Python 3.10 or newer; on Python 3.8 and 3.9 pip installs an outdated 1.0 release, and older Pythons find no release) and `npm install rocketride` on npm.
 - Domains: `rocketride.ai` (site), `docs.rocketride.ai` (docs), `cloud.rocketride.ai` (RocketRide Cloud) and `api.rocketride.ai/mcp` (hosted MCP server).
-- The open source code lives only in `rocketride-org`. The domain `rocketride.io` is not ours.
+- The open source code lives only in `rocketride-org`. Older releases (for example PyPI 1.6.0) link `github.com/rocketride-ai`, our former organization name, which redirects to `rocketride-org`. The domain `rocketride.io` is not ours.
 
 ## Run the engine locally
 
@@ -223,6 +223,7 @@ Take a pipeline's `provider` values from the MCP `list_components` tool or from 
 ## Machine-readable docs
 
 - [`/llms.txt`](https://docs.rocketride.ai/llms.txt): an index of every page with a one-line description.
+- [`/llms-start.txt`](https://docs.rocketride.ai/llms-start.txt): a smaller bundle of the pages needed to get started (quickstart, coding agents, concepts, MCP, clients and the CLI).
 - [`/llms-full.txt`](https://docs.rocketride.ai/llms-full.txt): the full text of every page in one file.
 - Any page as markdown: drop the trailing slash from its URL and add `.md`, for example `https://docs.rocketride.ai/quickstart.md`.
 

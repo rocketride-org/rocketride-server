@@ -6,7 +6,7 @@ import path from 'node:path';
 import llms from '../../scripts/lib/llms.js';
 import spine from '../../scripts/lib/spine.js';
 
-const { buildIndex, SITE_URL } = llms;
+const { buildIndex, SITE_URL, START_IDS } = llms;
 const { allDocIds } = spine;
 
 describe('buildIndex', () => {
@@ -76,6 +76,15 @@ describe('buildIndex', () => {
 		assert.match(index, /pip install rocketride/);
 		assert.match(index, /rocketride\.io/);
 		assert.match(index, /llms-start\.txt/);
+	});
+
+	it('keeps every llms-start.txt id in the spine', () => {
+		// A renamed page would otherwise vanish from the bundle without notice.
+		// examples/agent-templates arrives with PR #3821; delete it from PENDING once that lands.
+		const PENDING = new Set(['examples/agent-templates']);
+		const ids = new Set(allDocIds());
+		const missing = START_IDS.filter((id) => !ids.has(id) && !PENDING.has(id));
+		assert.deepEqual(missing, []);
 	});
 
 	it('writes llms-start.txt with only the curated pages', async () => {

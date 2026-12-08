@@ -50,15 +50,16 @@ const SITE_IDENTITY = [
 const SITE_AGENTS = [
 	'For agents:',
 	'',
-	'- Every page has a Markdown copy at the same URL with `.md` added (for example ' +
-		'https://docs.rocketride.ai/quickstart.md). The links below already point at them.',
+	'- Any page as markdown: drop the trailing slash from its URL and add `.md`, for example ' +
+		'https://docs.rocketride.ai/quickstart.md. The home page is https://docs.rocketride.ai/index.md. ' +
+		'The links below already point at the copies.',
 	'- A smaller bundle of the pages needed to get started: https://docs.rocketride.ai/llms-start.txt. ' +
 		'Every page in one file: https://docs.rocketride.ai/llms-full.txt (large).',
 	'- Pricing for RocketRide Cloud: https://cloud.rocketride.ai/pricing.',
 ];
 // Pages in llms-start.txt: quickstart, coding agents, concepts, connect/MCP,
 // clients overview, the CLI and the agent templates. Ids missing from the
-// manifest are skipped.
+// manifest are skipped here; llms.test.mjs asserts each one exists in the spine.
 const START_IDS = [
 	'quickstart/coding-agents',
 	'quickstart',
@@ -343,4 +344,4 @@ async function buildIndex({ contentDir, staticDir, task }) {
 	if (task) task.output = `Indexed ${withCatalog.length} pages (${nodes.length} nodes)`;
 }
 
-module.exports = { buildIndex, SITE_URL };
+module.exports = { buildIndex, SITE_URL, START_IDS };
