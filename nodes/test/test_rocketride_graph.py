@@ -144,7 +144,14 @@ _STUB_NAMES = (
 # the same worker may already have imported the real ones; the graph package's
 # relative imports would reuse that copy, bound to the real rocketlib and schema.
 # They are hidden while the node loads and put back after it.
-_OWN_MODULE_PREFIXES = ('ai.common.graph', 'ai.common.door_scope_words', 'nodes.rocketride_graph')
+_OWN_MODULE_PREFIXES = (
+    'ai.common.graph',
+    'ai.common.door_scope_words',
+    'nodes.rocketride_graph',
+    # Loaded by _install_stubs against the stubs: put back like the rest, never left over a real copy
+    'ai.common.config_utils',
+    'ai.common.tool_args',
+)
 
 
 def _own_module(name: str) -> bool:
