@@ -1253,38 +1253,51 @@ TEST_CASE("store::Services::credentialTypes") {
         }
     }
 
-    SECTION("a call's custom services and the registered declarers of a type settle as one walk of them all") {
-        // Registered: the node the server carries (logical type fxmixb)
-        const auto key = R"js({ "type": "%s", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
-        const auto region = R"js({ "type": "%s", "properties": ["fxf.url", "fxf.region"] })js";
-        const auto block = [](const char *form, const char *type) {
-            return typedForm(form, type);
-        };
+    SECTION("a call's custom services keep the form the engine's own nodes declare for their type") {
+        // Registered: a node the engine carries (an installed server's C++
+        // node, or a folder of this release unpacked and walked)
+        const auto key = R"js({ "type": "%s", "label": "Fx Mix", "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js";
+        const auto region = R"js({ "type": "%s", "label": "Fx Mix", "properties": ["fxf.url", "fxf.region"] })js";
         const auto carried = writeFixture(
             "credential-forms-mixed",
-            {{"fx_mixb/services.json", formNode("fxmixb", "Fx Mix B", block(key, "fxmixed").c_str())}});
+            {{"fx_mixb/services.json", formNode("fxmixb", "Fx Mix B", typedForm(key, "fxmixed").c_str())}});
         loadFixture(carried);
         const auto registered = credentialTypes()["fxmixed"];
 
-        // Walked together with a node that sorts first (fxmixa), the type is this
-        const auto both = writeFixture(
-            "credential-forms-mixed-walk",
-            {{"fx_mwa/services.json", formNode("fxmwa", "Fx Mix A", block(region, "fxmixwalk").c_str())},
-             {"fx_mwb/services.json", formNode("fxmwb", "Fx Mix B", block(key, "fxmixwalk").c_str())}});
-        loadFixture(both);
-        const auto walked = credentialTypes()["fxmixwalk"];
-        REQUIRE(walked["properties"].size() == 3u);
-        CHECK(walked["properties"][1]["path"] == "region");
-
-        // The same node arriving as a custom service settles the same, in the same order
+        // A served node of the type with the same form, sorting first: the
+        // type is the registered one, and so is every node's schema of it,
+        // the registered node's included
         {
             auto scope = IServices::withCustomServices(
-                customList({customForm("fxmixa", "Fx Mix A", block(region, "fxmixed").c_str())}));
+                customList({customForm("fxmixa", "Fx Mix A", typedForm(key, "fxmixed").c_str())}));
             REQUIRE_NO_ERROR(scope);
-            CHECK(renamed(credentialTypes()["fxmixed"], "fxmixwalk") == walked);
+            CHECK(credentialTypes()["fxmixed"] == registered);
+            for (const auto *service : {"fxmixa", "fxmixb"}) {
+                INFO(service);
+                auto def = IServices::getServiceDefinition((Text) service);
+                REQUIRE(def);
+                auto carriedForm = (*def)->serviceSchema["credentials"];
+                carriedForm.removeMember("scopes");
+                CHECK(carriedForm == registered);
+            }
         }
 
-        // The call's settlement is the call's alone
+        // One that adds a field the registered node does not declare would
+        // leave that node's schema behind: refused, naming the field
+        auto added = IServices::withCustomServices(
+            customList({customForm("fxmixa", "Fx Mix A", typedForm(region, "fxmixed").c_str())}));
+        REQUIRE_FALSE(added);
+        CHECK(refusal(added.ccode()).contains("would take the field \"region\""));
+        CHECK(refusal(added.ccode()).contains("fxmixa"));
+
+        // So is one with another label
+        auto relabelled = IServices::withCustomServices(customList({customForm(
+            "fxmixa", "Fx Mix A",
+            R"js({ "type": "fxmixed", "label": "Other", "properties": ["fxf.url"] })js")}));
+        REQUIRE_FALSE(relabelled);
+        CHECK(refusal(relabelled.ccode()).contains("another label"));
+
+        // The registered type is as it was
         CHECK(credentialTypes()["fxmixed"] == registered);
     }
 
@@ -1402,6 +1415,81 @@ TEST_CASE("store::Services::credentialTypes") {
         const auto rel = credentialTypes()["fxrel"];
         REQUIRE(rel["properties"].size() == 3u);
         CHECK(rel["properties"][1]["secret"] == true);
+    }
+
+    SECTION("an index that cannot be read, or is not shaped as one, loads no unpacked folder and the start goes on") {
+        // Each holds one folder the node store unpacked, whose digest a good
+        // index would name; none of these indexes names it
+        const char *indexes[] = {
+            "[]", "5", "\"text\"", "", "{\"nodes\": {\"fx_ix\": {\"sha",
+            R"js({ "nodes": [] })js", R"js({ "nodes": "x" })js", R"js({ "other": {} })js",
+            R"js({ "nodes": { "fx_ix": "aaaa" } })js", R"js({ "nodes": { "fx_ix": 5 } })js",
+            R"js({ "nodes": { "fx_ix": ["aaaa"] } })js", R"js({ "nodes": { "fx_ix": { "sha256": 5 } } })js",
+            R"js({ "nodes": { "fx_ix": { "sha256": ["aaaa"] } } })js"};
+        int at = 0;
+        for (const auto *index : indexes) {
+            INFO(index);
+            const auto node = _ts("fxix", at);
+            const auto root = writeFixture(
+                _ts("credential-forms-index-", at++).c_str(),
+                {{"index.json", index},
+                 {"fx_ix/services.json",
+                  formNode(node.c_str(), "Fx Ix", R"js({ "type": "fxixtype", "properties": ["fxf.url"] })js")},
+                 {"fx_ix/.rrnode.sha256", "aaaa"}});
+            REQUIRE_NO_ERROR(IServices::loadServices(root, (Text) "*"));
+            CHECK_FALSE(IServices::getServiceDefinition((Text) node));
+        }
+
+        // A marker that is a folder, not a file: not this release's, not loaded
+        const auto folder = writeFixture(
+            "credential-forms-index-marker-dir",
+            {{"index.json", R"js({ "nodes": { "fx_ixd": { "sha256": "aaaa" } } })js"},
+             {"fx_ixd/services.json",
+              formNode("fxixdir", "Fx Ix Dir", R"js({ "type": "fxixtype", "properties": ["fxf.url"] })js")},
+             {"fx_ixd/.rrnode.sha256/inside.txt", "aaaa"}});
+        REQUIRE_NO_ERROR(IServices::loadServices(folder, (Text) "*"));
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxixdir"));
+    }
+
+    SECTION("a leftover shared types file is ignored by its name, even truncated or in an older format") {
+        const char *leftovers[] = {R"js({ "credentials": { "x": )js", R"js({ "fields": { "x": {} } })js", ""};
+        int at = 0;
+        for (const auto *leftover : leftovers) {
+            INFO(leftover);
+            const auto node = _ts("fxleftover", at);
+            const auto root = writeFixture(
+                _ts("credential-forms-leftover-", at++).c_str(),
+                {{"core/services.credentials.json", leftover},
+                 {"fx_lo/services.json",
+                  formNode(node.c_str(), "Fx Lo", R"js({ "type": "fxlotype", "properties": ["fxf.url"] })js")}});
+            loadFixture(root);
+            CHECK(IServices::getServiceDefinition((Text) node));
+        }
+    }
+
+    SECTION("a property definition that is not an object is refused, naming it, never read") {
+        // In a form, through a walk: the walk is refused, the engine does not stop
+        const auto root = writeFixture(
+            "credential-forms-not-object",
+            {{"fx_no/services.json",
+              R"js({ "protocol": "fxnotobject://", "title": "Fx No", "properties": [],
+                   "propertyDefinitions": { "fxn.k": 5 },
+                   "credentials": { "type": "fxnotobject", "properties": ["fxn.k"] } })js"}});
+        REQUIRE_ERROR(IServices::loadServices(root, (Text) "*"), Ec::InvalidParam,
+                      "The property definition fxn.k is not an object");
+        CHECK_FALSE(IServices::getServiceDefinition((Text) "fxnotobject"));
+
+        // In a service's own properties, by name and as a base
+        for (const auto *properties : {R"js(["fxn.k"])js", R"js([{ "base": "fxn.k" }])js"}) {
+            INFO(properties);
+            for (const auto *definition : {R"js({ "fxn.k": 5 })js", R"js({ "fxn.k": "text" })js",
+                                           R"js({ "fxn.k": [1] })js"}) {
+                INFO(definition);
+                REQUIRE_ERROR(resolveFixture(fixture(json::parse(definition).value(),
+                                                     json::parse(properties).value())),
+                              Ec::InvalidParam, "is not an object");
+            }
+        }
     }
 
     SECTION("a folder unpacked from another release never sets the form a call settles for its type") {

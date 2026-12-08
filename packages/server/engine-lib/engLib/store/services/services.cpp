@@ -62,13 +62,6 @@ static constexpr size_t MaxDepth = 64;
 
 //-------------------------------------------------------------------------
 /// @details
-///		The longest a credential type's rule pattern may be, in
-///		characters. std::regex compiles a pattern recursively, so its
-///		length (with MaxDepth on its groups) bounds that recursion
-//-------------------------------------------------------------------------
-
-//-------------------------------------------------------------------------
-/// @details
 ///		The JSON values one more copy of this value adds
 //-------------------------------------------------------------------------
 static size_t weigh(const json::Value &value) noexcept {
@@ -336,7 +329,7 @@ static Text checkCredentialsBlock(const json::Value &block) {
     if (auto wrong = checkWhen(block)) return wrong;
     // What the node needs of its database ("pgvector"), which its connection's
     // Test checks: a list of known needs, each once, whether the block
-    // references a shared type or declares its own. Whether the type can
+    // references a type or declares its form. Whether the type can
     // meet one is the server's check (task_credentials._read_needs)
     if (block.isMember("needs")) {
         const auto &needs = block["needs"];
@@ -455,6 +448,36 @@ static Error mergeForm(json::Value &into, const json::Value &form,
     }
     if (!into.isMember("description") && form.isMember("description"))
         into["description"] = form["description"];
+    return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		What a merged form adds to the form it started from, in words: a
+///		field the first does not have, its label, its description or its
+///		"oneOf" groups; empty when it adds nothing. The fields are compared
+///		by path, in any order (mergeForm refuses a field defined twice
+///		differently, so a merge only ever adds)
+///	@param[in] before
+///		The form
+///	@param[in] after
+///		The form merged from it
+//-------------------------------------------------------------------------
+static Text formChange(const json::Value &before, const json::Value &after) {
+    const auto keyOf = [](const json::Value &field) {
+        const auto path = field.lookup<Text>("path");
+        return path.empty() ? field.lookup<Text>("name") : path;
+    };
+    for (const auto &field : after["properties"]) {
+        bool held = false;
+        for (const auto &have : before["properties"])
+            if (keyOf(have) == keyOf(field) && have == field) held = true;
+        if (!held) return _ts("the field \"", keyOf(field), "\"");
+    }
+    if (!(before["label"] == after["label"])) return "another label";
+    if (!(before["description"] == after["description"]))
+        return "another description";
+    if (!(before["oneOf"] == after["oneOf"])) return "other oneOf groups";
     return {};
 }
 
@@ -608,22 +631,19 @@ static Error mergeForm(json::Value &into, const json::Value &form,
 //	-----------------------------------
 //	A property definition file does not define a service itself (it names
 //	no protocol); it contributes propertyDefinitions available to every
-//	service. One such file, core/services.credentials.json, may also hold
-//	shared credential types; every node now declares its own form, so the
-//	file is gone, and the engine reads it only if it is present:
+//	service:
 //
 //		{
 //			"propertyDefinitions": {
 //				"aws.bucket": {...}
-//			},
-//			"credentials": {
-//				"openai": {...a credential type...}
 //			}
 //		}
 //
-//	Those two are its only members: any other is a load error naming the
-//	file. "credentials" is accepted only from core/services.credentials.json
-//	under the nodes directory; another file that declares it is refused.
+//	That is its only member: any other ("credentials" included) is a load
+//	error naming the file. core/services.credentials.json, which held the
+//	shared credential types before every node declared its own form, is
+//	ignored by its name, unread, when an install upgraded in place still
+//	has it.
 //
 //	Credential types
 //	-----------------------------------
@@ -786,8 +806,9 @@ static Error mergeForm(json::Value &into, const json::Value &form,
 //	definition is refused - and is seen only by the lookups of that call
 //	(IServices::withCustomServices). Nothing is registered for it: no
 //	factory, no url mapper. Its logical type may not be a registered one
-//	nor be listed twice, a credential type it declares may not be a
-//	registered one nor be declared twice in the call, its icon must be
+//	nor be listed twice, the forms it declares settle with the registered
+//	ones of their type (settleCallTypes) and may not change a type the
+//	engine's own nodes declare, its icon must be
 //	inline (a data: URL), a property that contains itself is refused,
 //	its JSON and its property expansion nest at most MaxDepth deep, and
 //	its expansion is bounded
@@ -904,15 +925,33 @@ static constexpr const char *NodeIndexFile = "index.json";
 //-------------------------------------------------------------------------
 bool IServices::isThisRelease(Scan &scan, const Text &folder) {
     if (!scan.digests) {
+        // Read once per walk, every value's shape checked before it is read
+        // (reading a member of anything but an object throws): an index
+        // that cannot be read, or is not {nodes: {<name>: {sha256}}}, names
+        // no folder, so none is loaded, and the log says so once
         scan.digests.emplace();
-        if (auto text = file::fetch<TextChr>(scan.root / NodeIndexFile)) {
-            if (auto index = json::parse(*text)) {
-                const auto &nodes = (*index)["nodes"];
-                if (nodes.isObject())
-                    for (const auto &name : nodes.getMemberNames())
-                        if (nodes[name]["sha256"].isString())
-                            (*scan.digests)[Text{name}] =
-                                Text{nodes[name]["sha256"].asString()};
+        const auto indexPath = scan.root / NodeIndexFile;
+        const auto unusable = [&](const char *why) {
+            LOG(Always, "The node index", indexPath, why,
+                "- no node folder the node store unpacked is loaded");
+        };
+        auto text = file::fetch<TextChr>(indexPath);
+        if (!text)
+            unusable("could not be read");
+        else if (auto index = json::parse(*text); !index)
+            unusable("is not JSON");
+        else if (const json::Value &root = *index;
+                 !root.isObject() || !root.isMember("nodes") ||
+                 !root["nodes"].isObject())
+            unusable("holds no \"nodes\" object");
+        else {
+            const json::Value &nodes = root["nodes"];
+            for (const auto &name : nodes.getMemberNames()) {
+                const json::Value &entry = nodes[name];
+                if (entry.isObject() && entry.isMember("sha256") &&
+                    entry["sha256"].isString())
+                    (*scan.digests)[Text{name}] =
+                        Text{entry["sha256"].asString()};
             }
         }
     }
@@ -931,9 +970,8 @@ bool IServices::isThisRelease(Scan &scan, const Text &folder) {
 ///		space. "propertyDefinitions" is its only member; anything else
 ///		refuses the file, so nothing it holds is ever silently ignored. A
 ///		credential type is the form the nodes that use it declare: the
-///		file that held the shared types (SharedCredentialsFile, under the
-///		walk's root), which an install upgraded in place may still hold,
-///		is ignored whole and named in the log
+///		file that held the shared types (SharedCredentialsFile) never gets
+///		here, scanServices ignores it by its name
 ///	@param[in] definition
 ///		The full parsed json definition
 ///	@param[in] definitionPath
@@ -943,13 +981,6 @@ bool IServices::isThisRelease(Scan &scan, const Text &folder) {
 //-------------------------------------------------------------------------
 Error IServices::readSharedFile(const json::Value &definition,
                                 const Path &definitionPath, Scan &scan) {
-    if (definitionPath ==
-        scan.root / SharedCredentialsDir / SharedCredentialsFile) {
-        LOG(Always, "The credential types file", definitionPath,
-            "is ignored: a credential type is the form its nodes declare");
-        return {};
-    }
-
     for (const auto &member : definition.getMemberNames())
         if (member != "propertyDefinitions")
             return APERR(Ec::InvalidJson, "Unknown member", member,
@@ -990,6 +1021,13 @@ ErrorOr<json::Value> IServices::lookupField(ServiceContext &context,
         // If both the private and the global fields found
         // then merge them - the private (local) definition wins
         if (globalField != m_fields.end()) {
+            // Laid one over the other only as objects: merging into or from
+            // anything else throws
+            if (!globalField->second.isObject() ||
+                !privateField->second.isObject())
+                return APERR(Ec::InvalidParam, "The property definition",
+                             fieldId, "is not an object, in",
+                             context.def.definitionPath);
             auto mergedField = globalField->second;
             mergedField.merge(privateField->second);
             return mergedField;
@@ -1445,6 +1483,8 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
         if (auto ccode = charge(context, weigh(*resolved))) return ccode;
 
         field = *resolved;
+        if (!field.isObject()) return APERR(Ec::InvalidParam, "The property definition", originalId,
+                         "is not an object, in", context.def.definitionPath);
     }
     // Neither a name nor an object: refused, never read (isMember throws on
     // a number, a boolean or a list)
@@ -1463,6 +1503,8 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
         if (auto ccode = charge(context, weigh(*resolved))) return ccode;
 
         field = *resolved;
+        if (!field.isObject()) return APERR(Ec::InvalidParam, "The property definition", originalId,
+                         "is not an object, in", context.def.definitionPath);
 
         // Overlay the overrides (everything but "base") on top - the
         // overrides win over the referenced definition
@@ -1499,6 +1541,8 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
         if (auto ccode = charge(context, weigh(*resolved))) return ccode;
 
         auto base = *resolved;
+        if (!base.isObject()) return APERR(Ec::InvalidParam, "The property definition", aliasId,
+                         "is not an object, in", context.def.definitionPath);
 
         auto overrides = field;
         overrides.removeMember("base");
@@ -2050,8 +2094,8 @@ static Error checkShape(const json::Value &info, const iText &protocol) {
     if (info.isMember("tile") && !isStrings(info["tile"]))
         return refuse("tile", "a list of strings");
 
-    // A node's credential is one object that references a shared type or
-    // declares one of its own
+    // A node's credential is one object that references a type or declares
+    // its form
     if (info.isMember("credentials"))
         if (auto wrong = checkCredentialsBlock(info["credentials"]))
             return APERR(Ec::InvalidParam, "The credentials block of", protocol,
@@ -2584,6 +2628,27 @@ ErrorOr<IServices::CredentialTypes> IServices::settleCallTypes(
             type.forms[logicalType] = form;
             givers.push_back(who);
         }
+
+        // A type the engine's own nodes declare keeps the form they declare:
+        // their schemas were built with it at the start and are not rebuilt
+        // for a call, and every node of one type declares the same form. A
+        // call whose services would change it is refused, naming the change
+        if (const auto registered = m_credentialTypes.find(name);
+            registered != m_credentialTypes.end()) {
+            if (const auto change =
+                    formChange(registered->second.schema, type.schema);
+                !change.empty()) {
+                std::vector<Text> services;
+                for (const auto &[logicalType, form] : own)
+                    services.push_back(_ts(logicalType));
+                return APERR(Ec::InvalidParam, "The credential type", name,
+                             "would take", change, "from",
+                             joinNames(services),
+                             "which the nodes the engine carries do not "
+                             "declare - every node of a type declares the "
+                             "same form");
+            }
+        }
         settled[name] = _mv(type);
     }
     return settled;
@@ -2713,8 +2778,8 @@ Error IServices::settleCredentialTypes(Scan &scan) {
 //-------------------------------------------------------------------------
 /// @details
 ///		Walks one directory of service definitions, recursively, into
-///		scan: a property definition file's property definitions and
-///		credential types (readSharedFile), and every service definition,
+///		scan: a property definition file's property definitions
+///		(readSharedFile), and every service definition,
 ///		parsed and refused if still in the old format. Nothing is
 ///		registered here
 ///	@param[in] path
@@ -2767,6 +2832,17 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
         // Get the path
         const auto definitionPath = path / entry->first;
 
+        // The file that held the shared credential types, which an install
+        // upgraded in place may still have: ignored by its name, before
+        // anything reads it, so neither a truncated copy nor one in an older
+        // format can refuse the start
+        if (iText{_ts(definitionPath)} ==
+            iText{_ts(scan.root / SharedCredentialsDir / SharedCredentialsFile)}) {
+            LOG(Always, "The credential types file", definitionPath,
+                "is ignored: a credential type is the form its nodes declare");
+            continue;
+        }
+
         LOG(Services, "Loading", definitionPath);
 
         // Get the service info
@@ -2779,9 +2855,8 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
             return APERR(Ec::InvalidJson, serviceJson.ccode().message(), " in",
                          definitionPath);
 
-        // A file with no protocol defines global property definitions and
-        // shared credential types - refused if still in the old format, or
-        // if it holds anything else
+        // A file with no protocol defines global property definitions -
+        // refused if still in the old format, or if it holds anything else
         if (!serviceJson->lookup<iText>("protocol")) {
             if (auto ccode = requireNewFormat(*serviceJson, definitionPath))
                 return ccode;

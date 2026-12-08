@@ -232,9 +232,9 @@ public:
     ///		Walks one directory of service definitions: every
     ///		services.*json under it (recursively) is parsed and refused
     ///		if still in the old format. Once the walk is done the
-    ///		credential types are settled (the shared ones resolved, a
-    ///		redeclared type or a reference to an undeclared one
-    ///		refused) and only then is anything
+    ///		credential types are settled (every node's form of a type
+    ///		merged, a field two define differently or a reference to an
+    ///		undeclared type refused) and only then is anything
     ///		registered, so a refused directory registers nothing.
     ///		init() runs it over the nodes tree; public so a fixture
     ///		directory can be loaded in a test
