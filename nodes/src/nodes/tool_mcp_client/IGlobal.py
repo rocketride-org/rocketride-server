@@ -62,7 +62,7 @@ from rocketlib import IGlobalBase, warning
 
 from .mcp_stdio_client import McpStdioClient, McpToolDef
 from .mcp_sse_client import McpSseClient
-from .mcp_streamable_http_client import McpStreamableHttpClient
+from .mcp_streamable_http_client import McpStreamableHttpClient, set_header
 
 #: One request's MCP session, started (or rejoined) when first asked for
 Session = Callable[[], Any]
@@ -96,14 +96,14 @@ class ToolUnavailableError(Exception):
 
 
 def _headers(cfg, bearer: str) -> Optional[Dict[str, str]]:
-    """The HTTP headers of the active transport branch, with the bearer token applied."""
+    """The HTTP headers of the active transport branch, the bearer token in place of any configured Authorization."""
     raw = cfg.get('headers') or None
     if raw is not None and not (hasattr(raw, 'get') and hasattr(raw, 'items')):
         raise Exception('mcp_client headers must be a dictionary of strings')
     headers = {str(k): str(v) for k, v in raw.items()} if raw else None
     if bearer:
         headers = dict(headers or {})
-        headers['Authorization'] = f'Bearer {bearer}'
+        set_header(headers, 'Authorization', f'Bearer {bearer}')
     return headers
 
 

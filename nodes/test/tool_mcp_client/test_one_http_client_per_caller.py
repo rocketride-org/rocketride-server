@@ -37,8 +37,11 @@ import json
 import queue
 import ssl
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+
+import pytest
 
 #: A tool result holding a character other line splitters break on: the SSE answer must arrive whole
 _TEXT = 'line one line two'
@@ -208,6 +211,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _record(self):
         carried = {name: self.headers.get(name) for name in (*_PRIVATE, 'Cookie')}
         self.server.seen.append((self.command, self.path, carried))
+        self.server.raw.append((self.command, self.path, self.headers))
 
     def _reply(self, status, body=b'', headers=()):
         self.send_response(status)
@@ -257,7 +261,7 @@ class _Server(ThreadingHTTPServer):
 
     def __init__(self):
         super().__init__(('127.0.0.1', 0), _Handler)
-        self.seen, self.redirects, self.stream = [], {}, queue.Queue()
+        self.seen, self.raw, self.redirects, self.stream = [], [], {}, queue.Queue()
         self.base = f'http://127.0.0.1:{self.server_address[1]}'
 
     def handle_error(self, request, client_address):
@@ -366,3 +370,108 @@ def test_the_sse_reader_streams_on_the_real_client():
     # The stream was opened once, through send(stream=True), and stop() ended its reader
     assert [path for method, path, _c in server.seen if method == 'GET'] == ['/sse']
     assert len(readers) == 1 and not readers[0].is_alive()
+
+
+def _start_both_transports(server, headers):
+    """Start (and end) a streamable session and a legacy SSE session on ``server`` with ``headers``, as the node does."""
+    import importlib
+
+    iglobal = importlib.import_module('nodes.tool_mcp_client.IGlobal')
+    streamable = importlib.import_module('nodes.tool_mcp_client.mcp_streamable_http_client')
+    sse = importlib.import_module('nodes.tool_mcp_client.mcp_sse_client')
+
+    def thread(target, name, daemon):
+        reader = threading.Thread(target=target, name=name, daemon=daemon)
+        reader.start()
+        return reader
+
+    http = iglobal._open_http(server.base + '/mcp', headers)
+    try:
+        # Streamable: initialize, the initialized notification, a tools/list
+        client = streamable.McpStreamableHttpClient(endpoint=server.base + '/mcp', http_client=http, headers=headers)
+        client.start()
+        client.list_tools()
+
+        # Legacy SSE: the stream, then its initialize and notification as POSTs
+        stream = sse.McpSseClient(
+            process=SimpleNamespace(thread=thread),
+            sse_endpoint=server.base + '/sse',
+            http_client=http,
+            headers=headers,
+            timeout_s=5,
+        )
+        stream.start()
+        stream.stop()
+    finally:
+        http.close()
+
+
+def test_a_latin1_header_value_goes_out_as_urllib_sent_it():
+    """A configured value outside ASCII but inside Latin-1 is sent on every request of both transports."""
+    with _servers(1) as (server,):
+        _start_both_transports(server, {'X-User': 'Jörg'})
+    assert [(method, path.split('?')[0], headers.get_all('X-User')) for method, path, headers in server.raw] == [
+        ('POST', '/mcp', ['Jörg']),
+        ('POST', '/mcp', ['Jörg']),
+        ('POST', '/mcp', ['Jörg']),
+        ('GET', '/sse', ['Jörg']),
+        ('POST', '/messages', ['Jörg']),
+        ('POST', '/messages', ['Jörg']),
+    ]
+
+
+def test_the_nodes_own_headers_replace_configured_ones_whatever_their_case():
+    """The bearer token, the content type and a default each go out once, in place of a configured one of any case."""
+    import importlib
+
+    iglobal = importlib.import_module('nodes.tool_mcp_client.IGlobal')
+    configured = {'authorization': 'Bearer old', 'content-type': 'text/plain', 'user-agent': 'configured/1'}
+    headers = iglobal._headers(_Config(headers=configured), 'new')
+    with _servers(1) as (server,):
+        _start_both_transports(server, headers)
+
+    # Every request: the node's token only, one user agent (the configured one), one content type (a POST's JSON)
+    assert len(server.raw) == 6
+    for method, _path, sent in server.raw:
+        assert sent.get_all('Authorization') == ['Bearer new']
+        assert sent.get_all('User-Agent') == ['configured/1']
+        assert sent.get_all('Content-Type') == (['application/json'] if method == 'POST' else ['text/plain'])
+
+
+def test_a_refused_message_post_quotes_only_the_start_of_its_body():
+    """A startup POST refused with a large error page raises an error naming the status and URL, not the whole page."""
+    import importlib
+
+    sse = importlib.import_module('nodes.tool_mcp_client.mcp_sse_client')
+    page = b'<html>' + b'x' * (5 << 20)
+    http = SimpleNamespace(post=lambda url, **kwargs: SimpleNamespace(status_code=502, content=page))
+    client = sse.McpSseClient(process=None, sse_endpoint='https://mcp.example.com/sse', http_client=http)
+    client._endpoint_url = 'https://mcp.example.com/messages?session=1'
+    with pytest.raises(RuntimeError) as raised:
+        client._post_json({'jsonrpc': '2.0', 'method': 'notifications/initialized'})
+    message = str(raised.value)
+    assert 'POST https://mcp.example.com/messages?session=1 failed status=502' in message
+    assert "body=b'<html>xxx" in message and len(message) < 400
+
+
+def test_a_long_line_in_small_chunks_is_read_whole_in_linear_time():
+    """An 8 MiB SSE line in 1 KiB chunks comes back whole, split on LF only, with the unterminated tail last."""
+    import importlib
+
+    streamable = importlib.import_module('nodes.tool_mcp_client.mcp_streamable_http_client')
+
+    # One long data line holding bytes other splitters break on (CR, U+2028), a blank line, a tail with no LF
+    line = b'data: "' + b'a\rb\xe2\x80\xa8cd' * (1 << 20) + b'"\n'
+    body = line + b'\n' + b'tail'
+    chunks = [body[at : at + 1024] for at in range(0, len(body), 1024)]
+    lines = streamable.ResponseLines(SimpleNamespace(iter_bytes=lambda: iter(chunks)))
+
+    started = time.perf_counter()
+    read = []
+    while raw := lines.readline():
+        read.append(raw)
+    elapsed = time.perf_counter() - started
+
+    assert read == [line, b'\n', b'tail']
+    # Linear work takes well under a second; copying and searching the growing line again per chunk takes many
+    assert elapsed < 2.0, f'{elapsed:.1f}s to read an 8 MiB line'

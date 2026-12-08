@@ -60,11 +60,11 @@ if TYPE_CHECKING:
 
 try:
     from .mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
-    from .mcp_streamable_http_client import ResponseLines
+    from .mcp_streamable_http_client import ERROR_BODY_LIMIT, ResponseLines, set_header, wire_headers
     from .mcp_tools_list import fetch_all_tool_entries
 except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
     from mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
-    from mcp_streamable_http_client import ResponseLines
+    from mcp_streamable_http_client import ERROR_BODY_LIMIT, ResponseLines, set_header, wire_headers
     from mcp_tools_list import fetch_all_tool_entries
 
 
@@ -109,10 +109,10 @@ class McpSseClient:
         self._protocol_version = protocol_version
         self._client_info = {'name': client_name, 'version': client_version}
 
-        self._headers = {str(k): str(v) for k, v in (headers or {}).items()}
-        # Recommended by SSE servers; harmless if already set.
-        self._headers.setdefault('Accept', 'text/event-stream')
-        self._headers.setdefault('User-Agent', f'{client_name}/{client_version}')
+        # Accept is recommended by SSE servers; a configured one is kept.
+        self._headers = wire_headers(
+            headers, {'Accept': 'text/event-stream', 'User-Agent': f'{client_name}/{client_version}'}
+        )
 
         self._reader_thread: threading.Thread | None = None  # noqa: TID251 - annotation only; started by self._process.thread
         self._stop = threading.Event()
@@ -222,11 +222,13 @@ class McpSseClient:
             raise RuntimeError('MCP SSE client not started (missing endpoint_url)')
         data = json.dumps(msg, ensure_ascii=False).encode('utf-8')
         headers = dict(self._headers)
-        headers['Content-Type'] = 'application/json'
+        set_header(headers, 'Content-Type', 'application/json')
         resp = self._http.post(self._endpoint_url, content=data, headers=headers, timeout=self._timeout_s)
         # The MCP SSE transport uses 202 Accepted; accept any 2xx.
         if not 200 <= resp.status_code < 300:
-            raise RuntimeError(f'POST {self._endpoint_url} failed status={resp.status_code} body={resp.content!r}')
+            # The error is logged at startup: it quotes the start of the body, never a whole error page
+            body = resp.content[:ERROR_BODY_LIMIT]
+            raise RuntimeError(f'POST {self._endpoint_url} failed status={resp.status_code} body={body!r}')
 
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
         deadline = time.time() + self._timeout_s
