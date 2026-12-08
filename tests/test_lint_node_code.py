@@ -490,6 +490,209 @@ def test_a_redirect_following_client_that_takes_its_headers_off_is_not_reported(
     assert rules(node) == []
 
 
+def test_two_classes_of_the_same_name_in_one_file_are_told_apart(tmp_path):
+    """``Client`` means whichever ``Client`` is bound where the call is written, not either one.
+
+    A file that imports httpx's ``Client`` in one function and the storage SDK's in another binds
+    the same word to two classes. Reading the file's imports as one set makes the SDK's client
+    answer for httpx's rules, which it does not take, and the node cannot satisfy the lint at all.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                def over_http(key):
+                    from httpx import Client
+
+                    from ai.common.utils import no_cookies
+
+                    return Client(trust_env=False, cookies=no_cookies())
+
+                def over_the_sdk(project):
+                    from google.cloud.storage import Client
+
+                    return Client(project=project)
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_session_of_another_library_is_not_a_requests_session(tmp_path):
+    """``Session`` bound to boto3's is boto3's, in a file that uses ``requests`` as well."""
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import requests
+
+                from ai.common.utils import no_cookie_session
+
+                def http():
+                    return no_cookie_session()
+
+                def aws():
+                    from boto3 import Session
+
+                    return Session(region_name='eu-central-1')
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+def test_a_client_behind_an_alias_is_read_through_it(tmp_path):
+    """An alias is a name for the same class: both forms of it take the same two rules.
+
+    ``from httpx import Client as HC`` and ``import httpx as h`` both build the client this rule
+    exists for, and a rule that matches the spelling rather than what it is bound to is satisfied
+    by renaming the import.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'named.py': """
+                from httpx import AsyncClient as HC
+
+                def build():
+                    return HC()
+            """,
+            'module.py': """
+                import httpx as h
+
+                def build():
+                    return h.Client()
+            """,
+        },
+    )
+    assert rules(node) == ['http-client', 'http-client', 'http-client', 'http-client']
+
+
+def test_a_cookie_store_that_keeps_everything_is_not_a_store_that_refuses(tmp_path):
+    """A jar built with no policy keeps what it is given: naming the class is not the promise.
+
+    ``CookieJar()`` takes the library's default policy, whose ``allowed_domains`` is unset, which
+    admits every domain. Only the refusing policy -- or the shared helper that holds it -- answers
+    the rule, so the jar must be read for its policy and not for its name.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'bare.py': """
+                import httpx
+
+                from http.cookiejar import CookieJar
+
+                def build():
+                    return httpx.Client(trust_env=False, cookies=CookieJar())
+            """,
+            'unset.py': """
+                import httpx
+
+                from http.cookiejar import CookieJar, DefaultCookiePolicy
+
+                def build():
+                    return httpx.Client(trust_env=False, cookies=CookieJar(policy=DefaultCookiePolicy()))
+            """,
+            'spelled_out.py': """
+                import httpx
+
+                from http.cookiejar import CookieJar, DefaultCookiePolicy
+
+                def build():
+                    return httpx.Client(
+                        trust_env=False,
+                        cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
+                    )
+            """,
+        },
+    )
+    assert rules(node) == ['http-client', 'http-client']
+
+
+def test_a_hook_configuration_with_no_request_hook_is_not_protection(tmp_path):
+    """What takes a credential header off a redirect is a request hook, so an empty map is none.
+
+    ``event_hooks={}`` and a map holding only response hooks configure nothing that runs before a
+    request leaves, so neither answers the rule; the argument being present is not the point.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'empty.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key):
+                    return httpx.Client(
+                        trust_env=False,
+                        cookies=no_cookies(),
+                        follow_redirects=True,
+                        headers={'x-api-key': key},
+                        event_hooks={},
+                    )
+            """,
+            'response_only.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(key, log):
+                    return httpx.Client(
+                        trust_env=False,
+                        cookies=no_cookies(),
+                        follow_redirects=True,
+                        headers={'x-api-key': key},
+                        event_hooks={'response': [log]},
+                    )
+            """,
+        },
+    )
+    assert rules(node) == ['http-client', 'http-client']
+
+
+def test_the_headers_read_for_a_credential_are_the_names_and_not_the_values(tmp_path):
+    """``Authorization`` is the one header httpx takes off itself, whatever its value is called.
+
+    Reading the whole headers expression makes the name of the variable holding the token decide
+    the finding, so a node could clear the rule by renaming a local -- and a node that really does
+    carry a credential header of its own could hide it by naming the value something dull.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'authorization.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(token):
+                    return httpx.Client(
+                        trust_env=False,
+                        cookies=no_cookies(),
+                        follow_redirects=True,
+                        headers={'Authorization': token},
+                    )
+            """,
+            'its_own.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies
+
+                def build(dull):
+                    return httpx.Client(
+                        trust_env=False,
+                        cookies=no_cookies(),
+                        follow_redirects=True,
+                        headers={'X-Api-Key': dull},
+                    )
+            """,
+        },
+    )
+    assert rules(node) == ['http-client']
+
+
 def test_a_urllib_opener_that_follows_the_environments_proxy_is_refused(tmp_path):
     """The default handlers read HTTP_PROXY and HTTPS_PROXY; a node's requests carry a credential."""
     node = write_node(

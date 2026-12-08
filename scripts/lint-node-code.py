@@ -180,14 +180,22 @@ CREDENTIAL_OF_A_CREDENTIAL = {'fields'}
 #: these takes ``trust_env`` and ``cookies``, so every one of them is given both.
 HTTPX_CLIENTS = {'Client', 'AsyncClient', 'DefaultHttpxClient', 'DefaultAsyncHttpxClient'}
 
+#: The two of those that are an httpx client whoever offers them: the OpenAI and Anthropic SDKs
+#: both export the same wrapper, and neither name means anything else.
+HTTPX_WRAPPERS = {'DefaultHttpxClient', 'DefaultAsyncHttpxClient'}
+
 #: The modules whose ``Client`` and ``AsyncClient`` are HTTP clients. A ``Client`` from anywhere
 #: else (google-cloud-storage's, firestore's) is a different thing and takes neither argument.
 HTTPX_MODULES = {'httpx', 'httpx2'}
 
-#: What a cookie argument must mention for the store to be one that keeps nothing: the shared
-#: helpers, or the standard-library policy a node spells out itself. A plain ``{}`` builds a store
-#: that keeps everything.
-NO_COOKIE_SOURCES = {'no_cookies', 'cookies_refused', 'no_cookie_session', 'CookieJar', 'DefaultCookiePolicy'}
+#: What a cookie argument may name for the store to be one that keeps nothing: the shared helpers,
+#: and aiohttp's jar that holds nothing by construction. A jar spelled out in the node is read for
+#: its POLICY instead (see ``refusing_policy``), because ``CookieJar()`` takes the library's
+#: default, whose ``allowed_domains`` is unset and admits every domain.
+NO_COOKIE_SOURCES = {'no_cookies', 'cookies_refused', 'no_cookie_session', 'DummyCookieJar'}
+
+#: The jars a node may build itself, which answer the rule only with the refusing policy on them.
+COOKIE_JARS = {'CookieJar', 'FileCookieJar', 'MozillaCookieJar', 'LWPCookieJar'}
 
 #: A header that carries a credential and is NOT ``Authorization``, which httpx and httpx2 drop by
 #: themselves when a redirect leaves the origin. One of these on a client that follows redirects
@@ -509,6 +517,54 @@ def call_name(node: ast.AST) -> Optional[str]:
     if isinstance(func, ast.Attribute):
         return func.attr
     return None
+
+
+def own_statements(body: List[ast.stmt]) -> Iterator[ast.stmt]:
+    """Every statement of ONE scope: into if / try / with / for, never into a nested def or class.
+
+    A name imported inside a function is that function's, so the statements a scope's own imports
+    can be read from are these and no others.
+    """
+    for stmt in body:
+        yield stmt
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for field in ('body', 'orelse', 'finalbody'):
+            yield from own_statements(getattr(stmt, field, None) or [])
+        for handler in getattr(stmt, 'handlers', None) or []:
+            yield from own_statements(handler.body)
+
+
+def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, str]:
+    """What each name in this scope is bound to, as far as the HTTP-client rules care.
+
+    One word can be two classes in one file -- httpx's ``Client`` in one function and a storage
+    SDK's in another -- so what a call builds is decided by the import visible where the call is
+    written, not by the file's imports as a set. A name bound to anything else is recorded too, so
+    that it shadows a binding of the same name from an enclosing scope.
+    """
+    bound = dict(inherited)
+    for stmt in own_statements(body):
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                root = alias.name.split('.')[0]
+                name = alias.asname or root
+                bound[name] = (
+                    'httpx-module' if root in HTTPX_MODULES else 'requests-module' if root == 'requests' else 'other'
+                )
+        elif isinstance(stmt, ast.ImportFrom):
+            module = (stmt.module or '').split('.')[0]
+            for alias in stmt.names:
+                name = alias.asname or alias.name
+                if alias.name in HTTPX_WRAPPERS:
+                    bound[name] = 'httpx-client'
+                elif module in HTTPX_MODULES and alias.name in HTTPX_CLIENTS:
+                    bound[name] = 'httpx-client'
+                elif module == 'requests' and alias.name == 'Session':
+                    bound[name] = 'requests-session'
+                else:
+                    bound[name] = 'other'
+    return bound
 
 
 def root_name(node: ast.AST) -> Optional[str]:
@@ -1591,20 +1647,6 @@ class FileLint:
         self.params = params
         self.providers = providers
         self.findings: List[Finding] = []
-        # The names this file imported from httpx or httpx2, so a bare Client() is told apart from
-        # every other class of that name (google-cloud-storage's, firestore's, a driver's own)
-        self.imported_from_httpx: Set[str] = {
-            (alias.asname or alias.name)
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and (node.module or '') in HTTPX_MODULES
-            for alias in node.names
-        }
-        # Whether the file works with requests at all, for the session rule
-        self.uses_requests = any(
-            (isinstance(node, ast.Import) and any(a.name.split('.')[0] == 'requests' for a in node.names))
-            or (isinstance(node, ast.ImportFrom) and (node.module or '').split('.')[0] == 'requests')
-            for node in ast.walk(tree)
-        )
 
     def add(self, rule: str, node: ast.AST, message: str) -> None:
         """Record one finding at ``node``'s line."""
@@ -1829,25 +1871,115 @@ class FileLint:
                     return True
             return False
 
-        def is_httpx(call: ast.Call) -> bool:
-            """Whether the call builds an httpx-family client, and not some other class called Client."""
+        def builds(call: ast.Call, bound: Dict[str, str]) -> Optional[str]:
+            """What this call builds -- ``'httpx'``, ``'requests'`` or nothing -- by what is bound here.
+
+            An alias is a name for the same class, so ``from httpx import Client as HC`` and
+            ``import httpx as h`` are read through what they are bound to rather than by their
+            spelling; and a ``Client`` bound to a storage SDK's is that SDK's, not httpx's.
+            """
             target = call.func
-            if isinstance(target, ast.Attribute):
-                base = target.value
-                if target.attr in ('DefaultHttpxClient', 'DefaultAsyncHttpxClient'):
-                    return True
-                return target.attr in HTTPX_CLIENTS and isinstance(base, ast.Name) and base.id in HTTPX_MODULES
             if isinstance(target, ast.Name):
-                if target.id in ('DefaultHttpxClient', 'DefaultAsyncHttpxClient'):
-                    return True
-                # A bare Client / AsyncClient only counts where the file imported it from httpx
-                return target.id in HTTPX_CLIENTS and target.id in self.imported_from_httpx
+                tag = bound.get(target.id)
+                if tag == 'httpx-client':
+                    return 'httpx'
+                if tag == 'requests-session':
+                    return 'requests'
+                # A wrapper nobody imported, built from a name of its own, is still that wrapper
+                if tag is None and target.id in HTTPX_WRAPPERS:
+                    return 'httpx'
+                return None
+            if isinstance(target, ast.Attribute):
+                if target.attr in HTTPX_WRAPPERS:
+                    return 'httpx'
+                base = root_name(target.value)
+                tag = bound.get(base) if base else None
+                if tag == 'httpx-module' and target.attr in HTTPX_CLIENTS:
+                    return 'httpx'
+                if tag == 'requests-module' and target.attr == 'Session':
+                    return 'requests'
+            return None
+
+        def refusing_policy(call: ast.Call) -> bool:
+            """Whether this builds the cookie policy that admits no domain at all."""
+            if (call_name(call) or '') != 'DefaultCookiePolicy':
+                return False
+            allowed = argument(call, 'allowed_domains')
+            return isinstance(allowed, (ast.List, ast.Tuple, ast.Set)) and not allowed.elts
+
+        def refuses_cookies(expr) -> bool:
+            """Whether this cookie argument is a store that keeps nothing.
+
+            Naming a jar's class is not the promise: ``CookieJar()`` takes the library's default
+            policy, whose ``allowed_domains`` is unset, which admits every domain. A jar a node
+            spells out answers the rule only with the refusing policy ON it.
+            """
+            if expr is None:
+                return False
+            if mentions(expr, NO_COOKIE_SOURCES):
+                return True
+            if isinstance(expr, ast.Call) and (call_name(expr) or '') in COOKIE_JARS:
+                policy = argument(expr, 'policy')
+                return isinstance(policy, ast.Call) and refusing_policy(policy)
             return False
 
-        for sub in ast.walk(self.tree):
-            if not isinstance(sub, ast.Call):
-                continue
-            if is_httpx(sub):
+        def has_request_hook(expr) -> bool:
+            """Whether a hook configuration holds a hook that runs BEFORE a request leaves.
+
+            What takes a credential header off a redirect is a request hook, so an empty map
+            configures no protection and neither does one holding only response hooks. A
+            configuration built elsewhere cannot be read from here, and is left alone rather than
+            reported on a guess.
+            """
+            if expr is None:
+                return False
+            if not isinstance(expr, ast.Dict):
+                return True
+            for key, value in zip(expr.keys, expr.values):
+                if isinstance(key, ast.Constant) and key.value == 'request':
+                    return not (isinstance(value, (ast.List, ast.Tuple, ast.Set)) and not value.elts)
+            return False
+
+        def credential_header(expr) -> bool:
+            """Whether a headers mapping NAMES a credential header other than ``Authorization``.
+
+            The keys are the headers; the values are whatever the node happened to call its
+            locals. Reading the whole expression would let a node clear the rule by renaming a
+            variable, and would report ``{'Authorization': token}``, which httpx takes off itself.
+            """
+            if not isinstance(expr, ast.Dict):
+                return False
+            for key in expr.keys:
+                if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+                    continue
+                header = key.value.lower()
+                if header == 'authorization':
+                    continue
+                if any(name in header for name in CREDENTIAL_HEADERS):
+                    return True
+            return False
+
+        def scope(body: List[ast.stmt], inherited: Dict[str, str], shares: bool = True) -> None:
+            """Read one scope's calls with its own bindings, then each scope inside it.
+
+            A class body's imports are the class's: its methods see what the class saw, not what
+            the class body bound, which is what ``shares`` is for.
+            """
+            bound = http_bindings(body, inherited)
+            for stmt in own_statements(body):
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    scope(stmt.body, bound if shares else inherited)
+                    continue
+                if isinstance(stmt, ast.ClassDef):
+                    scope(stmt.body, bound, shares=False)
+                    continue
+                for sub in ast.walk(stmt):
+                    if isinstance(sub, ast.Call):
+                        check(sub, builds(sub, bound))
+
+        def check(sub: ast.Call, kind: Optional[str]) -> None:
+            """Read one client-building call against both rules."""
+            if kind == 'httpx':
                 trust = argument(sub, 'trust_env')
                 if not (isinstance(trust, ast.Constant) and trust.value is False):
                     self.add(
@@ -1858,7 +1990,7 @@ class FileLint:
                         "it goes is the node's and its connection's",
                     )
                 cookies = argument(sub, 'cookies')
-                if not mentions(cookies, NO_COOKIE_SOURCES):
+                if not refuses_cookies(cookies):
                     self.add(
                         'http-client',
                         sub,
@@ -1866,13 +1998,12 @@ class FileLint:
                         'would send a cookie the provider set on one request with every later one; pass '
                         'cookies=no_cookies() (ai.common.utils)',
                     )
-                headers = argument(sub, 'headers')
                 follows = argument(sub, 'follow_redirects')
                 if (
                     isinstance(follows, ast.Constant)
                     and follows.value is True
-                    and argument(sub, 'event_hooks') is None
-                    and any(name in ast.dump(headers or ast.Constant(None)).lower() for name in CREDENTIAL_HEADERS)
+                    and not has_request_hook(argument(sub, 'event_hooks'))
+                    and credential_header(argument(sub, 'headers'))
                 ):
                     self.add(
                         'http-client',
@@ -1881,13 +2012,15 @@ class FileLint:
                         'names: httpx drops Authorization by itself and nothing else, so take the rest off '
                         'off-origin with an event hook (as tool_mcp_client does) or do not follow redirects',
                     )
-            elif call_name(sub) in ('requests.Session', 'Session') and self.uses_requests:
+            elif kind == 'requests':
                 self.add(
                     'http-client',
                     sub,
                     'a requests session built directly: use ai.common.utils.no_cookie_session(), which keeps no '
                     'cookie through a redirect either, and set trust_env = False on it',
                 )
+
+        scope(self.tree.body, {})
 
     # -------------------------------------------------------------------------
     # urllib-proxy
