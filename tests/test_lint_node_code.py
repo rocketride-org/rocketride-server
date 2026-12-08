@@ -819,6 +819,9 @@ def test_an_import_guards_fallback_is_not_a_shadow(tmp_path):
     ]
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured, not assumed -- the both-ways differential puts these in `unchanged`. They are
+# kept so that a later narrowing of the guard or the submodule rules shows up as a removal.
 def test_a_handler_that_catches_everything_is_an_import_guard_too(tmp_path):
     """``except Exception``, ``except BaseException`` and a bare ``except:`` guard an import.
 
@@ -930,6 +933,81 @@ def test_a_guards_fallback_import_does_not_retag_the_name_either(tmp_path):
     ]
 
 
+def test_assigning_none_to_the_librarys_name_is_a_fallback_under_any_handler(tmp_path):
+    """``requests = None`` keeps the library's name whatever handler holds it.
+
+    Reading the handler's TYPE is what told a guard from a shadow, and it cannot cover the
+    spellings nobody listed: ``except OSError``, or an ``except`` naming a tuple constant whose
+    members are only known at run time. Under those the fallback took the tag away and every call
+    below went unreported -- the silent failure the handler list was introduced to stop, reached by
+    another door.
+
+    Assigning ``None`` is the shape every fallback uses, and it is never a meaningful shadow: if
+    the import really failed, the call below fails on ``None`` at run time, so a finding on the
+    call is the right answer in both branches. That makes the rule about the VALUE, which needs no
+    list of handler types to be complete.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'other_handler.py': """
+                try:
+                    import requests
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'tuple_constant.py': """
+                _ERRORS = (ImportError, OSError)
+
+                try:
+                    import requests
+                except _ERRORS:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'other_handler.py:8 [http-client]',
+        'tuple_constant.py:10 [http-client]',
+    ]
+
+
+def test_a_name_bound_from_importlib_carries_what_it_imported(tmp_path):
+    """``requests = importlib.import_module('requests')`` is the library under its own name.
+
+    It was silent: the binding looked like any other local and shadowed the import. The argument
+    is right there to be read when it is a constant, so this is tightened rather than written down
+    as a known gap. With a variable argument it stays silent, because nothing in the file says
+    which module arrives -- a guess either way would be a rule that reports what it cannot know.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'by_name.py': """
+                import importlib
+
+                def send(url):
+                    requests = importlib.import_module('requests')
+                    return requests.get(url)
+            """,
+            'by_variable.py': """
+                import importlib
+
+                def send(url, which):
+                    mod = importlib.import_module(which)
+                    return mod.get(url)
+            """,
+        },
+    )
+    assert findings(node) == ['by_name.py:6 [http-client]']
+
+
 def test_the_two_submodule_rule_is_about_requests_and_not_httpx(tmp_path):
     """``httpx._client.Client()`` is httpx's client; ``requests.codes.get('ok')`` is a lookup.
 
@@ -962,6 +1040,9 @@ def test_the_two_submodule_rule_is_about_requests_and_not_httpx(tmp_path):
     ]
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured, not assumed -- the both-ways differential puts these in `unchanged`. They are
+# kept so that a later narrowing of the guard or the submodule rules shows up as a removal.
 def test_the_other_requests_submodules_carry_no_api(tmp_path):
     """``adapters``, ``utils`` and ``exceptions`` hold other things, so a name off one is not a call.
 
@@ -995,6 +1076,9 @@ def test_the_other_requests_submodules_carry_no_api(tmp_path):
     assert findings(node) == []
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured, not assumed -- the both-ways differential puts these in `unchanged`. They are
+# kept so that a later narrowing of the guard or the submodule rules shows up as a removal.
 def test_a_tuple_of_handler_types_a_submodule_alias_and_another_librarys_guard(tmp_path):
     """Three more spellings: a handler that names several errors, ``import x.y as z``, and yaml.
 
@@ -1136,6 +1220,9 @@ def test_the_module_name_is_still_shadowed_by_a_real_binding(tmp_path):
     assert findings(node) == []
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured, not assumed -- the both-ways differential puts these in `unchanged`. They are
+# kept so that a later narrowing of the guard or the submodule rules shows up as a removal.
 def test_an_import_inside_a_function_is_read_there(tmp_path):
     """A deferred import binds for that function, which is where the call is."""
     node = write_node(
@@ -1153,6 +1240,9 @@ def test_an_import_inside_a_function_is_read_there(tmp_path):
     assert findings(node) == ['client.py:5 [http-client]']
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured, not assumed -- the both-ways differential puts these in `unchanged`. They are
+# kept so that a later narrowing of the guard or the submodule rules shows up as a removal.
 def test_a_class_defined_inside_a_function_is_still_a_subclass(tmp_path):
     """The enclosing scope's import reaches a class defined in a function body."""
     node = write_node(

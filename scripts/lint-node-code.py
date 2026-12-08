@@ -687,6 +687,28 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
                 # `requests = {}` still mean the node's own, and are still not reported.
                 if guarded:
                     continue
+                # Nor does assigning None to the library's own name, wherever it is written. That
+                # is a fallback whatever handler holds it, which is what the handler list cannot
+                # say: `except OSError: requests = None`, or `except _IMPORT_ERRORS:` naming a
+                # tuple constant, is as much a fallback as `except ImportError:` and used to take
+                # the tag away, leaving every call below it silent. Nothing is lost by keeping the
+                # tag: if the import really failed, `requests.get(...)` fails on None at run time,
+                # and a finding on the call is the right answer either way.
+                if bound.get(name) in LIBRARY_TAGS and _is_none_literal(value):
+                    continue
+                # A name bound from importlib carries what it imported: `requests =
+                # importlib.import_module('requests')` is the library under its own name, and the
+                # call below it is a call on the library.
+                imported = _import_module_root(value)
+                if imported is not None:
+                    bound[name] = (
+                        'httpx-module'
+                        if imported in HTTPX_MODULES
+                        else 'requests-module'
+                        if imported == 'requests'
+                        else 'other'
+                    )
+                    continue
                 # Nor does a binding shadow the name its own value reads: `session = session()`
                 # calls the imported one and then rebinds the word to what it returned.
                 if value is not None and any(isinstance(sub, ast.Name) and sub.id == name for sub in ast.walk(value)):
@@ -823,6 +845,30 @@ def assigned_value(stmt: ast.AST) -> Optional[ast.AST]:
     """Return the value an Assign / AnnAssign stores, else None."""
     if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
         return stmt.value
+    return None
+
+
+def _is_none_literal(value: Optional[ast.AST]) -> bool:
+    """Whether a binding's value is the literal ``None``: the shape every import fallback uses."""
+    return isinstance(value, ast.Constant) and value.value is None
+
+
+def _import_module_root(value: Optional[ast.AST]) -> Optional[str]:
+    """The root module an ``importlib.import_module('x.y')`` call imports, when it can be read.
+
+    A name bound from one of these is the module, under whatever name the node chose for it, so it
+    carries the module's tag. Only a constant argument can be read; ``import_module(name)`` with a
+    variable says nothing, and returns None here so the binding is treated as any other.
+    """
+    if not isinstance(value, ast.Call):
+        return None
+    func = value.func
+    called = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+    if called != 'import_module' or not value.args:
+        return None
+    first = value.args[0]
+    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+        return first.value.split('.')[0]
     return None
 
 
