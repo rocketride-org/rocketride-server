@@ -92,7 +92,11 @@ class MicrosoftToolGlobalBase(IGlobalBase):
             # The connection lists the users the app may act as: the node's acting user must be one
             if cfg.get('userPrincipalName') not in (creds.fields.get('scopes') or ()):
                 raise ValueError("The Microsoft 365 users connection does not list this node's acting user")
-            self.auth = build_auth(self.SERVICE, cfg['authType'], {**cfg, **creds.fields})
+            # The connection's fields alone: unpacking the config would read every one of its keys,
+            # and the engine's view of it refuses a per-call parameter ("access") to an IGlobal.
+            # The app branch of build_auth reads the tenant, the client and its secret, which are
+            # all the connection's; the acting user is checked above and is not part of the auth.
+            self.auth = build_auth(self.SERVICE, cfg['authType'], creds.fields)
         self._after_begin(cfg)
 
     def endGlobal(self) -> None:
