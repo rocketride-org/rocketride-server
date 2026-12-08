@@ -247,7 +247,7 @@ IFilterEndpoint::clientOptions(const json::Value &fields,
         } else {
             // WINDOWS: the usual roots are the OS store, which cannot be
             // read into a PEM, so this trusts the engine's roots plus the
-            // connection's certificate and not the store. Accepted (D93);
+            // connection's certificate and not the store. Accepted as the
             // hosted engines are Linux
             auto bundle = file::fetchString(trust->path());
             if (!bundle) return bundle.ccode();

@@ -591,8 +591,8 @@ TEST_CASE("egress: no log line carries the token") {
     }
 }
 
-TEST_CASE("egress: which roots a connection's CA is trusted beside (D105)") {
-    // THE THREE STATES D105 RULES ON, each put in front of the choice as
+TEST_CASE("egress: which roots a connection's CA is trusted beside") {
+    // THE THREE STATES OF THE RULE, each put in front of the choice as
     // paths: no network, no container, no provider, and no dependency on
     // what this machine happens to have in /etc. The files hold no
     // certificate because the choice reads none - it answers which FILE
@@ -659,11 +659,19 @@ TEST_CASE("egress: which roots a connection's CA is trusted beside (D105)") {
         };
         REQUIRE(egress::systemRootsCandidates() == expected);
 
+        // PUT BACK WHAT WAS THERE, on the failing path too: setting them
+        // to "" afterwards is not the prior state, and a failed assertion
+        // between the two would have left the decoy in the environment
+        // for every later case in this binary
         const auto decoy = (folder / "decoy.pem").gen();
-        plat::setEnv("SSL_CERT_FILE", decoy);
-        plat::setEnv("CURL_CA_BUNDLE", decoy);
+        const auto saved = std::vector<std::pair<Text, Opt<Text>>>{
+            {"SSL_CERT_FILE", plat::env("SSL_CERT_FILE")},
+            {"CURL_CA_BUNDLE", plat::env("CURL_CA_BUNDLE")}};
+        util::Guard restore{[] {}, [&] {
+                                for (const auto &[name, was] : saved)
+                                    plat::setEnv(name, was ? *was : Text{});
+                            }};
+        for (const auto &[name, was] : saved) plat::setEnv(name, decoy);
         REQUIRE(egress::systemRootsCandidates() == expected);
-        plat::setEnv("SSL_CERT_FILE", "");
-        plat::setEnv("CURL_CA_BUNDLE", "");
     }
 }

@@ -22,7 +22,7 @@
 // =============================================================================
 
 //-----------------------------------------------------------------------------
-// The objstore node (S3) against a stand-in PROVIDER (E5 T2).
+// The objstore node (S3) against a stand-in PROVIDER.
 //
 // The node library is loaded as the engine loads it, through the services
 // files: a source endpoint lists and reads, a target endpoint puts (single
@@ -233,7 +233,15 @@ void requireProvider(const test::StandInRequest &request) {
     // The node signs with the connection's OWN key now. The signature is
     // the SDK's, so what is asserted is that one was made and dated, never
     // its value: pinning it would test the SDK
-    REQUIRE(request.header("authorization").starts_with("AWS4-HMAC-SHA256"));
+    // THE SIGNATURE IS THE CONNECTION'S OWN, which is the point of the
+    // conversion: its scheme, its access key id, and the region and
+    // service the store checks the signature against. The signature
+    // itself and the date are NOT pinned - those are the SDK's
+    const Text authorization = request.header("authorization");
+    REQUIRE(authorization.starts_with("AWS4-HMAC-SHA256"));
+    REQUIRE(authorization.find(TestAccessKeyId) != Text::npos);
+    REQUIRE(authorization.find("us-east-1") != Text::npos);
+    REQUIRE(authorization.find("s3/aws4_request") != Text::npos);
     REQUIRE(request.has("x-amz-date"));
 
     // Nothing of the egress proxy's: no credential label, no engine token
@@ -564,6 +572,340 @@ TEST_CASE("objstore: an include path outside its buckets is refused before "
     REQUIRE(provider.requests().empty());
 }
 
+TEST_CASE("objstore: HTTPS_PROXY and HTTP_PROXY in the environment are "
+          "ignored") {
+    using namespace objstoreTest;
+    // THE NODE TALKS TO ITS STORE ITSELF, so a proxy variable in the
+    // engine's environment must not take its traffic. The trap answers
+    // everything with a 502 it could not have got from the store, and the
+    // store's own stand-in answers properly: the scan succeeding, and the
+    // trap seeing nothing, is the proof
+    test::StandInProxy trap{[](const test::StandInRequest &) {
+        return test::StandInReply{502, {}, "the environment's proxy"};
+    }};
+    REQUIRE(trap);
+    test::EnvironmentProxy environment{trap.url()};
+
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url())}}};
+
+    auto job = jobFor(objstoreService("source"));
+    auto endpoint = sourceEndpoint(job);
+    REQUIRE_NO_ERROR(endpoint);
+
+    engine::store::Path path{"photos/2024"};
+    REQUIRE_NO_ERROR(
+        (*endpoint)->scanObjects(path, [](Entry &) -> Error { return {}; }));
+
+    REQUIRE_FALSE(provider.requests().empty());
+    REQUIRE(trap.requests().empty());
+}
+
+TEST_CASE("objstore: a connection's CA and its verification switch are read, "
+          "and what each means is said") {
+    using namespace objstoreTest;
+    // WHAT THIS PLATFORM DOES WITH A CA, asserted rather than assumed. On
+    // Windows this SDK build ships only the WinHTTP client, where caFile
+    // does nothing, so the node does not apply the connection's CA and
+    // says so once - and does NOT refuse the connection, because one
+    // shared with Linux engines may name a CA the Windows store trusts.
+    // Elsewhere the CA is written beside the engine's roots and the
+    // client is pointed at the file.
+    //
+    // A certificate that cannot be read is refused on both: the bundle is
+    // built wherever caFile would be applied, and a text that merely looks
+    // like a bundle must not pass a start and fail the first request
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+
+    const auto certificate = test::TlsStandIn::unrelatedRootPem();
+    REQUIRE(!certificate.empty());
+
+    const auto open = [&](json::Value fields) {
+        test::CredentialStandIn served{{{ConnectionType, _mv(fields)}}};
+        auto job = jobFor(objstoreService("source"));
+        auto endpoint = sourceEndpoint(job);
+        if (endpoint.hasCcode()) return endpoint.ccode();
+        engine::store::Path path{"photos/2024"};
+        return (*endpoint)->scanObjects(path,
+                                        [](Entry &) -> Error { return {}; });
+    };
+
+    SECTION("a CA that cannot be read is refused, wherever it would apply") {
+        auto fields = s3Connection(provider.url());
+        fields["caCertificate"] = "-----BEGIN CERTIFICATE-----\nAAAA\n"
+                                  "-----END CERTIFICATE-----\n";
+        const auto refused = open(_mv(fields));
+        REQUIRE(refused);
+        INFO(refused.message());
+        REQUIRE(refused.message().find("no certificate that could be read") !=
+                Text::npos);
+        REQUIRE(provider.requests().empty());
+    }
+
+    SECTION("a CA that reads is taken, and the store is still reached") {
+        auto fields = s3Connection(provider.url());
+        fields["caCertificate"] = certificate;
+        // The stand-in speaks plain HTTP, so the CA is never used for a
+        // handshake here: what this asserts is that naming one does not
+        // stop the node reaching its store, on either platform
+        REQUIRE_NO_ERROR(open(_mv(fields)));
+        REQUIRE_FALSE(provider.requests().empty());
+    }
+
+    SECTION("verification off is honoured, and a CA beside it is ignored") {
+        provider.clear();
+        auto fields = s3Connection(provider.url());
+        fields["verifyCertificate"] = false;
+        // A CA named beside the off switch is NOT parsed: the switch is
+        // the stronger instruction, so a damaged certificate cannot fail
+        // a start that the switch says should not care
+        fields["caCertificate"] = "-----BEGIN CERTIFICATE-----\nAAAA\n"
+                                  "-----END CERTIFICATE-----\n";
+        REQUIRE_NO_ERROR(open(_mv(fields)));
+        REQUIRE_FALSE(provider.requests().empty());
+    }
+}
+
+TEST_CASE("objstore: the credential request names the binding when one is "
+          "current, and is refused without one") {
+    using namespace objstoreTest;
+    // R1's OTHER HALF, in the ordinary suite: it needs no store, because
+    // the fetch happens before any request. A shared engine's server
+    // cannot resolve a control from a fetch that names no binding and
+    // answers no_binding; the stand-in behaves that way, so the engine's
+    // half - sending the binding when one is current on the thread - is
+    // what is proved here
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    engine::store::Path path{"photos/2024"};
+    const auto noObject = [](Entry &) -> Error { return {}; };
+
+    SECTION("with a binding current, the fetch is served and carries it") {
+        test::CredentialStandIn served{
+            {{ConnectionType, s3Connection(provider.url())}}};
+        served.requireBinding(true);
+
+        auto job = jobFor(objstoreService("source"));
+        auto endpoint = sourceEndpoint(job);
+        REQUIRE_NO_ERROR(endpoint);
+
+        // As a run makes it current around a pipe's work
+        engine::egress::BindingScope request{Text{"cid-objstore-1"}};
+        REQUIRE_NO_ERROR((*endpoint)->scanObjects(path, noObject));
+
+        REQUIRE_FALSE(served.asked().empty());
+        REQUIRE(served.asked()[0].hasBinding);
+        // THE ID ITSELF: the server resolves a control by the exact
+        // value, so an engine sending another one must not pass
+        REQUIRE(served.asked()[0].binding == "cid-objstore-1");
+        REQUIRE(served.asked()[0].node == TestNode);
+        REQUIRE(served.asked()[0].type == ConnectionType);
+    }
+
+    SECTION("with none, the fetch is refused and nothing leaves") {
+        test::CredentialStandIn served{
+            {{ConnectionType, s3Connection(provider.url())}}};
+        served.requireBinding(true);
+
+        auto job = jobFor(objstoreService("source"));
+        auto endpoint = sourceEndpoint(job);
+        REQUIRE_NO_ERROR(endpoint);
+
+        const auto refused = (*endpoint)->scanObjects(path, noObject);
+        REQUIRE(refused);
+        INFO(refused.message());
+        REQUIRE(refused.message().find("no_binding") != Text::npos);
+        REQUIRE_FALSE(served.asked().empty());
+        REQUIRE_FALSE(served.asked()[0].hasBinding);
+        REQUIRE(provider.requests().empty());
+    }
+}
+
+TEST_CASE("objstore: a credential the node cannot use fails the open, and "
+          "nothing leaves") {
+    using namespace objstoreTest;
+    // THE NODE FAILS CLOSED on every answer it cannot build a client
+    // from: a refusal, a reply in a shape it does not expect, and no
+    // channel to ask over at all. The server is trusted to answer in its
+    // own shape - that is not a reason for the node to read one it did
+    // not get
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+    engine::store::Path path{"photos/2024"};
+    const auto noObject = [](Entry &) -> Error { return {}; };
+
+    SECTION("the server refuses the fetch") {
+        // The stand-in serves another type, so this node's own is
+        // unavailable - the server's own code and sentence. This node
+        // fetches when it first needs a client rather than at the open
+        // (the azure node fetches at the open), so the refusal arrives on
+        // the first operation
+        test::CredentialStandIn served{
+            {{"other", s3Connection(provider.url())}}};
+        auto job = jobFor(objstoreService("source"));
+        auto endpoint = sourceEndpoint(job);
+        REQUIRE_NO_ERROR(endpoint);
+
+        const auto scanned = (*endpoint)->scanObjects(path, noObject);
+        REQUIRE(scanned);
+        INFO(scanned.message());
+        REQUIRE(scanned.message().find("not served") != Text::npos);
+        REQUIRE(provider.requests().empty());
+    }
+
+    SECTION("a reply in a shape the node cannot read") {
+        const std::vector<std::pair<const char *, test::CredentialStandIn::Shape>>
+            shapes{
+                {"no fields at all",
+                 test::CredentialStandIn::Shape::NoFields},
+                {"fields that are not an object",
+                 test::CredentialStandIn::Shape::FieldsNotDict},
+                {"fields that hold nothing",
+                 test::CredentialStandIn::Shape::EmptyFields},
+                {"every field of the wrong type",
+                 test::CredentialStandIn::Shape::WrongTypes},
+            };
+        for (const auto &[what, shape] : shapes) {
+            INFO(what);
+            provider.clear();
+            test::CredentialStandIn served{
+                {{ConnectionType, s3Connection(provider.url())}}};
+            served.shape(shape);
+
+            auto job = jobFor(objstoreService("source"));
+            auto endpoint = sourceEndpoint(job);
+
+            // Either the open refuses it or the first request does; what
+            // may NOT happen is a request leaving with no credential
+            if (!endpoint.hasCcode()) {
+                const auto scanned = (*endpoint)->scanObjects(path, noObject);
+                REQUIRE(scanned);
+                INFO(scanned.message());
+            } else {
+                INFO(endpoint.ccode().message());
+            }
+            REQUIRE(provider.requests().empty());
+        }
+    }
+
+    SECTION("no channel to the server at all") {
+        // No stand-in: nothing answers rocketlib's door, which is what a
+        // node outside a run would find. The node fails where it asks,
+        // and no request is built from no credential
+        auto job = jobFor(objstoreService("source"));
+        auto endpoint = sourceEndpoint(job);
+        REQUIRE_NO_ERROR(endpoint);
+
+        const auto scanned = (*endpoint)->scanObjects(path, noObject);
+        REQUIRE(scanned);
+        INFO(scanned.message());
+        REQUIRE(provider.requests().empty());
+    }
+}
+
+TEST_CASE("objstore: no refusal message carries the connection's key, "
+          "secret or session token") {
+    using namespace objstoreTest;
+    // WHAT A PERSON READS MUST NAME FIELDS, NEVER VALUES. Every refusal
+    // this suite can provoke is collected and searched for each of the
+    // connection's own secrets
+    test::StandInProxy provider{[](const test::StandInRequest &) {
+        return test::StandInReply{403, {{"Content-Type", "application/xml"}},
+                                  "<?xml version=\"1.0\"?><Error>"
+                                  "<Code>SignatureDoesNotMatch</Code>"
+                                  "<Message>refused</Message></Error>"};
+    }};
+    REQUIRE(provider);
+    test::CredentialStandIn served{
+        {{ConnectionType, s3Connection(provider.url(), true)}}};
+
+    auto job = jobFor(objstoreService("source"));
+    auto endpoint = sourceEndpoint(job);
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+
+    std::vector<Text> said;
+    engine::store::Path path{"photos/2024"};
+    said.push_back((*endpoint)
+                       ->scanObjects(path, [](Entry &) -> Error { return {}; })
+                       .message());
+    auto entry = objectEntry("photos/2024/a.txt");
+    said.push_back((*pipe)->removeObject(entry).message());
+    auto stat = (*pipe)->stat(entry);
+    if (stat.hasCcode()) said.push_back(stat.ccode().message());
+    auto outside = objectEntry("private/secrets.txt");
+    said.push_back((*pipe)->removeObject(outside).message());
+
+    for (const auto &message : said) {
+        INFO(message);
+        REQUIRE_FALSE(message.empty());
+        REQUIRE(message.find(TestAccessKeyId) == Text::npos);
+        REQUIRE(message.find(TestSecretAccessKey) == Text::npos);
+        REQUIRE(message.find(TestSessionToken) == Text::npos);
+    }
+}
+
+TEST_CASE("objstore: the endpoint's scheme decides whether traffic is "
+          "encrypted, and its case does not") {
+    using namespace objstoreTest;
+    // AN ENDPOINT'S SCHEME IS READ WITHOUT CASE. It used to be a literal
+    // "https://" prefix test, so an endpoint saved as "HTTPS://host" - which
+    // the server's own check takes, because it parses the scheme rather than
+    // matching text - ran in CLEAR, carrying the object data and the session
+    // token header with it. The stand-in speaks plain HTTP, so an endpoint
+    // the node reads as https cannot reach it: that failure IS the proof,
+    // and the request count tells the two apart from a refusal
+    test::StandInProxy provider{s3Reply};
+    REQUIRE(provider);
+
+    // The stand-in's own address, with the scheme written differently
+    const Text plain = provider.url();
+    REQUIRE(plain.startsWith("http://"));
+    const Text host = plain.substr(_cast<size_t>(Text{"http://"}.size()));
+
+    const struct {
+        const char *what;
+        Text endpoint;
+        bool reaches;
+    } forms[] = {
+        {"http://, the form a local emulator takes", plain, true},
+        {"HTTP://, the same scheme in capitals", _ts("HTTP://", host), true},
+        {"HTTPS://, which used to run in clear", _ts("HTTPS://", host), false},
+        {"https://, the ordinary form", _ts("https://", host), false},
+    };
+
+    for (const auto &form : forms) {
+        INFO(form.what);
+        provider.clear();
+        test::CredentialStandIn served{
+            {{ConnectionType, s3Connection(form.endpoint)}}};
+
+        auto job = jobFor(objstoreService("source"));
+        auto endpoint = sourceEndpoint(job);
+        REQUIRE_NO_ERROR(endpoint);
+
+        engine::store::Path path{"photos/2024"};
+        const auto scanned = (*endpoint)->scanObjects(
+            path, [](Entry &) -> Error { return {}; });
+
+        if (form.reaches) {
+            // Read as http: the plain stand-in answers it
+            REQUIRE_NO_ERROR(scanned);
+            REQUIRE_FALSE(provider.requests().empty());
+        } else {
+            // Read as https: the handshake has nothing to talk to, so
+            // nothing arrives in clear at the listener
+            REQUIRE(scanned);
+            INFO(scanned.message());
+            REQUIRE(provider.requests().empty());
+        }
+    }
+}
+
 TEST_CASE("objstore: one mapping for every call, over status, body and a "
           "transport failure") {
     using namespace objstoreTest;
@@ -759,7 +1101,7 @@ TEST_CASE("objstore: every operation that names a bucket refuses one the node "
 TEST_CASE(
     "objstore: a refused signature names the key and region, and a store "
     "nothing answers from names the CA field") {
-    // R344 O3 and O7. The node signs with the connection's own values now,
+    // The node signs with the connection's own values now,
     // so the store's SignatureDoesNotMatch names the access key, the secret
     // and the region the store checks a signature against. And a store that
     // answers nothing has no status to report, so what the error carries is
@@ -1248,7 +1590,7 @@ TEST_CASE("objstore: a refused call, then the next call on the same pipe") {
 TEST_CASE("objstore: a target's store bucket must be in buckets") {
     // The node reaches only the buckets it lists, which are the ones its S3
     // connection was chosen for, so a store path outside them is named
-    // before anything is sent (R333)
+    // before anything is sent
     using namespace objstoreTest;
     test::StandInProxy provider{s3Reply};
     REQUIRE(provider);
@@ -1335,7 +1677,7 @@ TEST_CASE(
     auto entry = objectEntry("docs/a.txt");
 
     // A refused HeadObject is an error that says something, and drops the
-    // client (R333). A HEAD's answer carries no body, so the store names
+    // client. A HEAD's answer carries no body, so the store names
     // neither a code nor a reason in it: the status is all there is, and
     // the node turns it into the sentence the proxy's own refusal header
     // used to carry (#3844 deleted that reader). A refusal stays a refusal
@@ -1425,6 +1767,14 @@ TEST_CASE(
     "read, removed and then seen deleted",
     "[.objstore-real-proxy]") {
     using namespace objstoreTest;
+    // SKIPPED, NOT FAILED, until it retires with the proxy - as the azure
+    // case beside it is, and for the same reason: this node asks the
+    // server for its connection and signs with the connection's own key,
+    // so the rig's relay has nothing left to prove about it, and the
+    // Python half that names this tag is not this file's to change
+    SKIP("the object store node no longer reaches its store through a "
+         "proxy: this case retires with the proxy's own tests");
+
     const auto rig = realProxyRig();
     const auto bucket = rig.lookup<Text>("bucket");
     const bool served = rig.lookup<Text>("expect") == "served";

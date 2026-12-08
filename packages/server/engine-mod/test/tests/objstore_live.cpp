@@ -33,7 +33,7 @@
 // direct client, the SDK's own signing and the node's bucket restriction work
 // against something that behaves like the real thing.
 //
-// S3-COMPATIBLE, not Amazon: the store is named in the evidence as what it
+// S3-COMPATIBLE, not Amazon: the store is named for what it
 // is. What a local store cannot show is said rather than faked - it does not
 // check signatures, so a wrong secret proves nothing here (the converted
 // suite's signature case covers the node's half, and the store's own 403 is
@@ -41,14 +41,14 @@
 //
 // NO TLS CASE HERE, and the reason is the node's: on Windows this SDK build
 // ships only the WinHTTP client, where caFile does nothing, so the node never
-// applies a connection's CA (D106). A TLS case on this platform would assert
+// applies a connection's CA. A TLS case on this platform would assert
 // the Windows certificate store rather than anything this PR changed. The
 // trust bundle itself is proved by azure-live, which can be handed one, and
 // by the engine's own roots cases.
 //
 // OPT IN, because it needs a container engine:
 //
-//     docker run -d --name bugs_moto -p 127.0.0.1:11001:5000 motoserver/moto
+//     docker run -d --name rr_moto -p 127.0.0.1:11001:5000 motoserver/moto
 //     cd dist/server
 //     ./engine.exe -I ../../nodes/test/live/seed_moto.py http://127.0.0.1:11001
 //     RR_LIVE_OBJSTORE=http://127.0.0.1:11001 ./nodetest.exe "objstore-live*"

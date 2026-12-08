@@ -348,7 +348,7 @@ inline Error errorFromS3Error(std::shared_ptr<Aws::S3::S3Client> &client,
 #if ROCKETRIDE_PLAT_WIN
         // WINDOWS: the connection's CA certificate field cannot be applied
         // by this SDK build (it verifies against the Windows certificate
-        // store), so the advice is the one that works here (D106)
+        // store), so the advice is the one that works here
         const TextView advice =
             ". For a store behind a private CA, install that CA in the "
             "Windows certificate store for this engine: on Windows this "

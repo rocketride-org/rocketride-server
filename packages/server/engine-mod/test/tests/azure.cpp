@@ -22,14 +22,14 @@
 // =============================================================================
 
 //-----------------------------------------------------------------------------
-// The azure node (E5 T3) against a stand-in STORAGE ACCOUNT: the node asks
+// The azure node against a stand-in STORAGE ACCOUNT: the node asks
 // the server for its connection over the credentials channel (a
 // test::CredentialStandIn answers it), builds its own client from the
 // connection's endpoint, account and key, and talks to the account itself -
 // so every Blob request goes to the account's own paths, signed with the
 // connection's key; a container the node does not list, and the account's own
 // container list, never leave at all; the account's 401, 403 and 400 are not
-// retried; and HTTPS_PROXY / HTTP_PROXY in the environment are ignored (E5's
+// retried; and HTTPS_PROXY / HTTP_PROXY in the environment are ignored (a
 // MUST: TransportOptions.HttpProxy is empty). The node library is loaded from
 // dist/server/nodes/azure, as the engine loads it.
 //
@@ -69,51 +69,6 @@ const Text AccountKey = "dGVzdC1rZXk=";
 
 /// A blob's bytes as the stand-in serves them
 const Text Body = "hello";
-
-//-------------------------------------------------------------------------
-/// @details
-///		Sets HTTPS_PROXY, HTTP_PROXY and ALL_PROXY for its lifetime, as the
-///		engine's environment has them (pointing at a trap), and puts back
-///		what was there.
-///
-///		No longer part of the rig: a node that talks to the provider itself
-///		needs no proxy variable set for it. The two cases that still set
-///		them are the ones whose subject they are - that the node's
-///		transport ignores them (E5's MUST) - and the hidden real-proxy case
-//-------------------------------------------------------------------------
-class EnvironmentProxy {
-public:
-    explicit EnvironmentProxy(const Text &url) {
-        for (const auto *name : Names) {
-            const auto *was = std::getenv(name);
-            m_saved.emplace_back(name, was ? std::optional<Text>{Text{was}}
-                                           : std::optional<Text>{});
-            set(name, url.c_str());
-        }
-    }
-
-    ~EnvironmentProxy() {
-        for (const auto &[name, value] : m_saved)
-            set(name.c_str(), value ? value->c_str() : nullptr);
-    }
-
-private:
-    static constexpr const char *Names[] = {
-        "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy"};
-
-    static void set(const char *name, const char *value) {
-#if ROCKETRIDE_PLAT_WIN
-        _putenv_s(name, value ? value : "");
-#else
-        if (value)
-            ::setenv(name, value, 1);
-        else
-            ::unsetenv(name);
-#endif
-    }
-
-    std::vector<std::pair<Text, std::optional<Text>>> m_saved;
-};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -582,7 +537,7 @@ TEST_CASE(
     // The CA is the CONNECTION's now, as certificate TEXT in its
     // caCertificate field, rather than a bundle file the egress section
     // named. Several certificates (a chain, or more than one root) are normal
-    // and each is trusted (R344 A11); a text that holds no certificate that
+    // and each is trusted; a text that holds no certificate that
     // could be READ would set no root at all, so the client would trust the
     // system's roots in place of the connection's CA, and is refused.
     //
@@ -614,10 +569,138 @@ TEST_CASE(
     }
 
     // A block cut short after a whole one is a damaged bundle, never the
-    // first certificate alone (CodeRabbit on #3705)
+    // first certificate alone, as a review of that change asked
     REQUIRE_ERROR(open(_ts(first, "-----BEGIN CERTIFICATE-----\nBBBB\n")),
                   Ec::InvalidParam, "is damaged after its first certificate");
     REQUIRE(rig.provider.requests().empty());
+}
+
+TEST_CASE("azure: a credential the node cannot use fails the open, and "
+          "nothing leaves") {
+    // THE NODE FAILS CLOSED on every answer it cannot build a client
+    // from. This node asks at the OPEN, so each of these refuses the open
+    // itself - the object store node asks when it first needs a client,
+    // and refuses there
+    test::StandInProxy provider{blobService};
+    REQUIRE(provider);
+
+    const auto settings = [&] {
+        json::Value node = json::ValueType::objectValue;
+        node["type"] = "azure";
+        node["name"] = "Azure";
+        node["key"] = _ts("azure://", Account);
+        node["mode"] = "source";
+        node["parameters"]["account"] = Account;
+        node["containers"].append("alpha");
+        node["credential"]["control"] = Control;
+        node["credential"]["node"] = "azure_1";
+        node["include"].append("alpha/docs");
+        return node;
+    };
+    const auto open = [&] {
+        auto job = Rig::taskOf(settings());
+        auto config = job["config"];
+        auto service = config["service"];
+        return IServiceEndpoint::getSourceEndpoint(
+            {.jobConfig = job,
+             .taskConfig = config,
+             .serviceConfig = service,
+             .openMode = OPEN_MODE::SOURCE});
+    };
+
+    SECTION("a reply in a shape the node cannot read") {
+        const std::vector<
+            std::pair<const char *, test::CredentialStandIn::Shape>>
+            shapes{
+                {"no fields at all", test::CredentialStandIn::Shape::NoFields},
+                {"fields that are not an object",
+                 test::CredentialStandIn::Shape::FieldsNotDict},
+                {"fields that hold nothing",
+                 test::CredentialStandIn::Shape::EmptyFields},
+                {"every field of the wrong type",
+                 test::CredentialStandIn::Shape::WrongTypes},
+            };
+        for (const auto &[what, shape] : shapes) {
+            INFO(what);
+            provider.clear();
+            test::CredentialStandIn served{
+                {{"azure_blob", connection(provider.url())}}};
+            served.shape(shape);
+
+            auto endpoint = open();
+            if (endpoint.hasCcode()) {
+                const Text said = endpoint.ccode().message();
+                INFO(said);
+
+                // It names WHAT IS WRONG with the reply - the fields it
+                // got none of, or the ones it needs - and never a value
+                const bool named =
+                    said.find("carries no fields") != Text::npos ||
+                    said.find("endpoint") != Text::npos;
+                REQUIRE(named);
+                REQUIRE(said.find(AccountKey) == Text::npos);
+            } else {
+                // FIELDS OF THE WRONG TYPE read as the text of their
+                // value (a number 7 is "7"), so the open cannot tell them
+                // from a connection naming a strange endpoint: it builds
+                // a client that reaches nothing, and the first request is
+                // where it fails. What must not happen either way is a
+                // request arriving at the real endpoint
+                engine::store::Path path{_ts(Account, "/alpha/docs")};
+                const auto scanned = (*endpoint)->scanObjects(
+                    path, [](Entry &) -> Error { return {}; });
+                REQUIRE(scanned);
+                INFO(scanned.message());
+                const Text saidToo = scanned.message();
+                REQUIRE(saidToo.find(AccountKey) == Text::npos);
+            }
+            REQUIRE(provider.requests().empty());
+        }
+    }
+
+    SECTION("no channel to the server at all") {
+        // No stand-in: nothing answers rocketlib's door, which is what a
+        // node outside a run would find
+        auto endpoint = open();
+        REQUIRE(endpoint.hasCcode());
+        INFO(endpoint.ccode().message());
+        REQUIRE(provider.requests().empty());
+    }
+}
+
+TEST_CASE("azure: no refusal message carries the connection's account key") {
+    // WHAT A PERSON READS NAMES FIELDS, NEVER VALUES. Every refusal this
+    // case can provoke is searched for the connection's own key
+    Rig rig;
+    rig.provider.reply(accountStatus(403, "AuthorizationFailure"));
+
+    auto endpoint = rig.source();
+    REQUIRE_NO_ERROR(endpoint);
+    auto pipe = (*endpoint)->getPipe();
+    REQUIRE_NO_ERROR(pipe);
+    auto entry = blobEntry("alpha/docs/a.txt");
+
+    std::vector<Text> said;
+    auto stat = (*pipe)->stat(entry);
+    if (stat.hasCcode()) said.push_back(stat.ccode().message());
+    said.push_back((*pipe)->removeObject(entry).message());
+    engine::store::Path path{_ts(Account, "/alpha/docs")};
+    said.push_back(
+        (*endpoint)
+            ->scanObjects(path, [](Entry &) -> Error { return {}; })
+            .message());
+    // A container the node does not list, which is refused before a
+    // request: its message must name no value either
+    auto outside = blobEntry("gamma/docs/a.txt");
+    auto refused = (*pipe)->stat(outside);
+    REQUIRE(refused.hasCcode());
+    said.push_back(refused.ccode().message());
+
+    for (const auto &message : said) {
+        INFO(message);
+        REQUIRE_FALSE(message.empty());
+        REQUIRE(message.find(AccountKey) == Text::npos);
+    }
 }
 
 TEST_CASE("azure: one mapping for every call, over status, body and a "
@@ -835,7 +918,7 @@ TEST_CASE("azure: a client keeps the CA file it verifies against, through a "
 
 TEST_CASE(
     "azure: which roots this engine adds a connection's CA beside, and what "
-    "an engine with none does (D105, D106)") {
+    "an engine with none does") {
     // THE STATE THIS ENGINE IS ACTUALLY IN, observed rather than assumed,
     // with a REAL certificate so the roots choice is what decides: the text
     // decodes, so a refusal can only be about the roots.
@@ -844,7 +927,7 @@ TEST_CASE(
     //    bundle exists): the bundle is built and holds BOTH, the
     //    connection's certificate last
     //  - none, on Windows: the certificate is trusted ALONE rather than
-    //    the connection being refused (D106) - the system trust is a store
+    //    the connection being refused - the system trust is a store
     //    that cannot be read into a PEM, and this is what the SDK would
     //    have done with the certificate anyway
     //  - none, elsewhere: refused, because trusting it INSTEAD of the
@@ -897,7 +980,7 @@ TEST_CASE(
 TEST_CASE(
     "azure: a TLS handshake with the account trusts the connection's CA "
     "whole, its second certificate included") {
-    // R344 A11, proved with a handshake (R357): the ACCOUNT's certificate is
+    // Proved with a handshake: the ACCOUNT's certificate is
     // issued by the second certificate of the connection's CA text. WinHTTP
     // on Windows and curl on Linux must trust every certificate of the trust
     // bundle the node builds, so the request reaches the listener; a
@@ -1264,7 +1347,7 @@ TEST_CASE(
     // A failure with NO answer at all is the account unreached - never a
     // status, so never a deletion - and the one cause a person can act on is
     // a certificate the engine does not trust, so the message names the two
-    // connection fields that settle it (O7)
+    // connection fields that settle it
     auto failed = (*pipe)->stat(entry);
     REQUIRE(failed.hasCcode());
     REQUIRE(failed.ccode().code() == Ec::RequestFailed);
@@ -1280,7 +1363,7 @@ TEST_CASE(
 }
 
 TEST_CASE("azure: HTTPS_PROXY and HTTP_PROXY in the environment are ignored") {
-    // E5's MUST, and the node's own (TransportOptions.HttpProxy is set
+    // The node's own rule (TransportOptions.HttpProxy is set
     // empty): every proxy variable points at a trap before the client is
     // built and while it sends, and the request reaches the account directly.
     // The one case that still sets them, because they ARE its subject
@@ -1288,7 +1371,7 @@ TEST_CASE("azure: HTTPS_PROXY and HTTP_PROXY in the environment are ignored") {
         return test::StandInReply{502, {}, "the environment's proxy"};
     }};
     REQUIRE(trap);
-    EnvironmentProxy environment{trap.url()};
+    test::EnvironmentProxy environment{trap.url()};
     Rig rig;
     REQUIRE(Text{std::getenv("HTTPS_PROXY")} == trap.url());
 
@@ -1427,6 +1510,20 @@ TEST_CASE(
     "real egress proxy (azure): a blob is written, listed, read, "
     "removed and then seen deleted",
     "[.azure-real-proxy]") {
+    // SKIPPED, NOT FAILED, until it retires with the proxy. This node no
+    // longer has a path through a relay at all: it asks the server for its
+    // connection over the credentials channel and builds its own client,
+    // so the rig's resolved credential and its listener prove nothing
+    // about it - and without a channel installed the open cannot even
+    // succeed. The Python half that names this tag
+    // (packages/ai/tests/ai/egress/test_e5_real_proxy.py) is not this
+    // file's to change, and the case goes with the proxy's own tests in
+    // the cleanup that removes the engine's proxy surface. Skipping says
+    // that plainly and keeps the harness that runs it honest, where
+    // failing would report a fault that is not one
+    SKIP("the azure node no longer reaches its account through a proxy: "
+         "this case retires with the proxy's own tests");
+
     const auto rig = realProxyRig();
     const auto account = rig.lookup<Text>("account");
     const auto container = rig.lookup<Text>("container");
@@ -1442,7 +1539,7 @@ TEST_CASE(
         return test::StandInReply{502, {}, "the environment's proxy"};
     }};
     REQUIRE(trap);
-    EnvironmentProxy environment{trap.url()};
+    test::EnvironmentProxy environment{trap.url()};
 
     egress::uninstall();
     json::Value section = json::ValueType::objectValue;

@@ -17,8 +17,8 @@ Any TLS certificate for `127.0.0.1` will do; the CA that issued it is what the
 connection names, which is the point of the TLS cases.
 
 ```sh
-docker run -d --name bugs_azurite -p 127.0.0.1:11000:10000 \
-  -v /c/tmp/bugs-live/certs:/certs \
+docker run -d --name rr_azurite -p 127.0.0.1:11000:10000 \
+  -v /c/tmp/rr-live/certs:/certs \
   mcr.microsoft.com/azure-storage/azurite:latest \
   azurite-blob --blobHost 0.0.0.0 --blobPort 10000 \
   --cert /certs/cert.pem --key /certs/key.pem
@@ -44,10 +44,10 @@ which links the engine and the nodes but not the Azure SDK.
 ```sh
 cd dist/server
 ./engine.exe -I ../../nodes/test/live/seed_azurite.py \
-  https://127.0.0.1:11000/devstoreaccount1 /c/tmp/bugs-live/certs/cert.pem "$KEY"
+  https://127.0.0.1:11000/devstoreaccount1 /c/tmp/rr-live/certs/cert.pem "$KEY"
 
 RR_LIVE_AZURITE=https://127.0.0.1:11000/devstoreaccount1 \
-RR_LIVE_AZURITE_CA=/c/tmp/bugs-live/certs/cert.pem \
+RR_LIVE_AZURITE_CA=/c/tmp/rr-live/certs/cert.pem \
 RR_LIVE_AZURITE_KEY="$KEY" \
   ./nodetest.exe "azure-live*"
 ```
@@ -58,11 +58,10 @@ object the node deletes, so it can be run again without reseeding.
 # The object store node
 
 `objstore_live.cpp` is the same idea for the object store node, against an
-S3-compatible store, opt-in on `RR_LIVE_OBJSTORE`. It is named in the evidence
-as S3-**compatible**, not as Amazon.
+S3-compatible store, opt-in on `RR_LIVE_OBJSTORE`. It is named as S3-**compatible**, not as Amazon.
 
 ```sh
-docker run -d --name bugs_moto -p 127.0.0.1:11001:5000 motoserver/moto:5.1.4
+docker run -d --name rr_moto -p 127.0.0.1:11001:5000 motoserver/moto:5.1.4
 
 cd dist/server
 ./engine.exe -I ../../nodes/test/live/seed_moto.py http://127.0.0.1:11001
@@ -76,11 +75,11 @@ Two things a local store cannot show, said rather than faked:
   refusal cases use the store's own 403.
 - There is **no TLS case**, for the node's own reason: on Windows this SDK
   build ships only the WinHTTP client, where `caFile` does nothing, so the
-  node never applies a connection's CA (D106). A TLS case here would assert
+  node never applies a connection's CA. A TLS case here would assert
   the Windows certificate store rather than anything the node does. The trust
   bundle is proved by `azure-live`, which can be handed one, and by the
   engine's own roots cases in `engtest`.
 
 The store's access log is worth reading after a run: it is where "nothing left
 for the bucket the node does not list" is observed rather than assumed
-(`docker logs bugs_moto`).
+(`docker logs rr_moto`).

@@ -70,6 +70,54 @@ namespace py = pybind11;
 //-------------------------------------------------------------------------
 /// One credential.get the node sent, as the server saw it
 //-------------------------------------------------------------------------
+//-------------------------------------------------------------------------
+/// @details
+///		Sets HTTPS_PROXY, HTTP_PROXY and ALL_PROXY for its lifetime, as an
+///		engine's environment may have them (pointing at a trap), and puts
+///		back what was there.
+///
+///		A node that talks to its provider itself needs no proxy variable
+///		set for it, so this is only for the cases whose SUBJECT is that
+///		the node's transport ignores them. Shared, because both node
+///		suites need the same trap
+//-------------------------------------------------------------------------
+class EnvironmentProxy {
+public:
+    explicit EnvironmentProxy(const Text &url) {
+        for (const auto *name : Names) {
+            const auto *was = std::getenv(name);
+            m_saved.emplace_back(name, was ? std::optional<Text>{Text{was}}
+                                           : std::optional<Text>{});
+            set(name, url.c_str());
+        }
+    }
+
+    ~EnvironmentProxy() {
+        for (const auto &[name, value] : m_saved)
+            set(name.c_str(), value ? value->c_str() : nullptr);
+    }
+
+    EnvironmentProxy(const EnvironmentProxy &) = delete;
+    EnvironmentProxy &operator=(const EnvironmentProxy &) = delete;
+
+private:
+    static constexpr const char *Names[] = {
+        "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy"};
+
+    static void set(const char *name, const char *value) {
+#if ROCKETRIDE_PLAT_WIN
+        _putenv_s(name, value ? value : "");
+#else
+        if (value)
+            ::setenv(name, value, 1);
+        else
+            ::unsetenv(name);
+#endif
+    }
+
+    std::vector<std::pair<Text, std::optional<Text>>> m_saved;
+};
+
 struct CredentialAsk {
     /// The credential type asked for
     std::string type;
@@ -79,6 +127,12 @@ struct CredentialAsk {
     std::vector<std::string> scopes;
     /// Whether a binding rode with it (correlationId PRESENT, not empty)
     bool hasBinding = false;
+
+    /// The binding it named, when it named one: the VALUE, because the
+    /// server resolves a control by the exact id and an engine sending
+    /// the wrong one would pass a test that only asked whether one was
+    /// there at all
+    std::string binding;
 };
 
 //-------------------------------------------------------------------------
@@ -106,6 +160,21 @@ public:
     ///		fetch is served; without, refused
     //-----------------------------------------------------------------
     void requireBinding(bool required) noexcept { m_needBinding = required; }
+
+    //-----------------------------------------------------------------
+    /// A REPLY THE NODE CANNOT USE. The server is trusted to answer in
+    /// its own shape, so a node reading one it does not expect must
+    /// still fail closed rather than build a client from nothing
+    //-----------------------------------------------------------------
+    enum class Shape {
+        Whole,         ///< The fields, as the server sends them
+        NoFields,      ///< A body with no `fields` member at all
+        FieldsNotDict, ///< `fields` is a string
+        EmptyFields,   ///< `fields` is there and holds nothing
+        WrongTypes,    ///< Every field is a number
+    };
+
+    void shape(Shape shape) noexcept { m_shape = shape; }
 
     explicit CredentialStandIn(std::map<std::string, json::Value> served)
         : m_served(_mv(served)) {
@@ -155,6 +224,8 @@ private:
             ask.node = py::cast<std::string>(arguments["node"]);
         // PRESENT, not non-empty: engine-level work leaves it out entirely
         ask.hasBinding = arguments.contains("correlationId");
+        if (ask.hasBinding)
+            ask.binding = py::cast<std::string>(arguments["correlationId"]);
         if (arguments.contains("scopes"))
             for (const auto &scope : arguments["scopes"])
                 ask.scopes.push_back(py::cast<std::string>(scope));
@@ -187,11 +258,35 @@ private:
 
         py::dict body;
         body["type"] = ask.type;
+
+        // A SHAPE THE NODE MAY NOT EXPECT, where a case asks for one
+        switch (m_shape) {
+            case Shape::NoFields:
+                // Nothing but the type: the node has no fields to read
+                return py::make_tuple(_mv(body), py::none());
+            case Shape::FieldsNotDict:
+                body["fields"] = py::str("endpoint=https://example.invalid");
+                return py::make_tuple(_mv(body), py::none());
+            case Shape::EmptyFields:
+                body["fields"] = py::dict();
+                return py::make_tuple(_mv(body), py::none());
+            case Shape::WrongTypes: {
+                py::dict wrong;
+                for (const auto &member : found->second.getMemberNames())
+                    wrong[py::str(member)] = py::int_(7);
+                body["fields"] = _mv(wrong);
+                return py::make_tuple(_mv(body), py::none());
+            }
+            case Shape::Whole:
+                break;
+        }
+
         body["fields"] = engine::python::pyjson::jsonToDict(found->second);
         return py::make_tuple(_mv(body), py::none());
     }
 
     std::map<std::string, json::Value> m_served;
+    Shape m_shape = Shape::Whole;
     bool m_needBinding = false;
     std::vector<CredentialAsk> m_asked;
     py::object m_doors;

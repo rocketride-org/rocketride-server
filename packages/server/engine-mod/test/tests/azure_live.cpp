@@ -38,9 +38,9 @@
 // OPT IN, because it needs a container engine and a server on a port:
 //
 //     RR_LIVE_AZURITE=https://127.0.0.1:11000/devstoreaccount1
-//     RR_LIVE_AZURITE_CA=C:/tmp/bugs-live/certs/cert.pem
+//     RR_LIVE_AZURITE_CA=C:/tmp/rr-live/certs/cert.pem
 //     RR_LIVE_AZURITE_KEY=<Azurite's published development key>
-//     cd dist/server && ./nodetest.exe "--testArgs=azure-live*"
+//     cd dist/server && ./nodetest.exe "azure-live*"
 //
 // With RR_LIVE_AZURITE unset every case here passes doing nothing, so the
 // ordinary gate is unaffected. nodes/test/live/README.md has the container
@@ -367,6 +367,9 @@ TEST_CASE("azure-live: a credential fetch names the binding when one is current"
 
         REQUIRE(served.asked().size() == 1);
         REQUIRE(served.asked()[0].hasBinding);
+        // THE ID ITSELF: the server resolves a control by the exact value,
+        // so an engine sending another one must not pass
+        REQUIRE(served.asked()[0].binding == "cid-live-1");
         REQUIRE(served.asked()[0].node == "azure_1");
     }
 
@@ -404,9 +407,16 @@ TEST_CASE("azure-live: the connection's TLS settings decide what is trusted") {
         auto pipe = (*source)->getPipe();
         REQUIRE_NO_ERROR(pipe);
         auto entry = liveEntry(_ts(Listed, "/", ObjectName));
-        // Gone or there, either answer is the SERVER's: what matters is
-        // that the handshake succeeded and a real reply came back
-        (*pipe)->stat(entry);
+
+        // THE HANDSHAKE SUCCEEDED AND A REAL REPLY CAME BACK - which is
+        // what this case is about, so the result is JUDGED rather than
+        // discarded: no error at all, and the seeded object is there
+        // (stat answers gone, so false). Discarding it let this case pass
+        // whether or not the TLS connection was ever made
+        auto there = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(there);
+        const bool gone = there.value();
+        REQUIRE_FALSE(gone);
         REQUIRE(served.asked().size() == 1);
         REQUIRE_NO_ERROR((*source)->putPipe(*pipe));
     }
@@ -421,7 +431,14 @@ TEST_CASE("azure-live: the connection's TLS settings decide what is trusted") {
         auto pipe = (*source)->getPipe();
         REQUIRE_NO_ERROR(pipe);
         auto entry = liveEntry(_ts(Listed, "/", ObjectName));
-        REQUIRE(((*pipe)->stat(entry)).ccode());
+
+        // THE HANDSHAKE IS WHAT MUST FAIL, so the code is required and
+        // not merely "an error": a credential refusal or an unlisted
+        // container would have satisfied the looser form
+        auto refused = (*pipe)->stat(entry);
+        REQUIRE(refused.hasCcode());
+        INFO(refused.ccode().message());
+        REQUIRE(refused.ccode().code() == Ec::RequestFailed);
         REQUIRE_NO_ERROR((*source)->putPipe(*pipe));
     }
 
@@ -434,7 +451,15 @@ TEST_CASE("azure-live: the connection's TLS settings decide what is trusted") {
         auto pipe = (*source)->getPipe();
         REQUIRE_NO_ERROR(pipe);
         auto entry = liveEntry(_ts(Listed, "/", ObjectName));
-        (*pipe)->stat(entry);
+
+        // JUDGED, not discarded: with no check at all the endpoint
+        // answers, so the seeded object is found (stat answers gone, so
+        // false). Discarding the result let this pass even if the request
+        // had never been made
+        auto there = (*pipe)->stat(entry);
+        REQUIRE_NO_ERROR(there);
+        const bool gone = there.value();
+        REQUIRE_FALSE(gone);
         REQUIRE(served.asked().size() == 1);
         REQUIRE_NO_ERROR((*source)->putPipe(*pipe));
     }

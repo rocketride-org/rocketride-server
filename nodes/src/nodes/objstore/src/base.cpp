@@ -126,7 +126,7 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
     // says caFile is for clients not using the default trust store - so the
     // connection's CA cannot be applied and verification goes to the
     // Windows certificate store. Said once, plainly, rather than left to
-    // look as though the field had taken effect. NOT refused (D106): a
+    // look as though the field had taken effect. NOT refused: a
     // connection shared with Linux engines may name a CA the Windows store
     // already trusts, and refusing would break a case that works
     const bool applyCaFile = false;
@@ -166,11 +166,42 @@ ErrorOr<SharedPtr<Aws::S3::S3Client>> IBaseInstance::getClient(
         // Step 4: the PROVIDER's own address, its TLS verified unless the
         // connection says otherwise, and no redirect followed: a redirect
         // would carry the signature to wherever it pointed
-        clientCfg.endpointOverride = endpoint;
-        clientCfg.scheme = endpoint.startsWith("https://")
-                               ? Aws::Http::Scheme::HTTPS
-                               : Aws::Http::Scheme::HTTP;
+        // THE SCHEME IS HTTPS UNLESS THE CONNECTION SAYS http, read
+        // without case because a URL's scheme is case-insensitive. This
+        // used to be a literal "https://" prefix test, so an endpoint
+        // saved as "HTTPS://host" - which the server's own check takes,
+        // since it parses the scheme rather than matching text - ran in
+        // CLEAR: the object data and the session token header with it.
+        //
+        // The scheme is also taken OFF the override, because the SDK
+        // parses that string itself and does not read a capitalised
+        // scheme: the override becomes host[:port][/base path] and the
+        // scheme above is what decides. An endpoint naming no scheme at
+        // all is refused by the server before a run starts (bad_origin),
+        // and is read as https here rather than as clear
+        Text address = endpoint;
+        bool clear = false;
+        if (const auto mark = address.find("://"); mark != Text::npos) {
+            const iText named = address.substr(0, mark);
+            clear = named == "http";
+            address.erase(0, mark + 3);
+        }
+        clientCfg.endpointOverride = address;
+        clientCfg.scheme =
+            clear ? Aws::Http::Scheme::HTTP : Aws::Http::Scheme::HTTPS;
         clientCfg.verifySSL = egress::verifyCertificate(*fields);
+
+        // ONE LINE WHEN THE TRAFFIC IS IN CLEAR and the connection holds a
+        // key to sign with: a local emulator is the reason the form takes
+        // http at all, and a person reading the log should see which of
+        // their connections is sending its data unencrypted. It names no
+        // value, as every line here does
+        if (clear)
+            LOG(Always,
+                "This connection's endpoint is http, so this s3 node's "
+                "requests - their object data, and the session token when "
+                "the connection holds one - are sent unencrypted. Only a "
+                "local emulator should be reached this way");
         if (!clientCfg.verifySSL)
             LOG(Always, "This connection's certificate verification is OFF "
                         "for an s3 endpoint: its traffic can be intercepted");

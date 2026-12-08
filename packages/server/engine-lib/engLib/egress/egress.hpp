@@ -222,8 +222,14 @@ ROCKETRIDE_CORE_API ErrorOr<json::Value> credentialFields(
 ///		Linux, and the node documentation says so for the two types that
 ///		take a CA. A Windows engine that ships NO roots file of its own
 ///		trusts the connection's certificate ALONE rather than failing
-///		(D106) - there is no PEM to add it to, and that is what the SDK
-///		would have done with the certificate anyway
+///		- there is no PEM to add it to, and that is what the SDK would
+///		have done with the certificate anyway.
+///
+///		THAT FALLBACK IS AZURE'S. The object store node on Windows
+///		applies NO bundle at all: its SDK build ships only the WinHTTP
+///		client, where a CA file does nothing, so a store behind a private
+///		CA needs that CA installed in the Windows certificate store and
+///		the node says so when it starts
 //-------------------------------------------------------------------------
 class ROCKETRIDE_CORE_API TrustBundle {
 public:
@@ -255,13 +261,13 @@ private:
 
 //-------------------------------------------------------------------------
 /// @details
-///		WHICH ROOTS a connection's CA is added beside (D105, D106). The
+///		WHICH ROOTS a connection's CA is added beside. The
 ///		engine's own bundle when it ships one; otherwise the platform's
 ///		system bundle, which is the file the transport would have used by
 ///		default. Where neither exists the answer is NONE and the CALLER
 ///		decides what that means: on Windows the system trust is a store
 ///		that cannot be read into a PEM, so a connection's CA is verified
-///		against alone there (D106); anywhere else that would narrow what
+///		against alone there; anywhere else that would narrow what
 ///		the connection reaches to one issuer, which is not what it asked
 ///		for, so it fails.
 ///
@@ -290,7 +296,7 @@ ROCKETRIDE_CORE_API std::vector<file::Path> systemRootsCandidates() noexcept;
 /// THIS ENGINE's roots: chooseRootsFile over the engine's own bundle and
 /// the platform's candidates. True when a file was found, and `chosen` is
 /// then the file the roots are read from. What TrustBundle::make asks, and
-/// what a caller asks to say which of D105's three states it is in
+/// what a caller asks to say which of the three states it is in
 ROCKETRIDE_CORE_API bool engineRootsFile(file::Path &chosen) noexcept;
 
 /// Whether a connection's fields say to verify the endpoint's certificate.

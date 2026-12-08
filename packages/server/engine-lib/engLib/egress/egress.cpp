@@ -54,7 +54,9 @@ namespace {
 ///	@param[in]	text
 ///		The PEM text as the connection gave it
 //-------------------------------------------------------------------------
-Text certificatesDecode(TextView text) noexcept {
+Text certificatesDecode(TextView text, Text &certificates) noexcept {
+    certificates.clear();
+
     const std::string pem{text.data(), text.size()};
     BIO *bio = BIO_new_mem_buf(pem.data(), (int)pem.size());
     if (!bio) return "This connection's CA certificate could not be read";
@@ -65,6 +67,22 @@ Text certificatesDecode(TextView text) noexcept {
         X509 *one = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
         if (one) {
             ++found;
+
+            // WRITTEN BACK FROM WHAT DECODED, never the text as given: a
+            // CA bundle pasted from a file may carry other blocks beside
+            // its certificates - a PRIVATE KEY among them - and OpenSSL's
+            // reader skips them, so the check passed and the key was
+            // copied into the engine's cache. Only certificates go in
+            BIO *out = BIO_new(BIO_s_mem());
+            if (out) {
+                if (PEM_write_bio_X509(out, one)) {
+                    char *data = nullptr;
+                    const long size = BIO_get_mem_data(out, &data);
+                    if (data && size > 0)
+                        certificates += TextView{data, _cast<size_t>(size)};
+                }
+                BIO_free(out);
+            }
             X509_free(one);
             continue;
         }
@@ -76,7 +94,7 @@ Text certificatesDecode(TextView text) noexcept {
     ERR_clear_error();
     BIO_free(bio);
 
-    if (!found)
+    if (!found || certificates.empty())
         return "This connection's CA certificate holds no certificate that "
                "could be read";
     if (damaged)
@@ -87,12 +105,12 @@ Text certificatesDecode(TextView text) noexcept {
 
 }  // namespace
 
-// THE ROOTS CHOICE IS NAMED IN THE HEADER, so the three states D105 rules
-// on can be tested from paths alone. Everything around it stays internal:
+// THE ROOTS CHOICE IS NAMED IN THE HEADER, so the three states it decides
+// between can be tested from paths alone. Everything around it stays internal:
 // the anonymous namespace closes here and opens again below
 //-------------------------------------------------------------------------
 /// @details
-///		WHICH ROOTS a connection's CA is added beside (D105, D106), as a
+///		WHICH ROOTS a connection's CA is added beside, as a
 ///		choice made from paths alone so it can be tested without a network,
 ///		a container or a provider.
 ///
@@ -101,7 +119,7 @@ Text certificatesDecode(TextView text) noexcept {
 ///		default. Where neither exists the answer is NONE, and the caller
 ///		decides what that means: on Windows the system trust is a STORE
 ///		that cannot be read into a PEM, so a connection's CA is verified
-///		against alone there (D106) rather than failing; anywhere else a
+///		against alone there rather than failing; anywhere else a
 ///		connection's CA alone would narrow what the connection reaches to
 ///		one issuer, which is not what it asked for.
 ///	@param[in]	engineFile
@@ -116,12 +134,16 @@ Text certificatesDecode(TextView text) noexcept {
 bool chooseRootsFile(const file::Path &engineFile,
                      const std::vector<file::Path> &systemFiles,
                      file::Path &chosen) noexcept {
-    if (file::exists(engineFile)) {
+    // A ROOTS BUNDLE IS A FILE. file::exists is an access() check, which
+    // a DIRECTORY satisfies too: a directory at the engine's own path was
+    // chosen and then failed to be read, which both lost the system
+    // bundle that would have worked and said something confusing about it
+    if (file::isFile(engineFile)) {
         chosen = engineFile;
         return true;
     }
     for (const auto &candidate : systemFiles)
-        if (file::exists(candidate)) {
+        if (file::isFile(candidate)) {
             chosen = candidate;
             return true;
         }
@@ -607,10 +629,16 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
     // when a transfer needs it rather than when the client is built - so the
     // build said yes and the first request said no, which is the opposite of
     // what this is for
-    if (auto problem = certificatesDecode(certificate); !problem.empty())
+    //
+    // What comes back is the certificates THEMSELVES, re-encoded: the text
+    // as given may carry other PEM blocks beside them, and a private key
+    // among them would otherwise be copied into the engine's cache
+    Text certificates;
+    if (auto problem = certificatesDecode(certificate, certificates);
+        !problem.empty())
         return APERR(Ec::InvalidParam, problem);
 
-    // Step 1: WHICH ROOTS this certificate is added beside (D105, D106).
+    // Step 1: WHICH ROOTS this certificate is added beside.
     // The engine's own bundle when it ships one, otherwise the platform's
     // system bundle - the file the transport would have trusted had the
     // connection named no CA - so "beside the usual roots" stays true
@@ -621,7 +649,7 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
     //
     //  - AZURE on Windows: the system trust is a STORE that cannot be read
     //    into a PEM, so a connection that names a CA is verified against
-    //    THAT CA ALONE. That is what the SDK does and what D106 rules; the
+    //    THAT CA ALONE. That is what the SDK does, and what the rule is; the
     //    field's help text, the node's documentation and its own comment
     //    say so. It is not a failure.
     //  - OBJECT STORE on Windows: a connection's CA is NEVER applied,
@@ -655,8 +683,8 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
 #endif
     }
 
-    // Step 2: the connection's certificate after them
-    bundle += certificate;
+    // Step 2: the connection's certificates after them, as they decoded
+    bundle += certificates;
     if (bundle.back() != '\n') bundle += "\n";
 
     // Step 3: in the engine's own cache, one file per connection. The name
@@ -670,14 +698,17 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
     TrustBundle made;
     made.m_path = folder / _ts("conn-", async::processId(), "-",
                                counter.fetch_add(1), ".pem");
-    if (auto ccode = file::put(made.m_path, bundle)) return ccode;
-
-    // Step 4: owner-only where the platform says so. On Windows the file
-    // inherits the engine's cache folder, which is the engine's own
+    // Step 4: OWNER-ONLY BEFORE IT HOLDS ANYTHING. The file is created
+    // empty, narrowed, and only then written: narrowing it afterwards left
+    // a window in which the whole bundle sat at the directory's default
+    // permissions. On Windows the file inherits the engine's cache folder,
+    // which is the engine's own
+    if (auto ccode = file::put(made.m_path, Text{})) return ccode;
 #if !ROCKETRIDE_PLAT_WIN
     if (::chmod(made.m_path.gen().c_str(), S_IRUSR | S_IWUSR) != 0)
         return APERRT(errno, "The trust bundle's permissions could not be set");
 #endif
+    if (auto ccode = file::put(made.m_path, bundle)) return ccode;
     return made;
 }
 
@@ -785,15 +816,51 @@ ErrorOr<json::Value> credentialFields(const store::IServiceConfig &config,
 
             // (body, data): the fields are the body's
             const py::object body = py::cast<py::tuple>(answer)[0];
-            if (py::isinstance<py::dict>(body)
-                && py::cast<py::dict>(body).contains("fields"))
-                fields = engine::python::pyjson::dictToJson(
-                    py::cast<py::dict>(body)["fields"]);
+            if (py::isinstance<py::dict>(body)) {
+                const auto answered = py::cast<py::dict>(body);
+
+                // THE TYPE THAT CAME BACK IS THE TYPE ASKED FOR. The
+                // server answers the type it was asked for, so this can
+                // only differ if an answer were matched to the wrong
+                // request - and then the node would build a client from
+                // another connection's fields. Checked rather than
+                // assumed, and the refusal names the two types, which are
+                // the names of forms and not values
+                if (answered.contains("type")) {
+                    const auto served =
+                        Text{py::str(answered["type"]).cast<std::string>()};
+                    if (served != type)
+                        throw std::runtime_error(
+                            std::string{_ts("the server answered a ", served,
+                                            " credential for a ", type,
+                                            " request")});
+                }
+
+                if (answered.contains("fields"))
+                    fields = engine::python::pyjson::dictToJson(
+                        answered["fields"]);
+            }
         } catch (py::error_already_set &e) {
-            // The server's sentence, as a node author would read it
+            // THE SERVER'S SENTENCE, AND NOTHING OF THIS ENGINE'S INSIDES.
+            // what() is the exception's type, its message AND a traceback:
+            // one line per Python frame, with the file path of every frame,
+            // so the person was shown the engine's install paths under a
+            // sentence meant for them. The exception's VALUE is the
+            // message the server wrote - "credential.get: <code>:
+            // <sentence>" - and that is what a node author reads
+            Text served;
+            try {
+                served = Text{py::str(e.value()).cast<std::string>()};
+            } catch (...) {
+                // A value that will not render as text: the type's name is
+                // better than nothing, and better than a traceback
+                served = Text{e.type() ? py::str(e.type())
+                                             .cast<std::string>()
+                                       : std::string{"the server refused it"}};
+            }
             failure = APERR(Ec::InvalidParam, "This node's credential was not "
                                               "served:",
-                            e.what());
+                            served);
         } catch (const std::exception &e) {
             // NOT ONLY Python's. This function is noexcept, and the block
             // above also casts and converts: py::cast throws cast_error and
