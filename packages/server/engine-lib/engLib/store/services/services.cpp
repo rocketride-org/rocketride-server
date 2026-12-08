@@ -66,7 +66,6 @@ static constexpr size_t MaxDepth = 64;
 ///		characters. std::regex compiles a pattern recursively, so its
 ///		length (with MaxDepth on its groups) bounds that recursion
 //-------------------------------------------------------------------------
-static constexpr size_t MaxPattern = 1024;
 
 //-------------------------------------------------------------------------
 /// @details
@@ -189,6 +188,10 @@ static Text checkFormShape(const json::Value &decl) {
     }
     if (!decl["properties"].isArray() || decl["properties"].empty())
         return "has no \"properties\": the fields its connection holds";
+    for (const auto &entry : decl["properties"])
+        if (!entry.isString() && !entry.isObject())
+            return "has a \"properties\" entry that is neither a field name "
+                   "nor an object";
     if (decl.isMember("oneOf")) {
         const auto &oneOf = decl["oneOf"];
         bool groups = oneOf.isArray() && oneOf.size() >= 2;
@@ -760,18 +763,19 @@ static Error mergeForm(json::Value &into, const json::Value &form,
 //
 //		"credentials": (optional)
 //			The credential the node reaches an outside service with. It
-//			references a shared credential type:
+//			names a credential type and, with "properties", declares the
+//			type's form, the fields its connection holds:
 //				{
 //					"type": "qdrant",
+//					"properties": ["qdrant.url", "qdrant.apikey"],
 //					"scopes": [{"field": "collection"}]
 //				}
-//			or declares a type only this node uses: "type" and "scopes"
-//			beside the members of a credential type (see "Credential
-//			types"). A block with none of a type's members references; a
-//			block naming a shared type and declaring it is refused. A
-//			reference names a shared type only: a type a node declares is
-//			that node's alone. "scopes" passes through as authored: the
-//			server reads and checks it (ai.modules.task.task_credentials).
+//			Every node's form of one type is merged (see "Credential
+//			types"); a block without "properties" references a type
+//			another node declares. A form's fields are top-level fields
+//			only. "scopes", "needs", "matches" and "when" are the node's
+//			own and pass through as authored: the server reads and checks
+//			them (ai.modules.task.task_credentials).
 //
 //	Custom services
 //	-----------------------------------
@@ -1412,6 +1416,14 @@ ErrorOr<json::Value> IServices::expandProperty(ServiceContext &context,
 
         field = *resolved;
     }
+    // Neither a name nor an object: refused, never read (isMember throws on
+    // a number, a boolean or a list)
+    else if (!property.isObject()) {
+        return APERR(Ec::InvalidParam,
+                     "A property entry is neither a field name nor an object, "
+                     "in",
+                     context.def.definitionPath);
+    }
     // A {"base": name, ...overrides} reference
     else if (property.isMember("base")) {
         originalId = property.lookup<Text>("base");
@@ -1614,6 +1626,23 @@ ErrorOr<json::Value> IServices::resolveCredentialType(ServiceContext &context,
     auto fields = expandProperties(context, specifiers);
     context.credential = false;
     if (!fields) return fields.ccode();
+
+    // A form's fields are top-level fields: the node reads each by its name
+    // (fields["host"]) and the server reads the form's top level only, so a
+    // field inside a group or a selector's branch would be one neither saw
+    for (const auto &field : *fields) {
+        if (field.isMember("properties"))
+            return refuse(_ts("has the group ", field.lookup<Text>("name"),
+                              " among its fields: a form's fields are "
+                              "top-level fields only"));
+        if (field["enum"].isObject())
+            for (const auto &branch : field["enum"].getMemberNames())
+                if (field["enum"][branch].isMember("properties"))
+                    return refuse(_ts("has the selector ",
+                                      field.lookup<Text>("name"),
+                                      ", whose branches hold fields: a form's "
+                                      "fields are top-level fields only"));
+    }
 
     // A "oneOf" group names the form's fields, each in one group only, and
     // none the form requires: a connection holds one group or another
@@ -2409,58 +2438,6 @@ Error IServices::registerFactories(const ServiceDefinition &def) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		Every field definition of a resolved form by its path, at any depth:
-///		root fields, a group's children and the leaves a selector's branches
-///		hold (each branch's own, and any hoisted to its parent)
-//-------------------------------------------------------------------------
-static void collectByPath(const json::Value &properties,
-                          std::vector<std::pair<Text, const json::Value *>> &found) {
-    for (const auto &property : properties) {
-        if (property.isMember("path"))
-            found.emplace_back(property.lookup<Text>("path"), &property);
-        if (property.isMember("properties") && property["properties"].isArray())
-            collectByPath(property["properties"], found);
-        if (property.isMember("enum") && property["enum"].isObject())
-            for (const auto &branch : property["enum"].getMemberNames()) {
-                const auto &fields = property["enum"][branch]["properties"];
-                if (fields.isArray()) collectByPath(fields, found);
-            }
-    }
-}
-
-//-------------------------------------------------------------------------
-/// @details
-///		What is wrong with a form merged from several nodes' forms, which
-///		each passed alone: two different definitions of one path anywhere in
-///		it, or a "oneOf" member that a field merged in from another form
-///		requires
-///	@param[in] form
-///		The merged form
-//-------------------------------------------------------------------------
-static Text checkMergedForm(const json::Value &form) {
-    std::vector<std::pair<Text, const json::Value *>> found;
-    collectByPath(form["properties"], found);
-    for (size_t one = 0; one < found.size(); ++one)
-        for (size_t other = one + 1; other < found.size(); ++other)
-            if (found[one].first == found[other].first &&
-                !(*found[one].second == *found[other].second))
-                return _ts("defines the field \"", found[one].first,
-                           "\" twice, differently");
-    if (form.isMember("oneOf")) {
-        std::vector<Text> required;
-        collectRequiredNames(form["properties"], required);
-        for (const auto &group : form["oneOf"])
-            for (const auto &member : group)
-                if (std::find(required.begin(), required.end(),
-                              Text{member.asString()}) != required.end())
-                    return _ts("has a \"oneOf\" that names $", member.asString(),
-                               ", a field another form requires");
-    }
-    return {};
-}
-
-//-------------------------------------------------------------------------
-/// @details
 ///		Checks a call's custom services' credential blocks against the
 ///		registered types: a form one declares names a type no registered
 ///		node or shared file declares, and no other of them declares; a
@@ -2562,13 +2539,6 @@ Error IServices::settleCredentialTypes(Scan &scan) {
             return ccode;
         givers[name].push_back(describeService(def));
     }
-
-    // Step 1b: a form merged from several nodes' forms is checked whole
-    for (const auto &[name, type] : settled)
-        if (givers[name].size() > 1)
-            if (auto wrong = checkMergedForm(type.schema))
-                return APERR(Ec::InvalidParam, "The credential type", name,
-                             "merged from", joinNames(givers[name]), wrong);
 
     // Step 2 (transition): the shared file's type for a type no node
     // declares yet, resolved against the walk's global definitions

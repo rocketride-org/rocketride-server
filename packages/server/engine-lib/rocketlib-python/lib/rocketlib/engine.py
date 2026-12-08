@@ -407,20 +407,14 @@ def getCredentialTypes(custom: list = []) -> Dict[str, Dict]:
     """
     Return every credential type, resolved, by name.
 
-    The shared types (``services.credentials.json``), the ones registered
-    nodes declare for themselves, and the ones the ``custom`` service
-    definitions declare (seen by this call only). Each is a dict:
-    ``type``, ``label``, ``description``, ``properties`` (the connection's
-    fields, expanded as in a resolved schema: ``name``, ``path``, ``type``,
-    ``title``, ``secret`` ...), ``origin`` (a fixed URL or ``$field``; a
-    login type's ``{"host": ..., "port": ...}``), ``auth`` (where the
-    credential goes), and ``allow``, ``deny``, ``bodyTargets``, ``usage``,
-    ``includeUsage``, ``clientBase``, ``authorize``, ``token``, ``refresh``,
-    ``protocol`` and ``tiers`` when the type has them. A login type (one
-    with a ``protocol``, the database wire protocol the egress proxy's login
-    lane speaks) has ``protocol`` and, optionally, ``tiers`` (its read-only
-    user), and none of the HTTP lane's members. The engine is the one parser
-    of the types; a custom service that does not parse raises.
+    Every registered node's form of a type, merged, and the forms the
+    ``custom`` service definitions declare (seen by this call only). Each is
+    a dict: ``type``, ``label``, ``description`` and ``properties`` (the
+    connection's fields, top-level fields expanded as in a resolved schema:
+    ``name``, ``path``, ``type``, ``title``, ``secret`` ...), and ``oneOf``
+    when the type has groups only one of which a connection holds. The
+    engine is the one parser of the forms; a custom service that does not
+    parse raises.
     """
     ...
 

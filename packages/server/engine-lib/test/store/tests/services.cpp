@@ -734,7 +734,7 @@ TEST_CASE("store::Services::credentials") {
         "type": "fixture",
         "label": "Fixture",
         "description": ["A fixture ", "service."],
-        "properties": ["fx.url", "fx.auth"],
+        "properties": ["fx.url", "fx.apikey", "fx.user", "fx.password"],
         "scopes": ["read", { "field": "collection" }]
     })"_json;
 
@@ -751,7 +751,7 @@ TEST_CASE("store::Services::credentials") {
         CHECK(block["label"] == "Fixture");
         CHECK(block["description"] == "A fixture service.");
         CHECK(block["scopes"] == declared["credentials"]["scopes"]);
-        REQUIRE(block["properties"].size() == 2u);
+        REQUIRE(block["properties"].size() == 4u);
     }
 
     SECTION("its fields resolve like the node's, from the credential's root") {
@@ -764,17 +764,46 @@ TEST_CASE("store::Services::credentials") {
         CHECK(url["required"] == true);
         CHECK_FALSE(url.isMember("base"));
 
-        // A selector is a leaf; each branch's leaves at branch + leaf
-        const auto &auth = block["properties"][1];
-        CHECK(auth["path"] == "auth");
-        const auto &apikey = auth["enum"]["key"]["properties"][0];
-        CHECK(apikey["path"] == "key.apikey");
+        // Each field at its own name, its secret flag kept
+        const auto &apikey = block["properties"][1];
+        CHECK(apikey["path"] == "apikey");
         CHECK(apikey["secret"] == true);
+        CHECK(block["properties"][2]["path"] == "user");
+        CHECK(block["properties"][3]["path"] == "password");
+        CHECK(block["properties"][3]["secret"] == true);
+    }
 
-        std::vector<Text> paths;
-        collectPaths(block["properties"], paths);
-        CHECK(hasPath(paths, "user.user"));
-        CHECK(hasPath(paths, "user.password"));
+    SECTION("a group or a selector among its fields is a load error") {
+        // The node reads each field by its name and the server reads the
+        // form's top level only: a nested field would be one neither saw
+        auto selector = declared;
+        selector["credentials"]["properties"] = R"(["fx.url", "fx.auth"])"_json;
+        REQUIRE_ERROR(resolveFixture(selector), Ec::InvalidParam,
+                      "has the selector auth, whose branches hold fields: a "
+                      "form's fields are top-level fields only");
+
+        auto group = declared;
+        group["credentials"]["properties"] = R"js(["fx.url",
+            { "name": "login", "properties": ["fx.user", "fx.password"] }])js"_json;
+        REQUIRE_ERROR(resolveFixture(group), Ec::InvalidParam,
+                      "has the group login among its fields");
+    }
+
+    SECTION("an entry that is neither a field name nor an object is refused, never read") {
+        // A number in a form's list: refused naming the node, not a throw
+        auto number = declared;
+        number["credentials"]["properties"] = R"([5])"_json;
+        REQUIRE_ERROR(resolveFixture(number), Ec::InvalidParam,
+                      "has a \"properties\" entry that is neither a field "
+                      "name nor an object");
+
+        // The same in the node's own properties list
+        for (const auto *entries : {"[5]", "[true]", "[[\"fx.url\"]]"}) {
+            INFO(entries);
+            REQUIRE_ERROR(resolveFixture(fixture(definitions, json::parse(entries).value())),
+                          Ec::InvalidParam,
+                          "A property entry is neither a field name nor an object");
+        }
     }
 
     SECTION("the node's own properties and params are unchanged") {
@@ -1047,6 +1076,36 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(host["required"] == true);
     }
 
+    SECTION("two forms that differ only in a field's secret flag are refused, naming both") {
+        const auto root = writeFixture(
+            "credential-forms-secret-conflict",
+            {{"fx_sa/services.json",
+              formNode("fxsca", "Fx A",
+                       R"js({ "type": "fxsecretconflict", "properties": ["fxf.url", "fxf.key"] })js")},
+             {"fx_sb/services.json",
+              formNode("fxscb", "Fx B",
+                       R"js({ "type": "fxsecretconflict",
+                           "properties": ["fxf.url", { "base": "fxf.key", "secret": true }] })js")}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE(ccode);
+        CHECK(refusal(ccode).contains("fxsecretconflict"));
+        CHECK(refusal(ccode).contains("fx_sa"));
+        CHECK(refusal(ccode).contains("fx_sb"));
+        CHECK_FALSE(credentialTypes().isMember("fxsecretconflict"));
+    }
+
+    SECTION("a form entry that is neither a field name nor an object fails the load, naming the node") {
+        // A number in the list: a refusal, never a throw out of loadServices
+        const auto root = writeFixture(
+            "credential-forms-number",
+            {{"fx_n/services.json",
+              formNode("fxnumber", "Fx N", R"js({ "type": "fxnumber", "properties": [5] })js")}});
+        const auto ccode = IServices::loadServices(root, (Text) "*");
+        REQUIRE_ERROR(ccode, Ec::InvalidParam, "The credential type fxnumber");
+        CHECK(refusal(ccode).contains("fx_n"));
+        CHECK(refusal(ccode).contains("neither a field name nor an object"));
+    }
+
     SECTION("a merged form is checked whole: a oneOf member another form requires") {
         const auto root = writeFixture(
             "credential-forms-merged-oneof",
@@ -1060,7 +1119,7 @@ TEST_CASE("store::Services::credentialTypes") {
                            "properties": ["fxf.key", { "base": "fxf.region", "required": true }] })js")}});
         const auto ccode = IServices::loadServices(root, (Text) "*");
         REQUIRE(ccode);
-        // The region field itself differs between the two forms, which is refused first
+        // The region field differs between the two forms: the merge refuses it
         CHECK(refusal(ccode).contains("fxmergedoneof"));
         CHECK(refusal(ccode).contains("fx_a"));
         CHECK(refusal(ccode).contains("fx_b"));
@@ -1202,6 +1261,117 @@ TEST_CASE("store::Services::credentialTypes") {
 //-----------------------------------------------------------------------------
 // Alias chains resolve; alias cycles are a load error naming the alias
 //-----------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
+// A node's "credentials" block names a type and carries the node's own
+// members: the engine checks their shape, the server what they mean
+// (ai.modules.task.task_credentials). "qdrant" is a type a node declares
+//-----------------------------------------------------------------------------
+namespace {
+json::Value blockNode(const char *block) {
+    auto node = fixture(R"({ "fx.collection": { "type": "string", "title": "Collection" } })"_json,
+                        R"(["fx.collection"])"_json);
+    node["credentials"] = json::parse(block).value();
+    return node;
+}
+}  // namespace
+
+TEST_CASE("store::Services::credentialBlocks") {
+    SECTION("a block names a type of 1 to 64 lowercase letters, digits or _") {
+        for (const auto *block : {R"js({ "scopes": [] })js", R"js({ "type": "Qdrant" })js",
+                                  R"js({ "type": 7 })js", R"js({ "type": "" })js"}) {
+            INFO(block);
+            REQUIRE_ERROR(resolveFixture(blockNode(block)), Ec::InvalidParam,
+                          "names no \"type\" of 1 to 64 lowercase letters, digits or _");
+        }
+        REQUIRE_ERROR(resolveFixture(blockNode(R"js({ "type": "qdrant", "bogus": 1 })js")),
+                      Ec::InvalidParam, "has the unknown member \"bogus\"");
+        REQUIRE_ERROR(resolveFixture(blockNode(R"js({ "type": "fixture_none" })js")),
+                      Ec::InvalidParam, "references the type fixture_none");
+    }
+
+    SECTION("a node's needs names what it needs of its database") {
+        REQUIRE_NO_ERROR(resolveFixture(blockNode(R"js({ "type": "qdrant", "needs": ["pgvector"] })js")));
+        for (const auto *block : {
+                 R"js({ "type": "qdrant", "needs": "pgvector" })js",
+                 R"js({ "type": "qdrant", "needs": ["postgis"] })js",
+                 R"js({ "type": "qdrant", "needs": ["pgvector", "pgvector"] })js",
+                 R"js({ "type": "qdrant", "needs": [7] })js",
+             }) {
+            INFO(block);
+            REQUIRE_ERROR(resolveFixture(blockNode(block)), Ec::InvalidParam,
+                          "has \"needs\" that are not a list of what the node needs of its "
+                          "database, each once: pgvector");
+        }
+    }
+
+    SECTION("a node's matches pairs a connection field with a config path") {
+        REQUIRE_NO_ERROR(resolveFixture(
+            blockNode(R"js({ "type": "qdrant", "matches": { "url": "parameters.url" } })js")));
+        for (const auto *block : {
+                 R"js({ "type": "qdrant", "matches": "url" })js",
+                 R"js({ "type": "qdrant", "matches": {} })js",
+                 R"js({ "type": "qdrant", "matches": { "url": "" } })js",
+                 R"js({ "type": "qdrant", "matches": { "url": "   " } })js",
+                 R"js({ "type": "qdrant", "matches": { "url": 7 } })js",
+             }) {
+            INFO(block);
+            REQUIRE_ERROR(resolveFixture(blockNode(block)), Ec::InvalidParam, "has \"matches\"");
+        }
+    }
+
+    SECTION("a node's when names the root settings its declaration applies for") {
+        for (const auto *block : {
+                 R"js({ "type": "qdrant", "when": { "collection": ["docs", "notes"] } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": [null] } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": ["docs", null] } })js",
+             }) {
+            INFO(block);
+            REQUIRE_NO_ERROR(resolveFixture(blockNode(block)));
+        }
+        for (const auto *block : {
+                 R"js({ "type": "qdrant", "when": "collection" })js",
+                 R"js({ "type": "qdrant", "when": ["collection"] })js",
+                 R"js({ "type": "qdrant", "when": {} })js",
+             }) {
+            INFO(block);
+            REQUIRE_ERROR(resolveFixture(blockNode(block)), Ec::InvalidParam,
+                          "has \"when\" that is not an object of root setting to values");
+        }
+        REQUIRE_ERROR(resolveFixture(blockNode(R"js({ "type": "qdrant", "when": { "": ["docs"] } })js")),
+                      Ec::InvalidParam, "has \"when\" naming a setting with no name");
+        for (const auto *block : {
+                 R"js({ "type": "qdrant", "when": { "collection": "docs" } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": [] } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": [""] } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": [7] } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": ["docs", "docs"] } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": [null, null] } })js",
+                 R"js({ "type": "qdrant", "when": { "collection": [false] } })js",
+             }) {
+            INFO(block);
+            REQUIRE_ERROR(resolveFixture(blockNode(block)), Ec::InvalidParam,
+                          "has \"when\" whose \"collection\" is not a list of values, each "
+                          "non-empty text or null, and each once");
+        }
+    }
+
+    SECTION("a when keyed by a setting named description survives the description pass") {
+        // resolveDescriptions joins a "description" list into text: a when
+        // keyed by a root setting of that name keeps its list of values
+        auto node = blockNode(R"js({ "type": "qdrant", "when": { "description": ["a", "b"] } })js");
+        node["propertyDefinitions"]["fx.description"] = R"({ "type": "string", "title": "Mode" })"_json;
+        auto resolved = resolveFixture(node);
+        REQUIRE_NO_ERROR(resolved);
+        CHECK((*resolved)["credentials"].isObject());
+        CHECK(node["credentials"]["when"]["description"] == R"(["a", "b"])"_json);
+    }
+
+    SECTION("a node's scopes are a list") {
+        REQUIRE_ERROR(resolveFixture(blockNode(R"js({ "type": "qdrant", "scopes": "collection" })js")),
+                      Ec::InvalidParam, "has \"scopes\" that are not a list");
+    }
+}
+
 TEST_CASE("store::Services::aliasCycles") {
     SECTION("a self-referencing alias") {
         auto schema = resolveFixture(fixture(
