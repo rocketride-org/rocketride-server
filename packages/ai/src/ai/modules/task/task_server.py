@@ -3275,7 +3275,9 @@ class TaskServer(DAPBase):
                 self._release_control_globals(engine, control)
             control.draining.clear()
 
-    def _release_control_globals(self, engine: Optional[TaskEngine], control: TaskControl) -> None:
+    def _release_control_globals(
+        self, engine: Optional[TaskEngine], control: TaskControl, global_key: Optional[str] = None
+    ) -> None:
         """
         Release ``control``'s IGlobals on ``engine``: every caller's slot of it.
 
@@ -3302,6 +3304,10 @@ class TaskServer(DAPBase):
         Args:
             engine: The engine the control used, or None.
             control: The control whose IGlobals are released.
+            global_key: Only the slots built from this configuration
+                (``TaskEngine.release_globals``): a configuration change
+                names the one it retires. None releases every slot of the
+                control.
         """
         # Step 1: nothing to release on an engine that is not running (it
         # ends every IGlobal as it stops)
@@ -3310,7 +3316,7 @@ class TaskServer(DAPBase):
 
         # Step 2: tell the engine, in the background, keeping the task until
         # it is done so it is never collected mid-send
-        task = asyncio.ensure_future(engine.release_globals(control.key))
+        task = asyncio.ensure_future(engine.release_globals(control.key, global_key))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
 
@@ -3340,8 +3346,10 @@ class TaskServer(DAPBase):
         if old_key == control.global_key or control.moved:
             return
 
-        # Step 2: every caller's slot of this control on its engine goes
-        self._release_control_globals(control.task, control)
+        # Step 2: every caller's slot built from the old configuration goes;
+        # slots already built from the new one (a frame that raced the
+        # change) stay, and a pipe opened before the change finishes on its own
+        self._release_control_globals(control.task, control, old_key)
 
     async def _require_start_credit(self, control: TaskControl) -> None:
         """

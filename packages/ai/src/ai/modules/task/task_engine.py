@@ -3049,7 +3049,7 @@ class TaskEngine(DAPBase):
             body['traceId'] = f'{launch_prefix}{body["traceId"]}'
         return response
 
-    async def release_globals(self, control_id: str) -> bool:
+    async def release_globals(self, control_id: str, global_key: Optional[str] = None) -> bool:
         """
         Tell this engine to end a control's IGlobals, every caller's, on every node.
 
@@ -3060,18 +3060,29 @@ class TaskEngine(DAPBase):
         caller keeps a client, or a credential, built from a configuration
         that is gone.
 
+        The engine keys a slot by the control, the caller and the
+        configuration's fingerprint (the ``globalKey`` every frame carries in
+        ``_caller``). A release that names ``global_key`` ends only the slots
+        built from that configuration: a configuration change retires the old
+        one, and slots already built from the new one stay. A release naming
+        none ends every slot of the control, as when the control ends; an
+        engine that knows no ``globalKey`` on the frame reads it the same way.
+
         Sent by the server itself on the engine's data channel, never through
-        the client data path: the frame names the control and nothing else, so
-        no store gate, credit check or engine start applies, and a client
-        cannot send it (``cmd_data`` refuses the subcommand). The engine ends
-        a slot no binding holds at once and a held one at its last binding's
-        release. Best effort: an engine that is not running gets nothing (a
-        stopping or stopped engine ends every IGlobal itself), and a frame
-        that fails is logged and costs only the engine's idle sweep.
+        the client data path: the frame names the control (and the retired
+        fingerprint) and nothing else, so no store gate, credit check or
+        engine start applies, and a client cannot send it (``cmd_data``
+        refuses the subcommand). The engine ends a slot no binding holds at
+        once and a held one at its last binding's release. Best effort: an
+        engine that is not running gets nothing (a stopping or stopped engine
+        ends every IGlobal itself), and a frame that fails is logged and costs
+        only the engine's idle sweep.
 
         Args:
             control_id: The control whose IGlobals end (``TaskControl.key``,
                 which is its ``control_id`` - not its display address).
+            global_key: The retired configuration's fingerprint, or None for
+                every configuration of the control.
 
         Returns:
             True when the engine answered the release; False when it was not
@@ -3084,7 +3095,10 @@ class TaskEngine(DAPBase):
 
         # Step 2: the server's own frame on the data channel; any failure is
         # logged, never raised, so no stop waits on or fails with it
-        frame = {'command': 'rrext_process', 'arguments': {'subcommand': 'release', 'controlId': control_id}}
+        arguments: Dict[str, Any] = {'subcommand': 'release', 'controlId': control_id}
+        if global_key:
+            arguments['globalKey'] = global_key
+        frame = {'command': 'rrext_process', 'arguments': arguments}
         try:
             await self._send_data(frame)
         except Exception as e:  # noqa: BLE001 - best effort: the engine's idle sweep is the backstop
