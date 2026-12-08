@@ -502,7 +502,7 @@ def test_an_unknown_type_names_why_the_node_store_serves_nothing_when_it_does(mo
         credential_decl(_breaking(type='nosuch'), SCHEMA)
     assert 'node store' not in str(plain.value)
 
-    reason = 'NODE_VERSION_MISMATCH: node index contract 3, engine reads 2'
+    reason = node_store.VERSION_MISMATCH
     monkeypatch.setattr(node_store, '_unavailable', reason)
     with pytest.raises(ValueError) as named:
         credential_decl(_breaking(type='nosuch'), SCHEMA)

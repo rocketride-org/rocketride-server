@@ -178,8 +178,15 @@ def test_an_index_the_store_cannot_use_is_final_until_a_restart_and_both_caches_
     (said,) = server['warnings']
     prefix = 'NODE_VERSION_MISMATCH: ' if broken == 'contract' else 'NODE_REGISTRY_UNAVAILABLE: '
     assert said.startswith(prefix) and 'until the server is restarted' in said
-    # Kept for a credential refusal to name, word for word
-    assert node_store.unavailable() == said
+    # A caller is told the case's fixed sentence, never the logged text
+    assert (
+        node_store.unavailable()
+        == {
+            'contract': node_store.VERSION_MISMATCH,
+            'unavailable': node_store.INDEX_UNREADABLE,
+            'unwritable': node_store.NODES_READ_ONLY,
+        }[broken]
+    )
 
 
 @pytest.mark.parametrize('index', ['usable', 'unusable'])
@@ -375,7 +382,23 @@ def test_a_read_only_install_serves_nothing_and_says_so_once(server, monkeypatch
     assert node_store.custom() == [] and node_store.place({'components': [{'provider': 'provider_x'}]}) == []
     assert len(server['warnings']) == 1
     assert 'not writable' in server['warnings'][0] and 'llm_x' in server['warnings'][0]
-    assert node_store.unavailable() == server['warnings'][0]
+    assert node_store.unavailable() == node_store.NODES_READ_ONLY
+
+
+def test_what_a_caller_is_told_holds_no_server_detail_the_log_keeps(server, monkeypatch):
+    # The exception's text can name a store URL, a path or a bucket: the log keeps it, the caller's sentence does not
+    leaky = 'GET https://store.internal.example/bucket-7/nodes/index.json failed reading C:/srv/rocketride/nodes'
+
+    def unreadable():
+        raise OSError(leaky)
+
+    monkeypatch.setattr(node_store.account, 'node_index', unreadable)
+    node_store.start()
+
+    (logged,) = server['warnings']
+    assert leaky in logged
+    said = node_store.unavailable()
+    assert said == node_store.INDEX_UNREADABLE and 'store.internal.example' not in said and 'C:/srv' not in said
 
 
 def _unpacked_before(server, name, digest):
