@@ -38,7 +38,6 @@ graph_hydradb and its ``hydradb`` connection, on the test stand-in.
 
 from __future__ import annotations
 
-from http.cookiejar import CookieJar
 import importlib
 import json
 from pathlib import Path
@@ -151,7 +150,8 @@ def test_the_key_is_fetched_once_and_reaches_the_client_and_endglobal_closes_it(
     (client,) = _Client.built
     kwargs = dict(client.kwargs)
     # The shared cookie store every node client is given; what it keeps is proved in ai.common.utils
-    assert isinstance(kwargs.pop('cookies'), CookieJar)
+    # The store the node is given keeps none: its policy admits no domain
+    assert kwargs.pop('cookies')._policy.allowed_domains() == ()
     assert kwargs == {
         'trust_env': False,
         'base_url': 'https://api.hydradb.com',
