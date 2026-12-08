@@ -257,6 +257,11 @@ interface ApprovedBuild {
 	readonly deps: DependencySet;
 	/** The package.json the build was approved with, for the registration meta of a session that relinks it. */
 	readonly pkg: PackageJsonLike;
+	/**
+	 * Each source model's text the build was approved with, by path: what a session that relinks it acquires
+	 * types for (acquireTypesOf). The emitted sources cannot stand in, since emit drops type-only imports.
+	 */
+	readonly typeSources: ReadonlyMap<string, string>;
 	/** The session the dependencies were settled for (their share shims carry its scope key). */
 	readonly scopeKey: string;
 }
@@ -765,7 +770,7 @@ export class WebDevSession {
 		this.unbuilt = false;
 		this.setWatch({ state: 'idle' });
 		// step: the files are the user's to run now, so their imports' types are fetched too, from here on live
-		this.acquireOpenModelTypes();
+		this.acquireTypesOf(this.openSourceTexts());
 	}
 
 	/** Whether the session adopts file changes on its own (false: held, it builds only through an approved catch-up). */
@@ -785,6 +790,9 @@ export class WebDevSession {
 	private holdForUser(): void {
 		this.heldForUser = true;
 		this.adoptsOnItsOwn = false;
+		// step: type acquisition queued before the hold may hold the agent's text (a write read in by open(), or one
+		// adopted live), so it is dropped; the approval queues every open model again (acquireTypesOf)
+		this.ata?.cancel();
 		this.showHeldForUser();
 	}
 
@@ -966,9 +974,11 @@ export class WebDevSession {
 	 * (adoptsOnItsOwn). A held session (an agent-opened builder, a user's builder holding the agent's
 	 * change, an agent's hidden preview) downloads nothing for what the files import until an approval
 	 * comes: the user's Reload preview (approveByUser) or an approved build from the files (a boot approval
-	 * or a catch-up), each of which queues every open model (acquireOpenModelTypes). The text is taken now,
-	 * not when the debounced pass fires, so a change that arrives held in between is never read by a pass
-	 * queued before it.
+	 * or a catch-up), each of which queues every open model (acquireTypesOf), and a relink of an approved
+	 * build, which queues the text that build was approved with. The text is taken now, not when the
+	 * debounced pass fires, so a change that arrives held in between is never read by a pass queued before
+	 * it; and a session that turns held drops what it queued before (holdForUser), since that may hold the
+	 * agent's text.
 	 *
 	 * @param path - The project-relative file path.
 	 * @param model - The file's model.
@@ -979,16 +989,23 @@ export class WebDevSession {
 		this.ata?.enqueue(path, () => text);
 	}
 
-	/**
-	 * Queues type acquisition for every source model open now, with its text as it stands: what an approval
-	 * (approveByUser, an approved build from the files) let run, which a held session acquired nothing for.
-	 */
-	private acquireOpenModelTypes(): void {
+	/** The text of every source model open now, by path: what an approval lets run, and what type acquisition reads. */
+	private openSourceTexts(): Map<string, string> {
+		const texts = new Map<string, string>();
 		for (const [path, model] of this.models) {
-			if (!/\.(ts|tsx)$/.test(path)) continue;
-			const text = model.getValue();
-			this.ata?.enqueue(path, () => text);
+			if (/\.(ts|tsx)$/.test(path)) texts.set(path, model.getValue());
 		}
+		return texts;
+	}
+
+	/**
+	 * Queues type acquisition for each file's given text: what an approval (approveByUser, an approved build
+	 * from the files, a relink of one) let run, which a held session acquired nothing for.
+	 *
+	 * @param texts - Each source file's approved text, by project-relative path.
+	 */
+	private acquireTypesOf(texts: ReadonlyMap<string, string>): void {
+		for (const [path, text] of texts) this.ata?.enqueue(path, () => text);
 	}
 
 	/**
@@ -1494,6 +1511,9 @@ export class WebDevSession {
 			if (relink && approved) {
 				sources = approved.sources;
 				deps = await this.approvedDeps(approved, scope);
+				// step: the relinked build was approved, so its text's imports are typed in the editor (a new session of
+				// the folder has acquired nothing yet; one that approved it already holds these packages, so nothing is fetched)
+				this.acquireTypesOf(approved.typeSources);
 			} else {
 				// step: settle dependencies once per package.json state — and
 				// refresh the registration meta from the SAME fresh read: in dev
@@ -1523,10 +1543,11 @@ export class WebDevSession {
 				}
 				this.nextConfirm = null;
 				// step: on a session that does not re-render on its own this build is an approved one; a reload links it
-				// again. The models are what was approved, so their imports' types are fetched now (acquireTypes)
+				// again. The models are what was approved, so their imports' types are fetched now (acquireTypesOf)
 				if (!this.adoptsOnItsOwn) {
-					this.setApproved({ sources, deps, pkg: this.depsPkg, scopeKey: this.scopeKey });
-					this.acquireOpenModelTypes();
+					const typeSources = this.openSourceTexts();
+					this.setApproved({ sources, deps, pkg: this.depsPkg, scopeKey: this.scopeKey, typeSources });
+					this.acquireTypesOf(typeSources);
 				}
 			}
 

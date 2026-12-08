@@ -650,19 +650,57 @@ function fakeMonaco(): unknown {
 }
 
 /** A session's private parts type acquisition reaches: its engine, its models and how open() wires one, and the changes being read in. */
-type AtaInner = ChangeInner & { ata: AtaEngine | null; models: Map<string, { getValue(): string }>; adoptions: Set<Promise<void>>; wireModel(path: string, text: string): unknown };
+type AtaInner = ChangeInner & {
+	ata: AtaEngine | null;
+	models: Map<string, { getValue(): string }>;
+	adoptions: Set<Promise<void>>;
+	vfs: { readMany(paths: string[]): Promise<Record<string, unknown>> };
+	wireModel(path: string, text: string): unknown;
+};
+
+/**
+ * A spy in place of the type acquisition engine (ata.ts) that keeps its work as the engine does: `pending`
+ * is what the next debounced pass would fetch types for (each file's supplier, read when that pass runs),
+ * which cancel() drops; pass() runs that pass and answers each file with the text it read.
+ */
+interface AtaSpy {
+	/** Each file the engine was asked to acquire types for, with the text its supplier gave when asked. */
+	queued: Array<[string, string]>;
+	pending: Map<string, () => string>;
+	cancels: number;
+	pass(): Array<[string, string]>;
+}
 
 /**
  * Mounts a session of daybook-ui with Monaco stood in and its type acquisition engine (ata.ts) replaced by
  * a spy: `queued` records each file it is asked to acquire types for, with the text it would read.
  */
-function mountForTypes(client: RocketRideClient, opts: { byFolder: boolean }): { session: WebDevSession; inner: AtaInner; queued: Array<[string, string]> } {
+function mountForTypes(client: RocketRideClient, opts: { byFolder: boolean }): { session: WebDevSession; inner: AtaInner; queued: Array<[string, string]>; spy: AtaSpy } {
 	const session = builderSession(client, 'daybook', 'daybook-ui', 'Daybook', opts);
 	const inner = session as unknown as AtaInner;
-	const queued: Array<[string, string]> = [];
-	inner.ata = { enqueue: (key, getSource) => void queued.push([key, getSource()]), dispose: () => undefined };
+	const spy: AtaSpy = {
+		queued: [],
+		pending: new Map(),
+		cancels: 0,
+		pass: () => {
+			const fetched = [...spy.pending].map(([key, getSource]): [string, string] => [key, getSource()]);
+			spy.pending.clear();
+			return fetched;
+		},
+	};
+	inner.ata = {
+		enqueue: (key, getSource) => {
+			spy.queued.push([key, getSource()]);
+			spy.pending.set(key, getSource);
+		},
+		cancel: () => {
+			spy.cancels += 1;
+			spy.pending.clear();
+		},
+		dispose: () => spy.pending.clear(),
+	};
 	inner.monaco = fakeMonaco();
-	return { session, inner, queued };
+	return { session, inner, queued: spy.queued, spy };
 }
 
 /** Writes a file of apps/daybook-ui as `origin` and has the session read the change in, as the notification bus does. */
@@ -678,7 +716,7 @@ const UTIL_TS = "import pad from 'left-pad';\nexport const padded = pad('1', 2);
 test("a held builder fetches no types for what the agent wrote: an agent-opened builder that opens .ts models and reads in the agent's edit and new module queues no type acquisition, nor does a user's builder once it holds the agent's change", async (t) => {
 	const client = storeClient();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
-	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'r575-held' } });
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'types-held' } });
 	await ws.view.write('apps/daybook-ui/src/App.tsx', APP_TSX, AGENT_ORIGIN);
 	await ws.view.write('apps/daybook-ui/src/util.ts', UTIL_TS, AGENT_ORIGIN);
 
@@ -707,10 +745,89 @@ test("a held builder fetches no types for what the agent wrote: an agent-opened 
 	users.session.dispose();
 });
 
+test("a user's builder drops the type acquisition it queued before the agent's change held it: the agent writes while open() reads the tree, the read's text is wired and queued, the held bus event then holds the session, and nothing queued before the hold is fetched after it until the user's Reload preview", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'types-open-race' } });
+	const agentsText = `${APP_TSX}import axios from 'axios';\n`;
+
+	// step: the user opens their builder. open() has joined the bus and awaits its read of the tree when the agent
+	// writes src/App.tsx, so the read returns the agent's text and the write's bus event waits in open()'s buffer.
+	// open() itself needs Monaco and a DOM, so what it does once the read returns runs here in its order: the read
+	// text is wired into a model, then the buffered event goes through onFsChange
+	const users = mountForTypes(client, { byFolder: false });
+	await ws.view.write('apps/daybook-ui/src/App.tsx', agentsText, AGENT_ORIGIN);
+	const read = await users.inner.vfs.readMany(['src/App.tsx']);
+	assert.equal(String(read['src/App.tsx']), agentsText, "the read holds the agent's write");
+	users.inner.wireModel('src/App.tsx', String(read['src/App.tsx']));
+	assert.deepEqual(users.queued, [['src/App.tsx', agentsText]], 'not held yet, the wiring queued the read text');
+	assert.deepEqual([...users.spy.pending.keys()], ['src/App.tsx'], 'the debounced pass has not run');
+
+	// step: the buffered bus event holds the session, and the hold drops the work queued before it
+	users.inner.onFsChange(daybookStorePath('src/App.tsx'), AGENT_ORIGIN);
+	while (users.inner.adoptions.size > 0) await Promise.allSettled([...users.inner.adoptions]);
+	assert.equal(users.session.holdsAgentChanges, true);
+	assert.equal(users.spy.cancels, 1, 'the hold cancelled the engine');
+	assert.equal(users.spy.pending.size, 0, 'nothing is left for the debounced pass');
+	assert.deepEqual(users.spy.pass(), [], "the debounced pass fetches nothing for the agent's text");
+	assert.equal(users.queued.length, 1, 'nothing was queued after the hold');
+
+	// step: the agent's next write lands held, and queues nothing either
+	const agentsNext = `${agentsText}import zod from 'zod';\n`;
+	await writeAndAdopt(ws, users.inner, 'src/App.tsx', agentsNext, AGENT_ORIGIN);
+	assert.equal(users.inner.models.get('src/App.tsx')!.getValue(), agentsNext);
+	assert.deepEqual([users.queued.length, users.spy.pending.size], [1, 0]);
+
+	// step: the user's Reload preview approves what the files hold, so it is queued and fetched then
+	users.session.approveByUser();
+	assert.deepEqual(users.queued.slice(1), [['src/App.tsx', agentsNext]]);
+	assert.deepEqual(users.spy.pass(), [['src/App.tsx', agentsNext]]);
+
+	// step: the user's own edit is acquired live again, until the agent's next change holds the builder: that drops
+	// the edit's queued pass too, since the agent's change is read into the same model after it
+	const usersEdit = `${agentsNext}import dayjs from 'dayjs';\n`;
+	await writeAndAdopt(ws, users.inner, 'src/App.tsx', usersEdit, 'editor');
+	assert.deepEqual([...users.spy.pending.keys()], ['src/App.tsx']);
+	await writeAndAdopt(ws, users.inner, 'src/App.tsx', `${usersEdit}import lodash from 'lodash';\n`, AGENT_ORIGIN);
+	assert.deepEqual([users.session.holdsAgentChanges, users.spy.cancels, users.spy.pending.size], [true, 2, 0]);
+	assert.deepEqual(users.spy.pass(), []);
+	users.session.dispose();
+});
+
+test("a new session of an agent-opened builder that relinks the folder's approved build queues types for the text that build was approved with, never the agent's newer text in its models", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'types-relinked' } });
+	await ws.view.write('apps/daybook-ui/src/App.tsx', APP_TSX, AGENT_ORIGIN);
+	const asked: string[] = [];
+	const release = holdAgentOpenedBuilder(ws.view, 'daybook-ui', async () => void asked.push('boot'));
+
+	// step: the first session's build asks the folder's boot approval, reads its models, and queues their text
+	const first = mountForTypes(client, { byFolder: true });
+	first.inner.previewWindow = fakePreview().win;
+	first.inner.readSources = async () => new Map();
+	first.inner.wireModel('src/App.tsx', APP_TSX);
+	await first.inner.queueBuild();
+	assert.deepEqual(asked, ['boot']);
+	assert.deepEqual(first.queued, [['src/App.tsx', APP_TSX]]);
+
+	// step: a split's session, whose model holds the agent's newer write, links the folder's approved build with no ask
+	const newer = `${APP_TSX}import axios from 'axios';\n`;
+	const split = mountForTypes(client, { byFolder: true });
+	split.inner.wireModel('src/App.tsx', newer);
+	assert.deepEqual(split.queued, [], 'held, wiring queues nothing');
+	await split.session.attachPreview(fakePreview().win);
+	assert.deepEqual(asked, ['boot'], 'the split relinked with no ask');
+	assert.deepEqual(split.queued, [['src/App.tsx', APP_TSX]], 'the approved text, not the newer one');
+	first.session.dispose();
+	split.session.dispose();
+	release();
+});
+
 test("on approval a held builder fetches the types of the models open then: the user's Reload preview (approveByUser), after which it acquires live, and an approved build from the files (a check's catch-up), after which the agent's next change waits again", async (t) => {
 	const client = storeClient();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
-	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'r575-approved' } });
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'types-approved' } });
 	await ws.view.write('apps/daybook-ui/src/App.tsx', APP_TSX, AGENT_ORIGIN);
 	await ws.view.write('apps/daybook-ui/src/util.ts', UTIL_TS, AGENT_ORIGIN);
 
