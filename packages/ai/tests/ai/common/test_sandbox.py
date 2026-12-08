@@ -689,6 +689,7 @@ def stand_in(monkeypatch):
         'x = h.NESTED[0]\nx += [1]',
         'for x in h.NESTED:\n    x += [1]',
         'x, = h.NESTED\nx += [1]',
+        'for x, in [h.NESTED]:\n    x += [1]',
         'x = h.Holder.shared\nx += [1]',
         'x = h.Holder().shared\nx += [1]',
     ],
@@ -712,7 +713,15 @@ def test_in_place_operator_after_from_import_is_refused(stand_in):
 
 @pytest.mark.parametrize(
     'body',
-    ['h.TABLE["k"] = 1', 'del h.TABLE["a"]', 'h.ITEMS[0] = 1', 'h.ITEMS[0:0] = [1]', 'h.NESTED[0][0] = 1'],
+    [
+        'h.TABLE["k"] = 1',
+        'del h.TABLE["a"]',
+        'h.ITEMS[0] = 1',
+        'h.ITEMS[0:0] = [1]',
+        'h.NESTED[0][0] = 1',
+        'for x, in [h.NESTED]:\n    x[0] = 1',
+        'ys = [x for x, in [h.NESTED]]\nys[0][0] = 1',
+    ],
 )
 def test_item_write_into_an_object_the_script_did_not_create_is_refused(stand_in, body):
     """Item assignment and deletion use the same guard: state a module holds is refused, and unchanged."""
@@ -751,6 +760,7 @@ def test_slice_of_an_object_the_script_did_not_create_is_its_own(stand_in):
     [
         'for m in h.MODS:\n    found = m',
         'name, m = h.PAIR',
+        'for name, m in [h.PAIR]:\n    found = m',
         'ms = [x for x in h.MODS]',
     ],
 )
@@ -765,6 +775,7 @@ def test_module_reached_by_iteration_or_unpacking_is_refused(stand_in, body):
     'code',
     [
         'import sys\nresult = sys.modules.get("os").getcwd()',
+        'import sys\nx = [sys.modules.get("os")]\nresult = x[0].getcwd()',
         'import sys\nfor m in list(sys.modules.values()):\n    if repr(m).startswith("<module \'os\'"):\n'
         '        result = m.getcwd()',
     ],
@@ -783,6 +794,8 @@ def test_module_reached_through_a_call_cannot_be_used(monkeypatch, code):
         ('import os.path as p\nresult = p.join("a", "b") == p.join("a", "b")', True),
         ('import os\nresult = os.path.basename("a/b")', 'b'),
         ('import json.decoder as d\nresult = d.JSONDecodeError is not None', True),
+        ('import os.path as p\nresult = [p][0].basename("a/b")', 'b'),
+        ('import os\nd = {"p": os.path}\nresult = d["p"].basename("a/b")', 'b'),
     ],
 )
 def test_imported_modules_and_their_submodules_still_work(monkeypatch, code, expected):

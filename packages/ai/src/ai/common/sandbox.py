@@ -75,6 +75,7 @@ from RestrictedPython import compile_restricted, safe_builtins, PrintCollector
 from RestrictedPython.Eval import default_guarded_getiter
 from RestrictedPython.Guards import (
     full_write_guard,
+    guarded_iter_unpack_sequence,
     guarded_unpack_sequence,
     safer_getattr,
     safer_getattr_raise,
@@ -610,7 +611,9 @@ def _checked(
     if value is builtins or value is _BUILTINS_DICT:
         raise error('The builtins are not available in the sandbox')
     if isinstance(value, ModuleType):
-        if not _module_allowed(value, granted, parent, attr):
+        # A module this run already admitted (imported, or checked as os.path) passes wherever it is read again
+        known = admitted is not None and admitted.get(id(value)) is value
+        if not known and not _module_allowed(value, granted, parent, attr):
             raise error(f"Module '{getattr(value, '__name__', '?')}' is not available in the sandbox")
         if admitted is not None:
             admitted[id(value)] = value
@@ -915,7 +918,8 @@ def execute_sandboxed(
         '_getattr_': functools.partial(_guarded_getattr, granted=granted, foreign=foreign, admitted=admitted),
         '_getitem_': functools.partial(_guarded_getitem, granted=granted, foreign=foreign, admitted=admitted),
         '_getiter_': functools.partial(_guarded_getiter, granted=granted, foreign=foreign, admitted=admitted),
-        '_iter_unpack_sequence_': guarded_unpack_sequence,
+        # A for loop with a tuple target: each item goes through _getiter_ before it is unpacked
+        '_iter_unpack_sequence_': guarded_iter_unpack_sequence,
         '_write_': functools.partial(_guarded_write, foreign=foreign),
         '_inplacevar_': functools.partial(_guarded_inplace, foreign=foreign),
         '_print_': PrintCollector,
