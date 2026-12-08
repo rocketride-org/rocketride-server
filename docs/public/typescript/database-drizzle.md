@@ -22,7 +22,7 @@ sidebar_position: 14
 
 The `rocketride/drizzle` entry point builds a [Drizzle ORM](https://orm.drizzle.team/) instance whose Postgres driver transports SQL over a RocketRide pipeline instead of a TCP socket. No database connection is opened by the client; every query is forwarded through the pipeline's `execute` tool function, and each transaction runs on a pipe of its own (`begin`, its statements, then `commit` or `rollback` as tool calls on that pipe) with full support for isolation config and nested savepoints.
 
-Because `drizzle-orm` has zero runtime dependencies and no Node built-ins, this integration is browser-bundle safe; no polyfills required. It also lives in its own package export, so apps that never use the ORM pay nothing for it.
+Because `drizzle-orm` has zero runtime dependencies and no Node built-ins, this integration is browser-bundle safe. No polyfills are required. It also lives in its own package export, so apps that never use the ORM pay nothing for it.
 
 > **Requirement:** the target database node must have `allow_execute: true` set in its pipeline configuration. The same flag also gates transactions (`begin`/`commit`/`rollback`): no additional configuration is needed.
 
