@@ -460,6 +460,7 @@ def table():
         door.close()
 
 
+@pytest.mark.live_pg
 def test_live_two_serializable_transactions_that_conflict_end_one_with_40001_in_postgresqls_words(table):
     """Write skew: each reads both rows and writes one; the second to commit fails, its SQLSTATE and words intact."""
     dsn, name = table
@@ -487,6 +488,7 @@ def test_live_two_serializable_transactions_that_conflict_end_one_with_40001_in_
     assert '40001' in told[0] and 'could not serialize access' in told[0], told
 
 
+@pytest.mark.live_pg
 def test_live_repeatable_read_sees_its_snapshot_to_its_end(table):
     dsn, name = table
     a, b = _door(dsn, 'modes:rr'), _door(dsn, 'modes:writer')
@@ -505,6 +507,7 @@ def test_live_repeatable_read_sees_its_snapshot_to_its_end(table):
     assert before == during == [{'n': 2}] and after == [{'n': 3}]
 
 
+@pytest.mark.live_pg
 def test_live_set_transaction_as_the_nodes_first_statement_sets_the_level(table):
     dsn, name = table
     door = _door(dsn, 'modes:sql')
@@ -537,6 +540,7 @@ def test_live_set_transaction_as_the_nodes_first_statement_sets_the_level(table)
     assert still == [{'n': 2}] and typed == [{'level': 'repeatable read'}]
 
 
+@pytest.mark.live_pg
 def test_live_a_read_only_transaction_refuses_writes(table):
     dsn, name = table
     door = _door(dsn, 'modes:ro')
@@ -549,6 +553,7 @@ def test_live_a_read_only_transaction_refuses_writes(table):
         door.close()
 
 
+@pytest.mark.live_pg
 def test_live_lock_timeout_fires_as_55p03_and_the_time_left_caps_it(table):
     """The node's own lock_timeout ends a lock wait as lock_not_available; past the time left, the door's timeout does."""
     dsn, name = table
