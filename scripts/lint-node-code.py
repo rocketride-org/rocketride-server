@@ -964,13 +964,18 @@ def taint_at(func: ast.AST, names: Set[str]) -> Dict[int, FrozenSet[str]]:
         """Whether ``expr`` reads a source or a name tainted here."""
         return expr is not None and mentions_names(expr, names, set(tainted))
 
-    def pairs(targets: List[ast.AST], value: Optional[ast.AST]) -> Optional[List[tuple]]:
+    def pairs(targets: List[ast.AST], value: Optional[ast.AST], pair: bool) -> Optional[List[tuple]]:
         """Element-wise pairs for ``a, b = x, y``, or None where the pairing is not one to one.
 
         A starred name on either side takes an unknown number of elements, so nothing can be
         paired: the whole value then applies to every name, which can only add taint.
+
+        ``pair`` is False for a loop target, where the sequence is what is iterated OVER rather
+        than a positional counterpart of the target. ``for a, b in [(x, y), (p, q)]`` binds a and b
+        from each element in turn, so pairing a with the first element and b with the second says
+        something untrue about both -- and on that loop it called a credential clean.
         """
-        if len(targets) != 1 or not isinstance(value, (ast.Tuple, ast.List)):
+        if not pair or len(targets) != 1 or not isinstance(value, (ast.Tuple, ast.List)):
             return None
         target = targets[0]
         if not isinstance(target, (ast.Tuple, ast.List)) or len(target.elts) != len(value.elts):
@@ -979,9 +984,15 @@ def taint_at(func: ast.AST, names: Set[str]) -> Dict[int, FrozenSet[str]]:
             return None
         return list(zip(target.elts, value.elts))
 
-    def bind(targets: List[ast.AST], value: Optional[ast.AST], tainted: FrozenSet[str], exact: bool) -> FrozenSet[str]:
+    def bind(
+        targets: List[ast.AST],
+        value: Optional[ast.AST],
+        tainted: FrozenSet[str],
+        exact: bool,
+        pair: bool = True,
+    ) -> FrozenSet[str]:
         """Taint what ``targets`` bind, and clear it only where the flow is exact."""
-        paired = pairs(targets, value)
+        paired = pairs(targets, value, pair)
         if paired is not None:
             after = set(tainted)
             # every element read against the set from BEFORE the statement, so a swap swaps
@@ -1019,7 +1030,8 @@ def taint_at(func: ast.AST, names: Set[str]) -> Dict[int, FrozenSet[str]]:
         """
         current = tainted
         while True:
-            entry = bind([stmt.target], stmt.iter, current, False) if hasattr(stmt, 'iter') else current
+            # pair=False: the iterable is what is iterated OVER, not a counterpart of the target
+            entry = bind([stmt.target], stmt.iter, current, False, pair=False) if hasattr(stmt, 'iter') else current
             if hasattr(stmt, 'test'):
                 mark(stmt.test, entry, False)
             grown = frozenset(set(current) | set(block(stmt.body, entry, False)))
@@ -1032,11 +1044,15 @@ def taint_at(func: ast.AST, names: Set[str]) -> Dict[int, FrozenSet[str]]:
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             mark(stmt, tainted, True)
             return tainted
-        mark_own(stmt, tainted)
+        # A walrus binds where it stands, and what it binds is read by the rest of the statement
+        # it sits in: `(key := creds.token), compiled(key)` passes the credential. So the set it
+        # changes is the set this statement's own expressions are marked with, which means the
+        # scan comes BEFORE the marking, not after it. A call standing to the LEFT of the walrus
+        # takes the taint too, which is the conservative direction and the rule of this pass.
         for sub in own_expressions(stmt):
-            # print(key := creds.token) binds key where it stands, and only ever adds taint
             if isinstance(sub, ast.NamedExpr) and reads(sub.value, tainted):
                 tainted = frozenset(set(tainted) | set(assigned_names(sub.target)))
+        mark_own(stmt, tainted)
         if isinstance(stmt, ast.Assign):
             return bind(list(stmt.targets), stmt.value, tainted, exact)
         if isinstance(stmt, ast.AnnAssign):
@@ -2300,7 +2316,16 @@ class FileLint:
                 # The statement's OWN expressions. own_statements already yields the statements
                 # inside an if / try / with / for, so walking the whole subtree here reached a
                 # call in one of those twice and reported it twice
-                for sub in own_expressions(stmt):
+                own = list(own_expressions(stmt))
+                # A handler's type belongs to the handler, not to the Try and not to its body, so
+                # nothing else reaches it: `except errors.get(httpx.Client()):` built a client
+                # that no pass over this file would have looked at
+                for handler in getattr(stmt, 'handlers', None) or []:
+                    # own_expressions yields the handler's type and what is under it, and stops at
+                    # its body, so this adds each node once -- appending the type as well would
+                    # bring back the double report this helper is here to prevent
+                    own.extend(own_expressions(handler))
+                for sub in own:
                     if isinstance(sub, ast.Call):
                         check(sub, builds(sub, bound), mappings)
 

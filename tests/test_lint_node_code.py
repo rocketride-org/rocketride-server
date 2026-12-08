@@ -739,6 +739,65 @@ def test_a_function_two_deep_is_read_as_well(tmp_path):
     ) == ['module-cache']
 
 
+def test_a_loop_target_is_not_paired_with_the_sequence_it_walks(tmp_path):
+    """``for a, b in [(x, y), (p, q)]`` binds a and b from each element, not from the two elements.
+
+    Element-wise pairing is right for an assignment and wrong for a loop: the sequence is what is
+    iterated OVER. Pairing the first name with the first element and the second with the second
+    said something untrue about both, and on this loop it called a credential clean.
+    """
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            for public, material in [('tag', creds.fields['pat']), ('tag', 'public')]:
+                compiled(material)
+        """,
+    ) == ['module-cache']
+
+
+def test_a_walrus_is_read_by_the_rest_of_its_own_statement(tmp_path):
+    """``(key := creds.token), compiled(key)`` passes the credential, so the call is not clean.
+
+    Python evaluates the walrus first. Marking the statement's expressions and then scanning for
+    the walrus recorded the clean set on the call, so the scan has to come first.
+    """
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            key = creds.fields['pat']
+            key = 'public'
+            return (key := creds.fields['pat']), compiled(key)
+        """,
+    ) == ['module-cache']
+
+
+def test_a_client_built_in_an_except_clause_is_read(tmp_path):
+    """A handler's type belongs to the handler, so nothing else reaches it.
+
+    ``except errors.get(httpx.Client()):`` builds a client in the one place neither the statement
+    walker nor the statement-yielding helper looks: the type is not an expression of the ``Try``,
+    and it is not in the handler's body either.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'client.py': """
+                import httpx
+
+                def build(errors):
+                    try:
+                        pass
+                    except errors.get(httpx.Client()):
+                        pass
+            """
+        },
+    )
+    # trust_env and the cookie store, once each
+    assert rules(node) == ['http-client', 'http-client']
+
+
 def test_a_starred_element_on_both_sides_pairs_with_nothing(tmp_path):
     """``a, *b = *toks, 'p'`` cannot be paired one to one, so the whole value taints both names."""
     assert taint_case(
