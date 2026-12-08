@@ -96,6 +96,17 @@ public:
     ///		`unavailable`, because that is what the platform sends when
     ///		the node has no connection of this type in this run
     //-----------------------------------------------------------------
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Serve only a request that NAMES A BINDING, as the platform's
+    ///		handler does on a shared engine: it cannot resolve a control
+    ///		from engine-level work when the engine holds more than one, so
+    ///		it answers no_binding. A test sets this to prove that the
+    ///		engine sends the binding when one is current - with it, the
+    ///		fetch is served; without, refused
+    //-----------------------------------------------------------------
+    void requireBinding(bool required) noexcept { m_needBinding = required; }
+
     explicit CredentialStandIn(std::map<std::string, json::Value> served)
         : m_served(_mv(served)) {
         engine::python::LockPython lock;
@@ -149,6 +160,18 @@ private:
                 ask.scopes.push_back(py::cast<std::string>(scope));
         m_asked.push_back(ask);
 
+        // A shared engine's server cannot resolve a control for a fetch
+        // that names no binding, and answers no_binding. Simulated here so
+        // the engine's half - sending it when one is current - is provable
+        if (m_needBinding && !ask.hasBinding) {
+            const py::object doorError = m_doors.attr("DoorError");
+            PyErr_SetObject(doorError.ptr(),
+                            py::str("credential.get: no_binding: the request "
+                                    "names no binding this engine knows")
+                                .ptr());
+            throw py::error_already_set();
+        }
+
         const auto found = m_served.find(ask.type);
         if (found == m_served.end()) {
             // The server's own code and sentence, so a node branching on
@@ -169,6 +192,7 @@ private:
     }
 
     std::map<std::string, json::Value> m_served;
+    bool m_needBinding = false;
     std::vector<CredentialAsk> m_asked;
     py::object m_doors;
 };

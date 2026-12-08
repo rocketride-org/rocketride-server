@@ -22,26 +22,30 @@
 // =============================================================================
 
 //-----------------------------------------------------------------------------
-// The objstore node (S3) against the stand-in egress proxy (E5 T2).
+// The objstore node (S3) against a stand-in PROVIDER (E5 T2).
 //
 // The node library is loaded as the engine loads it, through the services
 // files: a source endpoint lists and reads, a target endpoint puts (single
-// and multipart) and tags. Every request the stand-in records must:
+// and multipart) and tags. The node asks the server for its s3 connection
+// over the credentials channel - a test::CredentialStandIn answers it here -
+// and builds its own client from the connection's endpoint, access key,
+// secret and optional session token, which it signs with itself. There is no
+// proxy in the middle any more (#3844), so the stand-in server plays the
+// PROVIDER. Every request it records must:
 //
-//  - go to the connection's proxy URL, /h/s3, in path style (/h/s3/<bucket>
-//    /<key>), with no leading "/" on a key or a listing's prefix;
-//  - carry the node's label in x-rr-credential and the engine's token in
-//    x-rr-engine;
-//  - carry no Authorization, session token or signing date: no signature
-//    leaves the node, the proxy signs;
-//  - say UNSIGNED-PAYLOAD in x-amz-content-sha256, with no checksum the SDK
-//    chose to add and no aws-chunked body (checksums WHEN_REQUIRED); the one
-//    operation that requires a checksum, PutObjectTagging, sends it as a
-//    header over a plain body.
+//  - go to the connection's endpoint in path style (/<bucket>/<key>), with
+//    no leading "/" on a key or a listing's prefix;
+//  - carry an AWS4-HMAC-SHA256 Authorization header, made with the
+//    connection's own key, and a signing date;
+//  - carry nothing of the egress proxy's: no credential label, no engine
+//    token;
+//  - carry no checksum the SDK chose to add and no aws-chunked body
+//    (checksums WHEN_REQUIRED); the one operation that requires a checksum,
+//    PutObjectTagging, sends it as a header over a plain body.
 //
 // What the node refuses never leaves: the account's bucket listing
 // (ListBuckets), a bucket it does not list, an include path outside its
-// buckets. And the hop's TLS is verified: a proxy whose certificate nobody
+// buckets. And the store's TLS is verified: a store whose certificate nobody
 // trusts gets a handshake and never a request, where a client that skips
 // verification gets its request through.
 //
@@ -55,6 +59,7 @@
 
 #include "../test.h"
 #include "../tls_standin.hpp"
+#include "egress/credential_standin.hpp"
 #include "egress/standin.hpp"
 
 #include <fstream>

@@ -293,6 +293,54 @@ TEST_CASE("azure-live: the direct client writes, lists, reads and deletes") {
 }
 
 //-------------------------------------------------------------------------
+// ITEM 3's PROOF: a fetch from beginEndpoint names the binding when one is
+// current, which is what lets a SHARED engine resolve the control
+//-------------------------------------------------------------------------
+TEST_CASE("azure-live: a credential fetch names the binding when one is current") {
+    const auto where = liveEndpoint();
+    if (where.empty()) {
+        WARN("RR_LIVE_AZURITE is not set: the binding cases did nothing");
+        return;
+    }
+    const auto certificate = liveCertificate();
+    REQUIRE_FALSE(certificate.empty());
+    REQUIRE_FALSE(liveKey().empty());
+
+    // The stand-in behaves as the platform's handler does on a SHARED
+    // engine: a fetch that names no binding cannot be resolved to a
+    // control, so it is refused no_binding. That makes the engine's half
+    // provable rather than merely observable
+    test::CredentialStandIn served{
+        {{"azure_blob", connection(true, certificate)}}};
+    served.requireBinding(true);
+
+    SECTION("with a binding current, the fetch is SERVED") {
+        // A request's binding, made current exactly as the engine makes it
+        // current around a pipe's work (egress::BindingScope in binder.cpp)
+        engine::egress::BindingScope request{Text{"cid-live-1"}};
+
+        auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
+        REQUIRE_NO_ERROR(source);
+
+        REQUIRE(served.asked().size() == 1);
+        REQUIRE(served.asked()[0].hasBinding);
+        REQUIRE(served.asked()[0].node == "azure_1");
+    }
+
+    SECTION("with no binding current, the same engine is REFUSED no_binding") {
+        // The other half of the proof: without a binding the request
+        // carries none, and a server that needs one says so. This is the
+        // state a C++ endpoint was ALWAYS in before the fix, which is why
+        // a shared engine could not serve it
+        auto source = endpointOf(settings("source"), OPEN_MODE::SOURCE);
+        REQUIRE(source.ccode());
+
+        REQUIRE(served.asked().size() == 1);
+        REQUIRE_FALSE(served.asked()[0].hasBinding);
+    }
+}
+
+//-------------------------------------------------------------------------
 // THE THREE TLS CASES
 //-------------------------------------------------------------------------
 TEST_CASE("azure-live: the connection's TLS settings decide what is trusted") {

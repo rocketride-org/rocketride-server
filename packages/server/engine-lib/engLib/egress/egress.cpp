@@ -86,6 +86,62 @@ Text certificatesDecode(TextView text) noexcept {
 }
 
 //-------------------------------------------------------------------------
+/// @details
+///		WHICH ROOTS a connection's CA is added beside (D105, D106), as a
+///		choice made from paths alone so it can be tested without a network,
+///		a container or a provider.
+///
+///		The engine's own bundle when it ships one; otherwise the platform's
+///		system bundle, which is the file the transport would have used by
+///		default. Where neither exists the answer is NONE, and the caller
+///		decides what that means: on Windows the system trust is a STORE
+///		that cannot be read into a PEM, so a connection's CA is verified
+///		against alone there (D106) rather than failing; anywhere else a
+///		connection's CA alone would narrow what the connection reaches to
+///		one issuer, which is not what it asked for.
+///	@param[in]	engineFile
+///		The engine's own bundle (crypto::commonCertPath())
+///	@param[in]	systemFiles
+///		The platform's candidates, in order of preference
+///	@param[out]	chosen
+///		The file to read the roots from; untouched when none is found
+///	@returns
+///		True when a roots FILE was found
+//-------------------------------------------------------------------------
+bool chooseRootsFile(const file::Path &engineFile,
+                     const std::vector<file::Path> &systemFiles,
+                     file::Path &chosen) noexcept {
+    if (file::exists(engineFile)) {
+        chosen = engineFile;
+        return true;
+    }
+    for (const auto &candidate : systemFiles)
+        if (file::exists(candidate)) {
+            chosen = candidate;
+            return true;
+        }
+    return false;
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		The platform's own CA bundle candidates, in order. These are the
+///		files a default libcurl build looks for, which is what the
+///		transport would have trusted had the connection named no CA - so
+///		adding the connection's certificate to one of them keeps the
+///		promise that it is trusted BESIDE the usual roots. Not read from
+///		the environment: a trust decision must not be redirectable by one
+//-------------------------------------------------------------------------
+std::vector<file::Path> systemRootsCandidates() noexcept {
+    return {
+        file::Path{"/etc/ssl/certs/ca-certificates.crt"},   // Debian, Ubuntu
+        file::Path{"/etc/pki/tls/certs/ca-bundle.crt"},      // RHEL, Fedora
+        file::Path{"/etc/ssl/ca-bundle.pem"},                // SUSE
+        file::Path{"/etc/ssl/cert.pem"},                     // Alpine, macOS
+    };
+}
+
+//-------------------------------------------------------------------------
 // CONSTANTS: the same as ai.egress (client.py, label.py); a change to one
 // is a change to both
 //-------------------------------------------------------------------------
@@ -533,26 +589,51 @@ ErrorOr<TrustBundle> TrustBundle::make(TextView certificate) noexcept {
     if (auto problem = certificatesDecode(certificate); !problem.empty())
         return APERR(Ec::InvalidParam, problem);
 
-    // Step 1: the engine's own roots. A connection's CA is trusted BESIDE
-    // them and never instead of them, so without them there is no bundle to
-    // make: trusting this certificate alone would quietly narrow what the
-    // connection reaches to one issuer, which is a different promise from
-    // the one the header makes
+    // Step 1: WHICH ROOTS this certificate is added beside (D105, D106).
+    // The engine's own bundle when it ships one, otherwise the platform's
+    // system bundle - the file the transport would have trusted had the
+    // connection named no CA - so "beside the usual roots" stays true
+    // rather than becoming "instead of them".
+    //
+    // WHERE NEITHER EXISTS the two nodes differ, and the difference is not
+    // this function's to hide:
+    //
+    //  - AZURE on Windows: the system trust is a STORE that cannot be read
+    //    into a PEM, so a connection that names a CA is verified against
+    //    THAT CA ALONE. That is what the SDK does and what D106 rules; the
+    //    field's help text, the node's documentation and its own comment
+    //    say so. It is not a failure.
+    //  - OBJECT STORE on Windows: a connection's CA is NEVER applied,
+    //    whether or not the engine file exists - this SDK build has only
+    //    the WinHTTP client, where caFile does nothing. The node says so
+    //    once at start and its failure tells the user to install the CA in
+    //    the Windows certificate store. It does not reach this function.
+    //
+    // So on Windows an absent roots file is answered with the certificate
+    // alone, for azure's sake, and anywhere else it is a failure: there a
+    // connection's CA alone would quietly narrow what the connection
+    // reaches to one issuer, which is not what it asked for
     Text bundle;
-    const auto roots = crypto::commonCertPath();
-    if (!file::exists(roots))
+    file::Path roots;
+    if (chooseRootsFile(crypto::commonCertPath(), systemRootsCandidates(),
+                        roots)) {
+        auto text = file::fetchString(roots);
+        if (!text)
+            return APERR(Ec::InvalidParam,
+                         "The CA bundle this engine trusts cannot be read, so "
+                         "this connection's certificate cannot be added to "
+                         "it");
+        bundle = _mv(*text);
+        if (!bundle.empty() && bundle.back() != '\n') bundle += "\n";
+    } else {
+#if !ROCKETRIDE_PLAT_WIN
         return APERR(Ec::InvalidParam,
-                     "The engine ships no CA bundle of its own, so this "
-                     "connection's certificate cannot be trusted beside the "
-                     "usual roots - and trusting it instead of them is not "
-                     "what the connection asked for");
-    auto text = file::fetchString(roots);
-    if (!text)
-        return APERR(Ec::InvalidParam,
-                     "The engine's own CA bundle cannot be read, so this "
-                     "connection's certificate cannot be added to it");
-    bundle = _mv(*text);
-    if (!bundle.empty() && bundle.back() != '\n') bundle += "\n";
+                     "This engine has no CA bundle of its own and none from "
+                     "the system, so this connection's certificate cannot be "
+                     "trusted beside the usual roots - and trusting it "
+                     "instead of them is not what the connection asked for");
+#endif
+    }
 
     // Step 2: the connection's certificate after them
     bundle += certificate;
