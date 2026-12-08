@@ -79,11 +79,6 @@ The engine reads configuration from its environment — pass variables with
 - **MCP OAuth settings** if AI assistants will connect to `/mcp` on this
   engine: `MCP_EXPECTED_AUDIENCE` and friends — see
   [MCP self-hosting](/connect/mcp/http/self-hosting).
-- **`RR_SWITCH_INTERVAL_MS`** (default `1`, from `0.5` to `5`): how long the
-  server's Python interpreter lets one thread run before another may take
-  over. The shorter value keeps one pipeline's heavy work from slowing
-  everyone else's requests, at a little switching overhead; `5` is Python's
-  own default. Any other value stops the engine at start, naming the range.
 
 ## MCP on this engine
 

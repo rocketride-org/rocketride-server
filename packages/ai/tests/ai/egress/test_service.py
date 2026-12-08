@@ -150,6 +150,117 @@ def test_the_doors_listener_opens_when_the_server_names_its_engines_and_the_task
     asyncio.run(run())
 
 
+def test_revoking_an_engine_posts_its_doors_end_to_the_proxys_loop_and_nothing_once_stopped():
+    # Pins revoke_engine's hand-written link to the doors: the token is refused, and the doors' end_engine_now runs
+    # once, with the engine's id, on the proxy's loop (posted there with call_soon). Once the service has stopped a
+    # revoke raises nothing and posts nothing, and still refuses the token
+    service = EgressService(workers=1, engine_of=lambda engine: None)
+    ended, on_loop = [], []
+
+    def record(engine_id):
+        ended.append(engine_id)
+        on_loop.append(asyncio.get_running_loop())
+
+    async def flushed():
+        return None
+
+    async def run():
+        # Started from the server's loop, as the server starts it: the doors decide there
+        service.start()
+        try:
+            core, doors = service._core, service._doors
+            doors.end_engine_now = record
+            token = service.register_engine('e-x')
+            service.revoke_engine('e-x')
+            # The proxy's loop runs its callbacks in the order they were posted: once a call posted after the
+            # revoke's has run, the revoke's has too
+            core.call(flushed(), 10)
+            assert ended == ['e-x'] and on_loop == [core.loop]
+            with pytest.raises(IdentityError) as refused:
+                await service._tasks.engine_for(token, '127.0.0.1')
+            assert refused.value.status == 401
+        finally:
+            service.stop()
+
+        # Stopped: no core and no doors, so nothing is posted and nothing raised; the token is refused all the same
+        token = service.register_engine('e-late')
+        service.revoke_engine('e-late')
+        assert ended == ['e-x']
+        with pytest.raises(IdentityError):
+            await service._tasks.engine_for(token, '127.0.0.1')
+
+    asyncio.run(run())
+
+
+def test_revoking_an_engine_ends_its_open_door_handle_and_leaves_another_engines_open(monkeypatch, tmp_path):
+    # Pins the same link with real handles: a revoked engine's door handle is closed and leaves the registry, and
+    # another engine's handle stays open and still answers. The doors are the real DoorsService the real start builds
+    # (its identity, engines and server loop); only what lies past them (the account, the target map, the backends)
+    # is the doors tests' fakes, wired as their Rig wires them. Each handle opens through the in-process entry point
+    # the start installs (doors.service.answer): run on the proxy's loop, decided on the server's, as the listener's
+    from ai.egress.doors import service as doors_service
+    from ai.egress.doors.service import KIND_HANDLE_GONE, DoorsService
+    from ai.egress.doors.targets import TargetResolver
+    from ai.egress.identity import EngineRef
+    from tests.ai.egress.doors.test_service import ALICE, FakeAccount, FakeBackend, FakeEngine, _control
+
+    made, built = [], []
+
+    def backend(target):
+        return FakeBackend(target, made)
+
+    def doors_wired_like_the_rig(**options):
+        doors = DoorsService(
+            account=FakeAccount(),
+            resolver=TargetResolver(environ={}, root=lambda: tmp_path),
+            backends={'database': backend, 'vector': backend, 'graph': backend},
+            **options,
+        )
+        built.append(doors)
+        return doors
+
+    monkeypatch.setattr('ai.egress.service.DoorsService', doors_wired_like_the_rig)
+    engines = {'e-x': FakeEngine(), 'e-y': FakeEngine()}
+    for engine in engines.values():
+        engine.admit('c1', _control(), ALICE)
+    service = EgressService(workers=1, engine_of=engines.get)
+
+    async def ask(engine_id, command, arguments):
+        body, _ = await doors_service.answer(EngineRef(engine_id), command, arguments)
+        return body
+
+    async def run():
+        # Started from the server's loop, as the server starts it: the doors decide there
+        service.start()
+        try:
+            (doors,) = built
+            opening = {'correlationId': 'c1', 'door': 'database', 'scope': '', 'instance': 'i1'}
+            mine = (await ask('e-x', 'gw.open', opening))['handle']
+            theirs = (await ask('e-y', 'gw.open', opening))['handle']
+            gone, kept = made
+            assert doors.open_handles('e-x') == doors.open_handles('e-y') == 1
+
+            service.revoke_engine('e-x')
+
+            async def closed():
+                # The end ran before this (the proxy's loop runs its callbacks in the order they were posted) and
+                # started each handle's close as a task: those, to their ends
+                await asyncio.gather(*list(doors._shutters))
+
+            service._core.call(closed(), 10)
+            assert gone.closed and doors.open_handles('e-x') == 0 and mine not in doors._handles
+            assert not kept.closed and doors.open_handles('e-y') == 1 and theirs in doors._handles
+            # The revoked engine's handle is gone to it; the other's still runs its operation
+            body = await ask('e-x', 'gw.db.execute', {'correlationId': 'c1', 'handle': mine})
+            assert body['error']['kind'] == KIND_HANDLE_GONE
+            body = await ask('e-y', 'gw.db.execute', {'correlationId': 'c1', 'handle': theirs})
+            assert 'error' not in body and [op for op, _, _ in kept.calls] == ['execute']
+        finally:
+            service.stop()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize('hosted', [False, True])
 def test_the_doors_gates_are_told_whether_the_server_is_hosted_and_fail_closed_once_stopped(hosted):
     # The gate's TLS rule: a process setting must fail closed. The service with doors says it at its
