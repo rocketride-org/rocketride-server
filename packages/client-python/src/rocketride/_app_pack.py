@@ -707,6 +707,22 @@ def _ancestor_matchers_of(workspace_root: str, root_rel: str) -> list[_Matcher]:
     return matchers
 
 
+def _contained(contain_root: str, abs_path: str) -> bool:
+    """SECURITY: True when ``abs_path`` really is inside ``contain_root``, links resolved.
+
+    Asked of the REAL path, so a link, a junction or any other reparse point that leaves the
+    workspace answers False whatever its name looks like. ``_walk_dir`` used to ask this only of
+    an entry it had itself recognised as a link, which left two ways out of the workspace: an
+    include root that is a link (nothing resolved it), and a reparse point the platform does not
+    report as a symlink. Asking it of every path that becomes a packed file, and of every root a
+    walk starts at, closes both without having to enumerate the kinds of link there are.
+    """
+    try:
+        return _is_within(contain_root, os.path.realpath(abs_path))
+    except OSError:
+        return False
+
+
 def _is_within(root: str, target: str) -> bool:
     """SECURITY: symlink containment — True when target is inside root."""
     try:
@@ -725,8 +741,15 @@ def _walk_dir(
     matchers: list[_Matcher],
     visited: set,
     out: dict,
+    left_out: list,
 ) -> None:
-    """Recursively collect the surviving files under one directory."""
+    """Recursively collect the surviving files under one directory.
+
+    Paths skipped for containment are appended to ``left_out``, so that pack and verify can SAY
+    which ones and why. A silent skip is the wrong shape for this: on Windows an app with a
+    junction to a shared folder used to pack it, and now ships without it while verify still says
+    ready -- the first sign being a server build that fails on files nobody mentioned.
+    """
     # step: cycle guard — a symlink loop must not walk forever
     try:
         real = os.path.realpath(abs_dir)
@@ -761,6 +784,7 @@ def _walk_dir(
                 except OSError:
                     continue
                 if not _is_within(contain_root, real_target):
+                    left_out.append(rel)
                     continue
                 is_dir = os.path.isdir(abs_path)
                 is_file = os.path.isfile(abs_path)
@@ -770,16 +794,31 @@ def _walk_dir(
         if is_dir:
             if _is_ignored(rel, True, active):
                 continue
-            _walk_dir(abs_path, rel, contain_root, active, visited, out)
+            # step: containment (SECURITY) — asked of the DIRECTORY before descending into it.
+            # Asking only of the files inside packs nothing either, but it reads the whole tree to
+            # get there: a junction to a drive root had this enumerate the drive and open every
+            # ignore file on it before refusing each file one at a time. The answer is known here.
+            if not _contained(contain_root, abs_path):
+                left_out.append(rel)
+                continue
+            _walk_dir(abs_path, rel, contain_root, active, visited, out, left_out)
         elif is_file:
             # step: .rrapp markers are deploy provenance — always packed
             if not entry.name.endswith('.rrapp') and _is_ignored(rel, False, active):
+                continue
+            # step: containment (SECURITY) — asked of every file that is about to be packed, and
+            # of its real path, so nothing whose bytes live outside the workspace is carried
+            # however it was reached
+            if not _contained(contain_root, abs_path):
+                left_out.append(rel)
                 continue
             if rel not in out:
                 out[rel] = abs_path
 
 
-def collect_packed_files(workspace_root: str, pack_roots: list[str]) -> list[tuple[str, str]]:
+def collect_packed_files(
+    workspace_root: str, pack_roots: list[str], left_out: Optional[list] = None
+) -> list[tuple[str, str]]:
     """Collect every file the deploy zip should carry.
 
     :param workspace_root: Absolute path of the workspace the zip is rooted at.
@@ -787,9 +826,13 @@ def collect_packed_files(workspace_root: str, pack_roots: list[str]) -> list[tup
         first, then any include entries). '' packs the workspace root itself.
     :returns: ``(zip_path, abs_path)`` pairs sorted by zip path (code-unit
         order) so the zip bytes of an immutable version are machine-identical.
+    :param left_out: Optional list, filled with the workspace-relative path of every file or
+        directory skipped because it resolves outside the workspace. Pack and verify report these
+        so a quietly smaller pack cannot look like a complete one.
     :raises ValueError: when a pack root does not exist.
     """
     out: dict = {}
+    skipped = left_out if left_out is not None else []
     baseline = _Matcher('', GitIgnoreSpec.from_lines(_BASELINE_PATTERNS), hard=True)
 
     try:
@@ -801,6 +844,18 @@ def collect_packed_files(workspace_root: str, pack_roots: list[str]) -> list[tup
         abs_path = workspace_root if root_rel == '' else os.path.join(workspace_root, root_rel)
         if not os.path.exists(abs_path):
             raise ValueError(f'Pack path "{root_rel}" does not exist in the workspace.')
+
+        # step: containment (SECURITY) — the named root itself. Only links found INSIDE a walk
+        # were resolved, so a root that is a link to somewhere else entirely was walked from
+        # there and everything under it packed, with `app verify` reporting the app ready.
+        #
+        # Refused by name, not skipped. Skipping it packs nothing, and the caller then reads
+        # 'Nothing to pack under "apps/clock" - is the folder empty or fully ignored?', which
+        # sends whoever hit it looking for an ignore rule when the real answer is that the folder
+        # leads out of the workspace. A refusal should say what it refused and why. The
+        # TypeScript client refuses the same root with the same words.
+        if not _contained(contain_root, abs_path):
+            raise ValueError(f'Pack path "{root_rel}" leads outside the workspace.')
 
         if os.path.isdir(abs_path):
             # step: the named root wins over rules that would exclude it
@@ -814,10 +869,16 @@ def collect_packed_files(workspace_root: str, pack_roots: list[str]) -> list[tup
                 active.append(_Matcher(root_rel, GitIgnoreSpec.from_lines(_BASELINE_PATTERNS), hard=True))
 
             # Per-root cycle guard; cross-root dedup is by zip path via `out`.
-            _walk_dir(abs_path, root_rel, contain_root, active, set(), out)
+            _walk_dir(abs_path, root_rel, contain_root, active, set(), out, skipped)
         elif os.path.isfile(abs_path):
             if root_rel not in out:
                 out[root_rel] = abs_path
+
+    # A path reachable from two roots -- an `include` under the app folder, say -- is skipped by
+    # each walk that reaches it, so without this it is named twice: two progress lines for one
+    # path, and a count of two in verify's note. Order is kept, so the report still reads in the
+    # order the walk met them. Each root keeps its OWN cycle guard, which is a different job.
+    skipped[:] = list(dict.fromkeys(skipped))
 
     return sorted(out.items())
 
@@ -868,6 +929,18 @@ def read_include_entries(
             if on_progress:
                 on_progress(f'check include "{entry}" - FAILED: does not exist in the workspace')
             raise ValueError(f'appManifest.include entry "{entry}" does not exist in the workspace.')
+        # step: containment (SECURITY) — the text of the entry is already held to a plain relative
+        # path, which says nothing about where it LEADS: `data` may be a link to anywhere. Verify
+        # reported such an entry as OK and the app as ready to deploy, and the pack carried the
+        # bytes it pointed at. Checked against the real path of the workspace, since the workspace
+        # itself may legitimately be reached through a link.
+        if not _contained(os.path.realpath(workspace_root), abs_path):
+            if on_progress:
+                on_progress(f'check include "{entry}" - FAILED: leads outside the workspace')
+            raise ValueError(
+                f'appManifest.include entry "{entry}" leads outside the workspace. An include may '
+                f'only carry files that live in the workspace, and this one resolves elsewhere.'
+            )
         if on_progress:
             kind = 'directory' if os.path.isdir(abs_path) else 'file'
             on_progress(f'check include "{entry}" - OK ({kind})')
@@ -982,7 +1055,19 @@ def verify_app_source(workspace_root: str, app_root: str) -> AppVerifyReport:
     file_count = 0
     uncompressed = 0
     try:
-        files = collect_packed_files(ws_abs, [app_root_rel, *includes])
+        left_out: list = []
+        files = collect_packed_files(ws_abs, [app_root_rel, *includes], left_out)
+        # Reported, and NOT a failure: the app is still deployable, it just carries less than the
+        # folder suggests. Said here because the alternative is an app that silently ships without
+        # a junctioned folder while this report says ready. A verify check is pass-or-fail in both
+        # SDKs, so a passing check carries the note -- failing it would refuse an app that
+        # deploys. Same words as the TypeScript client.
+        if left_out:
+            add(
+                'left-out',
+                True,
+                f'{len(left_out)} path(s) left out because they resolve outside the workspace: ' + ', '.join(left_out),
+            )
         file_count = len(files)
         uncompressed = sum(os.path.getsize(abs_path) for _, abs_path in files)
         env_file = next((zip_path for zip_path, _ in files if is_env_file(zip_path)), None)
@@ -1037,7 +1122,15 @@ def pack_app_source(
 
     # step: select the files — the app folder plus its declared includes
     includes = read_include_entries(app_abs, ws_abs, on_progress)
-    files = collect_packed_files(ws_abs, [app_root_rel, *includes])
+    left_out: list = []
+    files = collect_packed_files(ws_abs, [app_root_rel, *includes], left_out)
+    # A path that resolves outside the workspace is not packed, and the pack still succeeds -- so
+    # it is SAID, once per path. Silence here means an app that used to carry a junctioned folder
+    # now ships without it, verify says ready, and the first sign is a server build failing on
+    # files nobody mentioned. The same words as the TypeScript client's progress line.
+    if on_progress:
+        for rel in left_out:
+            on_progress(f'left out "{rel}" - it resolves outside the workspace')
     if not files:
         raise ValueError(f'Nothing to pack under "{app_root_rel}" - is the folder empty or fully ignored?')
 
