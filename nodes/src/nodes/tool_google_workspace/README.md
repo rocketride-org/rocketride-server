@@ -179,6 +179,15 @@ Google user mode relies on the stored user OAuth token; service mode uses the co
 
 Calendar, Docs, Drive, Gmail, and Sheets use the `calendar`, `docs`, `drive`, `gmail`, and `sheets` prefixes respectively. They are distinct tool servers even though they share authentication lifecycle code.
 
+### Network and certificates
+
+The node connects directly; it does not use a proxy named in the server's environment (`HTTP_PROXY`, `HTTPS_PROXY`).
+
+- **Google API calls** (and Google's own token endpoints) trust the certifi certificate bundle and ignore `HTTPLIB2_CA_CERTS`. They only reach Google's fixed public hosts.
+- **Token refresh through the OAuth broker** (user sign-in tokens issued by RocketRide) trusts the system's certificate store, because the broker can be an installation's own server behind its own certificate authority.
+
+Each pipeline keeps one Google connection per worker thread and access tier, and closes them all when the pipeline ends.
+
 ## Upstream docs
 
 - [Google Workspace developer documentation](https://developers.google.com/workspace)
