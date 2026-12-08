@@ -73,7 +73,12 @@ def test_every_wire_points_at_a_real_node():
 # 2. Review: swapping the model must be one change on one component.
 def test_changing_the_model_is_one_change():
     diff = diff_pipes(load_pipe(build_pipeline('claude-haiku-4-5')), load_pipe(build_pipeline('claude-sonnet-4-5')))
-    assert {n.id for n in diff.node_changes} == {'llm_1'}
+    assert [(n.id, n.kind) for n in diff.node_changes] == [('llm_1', 'config')]
+    assert {(f.path, f.kind) for f in diff.node_changes[0].field_changes} == {
+        ('config.profile', 'changed'),
+        ('config.claude-haiku-4-5', 'removed'),
+        ('config.claude-sonnet-4-5', 'added'),
+    }
     assert diff.edge_changes == []
     assert (
         build_pipeline('claude-haiku-4-5')['source'] == build_pipeline('claude-sonnet-4-5')['source']
@@ -152,7 +157,9 @@ AssertionError: response_1 reads from unknown node llm_typo
 
 `rocketride diff` compares two versions of a `.pipe` file and ignores canvas
 positions, so a review sees only what changed in behavior. It needs no engine
-and exits with `1` when it finds a semantic change, so it works as a CI gate:
+and exits with `1` when it finds a semantic change, so it works as a CI gate. It
+does not compare the top-level `source` key, so check that separately, as test 2
+does:
 
 ```bash
 rocketride diff --git main rag.pipe
