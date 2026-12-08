@@ -13,7 +13,7 @@ sidebar_position: 1
 
 Source node for file uploads. Users drop files in the Playground; each upload is sent through the pipeline for processing, and the results are shown in the Playground.
 
-After the pipeline starts, the node shows an **Open in Playground** button that opens the Playground on this source.
+The node shows an **Open in Playground** button that opens the Playground on this source. If the pipeline is stopped, pressing it starts the run.
 
 **Lanes:**
 

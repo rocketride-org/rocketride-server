@@ -12,7 +12,7 @@ sidebar_position: 1
 
 Source node that exposes an HTTP POST endpoint. External tools, scripts, or services send files or data to the URL, triggering the pipeline to process the uploaded content.
 
-After the pipeline starts, the Project Log displays the webhook URL and public authorization key.
+The Endpoint Info panel shows the webhook URL. Callers authenticate by sending an account API key in the `Authorization` header.
 
 **Lanes:**
 
@@ -39,7 +39,7 @@ Agent Connections.
     {
       "id": "llm_1",
       "provider": "llm_openai",
-      "config": { "profile": "openai-4o-mini" },
+      "config": { "model": "gpt-4o-mini" },
       "input": [{ "lane": "questions", "from": "source_1" }]
     },
     {
@@ -63,4 +63,4 @@ Agent Connections.
 
 ## Configuration
 
-None. The endpoint URL and authorization key are generated automatically when the pipeline starts.
+None. The endpoint URL is generated automatically and shown in the Endpoint Info panel. Callers send an account API key.

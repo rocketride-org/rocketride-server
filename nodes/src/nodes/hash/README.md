@@ -32,7 +32,7 @@ object's tags as a hash tag. Identical content gives an identical digest, so two
 copies of a document with different names or metadata can be recognized as the
 same document.
 
-The node has no settings. Place it between a source and the nodes that should see
+Place it between a source and the nodes that should see
 the fingerprint, on the `tags` lane:
 
 ```json

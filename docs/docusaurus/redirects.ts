@@ -515,8 +515,6 @@ const redirects: RedirectItem[] = [
 		to: '/guides/apps',
 		from: ['/guides/apps/reference'],
 	},
-	// Bare old URLs whose new prefix has no index route (createRedirects below only
-	// fires for paths that exist), or whose content moved to unpublished docs/development/.
 	// Bare names agents guess from `provider` ids in a .pipe file, from the node
 	// source tree, or from the SDK folder names. Each points at the page that
 	// documents that provider.
@@ -552,6 +550,8 @@ const redirects: RedirectItem[] = [
 		to: '/clients/typescript',
 		from: ['/developers/typescript-sdk', '/developers/node-sdk'],
 	},
+	// Bare old URLs whose new prefix has no index route (createRedirects below only
+	// fires for paths that exist), or whose content moved to unpublished docs/development/.
 	{
 		to: '/connect/mcp/http',
 		from: ['/protocols/mcp'],

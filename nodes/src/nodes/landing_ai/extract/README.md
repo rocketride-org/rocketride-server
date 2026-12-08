@@ -26,7 +26,7 @@ content directly. The response's `extraction` (key-value data) is written to
 
 | Field | Values | Notes |
 | ----- | ------ | ----- |
-| Extraction Schema | A `.json` file | Required. Describes the fields to extract. |
+| Extraction Schema | A `.json` file, or the schema as a raw JSON string | Required. Describes the fields to extract. |
 | Strict | Yes or No (default No) | Yes fails the extraction when the document does not match the schema, instead of returning partial results. |
 
 ## Example

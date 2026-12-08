@@ -13,7 +13,7 @@ sidebar_position: 1
 
 Source node for chat. Users type questions in the Playground, and each submission flows through the pipeline as a `questions` lane. Results are returned in the Playground.
 
-After the pipeline starts, the node shows an **Open in Playground** button that opens the Playground on this source.
+The node shows an **Open in Playground** button that opens the Playground on this source. If the pipeline is stopped, pressing it starts the run.
 
 **Lanes:**
 
@@ -35,7 +35,7 @@ answers it, and `response_answers` sends the answer back to the Playground.
     {
       "id": "llm_1",
       "provider": "llm_openai",
-      "config": { "profile": "openai-4o-mini" },
+      "config": { "model": "gpt-4o-mini" },
       "input": [{ "lane": "questions", "from": "source_1" }]
     },
     {
