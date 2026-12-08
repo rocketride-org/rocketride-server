@@ -782,6 +782,9 @@ class OpenPipe:
         opener: Who opened the pipe: ``caller_stamp.caller_identity`` of the
             open's account.
         bytes: The bytes the pipe's writes carried.
+        env: The open's own ``ROCKETRIDE_*`` values, which its later frames
+            (the opener's only) carry too (``TaskServer.binding_env``); None
+            for the control's.
     """
 
     engine: 'TaskEngine'
@@ -789,6 +792,7 @@ class OpenPipe:
     correlation_id: str
     opener: Tuple[str, str, str]
     bytes: int = 0
+    env: Optional[Dict[str, str]] = None
 
 
 # ==== The engine a spec runs on ==================================================

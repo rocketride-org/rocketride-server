@@ -253,6 +253,7 @@ def mint(
     subcommand: Optional[str] = None,
     pipe_id: Any = None,
     trace_level: Optional[str] = None,
+    env: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, Any]:
     """
     The ``_caller`` context of one request through ``control`` (plan 5.3 item 1).
@@ -265,6 +266,8 @@ def mint(
         subcommand: The frame kind.
         pipe_id: The slot the frame names, or None for a frame that starts its own binding.
         trace_level: The level the open asked for (``requested_trace_level``),
+            or None for the control's own.
+        env: The request's own ``ROCKETRIDE_*`` values (``TaskServer.binding_env``),
             or None for the control's own.
 
     Returns:
@@ -300,8 +303,9 @@ def mint(
         # Per node, by schema path: what IInstanceBase.settings overlays
         'params': {node: dict(values) for node, values in (params or {}).items()},
         # Only the ROCKETRIDE_* keys the resolved spec references (least
-        # privilege, plan 6.2); the control resolves them once (C.10)
-        'env': dict(control.env),
+        # privilege, plan 6.2); the control resolves them once (C.10), and a
+        # caller other than its own person brings their own
+        'env': dict(control.env if env is None else env),
         # The level the engine binds the pipe at: the request's, else the
         # control's (a published agent's shared engine defaults to none)
         'traceLevel': trace_level or control.trace_level,
@@ -310,7 +314,7 @@ def mint(
     # The frame that starts a binding builds the control's IGlobal set: its
     # config rides it
     if carries_config(subcommand, pipe_id):
-        stamp['config'] = control.caller_config()
+        stamp['config'] = control.caller_config(env)
     return stamp
 
 
@@ -322,6 +326,7 @@ def prepare(
     correlation_id: str,
     params: Optional[Mapping[str, Mapping[str, Any]]] = None,
     caller: Any = None,
+    env: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, Any]:
     """
     Strip-then-inject: the arguments an engine may see for one request through ``control``.
@@ -337,6 +342,8 @@ def prepare(
             same session even when a second ``auth`` replaces the
             connection's between frames (R314). None mints from
             ``conn._account_info``.
+        env: The request's own ``ROCKETRIDE_*`` values, or None for the
+            control's own (``mint``).
 
     Returns:
         A copy of ``arguments`` with the server's ``_caller`` set and every
@@ -366,5 +373,6 @@ def prepare(
         subcommand=arguments.get('subcommand'),
         pipe_id=arguments.get('pipeId'),
         trace_level=trace_level,
+        env=env,
     )
     return prepared

@@ -104,12 +104,15 @@ class _Frame:
             binding; the recorded engine for a frame of an open pipe).
         correlation_id: The server-minted request id of the binding.
         params: The admitted per-call params, per node (an open only).
+        env: The binding's own ``ROCKETRIDE_*`` values, None for the control's
+            (``TaskServer.binding_env``).
     """
 
     engine: 'TaskEngine'
     correlation_id: str
     params: Optional[Dict[str, Dict[str, Any]]] = None
     record: Optional[OpenPipe] = None
+    env: Optional[Dict[str, str]] = None
 
 
 class DataCommands(DAPConn):
@@ -414,8 +417,10 @@ class DataCommands(DAPConn):
         await self._require_credit(control)
 
         # Step 5: a server-minted request id; a client never names another
-        # request's binding (ALB seam 7)
-        return _Frame(engine=engine, correlation_id=uuid.uuid4().hex, params=params)
+        # request's binding (ALB seam 7). The binding's environment values are
+        # its caller's: the run's for its own person, else their own chain
+        env = await self._server.binding_env(control, account)
+        return _Frame(engine=engine, correlation_id=uuid.uuid4().hex, params=params, env=env)
 
     @staticmethod
     def _attached_binding(
@@ -484,7 +489,7 @@ class DataCommands(DAPConn):
                     'answered with on every frame of the pipe, as current SDKs do'
                 )
             record = records[0]
-            return _Frame(engine=record.engine, correlation_id=record.correlation_id, record=record)
+            return _Frame(engine=record.engine, correlation_id=record.correlation_id, record=record, env=record.env)
 
         # Step 3: a frame naming its tree resolves to that tree's record; a record the engine gave no tree to
         # answers for the slot when it is the slot's only one. A reaped pipe's slot serves another now
@@ -497,7 +502,7 @@ class DataCommands(DAPConn):
                 f'Pipe {pipe_id} is not open on your control for {control.address!r}: the pipe this handle '
                 'opened has ended (closed, or reaped idle), and its slot now serves another request'
             )
-        return _Frame(engine=record.engine, correlation_id=record.correlation_id, record=record)
+        return _Frame(engine=record.engine, correlation_id=record.correlation_id, record=record, env=record.env)
 
     async def _forward(
         self,
@@ -526,7 +531,13 @@ class DataCommands(DAPConn):
         # reserved key the client sent is removed, the server's _caller set
         # (the control id on every frame, the control's config on the open)
         stamped = caller_stamp.prepare(
-            self, control, arguments, correlation_id=frame.correlation_id, params=frame.params, caller=caller
+            self,
+            control,
+            arguments,
+            correlation_id=frame.correlation_id,
+            params=frame.params,
+            caller=caller,
+            env=frame.env,
         )
         # An open carries its request id in the clear too: the engine's
         # idempotent open keys on it (ALB seam 7)
@@ -597,7 +608,13 @@ class DataCommands(DAPConn):
 
         # Step 3: the new pipe's record, its count, and its request tree claimed for the control
         control.open_pipes.setdefault(slot, []).append(
-            OpenPipe(engine=frame.engine, trace_id=trace_id, correlation_id=frame.correlation_id, opener=opener)
+            OpenPipe(
+                engine=frame.engine,
+                trace_id=trace_id,
+                correlation_id=frame.correlation_id,
+                opener=opener,
+                env=frame.env,
+            )
         )
         control.stats.totalCount += 1
         self._claim(control, trace_id)
