@@ -1458,6 +1458,7 @@ def _close_instance_doors(instance: Any) -> None:
         except Exception:  # noqa: BLE001 - a close failure never escapes endInstance; the server closes the handle at the binding's end
             pass
 
+
 #: Where an instance keeps its server (``self.server``), built on first use
 #: and cached, on the same terms as the doors above
 _SERVER_KEY = '_rocketlib_server'
