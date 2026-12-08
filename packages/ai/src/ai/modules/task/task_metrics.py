@@ -989,8 +989,8 @@ class TaskMetrics:
         # arrives: the engine answers from the server's trace owners (a tree
         # nobody claimed is the engine's own work, metered engine-wide only)
         self._attribute = attribute
-        # Who a control is, for usage added to one with no request here yet
-        # (a listener's own loop, which calls its provider with no request open)
+        # Who a control is, for one none of whose trees has reached a snapshot
+        # yet: its admitted requests are counted under it (_known_control)
         self._attribute_control = attribute_control
         self._own_pipes = own_pipes
         self._own_source = own_source

@@ -42,7 +42,8 @@ reads only the block's ``type``, which must be one the server knows
 (a collection) and field maps (the names listed for an enum field's current
 value). Fixed names and map values are short names and travel in the label;
 a field value (a target) never does, it is kept on the control, where a
-start and the credential fetch check it against the connection's list.
+start checks it against the connection's list (a credential fetch checks it
+again only for a caller other than the control's own).
 :func:`credential_decl` is the one place
 that reads the block and enforces the spec's loader rules for scopes (§2),
 every fixed name and map value one the type's scopes field takes included.
@@ -1157,8 +1158,9 @@ class NodeScopes:
         names: Short names (fixed names and map values): they travel in the
             label, and the node's credential value carries them.
         targets: Names read from the node's config (a collection): never in
-            the label; kept on the control, where a start and the credential
-            fetch check them against the connection's list.
+            the label; kept on the control, where a start checks them against
+            the connection's list (a credential fetch checks them again only
+            for a caller other than the control's own).
         per_call: The node's target is chosen per call: it is granted every
             target its connection lists (``targets`` is empty).
     """

@@ -34,7 +34,8 @@ def initModule(server: WebServer, config: Dict[str, Any]):
     server.app.state.task = task_server
 
     # The egress service, before any engine can launch: each launch's task file
-    # carries the doors' address and a token (task_server.shutdown() stops it)
+    # carries the doors' address and its launch line a token
+    # (task_server.shutdown() stops it)
     task_server.start_egress()
 
     scheduler = TaskScheduler(task_server)

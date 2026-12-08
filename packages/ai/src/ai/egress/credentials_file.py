@@ -611,7 +611,9 @@ def _check_secret(value: Any) -> str:
             connection's, is one). The message says which, never what the
             value was. Several members are one secret: a database login's
             password and its read-only user's, an S3 key's session token;
-            a node is handed every member a row holds.
+            a node is handed every member a row holds, except that a login
+            with a read-only user is handed a tier's user and password only
+            when the row's scopes grant that tier (``write``, ``read``).
     """
     if not isinstance(value, str) or not 0 < len(value) <= _MAX_SECRET:
         raise CredentialsInvalid('secret', f'A secret is text of 1 to {_MAX_SECRET} characters')
@@ -1580,7 +1582,8 @@ class FileKeyringBackend:
             secret: The credential's secret fields (its key, password, private
                 key or refresh token) as one JSON object's text, each member
                 non-empty text (``{"apikey": "..."}``), as many members as the
-                type has secret fields (a node is handed every one).
+                type has secret fields (a node is handed every one, but a
+                login with a read-only user only the tiers its scopes grant).
             origin: The destination the secret may be sent to.
             fields: Non-secret settings (host, port, region, ...).
             scopes: The scopes the credential holds.

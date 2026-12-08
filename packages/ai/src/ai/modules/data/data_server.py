@@ -128,7 +128,8 @@ class DataServer(DAPBase):
         setNodeChannel(node_request, CONST_CHANNEL_CHUNK)
 
         # A node's door calls reach the doors with the egress section of the
-        # task file; without one every door call raises
+        # launch line, or of the task file for an engine started without one;
+        # with neither, every door call raises
         setNodeGateway(_node_gateway())
 
         # Only the token's hash is known here; None fails closed
@@ -427,8 +428,9 @@ def _node_gateway(argv: Optional[Sequence[str]] = None) -> Optional['NodeGateway
         readable task file, the file has no egress section (the egress
         service is off, or this runtime is not wired to it yet), the file says
         a launch line is due (its section is the line's alone), or the section
-        is not usable (warned). Without one, a node's door call raises
-        ``GatewayError``: it fails closed, never around the doors.
+        is not usable (warned). Without one, a node's door call
+        (``self.database``, ``self.vector``, ``self.graph``) raises
+        ``DoorError``: it fails closed, never around the doors.
     """
     # Step 1: the launch line's section, held by the engine in memory
     section = engLib.launchEgress()

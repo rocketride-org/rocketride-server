@@ -517,7 +517,9 @@ class KeyringAdmin(Protocol):
                 for a connection whose type's key is optional and left
                 empty. It may hold several fields (a login's password and its
                 read-only user's, an S3 session token): a node is handed every
-                one.
+                one, except that a login with a read-only user is handed a
+                tier's user and password only when the row's scopes grant that
+                tier (``write``, ``read``).
             origin: The upstream origin it names, or ``''``; read as ``url``
                 by a type whose ``url`` the row leaves empty.
             fields: Its non-secret fields.

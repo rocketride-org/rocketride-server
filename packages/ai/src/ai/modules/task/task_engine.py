@@ -3818,11 +3818,13 @@ class TaskEngine(DAPBase):
 
     def _attribute_control(self, control_key: str) -> Optional[TraceUsage]:
         """
-        Who pays for usage booked on a control that has no request on this engine yet (R90).
+        Who a control is, for the metrics of a control none of whose trees has reached a snapshot yet.
 
-        A listener's own loop calls its provider with its own client, with no
-        request open; that usage is the control's, paid by the same
-        attribution its requests' trees are claimed with (``cmd_data._claim``).
+        The metrics count each binding the server admits under it
+        (``TaskMetrics.open_binding``) and give it an entry, for its requests'
+        count and its CPU share, from it (``TaskMetrics._known_control``): the
+        same attribution its requests' trees are claimed with
+        (``cmd_data._claim``). It posts nothing itself.
 
         Args:
             control_key: The control's registry key.
