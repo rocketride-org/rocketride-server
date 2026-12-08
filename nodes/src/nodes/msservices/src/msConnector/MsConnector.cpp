@@ -648,14 +648,21 @@ ErrorOr<MsContainer> MsNode::requestValuesWithCallBack(
     // inserted when it is followed, because this page is never followed -
     // without the seed a link back to page 1 passed the check, was fetched,
     // and only its SECOND appearance ended the listing, handing page 1 out
-    // twice
-    std::set<utility::string_t> fetchedLinks{U_STRING_T(url)};
+    // twice.
+    //
+    // Kept by PATH AND QUERY, not by the link as written: this page's URL is
+    // relative to the client's base and a next link is absolute, so the two
+    // never compared equal and seeding the URL as written did nothing at all
+    const web::uri &base = m_api->base_uri();
+    std::set<utility::string_t> fetchedLinks{
+        graphPageKey(base, U_STRING_T(url))};
     size_t pages = 1;
     while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
         // A next link naming a page already read, or a listing past
         // MS_MAX_PAGES pages, would never end or hand a page out again
         const auto nextLink = graphText(responseValue, "@odata.nextLink");
-        if (!fetchedLinks.insert(nextLink).second || ++pages > MS_MAX_PAGES)
+        if (!fetchedLinks.insert(graphPageKey(base, nextLink)).second
+            || ++pages > MS_MAX_PAGES)
             return listingNeverEnds();
 
         // check if config has expired: a sign-in that fails here stops the
@@ -756,14 +763,20 @@ ErrorOr<MsContainer> MsNode::requestValues(const method &mtd, Text url,
     if (!values) return values.ccode();
     msContainer.pushValues(*values);
     // Every link followed is kept: one naming any page already read stops
-    // the listing
-    std::set<utility::string_t> fetchedLinks;
+    // the listing. Seeded with THIS page, which nothing follows and which a
+    // next link can therefore name without being caught, and keyed by path
+    // and query because this page's URL is relative while a next link is
+    // absolute
+    const web::uri &base = m_api->base_uri();
+    std::set<utility::string_t> fetchedLinks{
+        graphPageKey(base, U_STRING_T(url))};
     size_t pages = 1;
     while (responseValue.has_string_field(U_STRING_T("@odata.nextLink"))) {
         // A next link naming a page already read, or a listing past
         // MS_MAX_PAGES pages, would never end or list a page again
         const auto nextLink = graphText(responseValue, "@odata.nextLink");
-        if (!fetchedLinks.insert(nextLink).second || ++pages > MS_MAX_PAGES)
+        if (!fetchedLinks.insert(graphPageKey(base, nextLink)).second
+            || ++pages > MS_MAX_PAGES)
             return listingNeverEnds();
 
         // check if config has expired: a sign-in that fails here stops the

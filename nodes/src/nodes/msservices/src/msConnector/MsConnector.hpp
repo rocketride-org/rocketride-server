@@ -232,6 +232,55 @@ inline static ErrorOr<std::shared_ptr<http_client>> graphClient(
     }
 }
 
+/// A listing page's identity for the followed-links set: its path and query,
+/// which together name a page.
+///
+/// The two things compared are not written the same way. A listing's own URL
+/// is RELATIVE to the client's base - "sites/<id>/drives/<id>/items/<id>/
+/// delta?top=1000&select=..." - because that is what set_request_uri takes,
+/// while a next link is the ABSOLUTE URL Graph hands back. Comparing them as
+/// strings never matched, so seeding the first page's own URL did nothing and
+/// a next link naming page one was followed, handing that page out twice.
+///
+/// Joining is done the way the client itself joins, base path then request
+/// path with one slash between, rather than by URI resolution: a base with
+/// no trailing slash resolves "sites/x" against the base's PARENT, which
+/// would silently key every page under the wrong path
+inline static utility::string_t graphPageKey(
+    const web::uri &base, const utility::string_t &link) noexcept {
+    try {
+        // An ABSOLUTE link (what Graph hands back) is parsed, which is what
+        // tells its path from its host
+        if (link.find(U_STRING_T("://")) != utility::string_t::npos) {
+            const web::uri parsed(link);
+            if (parsed.query().empty()) return parsed.path();
+            return parsed.path() + U_STRING_T("?") + parsed.query();
+        }
+
+        // A RELATIVE one is split by hand rather than parsed: cpprest's uri
+        // is not relied on to accept a relative reference here, and a parse
+        // that threw would be caught below and key the page by its relative
+        // text - which is exactly the mismatch being fixed, restored
+        // silently. Plain character literals, since U_STRING_T converts a
+        // STRING
+        utility::string_t basePath = base.path();
+        if (!basePath.empty() && basePath.back() == '/') basePath.pop_back();
+
+        utility::string_t relative = link;
+        if (relative.empty() || relative.front() != '/')
+            relative = U_STRING_T("/") + relative;
+
+        // The query rides along as written; it is part of what names a page
+        // (a skiptoken lives there)
+        return basePath + relative;
+    } catch (...) {
+        // Unparseable: keyed by what it says. Such a link cannot be followed
+        // anyway, since graphClient refuses it, so the set only has to avoid
+        // treating two different ones as the same page
+        return link;
+    }
+}
+
 inline static void waitBeforeNextRequest() noexcept {
     ap::async::sleep(time::seconds(DEFAULT_WAIT));
 }
