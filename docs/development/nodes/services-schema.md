@@ -24,7 +24,7 @@ trailing commas are allowed, so they cannot be read with a strict JSON parser.
 | Key                   | Required | Purpose                                                                 |
 | --------------------- | :------: | ----------------------------------------------------------------------- |
 | `title`               |    ✓     | Display name shown on the canvas tile.                                   |
-| `protocol`            |    ✓     | Endpoint protocol, e.g. `llm_openai://`.                                 |
+| `protocol`            |    ✓     | Endpoint protocol, e.g. `llm_openai://`. The part before `://` is the node type: one services file per type, in any letter case. A second file naming a type stops the engine's start, naming both files. |
 | `classType`           |    ✓     | What the node is — free-form tags that drive catalog grouping and behavior. In use: `agent`, `audio`, `crewai`, `data`, `database`, `deepagent`, `embedding`, `graph`, `image`, `infrastructure`, `llm`, `memory`, `other`, `preprocessor`, `rerank`, `search`, `source`, `store`, `target`, `text`, `tool`, `video`. May be `[]`. |
 | `capabilities`        |    ✓     | Engine behavior flags, validated against a fixed set: `security`, `filesystem`, `substream`, `network`, `datanet`, `sync`, `internal`, `catalog`, `nomonitor`, `noinclude`, `invoke`, `gpu`, `nosaas`, `focus`, `noremote`, `deprecated`, `experimental`, `debug`. An unknown value is a load error. |
 | `register`            |          | `filter`, `endpoint`, or omitted. Registers a factory of that type.      |

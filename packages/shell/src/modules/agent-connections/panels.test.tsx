@@ -401,6 +401,114 @@ test('an edit moving where the key goes asks for the key at the key field, and s
 	assert.deepEqual(form().notes, {});
 });
 
+const REGION_WARNING = 'The custom endpoint is used and the region "eu" is not: requests go to the custom endpoint. Clear the custom endpoint to use the region.';
+
+/**
+ * The warning banner the panel shows, by its text.
+ *
+ * @param panel - The rendered panel.
+ * @param text - The banner's text.
+ * @returns The banner, when shown.
+ */
+const warningBanner = (panel: { render: () => React.ReactElement }, text: string): React.ReactElement | undefined =>
+	find(panel.render(), (element) => element.type === Banner && (element.props as AnyProps).variant === 'warning' && (element.props as AnyProps).children === text);
+
+test('a connection added with warnings stays to show them, its fields locked, and Done hands it to the opener', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const qdrant = data.types.find((type) => type.type === 'qdrant')!;
+	const handed: IConnection[] = [];
+	const created: string[] = [];
+	const tested: AnyProps[] = [];
+	const actions: IConnectionActions = {
+		...store.actions,
+		create: async (input) => {
+			const connection = await store.actions.create(input);
+			created.push(connection.id);
+			return { ...connection, warnings: [REGION_WARNING] };
+		},
+		test: async (target) => (tested.push(target as AnyProps), { ok: true, message: 'reached' }),
+	};
+	const panel = shallow(ConnectionPanel, { type: qdrant, level: { kind: 'user' }, ctx: data.ctx, actions, onCreated: (connection: IConnection) => handed.push(connection), onClose: () => undefined });
+	const form = (): INodeConfigFormProps => propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps;
+
+	propsOf(find(panel.render(), (element) => element.type === InputField), 'name').onChange({ target: { value: 'parse-eu' } });
+	form().onSubmit({ url: 'https://q.example.com', apikey: 'new-key-0001' });
+	await settle();
+
+	// Added, and not yet handed back: the warning shows, the fields lock, and Done is the one verb
+	assert.equal(handed.length, 0);
+	assert.ok(warningBanner(panel, 'Added. ' + REGION_WARNING), 'no warning banner');
+	assert.equal(form().disabled, true);
+	const footer = propsOf(find(panel.render(), (element) => element.type === DetailPanel), 'panel').footer as React.ReactElement;
+	assert.ok(button('Done')(footer), 'the footer is not Done');
+	assert.equal(propsOf(find(panel.render(), (element) => element.type === DetailPanel), 'panel').dirty, false);
+
+	// A second submit (the form is locked, but a stray Enter must not) creates nothing more
+	form().onSubmit({ url: 'https://q.example.com', apikey: 'new-key-0001' });
+	await settle();
+	assert.equal(created.length, 1);
+
+	// Test runs on the connection just added, by its id, not as an unsaved form
+	propsOf(find(panel.render(), button('Test connection')), 'test').onClick();
+	await settle();
+	assert.deepEqual(tested, [{ connectionId: created[0] }]);
+
+	// Done hands the added connection to the opener, as an add without warnings does at once
+	(footer.props as AnyProps).onClick();
+	assert.deepEqual(handed.map((connection) => [connection.name, connection.warnings]), [['parse-eu', [REGION_WARNING]]]);
+});
+
+test('with no opener to hand it to, Done and the panel close still close it', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const qdrant = data.types.find((type) => type.type === 'qdrant')!;
+	let closed = 0;
+	const actions: IConnectionActions = {
+		...store.actions,
+		create: async (input) => ({ ...(await store.actions.create(input)), warnings: [REGION_WARNING] }),
+	};
+	const panel = shallow(ConnectionPanel, { type: qdrant, level: { kind: 'user' }, ctx: data.ctx, actions, onClose: () => closed++ });
+	propsOf(find(panel.render(), (element) => element.type === InputField), 'name').onChange({ target: { value: 'parse-eu' } });
+	(propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit({ url: 'https://q.example.com', apikey: 'new-key-0001' });
+	await settle();
+
+	const detail = propsOf(find(panel.render(), (element) => element.type === DetailPanel), 'panel');
+	((detail.footer as React.ReactElement).props as AnyProps).onClick();
+	detail.onClose();
+	assert.equal(closed, 2);
+});
+
+test('a save that stood with warnings shows them under the form; the next save without any clears them', async () => {
+	const store = await loadedStore();
+	const data = store.getState().data!;
+	const prod = data.connections.find((connection) => connection.id === 'c3')!;
+	const qdrant = data.types.find((type) => type.type === 'qdrant')!;
+	let warn = true;
+	const actions: IConnectionActions = {
+		...store.actions,
+		update: async (connectionId: string, changes: IUpdateConnectionInput): Promise<IConnection> => {
+			const saved = await store.actions.update(connectionId, changes);
+			return warn ? { ...saved, warnings: [REGION_WARNING] } : saved;
+		},
+	};
+	const panel = shallow(ConnectionPanel, { type: qdrant, level: prod.level, connection: prod, ctx: data.ctx, actions, onClose: () => undefined });
+	const rename = async (name: string): Promise<void> => {
+		propsOf(find(panel.render(), (element) => element.type === InputField), 'name').onChange({ target: { value: name } });
+		(propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).onSubmit({ ...(propsOf(find(panel.render(), (element) => element.type === NodeConfigForm), 'form') as INodeConfigFormProps).config });
+		await settle();
+	};
+
+	await rename('prod-2');
+	assert.ok(warningBanner(panel, 'Saved. ' + REGION_WARNING), 'no warning banner');
+	// The panel stays open on the saved connection, as any save does
+	assert.ok(find(panel.render(), button('Cancel')), 'the edit footer is gone');
+
+	warn = false;
+	await rename('prod-3');
+	assert.equal(warningBanner(panel, 'Saved. ' + REGION_WARNING), undefined);
+});
+
 test('an edit that moves nothing asks for no key', async () => {
 	const { panel, sent, form } = await keyPanel(['url'], false);
 

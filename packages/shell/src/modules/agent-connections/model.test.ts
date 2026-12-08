@@ -67,6 +67,7 @@ import {
 	nodeRowStatus,
 	pointsToWords,
 	rebaseDraft,
+	savedWithWarnings,
 	nodeTestTarget,
 	resolveChoices,
 	scopeChoiceOf,
@@ -813,4 +814,10 @@ test('on a type that takes patterns, "*" in what a connection allows admits ever
 	const named = connectionIndex([conn(['logs'])]);
 	assert.deepEqual(nodeRowStatus(node, CALLERS.admin, named, [...TYPES, BUCKETS]), { kind: 'needs_access', connection: named.get('c3'), missing: ['photos'] });
 	assert.deepEqual(sectionMissing(section('admin', 'user'), draftOf(node.choices), node, named, BUCKETS), { connection: named.get('c3'), missing: ['photos'] });
+});
+
+test('a save that stood with warnings says it was saved or added, then each warning in the server’s words', () => {
+	const warnings = ['The custom endpoint is used and the region "eu" is not.', 'Another.'];
+	assert.equal(savedWithWarnings(false, warnings), 'Saved. The custom endpoint is used and the region "eu" is not. Another.');
+	assert.equal(savedWithWarnings(true, warnings.slice(0, 1)), 'Added. The custom endpoint is used and the region "eu" is not.');
 });
