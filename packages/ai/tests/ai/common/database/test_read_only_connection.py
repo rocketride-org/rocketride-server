@@ -33,9 +33,10 @@ from sqlalchemy import create_engine, make_url, text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.pool import NullPool
 
-from ai.common.database.db_global_base import DatabaseGlobalBase
+from ai.common.database.db_global_base import _CLICKHOUSE_CANARY, DatabaseGlobalBase, _clickhouse_tree_refusal
 from ai.common.database.sql_safety import is_sql_safe
 from ai.common.database.db_instance_base import DatabaseInstanceBase
+from ai.common.database.sql_session import EngineSqlSession
 
 
 class _Global(DatabaseGlobalBase):
@@ -1099,61 +1100,6 @@ def test_live_clickhouse_profiles_run_read_only(monkeypatch, profile, limit, war
         admin.dispose()
 
 
-# SETTINGS clauses that ClickHouse runs and is_sql_safe once missed: behind a quote or comment only ClickHouse reads,
-# or after a setting given without a value; {get} reads the limit
-_CLICKHOUSE_HIDDEN_SETTINGS = [
-    pytest.param("SELECT \u2018'\u2019 AS s, {get} SETTINGS max_execution_time = 7 --'", id='curly-string'),
-    pytest.param('SELECT {get} SETTINGS \u201cmax_execution_time\u201d = 7', id='curly-name'),
-    pytest.param('SELECT {get} SETTINGS`max_execution_time`=7', id='backtick-name-after-the-keyword'),
-    pytest.param('SELECT {get} SETTINGS"max_execution_time"=7', id='quoted-name-after-the-keyword'),
-    pytest.param("SELECT {get} // '\nSETTINGS max_execution_time = 7 --'", id='slash-comment'),
-    pytest.param(
-        "SELECT $1$'$1$ AS s, {get} SETTINGS max_execution_time = 7 --'", id='heredoc-tag-starting-with-a-digit'
-    ),
-    pytest.param(
-        'SELECT {get} SETTINGS force_index_by_date, max_execution_time = 7', id='after-a-setting-without-value'
-    ),
-    pytest.param('SELECT {get} SETTINGS "force_index_by_date", max_execution_time = 7', id='after-a-quoted-setting'),
-]
-
-
-@pytest.mark.parametrize('template', _CLICKHOUSE_HIDDEN_SETTINGS)
-def test_live_clickhouse_runs_each_settings_clause_is_sql_safe_refuses(template):
-    """A readonly=2 user lifts the node's time limit with each of these, so is_sql_safe must refuse them.
-
-    The query runs on the node's read-only connection: without the clause it gets the node's limit, with it the
-    query's own value replaces that limit.
-
-    Args:
-        template: The query, with ``{get}`` for the column that reads the time limit.
-    """
-    dsn = os.environ.get('RR_TEST_CLICKHOUSE_DSN')
-    if not dsn:
-        pytest.skip('Set RR_TEST_CLICKHOUSE_DSN to run against a live ClickHouse server')
-    statement = template.format(get="getSetting('max_execution_time') AS t")
-    assert not is_sql_safe(statement)
-    admin = create_engine(dsn)
-    user, password = f'rr_settings_{uuid4().hex[:12]}', uuid4().hex
-    database = make_url(dsn).database
-    created, engine = False, None
-    try:
-        created, error = _create_writing_user(admin, user, password, 'readonly = 2', database)
-        if error is not None:
-            pytest.skip(f'The DSN user cannot create a user: {error}')
-        engine = create_engine(make_url(dsn).set(username=user, password=password))
-        with _global(engine).read_only_connection() as conn:
-            limit = conn.exec_driver_sql("SELECT getSetting('max_execution_time')").scalar()
-            lifted = conn.exec_driver_sql(statement).one()
-        assert float(limit) == _Global.READ_QUERY_TIMEOUT
-        assert float(lifted[-1]) == 7
-    finally:
-        if engine is not None:
-            engine.dispose()
-        if created:
-            _drop_writing_user(admin, user, database)
-        admin.dispose()
-
-
 class _DriverError(Exception):
     """Stands in for clickhouse-sqlalchemy's DatabaseException: not a SQLAlchemyError, the driver error on ``.orig``."""
 
@@ -1194,7 +1140,9 @@ def _instance_over(exc):
     # The pipe's own connection is real (an in-memory SQLite that pools nothing); the block handed it fails
     inst = _Instance.__new__(_Instance)
     inst.IGlobal = SimpleNamespace(
-        read_only_connection=read_only_connection, engine=create_engine('sqlite://', poolclass=NullPool)
+        read_only_connection=read_only_connection,
+        engine=create_engine('sqlite://', poolclass=NullPool),
+        _generated_sql_refusal=lambda _conn, _query: None,
     )
     return inst
 
@@ -1209,3 +1157,446 @@ def test_a_non_database_error_still_propagates():
     """Only database failures become None: a dialect without a read-only mode still stops the query loudly."""
     with pytest.raises(RuntimeError, match='No read-only mode'):
         _instance_over(RuntimeError('No read-only mode for the oracle dialect'))._executeSQLQuery('SELECT 1')
+
+
+# ---------------------------------------------------------------------------
+# ClickHouse parses a generated query itself (_generated_sql_refusal, #3131)
+# ---------------------------------------------------------------------------
+
+# EXPLAIN AST rows as ClickHouse 26.10 prints them: SELECT 1, SELECT 1 SETTINGS max_threads = 1, and the second
+# one as a subquery (the canary)
+_PLAIN_TREE = [
+    'SelectWithUnionQuery (children 1)',
+    ' ExpressionList (children 1)',
+    '  SelectQuery (children 1)',
+    '   ExpressionList (children 1)',
+    '    Literal UInt64_1',
+]
+_SETTINGS_TREE = [
+    'SelectWithUnionQuery (children 1)',
+    ' ExpressionList (children 1)',
+    '  SelectQuery (children 2)',
+    '   ExpressionList (children 1)',
+    '    Literal UInt64_1',
+    '   Set',
+]
+_SUBQUERY_SETTINGS_TREE = [
+    'SelectWithUnionQuery (children 1)',
+    ' ExpressionList (children 1)',
+    '  SelectQuery (children 2)',
+    '   ExpressionList (children 1)',
+    '    Asterisk',
+    '   TablesInSelectQuery (children 1)',
+    '    TablesInSelectQueryElement (children 1)',
+    '     TableExpression (children 1)',
+    '      Subquery (children 1)',
+    *(' ' * 6 + row for row in _SETTINGS_TREE),
+]
+_CANARY_TREES = dict(zip(_CLICKHOUSE_CANARY, (_SUBQUERY_SETTINGS_TREE, _PLAIN_TREE)))
+
+
+@pytest.mark.parametrize(
+    ('rows', 'refused'),
+    [
+        pytest.param(_PLAIN_TREE, None, id='plain'),
+        pytest.param(_SETTINGS_TREE, 'SETTINGS clause', id='settings'),
+        pytest.param(
+            [*_PLAIN_TREE, '       Subquery (children 1)', '        SelectQuery (children 2)', '         Set'],
+            'SETTINGS clause',
+            id='settings-in-a-subquery',
+        ),
+        pytest.param(
+            ['SelectWithUnionQuery (children 2)', *_PLAIN_TREE[1:], ' Identifier TSV'], 'INTO OUTFILE', id='format'
+        ),
+        pytest.param(['Explain EXPLAIN (children 2)', ' Set', *_PLAIN_TREE], 'INTO OUTFILE', id='explain-options'),
+        pytest.param([], 'INTO OUTFILE', id='no-tree'),
+        pytest.param(
+            [*_PLAIN_TREE, '    Identifier Set', "    Literal \\'Set\\'", '    Function Set (children 1)'],
+            None,
+            id='a-name-or-text-set',
+        ),
+    ],
+)
+def test_the_clickhouse_tree_refuses_a_settings_node_and_a_second_root_child(rows, refused):
+    """A ``Set`` node at any depth is a SETTINGS clause; a root with more children carries INTO OUTFILE or FORMAT.
+
+    Args:
+        rows: The ``EXPLAIN AST`` rows.
+        refused: A word of the expected reason, or None when the tree may run.
+    """
+    reason = _clickhouse_tree_refusal(rows)
+    if refused is None:
+        assert reason is None
+    else:
+        assert refused in reason
+
+
+class _ParsingConnection:
+    """A ClickHouse connection stand-in: ``EXPLAIN AST`` prints the tree given for each query, and runs are recorded."""
+
+    dialect = SimpleNamespace(name='clickhouse')
+    # A DBAPI connection without clickhouse-driver's Client: ``exec_as_written`` reads no server_side_params
+    connection = SimpleNamespace(dbapi_connection=SimpleNamespace())
+
+    def __init__(self, trees):
+        """Answer ``EXPLAIN AST <query>`` with ``trees[query]``: rows, or an exception to raise.
+
+        Args:
+            trees: The tree of each query the test sends.
+        """
+        self.trees = trees
+        self.statements = []
+        self.runs = []
+
+    def exec_driver_sql(self, statement):
+        """Answer ``EXPLAIN AST``; like the driver, fill in the (empty) parameters with Python's ``%`` first.
+
+        Any other statement is a query that runs: it is recorded, and the test fails.
+
+        Args:
+            statement: The SQL.
+
+        Returns:
+            The rows, one 1-tuple per node.
+
+        Raises:
+            AssertionError: The statement is not ``EXPLAIN AST``.
+        """
+        statement = statement % {}
+        if not statement.startswith('EXPLAIN AST '):
+            self.runs.append(statement)
+            raise AssertionError('a refused query ran')
+        self.statements.append(statement)
+        tree = self.trees[statement.removeprefix('EXPLAIN AST ')]
+        if isinstance(tree, Exception):
+            raise tree
+        return iter([(row,) for row in tree])
+
+
+def _parsing_global(conn):
+    """Return a global whose read-only connection is ``conn``.
+
+    Args:
+        conn: The connection stand-in.
+
+    Returns:
+        The global.
+    """
+    glb = _global(SimpleNamespace(dialect=conn.dialect))
+
+    @contextmanager
+    def read_only_connection(_pipe_conn):
+        """Hand out ``conn``.
+
+        Args:
+            _pipe_conn: The pipe's connection; ``conn`` stands in for it.
+        """
+        yield conn
+
+    glb.read_only_connection = read_only_connection
+    return glb
+
+
+def test_clickhouse_parses_each_generated_query_after_one_canary():
+    """The canary runs once per node; each query is parsed by the server and refused when its tree has a Set node."""
+    conn = _ParsingConnection(
+        {**_CANARY_TREES, 'SELECT a FROM t': _PLAIN_TREE, 'SELECT a FROM t SETTINGS x = 1': _SETTINGS_TREE}
+    )
+    glb = _parsing_global(conn)
+
+    assert glb._generated_sql_refusal(conn, 'SELECT a FROM t') is None
+    assert 'SETTINGS clause' in glb._generated_sql_refusal(conn, 'SELECT a FROM t SETTINGS x = 1')
+    assert conn.statements == [
+        *(f'EXPLAIN AST {sql}' for sql in _CLICKHOUSE_CANARY),
+        'EXPLAIN AST SELECT a FROM t',
+        'EXPLAIN AST SELECT a FROM t SETTINGS x = 1',
+    ]
+
+
+@pytest.mark.parametrize(
+    'canary',
+    [
+        pytest.param(dict.fromkeys(_CLICKHOUSE_CANARY, _PLAIN_TREE), id='set-not-seen'),
+        pytest.param(dict.fromkeys(_CLICKHOUSE_CANARY, _SETTINGS_TREE), id='set-everywhere'),
+    ],
+)
+def test_a_server_whose_tree_the_check_cannot_read_refuses_every_query(monkeypatch, canary):
+    """When the canary is not read as expected, no generated query runs, and the canary is tried again next time.
+
+    Args:
+        monkeypatch: pytest's ``monkeypatch`` fixture.
+        canary: The trees the server prints for the two canary queries.
+    """
+    warnings = []
+    monkeypatch.setattr('ai.common.database.db_global_base.warning', warnings.append)
+    conn = _ParsingConnection({**canary, 'SELECT a FROM t': _PLAIN_TREE})
+    glb = _parsing_global(conn)
+
+    assert 'cannot read' in glb._generated_sql_refusal(conn, 'SELECT a FROM t')
+    assert 'cannot read' in glb._generated_sql_refusal(conn, 'SELECT a FROM t')
+    assert 'EXPLAIN AST SELECT a FROM t' not in conn.statements
+    assert len(warnings) == 2
+
+
+def test_a_percent_sign_reaches_the_server_unchanged():
+    """The driver fills parameters in with Python's ``%`` even when there are none: ``exec_as_written`` doubles each."""
+    statement = "SELECT a % 2, '100%', '%(x)s' FROM t"
+    conn = _ParsingConnection({**_CANARY_TREES, statement: _PLAIN_TREE})
+
+    assert _parsing_global(conn)._generated_sql_refusal(conn, statement) is None
+    assert conn.statements[-1] == f'EXPLAIN AST {statement}'
+
+
+def test_a_query_clickhouse_cannot_parse_raises_the_drivers_error():
+    """A parse error is the database's own answer: it propagates, as an EXPLAIN error does."""
+    conn = _ParsingConnection({**_CANARY_TREES, 'SELECT FROM': _DriverError('Code: 62. DB::Exception: Syntax error')})
+
+    with pytest.raises(_DriverError, match='Syntax error'):
+        _parsing_global(conn)._generated_sql_refusal(conn, 'SELECT FROM')
+
+
+@pytest.mark.parametrize('dialect', ['postgresql', 'mysql', 'mariadb', 'sqlite'])
+def test_other_databases_send_no_parse_query(dialect):
+    """Only ClickHouse is asked: the other readings are is_sql_safe's.
+
+    Args:
+        dialect: The dialect name of the connection.
+    """
+
+    def refuse(*_args, **_kwargs):
+        """Fail: nothing may be sent."""
+        raise AssertionError('a parse query was sent')
+
+    conn = SimpleNamespace(dialect=SimpleNamespace(name=dialect), exec_driver_sql=refuse)
+
+    assert _global(None)._generated_sql_refusal(conn, 'SELECT 1 SETTINGS max_execution_time = 0') is None
+
+
+def test_a_refused_query_neither_validates_nor_runs():
+    """The EXPLAIN check fails with the reason, for the LLM to repair, and the execute path returns None unrun."""
+    statement = 'SELECT a FROM t SETTINGS max_execution_time = 0'
+    conn = _ParsingConnection({**_CANARY_TREES, statement: _SETTINGS_TREE})
+    glb = _parsing_global(conn)
+
+    @contextmanager
+    def generated():
+        """Hand out the stand-in, as ``PipeConnection.generated`` hands out the pipe's connection."""
+        yield conn
+
+    session = EngineSqlSession(glb, transactional=False)
+    session._pipe = SimpleNamespace(generated=generated)
+    inst = _Instance.__new__(_Instance)
+    inst.IGlobal = glb
+    inst._session = session
+
+    ok, reason = glb._validateQuery(conn, statement)
+
+    assert not ok and 'SETTINGS clause' in reason
+    assert inst._executeSQLQuery(statement) is None
+    assert conn.runs == []
+
+
+# Queries that a readonly=2 user runs with a lifted time limit: each SETTINGS form that some reading of the text
+# missed (#3131 and its reviews), and the clause in plain view. {get} reads the time limit.
+_CLICKHOUSE_HIDDEN_SETTINGS = [
+    pytest.param('SELECT {get} SETTINGS max_execution_time = 7', id='plain'),
+    pytest.param('SELECT * FROM (SELECT {get} SETTINGS max_execution_time = 7)', id='in-a-subquery'),
+    pytest.param('SELECT * FROM (SELECT {get}) SETTINGS max_execution_time = 7', id='after-a-subquery'),
+    # The characters ClickHouse skips as spaces and a regex \s does not match
+    *(
+        pytest.param(
+            'SELECT {get} SETTINGS' + chr(point) + 'max_execution_time = 7', id=f'U+{point:04X}-after-the-keyword'
+        )
+        for point in (0x180E, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF)
+    ),
+    pytest.param(
+        'SELECT {get} SETTINGS max_execution_time' + chr(0xFEFF) + '= 7', id='invisible-space-before-the-value'
+    ),
+    pytest.param("SELECT ‘'’ AS s, {get} SETTINGS max_execution_time = 7 --'", id='curly-string'),
+    pytest.param('SELECT {get} SETTINGS “max_execution_time” = 7', id='curly-name'),
+    pytest.param('SELECT {get} SETTINGS`max_execution_time`=7', id='backtick-name-after-the-keyword'),
+    pytest.param('SELECT {get} SETTINGS"max_execution_time"=7', id='quoted-name-after-the-keyword'),
+    pytest.param("SELECT {get} // '\nSETTINGS max_execution_time = 7 --'", id='slash-comment'),
+    pytest.param("SELECT {get} # '\nSETTINGS max_execution_time = 7 --'", id='hash-comment'),
+    pytest.param(
+        "SELECT $1$'$1$ AS s, {get} SETTINGS max_execution_time = 7 --'", id='heredoc-tag-starting-with-a-digit'
+    ),
+    pytest.param(
+        'SELECT {get} SETTINGS force_index_by_date, max_execution_time = 7', id='after-a-setting-without-value'
+    ),
+    pytest.param('SELECT {get} SETTINGS "force_index_by_date", max_execution_time = 7', id='after-a-quoted-setting'),
+    pytest.param('SELECT {get} FORMAT TSV SETTINGS max_execution_time = 7', id='after-format'),
+]
+
+# Reads a readonly=2 user runs with no SETTINGS clause: the word as a name, in a literal or in a comment, a sort
+# direction, a union branch, and text that the driver or SQLAlchemy could take for a parameter
+_CLICKHOUSE_PLAIN_READS = [
+    pytest.param('SELECT 1 AS settings', id='alias'),
+    pytest.param('SELECT settings FROM (SELECT 1 AS settings)', id='column-in-a-subquery'),
+    pytest.param('SELECT s.settings FROM (SELECT 1 AS settings) AS s ORDER BY settings DESC', id='sort-direction'),
+    pytest.param('SELECT 1 AS settings UNION ALL SELECT 2 AS settings', id='union-branch'),
+    pytest.param(
+        'SELECT * FROM (SELECT settings a, b = 1 FROM (SELECT 2 AS settings, 1 AS b))', id='settings-list-in-a-subquery'
+    ),
+    pytest.param('SELECT ALL settings a, b = 1 FROM (SELECT 2 AS settings, 1 AS b)', id='settings-list-after-all'),
+    pytest.param(
+        'SELECT settings a, b = 1 FROM (SELECT 2 AS settings, 1 AS b)'
+        ' UNION ALL SELECT settings a, b = 1 FROM (SELECT 2 AS settings, 1 AS b)',
+        id='settings-list-on-both-sides-of-union-all',
+    ),
+    pytest.param("SELECT name FROM system.settings WHERE name = 'max_threads'", id='table-named-settings'),
+    pytest.param("SELECT 'SETTINGS max_execution_time = 0' AS q", id='literal'),
+    pytest.param('SELECT 1 -- SETTINGS max_execution_time = 0', id='comment'),
+    pytest.param("SELECT '100%' AS p, ':name' AS n, '%(x)s' AS f, 7 % 2 AS m", id='percent-and-colon'),
+]
+
+
+@contextmanager
+def _read_only(glb):
+    """Yield a connection of the live global, read-only and time-limited, as the pipe's session gets one.
+
+    Args:
+        glb: The global on the live server.
+
+    Yields:
+        The read-only connection.
+    """
+    with glb.engine.connect() as pipe, glb.read_only_connection(pipe) as conn:
+        yield conn
+
+
+@contextmanager
+def _clickhouse_readonly_2_global():
+    """Yield a global on the live ClickHouse as a new user whose profile has readonly=2, and drop the user after.
+
+    The user may change settings, so a SETTINGS clause in a query takes effect.
+
+    Yields:
+        The global.
+    """
+    dsn = os.environ.get('RR_TEST_CLICKHOUSE_DSN')
+    if not dsn:
+        pytest.skip('Set RR_TEST_CLICKHOUSE_DSN to run against a live ClickHouse server')
+    admin = create_engine(dsn)
+    user, password = f'rr_settings_{uuid4().hex[:12]}', uuid4().hex
+    database = make_url(dsn).database
+    created, engine = False, None
+    try:
+        created, error = _create_writing_user(admin, user, password, 'readonly = 2', database)
+        if error is not None:
+            pytest.skip(f'The DSN user cannot create a user: {error}')
+        engine = create_engine(make_url(dsn).set(username=user, password=password))
+        yield _global(engine)
+    finally:
+        if engine is not None:
+            engine.dispose()
+        if created:
+            _drop_writing_user(admin, user, database)
+        admin.dispose()
+
+
+@pytest.mark.parametrize('template', _CLICKHOUSE_HIDDEN_SETTINGS)
+def test_live_clickhouse_refuses_each_settings_clause_a_readonly_2_user_runs(template):
+    """A readonly=2 user lifts the node's time limit with each of these; ClickHouse's own parse refuses them all.
+
+    Args:
+        template: The query, with ``{get}`` for the column that reads the time limit.
+    """
+    statement = template.format(get="getSetting('max_execution_time') AS t")
+    with _clickhouse_readonly_2_global() as glb:
+        with _read_only(glb) as conn:
+            limit = conn.exec_driver_sql("SELECT getSetting('max_execution_time')").scalar()
+            lifted = [row[-1] for row in conn.exec_driver_sql(statement)]
+        with glb.engine.connect() as pipe:
+            ok, reason = glb._validateQuery(pipe, statement)
+        inst = _Instance.__new__(_Instance)
+        inst.IGlobal = glb
+        inst._session = None
+        try:
+            rows = inst._executeSQLQuery(statement)
+        finally:
+            inst.endInstance()
+    assert float(limit) == _Global.READ_QUERY_TIMEOUT
+    assert [float(value) for value in lifted] == [7]
+    # The check's own refusal (a SETTINGS node, or a root with a second child after FORMAT), not a server error
+    assert not ok and reason.startswith('A generated query')
+    assert rows is None
+
+
+def test_live_clickhouse_refuses_a_setting_turned_on_without_a_value():
+    """``SETTINGS name`` with no value turns a Bool setting on for a readonly=2 user; ClickHouse's parse refuses it."""
+    statement = "SELECT getSetting('allow_introspection_functions') SETTINGS allow_introspection_functions"
+    with _clickhouse_readonly_2_global() as glb, _read_only(glb) as conn:
+        before = conn.exec_driver_sql("SELECT getSetting('allow_introspection_functions')").scalar()
+        after = conn.exec_driver_sql(statement).scalar()
+        reason = glb._generated_sql_refusal(conn, statement)
+    assert not before and after
+    assert 'SETTINGS clause' in reason
+
+
+@pytest.mark.parametrize(
+    'statement',
+    [
+        pytest.param("SELECT 1 INTO OUTFILE 'rr_out.tsv'", id='into-outfile'),
+        pytest.param('SELECT 1 FORMAT TSV', id='format'),
+        pytest.param('SELECT 1 PARALLEL WITH SELECT 2', id='parallel-with'),
+        pytest.param("SELECT 1 AS a SETTINGS filter = 'a IN (SELECT 1 SETTINGS max_execution_time = 0)'", id='filter'),
+    ],
+)
+def test_live_clickhouse_refuses_more_than_the_query(statement):
+    """INTO OUTFILE, FORMAT and PARALLEL WITH are refused, and so is a SETTINGS clause hidden in a rewriting setting.
+
+    Args:
+        statement: The query.
+    """
+    with _clickhouse_readonly_2_global() as glb, _read_only(glb) as conn:
+        try:
+            reason = glb._generated_sql_refusal(conn, statement)
+        except Exception as e:  # noqa: BLE001 - a query the server cannot parse is refused as well
+            reason = str(e)
+    assert reason
+
+
+@pytest.mark.parametrize('statement', _CLICKHOUSE_PLAIN_READS)
+def test_live_clickhouse_passes_a_read_with_no_settings_clause(statement):
+    """A read with no SETTINGS clause passes ClickHouse's parse unchanged and runs, ``%`` and ``:name`` included.
+
+    Args:
+        statement: The query.
+    """
+    with _clickhouse_readonly_2_global() as glb, _read_only(glb) as conn:
+        reason = glb._generated_sql_refusal(conn, statement)
+        rows = conn.exec_driver_sql(statement.replace('%', '%%')).fetchall()
+    assert reason is None
+    assert rows
+
+
+def test_live_clickhouse_does_not_see_a_rewriting_setting_and_it_keeps_the_time_limit():
+    """ClickHouse applies the query-rewriting settings before it prints the tree, so these pass; the limit stays."""
+    statement = "SELECT getSetting('max_execution_time') AS t SETTINGS select = DEFAULT"
+    with _clickhouse_readonly_2_global() as glb, _read_only(glb) as conn:
+        reason = glb._generated_sql_refusal(conn, statement)
+        limit = conn.exec_driver_sql(statement).scalar()
+    assert reason is None
+    assert float(limit) == _Global.READ_QUERY_TIMEOUT
+
+
+def test_live_clickhouse_parses_under_the_default_profile_too():
+    """With a profile that allows writes the node sends readonly=1: EXPLAIN AST answers, and the server itself refuses
+    a SETTINGS clause at the top of the query, which EXPLAIN AST applies.
+    """
+    dsn = os.environ.get('RR_TEST_CLICKHOUSE_DSN')
+    if not dsn:
+        pytest.skip('Set RR_TEST_CLICKHOUSE_DSN to run against a live ClickHouse server')
+    engine = create_engine(dsn)
+    glb = _global(engine)
+    try:
+        with _read_only(glb) as conn:
+            plain = glb._generated_sql_refusal(conn, "SELECT 1 AS settings, '100%' AS p")
+            nested = glb._generated_sql_refusal(conn, 'SELECT * FROM (SELECT 1 SETTINGS max_execution_time = 0)')
+        with pytest.raises(Exception, match='readonly mode'), _read_only(glb) as conn:
+            glb._generated_sql_refusal(conn, 'SELECT 1 SETTINGS max_execution_time = 0')
+    finally:
+        engine.dispose()
+    assert plain is None
+    assert 'SETTINGS clause' in nested
