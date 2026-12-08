@@ -648,6 +648,17 @@ def _is_type_checking_test(test: ast.expr) -> bool:
 def _collect_import_names(body: List[ast.stmt], type_only: bool, under_guard: set, at_run_time: set) -> None:
     """Sort this scope's imported names into those only a type checker sees and those that run."""
     for stmt in body:
+        # A name assigned from importlib is bound at RUN TIME, as surely as an import statement
+        # binds one -- it is the same library under the same name, which is why the rule below
+        # gives it the module's tag. Counting only statements here made the two rules in this
+        # change contradict each other: `if TYPE_CHECKING: import requests` beside
+        # `requests = importlib.import_module('requests')` in a try with a None fallback went
+        # silent, where the same file without the TYPE_CHECKING lines was reported.
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and _import_module_root(getattr(stmt, 'value', None)):
+            targets = [stmt.target] if isinstance(stmt, ast.AnnAssign) else stmt.targets
+            for target in targets:
+                (under_guard if type_only else at_run_time).update(assigned_names(target))
+            continue
         if isinstance(stmt, ast.Import):
             (under_guard if type_only else at_run_time).update(
                 alias.asname or alias.name.split('.')[0] for alias in stmt.names

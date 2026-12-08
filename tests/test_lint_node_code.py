@@ -820,8 +820,9 @@ def test_an_import_guards_fallback_is_not_a_shadow(tmp_path):
 
 
 # A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
-# here. Measured, not assumed -- the both-ways differential puts these in `unchanged`. They are
-# kept so that a later narrowing of the guard or the submodule rules shows up as a removal.
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_a_handler_that_catches_everything_is_an_import_guard_too(tmp_path):
     """``except Exception``, ``except BaseException`` and a bare ``except:`` guard an import.
 
@@ -990,10 +991,17 @@ def test_a_none_fallback_is_told_from_a_type_checking_guard_by_what_binds_the_na
     ``test_a_type_checking_guard_leaves_the_name_none_at_run_time``, a fixture pinned with the note
     that if it ever starts reporting, that is a change of mind and not a bug fix.
 
-    The third file is where the subtraction that decides this could go wrong: a name imported under
-    the guard AND at run time is bound at run time, so its None IS a fallback and the call is
-    reported. Without this case, narrowing the rule to "never report a name the guard mentions"
-    would pass every other test here while going silent on a real call.
+    The last two files are where the subtraction that decides this could go wrong: a name imported
+    under the guard AND bound at run time is bound at run time, so its None IS a fallback and the
+    call is reported. Without this case, narrowing the rule to "never report a name the guard
+    mentions" would pass every other test here while going silent on a real call.
+
+    Every one of them uses a handler that is NOT an import guard, on purpose. Under
+    ``except ImportError:`` the binding is a fallback already and leaves by the guard branch, which
+    is *earlier* than the rule these files are here to pin -- so written that way they would pass
+    whether the rule existed or not, which is how a test comes to prove nothing. The run-time
+    binder in the last file is ``importlib``, because the two rules this change adds have to agree
+    about what counts as bound.
     """
     node = write_node(
         tmp_path,
@@ -1026,7 +1034,22 @@ def test_a_none_fallback_is_told_from_a_type_checking_guard_by_what_binds_the_na
 
                 try:
                     import requests
-                except ImportError:
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'both_importlib.py': """
+                import importlib
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import requests
+
+                try:
+                    requests = importlib.import_module('requests')
+                except OSError:
                     requests = None
 
                 def send(url):
@@ -1036,6 +1059,7 @@ def test_a_none_fallback_is_told_from_a_type_checking_guard_by_what_binds_the_na
     )
     assert findings(node) == [
         'both.py:13 [http-client]',
+        'both_importlib.py:14 [http-client]',
         'guarded.py:8 [http-client]',
     ]
 
@@ -1103,8 +1127,9 @@ def test_the_two_submodule_rule_is_about_requests_and_not_httpx(tmp_path):
 
 
 # A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
-# here. Measured, not assumed -- the both-ways differential puts these in `unchanged`. They are
-# kept so that a later narrowing of the guard or the submodule rules shows up as a removal.
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_the_other_requests_submodules_carry_no_api(tmp_path):
     """``adapters``, ``utils`` and ``exceptions`` hold other things, so a name off one is not a call.
 
@@ -1139,8 +1164,9 @@ def test_the_other_requests_submodules_carry_no_api(tmp_path):
 
 
 # A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
-# here. Measured, not assumed -- the both-ways differential puts these in `unchanged`. They are
-# kept so that a later narrowing of the guard or the submodule rules shows up as a removal.
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_a_tuple_of_handler_types_a_submodule_alias_and_another_librarys_guard(tmp_path):
     """Three more spellings: a handler that names several errors, ``import x.y as z``, and yaml.
 
@@ -1283,8 +1309,9 @@ def test_the_module_name_is_still_shadowed_by_a_real_binding(tmp_path):
 
 
 # A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
-# here. Measured, not assumed -- the both-ways differential puts these in `unchanged`. They are
-# kept so that a later narrowing of the guard or the submodule rules shows up as a removal.
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_an_import_inside_a_function_is_read_there(tmp_path):
     """A deferred import binds for that function, which is where the call is."""
     node = write_node(
@@ -1303,8 +1330,9 @@ def test_an_import_inside_a_function_is_read_there(tmp_path):
 
 
 # A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
-# here. Measured, not assumed -- the both-ways differential puts these in `unchanged`. They are
-# kept so that a later narrowing of the guard or the submodule rules shows up as a removal.
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_a_class_defined_inside_a_function_is_still_a_subclass(tmp_path):
     """The enclosing scope's import reaches a class defined in a function body."""
     node = write_node(

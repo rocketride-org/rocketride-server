@@ -3,7 +3,7 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""Every node's validator runs with none of the node's requirements installed (R452).
+"""Every node's validator runs with none of the node's requirements installed.
 
 The engine imports ``IValidator.py`` alone, in CONFIG mode, where a node's third-party
 requirements are **not** installed. Every validator is written for that -- ``tool_github``'s says
@@ -16,13 +16,50 @@ cannot see one reached through a helper the validator imports inside its own che
 see one reached only on some branch. So this runs each validator with the requirements really
 absent and asks whether anything raises ``ImportError`` out of it.
 
-**The blocker is an allow-list, and that is the point.** Reading each node's
-``requirements.txt`` and blocking those names needs a distribution-to-module mapping that does not
-exist in general -- ``google-re2`` imports as ``re2``, ``PyJWT`` as ``jwt`` -- and wherever the
-mapping were wrong the blocker would block nothing, leaving a check that passes because it stopped
-checking. CONFIG mode is better described the other way round: only the engine's own packages are
-there. So the standard library, the engine's own packages and whatever is already imported are
-allowed, and every other top-level name is refused.
+**The blocker refuses what the nodes themselves declare, and that order matters.** An allow-list
+of "whatever is on the engine's disk" cannot work, and the first version of this file learned it
+the hard way: a node's requirements are pip-installed into the engine's OWN site-packages
+(``depends._get_site_packages()`` returns ``<engine>/lib/site-packages`` on Windows), so on any
+engine that has ever run a node, ``requests``, ``redis`` and the rest are sitting in the very
+folder the allow-list was read from. The blocker then refused nothing and all forty cases passed
+whatever the validators imported -- a check that passes because it stopped checking, which is
+worse than no check. The same went for allowing everything already in ``sys.modules``: in a
+whole-suite run that is most of the world.
+
+So the question is asked the other way round. A node's ``requirements.txt`` is the node saying
+"CONFIG mode does not have this", and that declaration is the one authority on the matter, whoever
+has installed what. Every name declared by any node is refused, and the refusal wins over both the
+engine's folder and ``sys.modules``.
+
+The distribution-to-module mapping that makes this awkward (``opensearch-py`` imports as
+``opensearchpy``, ``python-docx`` as ``docx``) is read from each distribution's installed
+``top_level.txt`` rather than guessed. Where a distribution is NOT installed the mapping is
+unavailable -- and there it does not matter, because the module is not there either and the import
+fails on its own, which this test already reports. A missed mapping therefore cannot hide an
+installed requirement, which was the real objection to doing it this way.
+
+``test_the_blocker_refuses_a_requirement_a_node_declares`` is the canary. If the blocker ever goes
+toothless again, that case fails and the forty beside it stop meaning anything in the same breath.
+
+The engine's OWN runtime requirements are subtracted from that list, and the subtraction matters:
+``packages/ai/src/ai/requirements.txt`` declares ``requests``, so the engine ships it and CONFIG
+mode has it even though several nodes name it too. The files subtracted are the ones
+``packages/server/scripts/tasks.js`` installs with the server, the shared
+``nodes/src/nodes/requirements.txt`` among them. Refusing too much accuses working code as surely
+as refusing too little passes broken code.
+
+Platforms: nothing here depends on where a requirement is installed, which is the point of asking
+the declarations instead. The installed metadata is read only to map a distribution to its import
+roots, and it is looked for under both layouts -- ``lib/site-packages`` on Windows,
+``lib/python3.X/site-packages`` elsewhere -- plus whatever is on this interpreter's path.
+
+What the blocker does NOT see, each loud rather than silent if it ever matters:
+
+* a module fetched with ``importlib.import_module`` or ``__import__`` directly, since only the
+  ``import`` statement's hook is replaced;
+* a requirement imported at the top of a module a validator reaches only through
+  ``importlib`` at call time.
+
 
 What this proves: a validator module imports, and a shape-only validation runs, with no node
 requirement present. What it does NOT prove: that the credential readers behind
@@ -32,6 +69,7 @@ report below says, per node, how far it got, so the count cannot be mistaken for
 
 import builtins
 import importlib.util
+import re
 import sys
 import types
 from pathlib import Path
@@ -40,52 +78,102 @@ import pytest
 
 NODES_ROOT = Path(__file__).resolve().parents[1] / 'src' / 'nodes'
 
-#: Roots that are the ENGINE's own, not a node's requirements: present in CONFIG mode, so an
-#: import of one must not be refused here.
-_PACKAGE_ROOTS = frozenset({'ai', 'nodes', 'engLib'})
 
+def _site_packages_dirs():
+    """Wherever a distribution's installed metadata may be found, on either platform.
 
-def _engine_lib_roots():
-    """The top-level modules the engine itself ships, read from the engine rather than listed here.
-
-    The first version of this named five roots by hand and was wrong on its first run: validators
-    import ``hosting`` (the engine's own ``lib/hosting.py``), which was not among them, so three
-    nodes were reported as needing a requirement that CONFIG mode lacks when they need nothing of
-    the kind. A hand-written list of someone else's directory is wrong the moment that directory
-    changes, and the failure it produces accuses the wrong code -- so the list is derived.
-
-    Read from beside the interpreter, as ``nodes/test/conftest.py`` derives its own paths, and
-    falls back to the source tree so the file is still meaningful when run another way.
+    ``depends._get_site_packages()`` is ``<engine>/lib/site-packages`` on Windows and
+    ``<engine>/lib/python3.X/site-packages`` elsewhere; both are read, plus whatever this
+    interpreter already has on its path, so the mapping below works wherever the suite runs.
     """
-    roots = set(_PACKAGE_ROOTS)
-    candidates = [
-        Path(sys.executable).resolve().parent / 'lib',
-        NODES_ROOT.parents[1] / 'packages' / 'server' / 'engine-lib' / 'rocketlib-python' / 'lib',
-    ]
-    for lib in candidates:
-        if not lib.is_dir():
-            continue
-        # The engine's own modules (hosting, depends, rocketlib, ...) and the libraries it SHIPS
-        # in its interpreter. Both are present in CONFIG mode: json5 is bundled there, and eight
-        # validators read a services file through it. What CONFIG mode lacks is a NODE's own
-        # requirements, installed per node for a run, and that is all this test is about.
-        for directory in (lib, lib / 'site-packages'):
-            if not directory.is_dir():
+    found = []
+    lib = Path(sys.executable).resolve().parent / 'lib'
+    found.append(lib / 'site-packages')
+    found.extend(sorted(lib.glob('python3.*/site-packages')))
+    found.extend(Path(p) for p in sys.path if p.endswith('site-packages'))
+    return [d for d in found if d.is_dir()]
+
+
+def _roots_of_distribution(name):
+    """The import roots a distribution provides, read from its installed metadata.
+
+    ``opensearch-py`` imports as ``opensearchpy`` and ``python-docx`` as ``docx``: the mapping is
+    real, it is not derivable from the name, and guessing it wrong is how a blocker goes silent.
+    It is read from the distribution's own ``top_level.txt``.
+
+    Where the distribution is NOT installed there is nothing to read -- and nothing to refuse
+    either, because the module is absent too and the import fails on its own, which this test
+    reports anyway. So the fallback is only the spellings of the name itself, and a mapping missed
+    here cannot hide an installed requirement.
+    """
+    normalized = name.lower().replace('-', '_')
+    roots = {normalized, name.lower().replace('-', '')}
+    for directory in _site_packages_dirs():
+        for info in directory.glob('*.dist-info'):
+            if info.name.lower().split('-')[0].replace('-', '_') != normalized:
                 continue
-            for entry in directory.iterdir():
-                if entry.name.startswith('__') or entry.suffix in ('.dist-info', '.pth', '.chm', '.md', '.txt'):
-                    continue
-                if entry.is_dir():
-                    roots.add(entry.name)
-                else:
-                    # foo.py, and an extension module such as _cffi_backend.cp312-win_amd64.pyd
-                    roots.add(entry.name.split('.')[0])
-        break
-    return frozenset(roots)
+            top = info / 'top_level.txt'
+            if top.is_file():
+                roots.update(line.strip() for line in top.read_text(encoding='utf-8').splitlines() if line.strip())
+    return roots
 
 
-#: The node packages, and the engine's own, which CONFIG mode does have.
-_ENGINE_ROOTS = _engine_lib_roots()
+#: The repository root. NODES_ROOT is ``<repo>/nodes/src/nodes``, so the root is three up.
+_REPO_ROOT = NODES_ROOT.parents[2]
+
+#: The requirement files that install WITH THE SERVER, so CONFIG mode has them. Named by
+#: ``packages/server/scripts/tasks.js``, which is what actually installs them -- including the
+#: SHARED ``nodes/src/nodes/requirements.txt``, which belongs to the engine and not to any node.
+_ENGINE_REQUIREMENT_FILES = (
+    Path('packages') / 'server' / 'build-requirements.txt',
+    Path('nodes') / 'src' / 'nodes' / 'requirements.txt',
+    Path('packages') / 'ai' / 'src' / 'ai' / 'requirements.txt',
+    Path('packages') / 'ai' / 'src' / 'ai' / 'web' / 'requirements.txt',
+)
+
+
+def _roots_declared_in(requirements):
+    """The import roots a requirements file declares, by reading each distribution's metadata."""
+    roots = set()
+    if not requirements.is_file():
+        return roots
+    for line in requirements.read_text(encoding='utf-8').splitlines():
+        line = line.split('#', 1)[0].strip()
+        if not line or line.startswith('-'):
+            continue
+        # `redis>=7.1,<8`, `opensearch-py==3.2.0`, `numpy`, `pkg[extra]>=1`
+        name = re.split(r'[\[<>=!~;\s]', line, maxsplit=1)[0].strip()
+        if name:
+            roots |= _roots_of_distribution(name)
+    return roots
+
+
+def _node_requirement_roots():
+    """What a node declares for a RUN and the server does not install for a config.
+
+    A ``requirements.txt`` beside a node is that node saying "this is installed for a run, not for
+    a config", and that declaration is the one authority on what CONFIG mode lacks -- whoever has
+    pip-installed what into the engine's folder since.
+
+    The engine's OWN runtime requirements are then subtracted, and that subtraction is not a
+    detail: ``packages/ai/src/ai/requirements.txt`` declares ``requests``, so the engine ships it
+    and CONFIG mode has it, even though several nodes also name it. Without the subtraction this
+    test refused ``requests`` and reported ``scraper_beautifulsoup`` -- which reaches it through a
+    sibling -- as needing something absent, when it is there. Refusing too much accuses working
+    code just as surely as refusing too little passes broken code.
+    """
+    declared = set()
+    for requirements in sorted(NODES_ROOT.glob('*/requirements.txt')):
+        declared |= _roots_declared_in(requirements)
+    shipped = set()
+    for relative in _ENGINE_REQUIREMENT_FILES:
+        shipped |= _roots_declared_in(_REPO_ROOT / relative)
+    return frozenset(declared - shipped)
+
+
+#: What the nodes declare and the server does not install: what CONFIG mode does not have. Refused
+#: whatever is on disk and whatever is already imported -- that precedence is the point of it.
+_REQUIREMENT_ROOTS = _node_requirement_roots()
 
 
 def _validator_dirs():
@@ -97,25 +185,26 @@ class _MissingRequirement(ImportError):
     """What a refused import raises: an ImportError, because that is what a validator must survive."""
 
 
-def _install_blocker(monkeypatch, allowed_extra=()):
-    """Refuse every absolute import that CONFIG mode would not have, and say which were refused.
+def _install_blocker(monkeypatch, extra_refused=()):
+    """Refuse every import of a name a node declares as its requirement, and record which.
 
     Returns the list the refusals are recorded in. A validator is allowed to TRY an import and
     handle the failure -- that is the documented behaviour -- so a refusal is not itself a defect;
     the defect is an ImportError escaping the validator.
+
+    Only ``builtins.__import__`` is replaced, which is what an ``import`` statement calls. A
+    validator that fetches a module through ``importlib.import_module`` goes around this, and is
+    named as a known limit in the module docstring rather than silently covered.
     """
     refused: list = []
     real_import = builtins.__import__
-    # Everything already imported stays importable: the harness's own modules, pytest's, and
-    # anything a previous test left behind. Only names that would have to come off disk are new.
-    already = frozenset(name.split('.')[0] for name in list(sys.modules))
-    allowed = already | _ENGINE_ROOTS | frozenset(sys.stdlib_module_names) | frozenset(allowed_extra)
+    blocked = _REQUIREMENT_ROOTS | frozenset(extra_refused)
 
     def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
         # level > 0 is a relative import inside the node's own package, which is present
         if level == 0:
             root = name.split('.')[0]
-            if root and root not in allowed:
+            if root in blocked:
                 refused.append(name)
                 raise _MissingRequirement(f"No module named '{root}' (refused: CONFIG mode has no requirements)")
         return real_import(name, globals, locals, fromlist, level)
@@ -124,30 +213,70 @@ def _install_blocker(monkeypatch, allowed_extra=()):
     return refused
 
 
+def _exec_validator(path, dotted, monkeypatch):
+    """Execute one ``IValidator.py`` under the blocker, passing on whatever it raises.
+
+    Loaded under its REAL dotted name, and put in ``sys.modules`` before it executes. A synthetic
+    name (``_tool_redis_validator_under_blocker``) has no package, so a validator's own
+    ``from .redis_client import ...`` raised "attempted relative import with no known parent
+    package" -- which this test then reported as the node needing a requirement, a false accusation
+    of working code. It is the same defect that stopped three ``tool_github`` files collecting
+    until the loader fix, where ``_stubs.py`` loaded a package module by path.
+
+    Loading from the FILE rather than importing the name keeps the module fresh: an import of
+    ``nodes.<node>.IValidator`` that an earlier test had already cached would run no imports at
+    all, and the blocker would have nothing to refuse -- a case that passes by doing nothing.
+
+    Every module the execution ADDED is then removed. monkeypatch restores the one name it was
+    given, but a validator's relative imports pull in siblings, and one of those left behind with a
+    ``None`` fallback -- bound while its requirement was refused -- would be handed to every later
+    test in the session as though the library were missing there too.
+    """
+    spec = importlib.util.spec_from_file_location(dotted, path)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    before = frozenset(sys.modules)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        for name in frozenset(sys.modules) - before:
+            del sys.modules[name]
+    return module
+
+
+def test_the_blocker_refuses_a_requirement_a_node_declares(tmp_path, monkeypatch):
+    """The canary. Without it, the forty cases below can all pass while refusing nothing.
+
+    That is not hypothetical: the first version of this file built an allow-list from the engine's
+    site-packages, which is the directory a node's requirements are pip-installed INTO. On this
+    machine every requirement was therefore allowed, the blocker refused nothing, and forty cases
+    reported success without testing anything. A blocker that has gone toothless looks exactly
+    like a suite that passes, so one case asks it directly.
+
+    The requirement is taken from what the nodes declare rather than named here, so this cannot
+    drift from the list it is checking.
+    """
+    assert _REQUIREMENT_ROOTS, 'no node requirements were read, so the blocker would refuse nothing'
+
+    # A real declared root, and a validator that imports it the way a careless one would
+    root = sorted(_REQUIREMENT_ROOTS)[0]
+    canary = tmp_path / 'canary'
+    canary.mkdir()
+    (canary / 'IValidator.py').write_text(f'import {root}\n', encoding='utf-8')
+
+    _install_blocker(monkeypatch)
+    with pytest.raises(_MissingRequirement):
+        _exec_validator(canary / 'IValidator.py', 'canary_validator', monkeypatch)
+
+
 @pytest.mark.parametrize('node', _validator_dirs(), ids=lambda p: p.name)
 def test_a_validator_survives_its_requirements_being_absent(node, monkeypatch):
     """Importing the validator and validating the shape raises no ImportError."""
     refused = _install_blocker(monkeypatch)
     warned: list = []
 
-    # Loaded under its REAL dotted name, and put in sys.modules before it executes.
-    #
-    # A synthetic name (`_tool_redis_validator_under_blocker`) has no package, so a validator's own
-    # `from .redis_client import ...` raised "attempted relative import with no known parent
-    # package" -- and this test reported that as the node needing a requirement, which is a false
-    # accusation of working code. It is the same defect that stops three tool_github files
-    # collecting on the tip, where _stubs.py loads a package module by path.
-    #
-    # The real name resolves the sibling through the actual `nodes.<node>` package. monkeypatch's
-    # setitem restores sys.modules afterwards, which the suite's sys.modules guard requires, and
-    # loading from the file rather than importing the name keeps the module FRESH: an import of
-    # `nodes.<node>.IValidator` that a previous test had already cached would run no imports at
-    # all, and the blocker would have nothing to refuse -- a test that passes by doing nothing.
-    spec = importlib.util.spec_from_file_location(f'nodes.{node.name}.IValidator', node / 'IValidator.py')
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, spec.name, module)
     try:
-        spec.loader.exec_module(module)
+        module = _exec_validator(node / 'IValidator.py', f'nodes.{node.name}.IValidator', monkeypatch)
     except ImportError as e:
         pytest.fail(
             f'{node.name}: importing IValidator.py needs a requirement that CONFIG mode does not '
