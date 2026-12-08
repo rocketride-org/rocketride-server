@@ -33,10 +33,10 @@ from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase, UNBOUND_MODEL
 from rocketlib import warning
 
-#: Seconds one attempt may take before the chat gives up on it. The HTTP
-#: client's read, write and pool timeouts are the same, so a request an
-#: abandoned attempt left running ends by itself and hands its connection
-#: back to the pool.
+#: Seconds the chat waits for one attempt before it gives up on it. The wait
+#: ends, not the attempt: its request keeps running on its thread, and the
+#: OpenAI SDK may retry it. The HTTP client's read, write and pool timeouts
+#: are the same number, but they bound each network operation, not a request.
 HARD_TIMEOUT = 30
 
 #: Seconds to wait for a connection to the Ollama server, as the OpenAI SDK's default.
@@ -77,9 +77,8 @@ class Chat(ChatBase):
         # The chat's own HTTP client, closed by close(): one connection pool for every
         # attempt of every call. It reads nothing from the environment (no proxy, no
         # .netrc), trusts the system's store (an Ollama server is the user's own, often
-        # behind their own CA), and keeps no cookie from one request for the next. Its
-        # read timeout is the attempt's, so an attempt abandoned at HARD_TIMEOUT frees
-        # its connection too.
+        # behind their own CA), and keeps no cookie from one request for the next. It
+        # gives a connection 5 seconds and each read or write HARD_TIMEOUT seconds.
         self._http_client = DefaultHttpxClient(
             trust_env=False,
             verify=ssl.create_default_context(),
