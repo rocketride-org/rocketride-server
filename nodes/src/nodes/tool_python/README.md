@@ -63,6 +63,8 @@ Each default module offers only the names a script needs, and no module object t
 
 The shared objects in this table are refused wherever they are reached, including through an instance of their class.
 
+A value the script did not create (one read from a module or a library class, or from such a value, by attribute, item, iteration or import) cannot be changed: item and attribute assignment and the in-place operators (`+=`, `|=`, ...) on it are refused with a message to make a copy first, such as `list(x)`, `dict(x)` or `set(x)`. The script's own values change as before, with one difference: an in-place operator on anything but a list or dict (a set, a `Counter`, a `bytearray`) gives a new value, so another name bound to the same object keeps the old one.
+
 ## Upstream docs
 
 - [RestrictedPython documentation](https://restrictedpython.readthedocs.io/)

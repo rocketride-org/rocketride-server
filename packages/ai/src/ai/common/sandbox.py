@@ -43,6 +43,11 @@ Runs agent-supplied code via RestrictedPython inside a controlled namespace with
    No attribute, item or import hands the script a module it may not import
    itself, or the builtins module or dict.
 
+   Item and attribute assignment and the in-place operators go through one
+   write guard: an object the script did not create (reached from a module or
+   a library class) is never changed, and an in-place operator on anything but
+   a list or dict gives a new value.
+
 4. **stdout capture** via a ``StringIO``-backed ``print()`` override.
 
 5. **Timeout enforcement** via a daemon thread with ``thread.join(timeout)``.
@@ -59,7 +64,7 @@ import sys
 import threading
 import traceback
 import warnings
-from types import ModuleType
+from types import BuiltinFunctionType, FunctionType, MethodType, MethodWrapperType, ModuleType
 from typing import Any, Dict, FrozenSet, Set
 
 from RestrictedPython import compile_restricted, safe_builtins, PrintCollector
@@ -484,6 +489,56 @@ _INPLACE_OPS = {
     '@=': operator.imatmul,
 }
 
+# The same operators as plain binary operations: a new value, nothing changed in place
+_BINARY_OPS = {
+    '+=': operator.add,
+    '-=': operator.sub,
+    '*=': operator.mul,
+    '/=': operator.truediv,
+    '%=': operator.mod,
+    '**=': operator.pow,
+    '<<=': operator.lshift,
+    '>>=': operator.rshift,
+    '|=': operator.or_,
+    '^=': operator.xor,
+    '&=': operator.and_,
+    '//=': operator.floordiv,
+    '@=': operator.matmul,
+}
+
+# The method a type defines when the operator changes its value in place
+_INPLACE_METHODS = {
+    '+=': '__iadd__',
+    '-=': '__isub__',
+    '*=': '__imul__',
+    '/=': '__itruediv__',
+    '%=': '__imod__',
+    '**=': '__ipow__',
+    '<<=': '__ilshift__',
+    '>>=': '__irshift__',
+    '|=': '__ior__',
+    '^=': '__ixor__',
+    '&=': '__iand__',
+    '//=': '__ifloordiv__',
+    '@=': '__imatmul__',
+}
+
+# ── Objects the script did not create ──────────────────────────────────────
+# Each run remembers the values the script reaches from outside itself: from a
+# module, from a class it did not define (also when seen through an instance),
+# or from a value already reached that way, by attribute, item, iteration or
+# import. The write guard (item and attribute assignment) and the in-place
+# operators refuse to change them, as they refuse the withheld shared objects.
+# Classes the script defines carry its module name.
+_SCRIPT_MODULE = '<agent_script>'
+_SCALARS = (type(None), bool, int, float, complex, str, bytes)
+# Values no write or in-place operator can change: not remembered, so a loop over methods keeps no garbage
+_UNREMEMBERED = _SCALARS + (FunctionType, BuiltinFunctionType, MethodType, MethodWrapperType, type, ModuleType)
+_NOT_THE_SCRIPTS = (
+    'an object the script did not create is not available in the sandbox; '
+    'make a copy (such as list(x), dict(x) or set(x)) and change that instead.'
+)
+
 
 def _import_allowed(name: str, granted: FrozenSet[str]) -> bool:
     """Whether the script may import *name*: a default module, a listed submodule, or a call's extra module."""
@@ -519,19 +574,100 @@ def _checked(value: Any, granted: FrozenSet[str], error: type, parent: Any = Non
     return value
 
 
-def _guarded_getattr(obj: Any, name: str, default: Any = None, *, granted: FrozenSet[str] = frozenset()) -> Any:
+def _not_the_scripts(value: Any, foreign: Dict[int, Any] | None) -> bool:
+    """Whether *value* is a withheld shared object or one the script reached from outside itself."""
+    shared = _SHARED_OBJECTS.get(id(value))
+    if shared is not None and shared[0] is value:
+        return True
+    return foreign is not None and foreign.get(id(value)) is value
+
+
+def _remember(value: Any, foreign: Dict[int, Any] | None) -> None:
+    """Remember a non-scalar *value* as reached from outside the script (kept alive for the run)."""
+    if foreign is not None and not isinstance(value, _UNREMEMBERED):
+        foreign[id(value)] = value
+
+
+def _held_outside_script(obj: Any, name: str, foreign: Dict[int, Any]) -> bool:
+    """Whether *obj*.*name* is held outside the script: by a module, a class it did not define, or such a value."""
+    if isinstance(obj, ModuleType) or _not_the_scripts(obj, foreign):
+        return True
+    if not isinstance(obj, type):
+        try:
+            if name in vars(obj):
+                return False  # the instance's own attribute
+        except TypeError:
+            pass
+    for klass in getattr(obj if isinstance(obj, type) else type(obj), '__mro__', ()):
+        if name in vars(klass):
+            return getattr(klass, '__module__', None) != _SCRIPT_MODULE
+    return True
+
+
+def _guarded_getattr(
+    obj: Any,
+    name: str,
+    default: Any = None,
+    *,
+    granted: FrozenSet[str] = frozenset(),
+    foreign: Dict[int, Any] | None = None,
+) -> Any:
     """RestrictedPython's attribute guard, plus each default module's name list and the module/builtins check."""
     if isinstance(obj, ModuleType):
         allowed = _MODULE_NAMES.get(getattr(obj, '__name__', None))
         if allowed is not None and name not in allowed:
             raise AttributeError(_not_available(f'{obj.__name__}.{name}'))
-        return _checked(safer_getattr(obj, name, default), granted, AttributeError, obj, name)
-    return _checked(safer_getattr(obj, name, default), granted, AttributeError, obj, name)
+    value = _checked(safer_getattr(obj, name, default), granted, AttributeError, obj, name)
+    if foreign is not None and not isinstance(value, _UNREMEMBERED) and _held_outside_script(obj, name, foreign):
+        _remember(value, foreign)
+    return value
 
 
-def _guarded_getitem(obj: Any, key: Any, *, granted: FrozenSet[str] = frozenset()) -> Any:
+def _guarded_getitem(
+    obj: Any, key: Any, *, granted: FrozenSet[str] = frozenset(), foreign: Dict[int, Any] | None = None
+) -> Any:
     """Subscript access (RestrictedPython requires this guard), with the module/builtins check on the item."""
-    return _checked(obj[key], granted, KeyError)
+    value = _checked(obj[key], granted, KeyError)
+    if _not_the_scripts(obj, foreign) or (isinstance(obj, type) and getattr(obj, '__module__', None) != _SCRIPT_MODULE):
+        _remember(value, foreign)
+    return value
+
+
+def _remembering(items: Any, foreign: Dict[int, Any]) -> Any:
+    """Iterate *items*, remembering each as reached from outside the script."""
+    for item in items:
+        _remember(item, foreign)
+        yield item
+
+
+def _guarded_getiter(ob: Any, *, foreign: Dict[int, Any] | None = None) -> Any:
+    """Iteration (and unpacking): the items of a value from outside the script are from outside it too."""
+    ob = default_guarded_getiter(ob)
+    return _remembering(ob, foreign) if _not_the_scripts(ob, foreign) else ob
+
+
+def _guarded_write(ob: Any, *, foreign: Dict[int, Any] | None = None) -> Any:
+    """The write guard for item and attribute assignment: never an object the script did not create."""
+    if _not_the_scripts(ob, foreign):
+        raise TypeError('Changing ' + _NOT_THE_SCRIPTS)
+    return full_write_guard(ob)
+
+
+def _guarded_inplace(op: str, x: Any, y: Any, *, foreign: Dict[int, Any] | None = None) -> Any:
+    """``x op= y`` through the write guard.
+
+    A type without an in-place form gets a new value as Python gives it. An
+    object the script did not create is refused. A list or dict (the values
+    the write guard lets a script change) changes in place; anything else gets
+    the new value of the plain operation, so it is never changed in place.
+    """
+    if not hasattr(type(x), _INPLACE_METHODS[op]):
+        return _INPLACE_OPS[op](x, y)
+    if _not_the_scripts(x, foreign):
+        raise TypeError(f"In-place '{op}' on {_NOT_THE_SCRIPTS}")
+    if type(x) in (dict, list) or hasattr(x, '_guarded_writes'):
+        return _INPLACE_OPS[op](x, y)
+    return _BINARY_OPS[op](x, y)
 
 
 # warnings.catch_warnings() swaps the interpreter-GLOBAL filter list, so two
@@ -599,6 +735,8 @@ def execute_sandboxed(
     allowlist = _DEFAULT_ALLOWED_MODULES | (set() if shared_host else (allowed_modules or set()))
     # A call's extra modules: no name list, but still no module they hold that is not itself allowed
     granted = frozenset(allowlist - _DEFAULT_ALLOWED_MODULES)
+    # This run's values from outside the script, by id (see _held_outside_script)
+    foreign: Dict[int, Any] = {}
 
     # ── 1. Build safe builtins ─────────────────────────────────────────
     # RestrictedPython's safe_builtins is very minimal — it omits common
@@ -640,7 +778,7 @@ def execute_sandboxed(
         # Each imported name goes through the same module/builtins check as an attribute
         for item in fromlist or ():
             if hasattr(module, item):
-                _checked(getattr(module, item), granted, ImportError, module, item)
+                _remember(_checked(getattr(module, item), granted, ImportError, module, item), foreign)
         return module
 
     sandbox_builtins['__import__'] = restricted_import
@@ -650,12 +788,12 @@ def execute_sandboxed(
     # After execution, the collected output is in the ``printed`` variable.
     sandbox_globals: Dict[str, Any] = {
         '__builtins__': sandbox_builtins,
-        '_getattr_': functools.partial(_guarded_getattr, granted=granted),
-        '_getitem_': functools.partial(_guarded_getitem, granted=granted),
-        '_getiter_': default_guarded_getiter,
+        '_getattr_': functools.partial(_guarded_getattr, granted=granted, foreign=foreign),
+        '_getitem_': functools.partial(_guarded_getitem, granted=granted, foreign=foreign),
+        '_getiter_': functools.partial(_guarded_getiter, foreign=foreign),
         '_iter_unpack_sequence_': guarded_unpack_sequence,
-        '_write_': full_write_guard,
-        '_inplacevar_': lambda op, x, y: _INPLACE_OPS[op](x, y),
+        '_write_': functools.partial(_guarded_write, foreign=foreign),
+        '_inplacevar_': functools.partial(_guarded_inplace, foreign=foreign),
         '_print_': PrintCollector,
         '_unpack_sequence_': guarded_unpack_sequence,
         '__metaclass__': type,

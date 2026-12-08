@@ -75,6 +75,8 @@ class IInstance(IInstanceBase):
             f'what to use instead. '
             f'type() takes one argument in the sandbox; to define a class use a class statement, '
             f'collections.namedtuple or typing.NamedTuple. '
+            f'A value read from a module cannot be changed in place (+=, item assignment); copy it first, '
+            f'such as list(x) or dict(x). '
             f'The sandbox has no network, filesystem or subprocess access beyond what the allowed imports provide. '
             f'For web requests use the HTTP request tool (tool_http_request node) if it is connected. '
             f'For code that needs network access or extra packages use the Daytona tool (tool_daytona node) if it is connected.'

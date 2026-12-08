@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib
 import keyword
+import sys
 import types
 
 import pytest
@@ -559,6 +560,124 @@ def test_class_statement_namedtuple_and_enum_still_define_classes(code, expected
     out = execute_sandboxed(code)
     assert out['exit_code'] == 0, out['stderr']
     assert out['result'] == expected
+
+
+# ---------------------------------------------------------------------------
+# In-place operators and item writes: the script's own values change, objects
+# the script did not create do not
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    'code, expected',
+    [
+        ('x = [1]\nx += [2]\nx += (3,)\nresult = x', [1, 2, 3]),
+        ('a = [1]\nb = a\nb += [2]\nresult = a', [1, 2]),
+        ('d = {"a": 1}\nd |= {"b": 2}\nresult = d', {'a': 1, 'b': 2}),
+        ('s = {1, 2}\ns |= {3}\ns -= {1}\ns &= {2, 3}\ns ^= {4}\nresult = s == {2, 3, 4}', True),
+        ('n = 1\nn += 2\nn -= 1\nn *= 5\nn //= 3\nresult = n', 3),
+        ('t = "a"\nt += "b"\nt *= 2\nresult = t', 'abab'),
+        ('import collections\nc = collections.Counter("ab")\nc += collections.Counter("a")\nresult = c["a"]', 2),
+        ('class A:\n    items = [1]\nx = A.items\nx += [2]\nresult = A.items', [1, 2]),
+    ],
+)
+def test_in_place_operators_on_the_scripts_own_values_still_work(code, expected):
+    """``+=``, ``|=``, ``-=``, ``&=``, ``^=`` on the script's own list, dict, set, int, str and classes work."""
+    out = execute_sandboxed(code)
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == expected
+
+
+def test_in_place_operator_on_a_set_gives_a_new_value():
+    """On a set (anything but a list or dict) an in-place operator gives a new value; the original is unchanged."""
+    out = execute_sandboxed('a = {1}\nb = a\nb |= {2}\nresult = [a == {1}, b == {1, 2}]')
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [True, True]
+
+
+_STAND_IN = 'h1_shared_stand_in'
+
+
+@pytest.fixture
+def stand_in(monkeypatch):
+    """A module the call allows, holding mutable state like a module the whole process shares; on no list."""
+    _off_shared_host(monkeypatch)
+    module = types.ModuleType(_STAND_IN)
+    module.ITEMS = [0]
+    module.TABLE = {'a': 1}
+    module.TAGS = {0}
+    module.NESTED = ([0],)
+    module.NESTED_SET = ({0},)
+
+    class Holder:
+        shared = [0]
+
+    module.Holder = Holder
+    monkeypatch.setitem(sys.modules, _STAND_IN, module)
+    yield module
+    # The stand-in's state is exactly as it was: nothing the script ran changed it
+    assert module.ITEMS == [0] and module.TABLE == {'a': 1} and module.TAGS == {0}
+    assert module.NESTED == ([0],) and module.NESTED_SET == ({0},) and Holder.shared == [0]
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'x = h.ITEMS\nx += [1]',
+        'x = h.TABLE\nx |= {"k": 1}',
+        'x = h.TAGS\nx |= {1}',
+        'x = h.TAGS\nx -= {0}',
+        'x = h.TAGS\nx &= {1}',
+        'x = h.TAGS\nx ^= {1}',
+        'x = h.NESTED[0]\nx += [1]',
+        'for x in h.NESTED:\n    x += [1]',
+        'x, = h.NESTED\nx += [1]',
+        'x = h.Holder.shared\nx += [1]',
+        'x = h.Holder().shared\nx += [1]',
+    ],
+)
+def test_in_place_operator_on_an_object_the_script_did_not_create_is_refused(stand_in, body):
+    """An in-place operator on state a module holds is refused however it is reached; the state is unchanged."""
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert 'is not available in the sandbox' in out['stderr']
+    assert 'make a copy' in out['stderr']
+
+
+def test_in_place_operator_after_from_import_is_refused(stand_in):
+    """A mutable name bound by ``from <module> import`` is refused for in-place change too."""
+    out = execute_sandboxed(
+        f'from {_STAND_IN} import ITEMS\nx = ITEMS\nx += [1]\nresult = 1', allowed_modules={_STAND_IN}
+    )
+    assert _refused(out)
+    assert 'make a copy' in out['stderr']
+
+
+@pytest.mark.parametrize(
+    'body',
+    ['h.TABLE["k"] = 1', 'del h.TABLE["a"]', 'h.ITEMS[0] = 1', 'h.ITEMS[0:0] = [1]', 'h.NESTED[0][0] = 1'],
+)
+def test_item_write_into_an_object_the_script_did_not_create_is_refused(stand_in, body):
+    """Item assignment and deletion use the same guard: state a module holds is refused, and unchanged."""
+    out = execute_sandboxed(f'import {_STAND_IN} as h\n{body}\nresult = 1', allowed_modules={_STAND_IN})
+    assert _refused(out)
+    assert 'make a copy' in out['stderr']
+
+
+def test_shared_set_reached_through_a_call_is_not_changed(stand_in):
+    """A shared set the script reaches through a call is never changed in place: it gets a new value."""
+    code = f'import {_STAND_IN} as h\nx = list(h.NESTED_SET)[0]\nx |= {{9}}\nresult = 9 in x'
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] is True
+
+
+def test_copy_of_an_object_the_script_did_not_create_can_be_changed(stand_in):
+    """What the refusal points to works: a copy of the state is the script's own."""
+    code = f'import {_STAND_IN} as h\nx = list(h.ITEMS)\nx += [1]\nd = dict(h.TABLE)\nd["k"] = 2\nresult = [x, d]'
+    out = execute_sandboxed(code, allowed_modules={_STAND_IN})
+    assert out['exit_code'] == 0, out['stderr']
+    assert out['result'] == [[0, 1], {'a': 1, 'k': 2}]
 
 
 def test_module_held_by_an_extra_module_is_refused(monkeypatch):
