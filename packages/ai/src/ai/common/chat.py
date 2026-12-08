@@ -580,6 +580,29 @@ class ChatBase:
         error_str = str(error).lower()
         error_type = type(error).__name__.lower()
 
+        # A refusal of the CREDENTIAL is decided first, before any word below can make the error
+        # look transient. A provider's refusal names the provider -- "Error code: 401 ... openai"
+        # -- so the retryable words matched it and the call was retried, which sent the same
+        # rejected key again on every attempt. Six attempts, six sends of a key the provider has
+        # already refused. Nothing about an authentication failure improves by waiting, so there is
+        # no case on the other side of the trade.
+        #
+        # Deliberately narrow: only the verdicts where retrying re-sends a credential are moved
+        # ahead. The rest of the order below is untouched, so no other verdict changes.
+        credential_refusals = [
+            '401',
+            '403',
+            'unauthorized',
+            'forbidden',
+            'authentication',
+            'invalid api key',
+            'incorrect api key',
+            'permission denied',
+            'access denied',
+        ]
+        if any(pattern in error_str for pattern in credential_refusals):
+            return False
+
         # Network-related errors (typically retryable)
         retryable_patterns = [
             # Network timeouts and connection issues

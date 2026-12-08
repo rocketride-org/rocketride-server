@@ -501,3 +501,78 @@ def test_every_chats_failure_warning_carries_the_sanitized_message(monkeypatch):
         f'Chat failed for model={chat.call.model} (RuntimeError): '
         'Error code: 401 - Incorrect API key provided: <redacted>. See <url>.'
     ]
+
+
+# =============================================================================
+# A provider's refusal of the key is not a transient error
+# =============================================================================
+
+
+#: What a provider really answers when the key is wrong: the status, and its own name in the body.
+_REFUSED_KEY = (
+    "Error code: 401 - {'error': {'message': 'Incorrect API key provided: sk-***. "
+    "You can find your API key at https://platform.openai.com/account/api-keys', "
+    "'type': 'invalid_request_error', 'code': 'invalid_api_key'}}"
+)
+
+
+def _chat():
+    """A ChatBase with no provider behind it; only its error judgement is under test."""
+    from ai.common.chat import ChatBase
+
+    return ChatBase('test', {'model': 'test-model', 'modelOutputTokens': 4096}, {})
+
+
+def test_a_refusal_of_the_key_is_not_retryable_though_it_names_the_provider():
+    """The status decides, not the provider's name appearing in the message.
+
+    A refusal names the provider, and the provider's name was a retryable word, so the refusal
+    read as transient and the call was retried.
+    """
+    chat = _chat()
+
+    assert chat.is_retryable_error(Exception(_REFUSED_KEY)) is False
+    # The same for the other refusals that re-send a credential
+    assert chat.is_retryable_error(Exception('403 Forbidden: permission denied for this model')) is False
+    assert chat.is_retryable_error(Exception('openai.AuthenticationError: invalid api key')) is False
+
+
+def test_a_transient_error_is_still_retryable():
+    """The control: the judgement still says yes to what it should, so the test above means something."""
+    chat = _chat()
+
+    assert chat.is_retryable_error(Exception('Connection reset by peer')) is True
+    assert chat.is_retryable_error(Exception('429 Too Many Requests')) is True
+    assert chat.is_retryable_error(Exception('503 Service Unavailable - model overloaded')) is True
+
+
+def test_a_rejected_key_is_sent_once_and_not_once_per_attempt():
+    """What the defect cost: the retry loop sent a key the provider had already refused, six times."""
+    chat = _chat()
+    sent = []
+
+    def call():
+        sent.append('attempt')
+        raise Exception(_REFUSED_KEY)
+
+    with pytest.raises(Exception, match='Incorrect API key'):
+        chat._with_retries(call)
+
+    assert sent == ['attempt'], f'the refused key was sent {len(sent)} times'
+
+
+def test_a_transient_failure_is_still_attempted_more_than_once():
+    """The control for the count: a retryable error still gets its retries."""
+    from ai.constants import CONST_CHAT_MAX_RETRIES
+
+    chat = _chat()
+    sent = []
+
+    def call():
+        sent.append('attempt')
+        raise Exception('Connection reset by peer')
+
+    with pytest.raises(Exception, match='Connection reset'):
+        chat._with_retries(call)
+
+    assert len(sent) == CONST_CHAT_MAX_RETRIES, f'a transient error was attempted {len(sent)} times'
