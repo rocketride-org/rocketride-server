@@ -237,6 +237,24 @@ def test_a_word_the_stderr_bound_cuts_is_dropped_whole():
     assert 'step failed' in message
 
 
+@pytest.mark.parametrize(
+    'stderr',
+    [
+        # The label sits just before the quote's start: a cut before sanitizing would keep the value, unlabelled
+        'password: hunter2\n' + 'loading\n' * 36 + 'done',
+        # A short message, whole
+        'password: hunter2',
+    ],
+    ids=['label-before-the-cut', 'short'],
+)
+def test_a_password_in_stderr_stays_masked_wherever_the_quote_starts(stderr):
+    """A credential label and its value are sanitized together before the quote is cut to its bound."""
+    stdio = _module('mcp_stdio_client')
+    message = _exited_with(stderr)
+    assert 'hunter2' not in message
+    assert len(message.split('stderr: ', 1)[1]) <= stdio.STDERR_LIMIT
+
+
 # ---------------------------------------------------------------------------
 # A library's error text, which can name the endpoint, reaches the log sanitized
 # ---------------------------------------------------------------------------

@@ -62,41 +62,54 @@ except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
 #: shows no more than this of any text either, so a longer tail would only be cut again.
 STDERR_LIMIT = 300
 
+#: Characters of stderr kept before the quote is cut: the quote's own and as many again, so a credential label
+#: (``password:``) the final cut would separate from its value is still beside it when the sanitizer reads it
+_STDERR_WINDOW = 2 * STDERR_LIMIT
+
 
 class McpProtocolError(RuntimeError):
     pass
 
 
+def _drop_first_word(text: str) -> str:
+    """``text`` without its first word, which a cut may have split."""
+    parts = text.split(None, 1)
+    return parts[1] if len(parts) > 1 else ''
+
+
 def _stderr_tail(stream: Any) -> str:  # noqa: ANN401
     """The last :data:`STDERR_LIMIT` characters of a stdio server's stderr, made safe to quote in an error.
 
-    The stream is read to its end in pieces of the limit, keeping only the
-    tail, so a server that wrote megabytes costs no more memory than the
-    limit. A word the cut splits is dropped whole, so a key cut short of
-    what the sanitizer recognises cannot show its end. What is left goes
-    through the shared provider-message sanitizer, which removes the URLs,
-    hosts and credential patterns it recognises (a server's stderr can echo
-    its configuration, keys and endpoints included).
+    The stream is read to its end in pieces, keeping only the last
+    :data:`_STDERR_WINDOW` characters, so a server that wrote megabytes costs
+    no more memory than that. Each whole line of that window goes through the
+    shared provider-message sanitizer on its own, with its labels beside its
+    values (a server's stderr can echo its configuration, keys and endpoints
+    included), and only then is the sanitized text cut to the limit: a cut
+    can no longer separate ``password:`` from what follows it.
     """
-    # Step 1: the tail, whatever was read when the stream fails
-    tail, split = '', False
+    # Step 1: the window, whatever was read when the stream fails; whether anything came before it
+    window, cut = '', False
     try:
         while chunk := stream.read(STDERR_LIMIT):
-            joined = tail + chunk
-            if len(joined) > STDERR_LIMIT:
-                split = not joined[-STDERR_LIMIT - 1].isspace() and not joined[-STDERR_LIMIT].isspace()
-                joined = joined[-STDERR_LIMIT:]
-            tail = joined
+            joined = window + chunk
+            if len(joined) > _STDERR_WINDOW:
+                cut = True
+                joined = joined[-_STDERR_WINDOW:]
+            window = joined
     except Exception:
         pass
 
-    # Step 2: a word the cut split is dropped whole
-    if split:
-        parts = tail.split(None, 1)
-        tail = parts[1] if len(parts) > 1 else ''
+    # Step 2: the window's first line may have lost its start, a label with it: dropped whole
+    # (with no line break, the word the cut split)
+    if cut:
+        window = window.split('\n', 1)[1] if '\n' in window else _drop_first_word(window)
 
-    # Step 3: the server's words made safe to log and show
-    return sanitize_provider_message(tail)
+    # Step 3: each line made safe to log and show, its label beside its value; then the end of it kept
+    safe = '\n'.join(sanitize_provider_message(line) for line in window.splitlines())
+    if len(safe) > STDERR_LIMIT:
+        safe = _drop_first_word(safe[-STDERR_LIMIT:])
+    return safe
 
 
 @dataclass(frozen=True)
