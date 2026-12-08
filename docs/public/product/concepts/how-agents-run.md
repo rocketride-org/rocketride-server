@@ -221,7 +221,7 @@ pipeline = {
         {
             'id': 'llm_1',
             'provider': 'llm_anthropic',
-            'config': {'profile': 'claude-haiku-4-5', 'claude-haiku-4-5': {'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'}},
+            'config': {'profile': 'claude-haiku-4-5', 'claude-haiku-4-5': {}},
             'control': [{'classType': 'llm', 'from': 'agent_1'}],
         },
         {
@@ -244,13 +244,9 @@ async with RocketRideClient() as client:
     await client.terminate(task['token'])
 ```
 
-The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment,
-and sends your `ROCKETRIDE_*` variables with the pipeline, so
-`${ROCKETRIDE_ANTHROPIC_KEY}` is filled from that variable. Some engines take a
-model node's key from a connection instead of the pipeline: there, remove
-the `{'apikey': ...}` value so the entry reads `'claude-haiku-4-5': {}` and
-choose a connection for the node in Settings > Agent
-Connections.
+The client reads `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` from the environment.
+The model key is not part of the pipeline: add an Anthropic connection in
+Settings > Agent Connections and choose it for the `llm_1` node.
 
 `tool_python` runs code the agent writes in a sandbox: a default list of standard
 modules with no network or file access. On a self-hosted engine you can allow

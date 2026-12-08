@@ -31,7 +31,7 @@ PIPELINE = {
         {
             'id': 'llm_1',
             'provider': 'llm_anthropic',
-            'config': {'profile': 'claude-haiku-4-5', 'claude-haiku-4-5': {'apikey': '${ROCKETRIDE_ANTHROPIC_KEY}'}},
+            'config': {'profile': 'claude-haiku-4-5', 'claude-haiku-4-5': {}},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         },
         {'id': 'response_1', 'provider': 'response', 'config': {}, 'input': [{'lane': 'answers', 'from': 'llm_1'}]},
@@ -85,10 +85,8 @@ Proposed: {"action": "issue_refund", "amount_usd": 45, "order_id": "A-1001", "re
 Approve? [y/N] Rejected. Nothing ran.
 ```
 
-The `apikey` line is for engines that read a model key from the pipeline. Where
-the engine takes the key from a connection instead, remove the `{'apikey': ...}`
-value so the entry reads `'claude-haiku-4-5': {}` and choose a connection for
-the `llm_1` node in Settings > Agent Connections.
+The model key is not part of the pipeline: add an Anthropic connection in
+Settings > Agent Connections and choose it for the `llm_1` node.
 
 Keep the pipeline running while the person decides. A pipeline started with
 `use()` stops after its `ttl`, so size `ttl` for the wait.
