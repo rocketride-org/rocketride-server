@@ -103,7 +103,8 @@ LABEL_EAS = 'rocketride.eas'
 HOST_GATEWAY = 'host.docker.internal'
 
 # Variables describing the engine's host: inside the image they would replace
-# its own values (PATH, UV_CACHE_DIR) or point at paths that do not exist there
+# its own values (PATH, UV_CACHE_DIR) or point at paths that do not exist there.
+# Every home and model-cache name of task_home is one: a task keeps the image's home
 HOST_ONLY_ENV_NAMES = frozenset(
     {
         'PATH',
@@ -130,11 +131,16 @@ HOST_ONLY_ENV_NAMES = frozenset(
         'PATHEXT',
         'USERPROFILE',
         'USERNAME',
+        'HOMEDRIVE',
+        'HOMEPATH',
+        'APPDATA',
+        'LOCALAPPDATA',
         'VIRTUAL_ENV',
         'PYTHONPATH',
         'PYTHONHOME',
         'UV_CACHE_DIR',
         'UV_LINK_MODE',
+        'PIP_CACHE_DIR',
         # The ML libraries' caches and data: a host path there would win over the
         # image's home and over the models mount
         'HF_HOME',
@@ -154,6 +160,8 @@ HOST_ONLY_ENV_NAMES = frozenset(
         'PYTORCH_KERNEL_CACHE_PATH',
         'TIKTOKEN_CACHE_DIR',
         'NLTK_DATA',
+        'EASYOCR_MODULE_PATH',
+        'DOCTR_CACHE_DIR',
     }
 )
 HOST_ONLY_ENV_PREFIXES = ('XDG_',)

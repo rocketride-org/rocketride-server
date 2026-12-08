@@ -81,7 +81,7 @@ from ai.modules.task.types import EngineState
 
 from . import test_task_engine as engine_tests
 from .test_launch_line import EGRESS, ENV, _secrets_in
-from .test_launcher_docker import _running_engine
+from .test_launcher_docker import _LAUNCH_HOME_NAMES, _running_engine
 
 TOKEN_SHA = 'a' * 64
 SELECTOR = 'rocketride.eas=host-a_5565-7fbe1a96'
@@ -1191,11 +1191,15 @@ async def test_task_file_and_environment_go_in_on_the_attach_stdin():
 
 
 async def test_host_only_variables_stay_out():
+    spec = _spec()
+    # Every home and model-cache name task_home knows: a pod keeps the image's home
+    spec.env.update({name: f'/home/eas/{name}' for name in _LAUNCH_HOME_NAMES})
     cli = FakeKubectl()
-    await _launcher(cli).start(_spec())
+    await _launcher(cli).start(spec)
     env = cli.task_environment()
     for host_only in ('PATH', 'HOME', 'UV_CACHE_DIR', 'XDG_CACHE_HOME'):
         assert host_only not in env
+    assert [name for name in _LAUNCH_HOME_NAMES if name in env] == []
     assert env['LANG'] == 'C.UTF-8'
 
 
@@ -1228,7 +1232,7 @@ async def test_a_mount_whose_directory_is_missing_stops_the_task(tmp_path):
     assert 'create' not in cli.commands()
 
 
-@pytest.mark.parametrize('name', ['HOME', 'PATH', 'PYTHONHOME', 'XDG_CONFIG_HOME'])
+@pytest.mark.parametrize('name', ['HOME', 'PATH', 'PYTHONHOME', 'XDG_CONFIG_HOME', 'EASYOCR_MODULE_PATH'])
 async def test_a_mount_cannot_name_a_variable_of_the_engine_host(tmp_path, name):
     """Its copy would replace the image's own value of it, even when it names one directory."""
     spec = _spec()

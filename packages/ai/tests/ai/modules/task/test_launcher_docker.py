@@ -65,6 +65,7 @@ from ai.modules.task.launcher.docker import (
     task_tar,
 )
 from ai.modules.task.task_engine import TaskEngine
+from ai.modules.task.task_home import CONST_MODEL_CACHE_NAMES, CONST_TASK_HOME_NAMES, CONST_TASK_HOME_PREFIXES
 from ai.modules.task.types import EngineState
 
 from . import test_task_engine as engine_tests
@@ -1324,9 +1325,12 @@ async def test_a_mount_whose_directory_is_missing_stops_the_task(tmp_path):
     assert 'create' not in cli.commands()
 
 
-@pytest.mark.parametrize('name', ['HOME', 'PATH', 'DOCKER_CONFIG', 'USERPROFILE'])
+@pytest.mark.parametrize('name', ['HOME', 'PATH', 'DOCKER_CONFIG', 'USERPROFILE', 'EASYOCR_MODULE_PATH'])
 async def test_a_mount_cannot_name_a_variable_of_the_engine_host(name):
-    """The docker CLI keeps its own value of these, which the task would get instead of the mount."""
+    """The docker CLI keeps its own value of these, which the task would get instead of the mount.
+
+    EASYOCR_MODULE_PATH is no CLI name: it is refused as host-only, a path the image does not have.
+    """
     cli = FakeCli()
     with pytest.raises(DockerError, match=f'{name} cannot be mounted'):
         await _launcher(cli, mounts=f'RR_MOCK,{name}').start(_spec())
@@ -1542,11 +1546,32 @@ def test_parse_size_and_percent_reject_junk():
         'HF_HUB_CACHE',
         'TRANSFORMERS_CACHE',
         'TORCH_HOME',
+        'HOMEDRIVE',
+        'HOMEPATH',
+        'APPDATA',
+        'LOCALAPPDATA',
+        'EASYOCR_MODULE_PATH',
+        'DOCTR_CACHE_DIR',
+        'PIP_CACHE_DIR',
     ],
 )
 def test_host_only_names(name):
     """Variables that describe the engine's host stay out of a container."""
     assert is_host_only(name)
+
+
+#: Every home and model-cache name task_home knows, read from its own constants so a name added there is swept
+#: here too; a prefix by one name under it
+_LAUNCH_HOME_NAMES = (
+    *sorted(CONST_TASK_HOME_NAMES),
+    *(f'{prefix}CONFIG_HOME' for prefix in CONST_TASK_HOME_PREFIXES),
+    *CONST_MODEL_CACHE_NAMES,
+)
+
+
+def test_no_home_or_model_cache_name_reaches_a_container():
+    """A container keeps the image's home: none of the names a spawn task of a hosted engine gets is passed."""
+    assert [name for name in _LAUNCH_HOME_NAMES if not is_host_only(name)] == []
 
 
 @pytest.mark.parametrize('name', ['LANG', 'OPENAI_API_KEY', 'ROCKETRIDE_DB_DSNS', 'AWS_REGION', 'HTTP_PROXY'])

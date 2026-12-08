@@ -103,10 +103,14 @@ rewritten in its single-host URL form only
 
 A task container gets the variables a child process would get (see
 [Security](/operate/security)), except the ones that describe the engine's
-host: `PATH`, `HOME`, temporary and certificate paths, `XDG_*`, `UV_CACHE_DIR`,
-the model and data caches (`HF_HOME`, `HF_HUB_CACHE`, `TRANSFORMERS_CACHE`,
-`TORCH_HOME` and their kin) and similar. Values reach the container by name,
-never on a command line.
+host: `PATH`, the home names (`HOME`, `USERPROFILE`, `HOMEDRIVE`, `HOMEPATH`,
+`APPDATA`, `LOCALAPPDATA`, `XDG_*`), temporary and certificate paths,
+`UV_CACHE_DIR` and `PIP_CACHE_DIR`, the model and data caches (`HF_HOME`,
+`HF_HUB_CACHE`, `TRANSFORMERS_CACHE`, `TORCH_HOME`, `NLTK_DATA`,
+`EASYOCR_MODULE_PATH`, `DOCTR_CACHE_DIR` and their kin) and similar. The task
+keeps the image's own home, new with each container. A task whose
+`RR_DOCKER_MOUNTS` or `RR_K8S_MOUNTS` names one of these is not started. Values
+reach the container by name, never on a command line.
 
 Every variable a task gets is visible to anyone who can run `docker inspect` on
 its container. Treat access to the Docker daemon as access to those values.
