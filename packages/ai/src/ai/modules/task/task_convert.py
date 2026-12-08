@@ -102,9 +102,10 @@ or old, rather than dropping the endpoint and running on the provider.
 Before any of that, a ``secureParameters`` block an earlier version sealed
 (at the config root, in the selected profile's block, or in the ``parameters``
 group) is removed unopened, for every component whether or not anything else
-of it converts, with one warning naming the component: nothing reads such a
-block any more, and its settings belong in the node's credentials
-(``_drop_sealed``).
+of it converts, with one warning naming the component and the settings it
+listed that have no plain value beside it, never a value (none when every one
+has): neither the server nor the conversion reads such a block, and its
+settings belong in the node's credentials (``_drop_sealed``).
 
 After it, ``legacy.scopeFromPaths`` (E5 D2): a store node whose credential
 scope is a field of its own (``containers``, ``buckets``) has that field
@@ -222,6 +223,9 @@ class ConvertResult:
     warnings: List[Dict[str, Any]] = field(default_factory=list)
     errors: List[Dict[str, Any]] = field(default_factory=list)
     touched: bool = False
+    # Each sealed-block notice among the warnings: (its entry, the component's label, the settings
+    # lost or None when the block listed none readably), so a publish can say it in its own words
+    sealed: List[Tuple[Dict[str, Any], str, Optional[List[str]]]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -424,25 +428,66 @@ def _get_path(tree: Mapping[str, Any], path: str) -> Any:
 
 
 #: What a conversion says of a component whose config held an encrypted ``secureParameters`` block: the block
-#: is removed unopened, and nothing names a path or a value in it.
+#: is removed unopened, and the notice names the settings it listed that have no plain value beside it (a path
+#: from the block's own ``secure`` list), never a value.
 SEALED_REMOVED = (
+    '{component} had sealed settings from an earlier version ({settings}); they are no longer read: '
+    'set them in its credentials'
+)
+
+#: The same, for a block whose ``secure`` list is not a list of names: the component alone is named.
+SEALED_REMOVED_UNLISTED = (
     '{component} had sealed settings from an earlier version; they are no longer read: set them in its credentials'
 )
+
+#: What a publish says of the same block: what the published version does without the settings, and what to do.
+SEALED_UNPUBLISHED = (
+    '{component} had sealed settings from an earlier version ({settings}); they are not in the published '
+    'version, so it will ask for them: enter them again in the node, or choose a connection that holds them'
+)
+
+#: The publish's notice for a block whose ``secure`` list is not a list of names.
+SEALED_UNPUBLISHED_UNLISTED = (
+    '{component} had sealed settings from an earlier version; they are not in the published version, so it '
+    'will ask for them: enter them again in the node, or choose a connection that holds them'
+)
+
+
+def _held_beside(container: Mapping[str, Any], path: str) -> bool:
+    """
+    Whether ``container`` holds a plain value for ``path``: a dotted path, or a key spelled with its dots.
+
+    Args:
+        container: The mapping that held the sealed block (the config, a profile's block, ``parameters``).
+        path: A path from the block's ``secure`` list.
+
+    Returns:
+        True when a value other than ``None`` and ``''`` sits at that path.
+    """
+    for value in (_get_path(container, path), container.get(path)):
+        if value is not None and value != '':
+            return True
+    return False
 
 
 def _drop_sealed(
     config: Mapping[str, Any], selector_key: str = 'profile', default_profile: Any = None
-) -> Dict[str, Any]:
+) -> Tuple[Dict[str, Any], Optional[List[str]]]:
     """
     A component's config with every ``secureParameters`` block an earlier version sealed removed, unopened.
 
-    The engine no longer reads a ``secureParameters`` block (the pipeline schema
-    has none, nothing supports one, and a node's secrets are its credentials'),
-    and the conversion never opens one. A block is removed from
-    the three places a version wrote one: the config root (v3's encrypt), the
-    selected profile's block and the ``parameters`` group a C++ node reads
-    (develop's encrypt); an emptied ``parameters`` group goes with it. Another
-    profile's block is not selected and is handled as before.
+    Neither the server nor the conversion reads a ``secureParameters`` block
+    (the pipeline schema has none, and a node's secrets are its credentials'):
+    the conversion never opens one. The engine's own sealing on validate and
+    its unsealing at load go with a separate engine change. A block is
+    removed from the three places a version wrote one: the config root (v3's
+    encrypt), the selected profile's block and the ``parameters`` group a C++
+    node reads (develop's encrypt); an emptied ``parameters`` group goes with
+    it. Another profile's block is not selected and is handled as before.
+
+    The block's ``secure`` list holds plain dotted paths, no secret: a listed
+    path with a plain value beside the block (in the mapping that held it)
+    keeps that value, and one without is a setting the pipe loses.
 
     Args:
         config: A component's stored config.
@@ -450,7 +495,11 @@ def _drop_sealed(
         default_profile: The profile an old config that names none takes (``legacy.default``).
 
     Returns:
-        The config, a copy without the blocks when it held one; as given (a copy) when it held none.
+        The config (a copy without the blocks when it held one; as given, a
+        copy, when it held none), and the settings lost: the listed paths with
+        no plain value beside their block, in the order listed; ``[]`` when
+        no block was removed or every listed path is kept; None when a block's
+        ``secure`` is not a list of names, so what it held cannot be named.
     """
     profile = config.get(selector_key)
     if profile is None:
@@ -461,14 +510,49 @@ def _drop_sealed(
         if isinstance(config.get(name), Mapping) and 'secureParameters' in config[name]
     ]
     if 'secureParameters' not in config and not nested:
-        return dict(config)
+        return dict(config), []
+    lost: Optional[List[str]] = []
+    holders = ([config] if 'secureParameters' in config else []) + [config[name] for name in nested]
+    for holder in holders:
+        block = holder['secureParameters']
+        listed = block.get('secure') if isinstance(block, Mapping) else None
+        if not isinstance(listed, list) or not all(isinstance(path, str) for path in listed):
+            lost = None
+        elif lost is not None:
+            for path in listed:
+                if path not in lost and not _held_beside(holder, path):
+                    lost.append(path)
     out = copy.deepcopy(dict(config))
     out.pop('secureParameters', None)
     for name in nested:
         out[name].pop('secureParameters', None)
         if name == 'parameters' and not out[name]:
             del out[name]
-    return out
+    return out, lost
+
+
+def published_notices(result: ConvertResult) -> List[Dict[str, Any]]:
+    """
+    A conversion's warnings as a publish answers them: each sealed-block notice in the publish's own words.
+
+    A published version is frozen without the settings a sealed block held,
+    so its notice says what that version does without them and what to do;
+    every other warning is as the conversion gave it.
+
+    Args:
+        result: The conversion of the pipe being published.
+
+    Returns:
+        The warnings, in their order, each ``{id, message}`` as the conversion writes them.
+    """
+    reworded = {}
+    for entry, label, lost in result.sealed:
+        if lost is None:
+            message = SEALED_UNPUBLISHED_UNLISTED.format(component=label)
+        else:
+            message = SEALED_UNPUBLISHED.format(component=label, settings=', '.join(lost))
+        reworded[id(entry)] = {**entry, 'message': message}
+    return [reworded.get(id(entry), entry) for entry in result.warnings]
 
 
 #: What a path's first segment cannot hold to be derived as a scope name: a
@@ -2860,11 +2944,23 @@ def pin_store(rule: Any, pin: Any) -> Optional[List[str]]:
 # ============================================================================
 
 
-def _note(entries: List[Dict[str, Any]], component_id: Optional[str], message: str) -> None:
+def _note(entries: List[Dict[str, Any]], component_id: Optional[str], message: str) -> Dict[str, Any]:
+    """
+    Append one ``{message, id}`` entry to a conversion's warnings or errors.
+
+    Args:
+        entries: The list to append to.
+        component_id: The component the entry names, or None for the pipeline.
+        message: The entry's text.
+
+    Returns:
+        The entry appended.
+    """
     entry: Dict[str, Any] = {'message': message}
     if component_id is not None:
         entry['id'] = component_id
     entries.append(entry)
+    return entry
 
 
 def _pinned(
@@ -3051,10 +3147,17 @@ def convert_pipeline(
         # reads its config: one with no legacy block, or whose conversion fails, too, so none survives
         selector_key = (legacy.get('selector') if isinstance(legacy, dict) else None) or 'profile'
         default_profile = legacy.get('default') if isinstance(legacy, dict) else None
-        unsealed = _drop_sealed(config, selector_key, default_profile)
+        unsealed, lost = _drop_sealed(config, selector_key, default_profile)
         if unsealed != config:
+            # Named by the settings lost, never a value; a block whose every listed setting has its
+            # plain value beside it loses nothing, so it goes without a notice
             label = component.get('name') if isinstance(component.get('name'), str) else component_id
-            _note(result.warnings, component_id, SEALED_REMOVED.format(component=label))
+            if lost is None:
+                notice = _note(result.warnings, component_id, SEALED_REMOVED_UNLISTED.format(component=label))
+                result.sealed.append((notice, label, None))
+            elif lost:
+                message = SEALED_REMOVED.format(component=label, settings=', '.join(lost))
+                result.sealed.append((_note(result.warnings, component_id, message), label, lost))
             component['config'] = config = unsealed
             result.touched = True
         if not isinstance(legacy, dict):

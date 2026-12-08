@@ -2670,7 +2670,7 @@ def test_a_sealed_block_notice_and_a_pin_note_both_come_through_the_pin_note_las
     converted = config_of(result)
     assert 'secureParameters' not in converted and 'stateKey' not in converted
     messages = [w['message'] for w in result.warnings if w['id'] == 'chunker_1']
-    sealed = messages.index(task_convert.SEALED_REMOVED.format(component='Chunker'))
+    sealed = messages.index(task_convert.SEALED_REMOVED.format(component='Chunker', settings='apikey'))
     pin = next(i for i, m in enumerate(messages) if 'parameters.url' in m and 'scans its store in full once' in m)
     assert sealed < pin
     assert pin == len(messages) - 1
@@ -2691,35 +2691,40 @@ def _sealed_notices(result) -> list:
 
 
 @pytest.mark.parametrize(
-    ('provider', 'stored'),
+    ('provider', 'stored', 'lost'),
     [
         # v3's encrypt: the block at the config root, on a current config
-        ('tool_notion', {'secureParameters': _sealed_block('apikey')}),
+        ('tool_notion', {'secureParameters': _sealed_block('apikey')}, 'apikey'),
         # develop's encrypt: the parameters group a C++ node reads (discord's parameters form)
         (
             'discord',
             {'type': 'discord', 'parameters': {'guildIds': ['g1'], 'secureParameters': _sealed_block('botToken')}},
+            'botToken',
         ),
         # develop's encrypt: the selected profile's block (weaviate's cloud)
         (
             'weaviate',
             {'profile': 'cloud', 'cloud': {'host': 'w.example.com', 'secureParameters': _sealed_block('apikey')}},
+            'apikey',
         ),
         # A node with no legacy block (the SharePoint C++ connector), which nothing else converts
         (
             'ms-sharepointcpp',
             {'parameters': {'tenant': 't', 'clientId': 'c', 'secureParameters': _sealed_block('clientSecret')}},
+            'clientSecret',
         ),
     ],
 )
-def test_a_sealed_block_is_removed_unopened_with_one_notice_naming_the_component(provider, stored):
-    """Wherever a version wrote it, the block goes, nothing in it is opened or named, and the pipe is changed."""
+def test_a_sealed_block_is_removed_unopened_with_one_notice_naming_the_setting_lost(provider, stored, lost):
+    """Wherever a version wrote it, the block goes unopened, the notice names the setting lost, and the pipe is changed."""
     original = copy.deepcopy(stored)
 
     result, config = _converted(provider, stored)
 
     assert 'secureParameters' not in json.dumps(config)
-    assert [w['message'] for w in _sealed_notices(result)] == [task_convert.SEALED_REMOVED.format(component='Chunker')]
+    assert [w['message'] for w in _sealed_notices(result)] == [
+        task_convert.SEALED_REMOVED.format(component='Chunker', settings=lost)
+    ]
     assert _sealed_notices(result)[0]['id'] == 'chunker_1'
     assert result.touched
     assert _SEALED_TOKEN not in json.dumps(result.as_body())
@@ -2749,17 +2754,18 @@ def test_the_drop_reads_only_the_places_a_version_wrote_a_block():
     """The unit: the root, the selected profile (or the legacy default), parameters; another profile is left."""
     block = _sealed_block('apikey')
 
-    assert task_convert._drop_sealed({'secureParameters': block, 'host': 'h'}) == {'host': 'h'}
-    assert task_convert._drop_sealed({'parameters': {'secureParameters': block}}) == {}
-    assert task_convert._drop_sealed({'cloud': {'secureParameters': block, 'host': 'h'}}, 'profile', 'cloud') == {
-        'cloud': {'host': 'h'}
-    }
+    assert task_convert._drop_sealed({'secureParameters': block, 'host': 'h'}) == ({'host': 'h'}, ['apikey'])
+    assert task_convert._drop_sealed({'parameters': {'secureParameters': block}}) == ({}, ['apikey'])
+    assert task_convert._drop_sealed({'cloud': {'secureParameters': block, 'host': 'h'}}, 'profile', 'cloud') == (
+        {'cloud': {'host': 'h'}},
+        ['apikey'],
+    )
     inactive = {'profile': 'local', 'cloud': {'secureParameters': block}}
-    assert task_convert._drop_sealed(inactive) == inactive
+    assert task_convert._drop_sealed(inactive) == (inactive, [])
 
 
 def test_a_plain_value_beside_a_block_that_lists_its_path_is_kept_as_typed():
-    """The list says nothing: the block goes with its notice, and the value in the tree is the setting's."""
+    """The block goes, and the value in the tree is the setting's: nothing is lost, so no notice names one."""
     # The cloud profile requires its apikey (a node setting of weaviate's), given plain so the config resolves
     stored = {
         'profile': 'cloud',
@@ -2771,7 +2777,80 @@ def test_a_plain_value_beside_a_block_that_lists_its_path_is_kept_as_typed():
     assert result.errors == []
     assert 'secureParameters' not in json.dumps(config)
     assert 'w.example.com' in json.dumps(config)
-    assert len(_sealed_notices(result)) == 1
+    assert _sealed_notices(result) == []
+    assert result.touched, 'the block itself still goes'
+
+
+def test_a_mixed_block_names_only_the_settings_with_no_plain_value_beside_it():
+    """The list holds paths, never values: the ones the tree still holds are kept, the rest are named lost."""
+    stored = {
+        'profile': 'cloud',
+        'cloud': {'host': 'w.example.com', 'apikey': 'k-plain', 'secureParameters': _sealed_block('host', 'apikey')},
+    }
+    stored['cloud']['secureParameters']['secure'].append('timeout')
+
+    result, config = _converted('weaviate', stored)
+
+    assert result.errors == []
+    assert [w['message'] for w in _sealed_notices(result)] == [
+        task_convert.SEALED_REMOVED.format(component='Chunker', settings='timeout')
+    ]
+    assert 'k-plain' not in json.dumps(result.warnings) and 'w.example.com' not in json.dumps(result.warnings)
+
+
+@pytest.mark.parametrize('listed', [None, 'apikey', ['apikey', 7], {'apikey': True}])
+def test_a_block_with_no_readable_list_names_the_component_only(listed):
+    """What such a block held cannot be named, so the notice names the component and no setting."""
+    block = {'token': _SEALED_TOKEN} if listed is None else {'secure': listed, 'token': _SEALED_TOKEN}
+
+    result, config = _converted('tool_notion', {'secureParameters': block})
+
+    assert 'secureParameters' not in config
+    assert [w['message'] for w in _sealed_notices(result)] == [
+        task_convert.SEALED_REMOVED_UNLISTED.format(component='Chunker')
+    ]
+
+
+def test_a_publish_says_the_sealed_notice_in_its_own_words():
+    """The published version is frozen without the settings: its notice says it will ask for them, and what to do."""
+    stored = {'profile': 'cloud', 'cloud': {'host': 'w.example.com', 'secureParameters': _sealed_block('apikey')}}
+
+    result, _ = _converted('weaviate', stored)
+    published = task_convert.published_notices(result)
+
+    sealed = [w for w in published if 'sealed settings from an earlier version' in w['message']]
+    assert sealed == [
+        {'id': 'chunker_1', 'message': task_convert.SEALED_UNPUBLISHED.format(component='Chunker', settings='apikey')}
+    ]
+    assert 'enter them again in the node, or choose a connection that holds them' in sealed[0]['message']
+    # Every other warning is the conversion's own, in its place; the conversion's list is unchanged
+    assert len(published) == len(result.warnings)
+    assert [w for w in published if w not in sealed] == [w for w in result.warnings if w not in _sealed_notices(result)]
+    assert _sealed_notices(result)[0]['message'].endswith('set them in its credentials')
+
+
+@pytest.mark.parametrize('node', ['db_firestore', 'tool_gcs'])
+def test_a_config_whose_only_content_was_a_sealed_auth_type_is_not_refused_as_adc(node):
+    """
+    The block goes, leaving no config: not refused as ADC, and the setting it held is named lost.
+
+    The refuse rule judges an absent authType as ADC only for a config saved
+    before the conversion (an old shape, or one still holding a dropped key);
+    an empty config is neither, so the rule does not refuse it whether or not
+    it is asked. The node no longer reaches ADC at all: it runs on its
+    connection, so the setting lost is entered there.
+    """
+    schema, service = _shipped(node)
+    worker = task_convert._Component('chunker_1', node, schema, service['legacy'])
+    assert worker.refusal({}) is None, 'the rule, asked of the empty config, refuses nothing either'
+
+    result, config = _converted(node, {'secureParameters': _sealed_block('authType')})
+
+    assert result.errors == []
+    assert config == {}
+    assert [w['message'] for w in _sealed_notices(result)] == [
+        task_convert.SEALED_REMOVED.format(component='Chunker', settings='authType')
+    ]
 
 
 def test_an_old_url_set_from_a_variable_keeps_its_key_for_a_run_to_derive():
