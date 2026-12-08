@@ -410,6 +410,16 @@ TEST_CASE("store::validatePipeline::echoesTheConfigUnchanged") {
 // config["type"].asString(), which throws on either - so a pipeline that
 // validate ACCEPTED aborted the process. Read with lookup now, which answers
 // "no string here" instead of throwing.
+//
+// AND SUCH A PIPELINE IS NOW REFUSED, not merely survived. Both forms of
+// validate, and the run path, WRITE this field when it is absent and read it
+// as text thereafter, so a wrong-typed one reached a node's config as a list
+// where a string was meant and every type-safe reader saw an empty type -
+// the same as none, so the node behaved as though the field had never been
+// written. Accepted and then quietly wrong is worse than refused where the
+// person editing it can see why, so the shape gate both forms share refuses
+// it (Rule 6). The assertion that this RETURNS rather than aborting still
+// holds and is still the first thing each section says
 //-----------------------------------------------------------------------------
 TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
     const auto pipelineWith = [](TextView typeJson) {
@@ -421,18 +431,19 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
     };
 
     SECTION("config.type is an array, whole-pipeline form") {
-        // THE ASSERTION IS THAT THIS RETURNS AT ALL. It used to abort the
-        // process here; now the type is simply not a string, so the provider
-        // answers for it and the pipeline is accepted. The reply carries the
-        // type the caller sent, untouched - validate neither reads it as a
-        // string nor rewrites it
+        // THE FIRST ASSERTION IS THAT THIS RETURNS AT ALL: it used to abort
+        // the process here, and no error message is worth anything if the
+        // process is gone. The second is that the pipeline is REFUSED, with
+        // the error reported rather than thrown, and that the message names
+        // the field - "type" alone would leave a person hunting through a
+        // config for which of its keys is meant
         auto answer = validatePipelineOrComponent(
             *json::parseData(pipelineWith(R"(["webhook"])"_tv)));
         REQUIRE_NO_ERROR(answer);
 
-        const auto &type = (*answer)["pipeline"]["components"]
-                                    [json::ArrayIndex(0)]["config"]["type"];
-        REQUIRE(type.isArray());
+        const auto said = reported(*answer);
+        REQUIRE(said.size() == 1);
+        REQUIRE(said[0].contains("'type'"));
     }
 
     SECTION("config.type is an object, whole-pipeline form") {
@@ -440,9 +451,21 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
             *json::parseData(pipelineWith(R"({"name": "webhook"})"_tv)));
         REQUIRE_NO_ERROR(answer);
 
-        const auto &type = (*answer)["pipeline"]["components"]
-                                    [json::ArrayIndex(0)]["config"]["type"];
-        REQUIRE(type.isObject());
+        const auto said = reported(*answer);
+        REQUIRE(said.size() == 1);
+        REQUIRE(said[0].contains("'type'"));
+    }
+
+    SECTION("config.type is an EMPTY string: still accepted") {
+        // The line is drawn at the wrong TYPE, not at an unhelpful value. A
+        // stored "" is a value some pipeline may already carry, and
+        // refusing it would stop a pipeline that loads today over a field
+        // nothing has complained about. Without this section the rule could
+        // be tightened to "non-empty" by anyone reading only the ones above
+        auto answer =
+            validatePipelineOrComponent(*json::parseData(pipelineWith(R"("")"_tv)));
+        REQUIRE_NO_ERROR(answer);
+        REQUIRE(reported(*answer).empty());
     }
 
     SECTION("config.type is an array, single-component form") {

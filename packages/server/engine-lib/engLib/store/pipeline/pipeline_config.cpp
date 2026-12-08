@@ -240,6 +240,10 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
  * 5. If a component has a "config.secureParameters", it must be an object
  *    with a "secure" array and a "token" string. The config object itself
  *    is the root of the stored tree, so the encrypted section lives there.
+ * 6. If a component has a "config.type", it must be a string. Validate and
+ *    the run path both WRITE this field when it is absent (the provider's
+ *    name) and read it as text thereafter, so a stored one of another type
+ *    is refused here rather than carried into every reader of it.
  *
  * @param component a pipeline component configuration JSON object.
  * @return Error
@@ -284,6 +288,28 @@ Error PipelineConfig::validateComponent(const json::Value &component) noexcept {
     // [Rule 5] Check for the "secureParameters" object at the config root
     if (auto ccode = validateSecureParameters(config))
         return APERR(ccode, "Component", id, "config:", ccode.message());
+
+    // [Rule 6] A "type" at the config root must be TEXT.
+    //
+    // Both forms of validate, and the run path, write this field when it is
+    // absent - the provider's name - and every reader of it afterwards
+    // reads it as text. A stored one of another type was carried straight
+    // through instead: it reached a node's config as a list or an object
+    // where a string was meant, and a reader using a type-safe accessor saw
+    // an EMPTY type, which is the same as none and so behaves as though the
+    // field had never been written. That is a pipeline that was accepted
+    // and then quietly does the wrong thing, which is worse than one
+    // refused where the person editing it can see why.
+    //
+    // An EMPTY string is deliberately still accepted. Only a wrong TYPE is
+    // refused here, because a stored "" is a value some pipeline may
+    // already carry, and refusing it would stop a pipeline that loads today
+    // over a field nothing has complained about; the profile rule above
+    // refuses its own empty string because a profile names a block that
+    // must exist, and an empty name cannot
+    if (config.isMember("type") && !config["type"].isString())
+        return APERR(Ec::InvalidParam, "Component", id,
+                     "config 'type' must be a string");
 
     return {};
 }
