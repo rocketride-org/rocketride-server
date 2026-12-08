@@ -1,5 +1,4 @@
-# tool_deepl talks to the DeepL REST API over plain HTTP through the egress
-# proxy: the shared post_with_retry helper (ai.common.utils) sends each call
-# through the httpx client ai.egress builds on the node's connection. Declares
-# the dependency only; uses the httpx already present in the engine. No SDK.
+# tool_deepl talks to the DeepL REST API over plain HTTP: the shared
+# post_with_retry helper (ai.common.utils) sends each call on the node's httpx
+# client. No SDK.
 httpx

@@ -9,7 +9,7 @@ The two Elastic Cloud deployment types reach their cluster on a connection; a se
 services.elasticsearch.json declares an ``elasticsearch`` credential with
 ``when: {"profile": ["cloud-hosted", "cloud-serverless"]}``: in those two
 deployment types the node holds no host, port or key, and ``IGlobal`` builds
-its client from ``self.server.credential()``; a self-managed cluster is
+its client from ``self.server.credentials('elasticsearch')``; a self-managed cluster is
 reached at the node's own host and port with no key, exactly as before, and
 the node asks for no connection. OpenSearch (its own registration) is
 untouched. A pipe saved with an Elastic Cloud type converts: its host, port
@@ -88,9 +88,10 @@ def node():
 def test_the_two_elastic_cloud_types_declare_an_elasticsearch_connection():
     service = _service()
 
-    assert service['credentials'] == {
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
         'type': 'elasticsearch',
         'when': {'profile': ['cloud-hosted', 'cloud-serverless']},
+        'properties': ['elasticsearch.url', 'elasticsearch.apikey'],
     }
     # The node's code decides by the same two
     assert tuple(service['credentials']['when']['profile']) == CONNECTION_PROFILES
@@ -116,7 +117,10 @@ def test_the_elastic_cloud_types_hold_no_host_port_or_key_and_self_managed_keeps
         # Everything else the deployment type configured, it still does
         assert branches[name] == branches['self-managed'][2:]
     definitions = service['propertyDefinitions']
-    assert not [name for name in definitions if 'cloud' in name or name.endswith('apikey')]
+    # The only key defined is the connection's form field, a secret
+    form = set(service['credentials']['properties'])
+    assert not [name for name in definitions if name not in form and ('cloud' in name or name.endswith('apikey'))]
+    assert definitions['elasticsearch.apikey']['secret'] is True
     assert 'ROCKETRIDE_ELASTICSEARCH_APIKEY' not in json.dumps([service['properties'], definitions])
 
 
@@ -420,15 +424,41 @@ def _config(profile, **more):
 def test_an_elastic_cloud_type_opens_its_store_on_the_nodes_connection(monkeypatch, profile):
     glb, Store = _begin(monkeypatch, _config(profile))
 
-    glb.server.credential.assert_called_once_with()
-    Store.assert_called_once_with('elasticsearch', _config(profile), {'bag': 1}, glb.server.credential.return_value)
+    glb.server.credentials.assert_called_once_with('elasticsearch')
+    Store.assert_called_once_with('elasticsearch', _config(profile), {'bag': 1}, glb.server.credentials.return_value)
     assert glb.store is Store.return_value
+
+
+def test_the_cloud_client_is_built_from_the_connections_url_and_key():
+    """The URL is the host it sends to, and the key rides as Elastic Cloud takes it: Authorization ApiKey."""
+    # The driver's own requirement, which the engine installs for a run and a test environment may lack
+    pytest.importorskip('elasticsearch')
+
+    from rocketlib.testing.credentials import Credential
+
+    from nodes.store_elasticsearch.elasticsearch_store import connection_client
+
+    creds = Credential(
+        {
+            'type': 'elasticsearch',
+            'fields': {'url': 'https://my-deployment.es.eu-west-1.aws.found.io:9243/', 'apikey': 'the-key'},
+        }
+    )
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        built = MagicMock(name='Elasticsearch')
+        monkeypatch.setattr('nodes.store_elasticsearch.elasticsearch_store.Elasticsearch', built)
+
+        connection_client(creds)
+
+    host = built.call_args.args[0][0]
+    assert (host['scheme'], host['host'], host['port']) == ('https', 'my-deployment.es.eu-west-1.aws.found.io', 9243)
+    assert built.call_args.kwargs['headers'] == {'authorization': 'ApiKey the-key'}
 
 
 def test_a_self_managed_cluster_asks_for_no_connection(monkeypatch):
     glb, Store = _begin(monkeypatch, _config('self-managed'))
 
-    glb.server.credential.assert_not_called()
+    glb.server.credentials.assert_not_called()
     Store.assert_called_once_with('elasticsearch', _config('self-managed'), {'bag': 1}, None)
 
 
@@ -462,32 +492,8 @@ class _ApiError(Exception):
         return self.meta.status
 
 
-#: The proxy's refusal sentence, as http_relay.refusal writes it.
-REFUSAL = 'the elasticsearch connection does not allow this request'
-
-
-@pytest.mark.parametrize(
-    'error',
-    [
-        _ApiError(403, {'X-RR-Proxy': 'refused'}, {'error': 'not_allowed', 'message': REFUSAL}),
-        # A HEAD's answer has no body: the sentence rides in x-rr-proxy-error
-        _ApiError(403, {'x-rr-proxy': 'refused', 'x-rr-proxy-error': f'not_allowed: {REFUSAL}'}, None),
-    ],
-    ids=['body', 'header'],
-)
-def test_the_proxys_refusal_stops_the_start_in_its_own_words(monkeypatch, error):
-    """A 403 from the cluster would be the server answering; from the proxy it means the call never left."""
-    with pytest.raises(RuntimeError) as raised:
-        _begin(monkeypatch, _config('cloud-hosted'), error)
-
-    assert str(raised.value) == (
-        f"Elasticsearch: the egress proxy refused the request ({REFUSAL}): check the node's Elasticsearch connection"
-    )
-    assert raised.value.__cause__ is error
-
-
 def test_a_clusters_own_403_lets_the_start_go_on(monkeypatch):
-    """A key scoped to an index gets a 403 on the root from the cluster: no proxy header, so it starts."""
+    """A key scoped to an index gets a 403 on the root: the cluster is there, so the start goes on."""
     error = _ApiError(403, {'X-Elastic-Product': 'Elasticsearch'}, {'error': {'type': 'security_exception'}})
 
     glb, Store = _begin(monkeypatch, _config('cloud-serverless'), error)
@@ -511,16 +517,13 @@ def test_an_elastic_cloud_failure_names_the_connection_never_a_host_or_key(monke
 
 
 def test_a_self_managed_failure_still_names_the_host_and_port(monkeypatch):
-    """A self-managed node's own sentences, unchanged; a 403 there is never read as a proxy's."""
+    """A self-managed node's own sentences, unchanged."""
     with pytest.raises(RuntimeError) as raised:
         _begin(monkeypatch, _config('self-managed'), _ConnectionError('Connection refused'))
 
     assert str(raised.value) == (
         "Elasticsearch: could not reach Elasticsearch (unreachable): check the node's Host and Port"
     )
-    error = _ApiError(403, {'x-rr-proxy': 'refused'}, {'message': REFUSAL})
-    glb, Store = _begin(monkeypatch, _config('self-managed'), error)
-    assert glb.store is Store.return_value
 
 
 # =============================================================================
@@ -548,7 +551,8 @@ def test_an_elastic_cloud_index_must_start_with_a_letter_or_digit(warnings, inde
 
     assert warnings == [
         'Index name must start with a lowercase letter or a digit on Elastic Cloud: '
-        'the Elasticsearch connection reaches no hidden or system index'
+        "Elasticsearch refuses a name starting with '_' or '-', and reserves a leading '.' for "
+        'its own hidden and system indices'
     ]
 
 
@@ -558,13 +562,17 @@ def test_a_self_managed_index_may_still_start_with_a_dot(warnings):
     assert warnings == []
 
 
-def test_the_node_source_reads_no_elastic_cloud_key_and_no_environment():
+def test_the_node_reads_its_elastic_cloud_key_from_the_connection_alone():
+    """The cloud key comes from the fetched connection: never from the node's config or the environment."""
     source = '\n'.join(path.read_text(encoding='utf-8') for path in sorted(NODE.glob('*.py')))
 
     for read in (
-        r"""\[\s*['"]apikey['"]\s*\]""",
-        r"""\.get\(\s*['"]apikey['"]""",
+        # the node's own config, which an Elastic Cloud deployment's key never lived in
+        r"""config\s*\[\s*['"]apikey['"]""",
+        r"""config\.get\(\s*['"]apikey['"]""",
         r'api_key\s*=',
         r'os\.environ|getenv|ROCKETRIDE_ELASTICSEARCH',
     ):
         assert not re.search(read, source), read
+    # What it does read it from
+    assert re.search(r"creds\.fields\[['\"]apikey['\"]\]", source)

@@ -22,15 +22,14 @@ LLM connection.
 
 ## As a tool
 
-The functions are registered under the `hydradb` service prefix: for example,
-`hydradb.store_memory`. There is no configurable tool-server-name field.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `graph_hydradb_1.store_memory` for a node with id `graph_hydradb_1`).
 
 | Function | Description |
 | --- | --- |
-| `hydradb.store_memory` | Store text as a memory and return the ingest response. |
-| `hydradb.recall_memory` | Search knowledge and memories by natural-language query and return ranked, graph-enriched results. |
-| `hydradb.query_graph` | Inspect extracted entities and relationship triplets; it is not a free-form graph-query interface. |
-| `hydradb.get_schema` | Return collection IDs and infrastructure-readiness information for the configured database. |
+| `store_memory` | Store text as a memory and return the ingest response. |
+| `recall_memory` | Search knowledge and memories by natural-language query and return ranked, graph-enriched results. |
+| `query_graph` | Inspect extracted entities and relationship triplets; it is not a free-form graph-query interface. |
+| `get_schema` | Return collection IDs and infrastructure-readiness information for the configured database. |
 
 `store_memory` requires a non-empty `text` string and accepts an optional
 object `metadata`; it returns `{status: "ok", result}` when the ingest request
@@ -89,12 +88,10 @@ The node has no API key or API URL field and holds no key. Its service declares
 a `hydradb` credential, so the key is the one held by an **Agent Connections**
 connection of the HydraDB type: add one in Settings > Agent Connections with
 your HydraDB API key, then choose it for the node (for yourself, your team or
-the workspace). The node reaches HydraDB through the egress proxy, which writes
-the connection's key into each request as a Bearer authorization header; the
-node's requests carry none, and its request-error messages never include
-request headers or bodies. A request the proxy refuses fails naming the proxy's
-reason. A pipeline started with no connection chosen for the node is refused
-with `TASK_AUTH_REQUIRED` naming the node.
+the workspace). The node fetches its key when the pipeline starts and sends it
+to HydraDB as a Bearer authorization header; its request-error messages never
+include request headers or bodies. A pipeline started with no connection chosen
+for the node is refused with `TASK_AUTH_REQUIRED` naming the node.
 
 The connection reaches HydraDB's public API, `https://api.hydradb.com`, unless
 its **Custom endpoint** names another, such as a private deployment at

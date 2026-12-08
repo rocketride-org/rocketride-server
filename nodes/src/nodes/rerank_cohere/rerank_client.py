@@ -24,23 +24,17 @@
 """
 Cohere Rerank client wrapper for the RocketRide pipeline.
 
-The client holds no key: it is built on the node's connection at the egress
-proxy (``self.server.credential()`` in the IGlobal), with a placeholder key,
-and sends through an httpx client carrying the proxy's hooks. The proxy
-writes the connection's own key into each request.
+The node's IGlobal fetches its ``cohere`` connection when the pipeline starts
+and hands the key to this client, which talks to Cohere with the Cohere SDK.
 """
 
 from typing import Any, Dict, List
+
+import httpx
 from cohere import ClientV2 as CohereClient
 from cohere.errors import BadRequestError, UnauthorizedError, TooManyRequestsError, InternalServerError
 
-from ai.egress.client import PLACEHOLDER_KEY, Credential
-from ai.egress.sdk import sdk_http_client
-
-#: The timeout, in seconds, the SDK sends with each request: Cohere's own
-#: default when it builds its own httpx client. Given one, the SDK takes that
-#: client's read timeout instead (httpx's 5 s for the proxy's clients), so
-#: the node passes the SDK's own default explicitly.
+#: The timeout, in seconds, of each request: Cohere's own default.
 REQUEST_TIMEOUT = 300.0
 
 
@@ -118,9 +112,9 @@ class RerankClient:
 
     _client: CohereClient
 
-    def __init__(self, logicalType: str, bag: Dict[str, Any], credential: Credential):
+    def __init__(self, logicalType: str, bag: Dict[str, Any], apikey: str):
         """
-        Initialize the Cohere rerank client on the node's connection.
+        Initialize the Cohere rerank client from the connection's key.
 
         The model, the result count and the score threshold are each call's:
         ``rerank`` and ``rerank_with_threshold`` take them, so one client (one
@@ -129,21 +123,16 @@ class RerankClient:
         Args:
             logicalType: The logical type of the node.
             bag: Shared bag for cross-node communication.
-            credential: The node's connection at the egress proxy; its ``url``
-                is Cohere's API base there.
+            apikey: The key of the node's Cohere connection, fetched by the IGlobal.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         self._logicalType = logicalType
 
-        # The SDK is aimed at the connection's URL with a placeholder key and
-        # sends through the proxy's hooks. The node calls the SDK synchronously
-        # only, so it builds the sync client alone
-        self._http_client = sdk_http_client(credential)
-        self._client = CohereClient(
-            api_key=PLACEHOLDER_KEY,
-            base_url=credential.url,
-            httpx_client=self._http_client,
-            timeout=REQUEST_TIMEOUT,
-        )
+        # The node calls the SDK synchronously only, so it builds the sync client alone
+        self._http_client = httpx.Client(trust_env=False, cookies=no_cookies(), timeout=REQUEST_TIMEOUT)
+        self._client = CohereClient(api_key=apikey, base_url='https://api.cohere.com', httpx_client=self._http_client)
 
     def close(self) -> None:
         """Close the httpx client the SDK sends through."""

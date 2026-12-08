@@ -12,8 +12,7 @@ paid for the full prompt again: 0 cached tokens on every run.
 
 These tests run the real node driver and the real langchain-anthropic client against
 a local HTTP server that records the request body, so they check what goes on the
-wire. The server stands at the node's connection URL at the egress proxy. No key or
-network is used.
+wire. No key or network is used.
 """
 
 from __future__ import annotations
@@ -32,8 +31,6 @@ import rocketlib  # noqa: E402
 from rocketlib.config import resolveConfig  # noqa: E402
 from ai.common.schema import Question  # noqa: E402
 
-from test._egress import egress_credential  # noqa: E402
-
 _MOD_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'nodes', 'llm_anthropic', 'anthropic.py'
 )
@@ -41,8 +38,8 @@ _MOD_PATH = os.path.join(
 
 class _Recorder(BaseHTTPRequestHandler):
     bodies: list = []
-    # The node's connection URL at the stand-in proxy, set by the fixture
-    url: str = ''
+    #: The local server's URL, which the chat is aimed at in place of the Anthropic API
+    url: str = 'http://127.0.0.1:9'
 
     def log_message(self, *args):
         pass
@@ -69,12 +66,12 @@ class _Recorder(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def server():
+def server(monkeypatch):
     _Recorder.bodies = []
     httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Recorder)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
-    _Recorder.url = f'http://127.0.0.1:{httpd.server_address[1]}/h/anthropic'
+    monkeypatch.setattr(_Recorder, 'url', f'http://127.0.0.1:{httpd.server_address[1]}')
     yield _Recorder.bodies
     httpd.shutdown()
     httpd.server_close()
@@ -91,7 +88,9 @@ def _chat(monkeypatch):
     spec = importlib.util.spec_from_file_location('_llm_anthropic_cache_test', _MOD_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.Chat('llm_anthropic', resolveConfig(schema, config), {}, egress_credential(_Recorder.url))
+    # The chat names the Anthropic API itself (the environment cannot move it): aimed at the local server here
+    monkeypatch.setattr(module, 'ANTHROPIC_API', _Recorder.url)
+    return module.Chat('llm_anthropic', resolveConfig(schema, config), {}, 'sk-ant-test')
 
 
 def _ask(chat, question, **callbacks):

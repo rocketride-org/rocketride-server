@@ -277,6 +277,9 @@ MISSING = [
         'reason': 'needs additional access',
         'scopes': ['docs'],
         'credentialId': 'row-1',
+        # The node's own sentence, carried through as the server sent it
+        'text': '"qdrant_2" (qdrant: your Qdrant connection chosen for it does not list collection docs; add it to it, '
+        'or choose another connection)',
     },
 ]
 

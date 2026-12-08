@@ -88,7 +88,6 @@ def _server(*controls) -> TaskServer:
     server._deployment_revoked = {}
     server._engine_ids = itertools.count(1)
     server._node_id = 1
-    server._launched = {}
     server._engine_restarts = {}
     server._restart_tasks = set()
     server._release_tasks = set()

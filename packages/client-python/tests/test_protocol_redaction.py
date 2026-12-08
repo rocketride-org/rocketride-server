@@ -1,0 +1,153 @@
+"""
+Protocol tracing never prints a credential.get reply's body.
+
+The DebugProtocol level prints whole DAP frames. These run the real transports' send and receive paths with tracing
+on (a bound ``on_debug_protocol``) and check what was printed.
+"""
+
+import asyncio
+import json
+
+from rocketride.core.redaction import WITHHELD, loggable, traced
+from rocketride.core.transport_websocket import TransportWebSocket
+
+SECRET = 'connection-SECRET-value-0123'
+
+#: A node's fetch, as the engine sends it
+FETCH = {
+    'type': 'request',
+    'command': 'credential.get',
+    'arguments': {'correlationId': 'cid-1', 'node': 'n', 'type': 'qdrant'},
+}
+
+#: The server's answer to it
+REPLY = {
+    'type': 'response',
+    'command': 'credential.get',
+    'success': True,
+    'body': {'type': 'qdrant', 'fields': {'apikey': SECRET}},
+}
+
+
+def test_loggable_withholds_a_credential_replys_body_and_never_changes_the_frame():
+    assert loggable(REPLY)['body'] == WITHHELD
+    assert loggable(FETCH) == FETCH
+    assert REPLY['body']['fields']['apikey'] == SECRET
+
+
+def test_a_credential_reply_nested_in_another_frame_is_withheld_and_the_frame_unchanged():
+    event = {'type': 'event', 'body': {'frame': REPLY, 'quoted': json.dumps(REPLY), 'list': [REPLY]}}
+
+    printed = loggable(event)
+
+    assert SECRET not in str(printed)
+    assert printed['body']['frame']['body'] == WITHHELD
+    assert event['body']['frame']['body']['fields']['apikey'] == SECRET
+
+
+def test_another_responses_body_is_printed_as_it_is():
+    other = {'type': 'response', 'command': 'apaext_process', 'body': {'pipeId': 3}}
+    assert loggable(other) == other
+
+
+def test_a_credential_reply_as_text_is_withheld_whole():
+    assert SECRET not in loggable(json.dumps(REPLY))
+    assert SECRET not in loggable(repr(REPLY))
+    assert loggable(json.dumps(FETCH)) == json.dumps(FETCH)
+
+
+class _Socket:
+    """A client socket that records what is sent."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, data):
+        self.sent.append(data)
+
+
+def _traced():
+    """A websocket transport with protocol tracing on: what it prints is collected."""
+    printed = []
+    transport = TransportWebSocket('ws://localhost:1')
+    transport.bind(on_debug_protocol=printed.append)
+    transport._websocket = _Socket()
+    transport._connected = True
+    return transport, printed
+
+
+def test_sending_with_tracing_on_prints_no_credential_fields():
+    transport, printed = _traced()
+
+    for frame in (FETCH, REPLY):
+        asyncio.run(transport.send(frame))
+
+    assert printed, 'tracing printed nothing'
+    assert SECRET not in '\n'.join(printed)
+    # What went on the wire is the frame itself
+    assert any(SECRET in str(sent) for sent in transport._websocket.sent)
+
+
+def test_receiving_with_tracing_on_prints_no_credential_fields():
+    transport, printed = _traced()
+
+    for frame in (FETCH, REPLY):
+        asyncio.run(transport._transport_receive(frame))
+
+    assert printed, 'tracing printed nothing'
+    assert SECRET not in '\n'.join(printed)
+
+
+def test_a_frame_that_cannot_be_redacted_is_withheld_whole_never_raised(monkeypatch):
+    from rocketride.core import redaction
+
+    def broken(message):
+        raise RuntimeError('redaction failed')
+
+    monkeypatch.setattr(redaction, 'loggable', broken)
+
+    assert redaction.traced('SEND', REPLY) == f'SEND: {WITHHELD} (the frame could not be redacted)'
+
+
+def test_with_tracing_off_no_trace_line_is_built(monkeypatch):
+    """A receive and a send build their trace line only while the trace is on."""
+    from rocketride.core import transport as base
+    from rocketride.core import transport_websocket
+
+    def must_not_run(prefix, message):
+        raise AssertionError('a trace line was built with tracing off')
+
+    monkeypatch.setattr(base, 'traced', must_not_run)
+    monkeypatch.setattr(transport_websocket, 'traced', must_not_run)
+    transport = TransportWebSocket('ws://localhost:1')
+    received = []
+
+    async def on_receive(message):
+        received.append(message)
+
+    transport.bind(on_receive=on_receive)
+    transport._websocket = _Socket()
+    transport._connected = True
+
+    asyncio.run(transport._transport_receive(REPLY))
+    asyncio.run(transport.send(FETCH))
+
+    assert received == [REPLY] and transport._websocket.sent
+
+
+def test_a_late_response_is_logged_redacted():
+    """A debug line that prints a whole frame goes through traced (a late reply after a timed-out request)."""
+    from rocketride.core.dap_client import DAPClient
+
+    client = DAPClient(module='DATA', transport=TransportWebSocket('ws://localhost:1'))
+    lines = []
+    client._call_debug_message = lines.append
+    done = asyncio.new_event_loop().create_future()
+    done.set_result({'answered': True})
+    client._pending_requests[7] = done
+
+    asyncio.run(client.on_receive({**REPLY, 'request_seq': 7}))
+    asyncio.run(client.on_receive({'type': 'surprise', 'body': 'text'}))
+
+    assert len(lines) == 2 and SECRET not in '\n'.join(lines) and 'text' in lines[1]
+    assert traced('RECV', REPLY) == f'RECV: {loggable(REPLY)}'

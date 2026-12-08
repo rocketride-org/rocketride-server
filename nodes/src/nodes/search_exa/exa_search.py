@@ -15,13 +15,15 @@ import httpx
 
 from ai.common.chat import ChatBase
 from ai.common.schema import Answer, Question
-from ai.egress.client import Credential, http_client, proxy_refusal
 
 
-#: The search endpoint under the connection's URL (the exa type has no clientBase).
+#: Exa's API.
+_EXA_API_URL = 'https://api.exa.ai'
+
+#: The search endpoint under Exa's API.
 _EXA_SEARCH_PATH = '/search'
 
-#: Each search request's timeout, in seconds: the node's own, as before the proxy.
+#: Each search request's timeout, in seconds.
 _HTTP_TIMEOUT_SEC = 30
 
 _URL_FIELDS = {'url', 'image', 'favicon'}
@@ -53,13 +55,9 @@ def _get_question_texts(question: Question) -> List[str]:
 
 
 class ExaSearch(ChatBase):
-    """Search backend that sends a single user query to Exa and returns raw JSON.
+    """Search backend that sends a single user query to Exa and returns raw JSON."""
 
-    It holds no key: its client is aimed at the node's connection at the
-    egress proxy, which writes the connection's key into each request.
-    """
-
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], credential: Credential):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], apikey: str):
         """
         Initialize the ExaSearch node.
 
@@ -69,13 +67,17 @@ class ExaSearch(ChatBase):
                 numResults, includeHighlights, highlightChars) are each call's:
                 ``chat`` takes them.
             bag: The endpoint bag (read-only; the backend lives on the IGlobal).
-            credential: The node's connection at the proxy (``self.server.credential()``).
+            apikey: The key of the node's Exa connection, fetched by the IGlobal.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         super().__init__(provider, config, bag)
 
-        # The client's base URL is Exa's API at the proxy, and its hook adds
-        # the label and the engine's token to each request
-        self._client = http_client(credential)
+        # The client's base URL is Exa's API, and every request carries the key
+        self._client = httpx.Client(
+            trust_env=False, cookies=no_cookies(), base_url=_EXA_API_URL, headers={'x-api-key': apikey}
+        )
 
     def close(self) -> None:
         """Close the HTTP client."""
@@ -114,8 +116,6 @@ class ExaSearch(ChatBase):
                 }
             }
 
-        # No key goes with the request: the proxy writes the connection's
-        # into the x-api-key header
         try:
             response = self._client.post(_EXA_SEARCH_PATH, json=payload, timeout=_HTTP_TIMEOUT_SEC)
         except httpx.TimeoutException as e:
@@ -200,12 +200,7 @@ class ExaSearch(ChatBase):
         return raw_url
 
     def _map_error(self, response: httpx.Response) -> Exception:
-        """The failure a response that is not a 2xx raises: the egress proxy's refusal with its reason, 401 and 429 by name, any other with its status."""
-        # The proxy's own refusal (its 401 included: a bad engine token, never Exa's
-        # verdict on the key) names why, in the proxy's words (R344 L2)
-        refused = proxy_refusal(response)
-        if refused:
-            return RuntimeError(f'Exa request refused by the egress proxy: {refused}')
+        """The failure a response that is not a 2xx raises: 401 and 429 by name, any other with its status."""
         try:
             payload = response.json()
         except ValueError:

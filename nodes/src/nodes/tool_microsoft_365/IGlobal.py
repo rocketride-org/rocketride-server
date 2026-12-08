@@ -35,10 +35,8 @@ credential object rather than a service handle. Service-specific post-build
 state hooks in via :meth:`_after_begin`.
 
 The credential (``authType`` and its branch) is the control's. The app
-(``service``) mode holds none: it runs on the node's Microsoft 365 users
-connection (``self.server.credential()``, the services' ``credentials``
-block with ``when`` on ``authType``), where the egress proxy holds the app's
-tenant, client and secret and the users it may act as. The ``user`` mode
+(``service``) mode fetches the app's tenant, client and secret from the node's
+Microsoft 365 users connection when the pipeline starts. The ``user`` mode
 signs in as before and asks for no connection. The access
 tier and the gate flags are per-call parameters: Graph never binds the tier
 into a token, so one auth serves every tier and each call resolves and
@@ -52,7 +50,7 @@ from typing import Any, Mapping
 
 from rocketlib import IGlobalBase
 
-from .graph_client import GraphService, build_auth, connection_auth
+from .graph_client import GraphService, acting_user, build_auth
 
 
 class MicrosoftToolGlobalBase(IGlobalBase):
@@ -89,8 +87,28 @@ class MicrosoftToolGlobalBase(IGlobalBase):
         if cfg['authType'] == 'user':
             self.auth = build_auth(self.SERVICE, cfg['authType'], cfg)
         else:
-            # The app mode's connection: the proxy holds the app and writes its token
-            self.auth = connection_auth(self.SERVICE, self.server.credential())
+            # The app mode: the tenant, client and secret are its Microsoft 365 users connection's
+            # deferred: an engine-path import
+            from ai.common.scopes import scopes_admit
+
+            creds = self.server.credentials('microsoft_users')
+            # The connection lists the users the app may act as: the node's acting user must be one.
+            # Read by the one rule every type's list is read by, so a list of "*" or "*@example.com"
+            # admits as the server would admit it.
+            #
+            # The name CHECKED here is the name the Graph path is built from (acting_user: the same
+            # stripping, the same refusals), so a name can never be admitted in one form and sent in
+            # another. Without that, a list of "*@example.com" would admit
+            # "victim@example-other.com#@example.com" and the path, cut at the "#", would reach a
+            # user the list does not cover. A name the node does not give is refused here too.
+            upn = acting_user(cfg)
+            if not upn or not scopes_admit(creds.fields.get('scopes') or (), upn):
+                raise ValueError("The Microsoft 365 users connection does not list this node's acting user")
+            # The connection's fields alone: unpacking the config would read every one of its keys,
+            # and the engine's view of it refuses a per-call parameter ("access") to an IGlobal.
+            # The app branch of build_auth reads the tenant, the client and its secret, which are
+            # all the connection's; the acting user is checked above and is not part of the auth.
+            self.auth = build_auth(self.SERVICE, cfg['authType'], creds.fields)
         self._after_begin(cfg)
 
     def endGlobal(self) -> None:

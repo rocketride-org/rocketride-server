@@ -29,9 +29,7 @@
 	// Required:
 	//		Class type of the node - what it does
 	//
-	"classType": [
-		"source"
-	],
+	"classType": ["source"],
 	//
 	// Required for a source:
 	//		How work reaches this source: "request" (every unit of work
@@ -45,20 +43,13 @@
 	//		Capabilities are flags that change the behavior of the underlying
 	//		engine
 	//
-	"capabilities": [
-		"internal",
-		"network"
-	],
+	"capabilities": ["internal", "network"],
 	//
 	// Optional:
 	//		Supported actions - if not specified, no actions are supported
 	//		engine
 	//
-	"actions": [
-		"export",
-		"delete",
-		"download"
-	],
+	"actions": ["export", "delete", "download"],
 	//
 	// Required:
 	//		The prefix map when added/removed when convertting URLs <=> paths
@@ -68,13 +59,7 @@
 	// Optional:
 	//		Description to of this driver
 	//
-	"description": [
-		"A source component that reads data from Amazon S3 buckets. It enables ",
-		"ingestion of files and documents stored in S3 for further processing within ",
-		"the pipeline, through an S3 connection in Settings > Agent Connections. The ",
-		"component supports secure and scalable access to cloud-hosted data across ",
-		"various formats."
-	],
+	"description": ["A source component that reads data from Amazon S3 buckets. It enables ", "ingestion of files and documents stored in S3 for further processing within ", "the pipeline, through an S3 connection in Settings > Agent Connections. The ", "component supports secure and scalable access to cloud-hosted data across ", "various formats."],
 	//
 	// Optional:
 	//	  The icon is the icon to display in the UI for this node
@@ -91,9 +76,7 @@
 	//		and what it produces
 	//
 	"lanes": {
-		"_source": [
-			"tags"
-		]
+		"_source": ["tags"]
 	},
 	"input": [
 		{
@@ -114,6 +97,58 @@
 	//		scope, which the connection must grant.
 	//
 	"propertyDefinitions": {
+		"s3.endpoint": {
+			"type": "string",
+			"title": "Endpoint",
+			"description": "Where the store's S3 API answers: https://s3.<region>.amazonaws.com on AWS (the region your buckets are in, such as https://s3.us-east-1.amazonaws.com), or an S3-compatible store's URL, such as http://127.0.0.1:9000 for MinIO. The service's root only: not a bucket's own host, and no path after it, or the buckets listed would be read as key prefixes.",
+			"format": "url",
+			"required": true
+		},
+		"s3.region": {
+			"type": "string",
+			"title": "Region",
+			"description": "The region requests are signed for: the buckets' own region on AWS; most S3-compatible stores take us-east-1.",
+			"default": "us-east-1",
+			"required": true
+		},
+		"s3.accessKeyId": {
+			"type": "string",
+			"title": "Access key ID",
+			"description": "The access key's ID.",
+			"required": true
+		},
+		"s3.secretAccessKey": {
+			"type": "string",
+			"title": "Secret access key",
+			"description": "The access key's secret. It signs each request and is never sent.",
+			"secret": true,
+			"required": true
+		},
+		"s3.sessionToken": {
+			"type": "string",
+			"title": "Session token",
+			"description": "For temporary credentials from AWS STS only: the session token issued with them.",
+			"secret": true
+		},
+		"s3.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the store's own certificate, for a store behind a private CA (MinIO, Ceph, an internal gateway). It is trusted beside the usual trusted roots, never instead of them. At most 64 KB.",
+			"format": "textarea"
+		},
+		"s3.verifyCertificate": {
+			"type": "boolean",
+			"title": "Verify the store's certificate",
+			"description": "Leave on. Turned off, nothing checks who answers at the endpoint: anyone between the server and the store can pose as it and read and change the data both ways. The key itself is never sent (each request is signed), but the data is. Only for a self-signed store whose CA you cannot give above.",
+			"default": true
+		},
+		"s3.scopes": {
+			"type": "array",
+			"title": "Buckets",
+			"description": "The buckets this connection may reach. With none listed it reaches none. A name may be a pattern: * for any run of characters, ? for one, [abc] or [a-z] for one of those, [!x] for one that is not; * alone is every bucket in the account.",
+			"item": { "name": "bucket", "type": "string", "title": "Bucket" },
+			"default": []
+		},
 		"objstore.buckets": {
 			"type": "array",
 			"title": "Buckets",
@@ -152,17 +187,14 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches the store with: an Agent
-	//		Connections connection of the shared "s3" type
-	//		(core/services.credentials.json), which holds the store's endpoint
-	//		(https://s3.<region>.amazonaws.com on AWS), its region, its
-	//		access key and the buckets it may reach. Every request goes
-	//		through the egress proxy, which signs it with the key; the node
-	//		holds none. The buckets are the node's scope: configuration, and
-	//		the connection must list each one.
+	//     The fields of this node's own s3 connection, defined above;
+	//     beginGlobal reads them with self.server.credentials('s3')
 	//
 	"credentials": {
 		"type": "s3",
+		"label": "S3",
+		"description": "Amazon S3 or an S3-compatible store (MinIO ...): its endpoint, region and access key, and the buckets the connection may reach. Each request is signed with the key (AWS Signature Version 4); the key itself is never sent.",
+		"properties": ["s3.endpoint", "s3.region", "s3.accessKeyId", "s3.secretAccessKey", "s3.sessionToken", "s3.caCertificate", "s3.verifyCertificate", "s3.scopes"],
 		"scopes": [{ "field": "buckets" }]
 	},
 	"legacy": {

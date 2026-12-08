@@ -32,6 +32,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _NODES_SRC = _REPO_ROOT / 'nodes' / 'src' / 'nodes'
 _FILE_UTILS = _REPO_ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'file_utils.py'
 _TOOL_ARGS = _REPO_ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'tool_args.py'
+_NO_ENV_HTTP = _REPO_ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'no_env_http.py'
 _TOOL_ARG_HELPERS = (
     'normalize_tool_input',
     'require_str',
@@ -181,6 +182,14 @@ def _load_real_tool_args():
     return module
 
 
+def _load_real_no_env_http():
+    """Load the engine's HTTP helpers from source; the file imports nothing of the engine's."""
+    spec = importlib.util.spec_from_file_location('_tool_github_test_no_env_http', _NO_ENV_HTTP)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def install_stubs(node_config: dict | None = None) -> None:
     """Bind ``node_config`` (flat leaves) as the stored config and stub the node's engine-only deps.
 
@@ -250,6 +259,10 @@ def install_stubs(node_config: dict | None = None) -> None:
     for name in _TOOL_ARG_HELPERS:
         setattr(mod_ai_common_utils, name, getattr(tool_args, name))
     mod_ai_common_utils.decode_data_url = decode_data_url
+    # The REAL session helper, loaded from its own file like the validators above: a stand-in
+    # returning a plain session would read the environment and carry a cookie through a redirect,
+    # which is what the node moved off, so the tests of that would pass on the old behaviour
+    mod_ai_common_utils.no_cookie_session = _load_real_no_env_http().no_cookie_session
     sys.modules['ai.common.utils'] = mod_ai_common_utils
 
 

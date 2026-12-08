@@ -24,13 +24,12 @@
 """
 Network-free unit tests for the db_hydradb node (stub-import pattern).
 
-Stubs rocketlib's logging and tool decorator, ai.common.utils.post_with_retry,
-the egress client (``ai.egress.client``) and requests, then loads the node
-package via spec_from_file_location so relative imports resolve. The global
-keeps the REAL IGlobalBase so its config resolves through the real resolver
-against the engine's schema. Asserts request building (path / client / body),
-response parsing, and error paths. What reaches the wire through the real
-helpers and the real egress client is ``graph_hydradb/test_graph_hydradb_egress.py``'s.
+Stubs rocketlib's logging and tool decorator, ai.common.utils.post_with_retry
+and requests, then loads the node package via spec_from_file_location so
+relative imports resolve. The global keeps the REAL IGlobalBase so its config
+resolves through the real resolver against the engine's schema; its httpx
+client is a stand-in that records how the IGlobal built it. Asserts request
+building (path / client / body), response parsing, and error paths.
 """
 
 import importlib.util
@@ -38,6 +37,7 @@ import json
 import os
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -95,10 +95,10 @@ _WARNINGS = []
 
 
 class _Http:
-    """Stand-in for the httpx client ``ai.egress.client.http_client`` builds on a connection."""
+    """Stand-in for the httpx client the IGlobal builds on its connection: what it was built with."""
 
-    def __init__(self, credential=None):
-        self.credential = credential
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
         self.closed = False
 
     def close(self):
@@ -108,8 +108,8 @@ class _Http:
 #: The client every test's HydraDBClient sends through.
 _HTTP = _Http()
 
-#: What ``self.server.credential()`` hands the node: the connection at the proxy (a stand-in).
-_CREDENTIAL = SimpleNamespace(url='http://127.0.0.1:7480/h/hydradb', key='label')
+#: The fields of the node's ``hydradb`` connection, as ``self.server.credentials('hydradb')`` hands them.
+_FIELDS = {'apikey': 'hydra-test-key'}  # gitleaks:allow
 
 
 class _StubInstanceBase:
@@ -149,21 +149,21 @@ def _install_stubs():
 
     ai_common_utils.post_with_retry = _stub_post_with_retry
     ai_common_utils.get_with_retry = _stub_get
-
-    ai_egress = types.ModuleType('ai.egress')
-    ai_egress_client = types.ModuleType('ai.egress.client')
-    ai_egress_client.http_client = lambda credential, **_kw: _Http(credential)
-    ai_egress_client.proxy_refusal = lambda _response: None
+    # The node's client keeps no cookies through the engine's own helper: the REAL one, loaded from
+    # its file (it imports nothing of the engine's), so the test cannot pass on a policy it invented
+    no_env_http_path = (
+        Path(__file__).parents[2] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'no_env_http.py'
+    )
+    spec = importlib.util.spec_from_file_location('_hydradb_test_no_env_http', str(no_env_http_path))
+    no_env_http = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(no_env_http)
+    ai_common_utils.no_cookies = no_env_http.no_cookies
 
     ai.common = ai_common
     ai_common.utils = ai_common_utils
-    ai.egress = ai_egress
-    ai_egress.client = ai_egress_client
     sys.modules['ai'] = ai
     sys.modules['ai.common'] = ai_common
     sys.modules['ai.common.utils'] = ai_common_utils
-    sys.modules['ai.egress'] = ai_egress
-    sys.modules['ai.egress.client'] = ai_egress_client
 
 
 def _load_package():
@@ -206,8 +206,6 @@ def node():
         'ai',
         'ai.common',
         'ai.common.utils',
-        'ai.egress',
-        'ai.egress.client',
         'requests',
     ]
     _saved = {name: sys.modules.get(name) for name in _managed}
@@ -243,10 +241,10 @@ def test_store_memory_builds_ingest_request(node):
 
     assert out == {'ingested': 1}
     call = _POST.calls[-1]
-    # A path under the connection's URL at the proxy, sent through the connection's client
+    # A path under the connection's URL, sent through the connection's client
     assert call['url'] == '/context/ingest' and call['client'] is _HTTP
     # Ingest is multipart/form-data: no JSON body, and no headers at all: no key
-    # (the proxy writes it) and no Content-Type (httpx sets the multipart boundary itself).
+    # (the client carries it) and no Content-Type (httpx sets the multipart boundary itself).
     assert call['json'] is None
     assert call['headers'] is None
     form = {k: value for k, (_filename, value) in call['files'].items()}
@@ -265,7 +263,7 @@ def test_query_builds_unified_request(node):
 
     call = _POST.calls[-1]
     assert call['url'] == '/query' and call['client'] is _HTTP
-    # JSON, and no key: the proxy writes the connection's
+    # JSON, and no key: the client carries the connection's
     assert call['headers'] == {'Content-Type': 'application/json'}
     body = call['json']
     assert body['database'] == 'acme'
@@ -332,7 +330,12 @@ def test_recall_memory_requires_query(node):
 def _iglobal(node, monkeypatch, conn_config):
     """A control's IGlobal on ``conn_config``, whose ``self.server`` hands it the stand-in connection."""
     # ``server`` is a property of the engine's base class: the node's own class shadows it
-    monkeypatch.setattr(node.iglobal_mod.IGlobal, 'server', SimpleNamespace(credential=lambda: _CREDENTIAL))
+    server = SimpleNamespace(
+        credentials=lambda type: SimpleNamespace(fields=dict(_FIELDS)) if type == 'hydradb' else None
+    )
+    monkeypatch.setattr(node.iglobal_mod.IGlobal, 'server', server)
+    # The node's own httpx client: a stand-in recording how it was built
+    monkeypatch.setattr(node.iglobal_mod, 'httpx', SimpleNamespace(Client=_Http))
     g = node.iglobal_mod.IGlobal()
     g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig=conn_config)
     return g
@@ -358,8 +361,9 @@ def test_iglobal_builds_the_client_on_the_connection_and_endglobal_closes_it(nod
     g = _iglobal(node, monkeypatch, {'database': ' acme '})
     g.beginGlobal()
 
-    # One client per control, on the connection the server resolved; the database trimmed
-    assert g._http_client.credential is _CREDENTIAL
+    # One client per control, on HydraDB's public API with the connection's key; the database trimmed
+    assert g._http_client.kwargs['base_url'] == 'https://api.hydradb.com'
+    assert g._http_client.kwargs['headers'] == {'Authorization': f'Bearer {_FIELDS["apikey"]}'}
     assert g.client.http is g._http_client and g.client.database == 'acme' == g.database
     assert not hasattr(g.client, 'api_key') and not hasattr(g.client, 'base_url')
     assert _WARNINGS == []
@@ -379,7 +383,7 @@ def test_iglobal_reads_no_legacy_endpoint_variable(node, monkeypatch, value):
     monkeypatch.setenv('HYDRA_DB_BASE_URL', value)
     g = _iglobal(node, monkeypatch, {'database': 'acme'})
     g.beginGlobal()
-    assert g._http_client.credential is _CREDENTIAL and g.client.http is g._http_client
+    assert g._http_client.kwargs['base_url'] == 'https://api.hydradb.com' and g.client.http is g._http_client
     assert _WARNINGS == []
 
 

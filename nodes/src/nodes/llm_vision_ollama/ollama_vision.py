@@ -21,12 +21,30 @@
 # SOFTWARE.
 # =============================================================================
 
+import ssl
 import time
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Dict
+
+import httpx
 from langchain_openai import ChatOpenAI
+from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 from ai.common.schema import Answer, Question
-from ai.common.chat import ChatBase
+from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from rocketlib import warning
+
+#: Seconds the chat waits for one attempt before it gives up on it. The wait
+#: ends, not the attempt: its request keeps running on its thread, and the
+#: OpenAI SDK may retry it. The HTTP client's read, write and pool timeouts
+#: are the same number, but they bound each network operation, not a request.
+HARD_TIMEOUT = 30
+
+#: Seconds to wait for a connection to the Ollama server, as the OpenAI SDK's default.
+CONNECT_TIMEOUT = 5.0
+
+#: The client's timeouts: the SDK's connect timeout, the attempt's for the rest.
+REQUEST_TIMEOUT = httpx.Timeout(HARD_TIMEOUT, connect=CONNECT_TIMEOUT)
 
 
 class Chat(ChatBase):
@@ -35,7 +53,8 @@ class Chat(ChatBase):
 
     The model and its output limit are the call's (``self.call``, which
     ``ChatBase.calling`` publishes for the request): one chat serves every
-    call of its control, and each request builds its client on the call's model.
+    call of its control, and each request binds the call's model onto the
+    chat's one ``ChatOpenAI`` and its one HTTP client, closed by ``close()``.
     """
 
     _llm: ChatOpenAI
@@ -55,6 +74,51 @@ class Chat(ChatBase):
         if not serverbase.rstrip('/').endswith('/v1'):
             serverbase = serverbase.rstrip('/') + '/v1'
         self._serverbase = serverbase
+
+        # The chat's own HTTP client, closed by close(): one connection pool for every
+        # attempt of every call. It reads nothing from the environment (no proxy, no
+        # .netrc), trusts the system's store (an Ollama server is the user's own, often
+        # behind their own CA), and keeps no cookie from one request for the next. It
+        # gives a connection 5 seconds and each read or write HARD_TIMEOUT seconds.
+        self._http_client = DefaultHttpxClient(
+            trust_env=False,
+            verify=ssl.create_default_context(),
+            cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
+            timeout=REQUEST_TIMEOUT,
+        )
+        # The async client the SDK takes for async calls, built the same way and closed with it
+        self._http_async_client = DefaultAsyncHttpxClient(
+            trust_env=False,
+            verify=ssl.create_default_context(),
+            cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
+            timeout=REQUEST_TIMEOUT,
+        )
+
+        # One llm for every call: each request binds its model and max_tokens. The
+        # timeout is given here as well, since LangChain would otherwise pass none
+        # to the SDK and the SDK would then ignore the client's. A failed build
+        # closes the clients: the engine calls no endGlobal after a failed start.
+        try:
+            self._llm = ChatOpenAI(
+                model=UNBOUND_MODEL,
+                base_url=self._serverbase,
+                api_key='ollama',
+                temperature=0,
+                timeout=REQUEST_TIMEOUT,
+                http_client=self._http_client,
+                http_async_client=self._http_async_client,
+                openai_proxy=None,
+            )
+            # No organization, project or extra header from the engine's environment rides on the key
+            openai_ignores_the_environment(self._llm)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        """Close the chat's own HTTP clients, and nothing another chat shares."""
+        self._http_client.close()
+        close_async_client(self._http_async_client)
 
     def _format_user_error(self, error_msg: str) -> str:
         """Convert API error messages to user-friendly format."""
@@ -121,29 +185,20 @@ class Chat(ChatBase):
             )
         )
 
-        # The call's model and output limit: each attempt builds its client from them
-        call = self.call
+        # The call's model and output limit, bound here on the caller's thread (the
+        # call is read from it) onto the chat's one llm: a binding, no new client
+        llm = self.bound_llm()
 
         # Retry loop with exponential backoff
         max_retries = 1
         base_delay = 1.0
         last_error = None
-        hard_timeout = 30
+        hard_timeout = HARD_TIMEOUT
 
         for attempt in range(max_retries + 1):
             try:
                 result = [None]
                 exc = [None]
-
-                # Fresh client per attempt — avoids exhausting the shared HTTP connection pool
-                # when daemon threads from prior timed-out attempts are still holding connections
-                llm = ChatOpenAI(
-                    model=call.model,
-                    base_url=self._serverbase,
-                    api_key='ollama',
-                    temperature=0,
-                    max_tokens=call.output_tokens,
-                )
 
                 def _invoke():
                     try:

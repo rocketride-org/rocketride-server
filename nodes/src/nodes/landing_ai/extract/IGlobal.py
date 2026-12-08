@@ -21,21 +21,17 @@
 # SOFTWARE.
 # =============================================================================
 
+import httpx
 from rocketlib import IGlobalBase, debug
 
-from ai.egress.sdk import sdk_http_client
-
-from ..landing_ai_base import ensure_dependencies
+from ..landing_ai_base import api_base, ensure_dependencies
 
 
 class IGlobal(IGlobalBase):
     """
     Global configuration for the Landing.ai Extract node.
 
-    The node holds no key: its service declares a ``landing_ai`` credential,
-    so the server resolves the connection the caller's levels chose, and the
-    extractor's ADE clients reach Landing.ai (the connection's region) through
-    the egress proxy, which writes the connection's key into each request.
+    The node fetches its key when the pipeline starts.
     """
 
     def __init__(self):
@@ -46,25 +42,27 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self):
         """
-        Build the shared extractor on the node's connection at the egress proxy, then install the dependencies.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
+        Fetch the node's Landing.ai connection, install the dependencies and build the shared extractor from its key.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         debug('Landing.ai Extract Global: starting global initialization')
 
-        # The connection's URL and label at the proxy; no key is in either. Asked
-        # first, so a node with no connection is refused before anything is installed
-        credential = self.server.credential()
+        # Asked first, so a node with no connection is refused before anything is installed
+        creds = self.server.credentials('landing_ai')
+        base_url = api_base(creds.fields.get('region'))
 
         ensure_dependencies()
 
         from .extract import Extractor
 
-        # One httpx client carrying the proxy's hooks, shared by every extraction's ADE client
-        self._http_client = sdk_http_client(credential)
+        # One httpx client, shared by every extraction's ADE client
+        self._http_client = httpx.Client(trust_env=False, cookies=no_cookies())
 
-        self._extractor = Extractor(self.config.node.provider, self.config, credential, self._http_client)
+        self._extractor = Extractor(
+            self.config.node.provider, self.config, creds.fields['apikey'], base_url, self._http_client
+        )
         debug('Landing.ai Extract Global: extractor initialized')
 
     def extractor(self):

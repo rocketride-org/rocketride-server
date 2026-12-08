@@ -27,30 +27,28 @@ TwelveLabs node - global (shared) state.
 Builds the control's TwelveLabs client on its TwelveLabs connection once,
 making it available to all instances (the instructions are per call).
 
-The node holds no key: its service declares a ``twelvelabs`` credential, so
-the server resolves the connection the caller's levels chose, and the client
-reaches TwelveLabs through the egress proxy, which writes the connection's
-key into each request.
+The node fetches its key when the pipeline starts.
 
 The client is the SDK's ``BaseClient``, not its ``TwelveLabs`` wrapper: the
 wrapper puts the ``TWELVELABS_BASE_URL`` environment variable in place of an
 explicit base URL (twelvelabs 1.3.8, client.py:38-39), which would send the
-node's requests around its connection. ``BaseClient`` reads no environment, and
-the node needs nothing the wrapper adds (the driver calls ``assets`` and
-``analyze`` only), so the node reads no environment variable at all.
+node's requests elsewhere than its connection names. ``BaseClient`` reads no
+environment, and the node needs nothing the wrapper adds (the driver calls
+``assets`` and ``analyze`` only), so the node reads no environment variable at all.
 """
 
 import os
 from typing import Any
 
+import httpx
 from rocketlib import IGlobalBase
-
-from ai.egress.client import PLACEHOLDER_KEY
-from ai.egress.sdk import sdk_http_client
 
 #: Each request's timeout: the SDK's own default, 600 s, which it reads off an injected client
 #: (base_client.py: httpx_client.timeout.read) and sends with every request (core/http_client.py).
 REQUEST_TIMEOUT = 600.0
+
+#: The API version path under the connection's custom endpoint (the SDK's own base ends with it).
+API_VERSION_PATH = '/v1.3'
 
 
 class IGlobal(IGlobalBase):
@@ -69,11 +67,14 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self) -> None:
         """
-        Build the control's TwelveLabs client on the node's connection at the egress proxy.
+        Fetch the node's TwelveLabs connection and build the control's client from its key.
 
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
+        The client goes to the connection's custom endpoint when it names one, else to
+        the SDK's own TwelveLabs API.
         """
+        # deferred: an engine-path import; a client one caller shares keeps no cookies
+        from ai.common.utils import no_cookies
+
         # install requirements
         from depends import depends  # type: ignore
 
@@ -83,14 +84,12 @@ class IGlobal(IGlobalBase):
         # The base client, never the wrapper, which reads TWELVELABS_BASE_URL (see the module docstring)
         from twelvelabs.base_client import BaseClient
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        creds = self.server.credentials('twelvelabs')
+        custom = str(creds.fields.get('customEndpoint') or '').strip().rstrip('/')
+        base_url = custom + API_VERSION_PATH if custom else None
 
-        # The SDK sends through the proxy's httpx client with the placeholder key,
-        # which the proxy replaces with the connection's; the URL ends with the
-        # type's clientBase, /v1.3, the SDK's own API base
-        self._http_client = sdk_http_client(credential, timeout=REQUEST_TIMEOUT)
-        self.client = BaseClient(api_key=PLACEHOLDER_KEY, base_url=credential.url, httpx_client=self._http_client)
+        self._http_client = httpx.Client(trust_env=False, cookies=no_cookies(), timeout=REQUEST_TIMEOUT)
+        self.client = BaseClient(api_key=creds.fields['apikey'], base_url=base_url, httpx_client=self._http_client)
 
     def endGlobal(self) -> None:
         """

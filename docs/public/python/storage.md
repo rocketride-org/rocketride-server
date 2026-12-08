@@ -23,6 +23,62 @@ await client.fs_write_json('config/app.json', {'debug': True})
 cfg = await client.fs_read_json('config/app.json')
 ```
 
+## Write only if unchanged (versions)
+
+Two writers that each read a JSON file, change it and write it back can overwrite
+each other. Read the file with its version, and send that version back: the server's
+storage refuses the write, atomically, when another writer changed the file in
+between. On a filesystem store this holds among the writers that take the store's
+lock, which the versioned calls do. A write that does not take it, such as an
+unconditional write from an older client, is not ordered against the check and can
+be overwritten.
+
+```python
+from rocketride.core.exceptions import CommandException
+
+read = await client.fs_read_json_versioned('config/app.json')  # VersionedJson(value, version, versioned)
+# Write conditionally only with a version string: None would ask for a create of a file that is there, and a
+# server without versions ignores the condition. Stop, or read again, otherwise
+if not isinstance(read.version, str):
+    raise RuntimeError('config/app.json has no version to write against')
+try:
+    written = await client.fs_write_json_versioned(
+        'config/app.json', {**read.value, 'debug': False}, if_version=read.version
+    )
+    # written.version: the file's new version, for the following write
+except CommandException as e:
+    if e.code != 'STORE_VERSION_MISMATCH':
+        raise
+    # someone else changed it: read again and decide. The refused attempt wrote nothing
+```
+
+- `if_version='version string'`: write only while the file is still at that version
+  (a file that is gone is a mismatch too).
+- `if_version=None`: only to create a file that must not exist yet (create once).
+- Left out (`ANY_VERSION`): the write is unconditional, as `fs_write_json` always was.
+- `fs_delete(path, if_version=version)` deletes only while the file is at that version
+  (a file that is gone is a mismatch too). On S3 this is a version check followed by
+  the delete, not one atomic step: a writer that replaces the file between the two can
+  have its file deleted. `fs_delete` refuses `if_version=None` (`ValueError`): "must
+  be absent" means nothing for a delete.
+
+`STORE_VERSION_MISMATCH` speaks for the refused attempt only: that attempt wrote (or
+deleted) nothing. It does not prove the caller's bytes were never written: an earlier
+request whose answer was lost, or on S3 an earlier attempt of the same call (a retry
+after a transport failure), may already have stored them, and another writer may
+since have replaced them. Read the file again before deciding.
+
+A version is an **opaque string** (an object store's ETag, a file's modification
+time): compare it for equality only, never parse it. On the filesystem backend the
+version is the file's modification time: on a volume that keeps coarse times (FAT,
+exFAT, some network shares), a file deleted and created again within one tick can
+carry the deleted file's version, and a write holding that version is then accepted.
+A server that predates
+versions answers none: `versioned` is then `False` on both results, and
+`if_version` is ignored (the write is unconditional). A write whose `version` is
+`None` while `versioned` is `True` came from a server with versions that had none to
+tell for that write; read the version again before the next conditional write.
+
 ## Browse and inspect
 
 ```python

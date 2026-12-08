@@ -1043,13 +1043,16 @@ def test_postgres_with_psycopg2s_own_quoting(sql, value, wire):
         assert "''" in conn.sent[0][0]
 
 
-def test_postgres_psycopg2_cannot_quote_a_dict_and_nothing_is_sent():
-    """psycopg2 has no quoting for a dict (without Json registered): the driver refuses it and nothing is sent.
+def test_postgres_psycopg2_cannot_quote_a_dict_and_nothing_is_sent(monkeypatch):
+    """psycopg2 has no quoting for a dict (without Json or hstore registered): the driver refuses it and nothing is sent.
 
     The error comes as SQLAlchemy raises a driver's, the driver's own in ``.orig``, so the node formats it as every
     other database failure ('SQL execution failed: ...'). Before (CodeRabbit, #3745): mogrify runs on the raw cursor,
     out of SQLAlchemy's sight, and the bare psycopg2 error reached the caller unformatted and unlogged.
     """
+    # register_hstore adapts every dict process-wide, whatever connection it is given; a test before this one
+    # on the same worker (a door connection to a database with hstore) may have called it
+    monkeypatch.delitem(psycopg2_extensions.adapters, (dict, psycopg2_extensions.ISQLQuote), raising=False)
     conn, _cursor = _postgres(quote=_psycopg2_adapt())
     with pytest.raises(SQLAlchemyError) as caught:
         _run(conn, 'SELECT $1 AS a', [{'k': 1}])

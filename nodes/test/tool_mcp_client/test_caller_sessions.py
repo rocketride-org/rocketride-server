@@ -219,7 +219,7 @@ class _FakeServer:
 class _FakeHttpClient:
     """McpStreamableHttpClient against a ``_FakeServer``: a 404 for a session the server no longer has."""
 
-    def __init__(self, server, *, endpoint, headers=None):
+    def __init__(self, server, *, endpoint, http_client, headers=None):
         """A client of ``endpoint``, not started."""
         self._server, self.endpoint, self.headers, self._sid = server, endpoint, headers, None
 
@@ -592,7 +592,7 @@ def test_nothing_of_a_caller_is_left_on_the_global(monkeypatch):
         name: value for name, value in vars(g).items() if name not in ('_catalog_fetched_at', '_tools_by_original')
     }
     assert after == before
-    assert set(before) == {'config', 'transport', '_client_args', 'session_keep_minutes', 'session_area'}
+    assert set(before) == {'config', 'transport', '_client_args', '_http', 'session_keep_minutes', 'session_area'}
     assert not any(isinstance(value, _FakeHttpClient) for value in vars(g).values())
 
 
@@ -810,11 +810,11 @@ def test_request_ids_never_repeat_in_a_session_its_clients_share():
 
     # Step 2: one client initializes the session; two more attach to it, as two later requests of the caller
     # rejoin it, each sending twice
-    starter = recorded(McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp'))
+    starter = recorded(McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp', http_client=None))
     starter.start()
     assert starter.session_id == 's-1'
     for _ in range(2):
-        client = recorded(McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp'))
+        client = recorded(McpStreamableHttpClient(endpoint='https://mcp.example.com/mcp', http_client=None))
         client.attach(starter.session_id)
         client._request('tools/list', None)
         client._request('tools/list', None)

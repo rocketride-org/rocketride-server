@@ -246,7 +246,13 @@ class AzureBlobStore(IStore):
     @_retried
     async def read_file_with_metadata(self, filename: str) -> tuple:
         """
-        Read data from Azure Blob with ETag metadata.
+        Read data from Azure Blob with ETag metadata, both from ONE download.
+
+        The ETag is the one the download itself answered (its
+        ``properties``), never a second lookup: a blob replaced between two
+        requests would pair the old content with the new version, and a
+        conditional write on that version would then pass over a change its
+        caller never read.
 
         Returns tuple of (content, etag)
         """
@@ -258,14 +264,14 @@ class AzureBlobStore(IStore):
                 container=self._container,
                 blob=blob_name,
             )
-            data = await asyncio.to_thread(lambda: blob_client.download_blob().readall())
-            content = data.decode('utf-8')
 
-            # Get properties to retrieve ETag
-            properties = await asyncio.to_thread(blob_client.get_blob_properties)
-            etag = properties.etag.strip('"')
+            def download() -> tuple:
+                """The blob's bytes and the ETag of exactly those bytes, from one request."""
+                downloader = blob_client.download_blob()
+                return downloader.readall(), downloader.properties.etag
 
-            return (content, etag)
+            data, etag = await asyncio.to_thread(download)
+            return (data.decode('utf-8'), str(etag).strip('"'))
 
         except _transient_errors():
             raise
@@ -373,6 +379,70 @@ class AzureBlobStore(IStore):
             raise
         except Exception as e:
             raise StorageError(f'Failed to create file {filename} in Azure: {e}') from e
+
+    @_retried(idempotent=False)
+    async def write_object_if_version(self, filename: str, data: bytes, expected_version: str) -> str:
+        """
+        Replace the blob with ``data`` only while its ETag is ``expected_version``; an absent blob is a mismatch.
+
+        One conditional upload, the bytes as given (``write_object``'s rule),
+        with ``If-Match`` built by the SDK from the ETag and
+        ``MatchConditions.IfNotModified`` (the SDK takes the enum and nothing
+        else, ``_if_not_modified``): the service stores the bytes only when the
+        blob is still at that ETag, answering ``ConditionNotMet`` otherwise,
+        and ``BlobNotFound`` when there is no blob; both are a mismatch. The
+        SDK's own retries are off and a request is replayed only when it never
+        reached the service (``_retried``), so a refused condition is always
+        another writer's version.
+
+        Returns:
+            The new ETag, without its quotes (as ``read_file_with_metadata`` answers it).
+
+        Raises:
+            VersionMismatchError: If the blob is absent or at another ETag; nothing was written.
+            StorageError: If the upload fails for any other reason, or fails in transit after the service may have
+                stored it (the outcome is unknown).
+        """
+        try:
+            # 1. The conditional upload: the service decides between racing writers
+            client = self._get_client()
+            blob_client = client.get_blob_client(container=self._container, blob=self._get_blob_name(filename))
+            try:
+                result = await asyncio.to_thread(
+                    lambda: blob_client.upload_blob(
+                        bytes(data),
+                        overwrite=True,
+                        etag=expected_version,
+                        match_condition=_if_not_modified(),
+                        **NO_SDK_RETRY,
+                    )
+                )
+            except Exception as e:
+                # 2. Another ETag, or no blob at all: refused, nothing written
+                text = f'{getattr(e, "error_code", "")} {e}'
+                if any(
+                    word in text
+                    for word in ('ConditionNotMet', 'PreconditionFailed', 'BlobNotFound', 'ResourceNotFound')
+                ):
+                    raise VersionMismatchError(filename=filename, expected_version=expected_version) from e
+                raise
+
+            # 3. The new version, from the upload's own answer: nothing that could fail and be retried follows the commit
+            etag = result.get('etag') if isinstance(result, dict) else None
+            if etag:
+                return str(etag).strip('"')
+            try:
+                properties = await asyncio.to_thread(blob_client.get_blob_properties)
+            except Exception as e:
+                raise StorageError(f'Wrote {filename}, but its new version could not be read: {e}') from e
+            return properties.etag.strip('"')
+
+        except _transient_errors():
+            raise
+        except StorageError:
+            raise
+        except Exception as e:
+            raise StorageError(f'Failed to write file {filename} to Azure: {e}') from e
 
     @_retried(idempotent=False)
     async def delete_file(self, filename: str, expected_version: Optional[str] = None) -> None:
