@@ -1125,11 +1125,15 @@ def taint_at(func: ast.AST, names: Set[str]) -> Dict[int, FrozenSet[str]]:
             # a handler may run after any statement of the body, so no branch of this clears
             body = block(stmt.body, tainted, False)
             joined = set(body) | set(block(stmt.orelse, body, False))
+            # Every handler's type is evaluated, in order, until one matches -- so a walrus in an
+            # earlier clause has bound its name by the time a later clause is read. The clauses
+            # are one header between them, taken to a fixed point like any other.
+            clauses = frozenset(set(tainted) | set(body))
             for handler in stmt.handlers:
-                entry = set(tainted) | set(body)
+                clauses = header_growth(handler, clauses)
+            for handler in stmt.handlers:
+                entry = set(clauses)
                 if handler.type is not None:
-                    # The type is a header too, and a walrus in it binds for the handler
-                    entry = set(header_growth(handler, frozenset(entry)))
                     mark(handler.type, frozenset(entry), False)
                 at[id(handler)] = frozenset(entry)
                 # except Exception as err: err carries whatever the raising call was given
@@ -2357,11 +2361,17 @@ class FileLint:
             bound = http_bindings(body, inherited)
             mappings = header_mappings(body, visible)
             for stmt in own_statements(body):
-                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    scope(stmt.body, bound if shares else inherited, mappings if shares else visible)
-                    continue
-                if isinstance(stmt, ast.ClassDef):
-                    scope(stmt.body, bound, mappings, shares=False)
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    # A definition's own header runs where the definition stands: a decorator, a
+                    # default, an annotation, a base. A client built in one of those belongs to
+                    # this scope, and recursing straight into the body walked past it.
+                    for sub in own_expressions(stmt):
+                        if isinstance(sub, ast.Call):
+                            check(sub, builds(sub, bound), mappings)
+                    if isinstance(stmt, ast.ClassDef):
+                        scope(stmt.body, bound, mappings, shares=False)
+                    else:
+                        scope(stmt.body, bound if shares else inherited, mappings if shares else visible)
                     continue
                 # The statement's OWN expressions. own_statements already yields the statements
                 # inside an if / try / with / for, so walking the whole subtree here reached a
@@ -3018,8 +3028,9 @@ def lint_node(node_dir: Path) -> List[Finding]:
             # this file's finding, and the other files keep theirs.
             findings.append(Finding('unreadable', rel, 0, f'lint could not read this file: {type(e).__name__}'))
             continue
+        lint = FileLint(path, rel, tree, params, providers)
         try:
-            findings.extend(FileLint(path, rel, tree, params, providers).run())
+            findings.extend(lint.run())
         except Exception as e:  # noqa: BLE001 - one file must not take the other 145 folders down
             # A rule that raises is reported as this file's finding and the run carries on. A lint
             # that dies on one file loses every other file's findings, which is the one failure a
@@ -3029,6 +3040,10 @@ def lint_node(node_dir: Path) -> List[Finding]:
             # This hides nothing: the finding names the exception's type, and a run with any
             # finding exits non-zero, so a mistake in a rule still fails the gate. What it stops
             # is one file's accident being read as every other file being clean.
+            # Keep what the rules that ran before the failure already found: they are as true as
+            # they were, and dropping them would make one rule's accident hide other rules' work
+            # on the same file, which is the same mistake one scale smaller.
+            findings.extend(lint.findings)
             findings.append(Finding('unreadable', rel, 0, f'lint could not read this file: {type(e).__name__}'))
     return findings
 

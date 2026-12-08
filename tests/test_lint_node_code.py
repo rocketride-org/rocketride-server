@@ -848,6 +848,75 @@ def test_a_later_loop_target_reads_an_earlier_one(tmp_path):
     ) == ['module-cache']
 
 
+def test_a_walrus_in_one_except_clause_reaches_a_later_clause(tmp_path):
+    """Every clause's type is evaluated in turn until one matches, so the clauses are one header."""
+    assert taint_case(
+        tmp_path,
+        """
+        def label(creds):
+            try:
+                risky()
+            except pick(key := creds.fields['pat']):
+                pass
+            except other(compiled(key)):
+                pass
+        """,
+    ) == ['module-cache']
+
+
+def test_a_client_built_in_a_definitions_own_header_is_read(tmp_path):
+    """A decorator, a default, an annotation or a base runs where the definition stands.
+
+    Two cases in one, because they had different causes. A definition at a function's top level
+    was never read: the walker recursed straight into the body. One inside an ``if`` or ``try`` was
+    read only by accident, because the enclosing statement's whole subtree was walked -- and
+    narrowing that walk to stop the double report took the accident away with it. The header is
+    read deliberately now, wherever the definition stands.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'top_level.py': """
+                import httpx
+
+                @deco(httpx.Client())
+                def inner():
+                    pass
+            """,
+            'inside_an_if.py': """
+                import httpx
+
+                def build(h):
+                    if h:
+                        @deco(httpx.Client())
+                        def inner():
+                            pass
+
+                        return inner
+            """,
+        },
+    )
+    # trust_env and the cookie store, once each, for each of the two clients
+    assert rules(node) == ['http-client', 'http-client', 'http-client', 'http-client']
+
+
+def test_the_findings_made_before_a_rule_fails_are_kept(tmp_path):
+    """A rule's accident must not hide the other rules' work on the same file.
+
+    The file is reported as unreadable, and what the rules that ran before the failure found is
+    reported with it: those findings are as true as they were. Dropping them would be the same
+    mistake as losing the other files, one scale smaller.
+    """
+    # An elif chain nests one level per branch, which is what the interpreter gives up on; a run
+    # of plain ifs is flat and costs nothing, so it would not make the point.
+    chain = ['def label(creds, n):', "    key = creds.fields['pat']", '    answer = compiled(key)']
+    chain += ['    if n == 0:', '        pass']
+    chain += [line for i in range(1, 900) for line in (f'    elif n == {i}:', '        pass')]
+    chain += ['    return answer']
+    node = write_node(tmp_path, {'deep.py': _MEMOISED + '\n' + '\n'.join(chain) + '\n'})
+    assert sorted(f.rule for f in LINT.lint_node(node)) == ['module-cache', 'unreadable']
+
+
 def test_a_file_that_cannot_be_read_at_all_is_one_finding(tmp_path):
     """Not only a parse error: a file the reader itself refuses is this file's finding.
 
