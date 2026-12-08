@@ -33,6 +33,13 @@ reads it alike; each node's tests hold its services.json to it.
 import re
 from typing import Any, Optional
 
+#: The whitespace around a team name, as a class body: every character Python's str.strip() removes (each c
+#: with c.isspace()), which is how the server trims the name. Spelled out rather than \s: ECMAScript's \s, which
+#: the node panel reads the pattern with, adds U+FEFF and leaves out U+001C to U+001F and U+0085. Each escape
+#: reads alike in Python and ECMAScript.
+_SPACE = r'\x09-\x0d\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000'
+_SPACES = f'[{_SPACE}]*'
+
 #: The scope words the server's resolver takes (ai.modules.task.door_scope.scope_word): @me, @team, @org or
 #: @<team name>, any case, a team by its id (=team/<tid>, the kind in any case), and '', which an
 #: old pipe may still store and the pipe conversion rewrites to @org. A team name is read trimmed, as
@@ -41,10 +48,11 @@ from typing import Any, Optional
 #: here as the server refuses them. A team id is one segment as account.roots.check_id holds it (not empty; no /,
 #: backslash or control character; not starting with @, = or .); =user/, =org/ and every other identity are
 #: refused (C16). The same text as the setting's services.json pattern (ECMA), written without inline flags so
-#: Python reads it alike.
+#: Python reads it alike, and with no \s, which the two read otherwise (_SPACE).
 SCOPE_PATTERN = (
-    r'^(|@(?!\s*(?:[Ss][Pp][Ee][Cc]|[Pp][Uu][Bb][Ll][Ii][Cc]|[Uu][Ss][Ee][Rr])\s*$)(?!\s*\.\.?\s*$)'
-    r'\s*[^\s@=/\\\x00-\x1f][^/\\\x00-\x1f]*\s*'
+    rf'^(|@(?!{_SPACES}(?:[Ss][Pp][Ee][Cc]|[Pp][Uu][Bb][Ll][Ii][Cc]|[Uu][Ss][Ee][Rr]){_SPACES}$)'
+    rf'(?!{_SPACES}\.\.?{_SPACES}$)'
+    rf'{_SPACES}[^{_SPACE}@=/\\\x00-\x1f][^/\\\x00-\x1f]*{_SPACES}'
     r'|=[Tt][Ee][Aa][Mm]/[^@=./\\\x00-\x1f][^/\\\x00-\x1f]*)$'
 )
 SCOPE_WORD = re.compile(SCOPE_PATTERN)

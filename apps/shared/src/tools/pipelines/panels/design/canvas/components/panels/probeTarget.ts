@@ -24,6 +24,16 @@
 const TEAM_NAME = /^(?!(?:spec|public|user)$)[^@=/\\][^/\\]*$/i;
 
 /**
+ * The spaces the server trims from the name after the `@`, as a class body:
+ * every character Python's str.strip() removes. JavaScript's trim() removes
+ * another set (it takes U+FEFF and leaves U+001C to U+001F and U+0085).
+ */
+const NAME_SPACE = '\\t-\\r\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
+
+/** NAME_SPACE at either end of the name (built from a string: a control-range regex literal trips no-control-regex). */
+const NAME_SPACES = new RegExp(`^[${NAME_SPACE}]+|[${NAME_SPACE}]+$`, 'g');
+
+/**
  * Which database a scope word reaches for the person testing it.
  *
  * The Test runs as the signed-in person, as their own Play does: a deployment
@@ -33,21 +43,22 @@ const TEAM_NAME = /^(?!(?:spec|public|user)$)[^@=/\\][^/\\]*$/i;
  * path, `@spec`) reaches no database: the server refuses it, the result rows
  * say why, and the line names it as the scope it is rather than a team.
  *
- * The word is read as the server reads it: trailing spaces fall away (it
- * trims a name after the `@`), a leading space does not (a word that does
- * not start with `@` or `=` is refused), and a word of spaces alone is no
- * empty word.
+ * The word is read as the server reads it: the name after the `@` is
+ * trimmed, so `@ org` is `@org` and `@ Development` the team Development,
+ * while a space before the `@` stays (a word that does not start with `@` or
+ * `=` is refused), and a word of spaces alone is no empty word.
  *
  * @param word - The scope word, as the Test sent it.
  * @returns The words for the "tested as you" line.
  */
 export function probeTarget(word: string): string {
-	const scope = word.trimEnd();
-	const lower = scope.toLowerCase();
-	if (!word || lower === '@me') return 'your own database';
-	if (lower === '@team') return "your home team's database";
-	if (lower === '@org') return "your organization's database";
-	if (scope.startsWith('@') && TEAM_NAME.test(scope.slice(1))) return `the ${scope.slice(1)} team's database`;
+	if (!word) return 'your own database';
+	const name = word.startsWith('@') ? word.slice(1).replace(NAME_SPACES, '') : '';
+	const root = name.toLowerCase();
+	if (root === 'me') return 'your own database';
+	if (root === 'team') return "your home team's database";
+	if (root === 'org') return "your organization's database";
+	if (name && TEAM_NAME.test(name)) return `the ${name} team's database`;
 	return `the scope ${JSON.stringify(word)}`;
 }
 

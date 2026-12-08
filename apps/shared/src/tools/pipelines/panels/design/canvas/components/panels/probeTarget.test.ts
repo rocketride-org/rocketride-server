@@ -26,7 +26,20 @@ test('the root scope words read as the database they reach, in any case', () => 
 test('a word the server refuses for its spaces reads as the scope it is', () => {
 	// The Test sends the stored word untrimmed; the server refuses a leading space and a word of spaces alone
 	assert.equal(probeTarget(' @org '), 'the scope " @org "');
+	assert.equal(probeTarget(' @org'), 'the scope " @org"');
 	assert.equal(probeTarget('  '), 'the scope "  "');
+	assert.equal(probeTarget('@ '), 'the scope "@ "');
+});
+
+test('the name after the @ is read trimmed, as the server reads it', () => {
+	assert.equal(probeTarget('@ org'), "your organization's database");
+	assert.equal(probeTarget('@ me'), 'your own database');
+	assert.equal(probeTarget('@ team'), "your home team's database");
+	assert.equal(probeTarget('@ Development'), "the Development team's database");
+	// The server trims what Python's str.strip() removes: U+001C is a space to it, U+FEFF is not
+	assert.equal(probeTarget('@\u001corg'), "your organization's database");
+	assert.equal(probeTarget('@\ufeffDev'), "the \ufeffDev team's database");
+	assert.equal(probeTarget('@ spec'), 'the scope "@ spec"');
 });
 
 test('@<team name> reads as that team', () => {

@@ -1788,7 +1788,8 @@ _COMPARED_WORDS = (
     '@Data & Analytics',
     '@\xa0Dev',
     '@' + 'n' * 300,
-    # The known disagreements below
+    # The long s, and the whitespace ECMAScript's \s and Python's read otherwise (the pattern spells out the
+    # server's own, so both readings agree on these)
     '@ſpec',
     '@uſer',
     '@\x1cDev',
@@ -1805,26 +1806,12 @@ _COMPARED_WORDS = (
 #: named so: the reserved check compares casefolded names), and the server refuses it at the first call.
 _LONG_S = {'@ſpec': False, '@uſer': False}
 
-#: The whitespace that ECMAScript and Python disagree on, in the panel's reading only (the Python validator reads
-#: \s as the server's strip does). U+001C to U+001F and U+0085 are spaces to the server's strip but not to the
-#: panel: a name with one around it is a team to the server and no word to the panel (the panel only warns
-#: wrongly), and a reserved word or blank behind one is no word to the server but passes the panel (the server
-#: refuses it at the first call). U+FEFF is a space to the panel but not to the server: the panel refuses a lone
-#: one, and takes it before a reserved word, which the server reads as a team of that name (a name with a
-#: leading U+FEFF, which addresses only such a team of the caller's own).
-_ECMA_WHITESPACE = {
-    '@\x1cDev': True,
-    '@Dev\x1f': True,
-    '@\x85spec': False,
-    '@\x85': False,
-    '@﻿': True,
-    '@﻿spec': True,
-}
-
 
 def test_the_settings_scope_pattern_takes_a_word_exactly_when_the_server_does():
     # The pattern each database node's services.json carries for its scope setting, read in Python (the
-    # validator) and as ECMAScript reads it (the node panel), against the server's parse, over fixed words
+    # validator) and as ECMAScript reads it (the node panel), against the server's parse, over fixed words.
+    # Both readings differ from the server at the long s alone: the pattern names the server's whitespace
+    # (str.strip()'s) character by character, never as \s, which ECMAScript reads otherwise
     ecma = _ecma_reading(SCOPE_PATTERN)
     python_differs, ecma_differs = {}, {}
     for word in _COMPARED_WORDS:
@@ -1835,4 +1822,4 @@ def test_the_settings_scope_pattern_takes_a_word_exactly_when_the_server_does():
             ecma_differs[word] = server
 
     assert python_differs == _LONG_S
-    assert ecma_differs == {**_LONG_S, **_ECMA_WHITESPACE}
+    assert ecma_differs == _LONG_S

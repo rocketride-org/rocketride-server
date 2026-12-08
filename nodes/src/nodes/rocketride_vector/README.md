@@ -372,9 +372,13 @@ it); ask for fewer rows at once, or try again.
 No operation is ever cancelled for memory: it keeps what it holds until its
 own reply is built or refused. That leaves one stated limit: 1 /
 `RR_DOORS_ORG_SHARE` identities, four by default (organizations, persons or
-owners), each at its cap, fill the pool for as long as their operations run,
-up to the 600-second deadline every vector operation has, writes included; the operations of others
-then wait `RR_DOORS_POOL_WAIT` and are refused as above. Many accounts acting
+owners), each at its cap, fill the pool for as long as their operations run:
+each until its deadline (every vector operation has one, writes included: 600
+seconds), or, when the database stops answering, until the server's cancel
+ends it. That cancel comes 15 seconds past the deadline and cuts the
+connection about a second later, and the memory comes back once the operation
+has unwound, so even the deadline plus 15 seconds is not a strict bound. The
+operations of others then wait `RR_DOORS_POOL_WAIT` and are refused as above. Many accounts acting
 together are the account layer's to stop, not the pool's. When a wait ends
 because the pool was full, not because a party of the waiting operation was at
 its cap, the server logs one warning beginning `[doors][ops]` that names the

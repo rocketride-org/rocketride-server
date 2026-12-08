@@ -90,7 +90,7 @@ if _DB_TESTS_REQUIRED:
     import antlr4  # noqa: F401
     import psycopg2
 
-    from ai.egress.doors.backend import DoorQueryFailure, DoorRefusal, Target
+    from ai.egress.doors.backend import DoorMemoryFailure, DoorQueryFailure, DoorRefusal, Target
     from ai.egress.doors.graph import GraphBackend
 else:
     psycopg2 = pytest.importorskip('psycopg2')
@@ -98,7 +98,7 @@ else:
     # The gateway's AGE backend (R7), imported before the node's stubs go in
     _graph_backend = pytest.importorskip('ai.egress.doors.graph')
     GraphBackend = _graph_backend.GraphBackend
-    from ai.egress.doors.backend import DoorQueryFailure, DoorRefusal, Target
+    from ai.egress.doors.backend import DoorMemoryFailure, DoorQueryFailure, DoorRefusal, Target
 
 
 def _db_reachable() -> bool:
@@ -190,7 +190,8 @@ class _LiveGraphDoor:
     Sends the interface's arguments (§2, camelCase) to ``GraphBackend.call``
     and maps its errors as the listener and the rocketlib client do: a
     ``DoorRefusal`` or an argument the backend refuses is ``DoorRefused``, a
-    ``DoorQueryFailure`` is ``DoorQueryError`` with its kind. Every scope word
+    ``DoorMemoryFailure`` is ``DoorMemoryError`` and any other
+    ``DoorQueryFailure`` is ``DoorQueryError``, each with its kind. Every scope word
     reaches the one test database; the words the node opened are recorded.
     """
 
@@ -207,6 +208,9 @@ class _LiveGraphDoor:
             body, _ = self._backend.call(op, args, None)
         except DoorRefusal as e:
             raise _DoorRefused(str(e)) from None
+        except DoorMemoryFailure as e:
+            # A DoorQueryFailure too, so it is mapped first: memory pressure is never read as a Cypher error
+            raise _DoorMemoryError(str(e), e.kind) from None
         except DoorQueryFailure as e:
             raise _DoorQueryError(str(e), e.kind) from None
         except ValueError as e:
