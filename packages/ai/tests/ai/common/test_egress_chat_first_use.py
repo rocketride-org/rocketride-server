@@ -562,9 +562,20 @@ def test_a_rejected_key_is_sent_once_and_not_once_per_attempt():
     assert sent == ['attempt'], f'the refused key was sent {len(sent)} times'
 
 
-def test_a_transient_failure_is_still_attempted_more_than_once():
-    """The control for the count: a retryable error still gets its retries."""
+def test_a_transient_failure_is_still_attempted_more_than_once(monkeypatch):
+    """The control for the count: a retryable error still gets its retries.
+
+    The backoff is patched out, not shortened. The real loop waits 1, 2, 4 then 8 seconds between
+    its attempts, which added fifteen seconds to every run of this file and bought nothing: what
+    is asserted is the number of attempts, not the time between them. The classifier, the loop
+    and the attempt count are all the real ones; only the waiting is skipped, and the delays it
+    was asked for are recorded so the backoff itself is still observable.
+    """
+    from ai.common import chat as chat_module
     from ai.constants import CONST_CHAT_MAX_RETRIES
+
+    waited: list = []
+    monkeypatch.setattr(chat_module.time, 'sleep', waited.append)
 
     chat = _chat()
     sent = []
@@ -577,6 +588,8 @@ def test_a_transient_failure_is_still_attempted_more_than_once():
         chat._with_retries(call)
 
     assert len(sent) == CONST_CHAT_MAX_RETRIES, f'a transient error was attempted {len(sent)} times'
+    # The backoff still grew between attempts, which the skipped sleeps would otherwise hide
+    assert waited == sorted(waited) and len(waited) == CONST_CHAT_MAX_RETRIES - 1, waited
 
 
 def test_digits_that_merely_contain_401_or_403_are_still_retryable():
