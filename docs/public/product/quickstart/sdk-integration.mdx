@@ -60,6 +60,73 @@ await client.disconnect();
 See the [TypeScript SDK reference](/clients/typescript) for chat, file uploads, streaming
 pipes, events, and persist-mode reconnection.
 
+## What send() returns
+
+`send()` returns one result for the data you sent, a dict in Python and a plain
+object in TypeScript. Each response node in the pipeline adds its results under
+its result key, as a list with one entry per result: `response_text` under
+`text`, `response_answers` under `answers`, `response_documents` under
+`documents`, and so on (a node's `laneName` setting renames its key). The
+result also carries `result_types`, which maps each result key to its lane
+type, and `name`, `path` and `metadata` when the object has them. `objectId` is
+always set; `tokens` holds token counts when the model reports them (for a
+turn-mode answer, an object entry with `message`, the counts are in that
+entry's `tokens` instead). For a
+pipeline that ends in `response_text`:
+
+```python
+result = await client.send(token, 'Hello, pipeline!', objinfo={'name': 'input.txt'}, mimetype='text/plain')
+print(result['result_types'])  # {'text': 'text'}
+print(result['text'][0])       # the text the response_text node collected
+```
+
+If a node fails while processing the data, `send()` usually still returns the result,
+with the failure under an `error` key, so check for it. If the server refuses to
+open, write or close the pipe, `send()` raises `PipeException` in Python (throws in
+TypeScript). The [`response`](/nodes/response)
+node page has the full result format.
+
+## Chat with a model
+
+A pipeline that answers questions needs a model node between the source and
+the response. Save the Anthropic pipeline from
+[Build your first agent](/quickstart/first-agent#the-pipeline) as `chat.pipe`.
+Its model node names the key as `${ROCKETRIDE_ANTHROPIC_KEY}`, so export that
+variable (your Anthropic key) before you run it. The client sends every
+`ROCKETRIDE_*` variable with `use()`, and the engine fills in the placeholder.
+
+Send a question with `chat()` instead of `send()`. It writes to the
+`questions` lane and returns the same kind of result, with the model's reply in
+`answers`:
+
+```python
+from rocketride.schema import Question
+
+result = await client.use(filepath='chat.pipe')
+token = result['token']
+question = Question()
+question.addQuestion('What is the capital of France?')
+answer = await client.chat(token=token, question=question)
+print(answer['answers'][0])
+await client.terminate(token)
+```
+
+```typescript
+import { Question } from 'rocketride';
+
+const { token } = await client.use({ filepath: './chat.pipe' });
+const question = new Question();
+question.addQuestion('What is the capital of France?');
+const answer = await client.chat({ token, question });
+console.log(answer.answers?.[0]);
+await client.terminate(token);
+```
+
+[Build your first agent](/quickstart/first-agent) has the same program with OpenAI
+and a tool-using agent.
+
+To call a pipeline over HTTP without an SDK, see [Webhook Pipeline](/examples/webhook-pipeline): a webhook call is one request and one answer, RocketRide does not retry it, and an error inside the pipeline comes back in that answer.
+
 ## Next
 
 - [Pipeline JSON reference](/reference/pipeline-reference): every field of a `.pipe` file.

@@ -85,6 +85,24 @@ Save this as `extract.pipe`:
 | `llm_1` | `llm_openai` | Answers `extract_1`'s extraction prompts over the `llm` invoke channel. |
 | `target_1` | `response_answers` | Returns the extracted JSON for each file that is sent to the pipeline (the dropper page below shows it). |
 
+To extract with Claude, replace `llm_1` with an `llm_anthropic` node and export
+`ROCKETRIDE_ANTHROPIC_KEY` (your Anthropic key) in place of
+`ROCKETRIDE_OPENAI_API_KEY` in the next step:
+
+```json
+{
+  "id": "llm_1",
+  "provider": "llm_anthropic",
+  "config": {
+    "profile": "claude-sonnet-4-6",
+    "apikey": "${ROCKETRIDE_ANTHROPIC_KEY}"
+  },
+  "control": [
+    { "classType": "llm", "from": "extract_1" }
+  ]
+}
+```
+
 ## Start the pipeline
 
 Put some PDF invoices in `/data/invoices`, then:

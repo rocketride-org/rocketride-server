@@ -1,16 +1,74 @@
 ---
 title: Use RocketRide from a coding agent
 sidebar_label: Use from a coding agent
-description: Start page for coding agents. Run the engine locally in Docker, check it is up, use it from the CLI, SDK or MCP, and find the machine-readable docs.
+description: Start page for coding agents. Connect to the hosted MCP server with an rr_ API key, or run the engine locally and use it from the CLI, SDK or MCP.
 ---
 
 # Use RocketRide from a coding agent
 
 This page is the shortest path for a coding agent (or the person driving one) to start using RocketRide. Each section is a few lines of copy-paste commands with a link to the page that has the detail.
 
+## Connect to the hosted MCP server
+
+The quickest start installs nothing. RocketRide Cloud serves MCP at:
+
+```text
+https://api.rocketride.ai/mcp
+```
+
+Send a RocketRide API key as a bearer token:
+
+```text
+Authorization: Bearer rr_...
+```
+
+Create the key on the **API Keys** page of your account in the RocketRide web app, then export it in your shell:
+
+```bash
+export ROCKETRIDE_APIKEY=rr_...
+```
+
+Claude Code (your shell fills in the key, so Claude Code saves the key itself in its settings):
+
+```bash
+claude mcp add --transport http rocketride https://api.rocketride.ai/mcp \
+  --header "Authorization: Bearer $ROCKETRIDE_APIKEY"
+```
+
+Cursor, in `~/.cursor/mcp.json` (Cursor reads the variable from the environment it starts with: set it in your shell profile and restart Cursor, or start Cursor from the terminal where you exported it):
+
+```json
+{
+  "mcpServers": {
+    "rocketride": {
+      "url": "https://api.rocketride.ai/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:ROCKETRIDE_APIKEY}"
+      }
+    }
+  }
+}
+```
+
+Codex, in `~/.codex/config.toml` (Codex sends the value of the named variable as the bearer token):
+
+```toml
+[mcp_servers.rocketride]
+url = "https://api.rocketride.ai/mcp"
+bearer_token_env_var = "ROCKETRIDE_APIKEY"
+```
+
+To check the connection, ask the agent "Which RocketRide components can I use?" It should call the `list_components` tool and list them.
+
+Clients that can open a browser (Claude, Cursor, VS Code) can skip the key and sign in with OAuth instead: see [Connect a Client](/connect/mcp/http/connect). Every tool is listed on [Tools](/connect/mcp/http/tools). A pipeline that calls a model provider takes the provider key from its model node's `apikey`, usually a `${ROCKETRIDE_...}` placeholder filled from your environment, as in [Build your first agent](/quickstart/first-agent).
+
 ## What RocketRide is
 
 RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. Designed for professional software developers and technical builders, whether solo or teams or organizations, to enable them to easily build, stage, test, publish and maintain agents and AI-enabled applications that scale in production. Leverage directly from an IDE with the VS Code extension, from the terminal with the CLI, from code with the Python or TypeScript SDK, or dynamically using the MCP server.
+
+You build agents with it: an agent is a pipeline with an agent node (`agent_rocketride`, or a CrewAI,
+LangChain, LlamaIndex or Deep Agents node) wired to a model and tools, and one agent can call another
+agent as a tool.
 
 Open source, MIT licensed. Nodes cover LLM providers, vector stores, OCR, NER, PII anonymization and more.
 
@@ -20,7 +78,7 @@ There are four ways to run the engine. Pick one:
 
 - [VS Code extension](/clients/vscode): for people working in an editor. It downloads and manages a local engine for you. See [Build in your IDE](/quickstart/ide-walkthrough).
 - [Native download](/operate/self-hosting): for machines without Docker. Download the engine archive for Linux, macOS or Windows and run it directly.
-- [RocketRide Cloud](#use-the-hosted-server): for when you do not want to run anything locally. Skip to the hosted section below.
+- [RocketRide Cloud](#connect-to-the-hosted-mcp-server): for when you do not want to run anything locally. See the hosted MCP section above, and [Use the CLI with RocketRide Cloud](#use-the-cli-with-rocketride-cloud) below.
 - [Docker](/operate/self-hosting/docker): for any machine that runs Docker. The rest of this page uses it, because the command is the same everywhere.
 
 The engine ships as a container image. If a container named `rocketride-engine` already exists (the VS Code extension creates one with this name), do not remove it. Either use that engine and skip this step, or give this one another name and host port. Then run:
@@ -184,15 +242,9 @@ claude mcp add --transport http rocketride-local http://localhost:5565/mcp --hea
 
 On engine image 3.6.0 and earlier, when neither `ROCKETRIDE_URI` nor `MCP_RESOURCE_IDENTIFIER` is set on a Docker engine (or any engine not bound to localhost), `initialize` and `tools/list` still work, but every tool call connects to RocketRide Cloud and fails with `Invalid or revoked API key`. Start the engine with the command above to avoid this. A local Docker engine offers 32 tools (`send_files` needs a loopback bind).
 
-## Use the hosted server
+## Use the CLI with RocketRide Cloud
 
-The hosted MCP server is at `https://api.rocketride.ai/mcp`.
-
-```bash
-claude mcp add --transport http rocketride https://api.rocketride.ai/mcp
-```
-
-Claude Code then lists the server as needing authentication. Run `/mcp` in Claude Code and pick the server to finish the browser sign-in (OAuth). Clients that can send headers can use a RocketRide API key instead: `Authorization: Bearer rr_...`. For the CLI against RocketRide Cloud, `rocketride login --uri https://api.rocketride.ai` signs in through the browser and saves `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` (and the `ROCKETRIDE_DEPLOY_*` pair) to `.env`. Without a browser, create a key in the web app and run `rocketride login --uri https://api.rocketride.ai --apikey <key>`. Run `unset ROCKETRIDE_URI ROCKETRIDE_APIKEY` first if you exported them in the steps above: a value exported in the shell wins over the one `login` saves to `.env`, so the CLI would keep talking to the local engine.
+The hosted MCP server is covered in [Connect to the hosted MCP server](#connect-to-the-hosted-mcp-server) at the top of this page. For the CLI against RocketRide Cloud, `rocketride login --uri https://api.rocketride.ai` signs in through the browser and saves `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` (and the `ROCKETRIDE_DEPLOY_*` pair) to `.env`. Without a browser, create a key in the web app and run `rocketride login --uri https://api.rocketride.ai --apikey <key>`. Run `unset ROCKETRIDE_URI ROCKETRIDE_APIKEY` first if you exported them in the steps above: a value exported in the shell wins over the one `login` saves to `.env`, so the CLI would keep talking to the local engine.
 
 More: [Connect a Client](/connect/mcp/http/connect) and [HTTP MCP Server](/connect/mcp/http).
 
@@ -220,4 +272,5 @@ Take a pipeline's `provider` values from the MCP `list_components` tool or from 
 - [Quickstart](/quickstart): pick the IDE, SDK or CLI path.
 - [Pipelines](/concepts/pipelines) and [Nodes](/concepts/nodes): the core concepts.
 - [Agents & Tools](/concepts/agents-tools-skills): how agents are wired.
+- [Build your first agent](/quickstart/first-agent): an agent built as a pipeline, from a short Python program.
 - [Pipeline JSON Reference](/reference/pipeline-reference): the `.pipe` format.
