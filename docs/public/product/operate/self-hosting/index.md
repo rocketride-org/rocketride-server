@@ -57,6 +57,10 @@ put it in a `nodes/` folder beside the runtime directory
 (`rocketride-engine/../nodes/`): a run gets the nodes its pipeline names from
 there, so no node code is downloaded at run time. A node's Python packages and
 models still install on first use; provision them in advance for an offline host.
+Only 4.0 and later releases publish this zip. A release before 4.0, such as
+`server-v3.6.0`, has no `rocketride-nodes-<version>.zip` (its URL returns 404)
+and needs no `nodes/` folder: skip this step, because its archive carries the
+nodes itself.
 To upgrade, extract the new release into a new, empty runtime directory, and put
 its node archive in the `nodes/` folder beside it. Do not copy the old runtime
 directory's `nodes/`: a `nodes/<name>/` folder an older release left there is
@@ -141,11 +145,24 @@ After=network.target
 User=rocketride
 WorkingDirectory=/opt/rocketride-engine
 ExecStart=/opt/rocketride-engine/engine ./ai/eaas.py --host=127.0.0.1
+EnvironmentFile=/etc/rocketride/engine.env
 Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target
 ```
+
+A service does not inherit variables exported in your shell. Put the engine's
+settings, such as `RR_APIKEY=<key>` and any provider keys, one `NAME=value` per
+line in the file named by `EnvironmentFile`, and keep it private:
+`sudo install -d /etc/rocketride && sudo install -m 600 -o root -g root /dev/null /etc/rocketride/engine.env`
+creates it, then edit it as root (systemd reads it as root, so the service user
+needs no access).
+
+The engine also needs a writable data directory beside the runtime directory
+(`/opt/data` for `/opt/rocketride-engine`) and exits at startup if it cannot
+write there. Owning the runtime directory does not cover it, so create it:
+`sudo install -d -o rocketride -g rocketride /opt/data`.
 
 Then run `sudo systemctl daemon-reload && sudo systemctl enable --now rocketride`.
 
