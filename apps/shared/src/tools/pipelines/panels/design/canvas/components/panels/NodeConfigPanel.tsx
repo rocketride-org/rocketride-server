@@ -274,7 +274,7 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	const probe = isAnnotation ? undefined : service?.probe;
 	const [probeResult, setProbeResult] = useState<{ word: string; result: IConnectionTestResult } | null>(null);
 	const [isProbing, setIsProbing] = useState(false);
-	// Bumped by each Test, edit and node switch: an answer that comes back after
+	// Bumped by each Test, edit, node switch and connection change: an answer that comes back after
 	// one of them is for values no longer in the form, and is dropped
 	const probeSeq = useRef(0);
 	const retireProbe = useCallback(() => {
@@ -282,6 +282,10 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 		setProbeResult(null);
 		setIsProbing(false);
 	}, []);
+	// A Test answers for the connection it ran on: a disconnect or reconnect changes `client`, so it is retired
+	useEffect(() => {
+		retireProbe();
+	}, [client, retireProbe]);
 
 	// --- Annotation-specific state ------------------------------------------
 	const [annotationContent, setAnnotationContent] = useState(() => {
@@ -527,10 +531,12 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	 */
 	const handleProbeClick = useCallback(async () => {
 		if (!probe || !client) return;
-		// An empty scope is the node's default, @org (a pipe's empty scope converts to @org), never the
-		// door's empty word (the caller's own): it is left out, so the probe takes its default, @org, and
-		// the line under the result names the word actually tested
-		const typed = probeValue(schema, config, probe.scope).trim();
+		// The scope word goes exactly as stored, never trimmed: the server reads it as the run would, so a
+		// word the node would refuse at save or start fails the Test too. An empty scope is the node's
+		// default, @org (a pipe's empty scope converts to @org), never the door's empty word (the caller's
+		// own): it is left out, so the probe takes its default, @org, and the line under the result names
+		// the word actually tested
+		const typed = probeValue(schema, config, probe.scope);
 		const word = typed || PROBE_DEFAULT_SCOPE;
 		const graph = probe.graph ? probeValue(schema, config, probe.graph) : '';
 		const seq = ++probeSeq.current;
@@ -571,9 +577,10 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 				persistKey={WIDTH_PERSIST_KEY}
 				footer={
 					<>
-						{/* [Test] for a node that declares a door probe: on demand, never at save. */}
+						{/* [Test] for a node that declares a door probe: on demand, never at save. It waits for the
+						    full definition, whose defaults (the graph's name) the Test sends for an unset field. */}
 						{probe && (
-							<Button variant="secondary" small disabled={!client || isProbing || isSubmitting} onClick={() => { void handleProbeClick(); }}>
+							<Button variant="secondary" small disabled={!client || isProbing || isSubmitting || schemaPending} onClick={() => { void handleProbeClick(); }}>
 								{isProbing ? 'Testing…' : 'Test'}
 							</Button>
 						)}

@@ -33,15 +33,20 @@ const TEAM_NAME = /^(?!(?:spec|public|user)$)[^@=/\\][^/\\]*$/i;
  * path, `@spec`) reaches no database: the server refuses it, the result rows
  * say why, and the line names it as the scope it is rather than a team.
  *
- * @param word - The scope word.
+ * The word is read as the server reads it: trailing spaces fall away (it
+ * trims a name after the `@`), a leading space does not (a word that does
+ * not start with `@` or `=` is refused), and a word of spaces alone is no
+ * empty word.
+ *
+ * @param word - The scope word, as the Test sent it.
  * @returns The words for the "tested as you" line.
  */
 export function probeTarget(word: string): string {
-	const scope = word.trim();
+	const scope = word.trimEnd();
 	const lower = scope.toLowerCase();
-	if (!scope || lower === '@me') return 'your own database';
+	if (!word || lower === '@me') return 'your own database';
 	if (lower === '@team') return "your home team's database";
 	if (lower === '@org') return "your organization's database";
 	if (scope.startsWith('@') && TEAM_NAME.test(scope.slice(1))) return `the ${scope.slice(1)} team's database`;
-	return `the scope ${JSON.stringify(scope)}`;
+	return `the scope ${JSON.stringify(word)}`;
 }

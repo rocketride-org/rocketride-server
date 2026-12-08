@@ -20,12 +20,18 @@ test('the root scope words read as the database they reach, in any case', () => 
 	assert.equal(probeTarget('@team'), "your home team's database");
 	assert.equal(probeTarget('@Team'), "your home team's database");
 	assert.equal(probeTarget('@org'), "your organization's database");
-	assert.equal(probeTarget(' @org '), "your organization's database");
+	assert.equal(probeTarget('@org '), "your organization's database");
+});
+
+test('a word the server refuses for its spaces reads as the scope it is', () => {
+	// The Test sends the stored word untrimmed; the server refuses a leading space and a word of spaces alone
+	assert.equal(probeTarget(' @org '), 'the scope " @org "');
+	assert.equal(probeTarget('  '), 'the scope "  "');
 });
 
 test('@<team name> reads as that team', () => {
 	assert.equal(probeTarget('@Development'), "the Development team's database");
-	assert.equal(probeTarget('@sales team'), "the sales team's database");
+	assert.equal(probeTarget('@sales ops'), "the sales ops team's database");
 });
 
 test('a word that is no scope word reads as the scope it is, not as a team', () => {
