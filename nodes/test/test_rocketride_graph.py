@@ -378,17 +378,27 @@ def _settings(**overrides) -> Dict[str, Any]:
     return settings
 
 
-def _global(scope: str = '@org'):
+def _global(scope: str = '@org', **config):
+    """The IGlobal started on a control config holding ``scope`` and any other ``config`` keys."""
     glb = _glb_mod.IGlobal()
-    glb.config = {'scope': scope}
+    glb.config = {'scope': scope, **config}
     glb.beginGlobal()
     return glb
 
 
-def _instance(door: _FakeGraphDoor, *, scope: str = '@org', query: str = 'MATCH (n) RETURN n', **settings):
+def _instance(
+    door: _FakeGraphDoor,
+    *,
+    scope: str = '@org',
+    query: str = 'MATCH (n) RETURN n',
+    allow_execute: bool = False,
+    **settings,
+):
+    """One call on a control whose config holds ``scope`` and ``allow_execute``, with the call's ``settings``."""
     inst = mod.IInstance()
-    inst.IGlobal = _global(scope)
-    inst._settings = _settings(**settings)
+    inst.IGlobal = _global(scope, allow_execute=allow_execute)
+    # A call's settings carry the control's config too: allow_execute is the control's value
+    inst._settings = _settings(allow_execute=allow_execute, **settings)
     inst.graph = door
     inst.instance = _Lanes(query)
     return inst
@@ -403,11 +413,12 @@ def _question(text: str):
 # ---------------------------------------------------------------------------
 
 
-def test_the_iglobal_holds_only_its_scope_word():
+def test_the_iglobal_holds_only_its_scope_word_and_execute_gate():
     """Before: beginGlobal connected with psycopg2 and kept the client, the AGE version and a schema cache."""
     glb = _global('@Development')
     assert glb.scope == '@Development'
-    assert set(vars(glb)) - {'config'} == {'scope'}
+    assert glb.allow_execute is False
+    assert set(vars(glb)) - {'config'} == {'scope', 'allow_execute'}
 
 
 @pytest.mark.parametrize('word', ['', '@me', '@team', '@org', '@Development'])
@@ -587,6 +598,32 @@ def test_execute_stays_gated_by_allow_execute():
     with pytest.raises(ValueError, match='allow_execute'):
         _instance(door).execute({'query': 'CREATE (n:Item)'})
     assert door.calls == []
+
+
+def test_a_call_cannot_turn_execute_on():
+    """The gate is the control's config, as the scope is: a call's settings saying allow_execute=true reach no door."""
+    door = _FakeGraphDoor()
+    inst = _instance(door)
+    # A call's settings that say otherwise
+    inst._settings['allow_execute'] = True
+    with pytest.raises(ValueError, match='allow_execute'):
+        inst.execute({'query': 'MATCH (n) DETACH DELETE n'})
+    assert door.calls == []
+
+
+def test_allow_execute_is_the_controls_config():
+    """The control's config holds allow_execute (it is no longer a param it refuses), and the IGlobal reads it."""
+    from .framework.controls import control_config
+
+    assert control_config('rocketride_graph', {'allow_execute': True}).allow_execute is True
+    assert 'param' not in _services()['propertyDefinitions']['rocketridegraph.allow_execute']
+    assert _global(allow_execute=True).allow_execute is True
+
+
+@pytest.mark.parametrize('config', [{}, {'allow_execute': None}, {'allow_execute': False}, {'allow_execute': 'true'}])
+def test_execute_is_off_unless_the_config_turns_it_on(config):
+    """Only an explicit true turns raw Cypher on: a missing key, None or anything else keeps it off."""
+    assert _global(**config).allow_execute is False
 
 
 def test_the_questions_lane_reads_read_only_even_with_execute_allowed():
