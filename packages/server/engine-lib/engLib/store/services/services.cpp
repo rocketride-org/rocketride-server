@@ -1800,6 +1800,14 @@ Error IServices::buildSchema(ServiceDefinition &def, size_t *total) {
         if (known) {
             credential = known->schema;
             if (auto ccode = charge(context, weigh(credential))) return ccode;
+        } else if (declaresType(block)) {
+            // A definition built on its own, outside a walk or a call: its
+            // own form, registered nowhere
+            auto resolved = resolveCredentialType(context, name, block);
+            if (!resolved) return resolved.ccode();
+            credential = _mv(*resolved);
+            if (!credential.isMember("label"))
+                credential["label"] = formLabel(def);
         } else
             return APERR(Ec::InvalidParam, "The credentials block of",
                          describeService(def), "references the type", name,
