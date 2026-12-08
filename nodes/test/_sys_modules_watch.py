@@ -25,12 +25,14 @@ The sys.modules guard of the node tests: what it watches and the leaks still lef
 
 The rules are packages/ai/tests/_sys_modules_guard.py's, loaded from that file
 by path (this tree is not a package of that one), and tested there; this file
-names the node tests' watched packages and expected leaks, and conftest.py
-registers the guard (``GUARD``) for the tests under nodes/test.
+names the node tests' watched packages, pinned names and expected leaks, and
+conftest.py registers the guard (``GUARD``) for the tests under nodes/test.
+It is the node tests' only sys.modules guard.
 
-numpy, depends and engLib are not watched here: _sys_modules_guard.py of this
-directory pins them (imported once, the same object for the whole session) and
-checks them after every test, so the two guards never judge the same name.
+numpy, depends and engLib are pinned: imported once, when this file loads
+(conftest.py imports it before any test module), so every node test finds the
+real module, and a test that replaces or drops one fails and the real one is
+put back.
 """
 
 import importlib.util
@@ -50,8 +52,12 @@ def _load_rules():
 
 rules = _load_rules()
 
-#: The names the older guard of this directory pins (_sys_modules_guard._PINNED_MODULES): judged there only
-_PINNED_ELSEWHERE = frozenset({'numpy', 'depends', 'engLib'})
+#: Imported once, when the guard is built, and watched: numpy's C core initialises once per process, a stand-in
+#: ``depends`` turns every later ``depends()`` into a no-op, and ``engLib`` is the engine's built-in binding
+PINNED = ('numpy', 'depends', 'engLib')
+
+#: The libraries the node tests stand in for so that a node imports without the engine
+_ENGINE_LIBRARIES = frozenset({'pydantic'})
 
 #: The third-party packages the node tests stand in for
 _NODE_SDKS = frozenset(
@@ -105,20 +111,11 @@ _NODE_PACKAGES = frozenset(
 )
 
 #: The top-level names whose modules are watched: the engine's own packages and the SDKs the packages/ai tests
-#: stand in for, the node SDKs and the node packages, less the pinned names
-WATCHED = (rules.WATCHED | _NODE_SDKS | _NODE_PACKAGES) - _PINNED_ELSEWHERE
+#: stand in for, the libraries and SDKs the node tests stand in for, the node packages and the pinned names
+WATCHED = rules.WATCHED | _ENGINE_LIBRARIES | _NODE_SDKS | _NODE_PACKAGES | frozenset(PINNED)
 
 #: Leaks left for their owners: (test node id prefix, exact module name) -> why it is still expected
-EXPECTED = {
-    ('test/test_rocketride_db.py::TestAccountStub', 'ai.account.base'): (
-        'account_cls records ai.account.base after loading it, so monkeypatch puts back the copy; the fix records '
-        'the name first'
-    ),
-    ('test/test_rocketride_db.py::TestAccountStub', 'ai.account.oss'): (
-        'account_cls records ai.account.oss after loading it, so monkeypatch puts back the copy; the fix records '
-        'the name first'
-    ),
-}
+EXPECTED = {}
 
 #: The node tests' guard: registered by conftest.py
 GUARD = rules.SysModulesGuard(
@@ -127,4 +124,5 @@ GUARD = rules.SysModulesGuard(
     option='nodes-sys-modules-guard',
     source='packages/ai/tests/_sys_modules_guard.py, watched names in nodes/test/_sys_modules_watch.py',
     root=_HERE,
+    pinned=PINNED,
 )

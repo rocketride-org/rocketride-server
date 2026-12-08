@@ -56,6 +56,15 @@ class TestRules:
         assert isinstance(specced, types.ModuleType) and specced.__file__
         assert guard.is_stand_in(specced)
 
+    def test_a_module_built_from_a_spec_without_a_loader_is_a_stand_in(self):
+        import importlib.util
+
+        # It carries a __spec__ but no __file__, and its spec has no loader: hand-built, as a stub is
+        built = importlib.util.module_from_spec(importlib.util.spec_from_loader('ai.fake_core', loader=None))
+        assert guard.is_stand_in(built)
+        # A hand-built module named for a built-in one is still a stand-in
+        assert guard.is_stand_in(types.ModuleType('sys'))
+
     def test_a_drop_a_replacement_and_an_added_stand_in_are_leaks(self):
         real, other = types.ModuleType('a'), json
         real.__file__ = '/x/a.py'
@@ -153,6 +162,30 @@ class TestRules:
         assert instance.expected_key('tests/x/test_a.py::test_one', 'azure.storage.blob') is None
         assert instance.expected_key('tests/x/test_a.py::test_one', 'azure') is None
         assert instance.expected_key('tests/x/test_b.py::test_one', 'azure.storage') is None
+
+
+class TestPinned:
+    def test_a_pinned_name_is_imported_once_watched_and_kept_only_when_real(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(sys.modules, 'ai._guard_probe_stand_in', types.ModuleType('ai._guard_probe_stand_in'))
+        instance = guard.SysModulesGuard(
+            watched={'azure'},
+            expected={},
+            option='probe',
+            source='-',
+            root=tmp_path,
+            pinned=('json', 'ai._guard_probe_stand_in', '_guard_probe_not_installed'),
+        )
+        # Imported here: json is real and pinned; a stand-in already in place, and a name not installed, are not
+        assert instance.pinned == {'json': json}
+        # Every pinned name is watched, installed or not
+        assert {'azure', 'json', 'ai._guard_probe_stand_in', '_guard_probe_not_installed'} <= instance.watched
+
+    def test_the_packages_ai_guard_pins_nothing_and_watches_its_own_set(self, request):
+        registered = request.config.pluginmanager.get_plugin('rocketride-sys-modules-guard')
+        if registered is None:
+            pytest.skip('the packages/ai guard is not registered in this session')
+        assert registered.pinned == {}
+        assert registered.watched == guard.WATCHED
 
 
 #: The child session's conftest: one guard over the whole session directory, its expected leaks in EXPECTED

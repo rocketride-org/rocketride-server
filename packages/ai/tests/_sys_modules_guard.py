@@ -65,6 +65,17 @@ When it is checked:
   passes. A leak is put back (to what the test, or the fixture, found), and
   that test fails.
 
+Pinned names (the guard's ``pinned``, none for packages/ai) are imported
+once, when the guard is built, before any test module of its tree, and are
+watched like the rest. A module that initialises once per process (numpy's C
+core) is then the real one for the whole session: a
+``sys.modules.setdefault`` stand-in finds it there and changes nothing, and a
+test that replaces or drops it fails and the real one is put back, so a later
+importer never meets a stand-in or a second, broken import. The node tests pin
+numpy, ``depends`` (a stand-in there turns every later ``depends()`` into a
+no-op, so a package installed on first use never is) and ``engLib`` (the
+engine's built-in binding).
+
 Expected leaks (the guard's ``expected``: (test node id prefix, exact module
 name) -> why it is still left for its owner) are put back like any other;
 only the failure is suppressed. Each is listed in the terminal summary, and an
@@ -83,6 +94,7 @@ watched) and 4.9 ms at 8,000 (2,541 watched).
 each) and fails nothing: the survey mode. ``--<option>=off`` checks nothing.
 """
 
+import importlib
 import json
 import sys
 import types
@@ -278,6 +290,28 @@ def _put(name: str, value: Any) -> None:
         sys.modules[name] = value
 
 
+def import_pinned(names: Iterable[str]) -> Dict[str, Any]:
+    """
+    Import each pinned name once, and keep the real modules.
+
+    Args:
+        names: The top-level names to pin.
+
+    Returns:
+        name -> module, for each name that is installed and imports as a real
+        module (a stand-in already under the name is not pinned).
+    """
+    pinned: Dict[str, Any] = {}
+    for name in names:
+        try:
+            mod = importlib.import_module(name)
+        except ImportError:
+            continue
+        if not is_stand_in(mod):
+            pinned[name] = mod
+    return pinned
+
+
 def _is_worker(config) -> bool:
     """Whether this process is an xdist worker (the controller judges the expected leaks)."""
     return hasattr(config, 'workerinput')
@@ -299,6 +333,7 @@ class SysModulesGuard:
         option: str,
         source: str,
         root: Path,
+        pinned: Iterable[str] = (),
     ) -> None:
         """
         A guard for one test tree.
@@ -311,8 +346,13 @@ class SysModulesGuard:
                 ``--sys-modules-guard`` and ``--sys-modules-guard-log``).
             source: The path a failure names, for the reader to find the rules.
             root: The directory whose tests this guard judges.
+            pinned: Top-level names imported here, once, so every test of the tree finds the real module (watched as
+                well; see the module docstring). None by default.
         """
-        self.watched = frozenset(watched)
+        pinned = tuple(pinned)
+        #: name -> the module imported for it here, for each pinned name that is installed
+        self.pinned = import_pinned(pinned)
+        self.watched = frozenset(watched) | frozenset(pinned)
         self.expected = expected
         self.option = option
         self.source = source
