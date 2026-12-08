@@ -2425,8 +2425,9 @@ class TaskEngine(DAPBase):
             # is (a leading ~ that its tool would expand is expanded against the
             # operator's home here), and each it leaves unset or empty names its
             # library's default under the operator's home, not the launch's
-            # (downloaded models, shared by the launches of one container as before)
-            subprocess_env.update(model_cache_env(os.environ))
+            # (downloaded models, shared by the launches of one container as before);
+            # an opted-in MODULE_PATH that passed stands in for an unset EASYOCR_MODULE_PATH
+            subprocess_env.update(model_cache_env(os.environ, passed=subprocess_env))
 
         # No library in the child reads a .env into it (CONST_DOTENV_DISABLED_ENV):
         # its environment is the allowlist and what is added below, whatever
