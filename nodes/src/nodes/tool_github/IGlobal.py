@@ -96,6 +96,10 @@ class IGlobal(IGlobalBase):
         # the engine's environment and keeps no cookie, through a redirect as well as between
         # calls, which the session requests builds for a single call does neither of.
         self.session = no_cookie_session()
+        # The map's App rows were built while the configuration was read, with no control to own a
+        # session; they get this one, so their mints and installation lookups ride it too
+        if self.credential_map is not None:
+            self.credential_map.send_on(self.session)
         self.on_connection = bool(auth.get('connection'))
         # What follows can raise -- the credential call reaches the server, and a connection whose
         # fields are not what this node expects raises on the lookup. A start that raises never

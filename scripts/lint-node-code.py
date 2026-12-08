@@ -586,26 +586,45 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
                 elif (
                     isinstance(base, ast.Attribute)
                     and base.attr in REQUESTS_SESSIONS
-                    and bound.get(root_name(base.value) or '') == 'requests-module'
+                    # the same receiver test the call check uses, so the two cannot disagree
+                    and bound.get(module_receiver(base.value) or '') == 'requests-module'
                 ):
                     bound[stmt.name] = 'requests-session'
         else:
             # Anything else that binds a name SHADOWS an import of that name, and the shadow is
             # what the call site means: `from requests import get` beside a `def get(...)`, or a
             # local assignment, is the node's own `get` -- reporting it would fail valid code.
+            shadowed = []
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                bound[stmt.name] = 'other'
+                shadowed.append(stmt.name)
             for target in write_targets(stmt):
-                for name in assigned_names(target):
-                    bound[name] = 'other'
+                shadowed.extend(assigned_names(target))
             if isinstance(stmt, (ast.For, ast.AsyncFor)):
-                for name in assigned_names(stmt.target):
-                    bound[name] = 'other'
+                shadowed.extend(assigned_names(stmt.target))
             if isinstance(stmt, (ast.With, ast.AsyncWith)):
                 for item in stmt.items:
                     if item.optional_vars is not None:
-                        for name in assigned_names(item.optional_vars):
-                            bound[name] = 'other'
+                        shadowed.extend(assigned_names(item.optional_vars))
+            value = getattr(stmt, 'value', None)
+            for name in shadowed:
+                # The MODULE's own name survives any later binding of it, because the binding that
+                # matters is almost always an import guard:
+                #
+                #     try:
+                #         import requests
+                #     except ImportError:
+                #         requests = None
+                #
+                # These bindings are read last-wins in source order, and a handler's body comes
+                # last, so that one line used to say "this file's `requests` is not the library"
+                # and every call in the file went unreported.
+                if bound.get(name) in ('requests-module', 'httpx-module'):
+                    continue
+                # Nor does a binding shadow the name its own value reads: `session = session()`
+                # calls the imported one and then rebinds the word to what it returned.
+                if value is not None and any(isinstance(sub, ast.Name) and sub.id == name for sub in ast.walk(value)):
+                    continue
+                bound[name] = 'other'
     return bound
 
 
@@ -738,6 +757,29 @@ def assigned_value(stmt: ast.AST) -> Optional[ast.AST]:
     if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
         return stmt.value
     return None
+
+
+def module_receiver(expr: ast.AST) -> Optional[str]:
+    """The module name a receiver chain is rooted at, when the chain is nothing but names.
+
+    ``requests.get``, ``requests.api.get`` and ``requests.sessions.Session`` all name something the
+    library exports, so each is read as the module's. Anything else in the chain means the receiver
+    is no longer the module:
+
+    * a call -- ``requests.Session().get(...)`` is a method on a session the node BUILT, which is
+      the right thing to do and is already answered by the finding on the constructor;
+    * a subscript, which is a lookup in something the module happens to hold;
+    * ``__dict__``, which is the module's mapping rather than its API: ``requests.__dict__.get``
+      is a dictionary read, not a request.
+
+    Returns:
+        The root name, or None when the chain is not a plain one rooted at a name.
+    """
+    while isinstance(expr, ast.Attribute):
+        if expr.attr == '__dict__':
+            return None
+        expr = expr.value
+    return expr.id if isinstance(expr, ast.Name) else None
 
 
 def own_expressions(stmt: ast.stmt) -> Iterator[ast.AST]:
@@ -1988,11 +2030,13 @@ class FileLint:
             if isinstance(target, ast.Attribute):
                 if target.attr in HTTPX_WRAPPERS:
                     return 'httpx'
-                # The receiver must BE the module, not merely a chain rooted at it. Reading the
-                # left-most name instead made `requests.__dict__.get('Session')` a network call,
-                # and gave `requests.Session().get(...)` a sessionless finding on top of the
-                # constructor's -- a method on a session the node did build is the right thing.
-                base = target.value.id if isinstance(target.value, ast.Name) else None
+                # The receiver must be the module's own API: a chain of names rooted at it, and
+                # nothing else. Reading the left-most name instead made
+                # `requests.__dict__.get('Session')` a network call and gave
+                # `requests.Session().get(...)` a sessionless finding on top of the constructor's;
+                # requiring a bare name went too far the other way and dropped
+                # `requests.api.get(...)` and `requests.sessions.Session()`.
+                base = module_receiver(target.value)
                 tag = bound.get(base) if base else None
                 if tag == 'httpx-module' and target.attr in HTTPX_CLIENTS:
                     return 'httpx'

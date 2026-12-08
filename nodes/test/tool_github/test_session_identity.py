@@ -39,7 +39,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from ._fake_github import CONNECTION_TOKEN, FakeGitHub, app_config, dispatch, real_node, response
+from ._fake_github import CONNECTION_TOKEN, FakeGitHub, app, app_config, dispatch, real_node, response
 from ._stubs import scoped_stubs
 
 
@@ -81,6 +81,24 @@ def test_an_app_token_mint_rides_the_same_session(sessions, rsa_private_key_pem)
         assert len(sessions.seen) >= 2, 'expected a token mint and a tool call'
         assert all(s is inst.IGlobal.session for s in sessions.seen)
         assert any(call.path.endswith('/access_tokens') for call in sessions.fake.calls)
+
+
+def test_a_credential_map_row_rides_the_controls_session(sessions, rsa_private_key_pem):
+    """A map's App row was built before any control existed, and still sends on the control's own.
+
+    Those rows are built while the node's configuration is read, where there is no session to give
+    them, so the control hands its own over at start. Without that, their mints and installation
+    lookups would go on a session built for the call.
+    """
+    with real_node({'credentialMap': {'acme/*': app(rsa_private_key_pem, installation_id='88')}}) as inst:
+        sessions.fake.routes[('GET', '/repos/acme/app')] = response({'full_name': 'acme/app'})
+        dispatch(inst, 'repo_get', {'repo': 'acme/app'})
+
+    assert sessions.seen, 'no request was sent at all'
+    assert all(s is inst.IGlobal.session for s in sessions.seen), (
+        "a map row's request went on a session this control does not own"
+    )
+    assert any(call.path.endswith('/access_tokens') for call in sessions.fake.calls), 'no token was minted'
 
 
 def test_a_retried_request_rides_the_same_session(sessions):
@@ -182,6 +200,11 @@ def test_a_redirect_to_another_host_carries_neither_cookie_nor_credential(monkey
     """
     netrc = tmp_path / 'netrc'
     netrc.write_text('machine localhost login someone password netrc-secret\n', encoding='utf-8')
+    # NO_PROXY first: a developer's own entry for localhost would exempt the hop and the proxy
+    # variables below would prove nothing
+    for name in ('NO_PROXY', 'ALL_PROXY'):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
     monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.invalid:3128')
     monkeypatch.setenv('HTTP_PROXY', 'http://proxy.invalid:3128')
     monkeypatch.setenv('NETRC', str(netrc))

@@ -314,6 +314,18 @@ class CredentialMap:
     def __init__(self, entries: dict) -> None:
         self._entries = entries
 
+    def send_on(self, session) -> None:
+        """Hand the control's session to every entry that sends one of its own requests.
+
+        A map's App rows mint installation tokens and look up installations, each a request with
+        an App JWT on it. They are built while the node's configuration is read, where there is no
+        control and so no session, so the control hands its own over at start -- otherwise those
+        requests would go on a session built for the call, which reads the engine's proxy.
+        """
+        for entry in self._entries.values():
+            if hasattr(entry, 'session'):
+                entry.session = session
+
     @property
     def has_default(self) -> bool:
         return '*' in self._entries

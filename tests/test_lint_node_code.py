@@ -80,10 +80,23 @@ def compiled(value):
 
 
 def test_a_file_the_reader_refuses_is_one_finding_and_the_others_keep_theirs(tmp_path):
-    """A byte no decoder accepts is this file's finding; nothing else in the node loses anything."""
-    node = write_node(tmp_path, {'fine.py': "def ok(creds):\n    return creds.fields['pat']\n"})
+    """A byte no decoder accepts is this file's finding, and the other files keep their own.
+
+    The second file holds a real finding on purpose: a node where nothing else reports would not
+    show that the others are still read, which is the half of this that matters.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'fine.py': "def ok(creds):\n    return creds.fields['pat']\n",
+            'holds_one.py': _MEMOISED + "\n\ndef label(creds):\n    return compiled(creds.fields['pat'])\n",
+        },
+    )
     (node / 'broken.py').write_bytes(b"x = '\xff\xfe not valid utf-8'\n")
-    assert [f'{Path(f.path).name}: {f.rule}' for f in LINT.lint_node(node)] == ['broken.py: unreadable']
+    assert sorted(f'{Path(f.path).name}: {f.rule}' for f in LINT.lint_node(node)) == [
+        'broken.py: unreadable',
+        'holds_one.py: module-cache',
+    ]
 
 
 def test_a_rule_that_gives_up_does_not_take_the_run_with_it(tmp_path):
@@ -591,9 +604,108 @@ def test_a_name_of_the_nodes_own_is_not_the_librarys(tmp_path):
                     post = str
                     return post(url)
             """,
+            'loop_target.py': """
+                from requests import get
+
+                def fetch(handlers, url):
+                    for get in handlers:
+                        return get(url)
+            """,
+            'with_target.py': """
+                from requests import get
+
+                def fetch(opened, url):
+                    with opened as get:
+                        return get(url)
+            """,
+            'class_name.py': """
+                from requests import get
+
+                class get:
+                    pass
+
+                def fetch(url):
+                    return get()
+            """,
         },
     )
     assert rules(node) == []
+
+
+def test_an_import_guard_does_not_silence_the_module(tmp_path):
+    """``except ImportError: requests = None`` is a guard, not a statement about the library.
+
+    Bindings are read last-wins in source order and a handler's body comes last, so that one line
+    used to say "this file's ``requests`` is not the library" and every call in the file went
+    unreported. The module's own name survives any later binding of it. The same applies to a name
+    rebound from its own value: ``session = session()`` calls the imported one first.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'guarded.py': """
+                try:
+                    import requests
+                except ImportError:
+                    requests = None
+
+                def send():
+                    return requests.get('https://api.example/v1')
+
+                def build():
+                    return requests.Session()
+            """,
+            'rebound.py': """
+                from requests import session
+
+                session = session()
+            """,
+        },
+    )
+    # the verb, the session constructor, and the rebound factory call
+    assert rules(node) == ['http-client', 'http-client', 'http-client']
+
+
+def test_the_librarys_submodules_carry_its_api_too(tmp_path):
+    """``requests.api.get`` and ``requests.sessions.Session`` are the library's, by another road.
+
+    The receiver has to be the module's API: a chain of names rooted at it. Requiring a bare name
+    dropped these; reading only the left-most name made a dictionary lookup a network call.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'api.py': """
+                import requests
+
+                def send():
+                    return requests.api.get('https://api.example/v1')
+            """,
+            'sessions.py': """
+                import requests
+
+                def build():
+                    return requests.sessions.Session()
+            """,
+            'factory.py': """
+                import requests
+
+                def build():
+                    return requests.sessions.session()
+            """,
+            'not_the_api.py': """
+                import requests
+
+                def peek():
+                    return requests.__dict__.get('Session')
+
+                def send():
+                    return requests.Session().get('https://api.example/v1')
+            """,
+        },
+    )
+    # three from the submodule forms, and exactly one from not_the_api.py: the constructor
+    assert rules(node) == ['http-client', 'http-client', 'http-client', 'http-client']
 
 
 def test_only_the_module_itself_carries_the_librarys_verbs(tmp_path):
