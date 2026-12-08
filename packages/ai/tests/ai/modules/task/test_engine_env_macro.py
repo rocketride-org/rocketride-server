@@ -181,30 +181,48 @@ _VARIABLE = 'RR_TEST_ENV_MACRO'
 #: What the engine says when it refuses, from executeTask.
 _REFUSED = 'does not read its environment for a task'
 
-#: The marker in the variable's value. Its appearance in the engine's output
-#: is what proves the macro EXPANDED: the engine cannot print it without
-#: having read the variable.
+#: The marker in the value the HOSTED case uses. It must never appear in a
+#: refused run's output: the refusal names where the macro was found and
+#: never what the variable held.
 _MARKER = 'rr-env-macro-marker-7f3a1c'
+
+#: The value the SELF-HOSTED case gives the variable: a task kind the engine
+#: always has, compiled into it rather than loaded from a node module
+#: (engine::task::init registers it).
+#:
+#: This is what makes the expansion OBSERVABLE, and it took a failed run to
+#: find an observable that exists. The first version put the macro in the
+#: task's `paths.data`, pointing at a drive that cannot be made, and expected
+#: the engine to name the path it could not create. It does not: a task file's
+#: `paths` block does not become the engine's paths in that shape, and even
+#: given the unmakeable path literally the engine runs to completion without
+#: naming it. So the assertion could never have passed, and the run that
+#: failed did so for a third reason - the task named no `type` at all, so the
+#: engine could not construct it (ITask::buildType reads `type`, with an
+#: optional `subtype`).
+#:
+#: Naming the TYPE from the macro cannot fail that way. The engine must USE
+#: the expanded text to find the task: expanded, it runs that task; unexpanded,
+#: the factory lookup fails naming the macro itself.
+_EXPANDED_TASK_KIND = 'sysinfo'
 
 
 def _unmakeable_data_path():
-    """A data path the engine cannot make, holding the marker.
+    """A data path holding the marker, for the case that must be REFUSED.
 
-    The engine makes a task's directories after the expansion and reports a
-    path it cannot make BY NAME, which is the observable the self-hosted run
-    needs. A drive that does not exist on Windows, and a directory directly
-    under the root elsewhere, both fail for an ordinary user.
+    Its only job is to carry the marker somewhere the refusal could have
+    leaked it from, so the hosted case can assert it did not. The path is
+    never created: the task is refused before anything uses it.
     """
     return f'Z:\\{_MARKER}\\data' if os.name == 'nt' else f'/{_MARKER}/data'
 
 
 def _macro_task(path):
-    """A task whose DATA PATH comes from the macro, written to ``path``.
+    """A task whose `paths.data` comes from the macro, for the REFUSED case.
 
-    The task's own shape does not matter; what matters is reaching a point
-    where the EXPANDED value is observable. The job config is logged BEFORE
-    the expansion, so it shows the macro's text and proves nothing;
-    ``paths.data`` is read after it.
+    A hosted engine refuses this before it constructs anything, so the task
+    needs no `type`: the refusal is the whole behaviour, and it names
+    `paths.data` as the place it found the macro.
     """
     import json
 
@@ -212,8 +230,25 @@ def _macro_task(path):
     return path
 
 
-def _engine_run(args, timeout=120):
-    """The engine run with ``args``, the marker in its environment; its whole output."""
+def _macro_type_task(path):
+    """A task whose own TYPE comes from the macro, for the EXPANDED case.
+
+    The engine has to use the expanded text to find the task at all, so the
+    expansion is observable in what runs. See ``_EXPANDED_TASK_KIND`` for why
+    the observable has to be this and not a path the engine cannot make.
+    """
+    import json
+
+    path.write_text(json.dumps({'type': f'$ENV[{_VARIABLE}]'}), encoding='utf-8')
+    return path
+
+
+def _engine_run(args, value=None, timeout=120):
+    """The engine run with ``args`` and the variable set to ``value``; its whole output.
+
+    ``value`` defaults to the marker-bearing path, which is what the refused
+    case wants. The expanded case passes a task kind instead.
+    """
     import subprocess
     import sys
 
@@ -223,7 +258,7 @@ def _engine_run(args, timeout=120):
         text=True,
         timeout=timeout,
         check=False,
-        env={**os.environ, _VARIABLE: _unmakeable_data_path()},
+        env={**os.environ, _VARIABLE: _unmakeable_data_path() if value is None else value},
     )
     return (done.stdout or '') + (done.stderr or '')
 
@@ -243,14 +278,22 @@ def test_a_hosted_engine_refuses_a_task_holding_the_macro(tmp_path):
 
 def test_a_self_hosted_engine_expands_it_as_it_always_has(tmp_path):
     pytest.importorskip('engLib', reason='Run with engine -m pytest: this drives the real engine')
-    task = _macro_task(tmp_path / 'self-hosted.json')
+    task = _macro_type_task(tmp_path / 'self-hosted.json')
 
-    output = _engine_run([str(task)])
+    output = _engine_run([str(task)], value=_EXPANDED_TASK_KIND)
 
     # Not refused...
     assert _REFUSED not in output
-    # ...and it got PAST the check with the value expanded: the engine names
-    # the data path it could not make, which IS the variable's value.
-    # Asserting only the refusal's absence would pass even if the engine had
-    # stopped before reaching the check at all
-    assert _MARKER in output
+
+    # ...and the macro was EXPANDED, which this can say because the engine had
+    # to USE the expanded text: it found and ran that task. Asserting only the
+    # refusal's absence would pass even if the engine had stopped before
+    # reaching the check at all - which is exactly how the first version of
+    # this case failed, so the positive half is the one that matters
+    assert f'"{_EXPANDED_TASK_KIND}"' in output
+
+    # And the macro did not survive into the lookup. Unexpanded, the engine
+    # fails to construct the task and names the macro itself, which is a
+    # different failure from any other and worth excluding by name
+    assert 'Could not find a factory' not in output
+    assert '$ENV[' not in output
