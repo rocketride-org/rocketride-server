@@ -155,3 +155,75 @@ def test_a_hosted_engine_refuses_the_macro_at_start_and_a_self_hosted_one_does_n
         assert refusal == ENGINE_ENV_MACRO_REFUSED.format(where='llm_1: config.apikey')
     else:
         assert refusal is None
+
+
+# =============================================================================
+# THE ENGINE'S OWN REFUSAL, in a real engine process
+#
+# The checks above are the server's: it refuses such a pipeline before launch.
+# The engine refuses it too, because a task can reach an engine without
+# passing that check - a .task file on disk, an older host, a pipeline written
+# by hand - and only on a HOSTED engine, where the environment is not the
+# caller's own. That condition is the whole boundary, and it is read from the
+# process's command line, so it is driven here by running the engine twice:
+# once with --hosted and once without.
+#
+# These run only under the engine itself (engine.exe -m pytest), where
+# sys.executable IS the engine. Bounded by a timeout, no network, no server.
+# =============================================================================
+
+
+def _macro_task(path):
+    """A task file holding the macro, written to ``path``; its own shape does not matter."""
+    import json
+
+    path.write_text(
+        json.dumps({'config': {'components': {'llm_1': {'config': {'apikey': _MACRO}}}}}),
+        encoding='utf-8',
+    )
+    return path
+
+
+def _engine_run(args, timeout=120):
+    """The engine run with ``args``; its output, whatever it did with the task."""
+    import subprocess
+    import sys
+
+    done = subprocess.run(
+        [sys.executable, *args],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    return (done.stdout or '') + (done.stderr or '')
+
+
+#: What the engine says, from executeTask; matched loosely so a wording change
+#: does not fail the case, while still being the sentence and not a stray word.
+_REFUSED = 'does not read its environment for a task'
+
+
+def test_a_hosted_engine_refuses_a_task_holding_the_macro(tmp_path):
+    pytest.importorskip('engLib', reason='Run with engine -m pytest: this drives the real engine')
+    task = _macro_task(tmp_path / 'hosted.json')
+
+    output = _engine_run(['--hosted', str(task)])
+
+    assert _REFUSED in output
+    # The refusal names WHERE and never the value
+    assert 'apikey' in output
+    assert 'ROCKETRIDE_OPENAI_KEY' not in output
+
+
+def test_a_self_hosted_engine_does_not_refuse_it(tmp_path):
+    pytest.importorskip('engLib', reason='Run with engine -m pytest: this drives the real engine')
+    task = _macro_task(tmp_path / 'self-hosted.json')
+
+    # No --hosted and no --saas: the environment is the operator's own, and the
+    # macro expands as it always has. The task may well fail for its own
+    # reasons (its shape is not a runnable pipeline) - what must not appear is
+    # this refusal
+    output = _engine_run([str(task)])
+
+    assert _REFUSED not in output
