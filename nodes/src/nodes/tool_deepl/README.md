@@ -12,18 +12,18 @@ Use this node when an agent must translate text or rewrite it in a requested sty
 
 ## As a tool
 
-The registered prefix is `deepl`, so the agent sees `deepl.deepl_translate` and `deepl.deepl_write`.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_deepl_1.deepl_translate` for a node with id `tool_deepl_1`).
 
 | Function | Description |
 |---|---|
-| `deepl.deepl_translate` | Translates text into a target language. |
-| `deepl.deepl_write` | Rephrases text with an optional writing style or tone. |
+| `deepl_translate` | Translates text into a target language. |
+| `deepl_write` | Rephrases text with an optional writing style or tone. |
 
-### `deepl.deepl_translate`
+### `deepl_translate`
 
 `text` is required and accepts one non-empty string or a list of at most 50 non-empty strings. `target_lang` uses the call value when present and otherwise falls back to **Default Target Language**; `source_lang` is optional and is sent only when non-blank. Optional `formality`, `model_type`, boolean `preserve_formatting`, and non-blank `context` are added to the request when valid. The result is `success`, `translations`, first-result `text`, and `error`; invalid input or request failures return `success: false` with an empty result list and an error message.
 
-### `deepl.deepl_write`
+### `deepl_write`
 
 `text` has the same one-string-or-up-to-50-strings rule. Optional `target_lang` is restricted to `de`, `en-GB`, `en-US`, `es`, `fr`, `it`, `ja`, `ko`, `pt-BR`, `pt-PT`, or `zh`. Supply either optional `writing_style` or `tone`, never both; supplying both returns a failure without making an HTTP request. The result is `success`, `improvements`, first-result `text`, and `error`; invalid input or request failures use the same failure shape.
 
