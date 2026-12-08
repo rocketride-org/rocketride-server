@@ -845,12 +845,10 @@ def _parse_tool_call_envelope(raw: str) -> Any:
     if isinstance(raw, str):
         marker = re.search(rf'(?m)^[ 	]*{re.escape(FINAL_SENTINEL)}', raw)
         if marker:
-            # A tool call written before the sentinel wins: the answer after it is a guess the tool never backed.
-            head = raw[: marker.start()]
-            if _looks_like_envelope(head):
-                call = _parse_tool_call_envelope(head)
-                if call is not None and call.tool_calls:
-                    return call
+            # A tool call written before the sentinel wins, preamble or not: the answer after it is a guess the tool never backed.
+            call = _parse_tool_call_envelope(raw[: marker.start()])
+            if call is not None and call.tool_calls:
+                return call
             # DELIVERED AS WRITTEN, which the prompt promises and the README
             # repeats — so only the SEPARATOR comes off, never the answer's own
             # whitespace. One newline, or one space on the same line, is what
