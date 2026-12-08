@@ -25,7 +25,7 @@ from http.cookiejar import CookieJar, DefaultCookiePolicy
 from types import ModuleType
 from typing import Any
 
-__all__ = ['clients_ignore_the_environment', 'cookies_refused', 'no_cookies']
+__all__ = ['clients_ignore_the_environment', 'cookies_refused', 'no_cookie_session', 'no_cookies']
 
 
 def cookies_refused() -> DefaultCookiePolicy:
@@ -40,6 +40,38 @@ def cookies_refused() -> DefaultCookiePolicy:
         The policy.
     """
     return DefaultCookiePolicy(allowed_domains=[])
+
+
+def no_cookie_session() -> Any:
+    """
+    A ``requests`` session that keeps no cookie, inside a redirect chain as well as across calls.
+
+    The policy on a session's own store is not enough: ``requests`` prepares each request with a
+    cookie store of its own, built with the default policy, and a redirect's ``Set-Cookie`` is
+    extracted into THAT store and sent to the redirect's target -- the session's store stays empty,
+    so nothing is kept for a later call, but the hop carries it. Every store this session makes
+    refuses, so no hop does.
+
+    Returns:
+        The session, for a caller to hold and close as it would any other.
+    """
+    import requests
+
+    class _NoCookies(requests.Session):
+        """A session whose own store and whose every prepared request's store refuse."""
+
+        def prepare_request(self, request):
+            """Prepare as ``requests`` does, then hold the request's own store to the same policy."""
+            prepared = super().prepare_request(request)
+            jar = getattr(prepared, '_cookies', None)
+            if jar is not None:
+                # Kept by the copy a redirect makes of it (RequestsCookieJar.copy carries the policy)
+                jar.set_policy(cookies_refused())
+            return prepared
+
+    session = _NoCookies()
+    session.cookies.set_policy(cookies_refused())
+    return session
 
 
 def no_cookies() -> CookieJar:

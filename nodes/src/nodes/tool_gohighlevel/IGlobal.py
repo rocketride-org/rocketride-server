@@ -34,8 +34,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import requests
-
 from rocketlib import IGlobalBase
 
 #: GoHighLevel's v2 API
@@ -76,16 +74,14 @@ class IGlobal(IGlobalBase):
 
         creds = self.server.credentials('gohighlevel')
         self.base_url = GOHIGHLEVEL_API
-        # deferred: an engine-path import; the session this caller shares keeps no cookies
-        from ai.common.utils import cookies_refused
+        # deferred: an engine-path import; the session this caller shares keeps no cookies, inside
+        # a redirect chain as well as across its calls
+        from ai.common.utils import no_cookie_session
 
-        self.session = requests.Session()
+        self.session = no_cookie_session()
         # The session reads nothing from the environment: a .netrc entry would replace the connection's token, and
         # the address the key goes to and the roots it trusts are the node's and its connection's alone
         self.session.trust_env = False
-        # One session for every request of this caller, so a cookie the provider set on the first
-        # would ride on all of them: its own store is given the policy that keeps none
-        self.session.cookies.set_policy(cookies_refused())
         self.session.headers['Authorization'] = f'Bearer {creds.fields["apikey"]}'
 
     def endGlobal(self) -> None:

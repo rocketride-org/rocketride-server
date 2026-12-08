@@ -18,7 +18,7 @@ import types
 import httpx
 import pytest
 
-from ai.common.utils import clients_ignore_the_environment, cookies_refused, no_cookies
+from ai.common.utils import clients_ignore_the_environment, cookies_refused, no_cookie_session, no_cookies
 
 
 def _driver():
@@ -43,6 +43,14 @@ def cookie_server():
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):  # noqa: N802 - the base class's name
             sent.append(self.headers.get('cookie'))
+            # /redirect answers 302 to /landed, setting a cookie on the way, for the redirect case
+            if self.path == '/redirect':
+                self.send_response(302)
+                self.send_header('set-cookie', 'session=abc; Path=/')
+                self.send_header('location', '/landed')
+                self.send_header('content-length', '0')
+                self.end_headers()
+                return
             self.send_response(200)
             self.send_header('set-cookie', 'session=abc; Path=/')
             self.send_header('content-length', '2')
@@ -160,6 +168,41 @@ def test_a_requests_session_given_the_policy_keeps_none_either(cookie_server):
         session.close()
 
     assert cookie_server.sent == [None, None]
+    assert len(session.cookies) == 0
+
+
+def test_the_session_the_helper_builds_carries_no_cookie_through_a_redirect(cookie_server):
+    """The hole the policy alone leaves: ``requests`` prepares each request with a store of its own.
+
+    A redirect's Set-Cookie is extracted into THAT store, with the default policy, and sent to the
+    redirect's target -- the session's own store stays empty, so nothing is kept for a later call,
+    but the hop would carry it. The session this helper builds holds every store it makes to the
+    same policy, so no hop does.
+    """
+    session = no_cookie_session()
+    session.trust_env = False
+    try:
+        session.get(f'{cookie_server.url}/redirect')
+    finally:
+        session.close()
+
+    # Two requests: the redirect and the hop after it, neither carrying a cookie
+    assert cookie_server.sent == [None, None]
+    assert len(session.cookies) == 0
+
+
+def test_a_policy_on_the_session_alone_does_not_reach_a_redirect(cookie_server):
+    """The control for the test above: this is why the session the helper builds exists."""
+    import requests
+
+    session = requests.Session()
+    session.cookies.set_policy(cookies_refused())
+    try:
+        session.get(f'{cookie_server.url}/redirect')
+    finally:
+        session.close()
+
+    assert cookie_server.sent == [None, 'session=abc']
     assert len(session.cookies) == 0
 
 
