@@ -43,10 +43,11 @@ static application::Opt OutputArgs{"--args"};
 //-------------------------------------------------------------------------
 Error executeTask(const file::Path &path, json::Value &value) noexcept {
     // The launch's secrets (R293, R294): a task that says a launch line is
-    // due gets the line's egress section and env, in memory, before anything
-    // reads them (egress::install below, the pipeline's config.env), and
-    // before the macros are expanded, as when they were in the file. Without
-    // its line it does not run; the cause is the task's error
+    // due gets the line's env, in memory, before anything reads it (the
+    // pipeline's config.env) and before the macros are expanded, as when it
+    // was in the file. The line's egress section stays held in launch.cpp
+    // for the Python data server. Without its line the task does not run;
+    // the cause is the task's error
     if (auto ccode = launch::merge(value)) return ccode;
 
     // Expand any macros
@@ -110,13 +111,6 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
 
     // Register the global nodeid variable too if set
     if (config::nodeId(false)) config::vars().add("NodeId", config::nodeId());
-
-    // This engine's egress proxy, read once, here, for the C++ nodes. A
-    // section this engine cannot use installs none, so a node fails closed;
-    // the error names a field, never the token
-    if (auto ccode = egress::install(value))
-        LOG(Always, "The task file names an egress proxy this engine cannot use",
-            ccode);
 
     // Exeute it
     auto executeJob = [&](const auto &jobObj) -> Error {
@@ -214,11 +208,12 @@ Error executeTaskManifestFile(const file::Path &path) noexcept {
     taskObject["type"] = taskOptions["taskType"];
     taskObject["config"] = taskConfig;
 
-    // The engine's egress proxy rides through, so executeTask installs it
-    if (manifestObject->isMember("egress"))
-        taskObject["egress"] = (*manifestObject)["egress"];
-
-    // So does the launch line it expects (R293, R294): executeTask's
+    // The egress section is NOT carried into the task any more: nothing in
+    // the engine installs a proxy from it, and the Python data server that
+    // still reads one takes it from the launch line held in launch.cpp or
+    // from the task FILE on disk
+    //
+    // The launch line it expects does ride through (R293, R294): executeTask's
     // launch::merge takes the line, or refuses the manifest without one,
     // as it does a .json task
     if (manifestObject->isMember("launchLine"))
