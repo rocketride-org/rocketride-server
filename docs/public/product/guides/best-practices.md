@@ -56,11 +56,11 @@ retrieve more precisely but increase the number of embeddings to store and query
 
 ## Selecting a memory node
 
-Memory nodes give an agent conversational context across turns. Choose based on
-whether that context needs to survive pipeline restarts — the full strategy
-table lives in [Advanced Agents](/guides/advanced-agents#memory-strategies).
-If you don't need cross-session memory, `memory_internal` is the right
-default — it has no external dependencies and no latency overhead.
+`agent_rocketride` requires one memory node; use `memory_internal`. It holds
+tool results while the agent answers one question and has no external
+dependencies. It does not carry a conversation between messages: send the
+earlier messages as history with each question. The options are compared in
+[Advanced Agents](/guides/advanced-agents#memory-strategies).
 
 ## Agents vs. direct LLM calls
 
@@ -102,3 +102,4 @@ run the pipeline.
 - [Concepts: Execution Model](/concepts/execution-model): how lanes carry data.
 - [Concepts: Agents & Tools](/concepts/agents-tools-skills): when agents are the right abstraction.
 - [Concepts: Error Handling](/guides/error-handling): what happens when things go wrong.
+- [Test your pipelines](/guides/testing-pipelines): structure, diff and behavior tests.
