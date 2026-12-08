@@ -1064,6 +1064,50 @@ def test_a_none_fallback_is_told_from_a_type_checking_guard_by_what_binds_the_na
     ]
 
 
+def test_only_importlibs_own_import_module_tags_a_name(tmp_path):
+    """A node's own helper called ``import_module`` is not importlib's, and tags nothing.
+
+    The rule matched any callee SPELLED ``import_module``, so a node with a helper of that name --
+    reading a mapping of tables, say -- had the result tagged as the requests module, and an
+    ordinary ``.get('ok')`` on a dictionary was reported as an HTTP call. A lint that reports
+    working code gets switched off, which costs more than the rule earns.
+
+    Both halves are here: the helper must stay silent, and the real call must still be tagged, or
+    "resolve the callee" could be satisfied by resolving nothing.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'own_helper.py': """
+                def import_module(name):
+                    return {'requests': {}}[name]
+
+                def read():
+                    table = import_module('requests')
+                    return table.get('ok')
+            """,
+            'from_import.py': """
+                from importlib import import_module
+
+                def send(url):
+                    requests = import_module('requests')
+                    return requests.get(url)
+            """,
+            'aliased.py': """
+                import importlib as il
+
+                def send(url):
+                    requests = il.import_module('requests')
+                    return requests.get(url)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'aliased.py:6 [http-client]',
+        'from_import.py:6 [http-client]',
+    ]
+
+
 def test_a_name_bound_from_importlib_carries_what_it_imported(tmp_path):
     """``requests = importlib.import_module('requests')`` is the library under its own name.
 

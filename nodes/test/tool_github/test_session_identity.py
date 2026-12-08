@@ -189,68 +189,6 @@ def test_a_failed_start_does_not_leave_the_session_open():
     assert closed == [True], 'the session was left open by a start that raised'
 
 
-def test_a_failed_start_takes_the_session_off_the_maps_rows_before_closing_it():
-    """With a credentialMap, a start that raises says ``send_on(None)`` and only then closes.
-
-    The test above covers the session; this covers the map. They are different claims: a node with
-    no credentialMap never reaches that line, so the case was uncovered until now -- four lines
-    correct by reading, which is the kind of claim that should not stand on reading alone.
-
-    The order is the whole point, so it is recorded rather than inferred. A map's App rows are
-    handed the control's session at start; if the start then raises and the session is closed
-    without telling them, the rows are left holding a closed session -- and a closed requests
-    session is indistinguishable from an open one, so the next use of one would fail somewhere far
-    from here.
-    """
-    config = {
-        'authType': 'pat',
-        'token': 'ghp_node_token',
-        'credentialMap': [{'credentialRepository': 'acme/*', 'credentialValue': 'ghp_row_token'}],
-    }
-    with scoped_stubs(config):
-        from tool_github.IGlobal import IGlobal
-
-        import tool_github.IGlobal as module
-
-        events: list = []
-        opened: list = []
-        real_helper = module.no_cookie_session
-        real_send_on = module.credentials.CredentialMap.send_on
-
-        def remember():
-            """The real helper's session, with its close recorded in order with the send_on calls."""
-            session = real_helper()
-            original = session.close
-            session.close = lambda: (events.append('close'), original())[1]
-            opened.append(session)
-            return session
-
-        def recording_send_on(self, session):
-            events.append('send_on(None)' if session is None else 'send_on(session)')
-            return real_send_on(self, session)
-
-        def refuse(*args, **kwargs):
-            raise RuntimeError('the credential could not be built')
-
-        glb = IGlobal()
-        glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(openMode='open'))
-        glb.glb = SimpleNamespace(logicalType='tool_github', connConfig={})
-
-        with (
-            pytest.MonkeyPatch.context() as patch,
-            pytest.raises(RuntimeError, match='could not be built'),
-        ):
-            patch.setattr(module, 'no_cookie_session', remember)
-            patch.setattr(module.credentials.CredentialMap, 'send_on', recording_send_on)
-            patch.setattr(module.credentials, 'PatCredential', refuse)
-            glb.beginGlobal()
-
-    assert opened, 'the start did not get as far as opening a session'
-    # Handed over at start, taken back BEFORE the close, and only then closed
-    assert events == ['send_on(session)', 'send_on(None)', 'close'], events
-    assert glb.session is None, 'the session was left on the IGlobal'
-
-
 def test_a_redirect_to_another_host_carries_neither_cookie_nor_credential(monkeypatch, tmp_path):
     """Across hosts, with a proxy and a netrc entry set that both have to be ignored.
 

@@ -177,8 +177,32 @@ _REQUIREMENT_ROOTS = _node_requirement_roots()
 
 
 def _validator_dirs():
-    """Every node package that has a validator, by name."""
-    return sorted(p for p in NODES_ROOT.iterdir() if p.is_dir() and (p / 'IValidator.py').is_file())
+    """Every node package that has a validator, at any depth.
+
+    Scanning one level found 40 of the 52 and called it "every node". The 12 it missed are the
+    nested ones -- ``landing_ai/extract``, ``tool_google_workspace/gmail``,
+    ``tool_microsoft_365/outlook_mail`` and the rest -- which are registered node types in their
+    own right. They are also why their parents looked like they held nothing to instantiate: the
+    parent's ``IValidator.py`` is the family's shared BASE and the concrete validators are one
+    level down, so the dozen that most needed this check were the dozen not getting it.
+    """
+    return sorted(p.parent for p in NODES_ROOT.rglob('IValidator.py') if p.is_file())
+
+
+def _label(node):
+    """How this node is named in a message: its path under the node root, nesting included."""
+    return '/'.join(node.relative_to(NODES_ROOT).parts)
+
+
+def _dotted_name(node):
+    """The real dotted module name of a node's validator, nested or not.
+
+    ``nodes.tool_microsoft_365.outlook_mail.IValidator``, not ``nodes.outlook_mail.IValidator``:
+    the name is what a relative import inside the module resolves against, so a nested validator
+    given its parent's name would look for its siblings in the wrong package.
+    """
+    parts = node.relative_to(NODES_ROOT).parts
+    return '.'.join(('nodes', *parts, 'IValidator'))
 
 
 class _MissingRequirement(ImportError):
@@ -269,17 +293,17 @@ def test_the_blocker_refuses_a_requirement_a_node_declares(tmp_path, monkeypatch
         _exec_validator(canary / 'IValidator.py', 'canary_validator', monkeypatch)
 
 
-@pytest.mark.parametrize('node', _validator_dirs(), ids=lambda p: p.name)
+@pytest.mark.parametrize('node', _validator_dirs(), ids=lambda p: '/'.join(p.relative_to(NODES_ROOT).parts))
 def test_a_validator_survives_its_requirements_being_absent(node, monkeypatch):
     """Importing the validator and validating the shape raises no ImportError."""
     refused = _install_blocker(monkeypatch)
     warned: list = []
 
     try:
-        module = _exec_validator(node / 'IValidator.py', f'nodes.{node.name}.IValidator', monkeypatch)
+        module = _exec_validator(node / 'IValidator.py', _dotted_name(node), monkeypatch)
     except ImportError as e:
         pytest.fail(
-            f'{node.name}: importing IValidator.py needs a requirement that CONFIG mode does not '
+            f'{_label(node)}: importing IValidator.py needs a requirement that CONFIG mode does not '
             f'install ({e}). Imports refused so far: {refused}'
         )
 
@@ -302,19 +326,19 @@ def test_a_validator_survives_its_requirements_being_absent(node, monkeypatch):
             if isinstance(value, type) and name.endswith('ValidatorBase') and name != 'IValidatorBase'
         ]
         assert bases, (
-            f'{node.name}: IValidator.py defines neither an IValidator nor a shared '
+            f'{_label(node)}: IValidator.py defines neither an IValidator nor a shared '
             f'*ValidatorBase, so nothing in it can serve as the node validator'
         )
         return
 
     validator = concrete()
-    validator.glb = types.SimpleNamespace(logicalType=node.name, connConfig={})
+    validator.glb = types.SimpleNamespace(logicalType='.'.join(node.relative_to(NODES_ROOT).parts), connConfig={})
 
     try:
         validator.validateConfig(syntaxOnly=True)
     except ImportError as e:
         pytest.fail(
-            f'{node.name}: validateConfig(syntaxOnly=True) reached a requirement that CONFIG mode '
+            f'{_label(node)}: validateConfig(syntaxOnly=True) reached a requirement that CONFIG mode '
             f'does not install ({e}). Imports refused: {refused}'
         )
     except Exception:  # noqa: BLE001 - any other complaint is about the config, which is empty here
