@@ -33,15 +33,21 @@ export ROCKETRIDE_URI=ws://localhost:5565
 export ROCKETRIDE_APIKEY=rr_local          # any non-empty value for a local engine started without a key
 ```
 
-The Anthropic key is a connection, not part of the template: add an Anthropic
-connection in Settings > Agent Connections and choose it for the `llm_anthropic`
-node. A run whose node has no connection chosen is refused (`TASK_AUTH_REQUIRED`).
-
-Get the templates (`git clone --depth 1 https://github.com/rocketride-org/rocketride-server && cd rocketride-server/examples/agent-templates`), then check a template and run it with the shared runner script
-([`run.py`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/agent-templates/run.py)):
+Get the templates (`git clone --depth 1 https://github.com/rocketride-org/rocketride-server && cd rocketride-server/examples/agent-templates`),
+then check a template. Validating records which connection each node needs, so
+the template then appears in Settings > Agent Connections:
 
 ```bash
 rocketride validate support-triage.pipe
+```
+
+The Anthropic key is a connection, not part of the template: add an Anthropic
+connection in Settings > Agent Connections and choose it for the template's
+`llm_anthropic` node. A run whose node has no connection chosen is refused
+(`TASK_AUTH_REQUIRED`). Then run the template with the shared runner script
+([`run.py`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/agent-templates/run.py)):
+
+```bash
 python run.py support-triage.pipe "I was charged twice for my Pro plan this month."
 ```
 
