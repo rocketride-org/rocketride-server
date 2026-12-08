@@ -131,7 +131,7 @@ If `RR_STORE_URL` reaches the pods from outside this chart (for example through 
 
 A single-replica deployment may keep the default filesystem store. Two things to know:
 
-- Set `engine.secrets.RR_SIGNING_KEY` explicitly. Without it the engine generates an ephemeral key at startup, so every download URL it has handed out stops verifying as soon as the pod restarts. The value must be at least 32 bytes (for example `python -c "import secrets; print(secrets.token_urlsafe(32))"`); a shorter one stops the engine at startup.
+- Set `engine.secrets.RR_SIGNING_KEY` explicitly. Unset or empty, the engine generates an ephemeral key at startup, so every download URL it has handed out stops verifying as soon as the pod restarts. A value you set must be at least 32 bytes, not only spaces and valid UTF-8 (for example `python -c "import secrets; print(secrets.token_urlsafe(32))"`); any other value stops the engine at startup.
 - The chart mounts no PersistentVolume, so the store does not survive a pod restart at all. Mount your own through `engine.volumes` / `engine.volumeMounts` and point `RR_STORE_URL` at the mount path.
 
 `engine.service.sessionAffinity: ClientIP` pins a client to one pod, which is a stopgap for a filesystem-backed deployment — it does not make state shared, and it does not survive rescheduling.
