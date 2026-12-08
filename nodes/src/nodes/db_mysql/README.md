@@ -107,13 +107,17 @@ query execution** is off. Invalid tool input raises an error, and so does the
 because ignoring it would commit a statement its caller believed was inside a
 transaction.
 
-On MySQL, a statement sent with parameters is preceded by the door's session
-read, so it cannot see `ROW_COUNT()` or the warnings of the statement before
-it. Inside a transaction opened with `begin`, a statement without parameters
-(`SELECT ROW_COUNT()`, `SHOW WARNINGS`) still sees them. Outside a transaction
-each statement is committed on its own, so no statement sees the previous
-call's `ROW_COUNT()`. The affected-row count the door returns for a statement
-is always that statement's own.
+On MySQL, a statement sent with parameters needs the session's character set
+and `sql_mode`, which the node reads on the connection. What it read is kept
+while only `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `REPLACE`, `WITH` and
+`SHOW` statements run, so inside a transaction opened with `begin` a
+statement, with parameters or without, sees `ROW_COUNT()` and the warnings of
+the statement before it. Any other statement (a `SET`, a `USE`, a `CALL`, one
+that fails) makes the node read the session again before the next statement
+with parameters, and that one statement sees the read instead. Outside a
+transaction each statement is committed on its own, so no statement sees the
+previous call's `ROW_COUNT()`. The affected-row count the node returns for a
+statement is always that statement's own.
 
 The node keeps no connection pool. Each pipe has its own connection: opened by
 the pipe's first call that needs the database, closed when the pipe ends —
