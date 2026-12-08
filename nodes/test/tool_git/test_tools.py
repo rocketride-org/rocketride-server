@@ -26,7 +26,7 @@ import tempfile
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import ModuleType, SimpleNamespace
 from typing import Any, Dict, Optional
 from unittest.mock import MagicMock, create_autospec, patch
@@ -1978,8 +1978,9 @@ def _clone_asking_for_credentials(given: list):
     """
 
     def clone_repository(url: str, path: str, callbacks: Any = None, **_kwargs: Any) -> MagicMock:
-        """Ask for credentials for ``url``, then answer as a fresh clone checked out on main."""
+        """Hand over the fetch options and ask for credentials for ``url``, then answer as a fresh clone on main."""
         try:
+            callbacks.fetch_options = SimpleNamespace()
             given.append(callbacks.credentials(url, None, _ANY_CREDENTIAL))
         except GitError as exc:
             given.append(exc)
@@ -1991,6 +1992,17 @@ def _clone_asking_for_credentials(given: list):
         return repo
 
     return clone_repository
+
+
+def _fetch_asking_for_credentials(url: str):
+    """A stand-in for Remote.fetch that hands its callbacks the fetch options, as pygit2 does, and asks for ``url``."""
+
+    def fetch(refspecs: Any, callbacks: Any) -> Any:
+        """Hand over the fetch options, then ask for credentials for ``url``."""
+        callbacks.fetch_options = SimpleNamespace()
+        return callbacks.credentials(url, None, _ANY_CREDENTIAL)
+
+    return fetch
 
 
 def _clone_with(glb: IGlobal, url: str) -> tuple:
@@ -2109,7 +2121,7 @@ def test_fetch_in_a_clone_of_another_host_gets_no_token() -> None:
 
     # Step 2: its remote asks for credentials on fetch; the callbacks give none
     remote = inst._git._repo.remotes.__getitem__.return_value
-    remote.fetch.side_effect = lambda refspecs, callbacks: callbacks.credentials(url, None, _ANY_CREDENTIAL)
+    remote.fetch.side_effect = _fetch_asking_for_credentials(url)
     with patch.object(_pygit2_stub, 'UserPass') as user_pass:
         assert 'only to the configured repository' in _err(_invoke(inst, 'git.fetch', {}))
     assert user_pass.call_count == 0
@@ -2123,7 +2135,7 @@ def test_a_configured_local_repository_still_fetches_from_its_remote_with_the_to
     local = MagicMock()
     local.remotes.__iter__.side_effect = lambda: iter([origin])
     local.remotes.__getitem__.return_value = origin
-    origin.fetch.side_effect = lambda refspecs, callbacks: callbacks.credentials(origin.url, None, _ANY_CREDENTIAL)
+    origin.fetch.side_effect = _fetch_asking_for_credentials(origin.url)
     inst = _request(_auth_global(str(tmp_path), 'token'))
 
     # Step 2: the fetch asks for credentials for the origin's URL and gets the token
@@ -2301,3 +2313,171 @@ def test_a_redirect_to_another_host_carries_no_credentials(
     assert [auth for server, auth in seen if server == 'other' and auth] == []
     assert all(not url.startswith(other_url) for url in given)
     assert ('configured', None) in seen
+
+
+# ---------------------------------------------------------------------------
+# A call whose options do not refuse redirects to another host is refused
+# ---------------------------------------------------------------------------
+
+#: The configured repository's endpoints, as the callbacks hold them
+_CONFIGURED_HOSTS = frozenset({('https', 'git.example.com', 443), ('ssh', 'git.example.com', 22)})
+
+
+class _NoRedirectSetting:
+    """Options from a pygit2 with no redirect setting: an assignment to one fails, as a C struct's unknown field does."""
+
+    __slots__ = ('proxy_opts',)
+
+
+class _RedirectSettingIgnored:
+    """Options that take an assignment to the redirect setting and still read back as following redirects."""
+
+    @property
+    def follow_redirects(self) -> int:
+        """Follow redirects to another host, whatever was assigned."""
+        return 0
+
+    @follow_redirects.setter
+    def follow_redirects(self, _value: Any) -> None:
+        """Ignore the assignment."""
+
+
+def _credential_callbacks(auth: str) -> Any:
+    """Token or SSH callbacks for the configured repository, as ``GitRepo`` builds them for one call."""
+    if auth == 'token':
+        return _tool_git.git_repo._TokenCallbacks('alice', _TOKEN, _CONFIGURED_HOSTS)
+    return _tool_git.git_repo._SshCallbacks(_KEY, '', _CONFIGURED_HOSTS)
+
+
+@pytest.mark.parametrize('stand_in', [_NoRedirectSetting, _RedirectSettingIgnored], ids=['missing', 'ignored'])
+@pytest.mark.parametrize('options', ['fetch_options', 'push_options'])
+def test_options_that_do_not_refuse_redirects_refuse_the_call(options: str, stand_in: type) -> None:
+    """Options whose redirect setting is missing or does not read back as off refuse the call before it connects."""
+    callbacks = _credential_callbacks('token')
+    with pytest.raises(GitError, match='The remote call is refused'):
+        setattr(callbacks, options, stand_in())
+
+
+@pytest.mark.parametrize('auth', ['token', 'ssh'])
+def test_no_credential_is_given_in_a_call_whose_options_never_came(auth: str) -> None:
+    """A credential asked for in a call whose fetch or push options never reached the callbacks is refused."""
+    callbacks = _credential_callbacks(auth)
+    url = _HTTPS_CONFIGURED if auth == 'token' else _SSH_CONFIGURED
+    with (
+        patch.object(_pygit2_stub, 'UserPass') as user_pass,
+        patch.object(_pygit2_stub, 'Keypair') as keypair,
+        pytest.raises(GitError, match='The remote call is refused'),
+    ):
+        callbacks.credentials(url, None, _ANY_CREDENTIAL)
+    assert user_pass.call_count == 0 and keypair.call_count == 0
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('kind', ['fetch', 'push'])
+def test_the_installed_pygit2_takes_the_redirect_setting(real_git_modules, kind: str) -> None:
+    """The installed pygit2 hands its fetch and push options to the callbacks, and they read back as refusing."""
+    _pygit2_module, module = real_git_modules
+    from pygit2 import callbacks as pygit2_callbacks
+
+    # Step 1: the options pygit2 builds for a call, handed to the node's callbacks as pygit2 hands them
+    callbacks = module._Callbacks()
+    with getattr(pygit2_callbacks, f'git_{kind}_options')(callbacks):
+        opts = getattr(callbacks, f'{kind}_options')
+
+        # Step 2: they reached the callbacks, with redirects to another host turned off
+        assert opts is not None and opts.follow_redirects == module._GIT_REMOTE_REDIRECT_NONE
+
+
+# ---------------------------------------------------------------------------
+# A path into .git in another letter case is refused
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('path', ['.GIT/config', '.Git/HEAD', '.gIt/hooks/pre-commit'])
+def test_a_path_into_git_in_another_case_is_refused(tmp_path: Path, path: str) -> None:
+    """write_file and stage refuse a path into .git spelled in another case, as a case-insensitive filesystem reads it."""
+    # Step 1: a working tree with its .git folder
+    workdir = tmp_path / 'repo'
+    (workdir / '.git' / 'hooks').mkdir(parents=True)
+    for name in ('config', 'HEAD'):
+        (workdir / '.git' / name).write_text('original', encoding='utf-8')
+
+    # Step 2: both refuse it, and nothing under .git changed
+    repo = _repo_with_workdir(str(workdir))
+    with pytest.raises(GitError, match='inside the .git directory'):
+        repo.write_file(path, '[core] hooksPath = /tmp')
+    with pytest.raises(GitError, match='inside the .git directory'):
+        repo.stage(paths=[path])
+    assert sorted(p.name for p in (workdir / '.git').iterdir()) == ['HEAD', 'config', 'hooks']
+    assert (workdir / '.git' / 'config').read_text(encoding='utf-8') == 'original'
+    assert (workdir / '.git' / 'HEAD').read_text(encoding='utf-8') == 'original'
+    assert list((workdir / '.git' / 'hooks').iterdir()) == []
+
+
+@pytest.mark.parametrize('flavour', [PurePosixPath, PureWindowsPath], ids=['posix', 'windows'])
+@pytest.mark.parametrize('path', ['.GIT/config', '.Git/HEAD', '.git/config'])
+def test_the_git_folder_check_ignores_case_in_either_path_flavour(flavour: type, path: str) -> None:
+    """A POSIX path compares with case, though macOS's default filesystem ignores it: the check refuses either way."""
+    workdir = flavour('/srv/repo')
+    assert _tool_git.git_repo._in_git_dir(workdir / path, workdir)
+    assert not _tool_git.git_repo._in_git_dir(workdir / 'docs' / '.git-notes', workdir)
+
+
+# ---------------------------------------------------------------------------
+# A repository URL with a # in it is refused
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures('areas_in_tmp_path')
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://git.example.com#@elsewhere.example/acme/tools.git',
+        'https://git.example.com/acme/tools.git#@elsewhere.example/acme/tools.git',
+        'git@git.example.com:acme/tools.git#@elsewhere.example:acme/tools.git',
+        'https://git.example.com/acme/tools.git#main',
+    ],
+)
+def test_a_repository_url_with_a_fragment_is_refused(url: str) -> None:
+    """A clone URL with a # anywhere in it is refused before anything connects, and has no endpoint."""
+    result, given, user_pass, keypair = _clone_with(_auth_global(_HTTPS_CONFIGURED, 'token'), url)
+    assert "A repository URL with a '#' in it is refused" in _err(result)
+    assert given == [] and user_pass.call_count == 0 and keypair.call_count == 0
+    assert _tool_git.git_repo._endpoint(url) is None
+
+
+# ---------------------------------------------------------------------------
+# A URL's password never appears in an error, ssh:// included
+# ---------------------------------------------------------------------------
+
+_PASSWORD_URLS = [
+    'ssh://deploy:hunter2@git.example.com/acme/tools.git',
+    'ssh://deploy:hunter2@git.example.com:2222/acme/tools.git',
+    'git+ssh://deploy:hunter2@git.example.com/acme/tools.git',
+    'http://deploy:hunter2@git.example.com/acme/tools.git',
+]
+
+
+@pytest.mark.parametrize('url', _PASSWORD_URLS)
+def test_a_url_password_never_appears_in_an_error(url: str) -> None:
+    """An ssh:// (or any scheme's) user and password are redacted from error text, alone or through a tool."""
+    # Step 1: the scrubber, on a library error that echoes the URL
+    message = _tool_git.git_repo.scrub_credentials(Exception(f'unable to access {url}: authentication failed'))
+    assert 'hunter2' not in message and 'deploy' not in message
+    assert '://<redacted>@git.example.com' in message
+
+    # Step 2: a library error raised through a tool comes back to the agent without the password
+    inst = _make_instance()
+    inst._git.fetch.side_effect = _pygit2_stub.GitError(f'unable to access {url}')
+    assert 'hunter2' not in _err(_invoke(inst, 'git.fetch', {}))
+
+
+@pytest.mark.usefixtures('areas_in_tmp_path')
+@pytest.mark.parametrize('url', _PASSWORD_URLS[:2])
+def test_a_failed_clone_of_a_configured_ssh_url_is_an_error_without_its_password(url: str) -> None:
+    """A configured ssh:// clone that fails reports neither the user nor the password the URL carries."""
+    inst = _request(_git_global(url))
+    with patch.object(_pygit2_stub, 'clone_repository', side_effect=_pygit2_stub.GitError(f'cannot reach {url}')):
+        message = _err(_invoke(inst, 'git.ls_files', {}))
+    assert 'failed to clone' in message and 'hunter2' not in message and 'deploy' not in message
+    inst.endInstance()

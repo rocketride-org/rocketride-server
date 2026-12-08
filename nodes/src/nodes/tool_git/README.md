@@ -105,12 +105,14 @@ For HTTPS, set **Authentication Type** to `token`, then provide **Username** and
 **Token / Password**. For SSH, select `ssh` and provide the PEM private key plus an optional
 passphrase. Secret fields are stored as secure configuration fields.
 
-The token or key is given only to the configured repository's scheme, host and port: the
-remote URL in **Repository Path**, or the remotes of a configured local repository. A
-`clone` URL from the agent on any other host, a local path or a `file://` URL gets no
-credentials: a public repository there still clones, and one that asks for credentials is
-refused. Later `fetch`, `pull` and `push` calls in such a clone get none either. A remote
-that redirects to another host is not followed, so the credentials never reach that host.
+When a remote asks for credentials, the token or key is given only for a URL on the
+configured repository's scheme, host and port: the remote URL in **Repository Path**, or the
+remotes of a configured local repository. A `clone` URL from the agent on any other scheme,
+host or port, a local path or a `file://` URL gets no credentials, and a request there that
+asks for them is refused. Later `fetch`, `pull` and `push` calls in such a clone get none
+either. A repository URL with a `#` in it is refused. A redirect to another host is refused.
+A remote call is refused when the installed `pygit2` does not let the node refuse such
+redirects.
 
 ## Notes
 
@@ -131,7 +133,8 @@ lifetime: it is always one request.
 
 ### Write boundaries
 
-`write_file` and `stage` reject traversal and `.git` paths, but a local configured
+`write_file` and `stage` reject traversal and `.git` paths, `.git` in any letter case
+(`.GIT/config`, `.Git/HEAD`) included, but a local configured
 repository is otherwise writable once read-only mode is disabled. Use a temporary clone or a
 sandboxed working copy when an agent should not alter the original checkout.
 
