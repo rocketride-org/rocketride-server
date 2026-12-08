@@ -129,15 +129,13 @@ rocketride login --uri https://api.rocketride.ai
 
 ### With Docker
 
-Run the engine in Docker. Clients send the same `rr_` key; set it as both `RR_APIKEY` and `ROCKETRIDE_APIKEY`:
+Run the engine in Docker. The engine reads its key from `RR_APIKEY`; clients send the same `rr_` key as `ROCKETRIDE_APIKEY`:
 
 ```bash
 docker run -d --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 \
   -v rocketride-data:/opt/data \
   -e RR_APIKEY=rr_local \
-  -e ROCKETRIDE_APIKEY=rr_local \
-  -e ROCKETRIDE_URI=ws://127.0.0.1:5565 \
   ghcr.io/rocketride-org/rocketride-engine:latest
 ```
 
@@ -159,13 +157,12 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 1. **Run it locally.** Follow the [Quick Start](#quick-start) and pick **Local** when asked. That's the whole install.
 
-2. **Start from a tested agent.** [`support-triage.pipe`](examples/agent-templates/support-triage.pipe) routes a support ticket to a billing or technical specialist agent. Put your key in `ROCKETRIDE_ANTHROPIC_KEY`; it never goes in the file. [More templates](https://docs.rocketride.ai/examples/agent-templates/).
+2. **Start from a tested agent.** [`support-triage.pipe`](examples/agent-templates/support-triage.pipe) routes a support ticket to a billing or technical specialist agent. The key is a connection, not part of the file: add an Anthropic connection in Settings > Agent Connections and choose it for each LLM node. [More templates](https://docs.rocketride.ai/examples/agent-templates/).
 
 3. **Call it from your code.**
 
    ```bash
    pip install rocketride   # Python 3.10 or newer; older Pythons get an outdated 1.0 release
-   export ROCKETRIDE_ANTHROPIC_KEY=<your Anthropic API key>
    ```
 
    Open the clone as the IDE workspace and run it from the clone's root. The IDE's **Local** engine writes `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY` to `.env`; for Docker, export `ROCKETRIDE_URI=ws://localhost:5565` and `ROCKETRIDE_APIKEY=rr_local`.
