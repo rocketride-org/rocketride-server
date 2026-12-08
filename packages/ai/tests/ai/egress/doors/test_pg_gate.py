@@ -50,7 +50,7 @@ import sys
 import threading
 import time
 import tracemalloc
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import pytest
 
@@ -1397,6 +1397,51 @@ def test_a_dead_loop_closes_its_listener_and_every_connection_still_being_read()
         stranger.close()
 
 
+def test_try_reserve_takes_what_fits_at_once_and_never_waits_for_the_rest():
+    # The graph door asks for a text writer's step past the old path's bound this way: held only when the pool grants
+    # it at once, a refusal answered without a wait and with nothing held
+    memory = DoorMemory(1000, 1.0)
+    config = pg_gate.read_config('postgresql://u@127.0.0.1:1/db?sslmode=disable', 5)
+    gate = pg_gate.Gate(config, 'org-a', memory, pg_gate._runner())
+    try:
+        assert gate.try_reserve(0) and gate.try_reserve(600) and gate.held == 600
+        started = time.monotonic()
+        assert not gate.try_reserve(500)
+        assert time.monotonic() - started < 0.5
+        assert gate.held == memory.used == 600
+        # The mutation pair: what fits is taken
+        assert gate.try_reserve(400) and gate.held == memory.used == 1000
+    finally:
+        gate.release()
+    assert memory.used == 0
+
+
+def test_a_refused_at_once_ask_leaves_no_limit_for_a_later_refusal_to_name():
+    # The writer's larger step, tried at once and refused, is a refusal no caller sees: the old path's own ask follows.
+    # It records no limit, so a later refusal on the connection names its own limit, or the pool's, never that one
+    memory = DoorMemory(1000, 1.0)
+    config = pg_gate.read_config('postgresql://u@127.0.0.1:1/db?sslmode=disable', 5)
+    gate = pg_gate.Gate(config, 'org-a', memory, pg_gate._runner())
+    try:
+        # An ask larger than the pool, at once: refused, and nothing recorded (the oversize limit would be)
+        assert not gate.try_reserve(5000)
+        assert gate._holder.limit is None and gate.memory_limit() == pg_gate.LIMIT_POOL
+        # An ask past what is free, at once: refused, nothing recorded, nothing held
+        assert gate.try_reserve(600)
+        assert not gate.try_reserve(500)
+        assert gate._holder.limit is None and gate.held == memory.used == 600
+        # The old path's smaller ask then succeeds, and the connection still names no limit
+        assert gate.try_reserve(300) and gate.held == 900
+        assert gate.memory_limit() == pg_gate.LIMIT_POOL
+    finally:
+        gate.release()
+    assert memory.used == 0
+    # The mutation pair: the pool's own at-once ask with the note does record the limit
+    holder = Holder(party='p')
+    assert not memory.try_reserve(holder, 5000)
+    assert holder.limit is not None
+
+
 def test_dns_and_pbkdf2_run_on_the_gates_own_daemon_threads(monkeypatch):
     # The loop's default executor is joined at the interpreter's exit
     seen: List[threading.Thread] = []
@@ -1525,10 +1570,23 @@ def test_a_scram_iteration_count_over_the_bound_is_refused_before_deriving(scrip
         gate.close()
 
 
-def test_a_host_list_goes_on_to_the_next_host_as_libpq_does(scripts, gated):
-    dead = socket.create_server(('127.0.0.1', 0))
-    dead_port = dead.getsockname()[1]
-    dead.close()
+@pytest.fixture
+def dead_port() -> Iterator[int]:
+    """
+    A port that refuses every connection for the whole test: a socket bound to it that never listens.
+
+    A port closed and reused could be bound by anyone meanwhile; one held bound (without SO_REUSEADDR) cannot be
+    taken by another socket, and a connection to it is refused because nothing listens.
+    """
+    dead = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        dead.bind(('127.0.0.1', 0))
+        yield dead.getsockname()[1]
+    finally:
+        dead.close()
+
+
+def test_a_host_list_goes_on_to_the_next_host_as_libpq_does(scripts, gated, dead_port):
     standby = scripts(status=(('in_hot_standby', 'on'), ('default_transaction_read_only', 'on')))
     primary = scripts(status=(('in_hot_standby', 'off'), ('default_transaction_read_only', 'off')))
     dsn = (
@@ -1540,6 +1598,41 @@ def test_a_host_list_goes_on_to_the_next_host_as_libpq_does(scripts, gated):
         conn = psycopg2.connect(connect_timeout=libpq_timeout(gate), **gate.libpq_params())
         conn.close()
         assert len(primary.sessions) == 1 and len(standby.sessions) == 1
+    finally:
+        gate.close()
+
+
+def test_prefer_standby_never_dials_a_dead_host_again_in_its_second_pass(scripts, monkeypatch, dead_port):
+    # A dead host and a primary: the first pass finds the dead host refusing and the primary no standby; the
+    # second pass goes straight to the primary. Dialling the dead host again would spend the connect's budget twice
+    primary = scripts(status=(('in_hot_standby', 'off'), ('default_transaction_read_only', 'off')))
+    dialled: List[int] = []
+    real = pg_gate.Gate._open
+
+    async def counted(self: Any, config: Any, candidate: Any) -> Any:
+        dialled.append(candidate.port)
+        return await real(self, config, candidate)
+
+    monkeypatch.setattr(pg_gate.Gate, '_open', counted)
+    dsn = (
+        f'postgresql://u:pencil@127.0.0.1:{dead_port},127.0.0.1:{primary.port}/db'
+        '?sslmode=disable&target_session_attrs=prefer-standby'
+    )
+    gate = open_gate(dsn, connect_timeout=3, party='org-a', memory=DoorMemory())
+    try:
+        conn = psycopg2.connect(connect_timeout=libpq_timeout(gate), **gate.libpq_params())
+        conn.autocommit = True
+        try:
+            cur = conn.cursor()
+            cur.execute('SELECT 1')
+            assert cur.fetchall() == [('1',)]
+        finally:
+            conn.close()
+        # The dead host dialled once across both passes, the primary once in each
+        assert dialled == [dead_port, primary.port, primary.port]
+        # The login landed on the primary: its second pass's session is the one the statement ran on
+        assert len(primary.sessions) == 2
+        assert primary.sessions[1].queries == ['SELECT 1']
     finally:
         gate.close()
 
