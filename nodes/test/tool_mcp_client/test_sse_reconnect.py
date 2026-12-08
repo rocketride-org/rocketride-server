@@ -38,6 +38,7 @@ class _SseServer:
         self.initialized = []
         self.calls = []
         self.answer_calls = True
+        self.fail_init = False
         server = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -64,6 +65,11 @@ class _SseServer:
             def do_POST(self):
                 sid = self.path.split('session=', 1)[1]
                 msg = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                if msg.get('method') == 'initialize' and server.fail_init:
+                    self.send_response(500)
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
                 self.send_response(202)
                 self.send_header('Content-Length', '0')
                 self.end_headers()
@@ -129,6 +135,28 @@ def test_a_call_whose_stream_closes_fails_before_its_timeout(server):
         # The next call opens a new session
         server.answer_calls = True
         assert client.call_tool(name='echo', arguments={})['content'][0]['text'] == 's-2'
+    finally:
+        client.stop()
+
+
+def test_a_reconnect_whose_initialize_fails_is_not_used_by_the_next_call(server):
+    client = McpSseClient(process=_Process(), sse_endpoint=server.url, timeout_s=1.0)
+    client.start()
+    try:
+        # The first stream ends; the new session's initialize then fails with a server error
+        server.sessions['s-1'].put(None)
+        deadline = time.monotonic() + 2.0
+        while not client._stream_closed.is_set() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        server.fail_init = True
+        with pytest.raises(RuntimeError, match='status=500'):
+            client.call_tool(name='echo', arguments={})
+
+        # The next call opens and initializes a third session; s-2 never got an initialize
+        server.fail_init = False
+        assert client.call_tool(name='echo', arguments={})['content'][0]['text'] == 's-3'
+        assert server.initialized == ['s-1', 's-3']
+        assert server.calls == ['s-3']
     finally:
         client.stop()
 
