@@ -181,6 +181,8 @@ Returns mirror the Python table: `add`/`addApp` → `PublishResult`; `createApp`
 `DeployListEnvelope<T>`; `run` → `{ token, version }`; `artifact` →
 `PipelineConfig`; `preview` → `SchedulePreview`; `delete` → `DeployDeleteResult`.
 
+The `PublishResult` from `add`/`addPipe` carries `conversion`, the notices from converting a pipeline saved in an older format (for example a sealed block's settings the published version is frozen without); it is absent when nothing was converted. `rocketride deploy add --json` returns the same list under `conversion`.
+
 ### Credentials (`client.credentials`)
 
 See [Connections](/clients/typescript/credentials) for the model. No method returns a secret.

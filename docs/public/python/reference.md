@@ -159,6 +159,8 @@ See [Deployments](/clients/python/deploy) for the model.
 | `deploy.artifact` | `async def artifact(self, project_id, version) -> PipelineConfig` | `PipelineConfig` |
 | `deploy.preview` | `async def preview(self, schedule, count=None) -> SchedulePreview` | `SchedulePreview` |
 
+The `PublishResult` from `add`/`add_pipe` carries `conversion`, the notices from converting a pipeline saved in an older format (for example a sealed block's settings the published version is frozen without); it is absent when nothing was converted. `rocketride deploy add --json` returns the same list under `conversion`.
+
 ### Credentials (`client.credentials`)
 
 See [Connections](/clients/python/credentials) for the model. No method returns a secret.

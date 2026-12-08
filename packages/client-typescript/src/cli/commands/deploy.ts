@@ -246,7 +246,8 @@ Examples:
 					out.line('Conversion notices:');
 					for (const notice of result.conversion) out.line(`  - ${notice.message}`);
 				}
-				out.result({ projectId: artifact?.projectId, version: artifact?.version, name: artifact?.name });
+				// The notices ride the machine result too: --json prints no lines
+					out.result({ projectId: artifact?.projectId, version: artifact?.version, name: artifact?.name, ...(result.conversion?.length ? { conversion: result.conversion } : {}) });
 				return 0;
 			});
 		});

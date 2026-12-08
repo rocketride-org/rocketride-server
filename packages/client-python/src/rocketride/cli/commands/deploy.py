@@ -167,13 +167,15 @@ async def run_deploy(args) -> int:
                 out.line('Conversion notices:')
                 for notice in notices:
                     out.line(f'  - {notice.get("message", "")}')
-            out.result(
-                {
-                    'projectId': artifact.get('projectId'),
-                    'version': artifact.get('version'),
-                    'name': artifact.get('name'),
-                }
-            )
+            # The notices ride the machine result too: --json prints no lines
+            payload = {
+                'projectId': artifact.get('projectId'),
+                'version': artifact.get('version'),
+                'name': artifact.get('name'),
+            }
+            if notices:
+                payload['conversion'] = notices
+            out.result(payload)
             return 0
 
         if subcommand == 'list':
