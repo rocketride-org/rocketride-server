@@ -123,9 +123,8 @@ class IInstance(IInstanceBase):
         self._claim_session_slot()
 
         session = guild_client.start_session(
+            g.http,
             g.base_url,
-            g.key_id,
-            g.key_secret,
             g.owner,
             g.workspace,
             text,
@@ -140,16 +139,13 @@ class IInstance(IInstanceBase):
             return {'success': True, 'session_id': session_id, 'status': guild_client.RUNNING, 'output': None}
 
         guild_client.wait_for_session(
+            g.http,
             g.base_url,
-            g.key_id,
-            g.key_secret,
             session_id,
             timeout=self.settings.timeout,
             verify=self.settings.verifyTls,
         )
-        events = guild_client.get_session_events(
-            g.base_url, g.key_id, g.key_secret, session_id, verify=self.settings.verifyTls
-        )
+        events = guild_client.get_session_events(g.http, g.base_url, session_id, verify=self.settings.verifyTls)
         return {
             'success': True,
             'session_id': session_id,
@@ -231,9 +227,7 @@ class IInstance(IInstanceBase):
         session_id = require_str(args, 'session_id', tool_name='get_session')
         # No workspace check: GET /api/sessions/{id} is addressed by session id alone,
         # so an agent can follow up with only the id from an earlier run_agent.
-        session = guild_client.get_session(
-            g.base_url, g.key_id, g.key_secret, session_id, verify=self.settings.verifyTls
-        )
+        session = guild_client.get_session(g.http, g.base_url, session_id, verify=self.settings.verifyTls)
         return {
             'success': True,
             'session_id': session_id,
@@ -273,9 +267,8 @@ class IInstance(IInstanceBase):
         session_id = require_str(args, 'session_id', tool_name='get_session_events')
         # No workspace check: the events endpoint is addressed by session id alone.
         events = guild_client.get_session_events(
+            g.http,
             g.base_url,
-            g.key_id,
-            g.key_secret,
             session_id,
             limit=optional_int(
                 args,

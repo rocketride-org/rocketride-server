@@ -94,7 +94,13 @@ or 120-second async defaults.
 Webhook authentication is independent of the public API key. Match it to the
 target Webhook node, supplying the relevant header, basic credentials, or
 bearer/JWT token only for its selected mode. Keep TLS verification enabled
-unless a self-signed local HTTPS instance requires otherwise. Read-only mode
+unless a self-signed local HTTPS instance requires otherwise: the node verifies
+certificates against the system's certificate store and the bundled public CA
+list, so an instance behind a private CA that the system trusts works with
+verification on. Its HTTP session ignores proxy settings, `.netrc`,
+`REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` from the engine's environment
+(OpenSSL still honours `SSL_CERT_FILE` and `SSL_CERT_DIR` for the system
+store), and keeps no cookies between calls. Read-only mode
 is on by default; disable it only when the agent is explicitly allowed to
 activate or deactivate workflows.
 
