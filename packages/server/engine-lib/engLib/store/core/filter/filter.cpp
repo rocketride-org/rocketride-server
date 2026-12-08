@@ -60,12 +60,21 @@ constexpr auto ReleaseWait = std::chrono::seconds(1);
 ///	@param[in]	bound
 ///		A bound of its own, whoever waits (a release's ReleaseWait); zero
 ///		for the policy above
+///	@param[in]	building
+///		The node whose instance build this waits for, or none. A thread
+///		building nothing waits for that build as long as it takes; once
+///		it has waited bindWait (time the holder spends building the node's
+///		global not counted) it says so, once, and goes on waiting. Its
+///		wait never ends when the build waits for it in turn: a node's
+///		beginInstance waiting for a worker of its own that touches the
+///		node, which the engine cannot tell from a caller that must wait
 ///	@returns
 ///		true when ready, false when the wait ran out
 //-------------------------------------------------------------------------
 template <typename Ready>
 bool waitBinding(Ready &&ready, const std::atomic<bool> &holderBuildingGlobal,
-                 std::chrono::milliseconds bound = {}) noexcept {
+                 std::chrono::milliseconds bound = {},
+                 const Text *building = nullptr) noexcept {
     std::optional<engine::python::UnlockPython> unlocked;
     if (Py_IsInitialized() && PyGILState_Check()) unlocked.emplace();
 
@@ -74,9 +83,30 @@ bool waitBinding(Ready &&ready, const std::atomic<bool> &holderBuildingGlobal,
                            ? bound
                            : IServiceFilterInstance::bindWait;
     auto deadline = std::chrono::steady_clock::now() + limit;
+    auto since = std::chrono::steady_clock::now();
+    bool said = false;
     for (;;) {
         if (ready()) return true;
-        if (!timed) continue;
+        if (!timed) {
+            if (!building || said) continue;
+            const auto now = std::chrono::steady_clock::now();
+            if (holderBuildingGlobal.load())
+                since = now;
+            else if (now - since >= IServiceFilterInstance::bindWait) {
+                LOG(Always, "This thread has waited",
+                    IServiceFilterInstance::bindWait.count(), "ms for the",
+                    *building,
+                    "node's binding to be built on another thread, and goes "
+                    "on waiting. If that node's beginInstance waits for a "
+                    "worker that uses the node, the two wait for each other "
+                    "for ever: a beginInstance must not wait for work that "
+                    "uses its own node");
+                said = true;
+                if (IServiceFilterInstance::longBuildWaitSaid)
+                    IServiceFilterInstance::longBuildWaitSaid(*building);
+            }
+            continue;
+        }
         const auto now = std::chrono::steady_clock::now();
         if (bound.count() == 0 && holderBuildingGlobal.load())
             deadline = now + limit;
@@ -94,13 +124,14 @@ bool waitBinding(Ready &&ready, const std::atomic<bool> &holderBuildingGlobal,
 std::unique_lock<std::recursive_timed_mutex> lockBinding(
     std::recursive_timed_mutex &lock,
     const std::atomic<bool> &holderBuildingGlobal,
-    std::chrono::milliseconds bound = {}) noexcept {
+    std::chrono::milliseconds bound = {},
+    const Text *building = nullptr) noexcept {
     std::unique_lock<std::recursive_timed_mutex> held(lock,
                                                       std::try_to_lock);
     if (held.owns_lock()) return held;
     waitBinding(
         [&] { return held.try_lock_for(std::chrono::milliseconds(20)); },
-        holderBuildingGlobal, bound);
+        holderBuildingGlobal, bound, building);
     return held;
 }
 }  // namespace
@@ -249,7 +280,10 @@ Error IServiceFilterInstance::bindToGeneration() noexcept {
     // lock as step 1 waits, and the node looked at again (review of #3750:
     // it was refused). The refusals stand: refused() is asked first
     for (;;) {
-        auto bindLock = lockBinding(m_bindLock, m_buildingGlobal);
+        // A thread building nothing waiting here says so once it has waited
+        // bindWait for the build (waitBinding's building)
+        auto bindLock =
+            lockBinding(m_bindLock, m_buildingGlobal, {}, &pipeType.id);
         if (!bindLock.owns_lock()) return cycle("to be built");
         if (auto ccode = refused()) return ccode;
         if (m_endingBinding.load()) {

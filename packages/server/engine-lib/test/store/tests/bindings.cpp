@@ -1834,6 +1834,71 @@ TEST_CASE("store::concurrent calls over Python nodes") {
         REQUIRE(count("end:cc_first") == 1);
     }
 
+    SECTION("a thread building nothing that waits past the bind wait for a node's build says so once, and still completes") {
+        // The build takes longer than the (shortened) bind wait, several
+        // times over: the waiter says so once, never times out, and returns
+        // with the node whole
+        IServiceFilterInstance::bindWait = std::chrono::milliseconds(100);
+        setState("begin_sleep", 0.6);
+        std::atomic<int> said{0};
+        Text saidFor;
+        IServiceFilterInstance::longBuildWaitSaid = [&](const Text &node) {
+            said++;
+            saidFor = node;
+        };
+        util::Guard noHook{[] {}, [] {
+                               IServiceFilterInstance::longBuildWaitSaid = {};
+                           }};
+        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(pipe);
+        ServicePipe held = *pipe;
+        auto firstNode = nodeOf(endpoint, held, "cc_first");
+        REQUIRE(firstNode);
+
+        // One thread builds cc_first; this thread, building nothing, touches
+        // it meanwhile and waits for the build
+        Error builderResult;
+        std::thread builder([&] { builderResult = firstNode->bindToGeneration(); });
+        util::Guard joinBuilder{[] {}, [&] {
+                                    if (builder.joinable()) builder.join();
+                                }};
+        REQUIRE(waitLogged("begin:cc_first:start"));
+        REQUIRE_NO_ERROR(firstNode->bindToGeneration());
+        REQUIRE(count("begin:cc_first:done") == 1);
+        builder.join();
+        REQUIRE_NO_ERROR(builderResult);
+
+        REQUIRE(said.load() == 1);
+        REQUIRE(saidFor == Text{"cc_first"});
+        REQUIRE_NO_ERROR(endpoint->putPipe(held));
+    }
+
+    SECTION("a thread building nothing that waits for a node's build within the bind wait says nothing") {
+        IServiceFilterInstance::bindWait = std::chrono::milliseconds(5000);
+        setState("begin_sleep", 0.3);
+        std::atomic<int> said{0};
+        IServiceFilterInstance::longBuildWaitSaid = [&](const Text &) { said++; };
+        util::Guard noHook{[] {}, [] {
+                               IServiceFilterInstance::longBuildWaitSaid = {};
+                           }};
+        auto pipe = endpoint->getPipe(PIPELINE_TRACE_LEVEL::NONE);
+        REQUIRE_NO_ERROR(pipe);
+        ServicePipe held = *pipe;
+        auto firstNode = nodeOf(endpoint, held, "cc_first");
+        REQUIRE(firstNode);
+
+        std::thread builder([&] { (void)firstNode->bindToGeneration(); });
+        util::Guard joinBuilder{[] {}, [&] {
+                                    if (builder.joinable()) builder.join();
+                                }};
+        REQUIRE(waitLogged("begin:cc_first:start"));
+        REQUIRE_NO_ERROR(firstNode->bindToGeneration());
+        builder.join();
+
+        REQUIRE(said.load() == 0);
+        REQUIRE_NO_ERROR(endpoint->putPipe(held));
+    }
+
     SECTION("two threads racing the first touch of a node build it once, binding after binding (review item 4)") {
         // Released together on every binding: both look, then bind
         constexpr int kBindings = 50;

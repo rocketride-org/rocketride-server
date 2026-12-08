@@ -703,6 +703,18 @@ standalone catalog nodes.
    tool function starts ends inside the call or in `endInstance`: a tool call
    on a borrowed pipe opens no object, so it never reaches `close`.
 
+   **`beginInstance` must not wait for work that uses its own node.** While
+   your `beginInstance` runs, the node is being built, and any other thread
+   that touches it (through `self.instance`, or by writing into it) waits
+   until the build is done. If `beginInstance` starts a worker that uses the
+   node and then waits for that worker (a `join`, an event, a future's
+   result), the two wait for each other for ever: the engine cannot tell your
+   worker from another caller that must wait. Start such work in
+   `beginInstance` and wait for it later, in the call that needs it, or do it
+   directly in `beginInstance`, with no worker. When a thread has waited
+   longer than the bind wait for a node to be built, the engine logs one line
+   naming the node, then goes on waiting.
+
    Long-lived processes serving many requests (a pool of workers) live in a
    pool: `self.process.iglobal.define_pool(name, create, max_items)` in
    `beginGlobal` for items built from this IGlobal's configuration (IGlobals
