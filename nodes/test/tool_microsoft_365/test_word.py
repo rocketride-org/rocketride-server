@@ -346,6 +346,34 @@ class TestReplaceText:
         assert [h.text for h in uploaded.paragraphs[0].hyperlinks] == ['bar page']
         assert uploaded.paragraphs[1].text == 'bar'
 
+    def test_replace_keeps_pictures_and_page_breaks_in_matched_runs(self):
+        # Run.text = ... drops every child but w:rPr: a picture in a link or plain run went with it.
+        from docx.enum.text import WD_BREAK
+        from docx.oxml import OxmlElement
+
+        def _picture_run():
+            run = OxmlElement('w:r')
+            run.append(OxmlElement('w:drawing'))
+            return run
+
+        def _build(doc):
+            paragraph = doc.add_paragraph()
+            self._add_hyperlink(paragraph, 'foo ')
+            paragraph.hyperlinks[0]._hyperlink.append(_picture_run())
+            paragraph._p.append(_picture_run())
+            paragraph.add_run('foo')
+            doc.add_paragraph().add_run('foo').add_break(WD_BREAK.PAGE)
+
+        out, uploaded = self._replace(_docx_bytes_from(_build), 'foo', 'bar')
+        assert out == {'replacements': 3}
+        p = uploaded.paragraphs[0]._p
+        assert uploaded.paragraphs[0].text == 'bar bar'
+        assert len(p.xpath('./w:hyperlink/w:r/w:drawing')) == 1
+        assert len(p.xpath('./w:r/w:drawing')) == 1
+        # The replaced text stays before the page break
+        r = uploaded.paragraphs[1]._p.r_lst[0]
+        assert [e.tag.split('}')[1] for e in r.xpath('./*[not(self::w:rPr)]')] == ['t', 'br']
+
     def test_replace_leaves_a_match_across_a_link_edge_alone(self):
         def _build(doc):
             self._add_hyperlink(doc.add_paragraph('See fo'), 'o page')
