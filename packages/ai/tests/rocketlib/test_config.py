@@ -330,8 +330,9 @@ class TestHardErrors:
         assert resolveConfig(schema, {'mode': 'b.1', 'b.1': {}}).mode == 'b.1'
 
     def test_a_flat_dotted_group_key_is_refused(self):
-        # "cloud.apikey" written as one key with the leaf beneath it: the
-        # encrypt walk would never reach the secret, so the shape is refused
+        # "cloud.apikey" written as one key with the leaf beneath it: a reader
+        # addressed by path descends object by object and never reaches the
+        # value, so the shape is refused rather than read as missing
         with pytest.raises(ConfigError, match='"cloud.apikey" must be written nested'):
             resolveConfig(QDRANT, {'mode': 'cloud', 'cloud.apikey': {'key': 'abcd'}})
         with pytest.raises(ConfigError, match='"cloud.apikey.key" must be written nested'):

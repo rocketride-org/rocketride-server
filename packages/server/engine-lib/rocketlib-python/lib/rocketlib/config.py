@@ -1001,12 +1001,17 @@ def _flatten_conn_config(
         path = f'{prefix}{key}'
         if '.' in key and key not in indexed.children.get(prefix.rstrip('.'), ()):
             # Several segments written as one flat dotted key ("cloud.apikey":
-            # ..., or "cloud.auth": {...}) would resolve like the nested tree,
-            # but the engine's encrypt walk descends object by object and
-            # would never find a secret beneath it, so it would stay plaintext.
+            # ..., or "cloud.auth": {...}) are not what any reader addressed by
+            # path descends to: each walks object by object, so the value under
+            # a flat key is never reached and the setting reads as missing.
             # Only the nested shape is accepted; a dotted key that IS a declared
             # child name (a branch block such as "gpt-5.2") is a single segment
             # and passes.
+            #
+            # The sealing walk was the reader this rule was first written for,
+            # and a flat key left its secret unsealed in the saved pipeline.
+            # That walk is gone; the rule stays, because the resolver below is
+            # addressed by path in exactly the same way.
             problems.append(f'config key "{path}" must be written nested, not as one dotted key')
             continue
         if path in indexed.leaves:
