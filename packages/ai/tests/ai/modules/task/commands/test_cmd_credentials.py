@@ -2055,6 +2055,28 @@ async def test_a_connection_whose_only_group_is_its_scopes_is_saved_on_update_as
         await _call(conn, 'update', credentialId=row_id, fields={'url': url, 'scopes': []})
     assert (refused.value.field, 'holds none of token or scopes' in str(refused.value)) == ('fields', True)
 
+    # A form's edit is checked as the write applies it, to the scopes the row holds. Loaded
+    # [logs, docs]; another save has since removed logs; this one keeps logs and drops docs:
+    # applied to [docs] it leaves none, so it is refused, although the list it submits is not empty
+    keyring.rows[row_id] = dataclasses.replace(keyring.rows[row_id], scopes=('docs',))
+    keyring.updated.clear()
+    with pytest.raises(TaskError) as refused:
+        await _call(
+            conn,
+            'update',
+            credentialId=row_id,
+            fields={'url': url, 'scopes': ['logs']},
+            scopesLoaded=['logs', 'docs'],
+        )
+    assert (refused.value.field, 'holds none of token or scopes' in str(refused.value)) == ('fields', True)
+    assert keyring.updated == []
+
+    # The reverse: loaded [docs], the row now [docs, logs]; this one drops docs, submitting []:
+    # applied to what the row holds it keeps logs, so it is saved
+    keyring.rows[row_id] = dataclasses.replace(keyring.rows[row_id], scopes=('docs', 'logs'))
+    await _call(conn, 'update', credentialId=row_id, fields={'url': url, 'scopes': []}, scopesLoaded=['docs'])
+    assert keyring.rows[row_id].scopes == ('logs',)
+
 
 @pytest.mark.asyncio
 async def test_a_oneof_group_is_held_as_the_grant_reads_it_a_blank_user_or_kept_token_holding_none(

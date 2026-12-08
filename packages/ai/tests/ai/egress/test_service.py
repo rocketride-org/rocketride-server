@@ -61,9 +61,12 @@ def test_stop_is_safe_before_start_and_twice():
 
 def test_an_operator_bundle_that_does_not_load_refuses_the_start_and_one_that_does_is_the_gates(monkeypatch, tmp_path):
     from ai.egress.doors import pg_gate
-    from ai.egress.trust import OPERATOR_BUNDLE, OperatorBundleError
+    from ai.egress.trust import LEGACY_BUNDLES, OPERATOR_BUNDLE, OperatorBundleError
 
     monkeypatch.setattr(pg_gate, '_ROOTS', None)
+    # A developer's own CA settings (AWS_CA_BUNDLE, SSL_CERT_FILE, ...) are not this test's
+    for name in LEGACY_BUNDLES:
+        monkeypatch.delenv(name, raising=False)
     # A path that does not load: the start is refused, nothing started
     monkeypatch.setenv(OPERATOR_BUNDLE, str(tmp_path / 'missing.pem'))
     refused = EgressService(workers=1)
