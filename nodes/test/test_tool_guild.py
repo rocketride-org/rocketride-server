@@ -42,7 +42,7 @@ import importlib.util
 import json
 import sys
 import types
-from http.cookiejar import CookieJar
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
 
 import pytest
@@ -152,11 +152,29 @@ def _load_client():
     so dropping the stub afterwards is safe.
     """
     fake = _FakeRequests()
+
+    def _no_cookie_session():
+        """The stand-in's session with the refusing policy on it, as the engine's helper builds one.
+
+        The helper has to stand in here too, not only ``requests``: left real it would build a
+        session from the real library, which sends through its adapters, and the adapter this node
+        mounts is built on the stand-in base above. A stand-in for the helper is NOT a stand-in for
+        what the helper promises -- what a redirect carries is decided inside the real library, and
+        that is read in ``test_tool_guild_http_session.py``.
+        """
+        session = fake.Session()
+        session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        return session
+
+    utils = types.ModuleType('ai.common.utils')
+    utils.no_cookie_session = _no_cookie_session
+
     # guild_client also imports from two submodules, which must be importable beside the stub
     stubs = {
         'requests': fake,
         'requests.status_codes': types.SimpleNamespace(codes=_Codes()),
         'requests.adapters': types.SimpleNamespace(HTTPAdapter=_FakeAdapter),
+        'ai.common.utils': utils,
     }
     saved = {name: sys.modules.get(name) for name in stubs}
     sys.modules.update(stubs)
@@ -579,6 +597,20 @@ def _build_engine_stubs():
     ai_common = types.ModuleType('ai.common')
 
     req = _FakeRequests()
+
+    def _no_cookie_session():
+        """The stand-in's session with the refusing policy on it, as the engine's helper builds one.
+
+        A stand-in for the helper, NOT for what the helper promises: what a redirect carries is
+        decided inside the real library, and this module's ``requests`` is a stand-in whose session
+        records what was sent through it -- which is what these tests read. The hop itself is read
+        with the real library in ``test_tool_guild_http_session.py``.
+        """
+        session = req.Session()
+        session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+        return session
+
+    u.no_cookie_session = _no_cookie_session
 
     return {
         'rocketlib': rl,

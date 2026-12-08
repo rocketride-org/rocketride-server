@@ -45,11 +45,12 @@ time, never for the process. Each company's entry is therefore bounded by age
 
 import threading
 import time
-from http.cookiejar import DefaultCookiePolicy
 from collections import OrderedDict
 
 import requests
 from rocketlib import IGlobalBase
+
+from ai.common.utils import no_cookie_session
 
 # ==== Constants ==================================================================
 
@@ -69,10 +70,10 @@ class IGlobal(IGlobalBase):
     def beginGlobal(self):
         """Open the HTTP session every SEC request goes through, and create the empty submission cache and its lock."""
         # The node, not the engine's environment, decides where its requests go
-        self.session = requests.Session()
+        # The session may serve several callers: it keeps no cookie, so nothing of one call reaches
+        # the next, and nothing a redirect sets reaches the host it redirects to
+        self.session = no_cookie_session()
         self.session.trust_env = False
-        # The session may serve several callers: it keeps no cookie, so nothing of one call reaches the next
-        self.session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
         self._lock = threading.Lock()
         self._submissions = OrderedDict()
 

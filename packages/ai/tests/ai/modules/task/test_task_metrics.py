@@ -4744,6 +4744,7 @@ def test_the_task_engine_counts_a_request_per_binding_it_admits_and_its_end_tell
     from ai.modules.task.task_engine import TaskEngine
 
     engine = TaskEngine.__new__(TaskEngine)
+    engine.engine_id = 1  # every engine has its launch id (end_binding ends its door handles by it)
     engine._bindings = {}
     engine._task_metrics = MagicMock()
     who = _owned_by('c-a')
@@ -4762,6 +4763,7 @@ def test_a_request_in_flight_is_bracketed_on_the_metrics_it_began_on():
     from ai.modules.task.task_engine import TaskEngine
 
     engine = TaskEngine.__new__(TaskEngine)
+    engine.engine_id = 1  # every engine has its launch id (end_binding ends its door handles by it)
     first, second = MagicMock(name='first'), MagicMock(name='second')
     engine._task_metrics = first
     with pytest.raises(RuntimeError):
@@ -4786,6 +4788,7 @@ def test_a_released_controls_bindings_end_with_its_hold():
     from ai.modules.task.task_engine import TaskEngine
 
     engine = TaskEngine.__new__(TaskEngine)
+    engine.engine_id = 1  # every engine has its launch id (end_binding ends its door handles by it)
     engine._bindings = {}
     engine._holds = {'c-a': True, 'c-b': True}
     engine._server = MagicMock()
@@ -4809,6 +4812,7 @@ def test_a_bindings_tree_is_final_when_the_server_ends_the_binding():
     from ai.modules.task.task_engine import TaskEngine
 
     engine = TaskEngine.__new__(TaskEngine)
+    engine.engine_id = 1  # every engine has its launch id (end_binding ends its door handles by it)
     engine._server = SimpleNamespace(node_id='n1', egress_forget_control=lambda key: None)
     engine.engine_id = 3
     engine._bindings = {}
@@ -4848,6 +4852,7 @@ def test_only_a_private_scan_engine_runs_its_own_source(monkeypatch, self_driven
     from ai.modules.task.task_engine import TaskEngine
 
     engine = TaskEngine.__new__(TaskEngine)
+    engine.engine_id = 1  # every engine has its launch id (end_binding ends its door handles by it)
     engine.self_driven, engine.shared, engine.source = self_driven, shared, 'src'
     engine._pipeline = {'components': [{'id': 'src', 'provider': 'p'}, {'id': 'other', 'provider': 'q'}]}
     engine.debug_message = MagicMock()

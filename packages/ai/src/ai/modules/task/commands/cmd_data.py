@@ -239,7 +239,10 @@ class DataCommands(DAPConn):
             if pipe_id is None:
                 frame = await self._new_binding(control, arguments, info, epoch)
                 require_session(self, epoch, _SESSION_CHANGED)
-                self._server.admit_binding(control, frame.engine, frame.correlation_id, info)
+                # The deploy dispatch is known by its connection (TaskConn.deploy_dispatch),
+                # never by the credential; a connection that does not say so is not it
+                dispatch = getattr(self, 'deploy_dispatch', False) is True
+                self._server.admit_binding(control, frame.engine, frame.correlation_id, info, dispatch=dispatch)
             else:
                 frame = self._attached_binding(control, pipe_id, arguments.get('traceId'), caller)
 

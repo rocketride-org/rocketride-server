@@ -31,6 +31,8 @@ class _Client:
     def __init__(self, **kwargs):
         self.kwargs = kwargs
         self.closed = False
+        # The configuration the node turns the SDK's telemetry off on
+        self.sdk_configuration = SimpleNamespace()
         BUILT.append(self)
 
     def __exit__(self, *_):
@@ -66,6 +68,8 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
     glb.beginGlobal()
     assert server.fetches == [('mistral', ())], 'one fetch, in beginGlobal'
     assert [client.kwargs['api_key'] for client in BUILT] == [KEY]
+    # The SDK's telemetry is off on the client the node built, whatever the environment says
+    assert BUILT[0].sdk_configuration.telemetry is False
 
     glb.endGlobal()
     assert BUILT[0].closed, 'endGlobal closed the client'

@@ -34,6 +34,7 @@ import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
 import { BillingApi } from './billing.js';
 import { CredentialsApi } from './credentials.js';
+import { DoorsApi } from './doors.js';
 import { DatabaseApi } from './database.js';
 import { DeployApi } from './deploy.js';
 import { LogApi } from './log.js';
@@ -744,6 +745,9 @@ export class RocketRideClient extends DAPClient {
 
 	/** Lazily-created credentials API namespace. */
 	private _credentials?: CredentialsApi;
+
+	/** Lazily-created doors API namespace. */
+	private _doors?: DoorsApi;
 
 	/** Lazily-created database API namespace. */
 	private _database?: DatabaseApi;
@@ -4864,6 +4868,23 @@ export class RocketRideClient extends DAPClient {
 			this._credentials = new CredentialsApi(this);
 		}
 		return this._credentials;
+	}
+
+	/**
+	 * Lazily-initialised doors API namespace: the on-demand Test of the
+	 * RocketRide cloud database nodes' doors, for the signed-in person.
+	 *
+	 * @example
+	 * ```typescript
+	 * const result = await client.doors.probe({ door: 'graph', scope: '@org', graph: 'rocketride' });
+	 * if (!result.ok) console.log(result.results?.find((row) => !row.ok)?.message);
+	 * ```
+	 */
+	get doors(): DoorsApi {
+		if (!this._doors) {
+			this._doors = new DoorsApi(this);
+		}
+		return this._doors;
 	}
 
 	/**

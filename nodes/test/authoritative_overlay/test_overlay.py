@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import importlib
+import importlib.util
 import sys
 import types
 from collections.abc import Iterator
@@ -71,6 +72,21 @@ with _scoped_stubs():
 
 #: The HTTP session the connector tests hand to query_sec; its requests are patched per test.
 _SESSION = requests.Session()
+
+
+def _redirect_helper():
+    """Load ``nodes/test/_redirect.py`` by path, since this folder is not a package.
+
+    Not by putting ``nodes/test`` on ``sys.path``: its node-named subdirectories would shadow the
+    real node packages under ``src/nodes`` for any later fresh import, which is what the comment in
+    ``nodes/test/conftest.py`` forbids. Loading the one file by location reaches it without
+    offering the directory to anything else.
+    """
+    path = Path(__file__).resolve().parents[1] / '_redirect.py'
+    spec = importlib.util.spec_from_file_location('_overlay_test_redirect', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_services_description_lists_every_supported_period_selector():
@@ -1018,6 +1034,27 @@ def test_blank_cik_is_not_zero_padded_to_truthy():
 
 def test_numeric_cik_is_zero_padded():
     assert _queried_cik(' 320193 ') == '0000320193'
+
+
+def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
+    """The hop is the half a session's own policy never covered, and this reads the real hop.
+
+    ``requests`` prepares every request with a cookie store of its own under the DEFAULT policy,
+    so a 302's ``Set-Cookie`` was extracted into THAT store and sent on to the host the redirect
+    named, while the session's own store stayed empty. This node's session now holds every store
+    it makes to the refusing policy, so neither the hop nor a later call carries one.
+    """
+    redirect_server = _redirect_helper().redirect_server
+
+    iglobal = _iglobal_module.IGlobal()
+    iglobal.beginGlobal()
+    try:
+        with redirect_server() as (base, seen):
+            assert iglobal.session.get(base + '/login', timeout=5).status_code == 200
+        assert seen == [('/login', None), ('/home', None)]
+        assert len(iglobal.session.cookies) == 0
+    finally:
+        iglobal.endGlobal()
 
 
 def test_the_control_keeps_a_bounded_cache_per_company():

@@ -31,7 +31,7 @@ and hands the key to this chat, which talks to OpenAI with the OpenAI SDK.
 from typing import Any, Dict
 
 from ai.common.chat import ChatBase, UNBOUND_MODEL
-from ai.common.utils import close_async_client
+from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI
 from openai import OpenAI, APIError, AuthenticationError, DefaultHttpxClient, RateLimitError, APIConnectionError
 from openai import DefaultAsyncHttpxClient
@@ -95,7 +95,9 @@ class Chat(ChatBase):
         # LangChain object every other request binds its values onto. stream_usage is on:
         # LangChain turns it on by itself only when given no client and no base URL, and a
         # stream reports its token usage only when it is on.
-        self._raw_client = OpenAI(api_key=apikey, base_url=OPENAI_API, http_client=self._http_client)
+        self._raw_client = openai_ignores_the_environment(
+            OpenAI(api_key=apikey, base_url=OPENAI_API, http_client=self._http_client)
+        )
         self._llm = ChatOpenAI(
             model=UNBOUND_MODEL,
             api_key=apikey,
@@ -105,6 +107,8 @@ class Chat(ChatBase):
             http_async_client=self._http_async_client,
             openai_proxy=None,
         )
+        # No organization, project or extra header from the engine's environment rides on the key
+        openai_ignores_the_environment(self._llm)
 
     def close(self) -> None:
         """Close the chat's own HTTP clients, which every client of the chat sends through."""
@@ -140,7 +144,7 @@ class Chat(ChatBase):
             return self._llm
 
         def build() -> ChatOpenAI:
-            return _ResponsesChatOpenAI(
+            llm = _ResponsesChatOpenAI(
                 model=UNBOUND_MODEL,
                 api_key=self._llm.openai_api_key,
                 base_url=OPENAI_API,
@@ -153,6 +157,8 @@ class Chat(ChatBase):
                 http_async_client=self._http_async_client,
                 openai_proxy=None,
             )
+            # Held to the node's own values, like the chat's other clients
+            return openai_ignores_the_environment(llm)
 
         return self._keyed_handle('responses_turn', build)
 

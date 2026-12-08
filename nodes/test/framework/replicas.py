@@ -155,6 +155,11 @@ class Owner:
         ttl: The control's idle ttl (0 = no idle limit; its state values then live the longest ttl).
         config: The node's stored config for this control.
         control_id: The control's transient id.
+        source_kind: The declared ``sourceKind`` of the control's entry source
+            (``interfaces.source_kind``): ``'request'`` (a webhook, a chat:
+            its callers send its work), ``'listener'`` or ``'scan'`` (it
+            drives itself, with no caller). A request source's binding with no
+            caller is refused on the database doors (R7 C20).
     """
 
     orgId: str
@@ -167,6 +172,7 @@ class Owner:
     ttl: int = 0
     config: Tuple[Tuple[str, Any], ...] = ()
     control_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    source_kind: str = 'request'
 
     def __post_init__(self) -> None:
         """A control with no team layer named takes its own team as its layer, as a person's Play does."""
@@ -188,6 +194,11 @@ class Owner:
     def key(self) -> str:
         """The control's registry key, its control id (the server's TaskControl.key): file handles are owned by it."""
         return self.control_id
+
+    @property
+    def self_driven(self) -> bool:
+        """Whether the entry source drives itself, a listener or a scan (the server's ``EngineContent.self_driven``)."""
+        return self.source_kind != 'request'
 
     def caller(self) -> Caller:
         """The caller of this control's calls when a call names none: its own user, in its org, of its team."""
@@ -271,14 +282,61 @@ class ReplicaEngine:
         self.id = f'replica-{engine_id}'
         self.streams = ChannelStreams()
         self._server = server
+        # Shared by default, as an engine of a published rung is; a private engine's holding
+        # controls (the server's TaskEngine._holds) are what engine-level work is served as
+        self.shared = True
+        self.holds: List[Owner] = []
+
+    def hold(self, owner: Owner) -> 'ReplicaEngine':
+        """
+        Make this a private engine that ``owner``'s control holds (the server's ``TaskEngine.hold``).
+
+        Args:
+            owner: The holding control.
+
+        Returns:
+            The engine, for chaining.
+        """
+        self.shared = False
+        self.holds.append(owner)
+        return self
+
+    @property
+    def self_driven(self) -> bool:
+        """
+        Whether its pipe's entry source drives itself (the server's ``TaskEngine.self_driven``).
+
+        A self-driven pipe takes an engine of its own, so an engine held by,
+        or serving a binding of, a self-driven control is a self-driven
+        engine. One replica's engine serves the harness's calls in turn, each
+        binding ended after its call, so this reads the controls on it now.
+        """
+        return any(owner.self_driven for owner in self.holds) or self._server.serves_self_driven(self.engine_id)
 
     def binding_control(self, correlation_id: Any) -> Optional[Owner]:
-        """The control that owns a binding of this engine: admitted bindings only, as on a shared engine."""
-        return self._server.owner_of(self.engine_id, correlation_id)
+        """
+        The control a binding of this engine works for (the server's ``TaskEngine.binding_control``).
+
+        A binding the harness admitted is its control's. Engine-level work (no
+        ``correlationId``) is the holder's only where one control holds a
+        private engine; with several, or on a shared engine, nobody's.
+        """
+        # Step 1: an admitted binding is its control's
+        if correlation_id:
+            return self._server.owner_of(self.engine_id, correlation_id)
+
+        # Step 2: engine-level work, as the server serves it
+        if self.shared or len(self.holds) != 1:
+            return None
+        return self.holds[0]
 
     def binding_caller(self, correlation_id: Any) -> Optional[AccountInfo]:
         """The caller recorded with a binding of this engine; None for one admitted with no caller, or unknown."""
         return self._server.caller_of(self.engine_id, correlation_id)
+
+    def binding_is_dispatch(self, correlation_id: Any) -> bool:
+        """Whether a binding is the trusted in-process deploy dispatch: never, for a harness call."""
+        return False
 
 
 class ReplicaServer:
@@ -297,6 +355,8 @@ class ReplicaServer:
         self.state = MemoryStateStore()
         self._owners: Dict[Tuple[int, str], Owner] = {}
         self._callers: Dict[Tuple[int, str], Optional[AccountInfo]] = {}
+        # Every engine launched, by its display id: what the doors service finds a token's engine by
+        self._by_id: Dict[str, ReplicaEngine] = {}
         # Engine launch ids, the engine serving the current request, and the file store set up on entry
         self._engines = itertools.count(1)
         self._current: contextvars.ContextVar = contextvars.ContextVar('replica_engine')
@@ -328,7 +388,18 @@ class ReplicaServer:
 
     def engine(self) -> ReplicaEngine:
         """A new engine launch of this server."""
-        return ReplicaEngine(self, next(self._engines))
+        engine = ReplicaEngine(self, next(self._engines))
+        self._by_id[engine.id] = engine
+        return engine
+
+    def engine_of(self, engine_id: str) -> Optional[ReplicaEngine]:
+        """The engine of a launch's display id, or None (the server's TaskServer._egress_engines.get)."""
+        return self._by_id.get(engine_id)
+
+    @property
+    def loop(self) -> asyncio.AbstractEventLoop:
+        """The one loop every request of this server runs on (a service installed for it runs there too)."""
+        return self._loop
 
     def node_storage(self, kind: str, ident: str) -> Path:
         """
@@ -385,6 +456,10 @@ class ReplicaServer:
     def caller_of(self, engine_id: int, correlation_id: Any) -> Optional[AccountInfo]:
         """The caller recorded with a binding, or None (no caller, or no such binding)."""
         return self._callers.get((engine_id, correlation_id)) if isinstance(correlation_id, str) else None
+
+    def serves_self_driven(self, engine_id: int) -> bool:
+        """Whether a binding admitted on the engine now runs under a self-driven control (a listener or a scan)."""
+        return any(owner.self_driven for (engine, _), owner in self._owners.items() if engine == engine_id)
 
     @contextmanager
     def binding(

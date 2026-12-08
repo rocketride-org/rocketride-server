@@ -34,12 +34,13 @@ The egress service: the one object the server holds for its engines' tokens, and
 - :meth:`~EgressService.revoke_engine` when the engine ends.
 
 It issues engine tokens and runs a :class:`~ai.egress.core.ProxyCore` (its
-own thread, loop and worker pool), which it keeps until the database doors'
-listener is wired onto it; an engine is to prove itself there with its token
-(:class:`~ai.egress.task_identity.TaskIdentity`). The doors' code is present,
-but this service opens no listener (:data:`LISTENERS` is empty), so the task
-file's ``ports`` map is empty and an engine's first door call is refused
-before it opens a socket.
+own thread, loop and worker pool), the core the database doors' listener runs
+on; an engine proves itself there with its token
+(:class:`~ai.egress.task_identity.TaskIdentity`). Given the server's engines
+(``engine_of``), it opens the doors listener (:mod:`ai.egress.doors.service`,
+R7 §7.2), whose handles close when the engine's token is revoked, and the task
+file's ``ports`` map names it; without them it opens no listener, the map is
+empty, and an engine's first door call is refused before it opens a socket.
 
 Only the spawn runtime is wired: docker and k8s add the address map and,
 under k8s, TLS when they are.
@@ -47,19 +48,32 @@ under k8s, TLS when they are.
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
+import logging
 import secrets
 import threading
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from rocketlib import warning
 
 from .core import DEFAULT_WORKERS, ProxyCore, ProxyCoreError
+from .doors import pg_gate
+from .doors import service as doors_service
+from .doors.service import DoorsService
 from .task_identity import TaskIdentity
 
-#: The listeners this service may open; a configured port is used as is, else the system picks one. Empty until the
-#: database doors' listener is wired: the service opens no listener.
-LISTENERS: Tuple[str, ...] = ()
+#: The listeners this service may open; a configured port is used as is, else the system picks one. The doors
+#: listener (R7) opens only when the server names its engines.
+LISTENERS: Tuple[str, ...] = ('doors',)
+
+#: Seconds a call into the proxy's loop is waited for.
+_CALL_WAIT = 10.0
+
+#: Why the doors do not open when the service is started from no running loop: they decide on the server's loop.
+DOORS_NEED_THE_SERVER_LOOP = "the doors decide on the server's loop: start the egress service from it"
+
+_log = logging.getLogger(__name__)
 
 
 def _engine_host(host: str) -> str:
@@ -105,6 +119,7 @@ class EgressService:
         ports: Optional[Mapping[str, int]] = None,
         workers: int = DEFAULT_WORKERS,
         hosted: bool = False,
+        engine_of: Optional[Callable[[str], Any]] = None,
     ) -> None:
         """
         Args:
@@ -112,7 +127,15 @@ class EgressService:
                 from this machine, so it is a loopback or a wildcard address.
             ports: A port per listener; a listener not named gets one the system picks.
             workers: The worker pool's size, for calls that block.
-            hosted: True on the hosted server.
+            hosted: True on the hosted server: a door's PostgreSQL gate reaches
+                a public database over ``verify-full`` TLS only
+                (:func:`~ai.egress.doors.pg_gate.set_hosted`).
+            engine_of: The ``TaskEngine`` of an engine launch's id (the id
+                ``register_engine`` was given), or None once it ended; called
+                on the server's loop. With it the doors listener (R7 §7.2)
+                opens, its handles decided on the loop ``start`` is called
+                from; without it there is none, and an engine's task file
+                names no ``doors`` port.
 
         Raises:
             ValueError: ``host`` is neither a loopback nor a wildcard address.
@@ -140,15 +163,23 @@ class EgressService:
         self._lifecycle = threading.Lock()
         self._core: Optional[ProxyCore] = None
         self._ports: Dict[str, int] = {}
+        # The doors listener (R7): its service and its idle sweep, when the server names its engines
+        self._engine_of = engine_of
+        self._doors: Optional[DoorsService] = None
+        self._doors_sweeper: Optional[asyncio.Task] = None
 
     # ==== Lifecycle ===================================================================
 
     def start(self) -> None:
         """
-        Start the service's core. It opens no listener: :attr:`ports` is empty until the doors listener is wired.
+        Start the service's core, and the doors listener on it when the server names its engines.
+
+        Without ``engine_of`` it opens no listener and :attr:`ports` is empty.
 
         Raises:
-            ProxyCoreError: Already started, or the core could not start.
+            ProxyCoreError: Already started, the core could not start, or the
+                doors were asked for from no running loop
+                (:data:`DOORS_NEED_THE_SERVER_LOOP`).
         """
         with self._lifecycle:
             if self._core is not None:
@@ -156,17 +187,49 @@ class EgressService:
             # The operator's CA bundles, read and checked once, before anything starts: a bundle setting
             # that names a path that does not load refuses the start (OperatorBundleError), and the
             # database doors' gate trusts this snapshot beside the system's roots
-            from .doors import pg_gate
             from .trust import operator_roots
 
             pg_gate._ROOTS = operator_roots()
+            # The loop the server starts the service from: where the doors decide on bindings and the account
+            try:
+                server_loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
+            except RuntimeError:
+                server_loop = None
             core = self._core = ProxyCore(workers=self._workers, name='egress')
             try:
                 core.start()
+
+                # The doors listener (R7 §7.2), when the server names its engines: the token proven by the
+                # engines' identity, the handles decided on the server's loop, their backends on the worker
+                # pool; its idle sweep on the proxy's loop, and the server's end calls
+                # (doors.service.end_binding / end_engine) reach it
+                doors_port: Dict[str, int] = {}
+                if self._engine_of is not None:
+                    # The doors decide on bindings and ask the account on the server's loop: started from no loop,
+                    # they would decide on the proxy's thread instead, so they do not open
+                    if server_loop is None:
+                        raise ProxyCoreError(DOORS_NEED_THE_SERVER_LOOP)
+                    doors = self._doors = DoorsService(
+                        identity=self._tasks, engine_of=self._engine_of, server_loop=server_loop
+                    )
+                    # A door's PostgreSQL gate reaches a public database over verify-full TLS on the hosted
+                    # server, whatever its DSN's sslmode (R75). Said once the doors exist, so a failure building
+                    # them leaves nothing said (the gate keeps the hosted rule)
+                    pg_gate.set_hosted(self._hosted)
+                    bind_host = '127.0.0.1' if self._host == 'localhost' else self._host
+                    doors_port['doors'] = core.add_tcp_listener(
+                        'doors', doors.serve, bind_host, self._configured['doors']
+                    ).port
+
+                    async def start_doors_sweeper() -> asyncio.Task:
+                        return asyncio.get_running_loop().create_task(doors.sweep_forever())
+
+                    self._doors_sweeper = core.call(start_doors_sweeper(), _CALL_WAIT)
+                    doors_service.install(doors, core.loop)
             except BaseException:
                 self._shutdown()
                 raise
-            self._ports = {}
+            self._ports = doors_port
 
     def stop(self) -> None:
         """Stop the core. Safe to call twice, or before start."""
@@ -174,11 +237,32 @@ class EgressService:
             self._shutdown()
 
     def _shutdown(self) -> None:
-        """Stop the core; the caller holds the lifecycle lock."""
-        core = self._core
+        """Close the doors, then stop the core; the caller holds the lifecycle lock."""
+        # Step 1: nothing running
+        core, doors, doors_sweeper = self._core, self._doors, self._doors_sweeper
         self._core, self._ports = None, {}
-        if core is not None:
-            core.stop()
+        self._doors, self._doors_sweeper = None, None
+        if doors is not None:
+            doors_service.install(None)
+            # Not said again: a gate opened after the stop takes the hosted rule (fails closed)
+            pg_gate.set_hosted(None)
+        if core is None:
+            return
+
+        # Step 2: the doors' sweeper, cancelled on its own loop before the loop stops
+        if doors_sweeper is not None:
+            core.call_soon(doors_sweeper.cancel)
+
+        # Step 3: every door handle closed, rolling back, before the pool goes; a close that fails or runs past
+        # its wait is logged (the stop goes on: the handles' connections end with the pool)
+        if doors is not None:
+            try:
+                core.call(doors.aclose(), _CALL_WAIT)
+            except Exception as error:  # noqa: BLE001 - its type is logged; the stop goes on
+                _log.warning('The doors did not close every handle at the stop: %s', type(error).__name__)
+
+        # Step 4: the core, its listeners with it
+        core.stop()
 
     @property
     def ports(self) -> Dict[str, int]:
@@ -213,12 +297,21 @@ class EgressService:
 
     def revoke_engine(self, engine_id: str) -> None:
         """
-        Refuse an engine's token from now on.
+        Refuse an engine's token from now on, and close its door handles.
 
         Args:
             engine_id: The engine's id.
         """
+        # The token first, so no new doors connection is proven by it; then a revoked engine's door handles close,
+        # rolling back, and its doors connections drop, on the proxy's loop (R7)
         self._tasks.revoke(engine_id)
+        core, doors = self._core, self._doors
+        if core is not None and doors is not None:
+            try:
+                core.call_soon(doors.end_engine_now, engine_id)
+            except (ProxyCoreError, RuntimeError):
+                # The proxy's loop has stopped: its handles ended with it
+                pass
 
     def task_file_block(self, token: str, runtime: str = 'spawn') -> Dict[str, Any]:
         """

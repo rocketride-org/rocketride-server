@@ -387,7 +387,7 @@ async def test_a_next_request_whose_new_engine_fails_to_start_leaves_the_control
     await _restart(ts, control, _rewired())
     started = TaskEngine.start_task
 
-    async def failing(self, *, credential=None):
+    async def failing(self):
         """An engine start that never comes up."""
         raise RuntimeError('the engine did not start')
 
@@ -1118,7 +1118,7 @@ async def test_a_request_waiting_for_its_engine_when_a_restart_moves_the_spec_is
     await sharing._idle_out(ts, clock)
     assert control.dormant
 
-    async def slow_acquire(key, build, hold, *, credential=None):
+    async def slow_acquire(key, build, hold):
         """The start gate, with a restart landing while the request waits in it."""
         # The restart lands while this request is in the start gate
         await _restart(ts, control, _rewired())
@@ -1313,10 +1313,10 @@ async def test_a_submit_whose_values_move_a_self_driven_control_tells_the_end_be
         await announce(moved)
         order.append('end told')
 
-    async def recorded_start(self, *, credential=None):
+    async def recorded_start(self):
         """The engine start, recorded in the order of what happened."""
         order.append('engine started')
-        await started(self, credential=credential)
+        await started(self)
 
     ts._announce_moved = recorded_announcement
     monkeypatch.setattr(TaskEngine, 'start_task', recorded_start)
@@ -1454,7 +1454,7 @@ async def _racing_toned(ts, monkeypatch, tones, **arguments):
     expected = 1 + len(tones)
     all_arrived = asyncio.Event()
 
-    async def held_start(self, *, credential=None):
+    async def held_start(self):
         """An engine that comes up once released."""
         await release.wait()
         self.state = EngineState.STARTING
@@ -1632,14 +1632,12 @@ async def test_a_restart_whose_engine_an_operator_stopped_during_its_checks_is_r
 
 
 @pytest.mark.asyncio
-async def test_a_launch_terminated_while_its_restart_settles_the_drains_is_refused_and_never_indexed_again(
-    catalog, engines
-):
-    """The restart is refused as for any control that is gone, and the terminated launch never returns to the index."""
-    # A launched control, and the restart's drain settling, after which the launch is terminated
+async def test_a_control_terminated_while_its_restart_settles_the_drains_is_refused(catalog, engines):
+    """The restart is refused as for any control that is gone."""
+    # A started control, and the restart's drain settling, after which the control is terminated
     ts = _server()
     started = await ts.start_task(
-        {'command': 'launch', 'arguments': {'pipeline': _pipeline()}},
+        {'command': 'execute', 'arguments': {'pipeline': _pipeline()}},
         MagicMock(),
         client_id='user-a',
         user_id='user-a',
@@ -1651,7 +1649,7 @@ async def test_a_launch_terminated_while_its_restart_settles_the_drains_is_refus
     settle = ts.settle_drains
 
     async def terminated_while_settling(settled):
-        """The drains settling, with the launch terminated before the restart goes on."""
+        """The drains settling, with the control terminated before the restart goes on."""
         # The settling itself, then the terminate that lands while the restart is suspended here
         await settle(settled)
         await ts.stop_task(settled.key)
@@ -1661,9 +1659,8 @@ async def test_a_launch_terminated_while_its_restart_settles_the_drains_is_refus
     with pytest.raises(PermissionError):
         await _restart(ts, control, _rewired())
 
-    # Gone and indexed under no connection, and its barrier is down
+    # Gone, and its barrier is down
     assert control.key not in ts._task_control and control.restarting is None
-    assert not any(control.key in keys for keys in ts._launched.values())
 
 
 @pytest.mark.asyncio
@@ -1685,10 +1682,10 @@ async def test_the_moved_runs_end_reaches_listeners_before_the_new_engine_starts
         await announce(moved)
         order.append('end told')
 
-    async def recorded_start(self, *, credential=None):
+    async def recorded_start(self):
         """The engine start, recorded in the order of what happened."""
         order.append('engine started')
-        await started(self, credential=credential)
+        await started(self)
 
     ts._announce_moved = slow_announcement
     monkeypatch.setattr(TaskEngine, 'start_task', recorded_start)
@@ -1869,10 +1866,10 @@ async def test_a_later_restart_waits_for_an_earlier_one_still_telling_its_move(c
         await announce(moved)
         order.append('end told')
 
-    async def recorded_start(self, *, credential=None):
+    async def recorded_start(self):
         """The engine start, recorded in the order of what happened."""
         order.append('engine started')
-        await started(self, credential=credential)
+        await started(self)
 
     ts._announce_moved = held_announcement
     monkeypatch.setattr(TaskEngine, 'start_task', recorded_start)
@@ -1912,33 +1909,6 @@ async def test_a_later_restart_waits_for_an_earlier_one_still_telling_its_move(c
 
 
 @pytest.mark.asyncio
-async def test_a_wake_whose_account_check_a_restart_overtook_is_asked_about_the_new_spec(catalog, engines, clock):
-    """The answer stored for the engine covers the spec it starts: a restart during the check is asked about again."""
-    # A dormant control (its engine stopped on its timer), and the account checks of its wake recorded
-    ts = _server()
-    control = await _start(ts, _pipeline(), ttl=3600)
-    await sharing._idle_out(ts, clock)
-    asked = []
-    authorize = ts._authorize_control_db
-
-    async def a_restart_during_the_first_check(checked, *, credential=None):
-        """The account check, with a restart landing while the wake's first one is out."""
-        # The restart's own check runs on its copy of the control; only the wake's are counted
-        if checked is control:
-            asked.append(checked.pipeline)
-            if len(asked) == 1:
-                await _restart(ts, checked, _rewired())
-        return await authorize(checked, credential=credential)
-
-    ts._authorize_control_db = a_restart_during_the_first_check
-    engine = await ts.ensure_engine(control)
-
-    # Asked twice, the second time about the spec the engine starts with
-    assert len(asked) == 2 and asked[1] is control.pipeline and asked[0] is not asked[1]
-    assert engine.engine_key == control.spec_engine_key and not control.moved
-
-
-@pytest.mark.asyncio
 async def test_a_restarted_self_driven_control_never_shares_an_engine_with_another_holder(
     catalog, engines, deployments
 ):
@@ -1975,7 +1945,7 @@ async def test_a_restart_during_a_start_that_fails_keeps_its_own_pending_shape(c
     started = TaskEngine.start_task
     restarted = []
 
-    async def failing_after_a_restart(self, *, credential=None):
+    async def failing_after_a_restart(self):
         """An engine start during which the control is restarted again, and which then fails."""
         restarted.append(await _restart(ts, control, _rewired('table')))
         raise RuntimeError('the engine did not start')
@@ -2007,12 +1977,12 @@ def _held_start(monkeypatch) -> tuple:
     held = []
     started = TaskEngine.start_task
 
-    async def held_start(self, *, credential=None):
+    async def held_start(self):
         """An engine start that waits for the test, then comes up."""
         held.append(self)
         reached.set()
         await release.wait()
-        await started(self, credential=credential)
+        await started(self)
 
     # Step 2: every start goes through it
     monkeypatch.setattr(TaskEngine, 'start_task', held_start)
@@ -2145,20 +2115,20 @@ async def test_a_control_reads_starting_while_another_request_still_waits_in_the
 
 
 @pytest.mark.asyncio
-async def test_a_launch_cancelled_while_its_engine_starts_leaves_nothing_registered(catalog, engines, monkeypatch):
-    """The call that creates the control is withdrawn mid-start: no control, no launch index entry and no engine stay.
+async def test_a_start_cancelled_while_its_engine_starts_leaves_nothing_registered(catalog, engines, monkeypatch):
+    """The call that creates the control is withdrawn mid-start: no control and no engine stay.
 
-    Nothing the call registered outlives it, so no later work registers a launch for a connection already cleaned up.
+    Nothing the call registered outlives it.
     """
-    # The engine start of a new launched control is held
+    # The engine start of a new control is held
     ts = _server()
     reached, release, held = _held_start(monkeypatch)
     conn = MagicMock()
 
     def launch():
-        """The launch of the pipeline through ``conn``, as on_launch makes it."""
+        """The start of the pipeline through ``conn``."""
         return ts.start_task(
-            {'command': 'launch', 'arguments': {'pipeline': _pipeline()}},
+            {'command': 'execute', 'arguments': {'pipeline': _pipeline()}},
             conn,
             client_id='user-a',
             user_id='user-a',
@@ -2174,16 +2144,16 @@ async def test_a_launch_cancelled_while_its_engine_starts_leaves_nothing_registe
     with pytest.raises(asyncio.CancelledError):
         await call
 
-    # Rolled back in the call: nothing registered or indexed, and the unstarted engine holds nothing, out of the pool
+    # Rolled back in the call: nothing registered, and the unstarted engine holds nothing, out of the pool
     (unstarted,) = held
-    assert list(ts._task_control.values()) == [] and ts._launched == {}
+    assert list(ts._task_control.values()) == []
     assert unstarted.holds == frozenset() and dict(ts._engines) == {}
 
     # The same launch again starts the pipeline from the beginning
     release.set()
     result = await launch()
     control = ts._task_control[result['token']]
-    assert control.task.state is EngineState.RUNNING and ts._launched == {id(conn): {control.key}}
+    assert control.task.state is EngineState.RUNNING
 
 
 @pytest.mark.asyncio
