@@ -94,15 +94,18 @@ whatever `RR_SUBPROCESS_ENV` says:
   token it finds by itself to its downloads
 - the engine's home does not pass: none of its `HOME`, `USERPROFILE`,
   `HOMEDRIVE`, `HOMEPATH`, `APPDATA`, `LOCALAPPDATA` or `XDG_*` values, by
-  default or by any `RR_SUBPROCESS_ENV` entry. Each engine launch gets a fresh,
-  empty home folder of its own in the system temp folder instead, with `HOME`,
-  `USERPROFILE`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and
-  `XDG_STATE_HOME` (and on Windows `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and
-  `HOMEPATH`) pointing into it. When the launch ends the engine tries to
-  remove the folder; a removal that fails is logged, naming the folder, and
-  the folder stays until a later server start removes it (once it is a day
-  unchanged and its server is gone). Until then, what the task wrote there
-  stays on disk. The model and package caches keep the engine's locations, so a task
+  default or by any `RR_SUBPROCESS_ENV` entry. Each engine launch under
+  `--runtime=spawn` gets a fresh, empty home folder of its own in the system
+  temp folder instead, with `HOME`, `USERPROFILE`, `XDG_CONFIG_HOME`,
+  `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `XDG_STATE_HOME` (and on Windows
+  `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE` and `HOMEPATH`) pointing into it. When
+  the launch ends the engine tries to remove the folder; a removal that fails
+  is logged, naming the folder, and the folder stays until a later server
+  start removes it (once it is a day unchanged and its server is gone). Until
+  then, what the task wrote there stays on disk. A task in a container or a
+  pod keeps the image's own home, new with each one, and gets none of the
+  cache paths below (see [Tasks in containers](/operate/self-hosting/task-containers)).
+  The model and package caches keep the engine's locations, so a task
   finds the models and wheels earlier launches downloaded: `HF_HOME`,
   `TORCH_HOME`, `NLTK_DATA`, `EASYOCR_MODULE_PATH`, `DOCTR_CACHE_DIR`,
   `UV_CACHE_DIR` and `PIP_CACHE_DIR` pass as you set them, and each one you

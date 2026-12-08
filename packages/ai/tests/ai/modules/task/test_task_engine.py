@@ -96,6 +96,8 @@ def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
         egress_admit=lambda engine, runtime: None,
         egress_revoke=lambda engine: None,
     )
+    # The default runtime, spawn: a hosted engine's launch gets a home of its own (_build_subprocess_env)
+    t._launcher = SimpleNamespace(isolated=False)
     t.id = 'task-test'
     t.engine_key = 'enginehash:user-1'
     t.engine_id = 1
@@ -1657,10 +1659,11 @@ async def test_start_puts_the_pipelines_nodes_on_disk_before_the_spawn(monkeypat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('stdio', [False, True])
-async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch, stdio):
+async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch, _launch_homes_in_tmp_path, stdio):
     """A hosted engine's container or pod task gets --shared-host as a spawn
     task does, and the pre-launch check is told the same: a stdio MCP
-    pipeline is refused there too, and nothing is started.
+    pipeline is refused there too, and nothing is started. It gets no home
+    folder on the engine's host: it keeps its image's own home.
     """
     import rocketlib
 
@@ -1701,6 +1704,8 @@ async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch,
     else:
         spec = t._launcher.start.call_args.args[0]
         assert (spec.hosted, spec.shared_host) == (True, True)
+        assert not {'HOME', 'USERPROFILE'} & set(spec.env)
+    assert list(_launch_homes_in_tmp_path.iterdir()) == []
 
 
 @pytest.mark.asyncio

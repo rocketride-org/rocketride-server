@@ -2423,7 +2423,7 @@ class TaskEngine(DAPBase):
         answers ``_is_saas_engine()`` today, so this is ONLY a hosted server's
         task; a self-hosted server's never takes this path. The filter passes none of
         HOME, USERPROFILE, HOMEDRIVE, HOMEPATH, APPDATA, LOCALAPPDATA or any
-        XDG_* name, and this makes a fresh, empty home folder for the launch
+        XDG_* name, and for a spawn launch this makes a fresh, empty home folder
         (``task_home.make_task_home``) and points HOME, USERPROFILE and the XDG
         config, data, cache and state folders at it, and on Windows APPDATA,
         LOCALAPPDATA, HOMEDRIVE and HOMEPATH (``task_home.task_home_env``). The
@@ -2431,6 +2431,10 @@ class TaskEngine(DAPBase):
         serves (several controls of one shape may hold it) shares it for as
         long as that process runs, and the launch's end removes it
         (``_terminated``). A self-hosted engine's task keeps the operator's home.
+        A container or pod launch (``launcher.isolated``) gets no folder and no
+        model-cache default below: it keeps its image's own home, new with each
+        one, and its runtime drops every home and model-cache name
+        (``launcher.docker.is_host_only``).
 
         The model caches stay where they are today (``task_home.model_cache_env``):
         EASYOCR_MODULE_PATH, DOCTR_CACHE_DIR, NLTK_DATA, HF_HOME, TORCH_HOME,
@@ -2462,8 +2466,9 @@ class TaskEngine(DAPBase):
         # folder of its own, which its end removes (_terminated). One still
         # recorded from an earlier launch goes first, so no engine holds two.
         # Made in this thread (a few mkdir calls), so no cancel can land
-        # between the folder's making and its recording here
-        if hosted_or_shared_host:
+        # between the folder's making and its recording here. A container or a
+        # pod keeps its image's own home: a folder here would never reach it
+        if hosted_or_shared_host and not self._launcher.isolated:
             await self._remove_task_home()
             self._task_home = make_task_home(self.id)
             subprocess_env.update(task_home_env(self._task_home))

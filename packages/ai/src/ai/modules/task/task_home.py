@@ -25,10 +25,11 @@ A launch's own home folder: what a hosted engine's task gets in place of the ope
 
 Which engines: those ``TaskEngine._build_subprocess_env`` builds the hosted
 environment for, ``_is_saas_engine() or self._shares_host()``. Today
-``TaskEngine._shares_host()`` answers ``_is_saas_engine()`` (spawn is the only
-runtime, so every hosted task shares the engine's host), so ONLY a hosted
+``TaskEngine._shares_host()`` answers ``_is_saas_engine()``, so ONLY a hosted
 server's tasks get a home of their own; a self-hosted server's keep the
-operator's. "Hosted" below means exactly that condition.
+operator's. "Hosted" below means exactly that condition. Of those, only a
+spawn launch gets the folder and the model caches below: a container or a pod
+(``launcher.isolated``) keeps its image's own home, new with each one.
 
 The engine process runs as the operator's service account, and its HOME,
 USERPROFILE, APPDATA, LOCALAPPDATA and XDG_* values name that account's home,
