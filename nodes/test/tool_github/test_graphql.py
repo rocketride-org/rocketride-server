@@ -17,6 +17,7 @@ import requests
 from urllib3.response import HTTPResponse
 
 from ._stubs import scoped_stubs
+from ._fake_github import install
 
 TOKEN = 'sentinel-graphql-token-2592'
 GRAPHQL_URL = 'https://api.github.com/graphql'
@@ -65,6 +66,7 @@ def node(monkeypatch):
             private_key_pem='',
             get_token=Mock(return_value=TOKEN),
             redactor=github_client.Redactor(),
+            session=github_client.no_cookie_session(),
         )
         inst.IGlobal.secrets = lambda: (inst.IGlobal.token, inst.IGlobal.private_key_pem)
         # The options are the call's settings
@@ -77,7 +79,7 @@ def node(monkeypatch):
             retry_policy=github_client.RetryPolicy(sleep=sleep),
         )
         request = Mock()
-        monkeypatch.setattr(github_client.requests, 'request', request)
+        install(monkeypatch, request)
         yield SimpleNamespace(inst=inst, request=request, client=github_client, client_guard=graphql_guard, sleep=sleep)
 
 
