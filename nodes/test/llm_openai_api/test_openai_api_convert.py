@@ -40,7 +40,8 @@ def _registered():
     ):
         definition = rocketlib.getServiceDefinition(logical_type)
         assert definition is not None, f'{logical_type} is not registered with the engine'
-        assert definition.get('credentials') == credentials, 'the engine reads another tree'
+        block = {k: v for k, v in definition.get('credentials').items() if k not in ('label', 'description')}
+        assert block == credentials, 'the engine reads another tree'
 
 
 def _convert(provider, config):

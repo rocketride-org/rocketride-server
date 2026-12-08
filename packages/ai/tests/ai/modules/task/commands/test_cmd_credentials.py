@@ -2889,7 +2889,7 @@ _MOVES = [
     ('qdrant', {'url': 'https://q.example.com'}, {'url': 'https://attacker.example'}, 'url', 'apikey'),
     ('reducto', {}, {'customEndpoint': 'https://attacker.example'}, 'customEndpoint', 'apikey'),
     ('qianfan', {'region': 'china'}, {'region': 'global'}, 'region', 'apikey'),
-    ('pipedrive', {'company': 'acme'}, {'company': 'evil'}, 'company', 'apikey'),
+    ('gmi', {'deployment': 'acme'}, {'deployment': 'evil'}, 'deployment', 'apikey'),
     ('s3', _S3, {**_S3, 'endpoint': 'https://attacker.example'}, 'endpoint', 'secretAccessKey'),
     ('s3', _S3, {**_S3, 'caCertificate': None}, 'caCertificate', 'secretAccessKey'),
     ('s3', _S3, {**_S3, 'verifyCertificate': False}, 'verifyCertificate', 'secretAccessKey'),
@@ -2979,7 +2979,7 @@ async def test_the_same_change_with_the_key_entered_again_is_kept(
             {'customEndpoint': 'https://eu.platform.reducto.ai'},
         ),
         # Resent with the whitespace a save trims
-        ('pipedrive', {'company': 'acme'}, {'company': ' acme\n'}),
+        ('gmi', {'deployment': 'acme'}, {'deployment': ' acme\n'}),
         ('s3', _S3, _S3),
         # A default the row never stored, as the form sends every field at its effective value
         ('s3', _S3, {**_S3, 'verifyCertificate': True}),

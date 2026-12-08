@@ -55,7 +55,7 @@ import type { DirectConnection, SavedSqlConnection } from './savedConnections';
 /**
  * The node config keys that belong to the connection now, never to the
  * node: the old login fields, and the TLS and read-only fields of the
- * database credential types (core/services.credentials.json).
+ * database credential types (the forms the database nodes declare).
  */
 const LOGIN_FIELDS: ReadonlySet<string> = new Set(['host', 'port', 'user', 'password', 'sslmode', 'sslrootcert', 'readUser', 'readPassword']);
 

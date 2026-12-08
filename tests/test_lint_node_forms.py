@@ -472,12 +472,30 @@ def test_the_lint_reads_the_committed_secret_list_by_default(tmp_path):
     assert sorted(finding.rule for finding in LINT.lint(root)) == ['secret']
 
 
-def test_the_committed_secret_list_is_what_the_central_file_says():
-    """While the central file is there, the committed list is generated from it, so the two never drift."""
+def test_the_committed_secret_list_stands_alone_and_covers_every_secret_a_form_declares():
+    """
+    The central file is gone, so the committed list is the only record of which fields are secret.
+
+    Every type it names is one a node's form declares, so it names no type that has no form. Every field a
+    form declares secret is in it. It may hold a field no form offers: one no person enters, which a form
+    may leave out.
+    """
     parsed = LINT.parse_all(ROOT)
-    if LINT.CENTRAL not in parsed:
-        return  # the cut is done: the committed list stands alone
-    assert LINT.secrets_from(parsed) == LINT.load_secrets()
+    assert LINT.CENTRAL not in parsed
+    shared = LINT.global_definitions(parsed, with_central=False)
+    declared: dict = {}
+    for service in parsed.values():
+        block = service.get('credentials')
+        if isinstance(block, dict) and isinstance(block.get('properties'), list):
+            fields = LINT.resolve_form(block['properties'], LINT._definitions(service), shared)
+            secret = {key for key, field in fields.items() if field.get('secret') is True}
+            declared.setdefault(block['type'], set()).update(secret)
+    listed = LINT.load_secrets()
+
+    assert sorted(set(listed) - set(declared)) == []
+    assert {kind: sorted(names - set(listed.get(kind, []))) for kind, names in declared.items()} == {
+        kind: [] for kind in declared
+    }
 
 
 # =============================================================================

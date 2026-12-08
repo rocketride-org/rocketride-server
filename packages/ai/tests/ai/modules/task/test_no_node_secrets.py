@@ -47,8 +47,7 @@ repository tree with the node lint's own JSONC reader (no engine):
 
 A node's settings are what its ``properties`` reach: a local
 ``propertyDefinitions`` entry, an inline property, or a shared definition
-(``core/services.common*.json``, ``core/services.credentials.json``: a file
-with no ``protocol``) the node names by a bare string or a ``{"base": ...}``
+(``core/services.common*.json``: a file with no ``protocol``) the node names by a bare string or a ``{"base": ...}``
 specifier, through groups, selector branches and array items. A shared
 secret is the referencing node's. A local definition the node never reaches
 still counts (it is declared), unless only the node's own credential type

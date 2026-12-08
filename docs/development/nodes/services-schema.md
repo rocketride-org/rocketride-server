@@ -258,8 +258,7 @@ type is pinned in several tests, and a change that misses one fails the gate.
 Change a type, or convert a node onto a new one, in one pass over:
 
 1. The node's own `"credentials"` block, and every other node's block that names
-   the same type. `nodes/src/nodes/core/services.credentials.json` still holds the
-   form of a type no node declares yet; a node's form replaces it.
+   the same type. A type exists only while some node declares its form.
 2. `packages/ai/tests/ai/egress/credential_types.json`: the engine-resolved
    snapshot (sorted keys, fields expanded; a type still in the shared file that
    lists regions gets an engine-added `region` field after its own fields);

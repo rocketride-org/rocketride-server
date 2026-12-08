@@ -192,6 +192,10 @@ def _resolved(service: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     test_type = f'tool_{service}_m365_convert_test'
     custom = {**raw, 'protocol': f'{test_type}://'}
     custom.pop('icon', None)  # a custom service's icon must be inline
+    # The node's form is already registered: a custom service may only reference its type
+    custom['credentials'] = {
+        key: value for key, value in raw['credentials'].items() if key not in ('label', 'description', 'properties')
+    }
     try:
         listed = IJson.toDict(getServiceDefinitions([custom], True))
     except Exception as error:  # registered by an earlier test in this process

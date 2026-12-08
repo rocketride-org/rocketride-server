@@ -26,18 +26,17 @@ A node's credential: what its service declares, which keyring row it runs on, an
 The format is the credentials add-on spec (``credentials-addon-spec.md``) on
 the egress proxy plan §4, as Appendix M.3.3 settles it. A node that reaches an
 outside service with a key says so in its ``services.json``, in a top-level
-block beside ``properties``, which references a shared credential type
-(``nodes/src/nodes/core/services.credentials.json``)::
+block beside ``properties``, which names a credential type and declares its form::
 
     "credentials": {
         "type": "qdrant",
+        "label": "Qdrant",
+        "properties": ["store_qdrant.url", "store_qdrant.apikey"],
         "scopes": ["read", {"field": "collection"},
                    {"field": "access", "map": {"readonly": ["calendar_readonly"], "write": ["calendar"]}}]
     }
 
-or declares a type only that node uses: the same block with the type's own
-members (``label``, ``properties``, ``origin``, ``auth`` ...) beside
-``type`` and ``scopes``. The engine is the one parser of a type; this module
+Every node that names the same type declares the same fields. The engine is the one parser of a type; this module
 reads only the block's ``type``, which must be one the server knows
 (``ai.egress.credential_types``), and ``scopes``: fixed names, field values
 (a collection) and field maps (the names listed for an enum field's current

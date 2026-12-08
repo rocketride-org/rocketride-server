@@ -47,7 +47,7 @@ FORM = {'type', 'label', 'description', 'properties', 'oneOf'}
 #: The engine's types as the egress tests read them outside the engine (``types_fixture.py``).
 SNAPSHOT = Path(__file__).resolve().parents[1] / 'ai' / 'egress' / 'credential_types.json'
 
-#: The providers of the egress catalog, ported to services.credentials.json.
+#: The providers of the egress catalog: each one's form is declared by the node that uses it.
 PORTED = (
     'openai',
     'anthropic',
@@ -67,10 +67,7 @@ PORTED = (
     'cohere',
     'rime',
     'elevenlabs',
-    'discord',
-    'discord_gateway',
     'qdrant',
-    'pipedrive',
     'milvus',
 )
 
@@ -115,7 +112,7 @@ def _declared(name: str, kind: str) -> dict:
 
 def test_the_egress_tests_snapshot_is_what_the_engine_resolves():
     """
-    The snapshot the egress tests run on cannot drift from ``services.credentials.json``.
+    The snapshot the egress tests run on cannot drift from the forms the nodes declare.
 
     It is exactly what the engine answers with no custom services: every
     registered type's form. Rewritten with

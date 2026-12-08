@@ -25,8 +25,7 @@
 Credential types: the form of a connection of each type, as the engine resolves it.
 
 The engine is the only parser of a type: the one a node declares in its own
-``credentials`` block, or a shared one of ``services.credentials.json``. It
-hands the server ``{type: resolved type}`` (``rocketlib.getCredentialTypes``),
+``credentials`` block. It hands the server ``{type: resolved type}`` (``rocketlib.getCredentialTypes``),
 which :func:`load_credential_types` asks for and keeps from its first answer
 that holds a type (the engine reads its services once, as it starts). This
 module reads from each type what the connection commands need and builds its
