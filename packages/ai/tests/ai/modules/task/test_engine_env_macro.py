@@ -42,8 +42,8 @@ def _pipeline(config):
         ({'apikey': '$ENV[ROCKETRIDE_OPENAI_KEY,ROCKETRIDE_QDRANT_APIKEY]'}, 'config.apikey'),
         # Inside an array, at depth (a tool_http_request header)
         ({'headers': [{'name': 'Authorization', 'value': _MACRO}]}, 'config.headers[0].value'),
-        # Secure parameters ride the component's config
-        ({'secureParameters': {'token': _MACRO}}, 'config.secureParameters.token'),
+        # Inside a nested mapping
+        ({'auth': {'token': _MACRO}}, 'config.auth.token'),
         # Wider than the engine: any case, leading text, an empty %macro% in front of it
         ({'apikey': '$env[ROCKETRIDE_OPENAI_KEY]'}, 'config.apikey'),
         ({'apikey': ' ' + _MACRO}, 'config.apikey'),
