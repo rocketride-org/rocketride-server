@@ -250,3 +250,229 @@ json::Value fixture(const char *name, json::Value lanes) {
 }
 
 }  // namespace validate_pipeline_test
+
+//-----------------------------------------------------------------------------
+// A WRONG-TYPED FIELD IS A REFUSAL, NEVER A CRASH.
+//
+// Every read below used to end the process. json::Value asserts the type it
+// needs and this build compiles jsoncpp with exceptions, so asString() on an
+// array, operator[] on a string and even isMember() on a non-object THROW -
+// and these validators are noexcept, where a throw is std::terminate rather
+// than an error. The request is reachable by any signed-in user, and validate
+// runs inside the task server process whose task engines are its --autoterm
+// children, so one malformed request took the server and every running task
+// with it.
+//
+// Each section is one trigger the QA report or the review named. They assert
+// a refusal arrives; that the process survives is the point, and a case that
+// aborts proves it by failing the run rather than by an assertion.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
+    SECTION("a request that is not an object") {
+        // isMember() is the FIRST read a request meets, and it throws on a
+        // non-object: resolving through json::Value::find asserts
+        // objectValue or nullValue
+        for (const auto &body : {R"("just text")"_json, R"([1,2])"_json,
+                                 R"(7)"_json, R"(null)"_json}) {
+            auto answer = validatePipelineOrComponent(body);
+            REQUIRE(answer.hasCcode());
+            REQUIRE(answer.ccode() == Ec::InvalidParam);
+        }
+    }
+
+    SECTION("a list where a component's id belongs") {
+        auto answer = validatePipelineOrComponent(R"({
+            "pipeline": {"source": "a", "components": [
+                {"id": ["a"], "provider": "webhook", "config": {}}
+            ]}
+        })"_json);
+        REQUIRE_NO_ERROR(answer);
+        const auto said = reported(*answer);
+        REQUIRE_FALSE(said.empty());
+    }
+
+    SECTION("a list where a provider belongs") {
+        auto answer = validatePipelineOrComponent(R"({
+            "pipeline": {"source": "a", "components": [
+                {"id": "a", "provider": ["webhook"], "config": {}}
+            ]}
+        })"_json);
+        REQUIRE_NO_ERROR(answer);
+        REQUIRE_FALSE(reported(*answer).empty());
+    }
+
+    SECTION("text where a config belongs") {
+        // This one reached the encrypt walk, where config["type"] on a
+        // string threw
+        auto answer = validatePipelineOrComponent(R"({
+            "pipeline": {"source": "a", "components": [
+                {"id": "a", "provider": "webhook", "config": "text"}
+            ]}
+        })"_json);
+        REQUIRE_NO_ERROR(answer);
+        REQUIRE_FALSE(reported(*answer).empty());
+    }
+
+    SECTION("a component entry that is not an object at all") {
+        auto answer = validatePipelineOrComponent(R"({
+            "pipeline": {"source": "a", "components": ["not a component"]}
+        })"_json);
+        REQUIRE_NO_ERROR(answer);
+        REQUIRE_FALSE(reported(*answer).empty());
+    }
+
+    SECTION("a malformed component through the single-component form") {
+        // The same door, with the error collected and the component then
+        // walked: validateComponent rejected it and decryptComponent read it
+        // anyway
+        for (const auto &component :
+             {R"({"id": ["a"], "provider": "webhook", "config": {}})"_json,
+              R"({"id": "a", "provider": ["webhook"], "config": {}})"_json,
+              R"({"id": "a", "provider": "webhook", "config": "text"})"_json,
+              R"("not a component")"_json}) {
+            json::Value root(json::objectValue);
+            root["component"] = component;
+
+            auto answer = validatePipelineOrComponent(root);
+            // Either a refusal or a collected error: never a crash, and
+            // never a success with nothing said
+            const bool refused = answer.hasCcode();
+            REQUIRE((refused || !reported(*answer).empty()));
+        }
+    }
+
+    SECTION("a caller's own errors of the wrong type are replaced, not appended to") {
+        // append() on a value that is not an array throws. The caller's
+        // diagnostics are the validator's to write
+        json::Value root = R"({
+            "errors": "mine",
+            "warnings": 7,
+            "pipeline": {"source": "a", "components": [
+                {"id": "a", "provider": "no_such_provider", "config": {}}
+            ]}
+        })"_json;
+
+        auto answer = validatePipelineOrComponent(root);
+        REQUIRE_NO_ERROR(answer);
+        REQUIRE((*answer)["errors"].isArray());
+    }
+
+    SECTION("a version 0 pipeline whose parameters is not an object") {
+        // upgradeComponent asked parameters for a member, and isMember on a
+        // string throws. validate runs at every start, so this reached a run
+        auto answer = validatePipelineOrComponent(R"({
+            "pipeline": {"version": 0, "source": "a", "components": [
+                {"id": "a", "provider": "gmail",
+                 "config": {"type": "gmail", "parameters": "text"}}
+            ]}
+        })"_json);
+        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+    }
+}
+
+//-----------------------------------------------------------------------------
+// VALIDATE DOES NOT ALTER WHAT IT ECHOES BACK.
+//
+// The non-const operator[] inserts what it does not find, so reading
+// config["type"] on a config without one ADDED "type": null - and the reply's
+// `converted` pipeline carried it. Saving that pipeline gave a config holding
+// a key no node accepts, and most node types then refused to start from it.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::validatePipeline::echoesTheConfigUnchanged") {
+    json::Value root = R"({
+        "pipeline": {"source": "a", "components": [
+            {"id": "a", "provider": "webhook", "config": {}}
+        ]}
+    })"_json;
+
+    auto answer = validatePipelineOrComponent(root);
+    REQUIRE_NO_ERROR(answer);
+
+    const auto &config =
+        (*answer)["pipeline"]["components"][json::ArrayIndex(0)]["config"];
+
+    // A "type" IS added here, deliberately and always has been: validate
+    // writes the source's provider into its config so the stack can be built
+    // from the config alone. What must never appear is a NULL one, which is
+    // what the fault produced - the encrypt walk READ config["type"] with the
+    // non-const accessor, which inserts what it does not find, and the reply
+    // carried "type": null into a pipeline a person could save
+    REQUIRE(config["type"].isString());
+    REQUIRE(config["type"].asString() == "webhook");
+}
+
+//-----------------------------------------------------------------------------
+// A TYPE THAT IS NOT A STRING, ON AN OTHERWISE VALID PIPELINE.
+//
+// These need no prior validation error: a component can hold a string id, a
+// string provider and an object config, pass every rule, and still carry a
+// `type` that is an array or an object. The encrypt walk read it with
+// config["type"].asString(), which throws on either - so a pipeline that
+// validate ACCEPTED aborted the process. Read with lookup now, which answers
+// "no string here" instead of throwing.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
+    const auto pipelineWith = [](TextView typeJson) {
+        return _ts(R"({"pipeline": {"source": "a", "components": [
+            {"id": "a", "provider": "webhook",
+             "config": {"type": )",
+                   typeJson, R"(}}
+        ]}})");
+    };
+
+    SECTION("config.type is an array, whole-pipeline form") {
+        // THE ASSERTION IS THAT THIS RETURNS AT ALL. It used to abort the
+        // process here; now the type is simply not a string, so the provider
+        // answers for it and the pipeline is accepted. The reply carries the
+        // type the caller sent, untouched - validate neither reads it as a
+        // string nor rewrites it
+        auto answer = validatePipelineOrComponent(
+            *json::parseData(pipelineWith(R"(["webhook"])"_tv)));
+        REQUIRE_NO_ERROR(answer);
+
+        const auto &type = (*answer)["pipeline"]["components"]
+                                    [json::ArrayIndex(0)]["config"]["type"];
+        REQUIRE(type.isArray());
+    }
+
+    SECTION("config.type is an object, whole-pipeline form") {
+        auto answer = validatePipelineOrComponent(
+            *json::parseData(pipelineWith(R"({"name": "webhook"})"_tv)));
+        REQUIRE_NO_ERROR(answer);
+
+        const auto &type = (*answer)["pipeline"]["components"]
+                                    [json::ArrayIndex(0)]["config"]["type"];
+        REQUIRE(type.isObject());
+    }
+
+    SECTION("config.type is an array, single-component form") {
+        json::Value root(json::objectValue);
+        root["component"] =
+            R"({"id": "a", "provider": "webhook",
+                "config": {"type": ["webhook"]}})"_json;
+
+        auto answer = validatePipelineOrComponent(root);
+        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+    }
+
+    SECTION("config.type is an object, single-component form") {
+        json::Value root(json::objectValue);
+        root["component"] =
+            R"({"id": "a", "provider": "webhook",
+                "config": {"type": {"name": "webhook"}}})"_json;
+
+        auto answer = validatePipelineOrComponent(root);
+        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+    }
+
+    SECTION("provider is an object") {
+        // The other half of the same read: when there is no string type, the
+        // walk fell back to component["provider"].asString()
+        auto answer = validatePipelineOrComponent(R"({
+            "pipeline": {"source": "a", "components": [
+                {"id": "a", "provider": {"name": "webhook"}, "config": {}}
+            ]}
+        })"_json);
+        REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
+    }
+}
