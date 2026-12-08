@@ -91,7 +91,20 @@ from typing import Deque, List
 from fastapi import WebSocket
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Dict, Any, NamedTuple, Optional, Set, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    Any,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    Union,
+)
 from ai.constants import (
     CONST_CLEANUP_DELAY_TIME,
     CONST_CLEANUP_SLEEP_TIME,
@@ -3320,36 +3333,44 @@ class TaskServer(DAPBase):
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
 
-    def global_key_changed(self, control: TaskControl, old_key: str) -> None:
+    def global_key_changed(
+        self, control: TaskControl, old_key: str, caller_keys: Sequence[str] = (), config_changed: bool = False
+    ) -> None:
         """
-        The control's resolved configuration changed: release every caller's IGlobal of it.
+        The control's configuration changed: release every IGlobal built from the old one, every caller's.
 
-        The global key is no longer what the engine keys IGlobals BY - it
-        keys them by control and caller - but it is still the cheapest way to
-        know that a control's resolved configuration or env CHANGED, which is
-        what this releases for. A caller's IGlobal survives a configuration
-        change unless it is released, so without this a node would go on
-        serving that caller through a client, or a credential, built from a
-        configuration that no longer exists.
+        The engine keys an IGlobal by control, org, user and the fingerprint the
+        frame that opened it carried (``TaskControl.global_key_for``): the
+        control's own key for the run's person and a run with no caller, and a
+        fingerprint of their own values for any other caller. A configuration
+        change retires the old control key and each caller fingerprint computed
+        for the old configuration; slots already built from the new one (a frame
+        that raced the change) stay, and a pipe opened before the change
+        finishes on its own.
 
-        For a caller that changes a registered control's configuration (its
-        environment) and has already recomputed the key
-        (``TaskControl.refresh_global_key``). The new slots are built by the
-        next frame of that control, from the configuration it carries.
+        A caller's fingerprint can change while the control's own key does not
+        (two stored configurations the run's person resolves alike), so the
+        callers' are released whenever the stored configuration changed too. A
+        caller fingerprint the control no longer remembered (more callers than
+        it keeps computed) stays until the engine's idle sweep, its per-control
+        cap, or the control's end.
 
         Args:
             control: The registered control, its ``global_key`` already the new one.
-            old_key: The key it ran on before, for the comparison only.
+            old_key: The key it ran on before.
+            caller_keys: The callers' fingerprints computed for the old configuration.
+            config_changed: The stored configuration changed (its ``config_hash``).
         """
-        # Step 1: an unchanged configuration keeps its IGlobals, and a control
-        # whose spec moved runs on no engine of it yet: nothing to release
-        if old_key == control.global_key or control.moved:
+        # Step 1: a control whose spec moved runs on no engine of it yet: nothing to release
+        if control.moved:
             return
-
-        # Step 2: every caller's slot built from the old configuration goes;
-        # slots already built from the new one (a frame that raced the
-        # change) stay, and a pipe opened before the change finishes on its own
-        self._release_control_globals(control.task, control, old_key)
+        # Step 2: what the old configuration built: its own key when that changed, each caller's when
+        # the key or the stored configuration changed; a key still current is never released
+        retired = [old_key] if old_key != control.global_key else []
+        if retired or config_changed:
+            retired += [key for key in dict.fromkeys(caller_keys) if key != control.global_key]
+        for key in retired:
+            self._release_control_globals(control.task, control, key)
 
     async def _require_start_credit(self, control: TaskControl) -> None:
         """
@@ -5566,8 +5587,11 @@ class TaskServer(DAPBase):
         # Step 3: the spec goes on the control, every cache with it. The key
         # is compared after: a submit's credential values named the call's
         # own control until put_spec made them this one's
+        old_caller_keys = control.caller_fingerprints()
+        old_config_hash = control.config_hash
         control.put_spec(spec)
         changes_globals = control.global_key != old_key
+        config_changed = control.config_hash != old_config_hash
 
         # Step 4: another engine: the next request starts or joins it, and
         # the engine left keeps the hold only for the requests open there.
@@ -5590,9 +5614,9 @@ class TaskServer(DAPBase):
             return 'globals' if changes_globals else 'none'
 
         # Step 6: the same engine: a new key drops the old one there
-        if changes_globals:
-            self.global_key_changed(control, old_key)
-            return 'globals'
+        if changes_globals or (config_changed and old_caller_keys):
+            self.global_key_changed(control, old_key, old_caller_keys, config_changed)
+            return 'globals' if changes_globals else 'none'
         return 'none'
 
     async def _apply_submitted_values(

@@ -537,6 +537,39 @@ async def test_a_changed_configuration_releases_that_controls_iglobals_and_no_ot
 
 
 @pytest.mark.asyncio
+async def test_a_changed_configuration_releases_the_callers_fingerprints_built_from_it_too(catalog, engines, released):
+    """A caller with values of their own runs on a fingerprint of their own: a change retires it beside the control's."""
+    ts = _server()
+    a = await _start(ts, _pipeline())
+    engine = a.task
+    old_key = a.global_key
+    a._caller_keys[(old_key, (('ROCKETRIDE_K', 'theirs'),))] = 'c' * 64
+    caller_keys = a.caller_fingerprints()
+    assert caller_keys == ['c' * 64]
+
+    # The control's key changed: its own old key and the caller's old fingerprint go
+    a.global_key = 'a' * 64
+    ts.global_key_changed(a, old_key, caller_keys, config_changed=True)
+    await _drain(ts)
+    assert released == [(engine, a.key), (engine, a.key)]
+    assert released.keys == [old_key, 'c' * 64]
+
+    # The control's key unchanged but the stored configuration changed: the callers' go, the current key stays
+    released.clear()
+    released.keys.clear()
+    ts.global_key_changed(a, a.global_key, ['d' * 64], config_changed=True)
+    await _drain(ts)
+    assert released.keys == ['d' * 64]
+
+    # Nothing changed: nothing goes
+    released.clear()
+    released.keys.clear()
+    ts.global_key_changed(a, a.global_key, ['e' * 64], config_changed=False)
+    await _drain(ts)
+    assert released == []
+
+
+@pytest.mark.asyncio
 async def test_a_control_that_ends_releases_every_configuration_of_it(catalog, engines, released):
     """A release naming no fingerprint: the control is gone, so every slot of it goes, whatever it was built from."""
     ts = _server()
