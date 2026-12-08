@@ -127,13 +127,19 @@ def _reply_shape(reply: Any) -> str:
     """
     if not isinstance(reply, dict):
         return f'a JSON {type(reply).__name__}'
-    # Key names only, each cut short: a model that wrote text where a key belongs
-    # must not get that text into the log either.
-    keys = sorted(safe_str(k)[:40] for k in reply)
+    # Only the reply schema's own key names: a key the schema does not have is the model's text (a
+    # credential it echoed, a sentence where a key belongs), so it is counted, never named
+    keys = sorted(k for k in reply if k in _REPLY_KEYS)
+    unknown = sum(1 for k in reply if k not in _REPLY_KEYS)
     calls = reply.get('tool_calls')
     count = len(calls) if isinstance(calls, list) else (1 if isinstance(calls, dict) else 0)
     answer = len(safe_str(reply.get('answer')))
-    return f'keys=[{", ".join(keys)}], {count} calls, answer {answer:,} chars'
+    other = f' and {unknown} other' if unknown else ''
+    return f'keys=[{", ".join(keys)}]{other}, {count} calls, answer {answer:,} chars'
+
+
+#: The keys a planning reply's schema has (see the module docstring and the prompt's two reply forms)
+_REPLY_KEYS = frozenset({'thought', 'scratch', 'remove', 'tool_calls', 'done', 'answer'})
 
 
 # ---------------------------------------------------------------------------

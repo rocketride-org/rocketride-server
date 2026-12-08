@@ -323,6 +323,49 @@ def test_start_that_times_out_closes_its_session_and_never_polls(monkeypatch, sa
     _assert_token_absent(said.lines)
 
 
+def test_a_webhook_registration_telegram_refuses_names_its_status_not_the_token(monkeypatch, said):
+    """A setWebhook answered 401 with ``ok: false`` (aiohttp raises nothing for a status): the start names the status."""
+
+    class _Refused:
+        status = 401
+
+        async def json(self):
+            return {'ok': False, 'error_code': 401, 'description': f'Unauthorized: bot{TOKEN}'}
+
+    class _Post:
+        async def __aenter__(self):
+            return _Refused()
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class _Session:
+        def __init__(self, *args, **kwargs):
+            self.closed = False
+
+        def post(self, url, **kwargs):
+            return _Post()
+
+        async def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(aiohttp, 'ClientSession', _Session)
+    ep = _make_endpoint('webhook')
+    ep._webhook_url = 'https://example.com/telegram/webhook'
+
+    async def no_delete():
+        return None
+
+    ep._delete_webhook = no_delete
+
+    with pytest.raises(RuntimeError) as raised:
+        asyncio.run(ep._startup())
+
+    assert str(raised.value) == 'Telegram Bot startup aborted: webhook registration failed (HTTP 401, error 401)'
+    assert ep._http_session is None, 'the refused start left its session open'
+    _assert_token_absent([*said.lines, _error_text(raised.value)])
+
+
 def test_a_start_that_completes_in_the_same_pass_as_the_cancel_leaves_nothing_running(said, server_loop):
     """The wait gives up and cancels while the start's last step is under way; the step completes anyway.
 

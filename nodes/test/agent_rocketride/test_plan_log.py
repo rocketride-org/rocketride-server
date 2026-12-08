@@ -97,3 +97,12 @@ def test_the_retry_line_gives_keys_and_counts_not_the_reply(wave, logged):
 
     assert not [line for line in logged if MARK in line]
     assert f'plan: retry result keys=[answer, done, thought], 0 calls, answer {len(answer):,} chars' in logged
+
+
+def test_a_reply_key_the_schema_does_not_have_is_counted_never_named(wave):
+    """A model that writes a credential where a key belongs: the log counts that key and never names it."""
+    credential = 'sk-live-0123456789abcdefABCD'  # gitleaks:allow (a fixture: it must never reach the log)
+    shape = wave.planner._reply_shape({credential: 1, 'done': True, 'answer': 'ok'})
+
+    assert credential not in shape
+    assert shape == 'keys=[answer, done] and 1 other, 0 calls, answer 2 chars'

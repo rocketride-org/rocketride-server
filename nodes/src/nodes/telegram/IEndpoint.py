@@ -90,6 +90,8 @@ class IEndpoint(IEndpointBase):
     _mode: str = 'polling'
     _webhook_url: str = ''
     _webhook_secret: str = ''
+    #: What Telegram refused a webhook registration with (HTTP status and error code), for the start's error
+    _webhook_refusal: str = ''
     _inflight: set
 
     def _get_telegram_config(self) -> Dict[str, Any]:
@@ -148,8 +150,10 @@ class IEndpoint(IEndpointBase):
         try:
             if self._mode == 'webhook':
                 self._webhook_secret = secrets.token_hex(32)
+                self._webhook_refusal = ''
                 if not await self._setup_webhook():
-                    failure = 'webhook registration failed'
+                    refusal = self._webhook_refusal
+                    failure = f'webhook registration failed ({refusal})' if refusal else 'webhook registration failed'
             else:
                 await self._clear_webhook()
                 self._poll_task = asyncio.create_task(self._poll_loop())
@@ -293,7 +297,10 @@ class IEndpoint(IEndpointBase):
         ) as resp:
             data = await resp.json()
             if not data.get('ok'):
-                debug(f'Telegram: setWebhook failed: error {data.get("error_code")}')
+                # The session does not raise for a status, so the refusal is read here: its HTTP status and
+                # Telegram's error code name it, never the reply's text
+                self._webhook_refusal = f'HTTP {resp.status}, error {data.get("error_code")}'
+                debug(f'Telegram: setWebhook failed: {self._webhook_refusal}')
                 return False
         return True
 
