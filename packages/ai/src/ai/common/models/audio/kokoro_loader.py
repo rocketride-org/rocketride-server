@@ -36,6 +36,18 @@ class KokoroLoader(BaseLoader):
     _DEFAULTS: dict = {'lang_code': 'a', 'repo_id': 'hexgrad/Kokoro-82M'}
     # Kokoro-82M weights (~330 MB fp32) + activations; conservative for GPU placement
     _ESTIMATED_MEMORY_GB: float = 0.55
+    # Japanese and Mandarin voices need misaki's language extras; installed only when that language loads
+    _LANG_REQUIREMENTS: Dict[str, str] = {'j': 'requirements_kokoro_ja.txt', 'z': 'requirements_kokoro_zh.txt'}
+
+    @classmethod
+    def _ensure_language(cls, lang: str) -> None:
+        """Install the misaki extra of a Japanese or Mandarin pipeline."""
+        name = cls._LANG_REQUIREMENTS.get(lang)
+        if not name:
+            return
+        from depends import depends
+
+        depends(os.path.join(os.path.dirname(__file__), name))
 
     @classmethod
     def _ensure_dependencies(cls) -> None:
@@ -133,6 +145,7 @@ class KokoroLoader(BaseLoader):
         lang = str(lang_code or 'a').strip().lower()
         rid = str(repo_id or 'hexgrad/Kokoro-82M').strip()
 
+        KokoroLoader._ensure_language(lang)
         pipeline = KPipeline(lang_code=lang, repo_id=rid, device=kp_dev)
 
         bundle = {

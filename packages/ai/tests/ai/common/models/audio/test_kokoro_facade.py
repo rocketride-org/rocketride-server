@@ -136,3 +136,45 @@ def test_a_refused_remote_load_closes_its_connection(monkeypatch):
     finally:
         _Client.refuse = False
     assert [client.disconnected for client in built] == [True]
+
+
+def _real_load(monkeypatch):
+    """``KokoroLoader.load`` with stand-in ``depends`` and ``kokoro``; returns what they saw."""
+    import os
+    import sys
+    import types
+
+    seen = {'installed': [], 'built': []}
+
+    class KPipeline:
+        def __init__(self, lang_code, repo_id, device):
+            seen['built'].append((lang_code, list(seen['installed'])))
+
+    monkeypatch.setitem(
+        sys.modules,
+        'depends',
+        types.SimpleNamespace(depends=lambda path: seen['installed'].append(os.path.basename(path))),
+    )
+    monkeypatch.setitem(sys.modules, 'kokoro', types.SimpleNamespace(KPipeline=KPipeline))
+    monkeypatch.setattr(KokoroLoader, '_ensure_dependencies', classmethod(lambda cls: None))
+    return seen
+
+
+@pytest.mark.parametrize(
+    'lang, files',
+    [('j', ['requirements_kokoro_ja.txt']), ('z', ['requirements_kokoro_zh.txt']), ('a', []), ('e', [])],
+)
+def test_a_japanese_or_mandarin_pipeline_installs_its_language_before_it_is_built(monkeypatch, lang, files):
+    seen = _real_load(monkeypatch)
+    KokoroLoader.load('hexgrad/Kokoro-82M', lang_code=lang)
+    assert seen['built'] == [(lang, files)]
+
+
+def test_japanese_installs_the_unidic_dictionary_that_ships_in_its_wheel():
+    """``unidic``'s wheel has no dictionary (a separate download); fugashi falls back to ``unidic-lite``."""
+    from pathlib import Path
+
+    path = Path(kokoro_loader.__file__).with_name('requirements_kokoro_ja.txt')
+    names = [line.strip() for line in path.read_text().splitlines() if line.strip() and not line.startswith('#')]
+    assert 'unidic-lite' in names
+    assert 'unidic' not in names
