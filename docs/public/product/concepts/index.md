@@ -27,9 +27,10 @@ and [Advanced agents](/guides/advanced-agents).
 ## The runtime engine
 
 Pipelines execute on a multithreaded **C++ engine** (the runtime). It loads the `.pipe`
-definition, instantiates the nodes, and streams data through the graph. Each run
-executes in its own operating-system process, and every node in it writes to
-the same run log, so the whole run lands on one timeline. The same engine runs
+definition, instantiates the nodes, and streams data through the graph. Every node in a
+run writes to the same run log, so the whole run lands on one timeline. Runs of
+the same published pipeline can share one engine process, so do not count on
+operating-system isolation between them. The same engine runs
 locally, on-premises, and on RocketRide Cloud. A run that stops is started
 again, not resumed: the engine keeps no checkpoints. See
 [Runtime & engine](/concepts/runtime-engine).
@@ -96,8 +97,8 @@ A **meta-harness** works one level up: instead of running one agent loop, it
 runs and coordinates several agent harnesses. In RocketRide, that means several
 agents, from different frameworks, run in one runtime and can call each other as
 tools, next to the parts that are not agents (models, tools, vector, graph and
-SQL stores, OCR, anonymization). All of it shares one run log, per-run process
-isolation and one way to deploy. RocketRide also has limits a reader should
+SQL stores, OCR, anonymization). All of it shares one run log and one way to
+deploy. RocketRide also has limits a reader should
 know: a run that stops is re-run, not resumed, and there is no built-in node
 that pauses a run to wait for a person's approval.
 
@@ -143,9 +144,10 @@ None of these are fixed by a runtime alone, but you can only fix what you can
 see. In RocketRide, every node in a run, agents included, writes to the same
 run log. Start the run with `pipelineTraceLevel` set to `metadata`, `summary`
 or `full` and each step is also traced on a live event stream; at `full`, text
-payloads are cut to their first 2,000 bytes, and SDK tool call inputs and outputs
-to 2,048 characters of JSON. Tool calls an agent makes inside a run are traced
-without that cut.
+payloads are cut to their first 2,000 bytes. SDK tool call inputs and outputs
+are traced at every one of those levels, cut to 2,048 characters of JSON, so
+treat the run log as holding tool data. Tool calls an agent makes inside a run
+are traced without that cut.
 See [Observability](/guides/observability).
 
 ## Putting it together
