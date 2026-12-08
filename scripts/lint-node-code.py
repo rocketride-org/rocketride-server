@@ -212,6 +212,17 @@ REQUESTS_VERBS = {'get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'r
 #: read only the capital would be answered by six characters.
 REQUESTS_SESSIONS = {'Session', 'session'}
 
+#: The submodules that carry the same API as the package: ``requests.api`` holds the verbs and
+#: ``requests.sessions`` holds the session. The others -- ``codes``, ``adapters``, ``utils``,
+#: ``models``, ``exceptions`` -- hold other things, and reading a name off one of them is not a
+#: request: ``requests.codes.get('ok')`` is a lookup in a table of status names.
+REQUESTS_API_SUBMODULES = {'api', 'sessions'}
+
+#: The tags that say a name IS the library's. A binding inside an import guard's handler must not
+#: take one of these away: ``except ImportError: import shim as requests`` is a fallback for the
+#: library being absent, and reading it as the truth about the name silenced every call below it.
+LIBRARY_TAGS = {'httpx-client', 'httpx-module', 'requests-module', 'requests-session', 'requests-verb'}
+
 #: The caller's identity fields (plan 4.1 rule 7): who a call is for. Whatever a
 #: node persists by identity is keyed by the SERVER (self.state / self.files).
 IDENTITY_FIELDS = {'userId', 'teamId', 'orgId', 'address', 'controlId'}
@@ -535,14 +546,54 @@ def own_statements(body: List[ast.stmt]) -> Iterator[ast.stmt]:
     A name imported inside a function is that function's, so the statements a scope's own imports
     can be read from are these and no others.
     """
-    for stmt in body:
+    for stmt, _guard in own_statements_guarded(body):
         yield stmt
+
+
+def own_statements_guarded(body: List[ast.stmt], guard: bool = False) -> Iterator[tuple]:
+    """``own_statements``, saying of each whether it stands in an import guard's handler.
+
+    A name bound in ``except ImportError:`` is not a shadow, it is a fallback:
+
+        try:
+            from requests import get
+        except ImportError:
+            get = None
+
+    That ``get = None`` says what to do when the library is absent, not that this file's ``get``
+    is something else -- so it must not take the import's meaning away, or every call below it
+    goes unreported. A binding anywhere else IS a shadow and does take it away, which is what
+    tells this apart from ``for requests in things`` or a local ``requests = {}``.
+    """
+    for stmt in body:
+        yield stmt, guard
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
         for field in ('body', 'orelse', 'finalbody'):
-            yield from own_statements(getattr(stmt, field, None) or [])
+            yield from own_statements_guarded(getattr(stmt, field, None) or [], guard)
         for handler in getattr(stmt, 'handlers', None) or []:
-            yield from own_statements(handler.body)
+            yield from own_statements_guarded(handler.body, guard or catches_missing_import(handler))
+
+
+def catches_missing_import(handler: ast.excepthandler) -> bool:
+    """Whether this handler is one an import guard uses.
+
+    ``ImportError`` and ``ModuleNotFoundError`` name it outright, and a handler that catches
+    everything catches a missing import too: ``except Exception``, ``except BaseException`` and a
+    bare ``except:`` are all written as import guards in the wild. Reading only the two exact names
+    left those spellings as ordinary rebindings, so a ``requests = None`` fallback under one of
+    them took the module's meaning away and every call in the file went unreported -- silence where
+    the rule had reported, which is worse than the false positive it was fixing.
+    """
+    if handler.type is None:
+        return True
+    names = {'ImportError', 'ModuleNotFoundError', 'Exception', 'BaseException'}
+    for sub in ast.walk(handler.type):
+        if isinstance(sub, ast.Name) and sub.id in names:
+            return True
+        if isinstance(sub, ast.Attribute) and sub.attr in names:
+            return True
+    return False
 
 
 def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, str]:
@@ -554,11 +605,16 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
     that it shadows a binding of the same name from an enclosing scope.
     """
     bound = dict(inherited)
-    for stmt in own_statements(body):
+    for stmt, guarded in own_statements_guarded(body):
         if isinstance(stmt, ast.Import):
             for alias in stmt.names:
                 root = alias.name.split('.')[0]
                 name = alias.asname or root
+                # A guard's handler may import a stand-in under the same name. That says what to
+                # use when the library is absent, not what the name means, so it does not take a
+                # library tag away -- the same reading the shadow branch below already applies.
+                if guarded and bound.get(name) in LIBRARY_TAGS:
+                    continue
                 bound[name] = (
                     'httpx-module' if root in HTTPX_MODULES else 'requests-module' if root == 'requests' else 'other'
                 )
@@ -566,6 +622,9 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
             module = (stmt.module or '').split('.')[0]
             for alias in stmt.names:
                 name = alias.asname or alias.name
+                # As above: a fallback import in a guard's handler does not unmake the library's.
+                if guarded and bound.get(name) in LIBRARY_TAGS:
+                    continue
                 if alias.name in HTTPX_WRAPPERS:
                     bound[name] = 'httpx-client'
                 elif module in HTTPX_MODULES and alias.name in HTTPX_CLIENTS:
@@ -574,6 +633,10 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
                     bound[name] = 'requests-session'
                 elif module == 'requests' and alias.name in REQUESTS_VERBS:
                     bound[name] = 'requests-verb'
+                elif module == 'requests' and alias.name in REQUESTS_API_SUBMODULES:
+                    # `from requests import sessions` then `sessions.Session()`: the submodule
+                    # carries the same API, so the name it is imported under carries it too
+                    bound[name] = 'requests-module'
                 else:
                     bound[name] = 'other'
         elif isinstance(stmt, ast.ClassDef):
@@ -591,9 +654,13 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
                     isinstance(base, ast.Attribute)
                     and base.attr in REQUESTS_SESSIONS
                     # the same receiver test the call check uses, so the two cannot disagree
-                    and bound.get(module_receiver(base.value) or '') == 'requests-module'
+                    and bound.get(module_receiver(base.value, bound) or '') == 'requests-module'
                 ):
                     tag = 'requests-session'
+            # And a stand-in class defined in a guard's handler does not unmake the library's name
+            # either: `except ImportError: class Session: ...` is what to use when it is absent.
+            if guarded and bound.get(stmt.name) in LIBRARY_TAGS:
+                continue
             bound[stmt.name] = tag
         else:
             # Anything else that binds a name SHADOWS an import of that name, and the shadow is
@@ -612,18 +679,13 @@ def http_bindings(body: List[ast.stmt], inherited: Dict[str, str]) -> Dict[str, 
                         shadowed.extend(assigned_names(item.optional_vars))
             value = getattr(stmt, 'value', None)
             for name in shadowed:
-                # The MODULE's own name survives any later binding of it, because the binding that
-                # matters is almost always an import guard:
-                #
-                #     try:
-                #         import requests
-                #     except ImportError:
-                #         requests = None
-                #
-                # These bindings are read last-wins in source order, and a handler's body comes
-                # last, so that one line used to say "this file's `requests` is not the library"
-                # and every call in the file went unreported.
-                if bound.get(name) in ('requests-module', 'httpx-module'):
+                # A binding in an import guard's handler is a fallback, not a shadow: it says what
+                # to do when the library is absent. Taking the import's meaning away there left
+                # every call below it unreported, for `requests` and for `from requests import get`
+                # alike. Reading the handler rather than the tag is what tells this apart from a
+                # real shadow of the same word -- `for requests in things` and a local
+                # `requests = {}` still mean the node's own, and are still not reported.
+                if guarded:
                     continue
                 # Nor does a binding shadow the name its own value reads: `session = session()`
                 # calls the imported one and then rebinds the word to what it returned.
@@ -764,7 +826,7 @@ def assigned_value(stmt: ast.AST) -> Optional[ast.AST]:
     return None
 
 
-def module_receiver(expr: ast.AST) -> Optional[str]:
+def module_receiver(expr: ast.AST, bound: Dict[str, str]) -> Optional[str]:
     """The module name a receiver chain is rooted at, when the chain is nothing but names.
 
     ``requests.get``, ``requests.api.get`` and ``requests.sessions.Session`` all name something the
@@ -777,14 +839,34 @@ def module_receiver(expr: ast.AST) -> Optional[str]:
     * ``__dict__``, which is the module's mapping rather than its API: ``requests.__dict__.get``
       is a dictionary read, not a request.
 
+    An intermediate link has to be a submodule that carries the same API: ``requests.api.get`` and
+    ``requests.sessions.Session`` are the library's, while ``requests.codes.get('ok')`` is a
+    lookup in a table of status names and ``requests.Session.request`` is a method read off a
+    class. Only :data:`REQUESTS_API_SUBMODULES` pass.
+
+    That restriction is about ``requests``, whose API is those two submodules and nothing else.
+    Applying it to every root took away what the rule used to report: httpx's client is reached
+    through private submodules -- ``httpx._client.Client()`` -- that no fixed list can enumerate,
+    so for a root that is not ``requests`` the chain's links are not restricted.
+
+    Args:
+        expr: the receiver of the call or attribute being read.
+        bound: what each name in scope is bound to, which says whether the root is ``requests``.
+
     Returns:
-        The root name, or None when the chain is not a plain one rooted at a name.
+        The root name, or None when the chain is not a plain one rooted at a name, or when it is
+        rooted at ``requests`` and reaches through something that is not part of its API.
     """
+    # This is handed the RECEIVER, not the name being called, so every link in it is an intermediate.
+    links = []
     while isinstance(expr, ast.Attribute):
-        if expr.attr == '__dict__':
-            return None
+        links.append(expr.attr)
         expr = expr.value
-    return expr.id if isinstance(expr, ast.Name) else None
+    if not isinstance(expr, ast.Name):
+        return None
+    if bound.get(expr.id) == 'requests-module' and any(link not in REQUESTS_API_SUBMODULES for link in links):
+        return None
+    return expr.id
 
 
 def own_expressions(stmt: ast.stmt) -> Iterator[ast.AST]:
@@ -2041,7 +2123,7 @@ class FileLint:
                 # `requests.Session().get(...)` a sessionless finding on top of the constructor's;
                 # requiring a bare name went too far the other way and dropped
                 # `requests.api.get(...)` and `requests.sessions.Session()`.
-                base = module_receiver(target.value)
+                base = module_receiver(target.value, bound)
                 tag = bound.get(base) if base else None
                 if tag == 'httpx-module' and target.attr in HTTPX_CLIENTS:
                     return 'httpx'
