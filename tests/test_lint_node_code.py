@@ -2666,8 +2666,11 @@ STATE_KEY_UNPREFIXED: dict = {}
 #: table in the change that moves it to the helper, and the test below fails as soon as a finding
 #: is gone and its entry is not.
 #:
-#: All seven left it together, which is what empty means here: every ``requests`` session in the
-#: catalog is the helper's now, so a new entry would be a new node taking the old shape.
+#: All seven left it together, which is what empty means here: every ``requests.Session`` a node
+#: BUILDS is the helper's now, so a new entry would be a new node taking the old shape. It says
+#: nothing about the session ``requests`` builds for itself when a node calls ``requests.request``
+#: or ``requests.get`` with no session at all -- that one takes the environment and the default
+#: cookie policy, and the rule does not read it yet.
 SESSIONS_WITH_THEIR_OWN_POLICY: dict = {}
 
 

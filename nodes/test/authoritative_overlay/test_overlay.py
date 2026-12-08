@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import importlib
+import importlib.util
 import sys
 import types
 from collections.abc import Iterator
@@ -71,6 +72,21 @@ with _scoped_stubs():
 
 #: The HTTP session the connector tests hand to query_sec; its requests are patched per test.
 _SESSION = requests.Session()
+
+
+def _redirect_helper():
+    """Load ``nodes/test/_redirect.py`` by path, since this folder is not a package.
+
+    Not by putting ``nodes/test`` on ``sys.path``: its node-named subdirectories would shadow the
+    real node packages under ``src/nodes`` for any later fresh import, which is what the comment in
+    ``nodes/test/conftest.py`` forbids. Loading the one file by location reaches it without
+    offering the directory to anything else.
+    """
+    path = Path(__file__).resolve().parents[1] / '_redirect.py'
+    spec = importlib.util.spec_from_file_location('_overlay_test_redirect', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_services_description_lists_every_supported_period_selector():
@@ -1028,10 +1044,7 @@ def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
     named, while the session's own store stayed empty. This node's session now holds every store
     it makes to the refusing policy, so neither the hop nor a later call carries one.
     """
-    _TEST_DIR = str(Path(__file__).resolve().parents[1])
-    if _TEST_DIR not in sys.path:
-        sys.path.insert(0, _TEST_DIR)
-    from _redirect import redirect_server  # the folder is not a package, so by path as above
+    redirect_server = _redirect_helper().redirect_server
 
     iglobal = _iglobal_module.IGlobal()
     iglobal.beginGlobal()
