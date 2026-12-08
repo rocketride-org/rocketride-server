@@ -888,7 +888,7 @@ def test_a_failed_connection_logs_the_error_type_only(monkeypatch):
 @pytest.mark.parametrize(
     'failure, opening',
     [
-        (_StubServiceUnavailable(_NEO_TEXT), 'Could not connect to Neo4J at bolt://localhost:7687: '),
+        (_StubServiceUnavailable(_NEO_TEXT), "Could not connect to Neo4J at the node's URI: "),
         (_StubAuthError(_NEO_TEXT), 'Authentication failed: '),
     ],
     ids=['unreachable', 'refused-credentials'],
@@ -918,3 +918,21 @@ def test_a_failed_schema_reflection_logs_the_error_type_only(monkeypatch):
 
     assert schema == {'nodes': {}, 'relationships': []}
     assert warnings == [f'Neo4J schema reflection failed: {_StubServiceUnavailable.__name__}']
+
+
+def test_a_failed_schema_reflection_logs_neo4js_status_code(monkeypatch):
+    """A Neo4j error carries its status code: the warning names it beside the type, never the driver's text."""
+    warnings = _logged(monkeypatch, 'warning')
+    failure = _StubNeo4jError(_NEO_TEXT)
+    failure.code = 'Neo.ClientError.Security.Forbidden'
+
+    class _ForbiddenDriver(_FakeDriver):
+        def session(self, **kwargs):
+            raise failure
+
+    _FakeGlobal(_ForbiddenDriver())._reflect_schema()
+
+    assert warnings == [
+        f'Neo4J schema reflection failed: {_StubNeo4jError.__name__} (Neo.ClientError.Security.Forbidden)'
+    ]
+    assert _leaks(warnings[0]) == []

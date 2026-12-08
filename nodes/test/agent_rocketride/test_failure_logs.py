@@ -140,6 +140,30 @@ def test_a_failing_tool_call_logs_the_type_and_returns_sanitized_text(wave, logg
     assert _leaks(entry['error']) == []
 
 
+def test_a_long_tool_error_keeps_its_last_line_for_the_model(wave, logged):
+    """A traceback's last line says what went wrong: the bounded, sanitized error the model reads keeps the end."""
+    from rocketlib.process import ProcessApi
+
+    last_line = 'ValueError: column "total" does not exist'
+    traceback_text = ''.join(f'  File "tool.py", line {n}, in step_{n}\n' for n in range(40)) + last_line
+
+    def call_tool(context, tool, args):
+        raise RuntimeError(traceback_text)
+
+    context = SimpleNamespace(memory=SimpleNamespace(put=lambda key, value: {'ok': True}))
+    (entry,) = wave.executor.execute_wave(
+        [{'tool': 'db.query', 'args': {'q': 'select 1'}}],
+        agent_base=SimpleNamespace(call_tool=call_tool),
+        context=context,
+        process=ProcessApi(),
+        wave_name='wave-0',
+    )
+
+    assert entry['error'].startswith('RuntimeError: ')
+    assert entry['error'].endswith(last_line)
+    assert len(entry['error']) <= len('RuntimeError: ') + 300
+
+
 def test_a_failing_format_fallback_logs_the_type_only(wave, logged):
     """An unknown format asks the model to render the data; its failure was logged with the text whole."""
 

@@ -323,6 +323,42 @@ def test_start_that_times_out_closes_its_session_and_never_polls(monkeypatch, sa
     _assert_token_absent(said.lines)
 
 
+def test_a_start_that_completes_in_the_same_pass_as_the_cancel_leaves_nothing_running(said, server_loop):
+    """The wait gives up and cancels while the start's last step is under way; the step completes anyway.
+
+    The start's last await (clearing the webhook) holds the loop thread until
+    after the wait has timed out and called cancel(). cancel() then reports
+    success, but the start finishes in that same step, creating the polling
+    task with its session open, before the loop runs the cancel. Whatever
+    cancel() returned, nothing may be left running.
+    """
+    ep = _make_endpoint('polling')
+    gate = threading.Event()
+
+    async def clear_webhook_holding_the_loop():
+        # Holds the loop thread itself (no await), so the cancel queues behind the start's last step
+        gate.wait(timeout=5)
+
+    async def poll_forever():
+        await asyncio.sleep(3600)
+
+    ep._clear_webhook = clear_webhook_holding_the_loop
+    ep._poll_loop = poll_forever
+
+    def release_after_the_wait_gave_up():
+        # The wait below gives up after 0.05 s; the start's last step then completes
+        time.sleep(0.3)
+        gate.set()
+
+    threading.Thread(target=release_after_the_wait_gave_up, daemon=True).start()
+    with pytest.raises(concurrent.futures.TimeoutError):
+        ep._start_on_loop(server_loop, timeout=0.05)
+
+    assert ep._poll_task is None, 'the start left the bot polling'
+    assert ep._http_session is None, 'the start left its session open'
+    _assert_token_absent(said.lines)
+
+
 # ---------------------------------------------------------------------------
 # getUpdates: the polling loop
 # ---------------------------------------------------------------------------

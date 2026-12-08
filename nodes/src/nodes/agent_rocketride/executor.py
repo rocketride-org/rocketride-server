@@ -1225,7 +1225,7 @@ def _store_and_preview(
     try:
         context.memory.put(key, result)
     except Exception as exc:
-        error(f'rocketride wave memory.put key={key!r} failed: {exc}')
+        error(f'rocketride wave memory.put key={key!r} failed: {type(exc).__name__}')
         raise
 
     entry = {'tool': tool, 'key': key, 'summary': _describe(result)}
@@ -1402,7 +1402,7 @@ def _execute_wave_calls(
                 outcome = {
                     'tool': tool,
                     'key': key,
-                    'error': f'{type(exc).__name__}: {sanitize_provider_message(str(exc))}',
+                    'error': f'{type(exc).__name__}: {sanitize_provider_message(str(exc), keep_end=True)}',
                 }
             else:
                 if seen_results is not None and not _is_check_call(tool, asked, check_tool, check_args):
@@ -1427,7 +1427,7 @@ def _execute_wave_calls(
                 try:
                     context.memory.clear(key)
                 except Exception as exc:
-                    error(f'rocketride wave could not clear timed-out key={key!r}: {exc}')
+                    error(f'rocketride wave could not clear timed-out key={key!r}: {type(exc).__name__}')
             return _gave_up(idx, timed_out) if late else None
         publish = getattr(context.memory, 'publish', None) if stores else None
         if publish is not None:
@@ -1511,7 +1511,7 @@ def _execute_wave_calls(
             return _Unstored(agent_base.call_tool(context, tool, args))
 
         except Exception as exc:
-            err_msg = f'{type(exc).__name__}: {sanitize_provider_message(str(exc))}'
+            err_msg = f'{type(exc).__name__}: {sanitize_provider_message(str(exc), keep_end=True)}'
             error(f'rocketride wave execute tool={tool!r} error={type(exc).__name__}')
             # Return an error dict rather than propagating — the LLM sees the
             # error in the next prompt and can decide how to recover.
@@ -1614,7 +1614,9 @@ def _execute_wave_calls(
                 except Exception as exc:
                     # future.result() should not raise since _run_one catches all
                     # exceptions internally, but handle defensively just in case.
-                    results[idx] = _gave_up(idx, f'{type(exc).__name__}: {exc}')
+                    results[idx] = _gave_up(
+                        idx, f'{type(exc).__name__}: {sanitize_provider_message(str(exc), keep_end=True)}'
+                    )
 
             now = time.monotonic()
             for future in list(pending):

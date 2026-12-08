@@ -144,14 +144,16 @@ class Store(DocumentStoreBase):
                 self.collection.create_index([field_spec])
                 debug(f'Created index on {field_spec[0]}')
             except OperationFailure as e:
-                warning(f'Could not create index on {field_spec[0]}: {e}')
+                warning(
+                    f'Could not create index on {field_spec[0]}: {type(e).__name__} code {getattr(e, "code", None)}'
+                )
 
         # Create text index for keyword search
         try:
             self.collection.create_index([('content', 'text')], name=self.text_index_name)
             debug('Created text search index')
         except OperationFailure as e:
-            warning(f'Could not create text search index: {e}')
+            warning(f'Could not create text search index: {type(e).__name__} code {getattr(e, "code", None)}')
 
         # Create vector search index
         try:
@@ -173,16 +175,14 @@ class Store(DocumentStoreBase):
                 search_index = SearchIndexModel(definition=vector_index_definition, name=self.vector_index_name)
 
                 # Create the search index directly without SearchIndexModel
-                result = self.collection.create_search_index(search_index)
+                self.collection.create_search_index(search_index)
 
-                debug(
-                    f'Created vector search index: {self.vector_index_name} with {vectorSize} dimensions, result: {result}'
-                )
+                debug(f'Created vector search index: {self.vector_index_name} with {vectorSize} dimensions')
             else:
                 debug(f'Vector search index {self.vector_index_name} already exists')
 
         except Exception as e:
-            error(f'Could not create vector search index: {e}')
+            error(f'Could not create vector search index: {type(e).__name__} code {getattr(e, "code", None)}')
             debug('You may need to create the vector search index manually in Atlas UI')
 
         return True
@@ -249,7 +249,7 @@ class Store(DocumentStoreBase):
         pipeline = [vector_search_stage, {'$addFields': {'score': {'$meta': 'vectorSearchScore'}}}]
 
         # A failed search is the caller's error, as in every other store: it
-        # is logged and raised, never read as no results (R349). The log takes
+        # is logged and raised, never read as no results. The log takes
         # the count and the error code only, since the results carry the caller's
         # content, metadata and embeddings and the server's message can echo the
         # filter's values; the raised error still carries the full message.

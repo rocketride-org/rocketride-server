@@ -65,6 +65,12 @@ _AUTO_COMMIT_ONLY = re.compile(
 )
 
 
+def _failure_kind(e: BaseException) -> str:
+    """Name a driver failure by its type and Neo4j's status code (``Neo.ClientError...``), never by its text."""
+    code = getattr(e, 'code', None) if isinstance(e, Neo4jError) else None
+    return f'{type(e).__name__} ({code})' if code else type(e).__name__
+
+
 class IGlobal(GraphGlobalBase):
     """Neo4J-specific global connection state."""
 
@@ -146,7 +152,7 @@ class IGlobal(GraphGlobalBase):
         except neo4j.exceptions.AuthError as e:
             warning(f'Authentication failed: {sanitize_provider_message(str(e))}')
         except ServiceUnavailable as e:
-            warning(f'Could not connect to Neo4J at {uri}: {sanitize_provider_message(str(e))}')
+            warning(f"Could not connect to Neo4J at the node's URI: {sanitize_provider_message(str(e))}")
         except Neo4jError as e:
             warning(sanitize_provider_message(str(e.message or e)))
         except Exception as e:
@@ -260,7 +266,7 @@ class IGlobal(GraphGlobalBase):
                 schema['nodes'] = self._reflect_nodes(session)
                 schema['relationships'] = self._reflect_relationships(session)
         except Exception as e:
-            warning(f'Neo4J schema reflection failed: {type(e).__name__}')
+            warning(f'Neo4J schema reflection failed: {_failure_kind(e)}')
 
         return schema
 

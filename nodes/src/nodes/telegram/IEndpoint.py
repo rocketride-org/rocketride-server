@@ -66,6 +66,10 @@ def _failure(e: BaseException) -> str:
     return type(e).__name__
 
 
+#: How long ``_run`` waits for the bot's start, in seconds.
+START_TIMEOUT = 30
+
+
 class IEndpoint(IEndpointBase):
     """
     IEndpoint for the Telegram Bot source node.
@@ -79,6 +83,8 @@ class IEndpoint(IEndpointBase):
 
     target: IEndpointBase | None = None
     _poll_task: asyncio.Task | None = None
+    #: The running ``_startup`` (its task on the server loop), so a start the wait gave up on can be ended there
+    _startup_task: asyncio.Task | None = None
     _http_session = None  # aiohttp.ClientSession
     _bot_token: str = ''
     _mode: str = 'polling'
@@ -124,6 +130,7 @@ class IEndpoint(IEndpointBase):
                 setup failed.
         """
         self._inflight = set()
+        self._startup_task = asyncio.current_task()
 
         # Config was already loaded in _run() (sync context) — use stored values
         if not self._bot_token:
@@ -170,6 +177,47 @@ class IEndpoint(IEndpointBase):
         }
         monitorUser([info])
         monitorStatus('Telegram Bot ready - waiting for messages')
+
+    def _start_on_loop(self, server_loop: asyncio.AbstractEventLoop, timeout: float = START_TIMEOUT) -> None:
+        """Run ``_startup`` on ``server_loop`` and wait for it; a start that fails or outlasts the wait leaves nothing.
+
+        Args:
+            server_loop: The loop that hosts the bot's session and polling task.
+            timeout: How long to wait for the start, in seconds.
+
+        Raises:
+            Exception: The wait's timeout, or the error ``_startup`` raised; neither carries a URL.
+        """
+        startup_future = None
+        try:
+            startup_future = asyncio.run_coroutine_threadsafe(self._startup(), server_loop)
+            startup_future.result(timeout=timeout)
+        except Exception as e:
+            if startup_future is not None:
+                # A start the wait gave up on may still be running there. cancel() asks the loop to cancel
+                # it, but it can report success for a start that completes in the same loop pass as the
+                # cancel (the start's task is then done before the cancel reaches it, and the cancel does
+                # nothing). So whatever cancel() returned, the loop then ends what the start left: it
+                # waits for the start to end and shuts down any polling task and session it opened.
+                startup_future.cancel()
+                try:
+                    asyncio.run_coroutine_threadsafe(self._end_failed_start(), server_loop).result(timeout=10)
+                except Exception as cleanup_error:
+                    debug(f'telegram _shutdown raised: {_failure(cleanup_error)}')
+            # What reaches here is the wait's timeout or an error _startup raised itself, neither of
+            # which carries a URL, so it is re-raised as it is; the log names its kind all the same.
+            debug(f'telegram _startup raised: {_failure(e)}')
+            raise
+
+    async def _end_failed_start(self) -> None:
+        """Cancel the start if it still runs, wait for it to end, then shut down what it left; safe to repeat."""
+        task = self._startup_task
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            # asyncio.wait returns when the task is done, whatever it ended with, and raises nothing
+            await asyncio.wait({task})
+        await self._shutdown()
 
     async def _shutdown(self):
         """Gracefully tear down the bot session.
@@ -245,7 +293,7 @@ class IEndpoint(IEndpointBase):
         ) as resp:
             data = await resp.json()
             if not data.get('ok'):
-                debug(f'Telegram: setWebhook failed: {data}')
+                debug(f'Telegram: setWebhook failed: error {data.get("error_code")}')
                 return False
         return True
 
@@ -315,7 +363,7 @@ class IEndpoint(IEndpointBase):
                 updates = data.get('result', []) if ok else []
 
                 if not ok:
-                    debug(f'Telegram: getUpdates error response: {data}')
+                    debug(f'Telegram: getUpdates error response: error {data.get("error_code")}')
                     await asyncio.sleep(5)
                     continue
 
@@ -472,7 +520,7 @@ class IEndpoint(IEndpointBase):
             return answers[0] if answers else ''
         except Exception as e:
             monitorFailed(len(text.encode('utf-8')))
-            debug(f'Telegram: text pipeline error: {e}')
+            debug(f'Telegram: text pipeline error: {type(e).__name__}')
             return ''
         finally:
             self.target.putPipe(pipe)
@@ -572,7 +620,7 @@ class IEndpoint(IEndpointBase):
 
         except Exception as e:
             monitorFailed(len(file_data))
-            debug(f'Telegram: binary pipeline error ({mime_type}): {e}')
+            debug(f'Telegram: binary pipeline error ({mime_type}): {type(e).__name__}')
             return ''
         finally:
             self.target.putPipe(pipe)
@@ -601,7 +649,7 @@ class IEndpoint(IEndpointBase):
             async with self._http_session.get(url, params={'file_id': file_id}) as resp:
                 data = await resp.json()
             if not data.get('ok'):
-                debug(f'Telegram: getFile failed for {file_id}: {data}')
+                debug(f'Telegram: getFile failed: error {data.get("error_code")}')
                 return None
             file_path = data['result']['file_path']
             file_size = data['result'].get('file_size')
@@ -642,7 +690,7 @@ class IEndpoint(IEndpointBase):
             async with self._http_session.post(url, json={'chat_id': chat_id, 'text': text}) as resp:
                 data = await resp.json()
                 if not data.get('ok'):
-                    debug(f'Telegram: sendMessage failed: {data}')
+                    debug(f'Telegram: sendMessage failed: error {data.get("error_code")}')
         except Exception as e:
             debug(f'Telegram: sendMessage error: {_failure(e)}')
 
@@ -706,24 +754,7 @@ class IEndpoint(IEndpointBase):
         # duration of the subprocess.
         from ai.node import server_loop
 
-        startup_future = None
-        try:
-            startup_future = asyncio.run_coroutine_threadsafe(self._startup(), server_loop)
-            startup_future.result(timeout=30)
-        except Exception as e:
-            # A start that timed out is still running on server_loop. Cancelling it makes it close
-            # its session there instead of going on to start polling for a task that has failed.
-            # If it finished in the moment after the wait gave up, cancel() is too late and the
-            # running bot it left is shut down instead.
-            if startup_future is not None and not startup_future.cancel() and startup_future.exception() is None:
-                try:
-                    asyncio.run_coroutine_threadsafe(self._shutdown(), server_loop).result(timeout=10)
-                except Exception as shutdown_error:
-                    debug(f'telegram _shutdown raised: {_failure(shutdown_error)}')
-            # What reaches here is the wait's timeout or an error _startup raised itself, neither of
-            # which carries a URL, so it is re-raised as it is; the log names its kind all the same.
-            debug(f'telegram _startup raised: {_failure(e)}')
-            raise
+        self._start_on_loop(server_loop)
 
         # Block scanObjects() until something signals shutdown. Today
         # nothing in the codebase sets this event in production — the
