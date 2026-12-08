@@ -1232,8 +1232,9 @@ def test_render_builds_the_text_in_chunk_order(lite):
         'offset': 0,
         'total': 3,
         'next': None,
+        'version': '5.4',
     }
-    empty = {'text': '', 'offset': 0, 'total': 0, 'next': None}
+    empty = {'text': '', 'offset': 0, 'total': 0, 'next': None, 'version': '0.0'}
     assert _call(lite, 'render', collection='docs', objectId='none') == empty
     assert _call(lite, 'render', collection='none', objectId='a') == empty
     with pytest.raises(ValueError):
@@ -1289,12 +1290,14 @@ def test_render_page_boundaries_around_multibyte_characters(lite):
     def page(offset, length):
         return _call(lite, 'render', collection='docs', objectId='a', offset=offset, length=length)
 
-    assert page(0, 3) == {'text': 'aé\U0001f600', 'offset': 0, 'total': 7, 'next': 3}
-    assert page(2, 1) == {'text': '\U0001f600', 'offset': 2, 'total': 7, 'next': 3}
-    assert page(3, 10) == {'text': '中b\U00010348é', 'offset': 3, 'total': 7, 'next': None}
+    # the version: the four chunks' highest id (the setup record is the first row) and their count
+    v = '5.4'
+    assert page(0, 3) == {'text': 'aé\U0001f600', 'offset': 0, 'total': 7, 'next': 3, 'version': v}
+    assert page(2, 1) == {'text': '\U0001f600', 'offset': 2, 'total': 7, 'next': 3, 'version': v}
+    assert page(3, 10) == {'text': '中b\U00010348é', 'offset': 3, 'total': 7, 'next': None, 'version': v}
     # at or past the end: an empty last page
-    assert page(7, 2) == {'text': '', 'offset': 7, 'total': 7, 'next': None}
-    assert page(99, None) == {'text': '', 'offset': 99, 'total': 7, 'next': None}
+    assert page(7, 2) == {'text': '', 'offset': 7, 'total': 7, 'next': None, 'version': v}
+    assert page(99, None) == {'text': '', 'offset': 99, 'total': 7, 'next': None, 'version': v}
 
 
 def test_render_length_is_capped_at_render_page_chars(lite, monkeypatch):
@@ -1332,8 +1335,8 @@ def test_render_refuses_a_bad_offset_or_length(lite, args):
 
 
 def _render_rows(seen):
-    """The render_page rows the reader took (five columns; the existence check's row has one)."""
-    return [row for row in seen if len(row) == 5]
+    """The render_page rows the reader took (seven columns; the existence check's row has one)."""
+    return [row for row in seen if len(row) == 7]
 
 
 def test_render_reads_only_the_chunks_its_page_covers(lite, monkeypatch):
@@ -1349,6 +1352,7 @@ def test_render_reads_only_the_chunks_its_page_covers(lite, monkeypatch):
         'offset': 0,
         'total': 1000,
         'next': 12,
+        'version': '201.200',
     }
     assert len(_render_rows(seen)) == 3
     seen.clear()
@@ -1357,6 +1361,7 @@ def test_render_reads_only_the_chunks_its_page_covers(lite, monkeypatch):
         'offset': 500,
         'total': 1000,
         'next': 507,
+        'version': '201.200',
     }
     assert [row[0] for row in _render_rows(seen)] == [100, 101]
 
@@ -1372,6 +1377,7 @@ def test_render_past_the_end_reads_one_row_and_no_content(lite):
         'offset': 250,
         'total': 250,
         'next': None,
+        'version': '51.50',
     }
     assert [(row[0], row[4]) for row in _render_rows(seen)] == [(49, None)]
 
@@ -1399,6 +1405,7 @@ def test_render_keeps_the_highest_id_of_a_repeated_chunk_id(lite):
         'offset': 0,
         'total': 3,
         'next': None,
+        'version': '4.3',
     }
 
 
@@ -1416,7 +1423,216 @@ def test_render_counts_a_nul_as_a_character(lite):
         'offset': 2,
         'total': 5,
         'next': 4,
+        'version': '3.2',
     }
+
+
+# ==== render's version: pages of one document are of one version ============
+#
+# Each check takes the backend, the collection and ``stored``: what reads one row of the database directly, so the
+# version is held to the rows themselves. Pages are three characters, so a document of three chunks is three pages.
+
+#: The document the version checks read: three chunks of three characters
+VERSION_CHUNKS = ['abc', 'def', 'ghi']
+
+
+def _version_seed(backend, collection):
+    """Object ``a``: :data:`VERSION_CHUNKS`, chunk ids 0, 1 and 2."""
+    _call(backend, 'ensure', collection=collection, dims=2)
+    _call(
+        backend,
+        'upsert',
+        collection=collection,
+        chunks=[_chunk('a', i, [1, 0], content=t) for i, t in enumerate(VERSION_CHUNKS)],
+    )
+
+
+def _page(backend, collection, offset, **version):
+    """One three-character page of object ``a``, with ``version`` when it is given."""
+    return _call(backend, 'render', collection=collection, objectId='a', offset=offset, length=3, **version)
+
+
+def _stored_version(stored, collection):
+    """The version as the rows themselves make it: object ``a``'s highest row id and row count."""
+    top, count = stored(f"SELECT MAX(id), COUNT(*) FROM {collection} WHERE objectId = 'a'")
+    return f'{top or 0}.{count}'
+
+
+def _replace(backend, collection):
+    # The same number of chunks, of the same lengths: only the new rows' ids tell the change
+    _call(backend, 'delete', collection=collection, objectIds=['a'])
+    _call(
+        backend,
+        'upsert',
+        collection=collection,
+        chunks=[_chunk('a', i, [1, 0], content=t) for i, t in enumerate(['abc', 'XYZ', 'ghi'])],
+    )
+
+
+def _append(backend, collection):
+    _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 3, [1, 0], content='jkl')])
+
+
+def _rewrite_chunk(backend, collection):
+    # A later row of chunk 1: render keeps the highest id of a chunk, so the text changes
+    _call(backend, 'upsert', collection=collection, chunks=[_chunk('a', 1, [1, 0], content='XYZ')])
+
+
+def _delete(backend, collection):
+    _call(backend, 'delete', collection=collection, objectIds=['a'])
+
+
+#: Each change another writer may make between two pages, and the text a read from the first page gives after it
+VERSION_CHANGES = {
+    'replace': (_replace, 'abcXYZghi'),
+    'append': (_append, 'abcdefghijkl'),
+    'rewrite_chunk': (_rewrite_chunk, 'abcXYZghi'),
+    'delete': (_delete, ''),
+}
+
+
+def _read_with_version(backend, collection):
+    """Every page of object ``a``, the first without a version and each later one with the first's."""
+    first = _page(backend, collection, 0)
+    pages, offset = [first['text']], first['next']
+    while offset is not None:
+        body = _page(backend, collection, offset, version=first['version'])
+        assert body['version'] == first['version']
+        pages.append(body['text'])
+        offset = body['next']
+    return first['version'], pages
+
+
+def _check_version_stays(backend, collection, stored):
+    version, pages = _read_with_version(backend, collection)
+    assert version == _stored_version(stored, collection)
+    assert pages == VERSION_CHUNKS
+    # A trash mark changes no row's content and no row's id (render reads past it): the version and the text stay
+    _call(backend, 'set_deleted', collection=collection, objectIds=['a'], deleted=True)
+    assert _page(backend, collection, 3, version=version)['text'] == 'def'
+    assert _read_with_version(backend, collection) == (version, pages)
+
+
+def _check_version_changes(backend, collection, stored, change):
+    apply, text = VERSION_CHANGES[change]
+    version = _page(backend, collection, 0)['version']
+    apply(backend, collection)
+    # The next page is refused with a kind of its own, and its text is not sent: nothing of the new document
+    with pytest.raises(DoorRefusal) as refused:
+        _page(backend, collection, 3, version=version)
+    assert getattr(refused.value, 'kind', None) == 'document_changed'
+    assert 'changed while it was being read' in str(refused.value)
+    assert not any(piece in str(refused.value) for piece in ('def', 'XYZ', 'jkl'))
+    # Read again from the first page: the new version, and its pages pass with it
+    again, pages = _read_with_version(backend, collection)
+    assert again != version and again == _stored_version(stored, collection)
+    assert ''.join(pages) == text
+
+
+def _check_version_mismatch_refused(backend, collection, stored):
+    version = _page(backend, collection, 0)['version']
+    top, count = (int(part) for part in version.split('.'))
+    # Either half off, a leading zero (compared as a string, never read as a number) and an empty object's version
+    for wrong in (f'{top + 1}.{count}', f'{top}.{count + 1}', f'0{top}.{count}', '0.0'):
+        with pytest.raises(DoorRefusal) as refused:
+            _page(backend, collection, 3, version=wrong)
+        assert getattr(refused.value, 'kind', None) == 'document_changed'
+    # The mutation pair: the object's own version passes, on the first page and a later one
+    assert _page(backend, collection, 0, version=version)['text'] == 'abc'
+    assert _page(backend, collection, 6, version=version)['text'] == 'ghi'
+
+
+#: Versions that are not two runs of ASCII digits joined by a dot, at most 20 digits each
+MALFORMED_VERSIONS = [
+    '',
+    '1',
+    '1.',
+    '.1',
+    '1.2.3',
+    ' 1.2',
+    '1.2 ',
+    '1.2\n',
+    '-1.2',
+    '+1.2',
+    '1e3.2',
+    '1,2',
+    '١.٢',
+    '1' * 21 + '.1',
+    '1.' + '1' * 21,
+    "1.2' OR '1'='1",
+    7,
+    1.5,
+    True,
+    ['1.2'],
+    {'version': '1.2'},
+]
+
+
+def _check_version_malformed_refused(backend, collection, version):
+    with pytest.raises(ValueError, match='version'):
+        _page(backend, collection, 0, version=version)
+    with pytest.raises(ValueError, match='version'):
+        _page(backend, collection, 3, version=version)
+
+
+def _check_no_version_is_todays_reply(backend, collection, stored):
+    version = _stored_version(stored, collection)
+    assert _page(backend, collection, 0) == {'text': 'abc', 'offset': 0, 'total': 9, 'next': 3, 'version': version}
+    # A null version is none
+    assert _page(backend, collection, 3, version=None) == {
+        'text': 'def',
+        'offset': 3,
+        'total': 9,
+        'next': 6,
+        'version': version,
+    }
+    # Past the end, and an object with no rows: an empty object's version
+    assert _page(backend, collection, 9)['version'] == version
+    assert _call(backend, 'render', collection=collection, objectId='none') == {
+        'text': '',
+        'offset': 0,
+        'total': 0,
+        'next': None,
+        'version': '0.0',
+    }
+
+
+def _sqlite_stored(db_path):
+    def stored(sql):
+        with _raw(db_path) as raw:
+            return raw.execute(sql).fetchone()
+
+    return stored
+
+
+def test_render_version_stays_across_the_pages_of_an_unchanged_object(lite, db_path):
+    _version_seed(lite, 'docs')
+    _check_version_stays(lite, 'docs', _sqlite_stored(db_path))
+
+
+@pytest.mark.parametrize('change', list(VERSION_CHANGES))
+def test_render_version_changes_and_a_later_page_is_refused_when_the_object_changes(lite, db_path, change):
+    _version_seed(lite, 'docs')
+    _check_version_changes(lite, 'docs', _sqlite_stored(db_path), change)
+
+
+def test_render_refuses_a_version_that_is_not_the_objects(lite, db_path):
+    _version_seed(lite, 'docs')
+    _check_version_mismatch_refused(lite, 'docs', _sqlite_stored(db_path))
+    # An absent collection holds no rows: a version other than an empty object's is refused there too
+    with pytest.raises(DoorRefusal):
+        _call(lite, 'render', collection='none', objectId='a', version='5.3')
+
+
+@pytest.mark.parametrize('version', MALFORMED_VERSIONS)
+def test_render_refuses_a_malformed_version_as_a_bad_argument(lite, version):
+    _version_seed(lite, 'docs')
+    _check_version_malformed_refused(lite, 'docs', version)
+
+
+def test_render_without_a_version_answers_as_before_with_the_version_added(lite, db_path):
+    _version_seed(lite, 'docs')
+    _check_no_version_is_todays_reply(lite, 'docs', _sqlite_stored(db_path))
 
 
 @pytest.mark.skipif(not hasattr(sqlite3.Connection, 'setlimit'), reason='Connection.setlimit is Python 3.11+')
@@ -2759,16 +2975,18 @@ def test_pg_a_read_settles_its_gate_to_the_reply_bytes_the_operation_keeps(pg, m
 def test_pg_render_reads_the_page_through_the_server_side_cursor_and_stops_at_it(pg):
     # render_page sends the chunks the page covers; the reader stops at the one that fills the page and never
     # reads the row after it
+    version = {'max_id': 40, 'n_rows': 4}
     pg.answers['AS pos_end'] = [
-        {'chunk_id': 1, 'len': 3, 'pos_end': 6, 'total': 9, 'content': 'def'},
-        {'chunk_id': 2, 'len': 3, 'pos_end': 9, 'total': 9, 'content': 'ghi'},
-        {'chunk_id': 3, 'len': 0, 'pos_end': 9, 'total': 9, 'content': 'never read'},
+        {'chunk_id': 1, 'len': 3, 'pos_end': 6, 'total': 9, 'content': 'def', **version},
+        {'chunk_id': 2, 'len': 3, 'pos_end': 9, 'total': 9, 'content': 'ghi', **version},
+        {'chunk_id': 3, 'len': 0, 'pos_end': 9, 'total': 9, 'content': 'never read', **version},
     ]
     assert _call(pg, 'render', collection='docs', objectId='a', offset=3, length=4) == {
         'text': 'defg',
         'offset': 3,
         'total': 9,
         'next': 7,
+        'version': '40.4',
     }
     (conn,) = pg.conns
     assert (_fill('render_page'), (3, 7, 'a', 0, vector.RENDER_WINDOW, 3, 7)) in conn.statements()
@@ -2832,7 +3050,7 @@ def test_pg_render_holds_each_row_to_the_cap_alone(pg):
     (conn,) = pg.conns
     (sql,) = [sql for sql, _ in conn.executed if ' AS rr_over_feed ' in sql]
     cap = vector.MAX_RESULT_BYTES
-    columns = ('chunk_id', 'len', 'pos_end', 'total', 'content')
+    columns = ('chunk_id', 'len', 'pos_end', 'total', 'content', 'max_id', 'n_rows')
     size = ' OPERATOR(pg_catalog.+) '.join(
         f'COALESCE(pg_catalog.octet_length((ROW(rr_src_feed.{c}))::pg_catalog.text)::pg_catalog.int8, 0)'
         for c in columns
@@ -2928,7 +3146,7 @@ def test_pg_a_render_chunk_over_the_cap_is_refused_but_many_small_chunks_are_not
     with pytest.raises(DoorQueryFailure) as failure:
         _call(pg, 'render', collection='docs', objectId='a')
     assert failure.value.kind == KIND_OVERFLOW
-    assert pg.conns[0].served[-1] == (None,) * 5 + (True,)
+    assert pg.conns[0].served[-1] == (None,) * 7 + (True,)
 
 
 # ==== A collection named as a pragma function =================================
@@ -3356,8 +3574,8 @@ def test_pg_keyword_list_paths_render_mark_delete(pg):
     pg.answers['COUNT(DISTINCT'] = [(1,)]
     # render_page's answer for the page from offset 1: chunk 1 ('B', ending at 2) and the last (chunk 2, empty)
     pg.answers['AS pos_end'] = [
-        {'chunk_id': 1, 'len': 1, 'pos_end': 2, 'total': 2, 'content': 'B'},
-        {'chunk_id': 2, 'len': 0, 'pos_end': 2, 'total': 2, 'content': None},
+        {'chunk_id': 1, 'len': 1, 'pos_end': 2, 'total': 2, 'content': 'B', 'max_id': 7, 'n_rows': 3},
+        {'chunk_id': 2, 'len': 0, 'pos_end': 2, 'total': 2, 'content': None, 'max_id': 7, 'n_rows': 3},
     ]
     pg.answers['UPDATE'] = 4
     pg.answers['DELETE'] = 5
@@ -3373,6 +3591,7 @@ def test_pg_keyword_list_paths_render_mark_delete(pg):
         'offset': 1,
         'total': 2,
         'next': None,
+        'version': '7.3',
     }
     assert _call(pg, 'set_deleted', collection='docs', objectIds=['a'], deleted=True) == {'updated': 4}
     assert _call(pg, 'set_deleted', collection='docs', objectIds=['a'], deleted=False) == {'updated': 4}
@@ -3871,6 +4090,47 @@ def test_live_pgvector_sends_no_value_past_the_row_that_crosses_the_cap(live_pgv
     with pytest.raises(DoorQueryFailure) as failure:
         _call(backend, 'get', collection=collection)
     assert failure.value.kind == KIND_OVERFLOW
+
+
+def _pg_stored(admin):
+    def stored(sql):
+        with admin.cursor() as cur:
+            cur.execute(sql)
+            return cur.fetchone()
+
+    return stored
+
+
+def test_live_pgvector_render_version_stays_across_the_pages_of_an_unchanged_object(live_pgvector):
+    backend, admin, collection = live_pgvector
+    _version_seed(backend, collection)
+    _check_version_stays(backend, collection, _pg_stored(admin))
+
+
+@pytest.mark.parametrize('change', list(VERSION_CHANGES))
+def test_live_pgvector_render_version_changes_and_a_later_page_is_refused(live_pgvector, change):
+    backend, admin, collection = live_pgvector
+    _version_seed(backend, collection)
+    _check_version_changes(backend, collection, _pg_stored(admin), change)
+
+
+def test_live_pgvector_render_refuses_a_version_that_is_not_the_objects(live_pgvector):
+    backend, admin, collection = live_pgvector
+    _version_seed(backend, collection)
+    _check_version_mismatch_refused(backend, collection, _pg_stored(admin))
+
+
+def test_live_pgvector_render_refuses_a_malformed_version_as_a_bad_argument(live_pgvector):
+    backend, _, collection = live_pgvector
+    _version_seed(backend, collection)
+    for version in MALFORMED_VERSIONS:
+        _check_version_malformed_refused(backend, collection, version)
+
+
+def test_live_pgvector_render_without_a_version_answers_as_before_with_the_version_added(live_pgvector):
+    backend, admin, collection = live_pgvector
+    _version_seed(backend, collection)
+    _check_no_version_is_todays_reply(backend, collection, _pg_stored(admin))
 
 
 @pytest.fixture

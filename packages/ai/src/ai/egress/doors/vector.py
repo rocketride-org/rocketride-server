@@ -203,6 +203,16 @@ RENDER_WINDOW = 32 * 1024 * 1024
 #: The most characters (Unicode code points) one ``render`` page holds: at most 4 MB of UTF-8.
 RENDER_PAGE_CHARS = 1_000_000
 
+#: A ``render`` version as a request may carry it: the object's highest row id and its row count, each in ASCII
+#: digits (at most 20: a 64-bit integer), joined by a dot. Matched whole (``fullmatch``), so its length is bounded.
+RENDER_VERSION = re.compile(r'[0-9]{1,20}\.[0-9]{1,20}')
+
+#: The version of an object with no rows (an absent collection holds none).
+EMPTY_RENDER_VERSION = '0.0'
+
+#: The kind of the refusal of a ``render`` page whose object changed since the version the request carries.
+KIND_DOCUMENT_CHANGED = 'document_changed'
+
 #: The most chunks one ``upsert`` takes.
 MAX_UPSERT_CHUNKS = MAX_ROWS
 
@@ -345,15 +355,21 @@ PG_SQL = {
     # length, where its text ends in the whole and the whole's length; only the chunks a page [offset, end) covers,
     # with their content, and the last chunk (its content NULL unless covered), in chunkId order, so a page reads
     # what it needs. render_document stays as rocketride_vector wrote it, unused by the door.
+    # Every row also carries the object's version, of this same snapshot: the highest id and the count of the rows
+    # it reads (all of them, before one per chunkId is kept). Rows are never edited in place and ids never reused,
+    # so any replace, append or delete changes one or the other. If anything ever edits a chunk's content in place,
+    # the version needs an updated-at column as well.
     'render_page': (
         'SELECT w.chunkId AS chunk_id, w.len AS len, w.pos_end AS pos_end, w.total AS total, '
         'CASE WHEN w.pos_end > %s AND w.pos_end - w.len < %s '
-        'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content '
-        'FROM (SELECT id, chunkId, len, '
+        'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content, '
+        'w.max_id AS max_id, w.n_rows AS n_rows '
+        'FROM (SELECT id, chunkId, len, max_id, n_rows, '
         'SUM(len) OVER (ORDER BY chunkId ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS pos_end, '
         'SUM(len) OVER () AS total '
         'FROM (SELECT id, chunkId, COALESCE(char_length(content), 0) AS len, '
-        'ROW_NUMBER() OVER (PARTITION BY chunkId ORDER BY id DESC) AS rn '
+        'ROW_NUMBER() OVER (PARTITION BY chunkId ORDER BY id DESC) AS rn, '
+        'MAX(id) OVER () AS max_id, COUNT(*) OVER () AS n_rows '
         'FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS latest '
         'WHERE rn = 1) AS w '
         'WHERE (w.pos_end > %s AND w.pos_end - w.len < %s) OR w.pos_end = w.total ORDER BY w.chunkId'
@@ -434,17 +450,19 @@ SQLITE_SQL = {
     'mark_deleted': 'UPDATE {collection} SET isDeleted = 1 WHERE objectId IN (SELECT value FROM json_each(?))',
     'mark_active': 'UPDATE {collection} SET isDeleted = 0 WHERE objectId IN (SELECT value FROM json_each(?))',
     'render_document': 'SELECT content, chunkId FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ? ORDER BY chunkId',
-    # Postgres's render_page; a length in characters counted past a NUL too (rr_length, the door's own function:
-    # SQLite's length() stops at a NUL, and replace() will not replace one)
+    # Postgres's render_page, with its version; a length in characters counted past a NUL too (rr_length, the door's
+    # own function: SQLite's length() stops at a NUL, and replace() will not replace one)
     'render_page': (
         'SELECT w.chunkId AS chunk_id, w.len AS len, w.pos_end AS pos_end, w.total AS total, '
         'CASE WHEN w.pos_end > ? AND w.pos_end - w.len < ? '
-        'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content '
-        'FROM (SELECT id, chunkId, len, '
+        'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content, '
+        'w.max_id AS max_id, w.n_rows AS n_rows '
+        'FROM (SELECT id, chunkId, len, max_id, n_rows, '
         'SUM(len) OVER (ORDER BY chunkId ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS pos_end, '
         'SUM(len) OVER () AS total '
         'FROM (SELECT id, chunkId, COALESCE(rr_length(content), 0) AS len, '
-        'ROW_NUMBER() OVER (PARTITION BY chunkId ORDER BY id DESC) AS rn '
+        'ROW_NUMBER() OVER (PARTITION BY chunkId ORDER BY id DESC) AS rn, '
+        'MAX(id) OVER () AS max_id, COUNT(*) OVER () AS n_rows '
         'FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) AS latest '
         'WHERE rn = 1) AS w '
         'WHERE (w.pos_end > ? AND w.pos_end - w.len < ?) OR w.pos_end = w.total ORDER BY w.chunkId'
@@ -676,6 +694,34 @@ def _number(args: Dict[str, Any], key: str) -> Optional[float]:
     if not math.isfinite(number):
         raise ValueError(f'{key} must be a number')
     return number
+
+
+def _render_version(args: Dict[str, Any]) -> Optional[str]:
+    """
+    Return ``render``'s ``version`` argument, or None when absent or None.
+
+    It is only ever compared, as a string, with the version the page's own
+    statement computed: never read as a number, never put into SQL. So it
+    must be exactly what a page answers (:data:`RENDER_VERSION`, matched
+    whole), and anything else is refused as an argument of the wrong shape.
+    """
+    value = args.get('version', None)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not RENDER_VERSION.fullmatch(value):
+        raise ValueError('version must be the version a render page answered: two whole numbers joined by a dot')
+    return value
+
+
+class DocumentChanged(DoorRefusal):
+    """
+    A ``render`` page refused because its object changed since the version the request carries.
+
+    Answered as ``{class: 'refused', kind: 'document_changed', message}``,
+    with no text: the node reads the object again from its first page.
+    """
+
+    kind = KIND_DOCUMENT_CHANGED
 
 
 def _refuse_setup_record_id(object_id: str, where: str) -> None:
@@ -1263,8 +1309,8 @@ _PATHS_SHAPE = _Shape(('parent', 'objectId'))
 #: the first and the last covered chunk can be large (an uncovered chunk's content is NULL). Each row is held to
 #: the cap alone: a covered chunk over it arrives as NULLs and the flag and is refused, so what a page receives is
 #: at most two rows of the cap and its own few MB; and a page past many small chunks is never cut by a running
-#: total.
-_RENDER_SHAPE = _Shape(('chunk_id', 'len', 'pos_end', 'total', 'content'), running=False)
+#: total. ``max_id`` and ``n_rows`` are the object's version, the same on every row.
+_RENDER_SHAPE = _Shape(('chunk_id', 'len', 'pos_end', 'total', 'content', 'max_id', 'n_rows'), running=False)
 
 
 def _guard_suffix() -> str:
@@ -1813,9 +1859,9 @@ class _Store:
             _PATHS_SHAPE,
         )
 
-    def render(self, cur: Any, collection: str, object_id: str, offset: int, length: int) -> Tuple[str, int]:
+    def render(self, cur: Any, collection: str, object_id: str, offset: int, length: int) -> Tuple[str, int, str]:
         """
-        One page of the object's content, its chunks joined in chunkId order (``render``), and the whole's length.
+        One page of the object's content, its chunks joined in chunkId order (``render``), its length and version.
 
         The text is ``render``'s: the chunks of one chunkId window, ``[0,
         RENDER_WINDOW)``, joined in chunkId order, a NULL content as ``''``;
@@ -1832,6 +1878,10 @@ class _Store:
         chunk that fills the page: a page reads its own chunks' content and
         no other.
 
+        The version is the rows' own, ``"<highest id>.<row count>"`` of the
+        rows the statement reads, of the same snapshot as the text; an object
+        with no rows is :data:`EMPTY_RENDER_VERSION`.
+
         Args:
             cur: The operation's cursor.
             collection: The collection.
@@ -1840,16 +1890,18 @@ class _Store:
             length: The page's characters at most.
 
         Returns:
-            The page's text and the whole text's length.
+            The page's text, the whole text's length and the object's version.
         """
         end = offset + length
         pieces: List[str] = []
         total = 0
+        version = EMPTY_RENDER_VERSION
         statement = self.format('render_page', collection)
         params = (offset, end, object_id, 0, RENDER_WINDOW, offset, end)
         with closing(self.stream(cur, statement, params, _Budget(count_rows=False), _RENDER_SHAPE)) as chunks:
             for chunk in chunks:
                 total = int(chunk['total'] or 0)
+                version = f'{int(chunk["max_id"] or 0)}.{int(chunk["n_rows"] or 0)}'
                 if offset >= total:
                     break
                 ends = int(chunk['pos_end'] or 0)
@@ -1858,7 +1910,7 @@ class _Store:
                     pieces.append((chunk['content'] or '')[max(0, offset - starts) : end - starts])
                 if ends >= end:
                     break
-        return ''.join(pieces), total
+        return ''.join(pieces), total, version
 
     def drop(self, cur: Any, collection: str) -> None:
         """Drop the collection's table (its index goes with it)."""
@@ -2956,12 +3008,18 @@ class VectorBackend:
     list         collection, parent, deleted=False, offset=0,          {items: [{objectId, parent, chunks}], total}
                  limit=100
     paths        collection, parent, offset=0, limit=1000              {paths: {parent: objectId}}
-    render       collection, objectId, offset=0, length=None           {text, offset, total, next}
+    render       collection, objectId, offset=0, length=None,          {text, offset, total, next, version}
+                 version?
     drop         collection                                            {}
     begin        -                                                     {inTransaction: true}
     commit       -                                                     {inTransaction: false}
     rollback     -                                                     {inTransaction: false}
     ===========  ====================================================  =============================================
+
+    A ``render`` page answers the object's ``version``; a page asked with a
+    ``version`` that is no longer the object's is refused with the kind
+    ``document_changed`` and no text (:class:`DocumentChanged`), so a reader
+    of many pages never joins two versions of one object.
 
     Between ``begin`` and ``commit``/``rollback`` every operation runs inside
     the handle's one transaction (each in a savepoint of it) instead of a
@@ -3470,7 +3528,7 @@ class VectorBackend:
 
     def _render(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        One page of the object's content: ``{text, offset, total, next}``.
+        One page of the object's content: ``{text, offset, total, next, version}``.
 
         The text is ``render``'s (its chunks joined in chunkId order), and only
         the page of it is built, from the chunks the page covers, read as they
@@ -3481,7 +3539,19 @@ class VectorBackend:
         UTF-8 sequence. ``length`` None, or past :data:`RENDER_PAGE_CHARS`, is
         :data:`RENDER_PAGE_CHARS`. ``next`` is the next page's offset, None on
         the last page; an offset at or past the end gives ``''`` and None.
-        Each page is one statement, so its text and ``total`` are of one snapshot.
+        Each page is one statement, so its text, ``total`` and ``version``
+        are of one snapshot.
+
+        ``version`` is the object's (:meth:`_Store.render`). A request that
+        carries one, as every page after a reader's first does, is answered
+        only while it is still the object's: otherwise the page is refused
+        (:class:`DocumentChanged`) and its text is not sent, so pages of two
+        versions are never joined. A request with none is answered as it
+        always was. Nothing is held between pages.
+
+        Raises:
+            DocumentChanged: The object's version is no longer ``version``.
+            ValueError: A ``version`` not of a page's form (:data:`RENDER_VERSION`).
         """
         collection = _collection(args)
         object_id = args.get('objectId')
@@ -3489,17 +3559,24 @@ class VectorBackend:
             raise ValueError('objectId must be a string')
         offset = _int(args, 'offset', 0, 0)
         length = min(_int(args, 'length', RENDER_PAGE_CHARS, 1), RENDER_PAGE_CHARS)
+        asked = _render_version(args)
         store = self._store
-        text, total = '', 0
+        text, total, version = '', 0, EMPTY_RENDER_VERSION
         with store.transaction(write=False) as cur:
             if store.exists(cur, collection):
-                text, total = store.render(cur, collection, object_id, offset, length)
+                text, total, version = store.render(cur, collection, object_id, offset, length)
+        if asked is not None and asked != version:
+            raise DocumentChanged(
+                'render: the object changed while it was being read (it was replaced, added to or removed since '
+                'its first page); read it again from its first page'
+            )
         end = offset + length
         return {
             'text': text,
             'offset': offset,
             'total': total,
             'next': end if end < total else None,
+            'version': version,
         }
 
     def _drop(self, args: Dict[str, Any]) -> Dict[str, Any]:
