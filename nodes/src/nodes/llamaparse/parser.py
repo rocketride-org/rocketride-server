@@ -425,9 +425,10 @@ def large_file_timeouts(client: Any) -> Dict[str, Any]:
     Returns:
         Attribute name to the raised value, for ``job_timeout_in_seconds`` and ``max_timeout`` where present.
     """
-    # Only the timeouts this client version defines are raised, and one already longer is kept
+    # Only the timeouts this client version defines are raised, and one already longer is kept. The
+    # SDK leaves job_timeout_in_seconds None unless a pipeline sets it: None counts as no timeout yet
     return {
-        name: max(LARGE_FILE_TIMEOUT_SECONDS, getattr(client, name))
+        name: max(LARGE_FILE_TIMEOUT_SECONDS, getattr(client, name) or 0)
         for name in ('job_timeout_in_seconds', 'max_timeout')
         if hasattr(client, name)
     }
@@ -812,8 +813,9 @@ class Parser:
         loop and closed on it: a pooled connection must never outlive the loop
         it was opened on.
 
-        The node waits ``parse_wait_seconds`` for the thread, and the SDK's own
-        wait for the job (``max_timeout``) is held to that. A parse still
+        The node waits ``parse_wait_seconds`` for the thread; the SDK's polling
+        (``max_timeout``) and the job's own timeout are held to that wait, though
+        neither bounds the parse by itself. A parse still
         running when the wait ends is stopped (``RequestStop``): no request
         leaves after it, its tasks are cancelled, and the worker closes its
         client and loop; the node waits ``STOP_GRACE_SECONDS`` more for it.
@@ -912,13 +914,25 @@ class Parser:
                         debug(f'Large file detected ({file_size_mb:.1f}MB), raising the timeouts for this request')
                         overrides.update(large_file_timeouts(parser))
 
-                    # The SDK polls the job until its own max_timeout (2000 seconds by
-                    # default): held to the node's wait, it gives up when the node does
+                    # The SDK polls the job up to its own max_timeout (2000 seconds by default),
+                    # held here to the node's wait. This does not bound the parse by itself: the
+                    # SDK's clock starts only after the upload and is read only while the job is
+                    # pending, so the stop (RequestStop) is what ends a parse at the node's wait
                     if hasattr(parser, 'max_timeout'):
                         sdk_wait = overrides.get('max_timeout', parser.max_timeout)
                         if sdk_wait is None or sdk_wait > timeout_seconds:
                             sdk_wait = timeout_seconds
                         overrides['max_timeout'] = sdk_wait
+
+                    # LlamaParse has no call that cancels a job, so the job itself is told the
+                    # node's wait: unless the pipeline set its own job timeout, LlamaParse ends
+                    # the job when the node stops waiting, instead of after its 30 minutes
+                    if (
+                        hasattr(parser, 'job_timeout_in_seconds')
+                        and 'job_timeout_in_seconds' not in overrides
+                        and parser.job_timeout_in_seconds is None
+                    ):
+                        overrides['job_timeout_in_seconds'] = timeout_seconds
                     client = request_client(parser, overrides)
 
                     # Run the LlamaParse call

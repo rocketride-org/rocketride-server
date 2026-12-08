@@ -182,6 +182,30 @@ def test_a_large_files_longer_timeouts_stay_with_its_request(shared_global):
     assert (cached.job_timeout_in_seconds, cached.max_timeout, cached.max_pages) == (120, 300, 5)
 
 
+def test_with_the_sdks_own_default_a_large_file_parses_and_every_job_is_told_the_nodes_wait(shared_global):
+    """
+    No job timeout set by the pipeline: the SDK's own default, None, neither fails a large file nor leaves a job open.
+
+    llama-cloud-services 0.6.94 defaults ``job_timeout_in_seconds`` to None (parse/base.py). A file over
+    LARGE_FILE_MB once failed before its upload (``max(600, None)``); now it parses with 600 s, and a small file's
+    job is told the node's own wait, since LlamaParse has no call that cancels a job.
+    """
+    alice = _caller(shared_global, 'user-a', 'org-a')
+    cached = alice._parser()._llama_parse
+    cached.job_timeout_in_seconds = None  # the SDK's real default when a pipeline sets none
+
+    parser_module = importlib.import_module('nodes.llamaparse.parser')
+    large = bytes((parser_module.LARGE_FILE_MB + 1) * 1024 * 1024)
+    assert _parse(alice, 'big.pdf', large) == ['big.pdf parsed']
+    assert _parse(alice, 'small.pdf', b'%PDF-1.7') == ['small.pdf parsed']
+
+    first, second = _FakeLlamaParse.loads
+    assert first['job_timeout_in_seconds'] == parser_module.LARGE_FILE_TIMEOUT_SECONDS
+    assert second['job_timeout_in_seconds'] == parser_module.parse_wait_seconds(0.001)
+    # The cached client keeps the pipeline's (absent) setting
+    assert cached.job_timeout_in_seconds is None
+
+
 def test_an_empty_results_retry_keeps_the_page_limit_for_the_next_request(shared_global):
     """An empty result is retried without the page limit on a copy; the next caller still has the limit."""
     # Step 1: two callers on one IGlobal; alice's first load comes back empty, her retry finds a document
