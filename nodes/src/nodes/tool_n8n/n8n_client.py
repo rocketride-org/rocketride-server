@@ -46,13 +46,16 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 import time
 from datetime import datetime, timezone
 from http.cookiejar import DefaultCookiePolicy
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
+import certifi
 import requests
+from requests.adapters import HTTPAdapter
 
 API_PREFIX = '/api/v1'
 DEFAULT_TIMEOUT = 30
@@ -73,18 +76,52 @@ _STARTED_ACK = 'workflow was started'
 _LOCAL_HOSTS = {'localhost', '127.0.0.1', '0.0.0.0', '::1'}
 
 
+class SystemTrustAdapter(HTTPAdapter):
+    """HTTPS transport that verifies against the system's certificate store as well as certifi's bundle.
+
+    requests alone verifies against certifi's bundle. n8n is commonly
+    self-hosted, and a self-hosted instance behind a private CA is trusted
+    through the system's store, so every verifying connection uses one context
+    holding both. A call that turns verification off gets requests' own
+    unverified pool and never touches that context.
+    """
+
+    def __init__(self) -> None:
+        """Build the verifying context once: the system's store, then certifi's bundle."""
+        self._context = ssl.create_default_context()
+        self._context.load_verify_locations(certifi.where())
+        super().__init__()
+
+    def build_connection_pool_key_attributes(self, request, verify, cert=None):  # noqa: ANN001, ANN201
+        """The pool key requests builds, with the shared context for a verifying call."""
+        host_params, pool_kwargs = super().build_connection_pool_key_attributes(request, verify, cert)
+        if verify is True:
+            pool_kwargs['ssl_context'] = self._context
+        return host_params, pool_kwargs
+
+    def cert_verify(self, conn, url, verify, cert) -> None:  # noqa: ANN001
+        """The check requests makes, without loading a bundle per connection: the context already holds the trust."""
+        super().cert_verify(conn, url, verify, cert)
+        if verify is True:
+            conn.ca_certs = None
+            conn.ca_cert_dir = None
+
+
 def open_http_session() -> requests.Session:
     """Build the one HTTP session a caller's n8n calls share.
 
     It carries no credential: the API key and the webhook auth stay per-call
     headers, so a webhook never sees the REST key. It reads nothing from the
-    process environment (no proxy, CA bundle or netrc settings), and keeps no
-    cookie from one call for the next, as the per-call requests it replaces
-    did not. The owner closes it when the pipeline ends.
+    process environment (no proxy, ``.netrc``, ``REQUESTS_CA_BUNDLE`` or
+    ``CURL_CA_BUNDLE``), verifies HTTPS against the system's certificate store
+    and certifi's bundle (``SystemTrustAdapter``), and keeps no cookie from one
+    call for the next, as the per-call requests it replaces did not. The owner
+    closes it when the pipeline ends.
     """
     http = requests.Session()
     http.trust_env = False
     http.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
+    http.mount('https://', SystemTrustAdapter())
     return http
 
 

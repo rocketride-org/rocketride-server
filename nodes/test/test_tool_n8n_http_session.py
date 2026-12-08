@@ -25,13 +25,27 @@
 
 """tool_n8n opens one HTTP session per caller in beginGlobal, every call rides it, and endGlobal closes it.
 
-Engine-free at the top level: the node is imported inside the test, and the HTTP session is a stand-in, so
-nothing reaches the network.
+Engine-free at the top level: the node is imported inside the tests. The reuse test runs on a stand-in session;
+the cookie and TLS tests run the real ``requests`` against a server on 127.0.0.1, nothing further.
 """
 
 from __future__ import annotations
 
+import datetime
+import ipaddress
+import ssl
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from http.cookiejar import CookieJar
+from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
+
+
+_NODES_SRC = Path(__file__).resolve().parents[1] / 'src'
 
 
 class _Response:
@@ -48,15 +62,6 @@ class _Response:
         return {'data': []}
 
 
-class _Jar:
-    """A session's cookie jar stand-in: keeps the policy the node sets."""
-
-    policy = None
-
-    def set_policy(self, policy):
-        self.policy = policy
-
-
 class _Session:
     """A `requests.Session` stand-in that counts how many are built and records each call."""
 
@@ -64,7 +69,7 @@ class _Session:
 
     def __init__(self):
         self.trust_env = True
-        self.cookies = _Jar()
+        self.cookies = CookieJar()
         self.calls = []
         self.closed = False
         _Session.built.append(self)
@@ -75,6 +80,9 @@ class _Session:
 
     def get(self, url, **kwargs):
         return self.request('GET', url, **kwargs)
+
+    def mount(self, prefix, adapter):
+        self.mounted = (prefix, adapter)
 
     def close(self):
         self.closed = True
@@ -98,7 +106,6 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
     assert len(_Session.built) == 1
     http = _Session.built[0]
     assert http.trust_env is False
-    assert http.cookies.policy.allowed_domains() == ()  # no cookie carries from one call to the next
 
     # Two requests each trigger a webhook and list workflows; every call rides the one session
     for _ in range(2):
@@ -131,3 +138,157 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
     glb.endGlobal()
     assert http.closed is True
     assert glb.http is None
+
+
+# ---------------------------------------------------------------------------
+# The real requests, against a server on 127.0.0.1
+# ---------------------------------------------------------------------------
+
+
+class _Handler(BaseHTTPRequestHandler):
+    """``/login`` sets a cookie and redirects to ``/home``; every request's Cookie header is recorded."""
+
+    seen: list = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        type(self).seen.append((self.path, self.headers.get('Cookie')))
+        if self.path == '/login':
+            self.send_response(302)
+            self.send_header('Set-Cookie', 'sid=abc; Path=/')
+            self.send_header('Location', '/home')
+        else:
+            self.send_response(200)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
+
+class _Server(ThreadingHTTPServer):
+    """A loopback server that keeps a refused TLS handshake out of the test output."""
+
+    def handle_error(self, request, client_address):
+        pass
+
+
+@contextmanager
+def _serve(tls_context=None):
+    """Serve ``_Handler`` on 127.0.0.1 (over TLS with ``tls_context``); yield its base URL."""
+    _Handler.seen = []
+    server = _Server(('127.0.0.1', 0), _Handler)
+    if tls_context is not None:
+        server.socket = tls_context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        scheme = 'https' if tls_context is not None else 'http'
+        yield f'{scheme}://127.0.0.1:{server.server_address[1]}'
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _private_ca(tmp_path):
+    """A private CA and a 127.0.0.1 certificate it signed: (the CA in PEM, a server TLS context)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    window = (now - datetime.timedelta(minutes=5), now + datetime.timedelta(hours=1))
+    ca_key, key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'private test CA')])
+    ca = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(window[0])
+        .not_valid_after(window[1])
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    leaf = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, '127.0.0.1')]))
+        .issuer_name(ca_name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(window[0])
+        .not_valid_after(window[1])
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    pem = serialization.Encoding.PEM
+    (tmp_path / 'leaf.pem').write_bytes(leaf.public_bytes(pem))
+    (tmp_path / 'leaf.key').write_bytes(
+        key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(tmp_path / 'leaf.pem', tmp_path / 'leaf.key')
+    return ca.public_bytes(pem).decode(), server
+
+
+def _real_n8n_client():
+    """n8n_client loaded afresh on the real requests, whatever stand-in another test bound the cached one to."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        '_n8n_client_on_real_requests', _NODES_SRC / 'nodes' / 'tool_n8n' / 'n8n_client.py'
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_real_session_keeps_no_cookie_from_one_call_for_the_next():
+    """A cookie set within one call still reaches its redirect's next hop, as before; the next call carries none."""
+    n8n_client = _real_n8n_client()
+    http = n8n_client.open_http_session()
+    try:
+        with _serve() as base:
+            assert http.get(base + '/login', timeout=5).status_code == 200
+            assert http.get(base + '/home', timeout=5).status_code == 200
+    finally:
+        http.close()
+    assert _Handler.seen == [('/login', None), ('/home', 'sid=abc'), ('/home', None)]
+    assert len(http.cookies) == 0
+
+
+@pytest.mark.filterwarnings('ignore::urllib3.exceptions.InsecureRequestWarning')  # the verifyTls-off call, on purpose
+def test_a_real_session_trusts_the_system_store(monkeypatch, tmp_path):
+    """A self-hosted server whose private CA is in the system's store is reached; verifyTls off still works beside it."""
+    import requests
+
+    n8n_client = _real_n8n_client()
+
+    # The private CA stands in the system's store: every default context trusts it, certifi's bundle does not
+    ca_pem, server_tls = _private_ca(tmp_path)
+    system_context = ssl.create_default_context
+
+    def with_private_ca(*args, **kwargs):
+        context = system_context(*args, **kwargs)
+        context.load_verify_locations(cadata=ca_pem)
+        return context
+
+    monkeypatch.setattr(ssl, 'create_default_context', with_private_ca)
+
+    with _serve(server_tls) as base:
+        # requests on its own verifies against certifi alone, and refuses the server
+        plain = requests.Session()
+        plain.trust_env = False
+        with plain, pytest.raises(requests.exceptions.SSLError):
+            plain.get(base + '/home', timeout=5)
+
+        # The node's session trusts it, and a call with verification off does not disturb the verifying one
+        http = n8n_client.open_http_session()
+        try:
+            assert http.get(base + '/home', timeout=5).status_code == 200
+            assert http.get(base + '/home', timeout=5, verify=False).status_code == 200
+            assert http.get(base + '/home', timeout=5).status_code == 200
+        finally:
+            http.close()

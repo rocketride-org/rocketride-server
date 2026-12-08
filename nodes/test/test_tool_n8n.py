@@ -179,6 +179,8 @@ def _build_import_stubs():
         'ai.common.utils': ai_common_utils,
         'ai.common.schema': ai_common_schema,
         'requests': requests,
+        # the base of the node's TLS adapter, for an import that runs without the real requests
+        'requests.adapters': SimpleNamespace(HTTPAdapter=type('HTTPAdapter', (), {})),
     }
 
 
