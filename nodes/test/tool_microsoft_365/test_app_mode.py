@@ -153,8 +153,9 @@ def _definition(service: str) -> Dict[str, Any]:
 @pytest.mark.parametrize('service', SERVICES)
 def test_the_app_mode_declares_a_microsoft_users_connection_scoped_to_its_acting_user(service):
     raw = _definition(service)
-    assert raw['credentials'] == {
+    assert {k: v for k, v in raw['credentials'].items() if k not in ('label', 'description')} == {
         'type': 'microsoft_users',
+        'properties': [f'{service}.{field}' for field in ('tenantId', 'clientId', 'clientSecret', 'scopes')],
         'when': {'authType': ['service']},
         'scopes': [{'field': 'userPrincipalName'}],
     }
@@ -191,10 +192,16 @@ def _resolved(service: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     test_type = f'tool_{service}_m365_convert_test'
     custom = {**raw, 'protocol': f'{test_type}://'}
     custom.pop('icon', None)  # a custom service's icon must be inline
+    # The node's form is already registered: a custom service may only reference its type
+    custom['credentials'] = {
+        key: value for key, value in raw['credentials'].items() if key not in ('label', 'description', 'properties')
+    }
     try:
         listed = IJson.toDict(getServiceDefinitions([custom], True))
-    except Exception as error:  # registered by an earlier test in this process
-        if 'already registered' not in str(error):
+    except Exception as error:
+        # Only this test type, registered by an earlier call in this process, is let through; every
+        # other refusal (a form the engine will not take among them) is the test's failure
+        if f'The custom service {test_type} is already registered' not in str(error):
             raise
         listed = IJson.toDict(getServiceDefinitions([], True))
     entry = listed['services'][test_type]

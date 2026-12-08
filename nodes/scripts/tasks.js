@@ -86,7 +86,7 @@ const PACKAGES_DIR = path.join(DIST_ROOT, 'nodes');
 const REQUIREMENTS_DIR = path.join(DIST_DIR, 'node-requirements');
 
 // The index format the engine reads; bump it when that format changes
-const NODES_CONTRACT = 1;
+const NODES_CONTRACT = 2;
 
 // The node the engine itself needs stays in the server; so do the C++ ones
 const SERVER_NODES = new Set(['core']);
@@ -504,6 +504,16 @@ function makeRunPytestAction(options = {}) {
 			await runPytest({
 				engine: ENGINE,
 				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_no_duplicate_definitions.py'),
+				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
+			});
+
+			// The connection-form lint: each rule's fixture, and every catalog form
+			// clean - including that every property name a service file names
+			// resolves without the central credentials file, which is what the
+			// removal of that file is gated on. Static, like the one above.
+			await runPytest({
+				engine: ENGINE,
+				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_lint_node_forms.py'),
 				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
 			});
 		},

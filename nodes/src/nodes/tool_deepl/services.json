@@ -45,10 +45,7 @@
 	// Optional:
 	//		Description of this node shown in the pipeline builder.
 	//
-	"description": [
-		"Exposes DeepL translation and AI rephrasing as agent tools. Translates text into a target language or rewrites it in a chosen style or tone via the DeepL API, returning the result plus the detected source language.",
-		"The API key is the node's DeepL connection's (Agent Connections): the node fetches its key when the pipeline starts. The connection's region picks the API: Pro (api.deepl.com) or Free (api-free.deepl.com); a DeepL API Free key, ending :fx, needs a connection of the Free region."
-	],
+	"description": ["Exposes DeepL translation and AI rephrasing as agent tools. Translates text into a target language or rewrites it in a chosen style or tone via the DeepL API, returning the result plus the detected source language.", "The API key is the node's DeepL connection's (Agent Connections): the node fetches its key when the pipeline starts. The connection's region picks the API: Pro (api.deepl.com) or Free (api-free.deepl.com); a DeepL API Free key, ending :fx, needs a connection of the Free region."],
 	"lanes": {},
 	//
 	//	Test configuration for automated node testing. "connection" is the
@@ -73,6 +70,23 @@
 	//		key is the node's connection's (see "credentials"), never its config's.
 	//
 	"propertyDefinitions": {
+		"deepl.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
+		"deepl.region": {
+			"type": "string",
+			"title": "Region",
+			"description": "Which DeepL API the key belongs to: Free for a DeepL API Free key (one ending :fx), Pro for any other.",
+			"default": "pro",
+			"enum": [
+				["pro", "Pro"],
+				["free", "Free"]
+			]
+		},
 		"targetLang": {
 			"param": true,
 			"type": "string",
@@ -115,15 +129,17 @@
 	"properties": ["type", "targetLang", "formality", "modelType"],
 	//
 	// Optional:
-	//		The connection this node reaches DeepL with: a keyring connection of
-	//		the shared "deepl" type (core/services.credentials.json), which holds
-	//		the API key and the region (Pro: api.deepl.com, Free:
-	//		api-free.deepl.com). The node's config names none and holds no key,
-	//		and the node no longer picks the host from the key: each level (a
-	//		person, a team, the workspace) chooses a connection for the node, and
-	//		the node fetches its key when the pipeline starts.
+	//		The fields of this node's DeepL connection: its API key and the
+	//		DeepL API (Pro or Free) it belongs to. They are this node's own
+	//		fields, defined above; beginGlobal reads them with
+	//		self.server.credentials('deepl').
 	//
-	"credentials": { "type": "deepl" },
+	"credentials": {
+		"type": "deepl",
+		"label": "DeepL",
+		"description": "The DeepL API (Pro or Free), with an API key.",
+		"properties": ["deepl.apikey", "deepl.region"]
+	},
 	//
 	// Optional:
 	//		A pipe saved with a key converts: the key is dropped with a warning

@@ -569,6 +569,25 @@ test('the server’s refusal of a key’s destination is read by its requires ma
 	assert.equal(pointsToWords(BY_ID.get('c6')!, TYPES.find((type) => type.type === 'openai')!.fields, []), '');
 });
 
+test('a sending field is compared as the save keeps it: trimmed, unless a textarea or trim false keeps it exactly', () => {
+	const connection = heldConnection({ ...LOGIN_HELD, sslrootcert: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----' }, 'password');
+	const loaded = configOfConnection(connection, LOGIN_FIELDS);
+
+	// Spaces, tabs, CR or LF around a plain text field: the save keeps the same value, so nothing moves and no key is asked for
+	const padded = { ...loaded, host: ' \tdb.acme.io\r\n' };
+	assert.deepEqual(sendingChanges(connection, LOGIN_FIELDS, padded, LOGIN_SENDING), []);
+	assert.deepEqual(keyAgainNotes(connection, LOGIN_FIELDS, padded, LOGIN_SENDING), {});
+	// Text inside the value still counts
+	assert.deepEqual(sendingChanges(connection, LOGIN_FIELDS, { ...loaded, host: 'db.acme.io.evil' }, LOGIN_SENDING), ['host']);
+
+	// A textarea (a PEM certificate) is kept exactly as typed: a trailing newline is a change
+	assert.deepEqual(sendingChanges(connection, LOGIN_FIELDS, { ...loaded, sslrootcert: `${String(loaded.sslrootcert)}\n` }, LOGIN_SENDING), ['sslrootcert']);
+
+	// So is a field declaring trim: false
+	const untrimmed = LOGIN_FIELDS.map((field) => (field.path === 'host' ? ({ ...field, trim: false } as unknown as ServiceProperty) : field));
+	assert.deepEqual(sendingChanges(connection, untrimmed, { ...configOfConnection(connection, untrimmed), host: 'db.acme.io ' }, LOGIN_SENDING), ['host']);
+});
+
 test('an edit that changes no sending field asks for no key and sends none', () => {
 	// A login: its user, and a resent default the row never stored (port 5432, sslmode prefer), change nothing that sends
 	const connection = heldConnection(LOGIN_HELD, 'password');

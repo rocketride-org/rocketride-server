@@ -88,9 +88,10 @@ def node():
 def test_the_two_elastic_cloud_types_declare_an_elasticsearch_connection():
     service = _service()
 
-    assert service['credentials'] == {
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
         'type': 'elasticsearch',
         'when': {'profile': ['cloud-hosted', 'cloud-serverless']},
+        'properties': ['elasticsearch.url', 'elasticsearch.apikey'],
     }
     # The node's code decides by the same two
     assert tuple(service['credentials']['when']['profile']) == CONNECTION_PROFILES
@@ -116,7 +117,10 @@ def test_the_elastic_cloud_types_hold_no_host_port_or_key_and_self_managed_keeps
         # Everything else the deployment type configured, it still does
         assert branches[name] == branches['self-managed'][2:]
     definitions = service['propertyDefinitions']
-    assert not [name for name in definitions if 'cloud' in name or name.endswith('apikey')]
+    # The only key defined is the connection's form field, a secret
+    form = set(service['credentials']['properties'])
+    assert not [name for name in definitions if name not in form and ('cloud' in name or name.endswith('apikey'))]
+    assert definitions['elasticsearch.apikey']['secret'] is True
     assert 'ROCKETRIDE_ELASTICSEARCH_APIKEY' not in json.dumps([service['properties'], definitions])
 
 

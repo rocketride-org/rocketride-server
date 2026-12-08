@@ -731,7 +731,7 @@ class IEndpointBase:
         ...
     @property
     def server(self) -> NodeServer:
-        """Clients aimed at the egress proxy, for engine-level work (the same object as every node's self.server)."""
+        """The engine-level self.server (the same object as every node without a credential gets)."""
         ...
     @property
     def process(self) -> ProcessApi:
@@ -1077,47 +1077,26 @@ class NodeGraph:
 # ---- gateway.py ----
 
 class GatewayError(RuntimeError):
-    """This engine has no egress proxy, so self.server has nothing to build clients from."""
+    """This engine has no gateway installed, so self.server cannot answer."""
 
 class NoConnectionError(GatewayError):
     """The node has no connection of its own: its service declares none, or its config selects a mode that uses none."""
 
 def setNodeGateway(gateway: Optional[Any]) -> None:
-    """Install what self.server builds clients with (the task's data server does this, from the task file)."""
+    """Install what self.server answers with (the task's data server does this, from the task file)."""
     ...
 
 class NodeServer:
     """
-    self.server: clients aimed at the egress proxy, built with no round trip (egress proxy plan §5).
+    self.server: the node's own credential's value, and the gateway the engine's host installed.
 
-    Each method takes a credential's resolved value; a node with a credential
-    of its own gets a server bound to it (``account``), which ``credential()``
-    uses when given none. Hand an SDK the client ``http`` returns: its hook
-    adds the label and the engine's token, so neither sits in a node variable.
+    A node with a credential of its own gets a server bound to it (``account``).
     """
 
     def __init__(self, account: Optional[Mapping[str, Any]] = None) -> None: ...
     @property
     def account(self) -> Optional[Mapping[str, Any]]:
         """The node's own credential's resolved value; None when it has none."""
-        ...
-    def credential(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = ()) -> Any:
-        """The credential's proxy URL (``url``), label (``key``) and TLS context (``verify``); the node's own when none is given."""
-        ...
-    def db_url(self, account: Mapping[str, Any], database: str, scopes: Iterable[str] = (), **kwargs: Any) -> str:
-        """A SQLAlchemy URL to the proxy's database listener: the label as the user, no password. Prefer db_engine or db_connect: an engine built from the bare URL is unhooked (it names no binding part; see ai.egress.task_identity.UNHOOKED_REFUSED)."""
-        ...
-    def db_engine(self, database: str, **kwargs: Any) -> Any:
-        """A SQLAlchemy engine for the node's own database connection, through the proxy's login lane; no password in its URL."""
-        ...
-    def db_connect(self, connect: Callable[..., Any], database: str, **kwargs: Any) -> Any:
-        """A raw driver connection (``connect`` is e.g. ``psycopg2.connect``) for the node's own database connection, through the login lane."""
-        ...
-    def http(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any) -> Any:
-        """An httpx.Client aimed at the proxy for the account; with none, open egress to the platform hosts."""
-        ...
-    def async_http(self, account: Optional[Mapping[str, Any]] = None, scopes: Iterable[str] = (), **kwargs: Any) -> Any:
-        """The asyncio form of http: an httpx.AsyncClient."""
         ...
 
 # ---- credentials.py ----
@@ -1220,7 +1199,7 @@ class IGlobalBase:
     def config(self) -> ConfigView: ...
     @property
     def server(self) -> NodeServer:
-        """Clients aimed at the egress proxy; build them in beginGlobal from the credential's resolved value."""
+        """This node's self.server, bound to its credential when it has one; build clients in beginGlobal."""
         ...
     @property
     def process(self) -> ProcessApi:
@@ -1306,7 +1285,7 @@ class IInstanceBase:
         ...
     @property
     def server(self) -> NodeServer:
-        """Clients aimed at the egress proxy (plan §5); build them in beginGlobal and keep them there."""
+        """The IGlobal's self.server; build clients in beginGlobal and keep them there."""
         ...
     @property
     def process(self) -> ProcessApi:

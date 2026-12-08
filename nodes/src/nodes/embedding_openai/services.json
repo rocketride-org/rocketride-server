@@ -71,7 +71,14 @@
 	//		parameter a caller may set (an LLM may not). The API key is the
 	//		connection's (see "credentials"), not the node's.
 	//
-	"propertyDefinitions": {},
+	"propertyDefinitions": {
+		"embedding.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		}
+	},
 	//
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
@@ -100,13 +107,17 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches OpenAI with: a keyring connection
-	//		of the shared "openai" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The field of this node's OpenAI connection: its API key, the node's
+	//		own field defined above on the shared LLM API key definition. The
+	//		node reads it with self.server.credentials('openai') when the
+	//		pipeline starts.
 	//
-	"credentials": { "type": "openai" },
+	"credentials": {
+		"type": "openai",
+		"label": "OpenAI",
+		"description": "The OpenAI API, with an API key.",
+		"properties": ["embedding.apikey"]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "text-embedding-3-small",
@@ -178,12 +189,6 @@
 				"modelOutputTokens": 0
 			}
 		},
-		"dropped": [
-			"apikey",
-			"modelOutputTokens",
-			"modelSource",
-			"modelTotalTokens",
-			"tokens"
-		]
+		"dropped": ["apikey", "modelOutputTokens", "modelSource", "modelTotalTokens", "tokens"]
 	}
 }

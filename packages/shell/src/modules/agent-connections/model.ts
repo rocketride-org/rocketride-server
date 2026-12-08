@@ -932,14 +932,35 @@ export function destinationRefusal(error: unknown): string | null {
 	return code === INVALID_ARGUMENT && requires === DESTINATION_REQUIRES ? error.message : null;
 }
 
+/** What the save takes off either end of a text value: spaces, tabs, CR and LF. */
+const KEPT_TEXT_BLANKS = /^[ \t\r\n]+|[ \t\r\n]+$/g;
+
+/**
+ * A field's value as the save keeps it: text with spaces, tabs, CR and LF
+ * taken off either end, unless the field is kept exactly as typed (a
+ * `textarea`, such as a PEM key, or one declaring `trim: false`). Anything
+ * other than text is as given.
+ *
+ * @param property - The field's definition, or undefined when the type does not list it.
+ * @param value - The value.
+ * @returns The value as kept.
+ */
+function keptText(property: ServiceProperty | undefined, value: unknown): unknown {
+	if (typeof value !== 'string') return value;
+	const declared = property as { format?: unknown; trim?: unknown } | undefined;
+	return declared?.format === 'textarea' || declared?.trim === false ? value : value.replace(KEPT_TEXT_BLANKS, '');
+}
+
 /**
  * The sending fields an edit changes, on a connection holding a secret: the
  * fields deciding where its key goes, or how safely, whose value differs
  * between what the connection holds and what the form would save. As the
  * server compares them: per field, and a value missing, null or blank is the
  * field's declared default, so a default the connection never stored changes
- * nothing. Which fields send is the server's (`IConnectionType.sendingFields`);
- * none known, none change.
+ * nothing. A text value is compared as the save keeps it ({@link keptText}):
+ * spaces, tabs, CR and LF around it taken off, unless the field is a textarea
+ * or declares `trim: false`. Which fields send is the server's
+ * (`IConnectionType.sendingFields`); none known, none change.
  *
  * @param connection - The connection as saved.
  * @param fields - The type's fields, or null when unknown.
@@ -953,11 +974,12 @@ export function sendingChanges(connection: IConnection, fields: ServiceProperty[
 	const input = buildCreateInput({ type: connection.type, level: connection.level, name: connection.name, properties: fields, config });
 	const leaves = flattenLeaves(fields);
 	const defaults = new Map(leaves.map((entry) => [entry.path, entry.property.default]));
+	const properties = new Map(leaves.map((entry) => [entry.path, entry.property]));
 
-	/** A field's value as the server reads it: blank is the default. */
+	/** A field's value as the server reads it: blank is the default, text as the save keeps it. */
 	const value = (held: Record<string, unknown>, path: string): string => {
 		const found = held[path];
-		return JSON.stringify((isBlank(found) ? defaults.get(path) : found) ?? null);
+		return JSON.stringify(keptText(properties.get(path), (isBlank(found) ? defaults.get(path) : found) ?? null));
 	};
 
 	// The type's order first, then any the fields do not list

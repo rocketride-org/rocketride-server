@@ -22,38 +22,33 @@
 # =============================================================================
 
 """
-The proxy core: its own thread, event loop, worker pool and listeners (egress proxy plan §2).
+The service core: its own thread, event loop, worker pool and listeners.
 
-The proxy lives inside the EaaS server process but never on the server's own
-event loop (R7 C2; panda §6.5's "dedicated async loopback service, not on the
-DAP loop"): a large stream or a slow upstream must not delay a client's DAP
+It lives inside the EaaS server process but never on the server's own event
+loop: a large reply or a slow database must not delay a client's DAP
 traffic. :class:`ProxyCore` owns:
 
 - one thread running one asyncio event loop, on which every listener and every
   relay runs;
 - a bounded worker pool (16 threads by default) for calls that block, such as
   a database driver or a keyring decryption;
-- the listeners, each on an address of its own: an HTTP app served by uvicorn
-  on the proxy's loop, and plain TCP listeners for what ASGI cannot carry
-  (CONNECT, gRPC, the database protocols).
+- the listeners, each a plain TCP listener on an address of its own (the
+  database doors'). The doors' listener is not wired by default: the egress
+  service starts the core and opens no listener on it.
 
 The server talks to the core from its own thread through :meth:`ProxyCore.call`
-(run a coroutine on the proxy's loop and wait for it) and
+(run a coroutine on the core's loop and wait for it) and
 :meth:`ProxyCore.call_soon` (schedule a plain function there), so nothing in
-the proxy is touched from two threads.
+the core is touched from two threads.
 """
 
 from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-import os
-import socket
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, List, Optional, Set
-
-import uvicorn
 
 #: Blocking calls the proxy may run at once (R7 §7.2, "Where it runs").
 DEFAULT_WORKERS = 16
@@ -227,100 +222,6 @@ class ProxyCore:
         """The listeners now open."""
         return list(self._listeners)
 
-    def add_http_app(self, name: str, app: Any, host: str, port: int = 0) -> Listener:
-        """
-        Serve an ASGI app on the proxy's loop.
-
-        uvicorn runs with ``proxy_headers`` off: the proxy recognises a calling
-        engine by the address its connection comes from, so an
-        ``X-Forwarded-For`` header must never stand in for that address. Its
-        HTTP parser is h11, whatever else is installed: the parser production
-        runs, on every machine.
-
-        Args:
-            name: What the listener serves.
-            app: The ASGI app.
-            host: The address to bind.
-            port: The port, or 0 for one the system picks.
-
-        Returns:
-            The listener.
-
-        Raises:
-            ProxyCoreError: The socket could not be bound.
-        """
-        # Step 1: the socket, bound here so the real port is known at once.
-        # SO_REUSEADDR only off Windows: there it would let another process
-        # bind the same port and take the engines' connections
-        try:
-            family = socket.AF_INET6 if ':' in host else socket.AF_INET
-            sock = socket.socket(family, socket.SOCK_STREAM)
-            if os.name != 'nt':
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind((host, port))
-            sock.listen(1024)
-            sock.setblocking(False)
-        except OSError as error:
-            raise ProxyCoreError(f'The {name} listener could not bind {host}:{port}: {error}') from None
-        bound = sock.getsockname()[1]
-
-        # Step 2: uvicorn on the proxy's loop; signals stay the server's (uvicorn
-        # installs no handler off the main thread), and so does logging
-        # (_ServerLoggingConfig): a request line through the proxy goes to the
-        # server's own uvicorn.access setup, redaction included, when it has one.
-        #
-        # The parser is pinned to h11, the one production runs (R310): the
-        # server's requirements name plain `uvicorn` (ai/web/requirements.txt),
-        # httptools is installed only by the ai test task (from
-        # packages/ai/tests/requirements.txt), and uvicorn's default
-        # http='auto' takes h11 wherever httptools is absent
-        # (uvicorn.protocols.http.auto: ImportError -> H11Protocol). Pinned,
-        # every dev and CI machine parses exactly what production parses,
-        # and a node whose dependencies bring httptools at run time
-        # (uvicorn[standard], via chromadb) cannot change the parser under a
-        # running deployment. h11 also hands the app an absolute target as
-        # sent, where httptools drops its scheme and authority
-        config = _ServerLoggingConfig(
-            app,
-            http='h11',
-            lifespan='off',
-            proxy_headers=False,
-            server_header=False,
-            date_header=False,
-            timeout_keep_alive=75,
-        )
-        server = _ReadyServer(config)
-
-        # Step 3: serve, and come back once it accepts or has failed to start
-        async def begin() -> asyncio.Task:
-            task = asyncio.ensure_future(server.serve(sockets=[sock]))
-            waiter = asyncio.ensure_future(server.ready.wait())
-            done, _ = await asyncio.wait({task, waiter}, timeout=_THREAD_WAIT, return_when=asyncio.FIRST_COMPLETED)
-            if waiter in done:
-                return task
-            waiter.cancel()
-            if not task.done():
-                task.cancel()
-            raise ProxyCoreError(f'The {name} listener did not start')
-
-        try:
-            task = self.call(begin(), _THREAD_WAIT + 1)
-        except Exception as error:
-            sock.close()
-            raise ProxyCoreError(f'The {name} listener did not start: {error}') from None
-
-        async def close() -> None:
-            server.should_exit = True
-            try:
-                await asyncio.wait_for(task, _THREAD_WAIT)
-            except Exception:
-                task.cancel()
-            sock.close()
-
-        listener = Listener(name, host, bound, close)
-        self._listeners.append(listener)
-        return listener
-
     def add_tcp_listener(self, name: str, handler: StreamHandler, host: str, port: int = 0) -> Listener:
         """
         Serve plain TCP on the proxy's loop, for what ASGI cannot carry.
@@ -387,43 +288,3 @@ class ProxyCore:
         listener = Listener(name, host, server.sockets[0].getsockname()[1], close)
         self._listeners.append(listener)
         return listener
-
-
-class _ServerLoggingConfig(uvicorn.Config):
-    """
-    A uvicorn configuration that leaves the process's logging exactly as the server set it up.
-
-    ``uvicorn.Config`` configures logging process-wide when it is built: it runs
-    ``dictConfig`` with its default ``log_config``, sets the uvicorn loggers'
-    levels for a ``log_level``, and with ``access_log=False`` empties
-    ``uvicorn.access``'s handlers and stops its propagation. Inside the EaaS
-    server any of these would undo the server's own access log and its
-    credential redaction. Whether a connection writes access lines is decided
-    per connection by ``uvicorn.access`` having handlers, so nothing is lost by
-    configuring nothing here.
-    """
-
-    def configure_logging(self) -> None:
-        """Configure nothing: logging belongs to the server."""
-
-
-class _ReadyServer(uvicorn.Server):
-    """A uvicorn server that says when it has started accepting, instead of being polled for it."""
-
-    def __init__(self, config: uvicorn.Config) -> None:
-        """
-        Args:
-            config: The server's configuration.
-        """
-        super().__init__(config)
-        self.ready = asyncio.Event()
-
-    async def startup(self, sockets: Optional[List[socket.socket]] = None) -> None:
-        """
-        Start as uvicorn does, then signal that the listener accepts.
-
-        Args:
-            sockets: The pre-bound sockets to serve.
-        """
-        await super().startup(sockets=sockets)
-        self.ready.set()

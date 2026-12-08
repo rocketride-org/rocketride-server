@@ -36,9 +36,11 @@ def _registered():
     """The engine serves this tree's definition of the node."""
     definition = rocketlib.getServiceDefinition('astra_db')
     assert definition is not None, 'astra_db is not registered with the engine'
-    assert definition.get('credentials') == {'type': 'astra', 'scopes': [{'field': 'collection', 'perCall': True}]}, (
-        'the engine reads another tree'
-    )
+    assert {k: v for k, v in definition.get('credentials').items() if k not in ('label', 'description')} == {
+        'type': 'astra',
+        'properties': ['astra.url', 'astra.applicationToken', 'astra.scopes'],
+        'scopes': [{'field': 'collection', 'perCall': True}],
+    }, 'the engine reads another tree'
 
 
 def _convert(config):

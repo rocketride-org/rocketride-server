@@ -111,6 +111,8 @@ def test_the_embedder_is_given_its_own_client_that_trusts_no_environment_and_no_
     embedding = glb.embedding._model('text-embedding-3-small')['embedding']
 
     ((kwargs, built),) = record.clients
+    # The store every node client is given keeps none: its policy admits no domain
+    assert kwargs.pop('cookies')._policy.allowed_domains() == ()
     assert kwargs == {'trust_env': False}
     assert embedding.http_client is built
     assert embedding.openai_proxy is None

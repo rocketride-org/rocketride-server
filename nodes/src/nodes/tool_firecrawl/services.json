@@ -13,15 +13,27 @@
 	"tile": [],
 	"lanes": {},
 	"properties": ["type"],
+	"propertyDefinitions": {
+		"firecrawl.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		}
+	},
 	//
 	// Optional:
-	//		The connection this node reaches Firecrawl with: a keyring connection
-	//		of the shared "firecrawl" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the node fetches its key when the pipeline starts.
+	//		The fields of this node's Firecrawl connection: its API key. They
+	//		are this node's own fields, defined above; beginGlobal reads them
+	//		with self.server.credentials('firecrawl').
 	//
-	"credentials": { "type": "firecrawl" },
+	"credentials": {
+		"type": "firecrawl",
+		"label": "Firecrawl",
+		"description": "The Firecrawl API, with an API key.",
+		"properties": ["firecrawl.apikey"]
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",

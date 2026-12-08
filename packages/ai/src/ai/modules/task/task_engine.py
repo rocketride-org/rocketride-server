@@ -3308,46 +3308,6 @@ class TaskEngine(DAPBase):
         except TaskError:
             return None
 
-    def binding_control_key(self, correlation_id: Any) -> Optional[str]:
-        """
-        The key of the control a binding of THIS engine works for, safe to ask from another thread (R396).
-
-        ``binding_control``'s answer for the egress proxy, which asks on its
-        own thread for every request with a label (``TaskServer._egress_binding``):
-        the label's control must be the binding's, so node code serving one
-        holder of the engine never spends another holder's credential. It
-        only reads: one lookup in the bindings, or one copy of the holds'
-        keys (a single C-level step the server's loop cannot tear, where
-        iterating the holds could meet a change of their size). It takes no
-        lock and never waits.
-
-        Args:
-            correlation_id: The binding the egress request names (its
-                ``correlationId``); empty for engine-level work.
-
-        Returns:
-            The control's key (its ``=control/<hex>`` id): an open binding's
-            control. Engine-level work, and work naming a binding that is not
-            open here (one that has ended: a client or a connection kept past
-            its request; one never minted here), speaks for the one control
-            holding a private engine. None on a shared engine and on one more
-            than one control holds: there such work speaks for nobody.
-            Reading a binding that is not open as engine-level work is no
-            weaker than reading it as none, which any request may name.
-        """
-        # Step 1: a binding EaaS sent is its control's while it is open
-        if correlation_id and isinstance(correlation_id, str):
-            binding = self._bindings.get(correlation_id)
-            if binding is not None:
-                return binding.control_key
-
-        # Step 2: engine-level work (and work past its binding) speaks for the
-        # one control holding a private engine, and nobody else
-        holders = list(self._holds)
-        if self.shared or len(holders) != 1:
-            return None
-        return holders[0]
-
     def binding_caller(self, correlation_id: Any) -> Optional['AccountInfo']:
         """
         The caller of a binding of THIS engine: the account of the request that opened it (plan 5.7).
@@ -5200,51 +5160,6 @@ class TaskEngine(DAPBase):
         """The registry keys of the controls holding this engine."""
         return frozenset(self._holds)
 
-    def holds_control(self, control_key: str) -> bool:
-        """
-        Whether one control holds this engine, safe to ask from another thread.
-
-        The egress proxy asks on its own thread (``TaskServer._egress_holds``):
-        one key lookup is a single read the server's loop cannot tear, where
-        copying the holds (``holds``) walks a dict the loop may be changing.
-
-        Args:
-            control_key: The control's registry key (its control id).
-
-        Returns:
-            True while the control holds this engine.
-        """
-        return control_key in self._holds
-
-    def add_control_usage(
-        self,
-        control_key: str,
-        timers: Optional[Dict[str, float]] = None,
-        counters: Optional[Dict[str, float]] = None,
-    ) -> bool:
-        """
-        Book usage measured outside the node engine on a control, in this launch's metrics.
-
-        The egress proxy's quantities come here (``TaskServer._egress_book``),
-        on the server's loop, where the metrics' report reads them.
-
-        Args:
-            control_key: The control's registry key (its control id).
-            timers: Milliseconds (or GB-s) per metric name.
-            counters: Counts per metric name.
-
-        Returns:
-            True when booked. False when this launch has no metrics (not started
-            yet, ended, or their start failed) or the metrics dropped it (the
-            control is not registered), so nothing was booked.
-        """
-        metrics = self._task_metrics
-        if metrics is None:
-            return False
-        # A control with no request on this launch yet is booked under its own
-        # attribution (_attribute_control): a listener's own-loop calls (R90)
-        return metrics.add_control_usage(control_key, timers=timers, counters=counters)
-
     @property
     def ages(self) -> bool:
         """
@@ -5364,10 +5279,8 @@ class TaskEngine(DAPBase):
         for correlation_id in [cid for cid, binding in self._bindings.items() if binding.control_key == control_key]:
             self.end_binding(correlation_id)
 
-        # Step 2: a hold that went is what the proxy's cache must not outlive,
-        # and what the metrics forget once everything it used is posted
+        # Step 2: a hold that went is what the metrics forget once everything it used is posted
         if held:
-            self._server.egress_forget_control(control_key)
             if self._task_metrics is not None:
                 self._task_metrics.release_control(control_key)
 

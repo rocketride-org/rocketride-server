@@ -42,6 +42,7 @@ import functools
 import json
 import math
 import re
+import threading
 import time
 
 import jwt
@@ -513,7 +514,9 @@ def shape_failure(result: dict, expected: str) -> dict:
     return failure
 
 
-def _error_message(status: int | None, body: Any, secrets: tuple[str, ...] = ()) -> str:
+def _error_message(
+    status: int | None, body: Any, secrets: tuple[str, ...] = (), redactor: Redactor | None = None
+) -> str:
     """Compose a public message from the parsed error body, never from raw response text.
 
     The secrets are redacted before the cap, so a credential GitHub echoed across the
@@ -525,7 +528,7 @@ def _error_message(status: int | None, body: Any, secrets: tuple[str, ...] = ())
     errors = body.get('errors')
     if isinstance(errors, list) and errors:
         message = f'{message}: ' + '; '.join(_error_detail(error) for error in errors)
-    return redact_result(message, secrets)[:MAX_MESSAGE_LENGTH]
+    return redact_result(message, secrets, redactor)[:MAX_MESSAGE_LENGTH]
 
 
 def _error_detail(error) -> str:
@@ -534,28 +537,147 @@ def _error_detail(error) -> str:
     return detail if isinstance(detail, str) else str(error)
 
 
-@functools.lru_cache(maxsize=32)
 def _secret_pattern(secrets: frozenset[str]) -> re.Pattern[str]:
-    """One compiled alternation of every secret, built once per secret set.
+    """One compiled alternation of every secret.
 
-    Longest first, so a secret that contains another is replaced whole. The set grows
-    over a run (every minted installation token joins it), and a new set compiles once.
+    Longest first, so a secret that contains another is replaced whole.
+
+    Compiling this leaves a copy of the pattern's text -- which for an alternation of
+    secrets is the secrets -- in the regular expression library's own cache, keyed by that
+    text, for as long as that cache keeps it. Nothing a node owns can reach it; the only
+    call that empties it is ``re.purge()``, which would discard every compiled pattern in
+    the engine and is not a node's to make. So this is called only where the saving pays
+    for that: once per secret set of a caller that is scrubbing whole trees. A caller with
+    no store compiles nothing and goes through ``_redact_one_by_one`` instead.
     """
     ordered = sorted(secrets, key=lambda secret: (-len(secret), secret))
     return re.compile('|'.join(re.escape(secret) for secret in ordered))
 
 
-def redact_result(value: Any, secrets: tuple[str, ...]) -> Any:
+class Redactor:
+    """The compiled redaction patterns of ONE caller, built as its secret sets appear.
+
+    A caller's secret set grows over a run (every minted installation token joins it), and
+    compiling an alternation of many secrets is worth doing once per set rather than once
+    per call: a long run holds many tokens and a tree walk holds up to a million strings.
+
+    One of these belongs to one control's IGlobal, which drops it in ``endGlobal``. It is
+    deliberately NOT a module-level cache: a cache in module scope is shared by every
+    caller in the engine process, so two controls' secret sets sit in one place and either
+    one's end empties the other's.
+
+    What this store does and does not hold, exactly, because the difference matters to a
+    reader checking where a secret can be found. The store is this caller's alone: no
+    other caller reads it, and ``endGlobal`` empties it. What it holds is the compiled
+    patterns, keyed by the caller's own secret sets. What it does NOT control is the copy
+    the regular expression library keeps: compiling an alternation of secrets puts that
+    alternation's text into a cache belonging to the process, and emptying this store does
+    not remove it -- see ``_secret_pattern``. So a secret this caller compiled a pattern
+    for is out of this node's reach while that library cache keeps it, bounded by that
+    cache's own size and read by nothing outside the library. Making the stronger claim
+    true needs a multi-pattern matcher of our own, which would compile no secret into any
+    pattern text at all; that belongs in ``ai.common``, not here.
+    """
+
+    #: How many secret sets of one caller are kept; past it the oldest goes.
+    BOUND = 8
+
+    def __init__(self) -> None:
+        self._patterns: dict[frozenset[str], re.Pattern[str]] = {}
+        # One control can have several requests in flight on one IGlobal, and the engine serializes
+        # none of a node's methods: the look-up, the eviction and the insertion are one step, or two
+        # threads evict the same entry and the second raises
+        self._lock = threading.Lock()
+
+    def pattern(self, secrets: frozenset[str]) -> re.Pattern[str]:
+        """The compiled pattern for ``secrets``, compiled on this caller's first use of that set.
+
+        Args:
+            secrets: The secrets to redact, none of them empty.
+
+        Returns:
+            The pattern, the same object for the same set until it is dropped.
+        """
+        with self._lock:
+            found = self._patterns.get(secrets)
+            if found is None:
+                if len(self._patterns) >= self.BOUND:
+                    self._patterns.pop(next(iter(self._patterns)))
+                found = self._patterns[secrets] = _secret_pattern(secrets)
+            return found
+
+    def clear(self) -> None:
+        """Drop this caller's compiled patterns and the secret sets they are keyed by.
+
+        That is the whole of what this store holds. It is not a promise that the secrets
+        are gone from the process: the regular expression library still holds the text of
+        every pattern compiled here, which is those secrets, until its own cache evicts
+        them. See ``_secret_pattern``.
+        """
+        with self._lock:
+            self._patterns.clear()
+
+    def __len__(self) -> int:
+        """How many secret sets this caller is holding a pattern for."""
+        return len(self._patterns)
+
+
+def _redact_one_by_one(value: Any, secrets: frozenset[str]) -> Any:
+    """
+    Replace every secret by hand, longest first, compiling nothing.
+
+    ``re.compile`` keeps what it compiled in a cache belonging to the process, keyed by the
+    pattern's own text -- which, for an alternation of secrets, IS the secrets. A caller that
+    passes no store would otherwise leave them there for the process's life, which no
+    ``clear()`` reaches. Longest first, so a secret that contains another goes whole.
+
+    Args:
+        value: The result, error text or body to scrub.
+        secrets: The secrets, none of them empty.
+
+    Returns:
+        The same shape with every secret replaced.
+    """
+    ordered = sorted(secrets, key=lambda secret: (-len(secret), secret))
+
+    def scrub(item: Any) -> Any:
+        if isinstance(item, str):
+            for secret in ordered:
+                if secret in item:
+                    item = item.replace(secret, '[REDACTED]')
+            return item
+        if isinstance(item, dict):
+            return {scrub(key): scrub(entry) for key, entry in item.items()}
+        if isinstance(item, list):
+            return [scrub(entry) for entry in item]
+        return item
+
+    return scrub(value)
+
+
+def redact_result(value: Any, secrets: tuple[str, ...], redactor: Redactor | None = None) -> Any:
     """Remove configured credentials from public read results, including errors.
 
     Every string, dict key and list item is scanned once by one compiled pattern, so the
     cost per string does not grow with the number of secrets: a tree walk result holds
     up to a million entries, and a long run holds many minted tokens.
+
+    Args:
+        value: The result, error text or body to scrub.
+        secrets: The caller's credentials; empty ones are ignored.
+        redactor: The caller's own pattern store, which keeps the compiled pattern for a
+            secret set it has seen before. WITHOUT one nothing is compiled at all: the
+            secrets are replaced one by one, longest first, because re.compile keeps the
+            pattern it is given -- which here holds the secrets -- in a cache of the
+            process's own that no caller can clear. The one caller that passes no store
+            scrubs a single message (the App JWT's own error path).
     """
     present = frozenset(secret for secret in secrets if secret)
     if not present:
         return value
-    substitute = functools.partial(_secret_pattern(present).sub, '[REDACTED]')
+    if redactor is None:
+        return _redact_one_by_one(value, present)
+    substitute = functools.partial(redactor.pattern(present).sub, '[REDACTED]')
 
     def scrub(item: Any) -> Any:
         if isinstance(item, str):
@@ -656,11 +778,16 @@ class Handed:
     ``get_result`` and ``graphql_result`` redact with ``tokens``. ``IInstance._with_credentials``
     passes one in, so the node and the client read the same list and nothing counts a
     handed-out token twice.
+
+    It also carries the caller's ``redactor``, since this is the object every client
+    function is already given: the compiled patterns then belong to one control and are
+    dropped with it, rather than living in module scope for the process.
     """
 
-    def __init__(self, credential: Credential) -> None:
+    def __init__(self, credential: Credential, redactor: Redactor | None = None) -> None:
         self._credential = credential
         self.tokens: list[str] = []
+        self.redactor = redactor
 
     @classmethod
     def of(cls, credential: Credential | Handed) -> Handed:
@@ -875,15 +1002,17 @@ def _with_retry_after(result: dict, exc: RateLimitExhausted) -> dict:
     return result
 
 
-def _graphql_error(status: int, headers, body: Any, secrets: tuple[str, ...] = ()) -> dict:
+def _graphql_error(
+    status: int, headers, body: Any, secrets: tuple[str, ...] = (), redactor: Redactor | None = None
+) -> dict:
     """Shape a GraphQL failure from its parsed body, never from raw response text."""
     body = body if isinstance(body, dict) else {}
     errors = body.get('errors')
     if isinstance(body.get('message'), str):
-        message = _error_message(status, body, secrets)
+        message = _error_message(status, body, secrets, redactor)
     else:
         details = '; '.join(_error_detail(error) for error in errors) if isinstance(errors, list) else ''
-        message = redact_result(details, secrets)[:MAX_MESSAGE_LENGTH]
+        message = redact_result(details, secrets, redactor)[:MAX_MESSAGE_LENGTH]
         message = message or f'GitHub returned HTTP {status} without a JSON error body.'
     result = failure_result(message, status, headers)
     result['next_page'] = None
@@ -950,9 +1079,11 @@ def request_result(
         # credential the cap cuts leaves no prefix. The rest of the result is redacted
         # once, by the tool wrapper.
         hidden = (*handed.tokens, *secrets)
-        result = failure_result(_error_message(exc.status_code, exc.body, hidden), exc.status_code, exc.headers)
+        result = failure_result(
+            _error_message(exc.status_code, exc.body, hidden, handed.redactor), exc.status_code, exc.headers
+        )
         if isinstance(exc.body, dict) and isinstance(exc.body.get('documentation_url'), str):
-            result['documentation_url'] = redact_result(exc.body['documentation_url'], hidden)
+            result['documentation_url'] = redact_result(exc.body['documentation_url'], hidden, handed.redactor)
         if isinstance(exc, RateLimitExhausted):
             _with_retry_after(result, exc)
     except AuthenticationFailed:
@@ -1010,7 +1141,7 @@ def graphql_result(
             budget=budget,
         )
     except RateLimitExhausted as exc:
-        error = _graphql_error(exc.status_code, exc.headers, exc.body, (*handed.tokens, *secrets))
+        error = _graphql_error(exc.status_code, exc.headers, exc.body, (*handed.tokens, *secrets), handed.redactor)
         result = _with_retry_after(error, exc)
     except AuthenticationFailed:
         result = failure_result(AUTH_FAILURE)
@@ -1018,9 +1149,14 @@ def graphql_result(
         result = failure_result(_graphql_transport_failure(may_write))
     else:
         result = _graphql_answer(
-            resp, content, max_bytes=max_bytes, may_write=may_write, secrets=(*handed.tokens, *secrets)
+            resp,
+            content,
+            max_bytes=max_bytes,
+            may_write=may_write,
+            secrets=(*handed.tokens, *secrets),
+            redactor=handed.redactor,
         )
-    return redact_result(result, (*handed.tokens, *secrets))
+    return redact_result(result, (*handed.tokens, *secrets), handed.redactor)
 
 
 def _graphql_transport_failure(may_write: bool) -> str:
@@ -1029,7 +1165,13 @@ def _graphql_transport_failure(may_write: bool) -> str:
 
 
 def _graphql_answer(
-    resp: requests.Response, content: bytes | None, *, max_bytes: int, may_write: bool, secrets: tuple[str, ...]
+    resp: requests.Response,
+    content: bytes | None,
+    *,
+    max_bytes: int,
+    may_write: bool,
+    secrets: tuple[str, ...],
+    redactor: Redactor | None = None,
 ) -> dict:
     """Shape GitHub's answer to a GraphQL request as a result; ``content`` is ``None`` once it passed the cap."""
     if content is None:
@@ -1042,7 +1184,7 @@ def _graphql_answer(
         return failure_result(over_cap, None, resp.headers)
     body, is_json = _decode_json(content)
     if not resp.ok:
-        result = _graphql_error(resp.status_code, resp.headers, body, secrets)
+        result = _graphql_error(resp.status_code, resp.headers, body, secrets, redactor)
         if may_write and resp.status_code >= 500:
             result['message'] = f'{result["message"].rstrip()} {_GRAPHQL_UNKNOWN_OUTCOME}'
         return result
@@ -1055,7 +1197,7 @@ def _graphql_answer(
     # JSON of the wrong shape: keep the status and counters, and GitHub's message if any.
     result = shape_failure(envelope(resp.status_code, resp.headers, None), 'a JSON object with data or errors')
     if isinstance(body, dict) and isinstance(body.get('message'), str):
-        result['message'] = _error_message(resp.status_code, body, secrets)
+        result['message'] = _error_message(resp.status_code, body, secrets, redactor)
         documentation_url = body.get('documentation_url')
         result['documentation_url'] = documentation_url if isinstance(documentation_url, str) else None
     if may_write:

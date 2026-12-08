@@ -56,7 +56,7 @@ def test_a_released_hold_ends_the_engine_level_door_handles(monkeypatch):
     engine._bindings = {}
     engine._task_metrics = None
     engine.engine_id = 7
-    engine._server = SimpleNamespace(egress_forget_control=lambda key: None)
+    engine._server = SimpleNamespace()
     assert engine.release('=control/bbbb') == 1
     assert ended == []
     assert engine.release('=control/aaaa') == 0

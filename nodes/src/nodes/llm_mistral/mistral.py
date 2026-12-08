@@ -42,7 +42,7 @@ depends(requirements)
 from typing import Any, Dict, Tuple
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
-from ai.common.utils import close_async_client
+from ai.common.utils import close_async_client, no_cookies
 from ai.common.llm_adapter import report_llm_tokens
 from ai.common.validation import validate_prompt
 
@@ -97,8 +97,8 @@ class Chat(ChatBase):
         # environment (the SDK's own would, and it builds its async one even when given a sync one);
         # the SDK leaves a client it was given open, so close() closes both.
         # mistralai 3 is built on httpx2: its clients are httpx2 ones
-        self._http_client = httpx2.Client(follow_redirects=True, trust_env=False)
-        self._http_async_client = httpx2.AsyncClient(follow_redirects=True, trust_env=False)
+        self._http_client = httpx2.Client(follow_redirects=True, trust_env=False, cookies=no_cookies())
+        self._http_async_client = httpx2.AsyncClient(follow_redirects=True, trust_env=False, cookies=no_cookies())
 
         # Initialize the client with error handling
         try:

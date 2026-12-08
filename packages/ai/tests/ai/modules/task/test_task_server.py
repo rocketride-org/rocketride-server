@@ -245,6 +245,37 @@ def test_assign_port_respects_configured_base_port(all_ports_bindable):
     assert ts.assign_port() == 30000
 
 
+def test_assign_port_respects_configured_port_window(all_ports_bindable):
+    """`_config['port_window']` bounds how many ports are handed out from the base."""
+    ts = _make_server(config={'base_port': 30000, 'port_window': 3})
+    assert [ts.assign_port() for _ in range(3)] == [30000, 30001, 30002]
+    with pytest.raises(RuntimeError, match='No available ports in the range 30000-30002'):
+        ts.assign_port()
+
+
+def test_assign_port_default_window_is_10000(monkeypatch):
+    """Without a configured port_window, the window spans 10000 ports."""
+    probed = []
+
+    def _probe(port):
+        probed.append(port)
+        return errno.EADDRINUSE
+
+    _patch_probe(monkeypatch, _probe)
+    ts = _make_server(config={'base_port': 30000})
+    with pytest.raises(RuntimeError, match='No available ports in the range 30000-39999'):
+        ts.assign_port()
+    assert probed[0] == 30000 and probed[-1] == 39999 and len(probed) == 10000
+
+
+def test_assign_port_clamp_message_names_the_configured_window(monkeypatch):
+    """A clamped window is compared against the configured size, not the default."""
+    _patch_probe(monkeypatch, lambda port: errno.EADDRINUSE)
+    ts = _make_server(config={'base_port': 65500, 'port_window': 200})
+    with pytest.raises(RuntimeError, match='The window is 36 ports, not 200'):
+        ts.assign_port()
+
+
 def test_assign_port_returns_next_free_in_range(all_ports_bindable):
     """Allocations skip already-taken ports and return the next free one."""
     ts = _make_server()
