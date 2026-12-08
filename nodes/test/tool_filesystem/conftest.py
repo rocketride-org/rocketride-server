@@ -18,7 +18,16 @@ if _HERE not in sys.path:
 
 
 #: The names the sink harness stands in when they are absent (``test_sink_naming._install_stubs``).
-_HARNESS_NAMES = ('rocketlib', 'ai', 'ai.account', 'ai.account.store', 'ai.common', 'ai.common.utils')
+_HARNESS_NAMES = (
+    'rocketlib',
+    'ai',
+    'ai.account',
+    'ai.account.store',
+    'ai.common',
+    'ai.common.schema',
+    'ai.common.utils',
+    'ai.common.utils.process_hooks',
+)
 
 
 def _alias_modules() -> dict:
@@ -37,10 +46,10 @@ def _put_back_the_node_alias():
 
     The sink harness (``test_sink_naming._install_iinstance_stubs``) stands in a
     package of that name, pointed at the node's folder, and imports the node
-    under it against the engine stubs it adds when absent (``ai``,
-    ``ai.account``, ``ai.account.store``, ``ai.common``, ``ai.common.utils``,
-    ``rocketlib``). Left behind, a later test in the worker would import those
-    stub-built modules instead of its own.
+    under it against the engine stubs it adds when absent (``_HARNESS_NAMES``,
+    every name ``test_sink_naming._install_stubs`` may install). Left behind,
+    a later test in the worker would import those stub-built modules instead
+    of its own.
     """
     before = _alias_modules()
     yield
