@@ -282,3 +282,100 @@ def test_pack_carries_the_template_and_a_gitignored_env_stays_out(tmp_path):
         names = archive.namelist()
     assert 'apps/clock/.env.example' in names
     assert 'apps/clock/.env.local' not in names
+
+
+# The one table of .npmrc contents every copy of the content check is tested against (the TS packer and the
+# server's deploy door too), so the copies cannot drift: quoted keys, Unicode whitespace, array keys, comments,
+# environment references
+_NPMRC_CASES = json.loads(
+    (Path(__file__).resolve().parents[3] / 'testdata' / 'contracts' / 'npmrc_content_cases.json').read_text(
+        encoding='utf-8'
+    )
+)['cases']
+
+# The table's contents that hold a credential, and those that do not
+_NPMRC_WITH_TOKEN = [case['content'] for case in _NPMRC_CASES if case['refused']]
+_NPMRC_WITHOUT_TOKEN = [case['content'] for case in _NPMRC_CASES if not case['refused']]
+
+
+def _npmrc_refusal(path):
+    """The refusal the packer and the server's deploy door both word for a token-bearing .npmrc."""
+    return (
+        f'{path} holds a registry credential (_authToken, _auth or _password): uploads never include one. '
+        'Remove the line, or remove the file or add it to .gitignore. Credentials live in Agent Connections.'
+    )
+
+
+def _write_npmrc(folder, content):
+    """Write an .npmrc into the app folder, byte for byte (no newline translation)."""
+    with open(os.path.join(folder, '.npmrc'), 'wb') as f:
+        f.write(content.encode('utf-8'))
+
+
+def test_the_shared_npmrc_table_is_read():
+    """The table loads, holds both answers, and is not trimmed to nothing."""
+    assert len(_NPMRC_CASES) > 40
+    assert _NPMRC_WITH_TOKEN and _NPMRC_WITHOUT_TOKEN
+
+
+@pytest.mark.parametrize('case', _NPMRC_CASES, ids=lambda case: repr(case['content']))
+def test_npmrc_holds_token_answers_the_shared_table(case):
+    """npmrc_holds_token gives the table's answer for every content, read as npm's ini parser reads it."""
+    assert _app_pack.npmrc_holds_token(case['content'].encode('utf-8')) is case['refused']
+
+
+def test_npmrc_holds_token_reads_a_4_mb_line_of_comment_markers_in_linear_time():
+    """Text behind any number of comment markers is read in one pass: 4 MB lines take well under the bound."""
+    import time
+
+    started = time.perf_counter()
+    assert _app_pack.npmrc_holds_token(b';' * 4_000_000) is False
+    assert _app_pack.npmrc_holds_token(b'x;' * 2_000_000 + b'_authToken=npm_old') is True
+    assert time.perf_counter() - started < 2
+
+
+@pytest.mark.parametrize(
+    ('path', 'expected'),
+    [
+        ('.npmrc', True),
+        ('apps/clock/.NPMRC. ', True),
+        ('NPMRC~1', True),
+        ('npmrc', False),
+        ('.npmrc.bak', False),
+        ('NPMRC~1.TXT', False),
+    ],
+)
+def test_is_npmrc_file_reads_the_name_as_the_env_rule_does(path, expected):
+    """Any case, trailing dots and spaces dropped, and the 8.3 short name."""
+    assert _app_pack.is_npmrc_file(path) is expected
+
+
+@pytest.mark.parametrize('content', _NPMRC_WITH_TOKEN, ids=repr)
+async def test_add_app_refuses_an_npmrc_holding_a_registry_credential(sent, tmp_path, content):
+    """The pack refuses naming the .npmrc, add never runs, and verify reports the same refusal."""
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock'})
+    _write_npmrc(folder, content)
+
+    with pytest.raises(ValueError) as refused:
+        await DeployApi(_FakeClient({})).add_app('apps/clock', workspace_root=str(tmp_path))
+
+    assert str(refused.value) == _npmrc_refusal('apps/clock/.npmrc')
+    assert sent == {}
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    assert report.ok is False
+    assert any(
+        c.id == 'env-files' and not c.ok and c.note == _npmrc_refusal('apps/clock/.npmrc') for c in report.checks
+    )
+
+
+@pytest.mark.parametrize('content', _NPMRC_WITHOUT_TOKEN, ids=repr)
+def test_pack_carries_an_npmrc_without_a_credential(tmp_path, content):
+    """A token-free .npmrc packs like any source file, and verify raises no env-files check."""
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock'})
+    _write_npmrc(folder, content)
+
+    packed = _app_pack.pack_app_source(str(tmp_path), 'apps/clock')
+
+    with zipfile.ZipFile(io.BytesIO(packed.data)) as archive:
+        assert 'apps/clock/.npmrc' in archive.namelist()
+    assert not any(c.id == 'env-files' for c in _app_pack.verify_app_source(str(tmp_path), 'apps/clock').checks)
