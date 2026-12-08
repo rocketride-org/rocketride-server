@@ -4600,6 +4600,31 @@ def test_the_check_inside_the_write_refuses_a_certificate_and_key_that_do_not_lo
     given(row, lambda: pytest.fail('the kept secret was read though this save gives its own'))
 
 
+def test_the_check_inside_the_write_counts_a_kept_secret_of_spaces_alone_as_none(monkeypatch):
+    """A legacy row's kept token of spaces is no token, as the check before the write counts it: one group held."""
+    from types import SimpleNamespace
+
+    from ....egress.types_fixture import BEARER, kind
+
+    schemas = {
+        'scopedone': {
+            **kind(BEARER, names=('url', 'token'), scoped=True, oneOf=[['token'], ['scopes']]),
+            'type': 'scopedone',
+        }
+    }
+    table = CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr('ai.egress.credential_types.load_credential_types', lambda: schemas)
+    monkeypatch.setattr(cmd_credentials, 'credential_types', lambda: table)
+    ctype = table.get('scopedone')
+    row = SimpleNamespace(fields={'url': 'https://scoped.example.com'}, scopes=('logs',), origin='')
+
+    # Saved unchanged: its scopes are its one group, and the kept token of spaces holds nothing
+    cmd_credentials._row_check('scopedone', ctype, None)(row, lambda: {'token': '   '})
+    # A real token beside the scopes is two groups, refused as before
+    with pytest.raises(TaskError):
+        cmd_credentials._row_check('scopedone', ctype, None)(row, lambda: {'token': 'tk-live-1'})
+
+
 @pytest.mark.asyncio
 async def test_a_keyring_that_cannot_take_the_row_check_keeps_the_check_made_before_the_write(keyring, monkeypatch):
     """A keyring of an earlier release (no row_check in its update): the save goes on, held to the first check only."""

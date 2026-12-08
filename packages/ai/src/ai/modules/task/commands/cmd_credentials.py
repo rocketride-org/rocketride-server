@@ -743,7 +743,9 @@ def _row_check(
     def check(after: Any, read_secret: Callable[[], Mapping[str, Any]]) -> None:
         plain = effective_fields(ctype, after)
         held_secret = dict(secrets if secrets is not None else (read_secret() or {}))
-        held = _held_plain(ctype, plain) | held_fields(held_secret)
+        # Held as the check before the write counts it: a kept secret trimmed (a value of spaces alone is none);
+        # the raw values stay for loading the certificate pair
+        held = _held_plain(ctype, plain) | held_fields(trimmed_fields(ctype, held_secret))
         if _scoped(kind) and list(getattr(after, 'scopes', None) or ()):
             held = held | {SCOPES_FIELD}
         _check_auth_fields(kind, plain, held_secret, held)
