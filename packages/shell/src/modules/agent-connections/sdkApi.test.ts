@@ -257,6 +257,27 @@ test('a create names its team and sends its scopes among the fields; update, del
 	assert.equal(unsaved.available, false);
 });
 
+test('a create’s or update’s warnings ride on the connection it answers, read as text only', async () => {
+	const warning = 'The custom endpoint is used and the region "eu" is not: requests go to the custom endpoint. Clear the custom endpoint to use the region.';
+	const { client } = fakeClient({
+		create: async (params) => ({ id: 'k2', scope: params.scope, scopeId: 'u1', scopeName: 'Me', type: params.type, name: params.name, origin: '', status: 'active', warnings: [warning] }),
+		update: async () => ({ ...RECORD, warnings: [warning] }),
+	});
+	const api = sdkAgentConnectionsApi(client);
+	const created = await api.createConnection({ type: 'qdrant', level: { kind: 'user' }, name: 'x', fields: { url: 'u' }, secretFields: { apikey: 'k' } });
+	assert.deepEqual(created.warnings, [warning]);
+	assert.deepEqual((await api.updateConnection('k1', { name: 'y' })).warnings, [warning]);
+
+	// None, an empty list, or anything but text (a malformed answer, hence the cast): no warnings
+	for (const value of [undefined, [], [''], [7], 'one']) {
+		const { client: other } = fakeClient({ update: async () => ({ ...RECORD, warnings: value } as unknown as CredentialRecord) });
+		const plain = await sdkAgentConnectionsApi(other).updateConnection('k1', { name: 'y' });
+		assert.equal('warnings' in plain, false, JSON.stringify(value));
+	}
+	// A listed connection carries none
+	assert.equal('warnings' in (await api.listConnections())[0], false);
+});
+
 test('a refusal is the server’s answer, passed on as an Error with its words', async () => {
 	const { client } = fakeClient({
 		choose: async () => {
