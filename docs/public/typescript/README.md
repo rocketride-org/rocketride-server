@@ -44,6 +44,18 @@ await client.disconnect();
 if your pipeline source is `chat`, use `client.chat()` instead. Don't have a pipeline
 yet? Build one visually with the [RocketRide IDE extension](https://docs.rocketride.ai/quickstart/ide-walkthrough).
 
+**What `send()` returns.** `send()` returns an object. For a pipeline that ends in a Return Text node it looks like this:
+
+```typescript
+{ name: 'input.txt', path: '', result_types: { text: 'text' }, text: ['Hello, pipeline!\n\n'], objectId: '...' }
+```
+
+- The result sits under the name of the lane it came out of (`text`, `answers`, `documents`, and so on) or under a key the response node sets; `result_types` lists those keys.
+- Pass a `mimetype` that matches the data (`'text/plain'` for text; it is the fourth argument): without it the data is sent as `application/octet-stream`, may reach no node, and you get an object with no result key and no error.
+- If a node fails while processing the data, `send()` usually still returns an object, with the failure under an `error` key, so check for it.
+- `send()` throws `PipeException` when the server rejects opening, writing to or closing the pipe, which includes a node failing on a `text/plain` body (the engine holds a body up to 8 MiB and passes it on when the pipe closes; a larger one reaches the nodes as it is written), or, when you pass an `onSSE` callback, when subscribing to its events fails.
+- For a `chat` source, use `client.chat()`, which returns the answer in `answers` unless the response node sets another key.
+
 The SDK ships complete type definitions, runs in Node.js and the browser, includes
 the `rocketride` [CLI](https://docs.rocketride.ai/connect/cli), and covers the full
 engine surface: pipeline execution, streaming data, chat, deployments with cron
@@ -55,12 +67,27 @@ schedules, server-side file storage, and run-log replay.
 stage, test, release and maintain. Its rapidly growing node library includes agents,
 models, vector/graph/SQL databases, OCR, tools, data stores, NER and more. MIT licensed. Self-host on your own infrastructure or deploy to RocketRide Cloud.
 
+Agents decide their steps at runtime: a pipeline's wiring is fixed, but an agent node inside it
+plans, calls tools, reads the results and plans again, checks its own work, and hands tasks to
+other agents. See [Agents and tools](https://docs.rocketride.ai/concepts/agents-tools-skills).
+
+**What to know before you choose RocketRide.**
+
+- **It needs an engine.** Pipelines run in the RocketRide engine, a separate process this SDK talks to. The VS Code extension starts a local one for you, a server runs it with one `docker run` command, or use RocketRide Cloud.
+- **Agents.** `agent_rocketride` plans, calls tools and hands tasks to other agents. It cannot yet resume a run after the engine stops, pause for a person, or keep a conversation without the history you send.
+- **Portable.** A pipeline is plain JSON (a `.pipe` file or an object in your code), MIT licensed, and runs on Cloud or your own engine, except nodes tied to one side (Cloud database nodes run only on RocketRide Cloud; local-file nodes do not run on Cloud, and MCP client nodes there must use `streamable-http` or `sse`, not `stdio`).
+- **Testable and debuggable.** Build pipelines in code and test them; most nodes are Python, flow events show each step of a run that sets `pipelineTraceLevel` to a level other than `'none'`, such as `'summary'`, and the `onSSE` callback shows what nodes send while they work.
+
+The full list, with links, is in the [project README](https://github.com/rocketride-org/rocketride-server#what-you-should-know-before-choosing-rocketride).
+
 ## Configuration
 
 | Variable | Description |
 | --- | --- |
 | `ROCKETRIDE_URI` | Server URI (e.g. `wss://api.rocketride.ai` or `ws://localhost:5565`) |
 | `ROCKETRIDE_APIKEY` | API key for authentication |
+
+The address can start with `https://` or `wss://` (both open a secure WebSocket connection; the client converts it) or with `http://`, `ws://` or a bare `host:port` for a plain `ws://` connection. Use `https://` or `wss://` for Cloud.
 
 All client config options, timeouts, and reconnection behavior:
 [Configuration](https://docs.rocketride.ai/clients/typescript/configuration).
