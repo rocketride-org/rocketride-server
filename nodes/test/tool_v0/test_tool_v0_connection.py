@@ -11,6 +11,7 @@ constructor, a refused fetch fails beginGlobal, endGlobal closes the client,
 and the node imports nothing of ``ai.egress``.
 """
 
+from http.cookiejar import CookieJar
 import importlib.util
 import sys
 from pathlib import Path
@@ -75,7 +76,10 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(node, monkeypa
     iglobal.beginGlobal()
     assert server.fetches == [('v0', ())], 'one fetch, in beginGlobal'
     [client] = _Client.built
-    assert client.kwargs == {
+    kwargs = dict(client.kwargs)
+    # The shared cookie store every node client is given; what it keeps is proved in ai.common.utils
+    assert isinstance(kwargs.pop('cookies'), CookieJar)
+    assert kwargs == {
         'trust_env': False,
         'base_url': 'https://api.v0.dev/v1',
         'headers': {'Authorization': f'Bearer {KEY}'},

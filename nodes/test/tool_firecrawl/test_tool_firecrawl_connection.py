@@ -5,6 +5,7 @@
 
 """The Firecrawl tool fetches its ``firecrawl`` key when the pipeline starts and builds its own client from it."""
 
+from http.cookiejar import CookieJar
 import importlib
 from pathlib import Path
 
@@ -47,7 +48,10 @@ def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_
     iglobal.endGlobal()
 
     assert server.fetches == [('firecrawl', ())]
-    assert client.kwargs == {
+    kwargs = dict(client.kwargs)
+    # The shared cookie store every node client is given; what it keeps is proved in ai.common.utils
+    assert isinstance(kwargs.pop('cookies'), CookieJar)
+    assert kwargs == {
         'trust_env': False,
         'base_url': 'https://api.firecrawl.dev',
         'headers': {'authorization': f'Bearer {KEY}'},

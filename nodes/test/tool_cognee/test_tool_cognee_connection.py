@@ -5,6 +5,7 @@
 
 """The Cognee tool fetches its ``cognee`` connection when the pipeline starts and builds its own client from it."""
 
+from http.cookiejar import CookieJar
 import importlib
 import ssl
 import types
@@ -66,7 +67,10 @@ def test_the_connection_is_fetched_once_reaches_the_client_and_the_client_is_clo
 def test_a_keyless_connection_sends_no_key_and_keeps_the_usual_roots(monkeypatch):
     iglobal = _iglobal(monkeypatch, StandInServer({'cognee': {'url': URL, 'apikey': ''}}))
     iglobal.beginGlobal()
-    assert iglobal.client.kwargs == {'trust_env': False, 'base_url': URL, 'headers': {}, 'verify': True}
+    kwargs = dict(iglobal.client.kwargs)
+    # The shared cookie store every node client is given; what it keeps is proved in ai.common.utils
+    assert isinstance(kwargs.pop('cookies'), CookieJar)
+    assert kwargs == {'trust_env': False, 'base_url': URL, 'headers': {}, 'verify': True}
 
 
 def test_a_refused_fetch_fails_the_start(monkeypatch):
