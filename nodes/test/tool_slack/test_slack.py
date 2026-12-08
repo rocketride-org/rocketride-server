@@ -198,7 +198,8 @@ class _FakeWebhook:
     """Slack's incoming-webhook endpoint: records each request and gives the next answer.
 
     An answer is ``(status, body, headers)`` or an exception to raise in place of
-    one; the last answer is given again once the others are used up.
+    one; the last answer is given again once the others are used up. A ``bytes``
+    body is sent as is, with no content type; a ``str`` body as UTF-8 text.
     """
 
     def __init__(self, *answers):
@@ -211,6 +212,8 @@ class _FakeWebhook:
         if isinstance(answer, BaseException):
             raise answer
         status, body, headers = answer
+        if isinstance(body, bytes):
+            return httpx.Response(status, content=body, headers=headers)
         return httpx.Response(status, text=body, headers=headers)
 
 
@@ -496,6 +499,40 @@ class TestMessagePost:
             client.message_post(text='hi')
         assert str(exc_info.value) == 'Slack webhook error: no_service'
 
+    @pytest.mark.parametrize(
+        'status,code',
+        [
+            (400, 'invalid_payload'),
+            (400, 'no_text'),
+            (404, 'channel_not_found'),
+            (403, 'action_prohibited'),
+            (403, 'posting_to_general_channel_denied'),
+            (410, 'channel_is_archived'),
+        ],
+    )
+    def test_webhook_slack_codes_show_as_before(self, status, code):
+        """Slack's own one-word codes are shown exactly as they always were."""
+        client, _ = _make_webhook_client(_webhook_answer(status_code=status, body=code))
+        with pytest.raises(SlackBadRequestError) as exc_info:
+            client.message_post(text='hi')
+        assert str(exc_info.value) == f'Slack webhook error: {code}'
+
+    @pytest.mark.parametrize('status', [400, 403, 404])
+    def test_webhook_error_page_is_named_by_its_status_only(self, status):
+        """A body that is not one of Slack's codes (an HTML page from anything between) is never shown."""
+        page = '<html><body>' + 'Not Found ' * 500 + f'{TEST_WEBHOOK}</body></html>'
+        client, _ = _make_webhook_client(_webhook_answer(status_code=status, body=page))
+        with pytest.raises(SlackBadRequestError) as exc_info:
+            client.message_post(text='hi')
+        assert str(exc_info.value) == f'Slack webhook error: HTTP {status}'
+
+    def test_webhook_answer_that_is_not_utf8_is_read_and_named_by_its_status(self):
+        """An answer's bytes are decoded with replacement characters, so reading it never raises."""
+        client, _ = _make_webhook_client(_webhook_answer(status_code=400, body=b'\xff\xfe invalid'))
+        with pytest.raises(SlackBadRequestError) as exc_info:
+            client.message_post(text='hi')
+        assert str(exc_info.value) == 'Slack webhook error: HTTP 400'
+
     def test_webhook_error_without_a_body_is_named_by_its_status(self):
         client, _ = _make_webhook_client(_webhook_answer(status_code=400, body=''))
         with pytest.raises(SlackBadRequestError) as exc_info:
@@ -552,15 +589,35 @@ class TestMessagePost:
         assert str(exc_info.value) == f'Slack webhook server error (HTTP {status})'
         assert len(hook.requests) == 1
 
-    def test_webhook_redirect_is_not_followed(self):
-        """A redirect is an error, as in bot mode; the webhook URL's secret path is never sent on to another host."""
+    @pytest.mark.parametrize('status', [301, 302, 303, 307, 308])
+    def test_webhook_redirect_is_not_followed(self, status):
+        """A redirect is an error named by its status alone, as in bot mode; it is never followed.
+
+        The body is code-shaped on purpose: a redirect's body is not shown even when it looks like one of Slack's codes.
+        """
         client, hook = _make_webhook_client(
-            _webhook_answer(status_code=302, body='', headers={'location': 'https://elsewhere.example/hook'})
+            _webhook_answer(
+                status_code=status, body='moved_permanently', headers={'location': 'https://elsewhere.example/hook'}
+            )
         )
         with pytest.raises(SlackBadRequestError) as exc_info:
             client.message_post(text='hi')
-        assert str(exc_info.value) == 'Slack webhook error: HTTP 302'
+        assert str(exc_info.value) == f'Slack webhook error: HTTP {status}'
         assert len(hook.requests) == 1
+
+    def test_webhook_redirect_page_echoing_the_secret_path_is_never_shown(self):
+        """A "moved" page can quote the webhook's path, which is the secret: only the status is named."""
+        secret_path = '/services/T0/B0/SECRET'
+        page = f'<a href="https://hooks.slack.com{secret_path}">moved</a>'
+        client, _ = _make_webhook_client(
+            _webhook_answer(status_code=302, body=page, headers={'location': 'https://elsewhere.example/hook'})
+        )
+        with pytest.raises(SlackBadRequestError) as exc_info:
+            client.message_post(text='hi')
+        message = str(exc_info.value)
+        assert message == 'Slack webhook error: HTTP 302'
+        for part in ('SECRET', 'T0', 'B0', 'services', 'moved', 'href'):
+            assert part not in message
 
     def test_webhook_unexpected_failure_maps_to_server_error(self):
         client, hook = _make_webhook_client(ConnectionError(f'refused for {TEST_WEBHOOK}'))
@@ -593,7 +650,15 @@ class TestMessagePost:
         assert len(hook.requests) == 2
 
     @pytest.mark.parametrize(
-        'error', [httpx.ReadTimeout('timed out'), httpx.ReadError('reset'), httpx.RemoteProtocolError('closed')]
+        'error',
+        [
+            httpx.ReadTimeout('timed out'),
+            httpx.ReadError('reset'),
+            httpx.RemoteProtocolError('closed'),
+            # Part of the post may already be at Slack when the write fails
+            httpx.WriteError('broken pipe'),
+            httpx.WriteTimeout('timed out'),
+        ],
     )
     def test_webhook_post_that_may_have_reached_slack_is_never_sent_again(self, monkeypatch, error):
         """A failure after the post was sent can come after Slack posted it: a resend would post it twice."""

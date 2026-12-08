@@ -96,6 +96,12 @@ _CONNECTION_FIX = 'check the Slack connection chosen for this node in Agent Conn
 # structured answer and is never shown.
 _SLACK_CODE = re.compile(r'[A-Za-z0-9_.:,-]{1,100}')
 
+# The shape of an incoming webhook's error answer: one short snake_case word
+# (``invalid_payload``, ``no_text``, ``posting_to_general_channel_denied``). Any
+# other body (an HTML page, a "moved to" notice that can echo the webhook's
+# secret path) is never shown; the status names the failure instead.
+_WEBHOOK_CODE = re.compile(r'[a-z0-9_]{1,64}')
+
 
 # ---------------------------------------------------------------------------
 # Custom exception hierarchy for circuit breaker compatibility.
@@ -147,6 +153,12 @@ def _slack_code(value: Any) -> str:
     """Return ``value`` when it has the shape of a Slack error code or scope list, else ``''``."""
     text = str(value or '').strip()
     return text if _SLACK_CODE.fullmatch(text) else ''
+
+
+def _webhook_code(body: str) -> str:
+    """Return an incoming webhook's answer when it has the shape of Slack's error code, else ``''``."""
+    text = (body or '').strip()
+    return text if _WEBHOOK_CODE.fullmatch(text) else ''
 
 
 def _parse_retry_after(headers: Any) -> Optional[int]:
@@ -519,7 +531,9 @@ class SlackClient:
         The request is the one slack_sdk's ``WebhookClient.send(text=...)``
         made: a POST of ``{"text": text}`` as JSON to the webhook URL. Slack
         answers a success with 200 and the body ``ok``; anything else is
-        mapped from the status and Slack's one-word body.
+        mapped from the status and Slack's one-word body. A redirect is named
+        by its status alone, and any other body that is not one of Slack's
+        codes is never shown: either can carry the webhook's secret path.
         """
         resp = self._send(
             self._webhook,
@@ -538,10 +552,14 @@ class SlackClient:
             raise SlackRateLimitError(f'Slack rate limit exceeded{suffix}', retry_after=retry_after)
         if status >= 500:
             raise SlackServerError(f'Slack webhook server error (HTTP {status})')
+        if 300 <= status < 400:
+            # Never followed, and never quoted: a "moved" page can echo the URL it was asked for
+            raise SlackBadRequestError(f'Slack webhook error: HTTP {status}')
         if status != 200 or body != 'ok':
-            if body in ('invalid_token', 'forbidden'):
-                raise SlackAuthenticationError(f'Slack webhook rejected the request ({body}) — check the webhook URL')
-            raise SlackBadRequestError(f'Slack webhook error: {body or f"HTTP {status}"}')
+            code = _webhook_code(body)
+            if code in ('invalid_token', 'forbidden'):
+                raise SlackAuthenticationError(f'Slack webhook rejected the request ({code}) — check the webhook URL')
+            raise SlackBadRequestError(f'Slack webhook error: {code or f"HTTP {status}"}')
         return {
             'ok': True,
             'note': (
