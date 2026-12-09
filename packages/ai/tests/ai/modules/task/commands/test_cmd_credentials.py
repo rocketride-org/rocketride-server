@@ -4535,7 +4535,8 @@ async def test_a_server_with_no_egress_proxy_still_deletes_and_updates(keyring, 
 @pytest.mark.asyncio
 async def test_create_and_update_trim_every_text_value_but_a_field_kept_exactly(keyring):
     # Plain and secret alike lose the spaces, tabs, CRs and LFs around them; a multi-line field keeps its own
-    pem = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n'
+    # (a CA field is checked when saved, so it holds a certificate that loads)
+    pem = _pem_root()
     fields = {'url': ' https://q.example.com\n', 'caCertificate': pem, 'scopes': ['docs']}
     body = await _call(_conn(), 'create', **_create_args(fields=fields, secretFields={'apikey': f'\t{APIKEY} \r\n'}))
     [created] = keyring.created
