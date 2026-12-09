@@ -227,6 +227,8 @@ def trigger_webhook(
         'headers': headers,
         'auth': basic_auth,
         'timeout': timeout,
+        # The node's own Verify TLS setting, as call and preflight pass it (their named exceptions in the node
+        # lint); a key of this dict, so that rule does not see it here
         'verify': verify_tls,
     }
     if files:
