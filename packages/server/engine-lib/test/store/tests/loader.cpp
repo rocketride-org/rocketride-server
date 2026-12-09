@@ -480,3 +480,88 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
 
     loader.endLoad();
 }
+
+//-----------------------------------------------------------------------------
+// toDict() ON AN ARRAY GIVES A LIST, AND DOES NOT RAISE
+//
+// The method is named for the common case and was DECLARED py::dict, which
+// made its own return a conversion: toDictRecurse builds the right value, and
+// handing a list back through py::dict ran dict(list) in Python. That raises
+// for a list of objects and turns an empty list into an empty DICT, so
+// toDict() on an array-valued config either threw or silently changed shape.
+//
+// Nothing about the snapshot is involved. This is reachable through any
+// array-valued config on a LIVE view as well, which is what the live half
+// below is for; the snapshot half is here because a handle's config is where
+// a node most often meets it.
+//
+// The published stub has always promised the wider return
+// (rocketlib/__init__.pyi: `Dict[str, Any] | List[Any] | Any`), so this is
+// the declaration catching up with the contract, not a new one.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::ILoader::toDict on an array root gives a list") {
+    engine::python::LockPython lock;
+    auto pipes = engine::python::pyjson::jsonToDict(LOADER_PIPELINE);
+
+    ILoader loader;
+    loader.beginLoad(pipes);
+    REQUIRE(loader.endpoint());
+
+    auto &jobConfig = loader.endpoint()->config.jobConfig;
+    jobConfig["list"][0]["inner"] = "first";
+    jobConfig["nested"]["inner"] = "first";
+    jobConfig["empty"] = json::Value(json::arrayValue);
+
+    py::object handle = py::cast(LoaderHandle{loader.handle()});
+
+    SECTION("a list of objects, which used to raise") {
+        py::object asPython = handle.attr("jobConfig")
+                                  .attr("__getitem__")("list")
+                                  .attr("toDict")();
+        REQUIRE(py::isinstance<py::list>(asPython));
+        REQUIRE(py::len(asPython) == 1);
+
+        // And the objects inside it came through as dicts
+        py::object first = py::cast<py::list>(asPython)[0];
+        REQUIRE(py::isinstance<py::dict>(first));
+        REQUIRE(py::cast<std::string>(
+                    py::str(first.attr("__getitem__")("inner")))
+                == "first");
+    }
+
+    SECTION("an EMPTY list, which used to come back as an empty dict") {
+        // The quiet half, and the one a caller would never notice: no
+        // exception, just the wrong type. Asserted as a list AND as not a
+        // dict, because an empty dict and an empty list are both falsy and
+        // both have length nothing - a case that only checked emptiness
+        // would have passed before the fix
+        py::object asPython = handle.attr("jobConfig")
+                                  .attr("__getitem__")("empty")
+                                  .attr("toDict")();
+        REQUIRE(py::isinstance<py::list>(asPython));
+        REQUIRE_FALSE(py::isinstance<py::dict>(asPython));
+        REQUIRE(py::len(asPython) == 0);
+    }
+
+    SECTION("an object root still gives a dict, and a scalar its own value") {
+        py::object asDict = handle.attr("jobConfig").attr("toDict")();
+        REQUIRE(py::isinstance<py::dict>(asDict));
+        REQUIRE_FALSE(py::cast<py::dict>(asDict).empty());
+
+        py::object asScalar = handle.attr("jobConfig")
+                                  .attr("__getitem__")("nested")
+                                  .attr("__getitem__")("inner")
+                                  .attr("toDict")();
+        REQUIRE(py::cast<std::string>(py::str(asScalar)) == "first");
+    }
+
+    SECTION("a LIVE view too: the fault was never the snapshot's") {
+        py::object live = py::cast(engine::python::IJson(&jobConfig))
+                              .attr("__getitem__")("list")
+                              .attr("toDict")();
+        REQUIRE(py::isinstance<py::list>(live));
+        REQUIRE(py::len(live) == 1);
+    }
+
+    loader.endLoad();
+}
