@@ -293,3 +293,84 @@ def test_each_chat_closes_its_async_client_even_when_its_sync_close_fails(module
         assert guarded, (
             f"{module}: close() does not close the async client in a finally after catching the sync close's error"
         )
+
+
+# =============================================================================
+# The operator's outbound proxy and CA reach every SDK's own client
+# =============================================================================
+
+_PROXY = 'http://proxy.corp.example:3128'
+
+
+def _server_setting(monkeypatch, *, proxy: str = '', ca: str = '') -> None:
+    """The server's outbound setting for this test (none when both are empty), where every node imports it from."""
+    from ._real_utils import real_utils
+
+    outbound = real_utils('outbound')
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(proxy=proxy, ca_pem=ca) if (proxy or ca) else None)
+
+
+def _built(monkeypatch, case: _Case) -> Tuple[Any, Any, List[Any]]:
+    """The node begun on its connection: its IGlobal, its chat, and every HTTP client its SDK holds, sync first."""
+    glb = _iglobal(monkeypatch, case.folder, case.logical_type, StandInServer(case.credentials), case.config)
+    glb.beginGlobal()
+    chat = getattr(glb, case.chat)
+    sync_client, async_clients = case.clients(chat)
+    return glb, chat, [sync_client, *async_clients]
+
+
+def _proxied(client: Any) -> bool:
+    """Whether a client sends through a proxy: a mounted proxy transport."""
+    return any(transport is not None for transport in client._mounts.values())
+
+
+def _sending(client: Any) -> Any:
+    """The transport that sends a provider's request: the proxy's mounted one when a proxy is set."""
+    return client._transport_for_url(type(client._base_url)('https://provider.example/v1'))
+
+
+def _shape(client: Any) -> Tuple[Any, Any, Any]:
+    """What the SDK decided for a client besides its trust: its timeout and its sending pool's connection limits."""
+    pool = _sending(client)._pool
+    return client.timeout, pool._max_connections, pool._max_keepalive_connections
+
+
+@pytest.mark.parametrize('case', CASES, ids=[case.folder for case in CASES])
+def test_with_no_outbound_setting_no_sdk_client_sends_through_a_proxy(monkeypatch, case):
+    _server_setting(monkeypatch)
+    glb, _chat, clients = _built(monkeypatch, case)
+    try:
+        assert not any(_proxied(client) for client in clients)
+    finally:
+        glb.endGlobal()
+
+
+@pytest.mark.parametrize('case', CASES, ids=[case.folder for case in CASES])
+def test_with_an_outbound_proxy_and_ca_every_sdk_client_uses_both_and_keeps_its_timeout_and_limits(monkeypatch, case):
+    from ._operator_ca import common_names, private_ca
+
+    # The SDK's own timeout and limits, as the node builds its clients with no setting
+    _server_setting(monkeypatch)
+    glb, _chat, clients = _built(monkeypatch, case)
+    before = [_shape(client) for client in clients]
+    glb.endGlobal()
+
+    _server_setting(monkeypatch, proxy=_PROXY, ca=private_ca('SDK test operator CA'))
+    glb, chat, clients = _built(monkeypatch, case)
+    try:
+        for client in clients:
+            assert _proxied(client), 'the client sends through the operator proxy'
+            # The transport that sends a provider's request (the proxy's) verifies the provider with the CA
+            assert 'SDK test operator CA' in common_names(_sending(client)._pool._ssl_context)
+        assert [_shape(client) for client in clients] == before, 'the same timeout and limits as without a setting'
+        if case.clients is _gemini:
+            # google-genai's async calls go through its aiohttp session when aiohttp is installed: the request
+            # arguments carry the same CA and the proxy as a URL
+            api = chat._client._api_client
+            arguments = getattr(api, '_async_client_session_request_args', None)
+            if arguments is not None:
+                assert 'SDK test operator CA' in common_names(arguments['ssl'])
+                assert arguments['proxy'] == _PROXY
+    finally:
+        glb.endGlobal()

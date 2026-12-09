@@ -78,8 +78,15 @@ class Chat(ChatBase):
         # environment (the SDK's own would, and it builds its async one even when given a sync one);
         # the SDK leaves a client it was given open, so close() closes both.
         # mistralai 3 is built on httpx2: its clients are httpx2 ones
-        self._http_client = httpx2.Client(follow_redirects=True, trust_env=False, cookies=no_cookies())
-        self._http_async_client = httpx2.AsyncClient(follow_redirects=True, trust_env=False, cookies=no_cookies())
+        # deferred: an engine-path import (a test may stand in for ai while the node loads)
+        from ai.common.utils.outbound import httpx_kwargs
+
+        self._http_client = httpx2.Client(
+            follow_redirects=True, **httpx_kwargs(system_default=True, proxy_type=httpx2.Proxy), cookies=no_cookies()
+        )
+        self._http_async_client = httpx2.AsyncClient(
+            follow_redirects=True, **httpx_kwargs(system_default=True, proxy_type=httpx2.Proxy), cookies=no_cookies()
+        )
 
         # The SDK sends its own timeout with each request (300 s unless a call names one)
         try:

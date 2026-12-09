@@ -36,6 +36,7 @@ import contextlib
 import json
 import queue
 import ssl
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -475,3 +476,35 @@ def test_a_long_line_in_small_chunks_is_read_whole_in_linear_time():
     assert read == [line, b'\n', b'tail']
     # Linear work takes well under a second; copying and searching the growing line again per chunk takes many
     assert elapsed < 2.0, f'{elapsed:.1f}s to read an 8 MiB line'
+
+
+def test_the_http_client_takes_the_operators_proxy_and_ca_beside_the_system_store(monkeypatch):
+    import importlib
+
+    from test._operator_ca import common_names, private_ca
+    from test._real_utils import real_utils
+
+    iglobal = importlib.import_module('nodes.tool_mcp_client.IGlobal')
+    outbound = real_utils('outbound')
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+
+    # No setting: no proxy, and the system's store as before
+    monkeypatch.setattr(outbound, '_current', None)
+    http = iglobal._open_http('https://mcp.example.com/mcp', None)
+    try:
+        assert not any(transport is not None for transport in http._mounts.values())
+    finally:
+        http.close()
+
+    monkeypatch.setattr(
+        outbound,
+        '_current',
+        outbound.Outbound(proxy='http://proxy.corp.example:3128', ca_pem=private_ca('MCP test operator CA')),
+    )
+    http = iglobal._open_http('https://mcp.example.com/mcp', None)
+    try:
+        assert any(transport is not None for transport in http._mounts.values())
+        assert 'MCP test operator CA' in common_names(http._transport._pool._ssl_context)
+        assert http.trust_env is False
+    finally:
+        http.close()

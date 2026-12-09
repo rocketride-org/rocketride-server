@@ -26,6 +26,7 @@ from ai.common.utils.outbound import (
     CA_FILE_VARIABLE,
     PROXY_VARIABLE,
     Outbound,
+    aiohttp_kwargs,
     OutboundSettingError,
     from_section,
     httpx_kwargs,
@@ -284,3 +285,72 @@ def test_roots_pem_is_certifis_roots_then_the_operators_then_the_connections():
     # A connection pinned to its own CA: that CA and the operator's, no public root
     assert roots_pem(extra_pem=connection, public=False) == operator.strip() + '\n' + connection + '\n'
     set_current(None)
+
+
+def test_unset_the_new_keywords_change_nothing_a_client_is_given():
+    # An SDK client built on httpx2, with its own system-store default, is given what it was given before
+    set_current(None)
+    assert httpx_kwargs(system_default=True, proxy_type=object) == {'trust_env': False}
+    assert aiohttp_kwargs().keys() == {'ssl'}
+
+
+def test_system_default_builds_a_needed_context_on_the_system_store(ca, monkeypatch):
+    _cert, _key, pem = ca
+    from ai.common.utils import outbound
+
+    asked = []
+    real = outbound.ssl_context
+    monkeypatch.setattr(outbound, 'ssl_context', lambda **kw: asked.append(kw) or real(**kw))
+    set_current(Outbound(ca_pem=pem))
+    assert isinstance(httpx_kwargs(system_default=True)['verify'], ssl.SSLContext)
+    assert isinstance(httpx_kwargs()['verify'], ssl.SSLContext)
+    assert asked == [{'system_store': True, 'extra_pem': ''}, {'system_store': False, 'extra_pem': ''}]
+
+
+def test_an_httpx_fork_gets_its_own_proxy_class_for_an_https_proxy_with_the_operators_ca(ca):
+    _cert, _key, pem = ca
+
+    class ForkProxy:
+        def __init__(self, url, ssl_context=None):
+            self.url, self.ssl_context = url, ssl_context
+
+    set_current(Outbound(proxy='https://proxy.corp.example:8443', proxy_auth='ops:pw', ca_pem=pem))
+    proxy = httpx_kwargs(proxy_type=ForkProxy)['proxy']
+    assert isinstance(proxy, ForkProxy) and isinstance(proxy.ssl_context, ssl.SSLContext)
+    assert proxy.url == 'https://ops:pw@proxy.corp.example:8443'
+
+
+def test_aiohttp_takes_the_same_settings_as_a_context_and_a_proxy_string(ca):
+    _cert, _key, pem = ca
+    import certifi
+
+    usual = len(ssl.create_default_context(cafile=certifi.where()).get_ca_certs())
+    set_current(None)
+    # Unset: certifi's roots, which a node gave aiohttp before, and no proxy
+    unset = aiohttp_kwargs()
+    assert len(unset['ssl'].get_ca_certs()) == usual and 'proxy' not in unset
+    set_current(Outbound(proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem))
+    kwargs = aiohttp_kwargs()
+    assert kwargs['proxy'] == 'http://ops:pw@proxy.corp.example:3128'
+    assert len(kwargs['ssl'].get_ca_certs()) == usual + 1
+
+
+def test_a_system_default_clients_https_proxy_hop_is_checked_on_the_system_store(ca, monkeypatch):
+    _cert, _key, pem = ca
+    from ai.common.utils import outbound
+
+    asked = []
+    real = outbound.ssl_context
+    monkeypatch.setattr(outbound, 'ssl_context', lambda **kw: asked.append(kw) or real(**kw))
+
+    class ForkProxy:
+        def __init__(self, url, ssl_context=None):
+            self.url, self.ssl_context = url, ssl_context
+
+    set_current(Outbound(proxy='https://proxy.corp.example:8443', ca_pem=pem))
+    httpx_kwargs(system_default=True, proxy_type=ForkProxy)
+    # The proxy's context first, then the client's: both on the system store
+    assert [kw['system_store'] for kw in asked] == [True, True]
+    asked.clear()
+    httpx_kwargs()
+    assert [kw['system_store'] for kw in asked] == [False, False]

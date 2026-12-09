@@ -62,6 +62,7 @@ class Chat(ChatBase):
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         # Init the base
         super().__init__(provider, connConfig, bag)
@@ -73,10 +74,10 @@ class Chat(ChatBase):
         try:
             # The chat's own HTTP client, closed by close(): without one LangChain hands every
             # chat on the same URL one shared client.
-            self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
+            self._http_client = DefaultHttpxClient(**httpx_kwargs(), cookies=no_cookies())
             # Its own async client as well, for the SDK's async calls, which reads nothing from the
             # environment either; close() closes both clients
-            self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
+            self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(), cookies=no_cookies())
 
             # Get the llm: one for every call, each request binds its model and max_tokens;
             # a stream asks for its usage, so its tokens are counted

@@ -13,7 +13,6 @@ options are each call's settings (``IInstance._call_options``).
 
 from __future__ import annotations
 
-import ssl
 from typing import Any
 
 import requests
@@ -28,14 +27,34 @@ class _SystemTrustAdapter(HTTPAdapter):
 
     The base URL can name a self-hosted Mem0, often behind a CA its machines
     trust; requests would check it against its bundled roots alone. Every pool
-    gets ``ssl.create_default_context()`` and no CA file is loaded into it, so
-    the system's store decides. Checking stays on.
+    gets the system's store (``ssl_context(system_store=True)``, with the operator's
+    outbound CA beside it) and no CA file is loaded into it. Checking stays on.
     """
 
     def init_poolmanager(self, connections: int, maxsize: int, block: bool = False, **pool_kwargs: Any) -> None:
-        """Build the pool manager on a context of the system's trust store."""
-        pool_kwargs['ssl_context'] = ssl.create_default_context()
+        """Build the pool manager on a context of the system's trust store, with the operator's CA beside it."""
+        # deferred: an engine-path import (a test may stand in for ai while the node loads)
+        from ai.common.utils.outbound import ssl_context
+
+        pool_kwargs['ssl_context'] = ssl_context(system_store=True)
         super().init_poolmanager(connections, maxsize, block, **pool_kwargs)
+
+    def proxy_manager_for(self, proxy: str, **proxy_kwargs: Any) -> Any:
+        """
+        The proxy's pools on the same trust (requests builds them apart from the direct ones).
+
+        The connections through the operator's outbound proxy verify the Mem0 server with the system's
+        store and the operator's CA, as the direct pools do; an https:// proxy's own certificate is
+        checked with the same context.
+        """
+        # deferred: an engine-path import (a test may stand in for ai while the node loads)
+        from ai.common.utils.outbound import ssl_context
+
+        context = ssl_context(system_store=True)
+        proxy_kwargs.setdefault('ssl_context', context)
+        if proxy.lower().startswith('https://'):
+            proxy_kwargs.setdefault('proxy_ssl_context', context)
+        return super().proxy_manager_for(proxy, **proxy_kwargs)
 
     def cert_verify(self, conn: Any, url: str, verify: Any, cert: Any) -> None:
         """Keep requests' checks, but load no CA bundle into the system context."""
@@ -74,8 +93,8 @@ class IGlobal(IGlobalBase):
         # the engine's environment never decides where the key is sent
         # The session may serve several callers: it keeps no cookie, so nothing of one call reaches
         # the next, and nothing a redirect sets reaches the host it redirects to
+        # (no_cookie_session reads nothing from the environment and carries the operator's proxy)
         self.session = no_cookie_session()
-        self.session.trust_env = False
         # A self-hosted Mem0's certificate is checked against the system's trust store
         self.session.mount('https://', _SystemTrustAdapter())
 
