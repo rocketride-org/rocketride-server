@@ -775,7 +775,10 @@ standalone catalog nodes.
      which reads nothing from the environment and already carries the
      operator's proxy and CA, so set nothing on it. For a session another
      library built (google-auth's `AuthorizedSession`), use
-     `outbound_session(session)`. For a single call, use `**requests_kwargs()`.
+     `outbound_session(session)`. A single call goes through one too:
+     `no_cookie_session().get(url, ...)`. A bare `requests.get()` is refused by
+     the lint (`http-client`), and `**requests_kwargs()` on it would carry the
+     operator's proxy and CA but still read the environment.
    - **aiohttp:** `**aiohttp_kwargs()` on each request.
    - **An `ssl.SSLContext`:** `ssl_context(system_store=..., extra_pem=...)`.
    - **Roots as PEM text** (gRPC's `ssl_channel_credentials`, a driver's CA
@@ -826,7 +829,11 @@ standalone catalog nodes.
    environment, and for those the rule has a named exception:
    - a library keyword that only shares the name: python-arango's
      `db(..., verify=)` pings and authenticates;
-   - a node's own documented Verify TLS setting, handed to `requests`.
+   - a node's own documented Verify TLS setting, handed to `requests`. Pass it
+     as `verify=False` only when the setting is off, and otherwise pass
+     nothing (or `verify=None`): `verify=True` on a call replaces the
+     session's bundle, so a server whose certificate chains to the
+     operator's CA would fail to verify.
 
    To add one:
    1. Add an `OutboundException` to `OUTBOUND_EXCEPTIONS` in
