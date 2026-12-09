@@ -133,29 +133,29 @@ def test_two_occurrences_overlapping_at_a_shift_that_is_no_multiple_of_the_perio
     assert credential_scrub.mask(f'x {text} y', [control]) == 'x *** y'
 
 
-def test_a_long_value_that_repeats_itself_costs_no_more_than_a_short_one_in_the_same_line():
+def test_a_value_that_overlaps_itself_all_along_a_line_costs_no_more_than_one_occurrence_of_it():
     """
-    A value of one repeated character in a line of the same character: each occurrence starts one character after the
-    last. Searching again after every match costs the value's length per character of the line, 12x here between a
-    short value and a long one; a scan that only extends the run costs the line's length for either. 4x allows noise.
+    One long value of one repeated character, in two lines of the same length: once, then filler; and a line of the
+    same character, where it occurs at every one of 49153 offsets. Both lines pay the same setup for the value (its
+    period, built once per line it occurs in), so only the scan differs. Searching again after every match costs the
+    value's length at each of those offsets; a scan that only extends the run costs about one pass over the line, as
+    the single occurrence does. 4x allows noise.
     """
-    short_key, long_key = 'control-' + uuid.uuid4().hex, 'control-' + uuid.uuid4().hex
+    key = 'control-' + uuid.uuid4().hex
+    value = 'a' * 16384
     try:
-        credential_scrub.register_values(short_key, ['a' * 1024])
-        credential_scrub.register_values(long_key, ['a' * 16384])
-        lines = ['a' * 65536]
+        credential_scrub.register_values(key, [value])
 
-        def short(line):
-            assert credential_scrub.mask(line, [short_key]) == '***'
+        def once(line):
+            assert credential_scrub.mask(line, [key]) == '***' + 'b' * 49152
 
-        def long(line):
-            assert credential_scrub.mask(line, [long_key]) == '***'
+        def overlapping(line):
+            assert credential_scrub.mask(line, [key]) == '***'
 
-        small, large = _medians((short, lines), (long, lines))
-        assert large < 4 * small, (small, large)
+        single, repeated = _medians((once, [value + 'b' * 49152]), (overlapping, ['a' * 65536]))
+        assert repeated < 4 * single, (single, repeated)
     finally:
-        credential_scrub.release_control(short_key)
-        credential_scrub.release_control(long_key)
+        credential_scrub.release_control(key)
 
 
 def test_a_capped_traces_preview_cut_inside_a_value_has_that_tail_masked(control):
