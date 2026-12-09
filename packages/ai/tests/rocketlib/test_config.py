@@ -647,6 +647,37 @@ class TestSelectorParams:
         with pytest.raises(ConfigError, match='"method" must be one of'):
             view.overlay({'method': 'mad'})
 
+    def test_a_selector_param_reresolves_with_the_root_type_the_engine_wrote(self):
+        # THE SERVER'S OWN SHAPE: it resolves a component's config with the
+        # provider and NO node (ai.common.node_config), and the view keeps the
+        # stored tree as the caller wrote it - the engine-written root "type"
+        # included. A call that moves a selector re-resolves that tree, so the
+        # echo this resolve skipped has to be skipped again; the provider is
+        # what decides that, and a re-resolve without it refused the parameter
+        # as an unknown config key on a node whose own resolution takes the
+        # same config and the same value
+        stored = {**self.STORED, 'type': 'anomaly_detect'}
+        view = resolveConfig(DETECTOR, stored, provider='anomaly_detect').restricted(refuse_params=True)
+        settings = view.overlay({'method': 'iqr'})
+        assert (settings.method, settings.quantiles) == ('iqr', 4)
+
+        # The same through a node's own record, which carries the provider
+        # itself: this path always worked, and is here so a regression in
+        # either one cannot hide behind the other
+        node = NodeInfo(
+            id='d_1', name='d_1', provider='anomaly_detect', physicalType='python', capabilities=0, controlId=''
+        )
+        by_node = resolveConfig(DETECTOR, stored, node=node).restricted(refuse_params=True)
+        assert by_node.overlay({'method': 'iqr'}).method == 'iqr'
+
+        # AND THE ECHO IS STILL THE ONLY THING SKIPPED: a root "type" that is
+        # not the provider is an unknown key on the way back as it is on the
+        # way in, so this is not a hole the fix opened
+        other = resolveConfig(DETECTOR, {**self.STORED, 'type': None}, provider='anomaly_detect')
+        assert other.overlay({'method': 'iqr'}).method == 'iqr'
+        with pytest.raises(ConfigError, match='unknown config key "type"'):
+            resolveConfig(DETECTOR, {**self.STORED, 'type': 'another_node'}, provider='anomaly_detect')
+
     def test_every_problem_is_named(self, view):
         with pytest.raises(ConfigError) as info:
             view.overlay({'metric': 'x', 'nope': 1, 'criticalThreshold': 99})
