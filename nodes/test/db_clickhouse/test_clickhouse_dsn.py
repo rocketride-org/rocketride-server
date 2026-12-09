@@ -28,6 +28,7 @@ through the real resolver, against the engine's schema for the real
 services.json. No ClickHouse server is needed.
 """
 
+import contextlib
 import importlib
 import sys
 import types
@@ -41,22 +42,38 @@ NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'db_clickhous
 _LOGICAL_TYPE = 'db_clickhouse'
 
 
+@contextlib.contextmanager
+def _load_node():
+    """Load db_clickhouse/IGlobal.py as a submodule of a synthetic package, then restore sys.modules exactly.
+
+    Every ``db_clickhouse`` entry (or its absence) is recorded before anything loads. The registered ones
+    are set aside through monkeypatch, so the load builds fresh modules from the node directory and the
+    real objects come back when it ends; a ``db_clickhouse`` module the load added is removed again.
+    Modules the load imports for the first time from outside the node (sqlalchemy, ``ai.common.database``)
+    are real and stay, as after any import: removing them would make the next importer build a second copy.
+
+    Yields:
+        type: the IGlobal class.
+    """
+    package = types.ModuleType('db_clickhouse')
+    package.__path__ = [str(NODE_DIR)]
+    with pytest.MonkeyPatch.context() as mp:
+        before = set(sys.modules)
+        for name in [name for name in before if name == 'db_clickhouse' or name.startswith('db_clickhouse.')]:
+            mp.delitem(sys.modules, name)
+        mp.setitem(sys.modules, 'db_clickhouse', package)
+        try:
+            yield importlib.import_module('db_clickhouse.IGlobal').IGlobal
+        finally:
+            for name in [name for name in sys.modules if name.startswith('db_clickhouse.') and name not in before]:
+                del sys.modules[name]
+
+
 @pytest.fixture(scope='module')
 def IGlobal():
     """Load db_clickhouse/IGlobal.py as a submodule of a synthetic package."""
-    names = ('db_clickhouse', 'db_clickhouse.IGlobal')
-    saved = {name: sys.modules.get(name) for name in names}
-    package = types.ModuleType('db_clickhouse')
-    package.__path__ = [str(NODE_DIR)]
-    sys.modules['db_clickhouse'] = package
-    try:
-        yield importlib.import_module('db_clickhouse.IGlobal').IGlobal
-    finally:
-        for name, module in saved.items():
-            if module is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = module
+    with _load_node() as IGlobal:
+        yield IGlobal
 
 
 @pytest.fixture

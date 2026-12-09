@@ -76,7 +76,7 @@ def make_endpoint(connect_error=None, **overrides):
     instance = IEndpoint.__new__(IEndpoint)
     instance.endpoint = types.SimpleNamespace(parameters=parameters, jobConfig={'type': 'config'})
 
-    def connect():
+    def connect(connection_cache=None):
         if connect_error is not None:
             raise connect_error
 

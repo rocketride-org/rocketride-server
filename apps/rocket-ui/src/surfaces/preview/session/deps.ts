@@ -45,8 +45,8 @@
 
 import { init as initLexer, parse as parseModule } from 'es-module-lexer';
 import type { PackageJsonLike } from 'shared/tools/appdev';
+import { provenAbsent } from 'shared/modules/vfs/staging';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
-import { getWorkspaceVfs } from '../../workspace/vfs/workspace';
 import { cacheGet, cachePut } from './idbCache';
 import { mintBlob, mintShareShim } from './linker';
 
@@ -72,6 +72,12 @@ const BASE_URL = 'https://esm.sh';
 
 /** Bare names the dep graph resolves from the share scope, not the source. */
 const EXTERNAL_SHARES = ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime'];
+
+/**
+ * The longest declared version range resolved, in characters. A range goes into a registry URL, maybe
+ * before the app's code is approved; real ranges (`^1.2.3 || ^2.0.0-beta.1`) are far shorter.
+ */
+const MAX_RANGE_CHARS = 256;
 
 /** Graph ceiling — defense, not policy. */
 const MAX_MODULES_PER_DEP = 200;
@@ -108,46 +114,61 @@ const LOCK_FILE = 'rr-lock.json';
  *
  * @param folder - The app's .appdev folder name.
  * @param view - The workspace view the app lives in.
+ * @returns The map ({} when absent, unreadable or not JSON), and whether the read proved the file absent: a
+ *   not-found answer (provenAbsent). A read that failed for any other reason proves nothing.
  */
-async function readLockMap(folder: string, view: IWorkspaceFileSystem): Promise<Record<string, string>> {
+async function readLockMap(folder: string, view: IWorkspaceFileSystem): Promise<{ map: Record<string, string>; absent: boolean }> {
+	let text: string;
 	try {
-		return JSON.parse(String(await view.read(`apps/${folder}/${LOCK_FILE}`))) as Record<string, string>;
+		text = String(await view.read(lockFilePath(folder)));
+	} catch (err) {
+		return { map: {}, absent: provenAbsent(err) };
+	}
+	try {
+		return { map: JSON.parse(text) as Record<string, string>, absent: false };
 	} catch {
-		return {};
+		return { map: {}, absent: false };
 	}
 }
 
 /**
- * Settles one dependency's exact version into the lock map: the module
- * source resolves the range once, and the answer is persisted. The DECLARED
- * range is stored next to the version (under `<name>#range`) — editing
- * package.json from "^4" to "^5" must re-settle, not keep serving the old
- * lock silently.
+ * The workspace path of an app's lock file.
  *
  * @param folder - The app's .appdev folder name.
+ */
+export function lockFilePath(folder: string): string {
+	return `apps/${folder}/${LOCK_FILE}`;
+}
+
+/**
+ * Settles one dependency's exact version into the lock map: the module
+ * source resolves the range once. The DECLARED range is stored next to the
+ * version (under `<name>#range`) — editing package.json from "^4" to "^5"
+ * must re-settle, not keep serving the old lock silently. Nothing is
+ * written: the caller persists the map (resolveDependencies' lockText).
+ *
  * @param name - Package name.
  * @param range - The declared range.
- * @param lock - The current lock map (mutated + persisted on change).
- * @param view - The workspace view the lock map is persisted to.
- * @returns The exact version.
+ * @param lock - The current lock map (mutated when a version is settled).
+ * @param signal - Aborts the registry request.
+ * @returns The exact version, and whether the map changed.
  */
-async function settleVersion(folder: string, name: string, range: string, lock: Record<string, string>, view: IWorkspaceFileSystem): Promise<string> {
+async function settleVersion(name: string, range: string, lock: Record<string, string>, signal?: AbortSignal): Promise<{ version: string; changed: boolean }> {
 	const existing = lock[name];
 	const rangeKey = `${name}#range`;
 	if (existing && lock[rangeKey] === (range || 'latest')) {
 		// step: only an exact version goes into a URL; anything else is ignored and the range resolves again
-		if (isExactVersion(existing)) return existing;
+		if (isExactVersion(existing)) return { version: existing, changed: false };
 		console.log(`[deps] ${LOCK_FILE} holds ${JSON.stringify(existing)} for ${name}, which is not an exact version; resolving ${range || 'latest'} again`);
 	}
-	const response = await fetch(`${BASE_URL}/${name}@${encodeURIComponent(range || 'latest')}/package.json`);
+	const response = await fetch(`${BASE_URL}/${name}@${encodeURIComponent(range || 'latest')}/package.json`, { signal });
 	if (!response.ok) throw new Error(`Cannot resolve ${name}@${range || 'latest'}: registry answered ${response.status}.`);
 	const pkg = (await response.json()) as { version?: unknown };
 	if (!pkg.version) throw new Error(`Cannot resolve ${name}@${range || 'latest'}: no version in its package.json.`);
 	if (!isExactVersion(pkg.version)) throw new Error(`Cannot resolve ${name}@${range || 'latest'}: the registry answered ${JSON.stringify(pkg.version)}, which is not an exact version.`);
 	lock[name] = pkg.version;
 	lock[rangeKey] = range || 'latest';
-	await view.write(`apps/${folder}/${LOCK_FILE}`, `${JSON.stringify(lock, null, '\t')}\n`);
-	return pkg.version;
+	return { version: pkg.version, changed: true };
 }
 
 // =============================================================================
@@ -224,44 +245,80 @@ async function linkDependencyGraph(entryUrl: string, shims: Map<string, string>)
 // PREPARE
 // =============================================================================
 
+/** What resolving an app's declared dependencies found: nothing written, nothing linked. */
+export interface DependencyResolution {
+	/** The module-source entry URL of each dependency that resolved, by package name. */
+	readonly entries: ReadonlyMap<string, string>;
+	/** Problems collected while resolving (invalid names, registry failures). */
+	readonly problems: readonly string[];
+	/** The lock file's new text when a version was settled; null when the lock map already held every version. */
+	readonly lockText: string | null;
+	/**
+	 * Whether the resolve proved the lock file absent: its read answered not found. False when the file was read,
+	 * when the read failed for any other reason, or when no dependency needed it.
+	 */
+	readonly lockAbsent: boolean;
+}
+
 /**
- * Prepares the app's declared dependencies for a link pass: settles
- * versions into the lock map and links every dependency's module graph.
- * Failures per dependency degrade to problems — the rest of the loop keeps
- * working.
+ * Resolves the app's declared dependencies to exact versions: reads the lock map and asks the module
+ * source's registry for any range it does not hold. It reads registry metadata only, writes nothing and
+ * runs no code, so it may run before the app's code is approved; the caller writes lockText. Failures
+ * per dependency degrade to problems.
  *
  * @param folder - The app's .appdev folder name.
- * @param appId - The app id (shim registry key).
  * @param pkg - The parsed package.json.
- * @param scope - The preview realm's share scope (for the external shims).
- * @param view - The workspace view the lock map is read from and settled into (default: the current one; a dev session passes its own, so a fetch that ends after a team switch locks the app in its own team).
- * @returns The dependency set for the linker.
+ * @param view - The workspace view the lock map is read from.
+ * @param signal - Aborts the registry requests; an aborted resolve rejects with the signal's reason, never
+ *   with what it resolved before.
+ * @returns What was resolved, and the lock file's new text.
  */
-export async function prepareDependencies(folder: string, appId: string, pkg: PackageJsonLike, scope: Record<string, unknown>, view: IWorkspaceFileSystem = getWorkspaceVfs()): Promise<DependencySet> {
+export async function resolveDependencies(folder: string, pkg: PackageJsonLike, view: IWorkspaceFileSystem, signal?: AbortSignal): Promise<DependencyResolution> {
 	const problems: string[] = [];
 	const entries = new Map<string, string>();
 
 	// step: platform packages never resolve from the registry
 	const declared = Object.entries((pkg.dependencies as Record<string, string> | undefined) ?? {}).filter(([name]) => !['react', 'react-dom', 'shell', 'rocketride'].includes(name));
-	if (declared.length === 0) {
-		return { resolve: () => null, problems, entries };
-	}
+	if (declared.length === 0) return { entries, problems, lockText: null, lockAbsent: false };
 
-	const lock = await readLockMap(folder, view);
+	const { map: lock, absent: lockAbsent } = await readLockMap(folder, view);
+	let changed = false;
 	for (const [name, range] of declared) {
 		// step: the name goes into a URL, so only a valid npm package name is resolved
 		if (!isValidPackageName(name)) {
 			problems.push(`${name}: not a valid npm package name, so it is not resolved.`);
 			continue;
 		}
+		// step: so does the range, which may reach the registry before the app's code is approved: a bounded one only
+		const declaredRange = typeof range === 'string' ? range : '';
+		if (declaredRange.length > MAX_RANGE_CHARS) {
+			problems.push(`${name}: its version range is longer than ${MAX_RANGE_CHARS} characters, so it is not resolved. Declare a shorter range in package.json.`);
+			continue;
+		}
 		try {
-			const version = await settleVersion(folder, name, typeof range === 'string' ? range : '', lock, view);
-			entries.set(name, `${BASE_URL}/${name}@${version}?external=react,react-dom`);
+			const settled = await settleVersion(name, declaredRange, lock, signal);
+			changed ||= settled.changed;
+			entries.set(name, `${BASE_URL}/${name}@${settled.version}?external=react,react-dom`);
 		} catch (err) {
+			// step: an aborted resolve is no answer at all, not a problem of the dependency
+			signal?.throwIfAborted();
 			problems.push(`${name}: ${err instanceof Error ? err.message : String(err)}`);
 		}
 	}
-	return linkEntries(entries, appId, scope, problems);
+	signal?.throwIfAborted();
+	return { entries, problems, lockText: changed ? `${JSON.stringify(lock, null, '\t')}\n` : null, lockAbsent };
+}
+
+/**
+ * Links what resolveDependencies resolved: every dependency's module graph, fetched and rewritten.
+ *
+ * @param resolution - What was resolved.
+ * @param appId - The app id (shim registry key).
+ * @param scope - The preview realm's share scope (for the external shims).
+ * @returns The dependency set for the linker.
+ */
+export async function linkResolvedDependencies(resolution: DependencyResolution, appId: string, scope: Record<string, unknown>): Promise<DependencySet> {
+	return linkEntries(new Map(resolution.entries), appId, scope, [...resolution.problems]);
 }
 
 /**

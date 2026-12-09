@@ -213,3 +213,27 @@ def test_a_failed_objects_whole_frame_is_not_encoded(monkeypatch, warned):
     inst.close()
     assert (encoded, videos) == ([], [])
     assert len(warned) == 1 and 'its object failed' in warned[0]
+
+
+def test_a_failed_encode_fails_the_flush(monkeypatch):
+    """An encode that gives no video raises, so the object fails instead of ending with no video and no error."""
+    inst, encoded, videos = _composer(monkeypatch)
+    monkeypatch.setattr(inst, '_encode_video', lambda frames: encoded.append(list(frames)))
+
+    # The frames were taken by the encode; nothing was written
+    _frame(inst, b'a')
+    with pytest.raises(RuntimeError, match=r"encoding 1 frame\(s\) into 'clip.mp4' gave no video"):
+        inst.flush()
+    assert (encoded, videos) == ([[b'a']], [])
+
+
+def test_a_failed_encode_raises_its_cause(monkeypatch):
+    """The real encode refuses an out-of-range CRF before running ffmpeg; the flush error names it."""
+    inst, _, videos = _composer(monkeypatch)
+    monkeypatch.delattr(inst, '_encode_video')
+    inst._codec, inst._crf, inst._fps = 'libx264', 99, 1.0
+
+    _frame(inst, b'a')
+    with pytest.raises(RuntimeError, match=r'crf 99 is out of range \[0, 51\]'):
+        inst.flush()
+    assert videos == []

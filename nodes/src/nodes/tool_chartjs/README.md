@@ -20,13 +20,13 @@ The node uses the first controller registered under the `llm` role. If no LLM is
 
 ## As a tool
 
-The server name defaults to `chartjs`, registering `chartjs.generate_chart`.
+The node registers one function, `generate_chart`. Pipeline agents call it as `<node id>.generate_chart`, where the node id is this node's id in the pipeline (for example `tool_chartjs_1.generate_chart` for a node with id `tool_chartjs_1`).
 
 | Function | Description |
 |---|---|
-| `chartjs.generate_chart` | Generates a static Chart.js JSON configuration from structured data and returns it as a `chartjs` fenced block. |
+| `generate_chart` | Generates a static Chart.js JSON configuration from structured data and returns it as a `chartjs` fenced block. |
 
-### `chartjs.generate_chart`
+### `generate_chart`
 
 `data` is required and must be a non-empty object or array. Optional `chart_type` is one of `bar`, `line`, `pie`, `doughnut`, `radar`, `polarArea`, `scatter`, or `bubble`; `title` and `description` must be strings when supplied. The tool returns a string that must be placed verbatim in the answer—do not wrap it in another code fence. Invalid input, a missing LLM, an empty model response, or model output that is not JSON raises an error.
 
@@ -36,7 +36,7 @@ The only setting is the hidden server name. Most pipelines should retain the def
 
 ### Server name
 
-The server name determines the advertised namespace and defaults to `chartjs`. Change it only when multiple Chart.js nodes are attached to the same agent and their function names must be distinct; use the corresponding prefix when calling the tool.
+The server name defaults to `chartjs`. It does not change the function's name: several Chart.js nodes attached to one agent are told apart by node id, so their functions never collide.
 
 ## Notes
 

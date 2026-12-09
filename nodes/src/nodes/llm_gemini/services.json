@@ -47,15 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to Gemini models for advanced natural language ",
-		"processing. It supports tasks such as text generation, summarization, question ",
-		"answering, and chat-based interactions. With access to state-of-the-art language ",
-		"models like Gemini-3.1-pro with 1M token context window, this component enables ",
-		"high-quality, context-aware responses and creative text generation. Configurable ",
-		"with API keys and deployment options, it allows seamless integration into AI-driven ",
-		"workflows with scalable performance."
-	],
+	"description": ["A component that connects to Gemini models for advanced natural language ", "processing. It supports tasks such as text generation, summarization, question ", "answering, and chat-based interactions. With access to state-of-the-art language ", "models like Gemini-3.1-pro with 1M token context window, this component enables ", "high-quality, context-aware responses and creative text generation. Configurable ", "with API keys and deployment options, it allows seamless integration into AI-driven ", "workflows with scalable performance."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -85,6 +77,12 @@
 	//		The "custom" branch takes a model id the catalog does not list.
 	//
 	"propertyDefinitions": {
+		"llm_gemini.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"llm_gemini.customModel": {
 			"param": true,
 			"tool": false,
@@ -303,13 +301,17 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Gemini with: a keyring connection
-	//		of the shared "gemini" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its key into each request.
+	//		The field of this node's Gemini connection: its API key, the node's
+	//		own field defined above on the shared LLM API key definition. The
+	//		node reads it with self.server.credentials('gemini') when the
+	//		pipeline starts.
 	//
-	"credentials": { "type": "gemini" },
+	"credentials": {
+		"type": "gemini",
+		"label": "Google Gemini",
+		"description": "The Gemini API, with an API key.",
+		"properties": ["llm_gemini.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
@@ -650,13 +652,7 @@
 				"migration": "OpenRouter batch routing alias — the Gemini API serves no model with this ID. Please use 'models/gemini-3-flash-preview' instead."
 			}
 		},
-		"dropped": [
-			"apikey",
-			"deprecated",
-			"migration",
-			"modelSource",
-			"outputTokens"
-		],
+		"dropped": ["apikey", "deprecated", "migration", "modelSource", "outputTokens"],
 		"renamed": {
 			"custom.model": "customModel"
 		}

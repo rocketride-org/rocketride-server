@@ -33,9 +33,6 @@ with patch.dict(
         'ai.common.schema': MagicMock(),
         'ai.common.store': MagicMock(DocumentStoreBase=_FakeDocumentStoreBase),
         'ai.common.config': MagicMock(),
-        'ai.egress': MagicMock(),
-        'ai.egress.client': MagicMock(),
-        'ai.egress.grpc_sdk': MagicMock(),
     },
 ):
     from milvus import Store

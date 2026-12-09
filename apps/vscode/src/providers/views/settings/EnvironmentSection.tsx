@@ -23,7 +23,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ConnectionManager, EnvironmentView } from 'shell';
 import type { EnvironmentSlotConfig, EnvironmentScope } from 'shell';
 import type { EnvSlotState } from 'shared/ops/hostOps';
-import { savedEnv } from 'shell/src/modules/account/components/envChanges';
+import { savedEnv } from 'shell';
 
 /** The env ops' connection dimension for a slot. */
 const connectionOf = (slot: string): 'dev' | 'deploy' => (slot === 'deployment' ? 'deploy' : 'dev');

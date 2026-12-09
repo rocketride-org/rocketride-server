@@ -92,7 +92,7 @@ _SLOT_TTL = 330
 
 
 class RateLimits(NamedTuple):
-    """One call's limits."""
+    """The control's limits, which every call of it is counted against."""
 
     per_second: int
     per_minute: int

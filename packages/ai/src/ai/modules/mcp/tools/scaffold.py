@@ -21,6 +21,7 @@ The package contract: the engine imports ``<path>.IGlobal`` and
 ``<path>.IInstance`` as submodules, so ``__init__.py`` is empty.
 """
 
+import json
 import keyword
 import re
 from typing import Any, Dict
@@ -43,18 +44,20 @@ _LANE_HANDLERS = {
 
 _NAME_RE = re.compile(r'^[a-z][a-z0-9_]*$')
 
+# Every templated value is a JSON literal (json.dumps), so a quote, a brace or a backslash in it stays inside its
+# string and can never change the document's structure.
 _SERVICES_JSON = """{{
-\t"title": "{title}",
-\t"protocol": "{name}://",
-\t"classType": ["{class_type}"],
+\t"title": {title},
+\t"protocol": {protocol},
+\t"classType": [{class_type}],
 \t"capabilities": [],
 \t"register": "filter",
 \t"node": "python",
-\t"path": "nodes.{name}",
+\t"path": {path},
 \t"description": ["TODO: describe what this node does."],
 \t"documentation": "https://docs.rocketride.ai",
 \t"lanes": {{
-\t\t"{lane_in}": ["{lane_out}"]
+\t\t{lane_in}: [{lane_out}]
 \t}},
 \t"propertyDefinitions": {{}},
 \t"properties": []
@@ -177,18 +180,25 @@ async def _scaffold_node(client, tasks, args: Dict[str, Any]) -> dict:
         return err
 
     # Validate against the live catalog so the allowed sets follow the engine
-    # rather than a list here that drifts as nodes are added.
+    # rather than a list here that drifts as nodes are added. An empty catalog
+    # (an engine that has loaded no node yet) checks nothing, so the node is
+    # refused rather than written with values nothing has checked.
     catalog = (services or {}).get('services') or {}
     known_types = _class_types(catalog)
-    if known_types and class_type not in known_types:
+    known_lanes = _lane_names(catalog)
+    if not known_types or not known_lanes:
+        return _bad(
+            'the engine reported no components, so class_type and the lanes cannot be checked',
+            'try again once the engine has loaded its nodes (list_components shows them)',
+        )
+    if class_type not in known_types:
         return _bad(
             f'unknown class_type {class_type!r}',
             f'call list_components, or use one in service today: {", ".join(sorted(known_types))}',
         )
 
-    known_lanes = _lane_names(catalog)
     for label, lane in (('lane_in', lane_in), ('lane_out', lane_out)):
-        if known_lanes and lane not in known_lanes:
+        if lane not in known_lanes:
             return _bad(
                 f'unknown {label} {lane!r}',
                 f'lanes in service today: {", ".join(sorted(known_lanes))}',
@@ -200,7 +210,12 @@ async def _scaffold_node(client, tasks, args: Dict[str, Any]) -> dict:
     files = {
         f'nodes/{name}/__init__.py': _INIT_PY.format(name=name),
         f'nodes/{name}/services.json': _SERVICES_JSON.format(
-            title=title, name=name, class_type=class_type, lane_in=lane_in, lane_out=lane_out
+            title=json.dumps(title),
+            protocol=json.dumps(f'{name}://'),
+            class_type=json.dumps(class_type),
+            path=json.dumps(f'nodes.{name}'),
+            lane_in=json.dumps(lane_in),
+            lane_out=json.dumps(lane_out),
         ),
         f'nodes/{name}/IGlobal.py': _IGLOBAL_PY.format(name=name),
         f'nodes/{name}/IInstance.py': _IINSTANCE_PY.format(
