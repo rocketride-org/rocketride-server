@@ -180,9 +180,12 @@ CONST_TRACE_PAYLOAD_CAP = 1_000_000
 # still ships (just under) the full megabyte, clipped rather than shrunk.
 CONST_TRACE_PREVIEW_BYTES = CONST_TRACE_PAYLOAD_CAP - 1_024
 
-# What a holder of a shared engine reads of the engine's end (TaskEngine.holder_exit_text): the engine's own exit
-# text names whatever it did last, which may be another holder's work, so it goes to the ops stream only
-SHARED_EXIT_TEXT = 'The shared engine stopped'
+# What a holder of a shared engine reads of the engine's end (TaskEngine.holder_exit_text), by how it ended: the
+# engine's own exit text names whatever it did last, which may be another holder's work or the internals of a pipe
+# the holder does not own, so it goes to the ops stream only
+SHARED_EXIT_STOPPED = 'The shared engine stopped'
+SHARED_EXIT_CRASHED = 'The shared engine stopped unexpectedly'
+SHARED_EXIT_START_FAILED = 'The shared engine failed to start'
 
 
 def cap_trace_payload(trace: Any) -> Any:
@@ -4951,8 +4954,11 @@ class TaskEngine(DAPBase):
         The engine's exit text as a holder reads it: its run log's end, and a waiting request's error.
 
         A private engine's text is its owner's own. A shared engine's names whatever it did last, which may be
-        another holder's work, so its holders read :data:`SHARED_EXIT_TEXT`; the real text goes to the ops stream
-        only, at the engine's end. A live status update is scrubbed the same way (``TaskControl.project_status``).
+        another holder's work, and a shared engine's holder does not own its pipe even when it is the only one, so
+        its holders read a fixed sentence for how the engine ended, as ``_terminated`` classified it: a requested
+        stop, a crash, a start that never confirmed running (a node that could not load, a start that raised), or
+        any other end. The real text goes to the ops stream only, at the engine's end. A live status update is
+        scrubbed the same way (``TaskControl.project_status``).
 
         Args:
             default: The text when the engine left none (private engines only).
@@ -4960,9 +4966,15 @@ class TaskEngine(DAPBase):
         Returns:
             The text.
         """
-        if self.shared:
-            return SHARED_EXIT_TEXT
-        return self._status.exitMessage or default
+        if not self.shared:
+            return self._status.exitMessage or default
+        if self._stop_reason is not None:
+            return SHARED_EXIT_STOPPED
+        if self._crash:
+            return SHARED_EXIT_CRASHED
+        if self._start_failed or self.state is EngineState.FAILED:
+            return SHARED_EXIT_START_FAILED
+        return SHARED_EXIT_STOPPED
 
     def _project_status(self, key: str, body: Dict[str, Any]) -> Dict[str, Any]:
         """
