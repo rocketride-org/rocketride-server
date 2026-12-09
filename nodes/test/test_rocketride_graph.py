@@ -428,10 +428,15 @@ def test_the_iglobal_holds_only_its_scope_word_and_execute_gate():
     assert set(vars(glb)) - {'config'} == {'scope', 'allow_execute'}
 
 
-@pytest.mark.parametrize('word', ['', '@me', '@team', '@org', '@Development'])
+@pytest.mark.parametrize('word', ['@me', '@team', '@org', '@Development'])
 def test_every_scope_word_is_kept_as_written(word):
-    """The IGlobal keeps the word as configured; '' (an old pipe's, which the pipe conversion rewrites to @org) too."""
+    """The IGlobal keeps the word as configured."""
     assert _global(word).scope == word
+
+
+def test_an_empty_scope_is_kept_as_org_never_the_callers_own():
+    """An empty scope is read as @org, as the setting says: the instances' doors get '@org', not the empty word."""
+    assert _global('').scope == '@org'
 
 
 def test_the_node_reads_no_dsn_no_environment_and_runs_no_age_itself():
