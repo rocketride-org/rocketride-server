@@ -93,6 +93,17 @@ def test_a_node_with_its_own_key_asks_for_no_connection_and_starts_as_before(mon
     g.endGlobal()
 
 
+@pytest.mark.parametrize('stored', [{'apiKeyId': 'kid', 'apiKeySecret': '   '}, {'apiKeyId': ' ', 'apiKeySecret': ' '}])
+def test_a_whitespace_only_key_half_starts_as_it_did_and_each_call_fails_by_name(monkeypatch, stored):
+    """It passed the schema's two required halves before the connection existed: it starts, and each call fails."""
+    asked = _server(monkeypatch, refusal=AssertionError('no connection may be asked for'))
+    g = _run_begin_global({**_PLACE, **stored})
+    assert asked == [] and g.base_url == 'https://app.guild.ai'
+    with pytest.raises(ValueError, match='Guild API key is required'):
+        _gmod.guild_client.call(g.http, g.base_url, 'GET', '/api/sessions/x')
+    g.endGlobal()
+
+
 # ==== The connection mode ===============================================================
 
 
