@@ -81,7 +81,7 @@ TRACKED = {
 #: The session reset the stand-ins' opening messages start with: RESETs, then the tracked settings set back.
 RESET = session_reset(TRACKED.get)
 
-#: After the committed reset and clear (R498: UNLISTEN * takes effect only at a commit), a unit's or a begin's own
+#: After the committed reset and clear (UNLISTEN * takes effect only at a commit), a unit's or a begin's own
 #: transaction: read-write first, then its isolation.
 RW_OPENED = f'{database._PG_RECOMMIT}; {database._PG_READ_WRITE}; {transaction_head()}'
 
@@ -578,7 +578,7 @@ def test_live_the_doors_opening_message_clears_what_an_earlier_client_left(openi
             # UNLISTEN takes effect at its transaction's COMMIT (PostgreSQL has no other form): every opening commits
             # its reset and clear before the node's own transaction begins, so the node's first statement sees no
             # channel an earlier client listened to, and a rollback (a read's, a failed unit's) leaves it ended
-            # (R498; failing first: a unit's and a begin's first statement saw the channel, and their rollback kept it)
+            # (failing first: a unit's and a begin's first statement saw the channel, and their rollback kept it)
             conn.rollback()
             after = _objects_left(cur, name, key, other)
             conn.rollback()

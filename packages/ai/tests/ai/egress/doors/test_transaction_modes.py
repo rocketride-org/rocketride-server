@@ -67,7 +67,7 @@ from ai.egress.doors import database
 from .test_session_clear import RESET, _backend, _Conn
 
 #: The opening of a node transaction with no mode named, on the stand-in connection: the reset and the clear
-#: committed (R498), then the node's transaction, read-write, its isolation, the pins.
+#: committed, then the node's transaction, read-write, its isolation, the pins.
 PLAIN = (
     f'{RESET}; {SESSION_CLEAR}; {database._PG_RECOMMIT}; {database._PG_READ_WRITE}; {transaction_head()}; '
     f'{database._PG_PINNED}'

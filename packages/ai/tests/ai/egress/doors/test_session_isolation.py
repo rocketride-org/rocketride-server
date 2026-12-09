@@ -70,7 +70,7 @@ HEAD = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED, NOT DEFERRABLE'
 
 def test_every_door_opening_states_its_isolation_before_anything_takes_a_snapshot(monkeypatch):
     assert transaction_head() == HEAD
-    # A unit: the reset (headed by the isolation) and the clear committed (R498), then the unit's own transaction:
+    # A unit: the reset (headed by the isolation) and the clear committed, then the unit's own transaction:
     # read-write first, then the isolation, before the pins
     conn = _Conn()
     _backend(conn)._set_pg_bounds(conn, 5)

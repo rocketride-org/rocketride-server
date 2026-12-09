@@ -898,7 +898,7 @@ def test_anything_else_is_not_a_door_failure():
 #: Every setting the door pins comes first (statements.PINNED_SETTINGS), then the time limit.
 BOUNDS_5 = f'{database._PG_PINNED}; SET LOCAL statement_timeout = 5000'
 
-#: After the committed reset and clear (R498), the unit's or the node's own transaction: read-write first, whatever
+#: After the committed reset and clear, the unit's or the node's own transaction: read-write first, whatever
 #: the role's default, then its isolation.
 RW_OPENED = f'{database._PG_RECOMMIT}; SET LOCAL transaction_read_only = off; {transaction_head()}'
 

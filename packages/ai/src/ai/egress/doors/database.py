@@ -105,7 +105,7 @@ execute's unit and the node's begin too, commits the reset and the clear
 first and opens the unit's or the node's own transaction after them
 (``COMMIT; BEGIN`` in the same message, :data:`_PG_RECOMMIT`), still one
 round trip: the node's first statement never sees, in
-``pg_listening_channels()``, a channel an earlier client listened to (R498).
+``pg_listening_channels()``, a channel an earlier client listened to.
 Before a COMMIT the door sends anyway (the node's commit) it is sent again in
 that message; an execute unit whose statement can itself leave such an object
 (:func:`_leaves_session_objects`) sends it once more before its COMMIT, one
@@ -1567,7 +1567,7 @@ def _pg_session_reset(
 #: Between the session reset and clear and the node's own statement (a read's, a unit's, a begun transaction's): the
 #: reset and the clear commit, so a rollback never undoes them (a leaked default isolation, a temporary table or a
 #: LISTEN would be back after every read until a unit committed on that server connection), and ``UNLISTEN *``, which
-#: takes effect only at its transaction's commit, has taken effect before the node's first statement (R498). The
+#: takes effect only at its transaction's commit, has taken effect before the node's first statement. The
 #: node's statement runs in a transaction of its own that begins here. In the one message: no round trip more.
 #: psycopg2 still holds a transaction open, and one is.
 _PG_RECOMMIT = 'COMMIT; BEGIN'
@@ -5250,7 +5250,7 @@ class DatabaseBackend:
         In order: the session reset (:func:`_pg_session_reset`) and
         :data:`SESSION_CLEAR`, committed in the transaction psycopg2's BEGIN
         opened (:data:`_PG_RECOMMIT`), so a rollback never undoes them and
-        ``UNLISTEN *`` has taken effect (R498); then the node's transaction:
+        ``UNLISTEN *`` has taken effect; then the node's transaction:
         ``SET TRANSACTION READ ONLY`` when READ ONLY is named, else read-write
         (:data:`_PG_READ_WRITE`, whatever the role's default); its isolation
         and DEFERRABLE (:func:`transaction_head`: the node's, else READ
@@ -5998,7 +5998,7 @@ class DatabaseBackend:
         (:data:`_PG_RECOMMIT`), so nothing an earlier client of the pooled
         server connection left, a setting or an object, is seen by the node's
         statement, a LISTEN's channel included (``UNLISTEN *`` takes effect
-        only at a commit, R498), and the unit's rollback never undoes them.
+        only at a commit), and the unit's rollback never undoes them.
         Then, in the same message, the unit's own transaction: read-write its
         first statement, so it is set whatever the role's
         default_transaction_read_only, its isolation
