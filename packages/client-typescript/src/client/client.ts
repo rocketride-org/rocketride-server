@@ -1768,6 +1768,9 @@ export class RocketRideClient extends DAPClient {
 	 * `pipeline`, as on {@link use}): the server loads it from the app's
 	 * version exactly as a run does, and checks its connections, and records
 	 * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
+	 * A by-reference validate answers its diagnostics only (no `pipeline`,
+	 * `component` or `converted`): the pipe is the publisher's, not the caller's;
+	 * its text is the app's own file (`pipe`), read from the app's source.
 	 *
 	 * @param options.pipeline - Pipeline configuration to validate (XOR with app)
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
@@ -1924,7 +1927,7 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.useExisting - Attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
 	 * @param options.args - Command line arguments to pass to pipeline
 	 * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
-	 * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set, captures every lane write and invoke call in the response under '_trace'.
+	 * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
 	 * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
 	 *
@@ -1956,7 +1959,7 @@ export class RocketRideClient extends DAPClient {
 			useExisting?: boolean;
 			args?: string[];
 			ttl?: number;
-			/** Pipeline trace level. When set, captures every lane write and invoke call in the response under '_trace'. */
+			/** Pipeline trace level. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field. */
 			pipelineTraceLevel?: PipelineTraceLevel;
 			/** Optional display name for the task (e.g. shown in dashboard). */
 			name?: string;

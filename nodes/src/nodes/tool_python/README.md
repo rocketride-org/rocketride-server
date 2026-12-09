@@ -51,7 +51,7 @@ The node uses RestrictedPython's restricted compiler and safe builtins. A tool c
 |---|---|---|---|
 | `tool_python.allowedModules` | `array` | **Additional Allowed Modules**<br/>Modules the agent is allowed to import, in addition to the built-in defaults (math, json, re, collections, datetime, etc.). |  |
 | `tool_python.moduleName` | `string` | **Module name** | `""` |
-| `tool_python.serverName` | `string` | **Server name**<br/>Namespace prefix for the tool: <serverName>.execute | `"python"` |
+| `tool_python.serverName` | `string` | **Server name**<br/>Not used: agents call the tool as <node id>.execute. | `"python"` |
 | `tool_python.timeout` | `integer` | **Execution timeout (seconds)**<br/>Maximum seconds a script may run before it is killed. Useful for long-running operations like network scans. Default is 20s, max is 1200s. | `20` |
 
 ## Source

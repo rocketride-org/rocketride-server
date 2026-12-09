@@ -34,26 +34,25 @@ from unittest.mock import Mock, patch
 import httpx
 import pytest
 
+from .._real_utils import real_utils
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src' / 'nodes'))
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_HTTP_RETRY_PATH = _REPO_ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'http_retry.py'
 _TOOL_ARGS_PATH = _REPO_ROOT / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'tool_args.py'
 
 _STUB_MODULE_NAMES = ('rocketlib', 'ai', 'ai.common', 'ai.common.utils')
 
 
 def _load_real_post_with_retry():
-    """Load the real ``post_with_retry`` straight from its source file.
+    """Load the real ``post_with_retry`` from its source file, with the modules it imports.
 
-    Independent of the ``ai``/``ai.common`` package stubs below — http_retry.py
-    only imports ``httpx``, ``requests`` and ``tenacity``, all real — so retry/backoff
-    behavior under test is the actual production implementation.
+    Independent of the ``ai``/``ai.common`` package stubs below: http_retry.py imports
+    ``.no_env_http`` beside ``httpx``, ``requests`` and ``tenacity``, so it is loaded in a
+    package of its own (``_real_utils``), and the retry/backoff behavior under test is the
+    actual production implementation.
     """
-    spec = importlib.util.spec_from_file_location('_real_ai_common_utils_http_retry', _HTTP_RETRY_PATH)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.post_with_retry
+    return real_utils('http_retry').post_with_retry
 
 
 def _load_real_optional_str_list():

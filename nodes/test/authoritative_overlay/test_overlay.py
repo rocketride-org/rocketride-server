@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import importlib
-import importlib.util
 import sys
 import types
 from collections.abc import Iterator
@@ -81,12 +80,17 @@ def _redirect_helper():
     real node packages under ``src/nodes`` for any later fresh import, which is what the comment in
     ``nodes/test/conftest.py`` forbids. Loading the one file by location reaches it without
     offering the directory to anything else.
+
+    It is loaded as a member of a private package whose path is ``nodes/test``, not as a lone
+    file: ``_redirect.py`` imports its sibling ``_real_utils`` relatively, which a file with no
+    package cannot do ("attempted relative import with no known parent package").
     """
-    path = Path(__file__).resolve().parents[1] / '_redirect.py'
-    spec = importlib.util.spec_from_file_location('_overlay_test_redirect', path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    package = sys.modules.get('_overlay_test_helpers')
+    if package is None:
+        package = types.ModuleType('_overlay_test_helpers')
+        package.__path__ = [str(Path(__file__).resolve().parents[1])]
+        sys.modules['_overlay_test_helpers'] = package
+    return importlib.import_module('_overlay_test_helpers._redirect')
 
 
 def test_services_description_lists_every_supported_period_selector():

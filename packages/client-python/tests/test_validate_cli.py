@@ -85,6 +85,9 @@ class FakeClient:
         self.results = list(results or [])
         self.connect_error = connect_error
         self.connected = False
+        #: Connection ATTEMPTS, not the final state: run_cli_command disconnects when it finishes,
+        #: so `connected` is False afterwards either way and cannot show that one was opened.
+        self.connect_calls = 0
         self.validate_calls: List[Dict[str, Any]] = []
 
     def is_connected(self) -> bool:
@@ -93,6 +96,7 @@ class FakeClient:
 
     async def connect(self) -> None:
         """Simulate connecting, raising connect_error when configured."""
+        self.connect_calls += 1
         if self.connect_error is not None:
             raise self.connect_error
         self.connected = True
@@ -200,6 +204,39 @@ class TestValidateCli:
         assert not fake.connected
         out = capsys.readouterr().out
         assert 'Invalid JSON' in out
+
+    async def test_a_file_carrying_infinity_is_refused_and_never_reaches_the_server(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """Each non-JSON numeric value is refused per file, before any connection is opened.
+
+        All four spellings are checked: the three named constants reach ``parse_constant`` and
+        ``1e400`` reaches ``parse_float``, so a refusal built from one hook alone takes the other.
+        """
+        # 1e400 belongs in the same list: parse_constant never sees it, so a refusal built only
+        # from the named constants accepted it as `inf` -- measured, not assumed.
+        for spelling in ('Infinity', '-Infinity', 'NaN', '1e400'):
+            bad = tmp_path / f'{spelling.strip("-").lower().replace("+", "")}.pipe'
+            bad.write_text('{"components": [], "timeout": ' + spelling + '}', encoding='utf-8')
+            fake = FakeClient()
+
+            exit_code = await run_cli(monkeypatch, fake, [str(bad)])
+
+            assert exit_code == 2, f'{spelling} was accepted'
+            assert fake.validate_calls == [], f'{spelling} was sent to the server'
+            assert fake.connect_calls == 0, f'{spelling} opened a connection'
+            out = capsys.readouterr().out
+            assert 'Invalid JSON' in out, out
+
+        # The control: ordinary numbers still reach the server
+        good = tmp_path / 'good.pipe'
+        good.write_text(json.dumps({**VALID_PIPELINE, 'timeout': 30}), encoding='utf-8')
+        fake = FakeClient(results=[CLEAN_RESULT])
+
+        assert await run_cli(monkeypatch, fake, [str(good)]) == 0
+        assert len(fake.validate_calls) == 1
+        # ...and the control DID connect, so "no connection" above is a real difference
+        assert fake.connect_calls == 1
 
     async def test_unparseable_file_with_valid_file_exits_1(self, monkeypatch, capsys, tmp_path):
         broken = tmp_path / 'broken.pipe'

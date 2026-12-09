@@ -36,13 +36,13 @@ Validates AQL via:
 from __future__ import annotations
 
 import json
-import ssl
 from typing import Any, Dict, List
 
 import requests
 from requests.adapters import HTTPAdapter
 
 from ai.common.utils import no_cookie_session
+from ai.common.utils.outbound import ssl_context
 
 
 class _SystemTrustAdapter(HTTPAdapter):
@@ -50,13 +50,14 @@ class _SystemTrustAdapter(HTTPAdapter):
 
     The Aparavi server is the customer's own, often behind a CA its machines
     trust; requests would check it against its bundled roots alone. Every pool
-    gets ``ssl.create_default_context()`` and no CA file is loaded into it, so
-    the system's store decides. Checking stays on.
+    gets the system's store (with the operator's outbound CA beside it when the
+    install names one, ai.common.utils.outbound) and no CA file is loaded into
+    it, so those roots decide. Checking stays on.
     """
 
     def init_poolmanager(self, connections: int, maxsize: int, block: bool = False, **pool_kwargs: Any) -> None:
         """Build the pool manager on a context of the system's trust store."""
-        pool_kwargs['ssl_context'] = ssl.create_default_context()
+        pool_kwargs['ssl_context'] = ssl_context(system_store=True)
         super().init_poolmanager(connections, maxsize, block, **pool_kwargs)
 
     def cert_verify(self, conn: Any, url: str, verify: Any, cert: Any) -> None:

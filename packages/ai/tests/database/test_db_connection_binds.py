@@ -34,6 +34,7 @@ a quoted value inside a string literal and ran a second statement, or failed out
 """
 
 import os
+import warnings
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -59,7 +60,14 @@ except ImportError as missing:
         'clickhouse-driver, clickhouse-sqlalchemy), installed from packages/ai/tests/requirements.txt.'
     ) from missing
 
-from ai.common.database.db_connection import _MYSQL_SESSION_QUERY, PipeConnection, _run_statement
+from ai.common.database.db_connection import (
+    _MYSQL_SESSION_QUERY,
+    _MYSQL_UTF8,
+    PipeConnection,
+    _mysql_kept,
+    _run_statement,
+    exec_as_written,
+)
 from ai.common.database.db_instance_base import _isDbFailure
 from ai.common.database.statements import StatementError
 from ai.common.database.statements_mysql_clickhouse import driver_sql, one_wire_statement
@@ -1147,6 +1155,142 @@ def test_mysql_a_driver_error_reading_the_session_on_a_live_connection_keeps_it(
     assert conn.invalidated_by is None and conn.sent == []
 
 
+# ---------------------------------------------------------------------------
+# MySQL: the session read is kept while nothing that could change the session ran
+# ---------------------------------------------------------------------------
+
+
+class _Result:
+    """A PyMySQL result stand-in: PyMySQL makes a new one for every statement sent on the connection."""
+
+
+class _KeptSession:
+    """A PyMySQL stand-in whose every statement, the session read included, makes a new result, as PyMySQL's do.
+
+    ``order`` records the session reads and the statements sent, in order; ``fails`` is raised by the next send.
+    """
+
+    def __init__(self, **kwargs):
+        """A connection with no result yet, on server connection 7."""
+        self.conn, self.cursor = _mysql(**kwargs)
+        self.raw = self.conn.connection.dbapi_connection
+        self.raw._result, self.raw.server_thread_id = None, (7,)
+        self.order = []
+        self.fails = None
+        read, send = self.cursor.execute, self.conn.exec_driver_sql
+
+        def reading(query):
+            """The session read: recorded, and its result made."""
+            self.order.append(('read', query))
+            read(query)
+            self.raw._result = _Result()
+
+        def sending(statement, parameters=None, execution_options=None):
+            """A statement: recorded, and its result made (none for one that fails)."""
+            self.order.append(('sent', statement))
+            if self.fails is not None:
+                self.raw._result = None
+                raise self.fails
+            answer = send(statement, parameters, execution_options)
+            self.raw._result = _Result()
+            return answer
+
+        self.cursor.execute, self.conn.exec_driver_sql = reading, sending
+
+    def reads(self, sql='SELECT $1', params=(1,)):
+        """Whether a bound statement sent now is preceded by the session read."""
+        self.order.clear()
+        _run(self.conn, sql, list(params))
+        return self.order[0] == ('read', _MYSQL_SESSION_QUERY)
+
+
+def test_mysql_a_bound_statement_after_one_that_cannot_change_the_session_sees_its_row_count():
+    # Failing first: the session read ran before every bound statement, so ROW_COUNT() and the warnings a bound
+    # statement read described that read, never the node's statement before it
+    session = _KeptSession()
+    _run(session.conn, 'INSERT INTO t (v) VALUES ($1)', ['a'])
+    _run(session.conn, 'INSERT INTO log (n, tag) VALUES (ROW_COUNT(), $1)', ['b'])
+    _run(session.conn, 'SHOW WARNINGS', None)
+    _run(session.conn, 'SELECT ROW_COUNT(), $1', [7])
+    assert session.order == [
+        ('read', _MYSQL_SESSION_QUERY),
+        ('sent', "INSERT INTO t (v) VALUES ('a')"),
+        ('sent', "INSERT INTO log (n, tag) VALUES (ROW_COUNT(), 'b')"),
+        ('sent', 'SHOW WARNINGS'),
+        ('sent', 'SELECT ROW_COUNT(), 7'),
+    ]
+
+
+@pytest.mark.parametrize(
+    'between',
+    [
+        'SET NAMES utf8mb4',
+        "SET SESSION sql_mode = 'ANSI_QUOTES'",
+        'SET STATEMENT max_statement_time = 1 FOR SELECT 1',
+        'USE other',
+        'CALL p()',
+        'EXECUTE s',
+        'DO 1',
+        'SELECT 1; SELECT 2',
+        # A versioned comment the server runs: its first word outside the comment is the INSERT() function
+        '/*!40101 SET NAMES gbk, @x = */ insert(1, 1, 1, 2)',
+        'SELECT /*+ SET_VAR(sql_mode = ANSI_QUOTES) */ 1',
+    ],
+)
+def test_mysql_a_statement_that_can_change_the_session_has_it_read_again(between):
+    session = _KeptSession()
+    assert session.reads()
+    assert not session.reads()
+    _run(session.conn, between, None)
+    assert session.reads()
+    # The mutation pair: a statement that cannot change it keeps it
+    _run(session.conn, 'SELECT 1', None)
+    assert not session.reads()
+
+
+def test_mysql_the_session_is_read_again_after_another_path_a_reconnect_a_new_charset_or_a_failure():
+    session = _KeptSession()
+    assert session.reads() and not session.reads()
+    # A statement sent by any other path (the read path's own SET, SQLAlchemy's): PyMySQL's result is another one
+    session.raw._result = _Result()
+    assert session.reads()
+    # A reconnect: another server connection
+    session.raw.server_thread_id = (8,)
+    assert session.reads()
+    # Another connection charset (still UTF-8)
+    session.raw.charset = 'utf8mb3'
+    assert session.reads()
+    # A statement that failed
+    session.fails = RuntimeError('Lost connection to MySQL server during query')
+    with pytest.raises(RuntimeError):
+        _run(session.conn, 'SELECT 1', None)
+    session.fails = None
+    assert session.reads()
+    # A refused binding, which sends nothing
+    with pytest.raises(StatementError):
+        _run(session.conn, 'SELECT $2', [1])
+    assert session.reads()
+
+
+def test_mysql_a_session_moved_off_utf8_is_still_refused_with_the_read_kept_before():
+    # The point of the read: a SET NAMES gbk drops what was kept, so the gbk session is read and refused
+    session = _KeptSession()
+    assert session.reads()
+    session.cursor.row = ('gbk', MYSQL_DEFAULT_MODE)
+    _run(session.conn, 'SET NAMES gbk', None)
+    with pytest.raises(StatementError, match='character_set_client'):
+        _run(session.conn, GBK_SQL, [GBK_ATTACK])
+    assert session.order[-1] == ('read', _MYSQL_SESSION_QUERY)
+    # PyMySQL's own NO_BACKSLASH_ESCAPES flag is checked on every statement, kept or read
+    session = _KeptSession()
+    assert session.reads()
+    session.raw.server_status |= 512
+    with pytest.raises(StatementError, match='NO_BACKSLASH_ESCAPES'):
+        _run(session.conn, 'SELECT $1', ['v'])
+    session.raw.server_status &= ~512
+    assert session.reads()
+
+
 def test_mysql_a_session_refusal_leaves_the_connection_in_use():
     """A refusal (the session reads another charset) is no broken connection: it and its transaction stay usable."""
     conn, _cursor = _mysql(client_charset='gbk')
@@ -1164,7 +1308,7 @@ def test_mysql_a_utf8_session_sends_the_value_inside_its_string(client_charset):
 
 
 def test_mysql_the_session_is_read_for_every_bound_statement():
-    """The charset and sql_mode are read once per statement with params, on its own connection; never kept."""
+    """With nothing kept (no PyMySQL result to keep the read by), the session is read for each bound statement."""
     conn, cursor = _mysql()
     _run(conn, 'SELECT $1', ['a'])
     cursor.row = ('gbk', MYSQL_DEFAULT_MODE)
@@ -1177,8 +1321,10 @@ def test_mysql_the_session_is_read_for_every_bound_statement():
 def test_mysql_a_bound_statement_follows_the_session_read_and_an_unbound_one_goes_alone():
     """What reaches the session, in order: a bound statement right after the session read; an unbound one alone.
 
-    So a bound statement cannot see ROW_COUNT() or the warnings of the statement before it (the session read is
-    the statement before it), an unbound one can, and the affected-row count returned is the statement's own.
+    So a bound statement the session read precedes cannot see ROW_COUNT() or the warnings of the statement before
+    it (the session read is the statement before it; the binding keeps the read, so only the first bound statement after
+    one that could change the session is preceded by it), an unbound one can, and the affected-row count returned
+    is the statement's own.
     """
     conn, cursor = _mysql()
     order = []
@@ -1383,7 +1529,8 @@ def live_mysql():
 def test_live_mysql_row_count_reads_as_documented(live_mysql):
     """ROW_COUNT() after a statement, as _mysql_session's docstring and the db_mysql README say it reads.
 
-    Inside a transaction opened with begin, an unbound statement sees the statement before it; a bound one sees the
+    Inside a transaction opened with begin, a statement sees the statement before it, bound or not, as the session
+    read is kept; only the first bound statement after one that could change the session (a SET) sees the
     session read instead (a SELECT, so -1). Outside a transaction each statement is committed on its own, so the
     next call does not see the last one's count. The affected-row count returned is always the statement's own.
     """
@@ -1396,9 +1543,12 @@ def test_live_mysql_row_count_reads_as_documented(live_mysql):
         assert inserted['affected_rows'] == 2
         assert pipe.execute('SELECT ROW_COUNT()', None, 'array', 10)['rows'] == [[2]]
 
-        # A bound statement right after a bound INSERT sees the session read before it, not the INSERT
+        # A bound statement right after a bound INSERT sees the INSERT (failing first: it saw the session read, -1)
         inserted = pipe.execute(f'INSERT INTO {table} (v) VALUES ($1)', ['c'], 'array', 10)
         assert inserted['affected_rows'] == 1
+        assert pipe.execute('SELECT ROW_COUNT(), $1', [7], 'array', 10)['rows'] == [[1, 7]]
+        # The mutation pair: after a SET the session is read again, and the bound statement sees that read
+        pipe.execute('SET NAMES utf8mb4', None, 'array', 10)
         assert pipe.execute('SELECT ROW_COUNT(), $1', [7], 'array', 10)['rows'] == [[-1, 7]]
         pipe.finish(commit=False)
 
@@ -1408,3 +1558,292 @@ def test_live_mysql_row_count_reads_as_documented(live_mysql):
         assert pipe.execute('SELECT ROW_COUNT()', None, 'array', 10)['rows'] != [[2]]
     finally:
         pipe.close()
+
+
+# ---------------------------------------------------------------------------
+# Live MySQL: the kept session read is the session's own after a routine, a trigger or a refused chain
+# ---------------------------------------------------------------------------
+
+#: A value whose quoting depends on the session's sql_mode: a backslash, then a quote. Read back whole only when
+#: PyMySQL quoted it as the server reads it.
+_KEPT_READ_VALUE = "a\\' OR 1=1 #b"
+
+#: The sql_mode changes a routine or a trigger makes: added to the mode, or dropped from it. NO_BACKSLASH_ESCAPES is
+#: mirrored in the server's status flag, ANSI_QUOTES in nothing the client sees, STRICT_TRANS_TABLES in neither and
+#: decides nothing of the binding.
+_KEPT_READ_MODE_CHANGES = [
+    ('add', 'NO_BACKSLASH_ESCAPES'),
+    ('add', 'ANSI_QUOTES'),
+    ('drop', 'STRICT_TRANS_TABLES'),
+    ('drop', 'NO_BACKSLASH_ESCAPES'),
+    ('drop', 'ANSI_QUOTES'),
+]
+
+
+class SessionReadObserved(UserWarning):
+    """What a live kept-read case met on this server (a refusal, or the routine ran): shown in the run's warnings."""
+
+
+@pytest.fixture
+def live_mysql_session():
+    """
+    One connection on ``RR_TEST_MYSQL_DSN``, its PyMySQL connection, and a unique prefix for what the test makes.
+
+    Yields ``(conn, raw, prefix, made)``: the test appends ``(kind, name)`` to ``made`` (``FUNCTION``, ``TABLE``)
+    for each object it creates; each is dropped at the end, on a connection of its own.
+    """
+    dsn = os.environ.get('RR_TEST_MYSQL_DSN')
+    if not dsn:
+        pytest.skip('Set RR_TEST_MYSQL_DSN (mysql+pymysql://...) to run against a live MySQL or MariaDB server')
+    engine = create_engine(dsn, poolclass=NullPool)
+    made = []
+    conn = engine.connect()
+    try:
+        yield conn, conn.connection.dbapi_connection, f'rr_r477_{uuid4().hex[:10]}', made
+    finally:
+        conn.close()
+        with engine.begin() as clean:
+            for kind, name in reversed(made):
+                clean.exec_driver_sql(f'DROP {kind} IF EXISTS {name}')
+        engine.dispose()
+
+
+def _r477_mode_expression(change, mode):
+    """The SQL expression of the session's sql_mode with ``mode`` added or dropped."""
+    if change == 'add':
+        return f"CONCAT_WS(',', NULLIF(@@session.sql_mode, ''), '{mode}')"
+    return f"TRIM(BOTH ',' FROM REPLACE(CONCAT(',', @@session.sql_mode, ','), ',{mode},', ','))"
+
+
+def _r477_side(raw):
+    """The session's sql_mode (as a set), character_set_client and character_set_connection, read on the side."""
+    cursor = raw.cursor()
+    try:
+        cursor.execute('SELECT @@session.sql_mode, @@session.character_set_client, @@session.character_set_connection')
+        mode, client, connection = cursor.fetchone()
+    finally:
+        cursor.close()
+    modes = {part.strip().upper() for part in str(mode).split(',') if part.strip()}
+    return modes, str(client).lower(), str(connection).lower()
+
+
+def _r477_kept_now(conn, raw):
+    """A bound statement, so the session read is kept as of a statement of the node's; asserted kept."""
+    assert _run(conn, 'SELECT $1 AS v', [1])['rows'] == [{'v': 1}]
+    assert _mysql_kept(raw) is not None
+
+
+def _r477_then_bound(conn, raw):
+    """
+    What was kept right now, the next bound statement, and the session read on the side after it.
+
+    Asserts that what was kept (when anything was) is the session's own: its NO_BACKSLASH_ESCAPES and ANSI_QUOTES
+    as the session's sql_mode has them, and a UTF-8 character_set_client and character_set_connection. Asserts that
+    the bound statement either read its value back whole, with the session's sql_mode, or was refused in the
+    binding's words (the session and PyMySQL's flag disagree, or the session is not UTF-8): never a value read
+    otherwise than it was quoted.
+
+    Returns:
+        ``(kept, seen)``: what was kept before the bound statement (None: dropped), and its row or refusal words.
+    """
+    kept = _mysql_kept(raw)
+    try:
+        seen = _run(conn, 'SELECT $1 AS v, @@session.sql_mode AS m', [_KEPT_READ_VALUE])['rows'][0]
+    except StatementError as refused:
+        seen = str(refused)
+    modes, client, connection = _r477_side(raw)
+    if kept is not None:
+        assert kept == ('NO_BACKSLASH_ESCAPES' not in modes, 'ANSI_QUOTES' in modes), (kept, modes)
+        assert client in _MYSQL_UTF8 and connection in _MYSQL_UTF8, (client, connection)
+    if isinstance(seen, dict):
+        assert seen['v'] == _KEPT_READ_VALUE, seen
+        assert {part.strip().upper() for part in str(seen['m']).split(',') if part.strip()} == modes
+    else:
+        assert 'NO_BACKSLASH_ESCAPES' in seen or 'character_set_client' in seen, seen
+    return kept, seen
+
+
+def _r477_ran(conn, raw, sql, case):
+    """
+    Send ``sql`` (no params) through the node's path: True when it ran; False when the server refused it.
+
+    A refusal drops what was kept, and is shown as an :class:`SessionReadObserved` warning naming ``case``.
+    """
+    try:
+        _run(conn, sql, None)
+    except SQLAlchemyError as refused:
+        assert _mysql_kept(raw) is None
+        warnings.warn(
+            SessionReadObserved(f'{case}: the server refused it: {getattr(refused, "orig", refused)}'), stacklevel=2
+        )
+        return False
+    return True
+
+
+def _r477_created(conn, sql, case):
+    """
+    Create a routine or a trigger (``sql``): True when the server took it; False, with the refusal asserted a MySQL
+    error and shown as an :class:`SessionReadObserved` warning naming ``case``, when it refused it.
+    """
+    try:
+        exec_as_written(conn, sql)
+    except SQLAlchemyError as refused:
+        assert isinstance(getattr(refused, 'orig', None), pymysql.err.MySQLError), refused
+        warnings.warn(SessionReadObserved(f'{case}: CREATE refused: {refused.orig}'), stacklevel=2)
+        return False
+    return True
+
+
+def _r477_session_mode(conn, raw, change, mode):
+    """For a ``drop`` case, put ``mode`` in the session first, so the routine has it to drop."""
+    if change == 'drop' and mode != 'STRICT_TRANS_TABLES':
+        _run(conn, f'SET SESSION sql_mode = {_r477_mode_expression("add", mode)}', None)
+
+
+@pytest.mark.parametrize('change, mode', _KEPT_READ_MODE_CHANGES)
+def test_live_mysql_a_function_that_sets_sql_mode_leaves_the_kept_read_true(live_mysql_session, change, mode):
+    """
+    A stored FUNCTION whose body SETs the session's sql_mode, called from a plain SELECT, then a bound statement.
+
+    The SELECT keeps the session read; the function runs in its own stored sql_mode, which the server sets
+    back when it returns. The case asserts the read kept is the session's own, and the bound statement reads its
+    value back whole or is refused in the binding's words.
+    """
+    conn, raw, prefix, made = live_mysql_session
+    function = f'{prefix}_f'
+    made.append(('FUNCTION', function))
+    created = _r477_created(
+        conn,
+        f'CREATE FUNCTION {function}() RETURNS INT NOT DETERMINISTIC NO SQL '
+        f'BEGIN SET SESSION sql_mode = {_r477_mode_expression(change, mode)}; RETURN 1; END',
+        f'function {change} {mode}',
+    )
+    if not created:
+        return
+    _r477_session_mode(conn, raw, change, mode)
+    _r477_kept_now(conn, raw)
+    if _r477_ran(conn, raw, f'SELECT {function}()', f'function {change} {mode}'):
+        kept, seen = _r477_then_bound(conn, raw)
+        assert kept is not None
+        warnings.warn(
+            SessionReadObserved(f'function {change} {mode}: ran; the bound statement saw {seen!r}'), stacklevel=1
+        )
+
+
+@pytest.mark.parametrize('change, mode', _KEPT_READ_MODE_CHANGES)
+def test_live_mysql_a_trigger_that_sets_sql_mode_leaves_the_kept_read_true(live_mysql_session, change, mode):
+    """
+    A TRIGGER whose body SETs the session's sql_mode, fired by a plain INSERT, then a bound statement.
+
+    The INSERT keeps the session read; the trigger runs in its own stored sql_mode, set back when it ends.
+    The same assertions as the function's case.
+    """
+    conn, raw, prefix, made = live_mysql_session
+    table, trigger = f'{prefix}_t', f'{prefix}_trg'
+    made.append(('TABLE', table))
+    exec_as_written(conn, f'CREATE TABLE {table} (v INT)')
+    created = _r477_created(
+        conn,
+        f'CREATE TRIGGER {trigger} BEFORE INSERT ON {table} FOR EACH ROW '
+        f'SET SESSION sql_mode = {_r477_mode_expression(change, mode)}',
+        f'trigger {change} {mode}',
+    )
+    if not created:
+        return
+    _r477_session_mode(conn, raw, change, mode)
+    _r477_kept_now(conn, raw)
+    if _r477_ran(conn, raw, f'INSERT INTO {table} (v) VALUES (1)', f'trigger {change} {mode}'):
+        kept, seen = _r477_then_bound(conn, raw)
+        assert kept is not None
+        warnings.warn(
+            SessionReadObserved(f'trigger {change} {mode}: ran; the bound statement saw {seen!r}'), stacklevel=1
+        )
+
+
+def test_live_mysql_a_chain_that_sets_sql_mode_is_refused_and_drops_the_kept_read(live_mysql_session):
+    """
+    ``SELECT 1; SET SESSION sql_mode = 'ANSI_QUOTES'`` sent through the node's path.
+
+    The node's PyMySQL connection does not ask for CLIENT.MULTI_STATEMENTS, so the server refuses the chain as a
+    syntax error: the session's sql_mode is unchanged and the kept read is dropped. Were multi-statements on, the
+    chain's two statements alone would drop it (the read is kept past one statement only).
+    """
+    conn, raw, _prefix, _made = live_mysql_session
+    multi = bool(raw.client_flag & pymysql.constants.CLIENT.MULTI_STATEMENTS)
+    _r477_kept_now(conn, raw)
+    before, _, _ = _r477_side(raw)
+    _r477_kept_now(conn, raw)
+    chain = "SELECT 1; SET SESSION sql_mode = 'ANSI_QUOTES'"
+    if multi:
+        _run(conn, chain, None)
+    else:
+        with pytest.raises(SQLAlchemyError) as refused:
+            _run(conn, chain, None)
+        assert refused.value.orig.args[0] == 1064, refused.value.orig
+    assert _mysql_kept(raw) is None
+    after, _, _ = _r477_side(raw)
+    if not multi:
+        assert after == before
+    _r477_kept_now(conn, raw)
+    _r477_then_bound(conn, raw)
+
+
+@pytest.mark.parametrize('setting', ['SET NAMES gbk', 'SET character_set_client = gbk', 'SET CHARACTER SET gbk'])
+def test_live_mysql_a_function_that_moves_the_charset_is_refused_or_set_back(live_mysql_session, setting):
+    """
+    A stored FUNCTION whose body moves the session off UTF-8, called from a plain SELECT, then a bound statement.
+
+    Either the server refuses the function (at CREATE or at the call: the refusal is asserted, and a refused call
+    drops the kept read), or it sets the routine's character_set_client back when it returns, so the kept read is
+    still true: the bound statement's value comes back whole and the session is UTF-8, as asserted.
+    """
+    conn, raw, prefix, made = live_mysql_session
+    function = f'{prefix}_f'
+    made.append(('FUNCTION', function))
+    created = _r477_created(
+        conn,
+        f'CREATE FUNCTION {function}() RETURNS INT NOT DETERMINISTIC NO SQL BEGIN {setting}; RETURN 1; END',
+        f'function {setting}',
+    )
+    if not created:
+        return
+    _r477_kept_now(conn, raw)
+    if _r477_ran(conn, raw, f'SELECT {function}()', f'function {setting}'):
+        kept, seen = _r477_then_bound(conn, raw)
+        assert kept is not None and isinstance(seen, dict), seen
+        warnings.warn(SessionReadObserved(f'function {setting}: ran; the session stayed UTF-8'), stacklevel=1)
+
+
+@pytest.mark.parametrize(
+    'statement',
+    [
+        'SELECT {f}() INTO @rr_r477_v',
+        'WITH c AS (SELECT {f}() AS v) SELECT v FROM c',
+        'SELECT 1 FROM DUAL WHERE {f}() = 1',
+    ],
+)
+@pytest.mark.parametrize('mode', ['ANSI_QUOTES', 'NO_BACKSLASH_ESCAPES'])
+def test_live_mysql_other_kept_statements_that_call_a_function_leave_the_kept_read_true(
+    live_mysql_session, statement, mode
+):
+    """
+    ``SELECT ... INTO @var``, a ``WITH`` and a ``WHERE`` calling a function that adds a mode to sql_mode.
+
+    Each is a statement the read is kept after (SELECT, WITH), each runs the function: the same assertions as
+    the plain SELECT's case.
+    """
+    conn, raw, prefix, made = live_mysql_session
+    function = f'{prefix}_f'
+    made.append(('FUNCTION', function))
+    created = _r477_created(
+        conn,
+        f'CREATE FUNCTION {function}() RETURNS INT NOT DETERMINISTIC NO SQL '
+        f'BEGIN SET SESSION sql_mode = {_r477_mode_expression("add", mode)}; RETURN 1; END',
+        f'{statement} {mode}',
+    )
+    if not created:
+        return
+    _r477_kept_now(conn, raw)
+    if _r477_ran(conn, raw, statement.format(f=function), f'{statement} {mode}'):
+        kept, _seen = _r477_then_bound(conn, raw)
+        assert kept is not None

@@ -51,7 +51,7 @@ from __future__ import annotations
 
 import re
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 
@@ -115,6 +115,9 @@ class CredentialType:
             (``oneOf``), each by short name; empty when it has none.
         scoped: Whether a connection of this type holds scopes (a top-level
             field at ``scopes``): what it allows.
+        defaults: The value each field declaring a ``default`` takes when
+            none is entered, by short name: what the form fills in, so a
+            saved value equal to it was not chosen.
     """
 
     name: str
@@ -126,6 +129,7 @@ class CredentialType:
     untrimmed: FrozenSet[str] = frozenset()
     one_of: Tuple[Tuple[str, ...], ...] = ()
     scoped: bool = False
+    defaults: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}), hash=False)
 
 
 def trimmed_fields(ctype: Optional[CredentialType], values: Mapping[str, Any]) -> Dict[str, Any]:
@@ -323,6 +327,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     secret: Set[str] = set()
     required: Set[str] = set()
     untrimmed: Set[str] = set()
+    defaults: Dict[str, Any] = {}
     scoped = False
     for prop in properties:
         if not isinstance(prop, Mapping):
@@ -339,6 +344,8 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
             required.add(short)
         if prop.get('trim') is False or prop.get('format') == UNTRIMMED_FORMAT:
             untrimmed.add(short)
+        if 'default' in prop:
+            defaults[short] = prop['default']
         if prop.get('path') == SCOPES_FIELD:
             # What a connection allows, a list of names, as the server saves it
             item = prop.get('item')
@@ -364,6 +371,7 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         untrimmed=frozenset(untrimmed),
         one_of=one_of,
         scoped=scoped,
+        defaults=MappingProxyType(defaults),
     )
 
 

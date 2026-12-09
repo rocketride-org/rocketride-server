@@ -464,11 +464,6 @@ int IServiceEndpoint::getPipeCount() noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
                                                uint64_t traceId) noexcept {
-    // If we are not open, stop
-    if (config.openMode == OPEN_MODE::NONE)
-        return APERR(Ec::InvalidCommand,
-                     "The endpoint is not open during call to getPipe");
-
     // Counted in until it returns, or refused once the endpoint's teardown
     // has begun (R351 item 2): the teardown waits for every getPipe() in
     // progress before it ends a stack or a global, so a pipe is never built
@@ -476,6 +471,15 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
     // stamped (closing cleared) after the teardown marked it closing
     if (auto ccode = admitPipeOp(false)) return ccode;
     util::Guard pipeOp{[] {}, [&] { m_pipeOps.fetch_sub(1); }};
+
+    // Read AFTER the call is admitted, not before. The teardown writes
+    // config.openMode after endPipeCalls and outside m_stackLock, so a read
+    // ahead of the admission races it: this call could see the endpoint open,
+    // then be admitted into a teardown that had already closed it. Once
+    // admitted, the teardown waits for this call before it writes
+    if (config.openMode == OPEN_MODE::NONE)
+        return APERR(Ec::InvalidCommand,
+                     "The endpoint is not open during call to getPipe");
 
     // The pipe gate may refuse the pipe
     if (pipeGate)

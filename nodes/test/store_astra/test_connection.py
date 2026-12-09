@@ -27,6 +27,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from .._real_utils import real_utils
 from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_astra'
@@ -42,17 +43,13 @@ def _no_env_http():
     """
     The real helper that holds a driver's own HTTP clients to the node, loaded from its file.
 
-    ``ai`` is stood in here, so it cannot be imported by name; the module
-    itself needs no engine and no ``ai`` package.
+    ``ai`` is stood in here, so it cannot be imported by name; the module is
+    loaded with the utils module it imports, in a package of its own (``_real_utils``).
 
     Returns:
         The loaded ``ai.common.utils.no_env_http`` module.
     """
-    path = Path(__file__).parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'no_env_http.py'
-    spec = importlib.util.spec_from_file_location('ai.common.utils.no_env_http', str(path))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return real_utils('no_env_http')
 
 
 def _ai_common_utils():

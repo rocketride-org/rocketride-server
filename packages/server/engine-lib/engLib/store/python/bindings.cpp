@@ -2247,15 +2247,98 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     py::class_<IServiceFilterInstancePipe, IServiceFilterInstance>(
         engLib, "IServiceFilterPipe");
 
+    // The handle `loader.target` hands out. It holds the loader's shared
+    // state, and through it the endpoint's own reference, so a handle kept
+    // past endLoad keeps the endpoint ALIVE rather than naming freed memory -
+    // the endpoint's destruction waits for the last handle. Once the end has
+    // run, every use is refused.
+    //
+    // It FORWARDS instead of listing members: `loader.target` is used as a
+    // whole endpoint (getPipe, putPipe, config, bag, openMode), so a listed
+    // handle would both break those callers and drift from IServiceEndpoint at
+    // the next member added. rocketlib's IServiceEndpoint is a Protocol, so a
+    // forwarding object satisfies it structurally.
+    //
+    // A callable comes back wrapped, and the wrapper re-checks at CALL time:
+    // `f = ep.getPipe` before the end, called after, must refuse. Returning
+    // the endpoint's own bound method would not do - its __self__ is the
+    // endpoint object, not this handle, so it could outlive the handle and the
+    // reference that keeps the endpoint alive
+    py::class_<LoaderHandle>(engLib, "ILoaderTarget")
+        .def("__getattr__",
+             [](const LoaderHandle &handle,
+                const std::string &name) -> py::object {
+                 const LoaderTargetPtr &state = handle.state;
+                 if (!state || !state->endpoint)
+                     throw APERR(Ec::InvalidCommand,
+                                 "the loader has no endpoint");
+                 if (state->ended.load())
+                     throw APERR(Ec::InvalidCommand,
+                                 "the loader's endpoint has ended");
+
+                 py::object endpoint = py::cast(
+                     state->endpoint.get(), py::return_value_policy::reference);
+                 py::object member = endpoint.attr(name.c_str());
+
+                 // An IJson is a VIEW, not a value: PYBIND_PROP_READONLY
+                 // builds it from a reference into the endpoint's config
+                 // (the macro at the top of this file returns (type)member),
+                 // and IJson's copy constructor keeps the SAME raw pointer,
+                 // so neither the property nor a copy of it owns anything.
+                 // A caller that kept one would read freed memory once the
+                 // endpoint went, and would also go on reading the config
+                 // after the end, which this handle exists to refuse.
+                 //
+                 // So hand out a SNAPSHOT: built through the class's own
+                 // dict constructor, the one constructor that owns its
+                 // value. It cannot dangle and it cannot see the endpoint
+                 // again. Built in Python rather than with py::cast of a C++
+                 // temporary, because casting one would invoke that same
+                 // non-owning copy constructor and leave the new instance
+                 // pointing into the dead temporary
+                 // AND IT SAYS SO WHEN IT IS WRITTEN TO. A snapshot is a
+                 // copy: a write to it would change the copy and vanish,
+                 // which is the one thing a reader must not be allowed to
+                 // believe worked. Marked as a snapshot, so every mutator
+                 // refuses with a sentence naming what to do instead -
+                 // write through the object that owns it, or keep what
+                 // toDict() hands back
+                 //
+                 // snapshotChild does exactly this, and a CHILD of a
+                 // snapshot needs the same treatment for the same reason,
+                 // so the root is built by the same function rather than
+                 // by a second copy of the reasoning here
+                 if (py::isinstance<IJson>(member))
+                     return engine::python::snapshotChild(
+                         *member.cast<IJson &>().getJsonValue());
+
+                 if (!py::isinstance<py::function>(member)) return member;
+
+                 // Captures the state, so the wrapper itself keeps the
+                 // endpoint alive, and re-checks when it is called
+                 return py::cpp_function(
+                     [state, name](py::args args, py::kwargs kwargs)
+                         -> py::object {
+                         if (state->ended.load())
+                             throw APERR(Ec::InvalidCommand,
+                                         "the loader's endpoint has ended");
+                         py::object self = py::cast(
+                             state->endpoint.get(),
+                             py::return_value_policy::reference);
+                         return self.attr(name.c_str())(*args, **kwargs);
+                     });
+             });
+
     py::class_<ILoader>(engLib, "ILoader")
         .PYINIT(py::init<>())
         .PYBIND(beginLoad, &ILoader::beginLoad, py::arg("pipes") = py::dict())
         .PYBIND_PROP_READONLY_CUSTOM(
             target,
             [](const ILoader &obj) -> py::object {
-                return obj.target ? py::cast(obj.target.get(),
-                                             py::return_value_policy::reference)
-                                  : py::none();
+                auto state = obj.handle();
+                return state && state->endpoint
+                           ? py::cast(LoaderHandle{state})
+                           : py::none();
             })
         .PYBIND(endLoad, &ILoader::endLoad)
         .def_static(

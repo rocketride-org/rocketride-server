@@ -2232,18 +2232,24 @@ class NodeVector(_TransactionDoor):
         """
         return self._call('info', collection=collection, count=bool(count))
 
-    def upsert(self, collection: str, chunks: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def upsert(self, collection: str, chunks: List[Dict[str, Any]], *, model: Optional[str] = None) -> Dict[str, Any]:
         """
         Write chunks, replacing every chunk of each ``objectId`` they name (as ``addChunks`` does).
 
         Args:
             collection: The collection.
             chunks: The chunks, each with its embedding.
+            model: The embedding model the chunks were encoded with; when given, the server
+                refuses the write if the collection holds another model. Left out of the
+                request when None, and nothing is checked.
 
         Returns:
             ``{written}``.
         """
-        return self._call('upsert', collection=collection, chunks=[_chunk_out(chunk) for chunk in chunks])
+        arguments: Dict[str, Any] = {'collection': collection, 'chunks': [_chunk_out(chunk) for chunk in chunks]}
+        if model is not None:
+            arguments['model'] = model
+        return self._call('upsert', **arguments)
 
     def search(
         self,

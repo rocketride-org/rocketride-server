@@ -56,7 +56,7 @@ import { renderWebviewHtml } from './toolhost/frameworkProvider';
 // Deep import on purpose — ext-host-safe .ts leaf (see busHost.ts).
 import { registerOpHandlers } from 'shell/src/ops/busOps';
 import type { OpImplTable } from 'shell/src/ops/busOps';
-import type { PipelineHostOpMap, PipelineLoadPayload } from 'shared/ops/pipelineOps';
+import { publishOutcomeOf, type PipelineHostOpMap, type PipelineLoadPayload } from 'shared/ops/pipelineOps';
 
 // =============================================================================
 // CONSTANTS
@@ -401,12 +401,14 @@ export class PipelineProvider implements vscode.CustomTextEditorProvider {
 				// extension host is Node); a packer error IS the publish failure.
 				const packed = packPipe(document.uri.fsPath);
 				for (const warning of packed.warnings) this.logger.info(`Publish ${vscode.workspace.asRelativePath(document.uri)}: ${warning}`);
-				await deployClient.deploy.add({
+				const result = await deployClient.deploy.add({
 					pipeline: packed.pipeline as unknown as PipelineConfig & { name: string },
 					data: packed.data,
 					...(p.comment ? { comment: p.comment } : {}),
 					...(p.deployTo ? { deployTo: p.deployTo } : {}),
 				});
+				// Only the conversion notices go back to the webview, nothing else of the reply.
+				return publishOutcomeOf(result.conversion);
 			},
 			'host.pipeline.contentSet': async (p) => {
 				const editorState = stateFor(p.doc);

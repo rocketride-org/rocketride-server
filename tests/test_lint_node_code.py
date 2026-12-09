@@ -819,6 +819,10 @@ def test_an_import_guards_fallback_is_not_a_shadow(tmp_path):
     ]
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_a_handler_that_catches_everything_is_an_import_guard_too(tmp_path):
     """``except Exception``, ``except BaseException`` and a bare ``except:`` guard an import.
 
@@ -930,6 +934,210 @@ def test_a_guards_fallback_import_does_not_retag_the_name_either(tmp_path):
     ]
 
 
+def test_assigning_none_to_the_librarys_name_is_a_fallback_under_any_handler(tmp_path):
+    """``requests = None`` keeps the library's name whatever handler holds it.
+
+    Reading the handler's TYPE is what told a guard from a shadow, and it cannot cover the
+    spellings nobody listed: ``except OSError``, or an ``except`` naming a tuple constant whose
+    members are only known at run time. Under those the fallback took the tag away and every call
+    below went unreported -- the silent failure the handler list was introduced to stop, reached by
+    another door.
+
+    Assigning ``None`` is the shape every fallback uses, and it is never a meaningful shadow: if
+    the import really failed, the call below fails on ``None`` at run time, so a finding on the
+    call is the right answer in both branches. That makes the rule about the VALUE, which needs no
+    list of handler types to be complete.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'other_handler.py': """
+                try:
+                    import requests
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'tuple_constant.py': """
+                _ERRORS = (ImportError, OSError)
+
+                try:
+                    import requests
+                except _ERRORS:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'other_handler.py:8 [http-client]',
+        'tuple_constant.py:10 [http-client]',
+    ]
+
+
+def test_a_none_fallback_is_told_from_a_type_checking_guard_by_what_binds_the_name(tmp_path):
+    """The boundary of the rule above, which two files write identically and mean opposite things.
+
+    ``requests = None`` under an ``except`` is a FALLBACK: the import beside it normally succeeds,
+    so the name holds the library and the call below really does reach out. The same line under a
+    ``TYPE_CHECKING`` guard's ``else`` is the WHOLE truth: that branch is the only one that ever
+    runs, the name is None on every run, a call through it raises AttributeError, and no request is
+    made and no credential goes anywhere. Keying on the value alone cannot tell them apart, and the
+    first version of this rule reported both -- which broke
+    ``test_a_type_checking_guard_leaves_the_name_none_at_run_time``, a fixture pinned with the note
+    that if it ever starts reporting, that is a change of mind and not a bug fix.
+
+    The last two files are where the subtraction that decides this could go wrong: a name imported
+    under the guard AND bound at run time is bound at run time, so its None IS a fallback and the
+    call is reported. Without this case, narrowing the rule to "never report a name the guard
+    mentions" would pass every other test here while going silent on a real call.
+
+    Every one of them uses a handler that is NOT an import guard, on purpose. Under
+    ``except ImportError:`` the binding is a fallback already and leaves by the guard branch, which
+    is *earlier* than the rule these files are here to pin -- so written that way they would pass
+    whether the rule existed or not, which is how a test comes to prove nothing. The run-time
+    binder in the last file is ``importlib``, because the two rules this change adds have to agree
+    about what counts as bound.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'type_only.py': """
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import requests
+                else:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'guarded.py': """
+                try:
+                    import requests
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'both.py': """
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import requests
+
+                try:
+                    import requests
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+            'both_importlib.py': """
+                import importlib
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import requests
+
+                try:
+                    requests = importlib.import_module('requests')
+                except OSError:
+                    requests = None
+
+                def send(url):
+                    return requests.get(url)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'both.py:13 [http-client]',
+        'both_importlib.py:14 [http-client]',
+        'guarded.py:8 [http-client]',
+    ]
+
+
+def test_only_importlibs_own_import_module_tags_a_name(tmp_path):
+    """A node's own helper called ``import_module`` is not importlib's, and tags nothing.
+
+    The rule matched any callee SPELLED ``import_module``, so a node with a helper of that name --
+    reading a mapping of tables, say -- had the result tagged as the requests module, and an
+    ordinary ``.get('ok')`` on a dictionary was reported as an HTTP call. A lint that reports
+    working code gets switched off, which costs more than the rule earns.
+
+    Both halves are here: the helper must stay silent, and the real call must still be tagged, or
+    "resolve the callee" could be satisfied by resolving nothing.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'own_helper.py': """
+                def import_module(name):
+                    return {'requests': {}}[name]
+
+                def read():
+                    table = import_module('requests')
+                    return table.get('ok')
+            """,
+            'from_import.py': """
+                from importlib import import_module
+
+                def send(url):
+                    requests = import_module('requests')
+                    return requests.get(url)
+            """,
+            'aliased.py': """
+                import importlib as il
+
+                def send(url):
+                    requests = il.import_module('requests')
+                    return requests.get(url)
+            """,
+        },
+    )
+    assert findings(node) == [
+        'aliased.py:6 [http-client]',
+        'from_import.py:6 [http-client]',
+    ]
+
+
+def test_a_name_bound_from_importlib_carries_what_it_imported(tmp_path):
+    """``requests = importlib.import_module('requests')`` is the library under its own name.
+
+    It was silent: the binding looked like any other local and shadowed the import. The argument
+    is right there to be read when it is a constant, so this is tightened rather than written down
+    as a known gap. With a variable argument it stays silent, because nothing in the file says
+    which module arrives -- a guess either way would be a rule that reports what it cannot know.
+    """
+    node = write_node(
+        tmp_path,
+        {
+            'by_name.py': """
+                import importlib
+
+                def send(url):
+                    requests = importlib.import_module('requests')
+                    return requests.get(url)
+            """,
+            'by_variable.py': """
+                import importlib
+
+                def send(url, which):
+                    mod = importlib.import_module(which)
+                    return mod.get(url)
+            """,
+        },
+    )
+    assert findings(node) == ['by_name.py:6 [http-client]']
+
+
 def test_the_two_submodule_rule_is_about_requests_and_not_httpx(tmp_path):
     """``httpx._client.Client()`` is httpx's client; ``requests.codes.get('ok')`` is a lookup.
 
@@ -962,6 +1170,10 @@ def test_the_two_submodule_rule_is_about_requests_and_not_httpx(tmp_path):
     ]
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_the_other_requests_submodules_carry_no_api(tmp_path):
     """``adapters``, ``utils`` and ``exceptions`` hold other things, so a name off one is not a call.
 
@@ -995,6 +1207,10 @@ def test_the_other_requests_submodules_carry_no_api(tmp_path):
     assert findings(node) == []
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_a_tuple_of_handler_types_a_submodule_alias_and_another_librarys_guard(tmp_path):
     """Three more spellings: a handler that names several errors, ``import x.y as z``, and yaml.
 
@@ -1136,6 +1352,10 @@ def test_the_module_name_is_still_shadowed_by_a_real_binding(tmp_path):
     assert findings(node) == []
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_an_import_inside_a_function_is_read_there(tmp_path):
     """A deferred import binds for that function, which is where the call is."""
     node = write_node(
@@ -1153,6 +1373,10 @@ def test_an_import_inside_a_function_is_read_there(tmp_path):
     assert findings(node) == ['client.py:5 [http-client]']
 
 
+# A REGRESSION GUARD, not a case this change turned: the lint before it reports the same thing
+# here. Measured rather than assumed -- this file's cases were run against both the previous lint
+# and this one, and these came out the same on each. They are kept so that a later narrowing of
+# the guard or the submodule rules shows up as a case that stopped reporting.
 def test_a_class_defined_inside_a_function_is_still_a_subclass(tmp_path):
     """The enclosing scope's import reaches a class defined in a function body."""
     node = write_node(

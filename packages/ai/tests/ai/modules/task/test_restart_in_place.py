@@ -61,7 +61,6 @@ from rocketride.types.task import TASK_STATE
 
 from ai.account.models import AccountInfo
 from ai.constants import CONST_ENGINE_IDLE_TTL
-from ai.modules.task import task_engine as task_engine_module
 from ai.modules.task import task_server as task_server_module
 from ai.modules.task.commands import cmd_submit
 from ai.modules.task.commands.cmd_data import DataCommands
@@ -70,6 +69,7 @@ from ai.modules.task.commands.cmd_task import TaskCommands
 from ai.modules.task.task_control import DeploymentRef
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState, TaskError
+from tests.loop_sleep import break_after, patch_module_sleep
 
 from . import test_global_key as global_key_tests
 from . import test_task_engine_sharing as sharing
@@ -588,12 +588,9 @@ async def test_the_cleanup_pass_lets_go_of_a_drained_engine_an_operator_stopped(
     await ts.stop_engine(old.engine_key)
     assert control.finishing_on(old)
 
-    async def one_pass(_delay):
-        """The wait between passes, ending the loop after the first."""
-        raise _OnePass
-
-    # One cleanup pass
-    monkeypatch.setattr(task_server_module.asyncio, 'sleep', one_pass)
+    # One cleanup pass: the body runs once and its trailing wait raises. The fake belongs to
+    # task_server alone, so nothing else sleeping in this event loop can take the raise instead.
+    patch_module_sleep(monkeypatch, task_server_module, break_after(0, _OnePass))
     with pytest.raises(_OnePass):
         await ts._cleanup_tasks()
 
@@ -814,66 +811,6 @@ async def test_a_moved_self_driven_control_joins_a_live_engine_of_its_key_only_o
         with pytest.raises(TaskError, match='restarted with another configuration') as refused:
             await ts.ensure_engine(control)
         assert refused.value.code == TaskError.ENGINE_UNAVAILABLE and control.moved
-
-
-def _secured(source: str = 'prompt_1') -> Dict[str, Any]:
-    """The pipeline with a secure parameter on its prompt, entered at ``source`` (``prompt_1`` drives itself)."""
-    pipeline = dict(_pipeline(instructions=['dry']), source=source)
-    pipeline['components'][1]['config']['secureParameters'] = {'secure': ['instructions'], 'token': 'encrypted-blob'}
-    return pipeline
-
-
-def _refused_as_secure(error: TaskError) -> None:
-    """The admission refusal: the fixed message, on the node that carries the block."""
-    assert error.code == TaskError.INVALID_ARGUMENT and error.field == 'prompt_1'
-    assert TASK_ENGINE_SECURE in str(error)
-
-
-#: The fixed refusal of a self-driven spec with secure parameters (R286 not built yet).
-TASK_ENGINE_SECURE = task_engine_module.CONST_SELF_DRIVEN_SECURE_PARAMETERS
-
-
-@pytest.mark.asyncio
-async def test_a_self_driven_start_with_secure_parameters_is_refused_at_admission(catalog, engines, deployments):
-    """No control and no engine: the spec is refused before anything exists. A request source is not refused."""
-    ts = _server()
-    with pytest.raises(TaskError) as refused:
-        await _start(ts, _secured(), user='user-a')
-    _refused_as_secure(refused.value)
-    assert len(ts._task_control) == 0 and len(ts._engines) == 0 and engines == []
-
-    # A request source's engine writes no config into its task file: its spec is admitted as before
-    door = await _start(ts, _secured('webhook_1'), user='user-a')
-    assert not door.task.self_driven and 'secureParameters' in door.config[door.index_map.to_index('prompt_1')]
-
-
-@pytest.mark.asyncio
-async def test_a_restart_adding_secure_parameters_to_a_self_driven_control_is_refused_and_touches_nothing(
-    catalog, engines, deployments
-):
-    """The restart is checked on the control's identity copy: refused there, the running listener is left as it was."""
-    ts = _server()
-    control = await _start(ts, dict(_pipeline(instructions=['dry']), source='prompt_1'), user='user-a')
-    engine, before = control.task, _snapshot(control)
-    assert engine.self_driven
-
-    with pytest.raises(TaskError) as refused:
-        await _restart(ts, control, _secured())
-    _refused_as_secure(refused.value)
-    assert _snapshot(control) == before and control.task is engine and engine.is_live and engines == []
-
-
-@pytest.mark.asyncio
-async def test_a_submit_of_a_self_driven_spec_with_secure_parameters_is_refused_at_admission(
-    catalog, engines, deployments
-):
-    """A submit builds its control's spec through the same admission: refused, with no control or engine left."""
-    ts = _server()
-    conn = submit_tests._conn(ts, _caller())
-    with pytest.raises(TaskError) as refused:
-        await submit_tests._submit(conn, pipeline=_secured(), data=b'x')
-    _refused_as_secure(refused.value)
-    assert len(ts._task_control) == 0 and len(ts._engines) == 0
 
 
 # =============================================================================

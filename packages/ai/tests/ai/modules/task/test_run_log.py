@@ -1319,13 +1319,22 @@ async def test_a_healthy_run_started_after_the_deadline_still_gets_its_end(istor
 
 @pytest.mark.asyncio
 async def test_an_ending_run_whose_engine_never_ends_it_is_sealed_after_half_the_bound(istore, spool_root, monkeypatch):
-    """The engine marked its teardown and then hung: the stop waits half its bound, then closes the run as interrupted."""
+    """The engine marked its teardown and then hung: the stop waits half its bound, then closes the run as interrupted.
+
+    The bound guards the stop's total time: half of it waits for the hung
+    engine's own end, and the seal and upload of the run's tail must fit in
+    the rest (less the cancel grace). At 1 s that left 0.4 s for the seal,
+    which a busy machine (two test workers) missed; at 5 s the seal has 2 s.
+    The floor stays half the bound, less a margin: the stop must not seal
+    before it has waited for the engine.
+    """
+    bound = 5.0
     monkeypatch.setattr(run_log, 'WRITERS', {})
     writer = await open_writer(istore, spool_root)
     writer.mark_ending()
     started = time.monotonic()
-    assert await run_log.end_live_runs(bound_seconds=1.0) == 1
-    assert time.monotonic() - started >= 0.45
+    assert await run_log.end_live_runs(bound_seconds=bound) == 1
+    assert time.monotonic() - started >= 0.45 * bound
     assert writer._control['chapters'][-1]['outcome'] == 'interrupted'
     assert writer.is_live is False
 

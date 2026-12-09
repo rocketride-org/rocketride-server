@@ -73,8 +73,9 @@ Credentials are only needed when the selected remote requires them.
 A local path is opened in place by each request, so agent writes persist there. A URL is
 cloned by each request that needs it into the request's working area (see
 [The request's working tree](#the-requests-working-tree)) and deleted with it when the
-request ends. Leave it blank when the agent should call `clone` or `init` itself; configure
-authentication first if that runtime clone needs a private remote.
+request ends. Leave it blank when the agent should call `clone` or `init` itself; the agent
+then clones public repositories only, since the configured credentials are given to no host
+(see [Authentication](#authentication)).
 
 ### Authentication Type
 
@@ -104,6 +105,22 @@ For HTTPS, set **Authentication Type** to `token`, then provide **Username** and
 **Token / Password**. For SSH, select `ssh` and provide the PEM private key plus an optional
 passphrase. Secret fields are stored as secure configuration fields.
 
+When a remote asks for credentials, the token or key is given only for a URL on the
+configured repository's scheme, host and port: the remote URL in **Repository Path**, or the
+remotes of a configured local repository. A `clone` URL from the agent on any other scheme,
+host or port, a local path or a `file://` URL gets no credentials, and a request there that
+asks for them is refused. Later `fetch`, `pull` and `push` calls in such a clone get none
+either. With a local repository configured, the credentials are for that repository's own
+remotes only: a `clone` from the agent gets none, even on the same host as one of those
+remotes. A repository URL with a `#` in it is refused, and so is one whose host part (between
+`://` and the first `/`) is not a plain host: an optional user, a host name or an IPv6
+address in brackets, and an optional port. A `?`, `%`, `\`, whitespace, a control character
+or a second `@` there is refused. **Behaviour change:** a repository URL with a
+percent-encoded character before the path, such as an encoded password, is refused; put the
+password in **Token / Password** instead. A redirect to another host is refused.
+A remote call is refused when the installed `pygit2` does not let the node refuse such
+redirects.
+
 ## Notes
 
 ### The request's working tree
@@ -123,7 +140,8 @@ lifetime: it is always one request.
 
 ### Write boundaries
 
-`write_file` and `stage` reject traversal and `.git` paths, but a local configured
+`write_file` and `stage` reject traversal and `.git` paths, `.git` in any letter case
+(`.GIT/config`, `.Git/HEAD`) included, on every platform and filesystem, case-sensitive ones too, but a local configured
 repository is otherwise writable once read-only mode is disabled. Use a temporary clone or a
 sandboxed working copy when an agent should not alter the original checkout.
 

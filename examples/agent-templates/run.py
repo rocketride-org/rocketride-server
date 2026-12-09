@@ -1,6 +1,6 @@
 # =============================================================================
 # MIT License
-# Copyright (c) 2024 RocketRide Inc.
+# Copyright (c) 2026 Aparavi Software AG
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
@@ -20,27 +20,34 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 # =============================================================================
+"""Run one agent template: python run.py <template>.pipe "<message>"
 
-"""
-The doors' audit tests run one at a time under xdist: every test here is in the ``doors-live-shared`` group.
-
-The live audit tests share one PostgreSQL tenant, and several count what is open across all of it (backends idle in
-a transaction, the open-transaction cap). One running beside another sees the other's handles and fails. A test with
-no xdist group is put in this group; under ``--dist loadgroup`` the whole group runs on one worker, in turn. The
-modules that name a group name this one too (xdist joins every group a test carries into one name).
+Needs ROCKETRIDE_URI and ROCKETRIDE_APIKEY in the environment (or a .env file
+in the working directory), and an Anthropic connection in Settings > Agent
+Connections chosen for the template's llm_anthropic node.
 """
 
-from __future__ import annotations
+import asyncio
+import sys
 
-import pytest
-
-#: The one group every audit test runs in.
-AUDIT_GROUP = 'doors-live-shared'
+from rocketride import Question, RocketRideClient
 
 
-@pytest.hookimpl(tryfirst=True)
-def pytest_collection_modifyitems(items):
-    """Put every audit test that names no xdist group into the audit group, before xdist reads the groups."""
-    for item in items:
-        if item.get_closest_marker('xdist_group') is None and '/audit/' in item.nodeid.replace('\\', '/'):
-            item.add_marker(pytest.mark.xdist_group(AUDIT_GROUP))
+async def main(pipe_file: str, message: str) -> None:
+    async with RocketRideClient() as client:
+        result = await client.use(filepath=pipe_file)
+        token = result['token']
+        try:
+            question = Question()
+            question.addQuestion(message)
+            response = await client.chat(token=token, question=question)
+            for answer in response.get('answers') or []:
+                print(answer)
+        finally:
+            await client.terminate(token)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 3:
+        sys.exit('usage: python run.py <template>.pipe "<message>"')
+    asyncio.run(main(sys.argv[1], sys.argv[2]))

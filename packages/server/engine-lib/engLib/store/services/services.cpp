@@ -2765,8 +2765,8 @@ Error IServices::settleCredentialTypes(Scan &scan) {
 ///		Walks one directory of service definitions, recursively, into
 ///		scan: a property definition file's property definitions
 ///		(readSharedFile), and every service definition,
-///		parsed and refused if still in the old format. Nothing is
-///		registered here
+///		parsed and refused if still in the old format, or if another
+///		file already defined its node type. Nothing is registered here
 ///	@param[in] path
 ///		The directory to walk
 ///	@param[in] mask
@@ -2857,7 +2857,18 @@ Error IServices::scanServices(const Path &path, const Text &mask, Scan &scan) {
         if (!def) return def.ccode();
         if (!*def) continue;
 
+        // One file per node type: a second file naming a type the walk
+        // already holds (in any letter case) stops the start, naming both,
+        // rather than standing in for the first by walk order and taking its
+        // name, its form and its code
         const auto logicalType = (*def)->logicalType;
+        if (auto held = scan.services.find(logicalType);
+            held != scan.services.end())
+            return APERR(Ec::InvalidParam, "The node type", logicalType,
+                         "is defined in", held->second.definitionPath, "and in",
+                         definitionPath,
+                         "- one services file defines each node type; remove "
+                         "or rename one of them");
         scan.services[logicalType] = _mv(**def);
     }
 
@@ -2904,7 +2915,10 @@ Error IServices::init() noexcept {
         // The exec path if the engine is running in the prod mode
         rootPath = application::execDir() / "nodes";
     if (!file::exists(rootPath) || !file::isDir(rootPath)) {
-        LOG(Services, "Loading skipped: the nodes directory not found");
+        // Said in the default log: an engine that serves no node at all is
+        // otherwise silent about why (the Services category is off)
+        LOG(Always, "Loading skipped: the nodes directory not found at",
+            rootPath);
         return {};
     }
 
