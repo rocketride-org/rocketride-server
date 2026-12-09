@@ -581,3 +581,26 @@ def test_a_touch_from_inside_end_instance_cannot_rebind(monkeypatch):
             endpoint.putPipe(pipe)
     finally:
         loader.endLoad()
+
+
+def test_release_globals_takes_the_configuration_key_or_none():
+    """The native binding's second argument is optional: a one-argument call still means every slot of the control."""
+    # The configuration-scoped release added `globalKey` to the native
+    # function. A native binding whose Python signature gains a REQUIRED
+    # argument is a trap for the next caller - a one-argument call raises
+    # TypeError where it used to release everything - and rocketlib's own
+    # wrapper having a default protects nobody who reaches past it. Nothing
+    # calls the binding that way today, which is why this pins the signature
+    # rather than a behaviour: an empty key already means what the
+    # one-argument call meant.
+    #
+    # An unknown control releases nothing and is not an error, so both forms
+    # can be driven on a control that was never built without arranging one
+    control = '=control/' + 'f' * 32
+
+    engLib.releaseGlobals(control)  # the one-argument form must not raise
+    engLib.releaseGlobals(control, '')  # an explicit empty key, the same thing
+    engLib.releaseGlobals(control, '=config/' + 'a' * 32)  # and one named
+
+    # The keyword spelling too, since the argument is now named
+    engLib.releaseGlobals(controlId=control, globalKey='')
