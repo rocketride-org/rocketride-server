@@ -766,7 +766,19 @@ ErrorOr<MsContainer> MsNode::requestValues(
 
     http_response response = ccode.value();
     msContainer.setStatusCode(response.status_code());
-    if (response.status_code() == status_codes::Gone) {
+
+    // ONLY A 200 CARRIES A LISTING. Any other status the caller ACCEPTED is
+    // an answer ABOUT the resource, not a page of it, so it goes back as a
+    // status and nothing is decoded: 410 as before, and a 404 that a caller
+    // means something by.
+    //
+    // Testing for 410 alone was not enough once a caller could accept more.
+    // An accepted 404 fell through to graphValues, which requires a `value`
+    // array and answered InvalidJson for an error body - so the status the
+    // caller accepted it FOR was replaced by a decode failure before the
+    // caller's own check for it could run. The listing's shape is still
+    // checked for a 200, which is the only status that has a shape
+    if (response.status_code() != status_codes::OK) {
         return msContainer;
     }
     // A listing page, its shape checked before it is read

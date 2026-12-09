@@ -980,7 +980,9 @@ TEST_CASE(
     auto scanned = scanDrive(*endpoint, files);
 
     // The listing stops rather than looping, and it is an error: a listing
-    // that cannot finish is not a success with part of a drive
+    // that cannot finish is not a success with part of a drive.
+    // REQUIRE and not REQUIRE_NO_ERROR, deliberately: an Error is TRUTHY
+    // when one is set, so this line asserts that the scan FAILED
     REQUIRE(scanned);
     // Each file ONCE. Two of each is the defect: page one handed out again
     REQUIRE(files.size() == 2);
@@ -1017,6 +1019,8 @@ TEST_CASE(
                           std::chrono::steady_clock::now() - started)
                           .count();
 
+    // A failure, asserted by the Error's own truthiness: every attempt was
+    // spent and nothing was listed
     REQUIRE(scanned);
     REQUIRE(files.empty());
 
@@ -1680,8 +1684,11 @@ TEST_CASE("sharepoint: a site whose drive list is absent is answered at once, no
                           std::chrono::steady_clock::now() - started)
                           .count();
 
-    // It returns rather than aborting, and hands out nothing
-    REQUIRE(scanned);
+    // IT SUCCEEDS, and hands out nothing. REQUIRE_NO_ERROR, not REQUIRE: an
+    // Error is TRUTHY when an error is set, so REQUIRE(scanned) asserted the
+    // opposite of this case's name and accepted the very failure the fix
+    // exists to remove
+    REQUIRE_NO_ERROR(scanned);
     REQUIRE(files.empty());
 
     // ASKED ONCE. The status is an answer, so there is nothing to retry
