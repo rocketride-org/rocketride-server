@@ -64,7 +64,8 @@
 			"type": "string",
 			"title": "CA certificate (optional)",
 			"description": "The PEM certificate of the CA that issued the Guild server's own certificate, for a self-hosted Guild behind a private CA (its address set as the Custom endpoint). It is trusted beside the usual trusted roots, never instead of them.",
-			"format": "textarea"
+			"format": "textarea",
+			"role": "ca"
 		},
 		"tool_guild.owner": {
 			"type": "string",
