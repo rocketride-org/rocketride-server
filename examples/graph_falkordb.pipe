@@ -25,11 +25,21 @@
       "config": {
         "default": {
           "host": "${ROCKETRIDE_FALKORDB_HOST}",
-          "username": "${ROCKETRIDE_FALKORDB_USER}"
+          "username": "${ROCKETRIDE_FALKORDB_USER}",
+          "port": 6379,
+          "tls": false,
+          "mode": "manual"
         },
         "graph": "smoke",
         "password": "${ROCKETRIDE_FALKORDB_PASSWORD}",
-        "db_description": "Social graph: Person nodes connected by KNOWS relationships, and Person-[:LIVES_IN]->City."
+        "db_description": "Social graph: Person nodes connected by KNOWS relationships, and Person-[:LIVES_IN]->City.",
+        "allow_execute": false,
+        "allow_writes": false,
+        "max_attempts": 5,
+        "max_execute_rows": 25000,
+        "max_rows": 250,
+        "profile": "default",
+        "query_timeout_ms": 30000
       },
       "input": [
         {
@@ -50,7 +60,7 @@
       "id": "llm_anthropic_1",
       "provider": "llm_anthropic",
       "name": "Anthropic",
-      "config": {},
+      "config": {"model": "claude-sonnet-4-6"},
       "control": [
         {
           "classType": "llm",

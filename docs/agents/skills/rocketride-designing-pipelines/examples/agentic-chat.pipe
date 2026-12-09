@@ -1,7 +1,7 @@
 {
   "components": [
     { "id": "chat_1", "provider": "chat", "config": { "hideForm": true, "mode": "Source", "type": "chat" } },
-    { "id": "agent_1", "provider": "agent_rocketride", "config": { "instructions": [] }, "input": [{ "lane": "questions", "from": "chat_1" }] },
+    { "id": "agent_1", "provider": "agent_rocketride", "config": { "instructions": [], "max_waves": 10 }, "input": [{ "lane": "questions", "from": "chat_1" }] },
     { "id": "llm_1", "provider": "llm_openai", "config": { "model": "gpt-4o" }, "control": [{ "classType": "llm", "from": "agent_1" }] },
     { "id": "memory_1", "provider": "memory_internal", "config": {}, "control": [{ "classType": "memory", "from": "agent_1" }] },
     { "id": "response_1", "provider": "response_answers", "config": { "laneName": "answers" }, "input": [{ "lane": "answers", "from": "agent_1" }] }

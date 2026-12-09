@@ -51,7 +51,7 @@
       "id": "llm_anthropic_1",
       "provider": "llm_anthropic",
       "name": "Anthropic",
-      "config": {},
+      "config": {"model": "claude-sonnet-4-6"},
       "control": [
         {
           "classType": "llm",
@@ -77,7 +77,11 @@
         "apiKeySecret": "${ROCKETRIDE_GUILD_KEY_SECRET}",
         "owner": "${ROCKETRIDE_GUILD_OWNER}",
         "workspace": "${ROCKETRIDE_GUILD_WORKSPACE}",
-        "agent": "${ROCKETRIDE_GUILD_AGENT}"
+        "agent": "${ROCKETRIDE_GUILD_AGENT}",
+        "baseUrl": "https://app.guild.ai",
+        "maxSessions": 10,
+        "resultMode": "wait",
+        "timeout": 300
       },
       "control": [
         {

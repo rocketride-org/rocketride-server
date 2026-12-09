@@ -97,7 +97,8 @@
         "type": "tool_git",
         "repoPath": "${ROCKETRIDE_GIT_REPO_PATH}",
         "authType": "token",
-        "token": {"token": "${ROCKETRIDE_GITHUB_TOKEN}", "username": "git"}
+        "token": {"token": "${ROCKETRIDE_GITHUB_TOKEN}", "username": "git"},
+        "safeMode": true
       },
       "ui": {
         "position": {

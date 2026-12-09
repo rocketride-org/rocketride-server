@@ -22,7 +22,7 @@
     {
       "id": "landing_ai_parse_1",
       "provider": "landing_ai_parse",
-      "config": {},
+      "config": {"model": "dpt-2-latest"},
       "ui": {
         "position": {
           "x": 280,

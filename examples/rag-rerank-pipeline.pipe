@@ -16,14 +16,14 @@
 		{
 			"id": "preprocessor_langchain_1",
 			"provider": "preprocessor_langchain",
-			"config": {},
+			"config": { "mode": "strlen", "splitter": "RecursiveCharacterTextSplitter", "strlen": 512 },
 			"input": [{ "lane": "text", "from": "parse_1" }],
 			"ui": { "position": { "x": 460, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "embedding_transformer_1",
 			"provider": "embedding_transformer",
-			"config": {},
+			"config": { "miniLM": {"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1"}, "profile": "miniLM" },
 			"input": [{ "lane": "documents", "from": "preprocessor_langchain_1" }],
 			"ui": { "position": { "x": 680, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
@@ -45,7 +45,7 @@
 		{
 			"id": "embedding_transformer_2",
 			"provider": "embedding_transformer",
-			"config": {},
+			"config": { "miniLM": {"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1"}, "profile": "miniLM" },
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 240, "y": 500 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
@@ -62,7 +62,7 @@
 		{
 			"id": "rerank_cohere_1",
 			"provider": "rerank_cohere",
-			"config": {},
+			"config": { "min_score": 0.0, "rerank-english-v3": {"0": {"model": "rerank-english-v3.0"}}, "profile": "rerank-english-v3.0", "top_n": 5 },
 			"input": [{ "lane": "questions", "from": "chroma_2" }],
 			"ui": { "position": { "x": 680, "y": 500 }, "measured": { "width": 150, "height": 135 }, "nodeType": "default", "formDataValid": true }
 		},

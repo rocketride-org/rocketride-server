@@ -34,7 +34,8 @@
           "If no results are returned, suggest how the user might refine their question.",
           "When using the chart tool, include its output verbatim in your answer."
         ],
-        "role": "Aparavi Data Analyst"
+        "role": "Aparavi Data Analyst",
+        "task_description": ""
       },
       "ui": {
         "position": {

@@ -32,7 +32,10 @@
         "apiKeySecret": "${ROCKETRIDE_GUILD_KEY_SECRET}",
         "owner": "${ROCKETRIDE_GUILD_OWNER}",
         "workspace": "${ROCKETRIDE_GUILD_WORKSPACE}",
-        "agent": "${ROCKETRIDE_GUILD_AGENT}"
+        "agent": "${ROCKETRIDE_GUILD_AGENT}",
+        "baseUrl": "https://app.guild.ai",
+        "resultMode": "wait",
+        "timeout": 300
       },
       "input": [
         {

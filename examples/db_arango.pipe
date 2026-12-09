@@ -29,7 +29,11 @@
           "user": "${ROCKETRIDE_ARANGO_USER}",
           "password": "${ROCKETRIDE_ARANGO_PASSWORD}"
         },
-        "db_description": "Application database with users, orders and a social graph (people connected by a 'knows' edge collection)."
+        "db_description": "Application database with users, orders and a social graph (people connected by a 'knows' edge collection).",
+        "allow_execute": false,
+        "auth_method": "userpass",
+        "max_attempts": 5,
+        "max_execute_rows": 25000
       },
       "input": [
         {
@@ -50,7 +54,7 @@
       "id": "llm_anthropic_1",
       "provider": "llm_anthropic",
       "name": "Anthropic",
-      "config": {},
+      "config": {"model": "claude-sonnet-4-6"},
       "control": [
         {
           "classType": "llm",

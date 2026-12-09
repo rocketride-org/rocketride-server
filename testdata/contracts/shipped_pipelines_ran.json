@@ -1,0 +1,3089 @@
+{
+	"comment": "Every component the rewrite of the shipped pipelines into the current format changed: the values its old file ran with (the old node-config format read the way the old node read it, profiles applied) that are settings of its node now, which the new file must resolve to through the node schema, defaults filled in (test_bundled_pipe_scopes). \"equivalent\" names a member whose form changed while its meaning did not; \"notASettingNow\" names the old members its node no longer takes (moved to its connection, or removed). Taken from the files before the rewrite.",
+	"cases": [
+		{
+			"file": "apps/aparavi-ui/src/aparavi.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "apps/aparavi-ui/src/aparavi.pipe",
+			"id": "agent_crewai_1",
+			"provider": "agent_crewai",
+			"ran": {
+				"agent_description": "",
+				"backstory": "You are a data analyst with deep expertise in the Aparavi data governance platform. You help users explore their file metadata — sizes, types, dates, classifications, paths, and more — by translating natural-language questions into queries against the Aparavi STORE table.",
+				"expected_output": "A clear, concise answer to the user's question, including relevant data rows or summaries from the query results. Format tables as markdown when appropriate.",
+				"goal": "Answer questions about data stored in the Aparavi platform by querying it via the Aparavi AQL tool.",
+				"instructions": [
+					"Always use the get_data tool for data retrieval — it handles AQL generation internally.",
+					"Only use get_aql if the user explicitly asks to see the query without executing it.",
+					"Only use get_schema as a fallback if get_data returns unexpected results.",
+					"When presenting results, summarize key findings and format data as markdown tables.",
+					"If no results are returned, suggest how the user might refine their question.",
+					"When using the chart tool, include its output verbatim in your answer."
+				],
+				"require_tool_call": false,
+				"role": "Aparavi Data Analyst",
+				"task_description": ""
+			},
+			"notASettingNow": [
+				"advanced_mode"
+			]
+		},
+		{
+			"file": "apps/aparavi-ui/src/aparavi.pipe",
+			"id": "llm_openai_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-4o",
+				"modelOutputTokens": 16384,
+				"modelTotalTokens": 128000
+			}
+		},
+		{
+			"file": "apps/aparavi-ui/src/aparavi.pipe",
+			"id": "aparavi_aql_1",
+			"provider": "aparavi_aql",
+			"ran": {
+				"db_description": "Enterprise file metadata — documents, emails, images, and other files from connected data sources.",
+				"password": "${ROCKETRIDE_APARAVI_PASSWORD}",
+				"url": "${ROCKETRIDE_APARAVI_URL}",
+				"user": "${ROCKETRIDE_APARAVI_USER}"
+			}
+		},
+		{
+			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/agentic-chat.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/agentic-chat.pipe",
+			"id": "agent_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [],
+				"max_waves": 10,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/agentic-chat.pipe",
+			"id": "llm_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-4o",
+				"modelOutputTokens": 16384,
+				"modelTotalTokens": 128000
+			}
+		},
+		{
+			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/agentic-chat.pipe",
+			"id": "memory_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/document-ingestion.pipe",
+			"id": "webhook_1",
+			"provider": "webhook",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "webhook"
+			}
+		},
+		{
+			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/document-ingestion.pipe",
+			"id": "parse_1",
+			"provider": "parse",
+			"ran": {}
+		},
+		{
+			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/document-ingestion.pipe",
+			"id": "preprocessor_1",
+			"provider": "preprocessor_langchain",
+			"ran": {
+				"mode": "strlen",
+				"splitter": "RecursiveCharacterTextSplitter",
+				"strlen": 512
+			},
+			"equivalent": {
+				"separators": {
+					"old": "",
+					"now": "'\\n\\n', '\\n', ' ', ''",
+					"why": "the old profile's empty separators meant the splitter's own list, which is the default now"
+				}
+			}
+		},
+		{
+			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/document-ingestion.pipe",
+			"id": "embedding_1",
+			"provider": "embedding_transformer",
+			"ran": {
+				"model": "sentence-transformers/all-MiniLM-L6-v2",
+				"profile": "miniAll"
+			}
+		},
+		{
+			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/simple-chat-rag.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/simple-chat-rag.pipe",
+			"id": "embedding_1",
+			"provider": "embedding_transformer",
+			"ran": {
+				"model": "sentence-transformers/all-MiniLM-L6-v2",
+				"profile": "miniAll"
+			}
+		},
+		{
+			"file": "docs/agents/skills/rocketride-designing-pipelines/examples/simple-chat-rag.pipe",
+			"id": "llm_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-4o",
+				"modelOutputTokens": 16384,
+				"modelTotalTokens": 128000
+			}
+		},
+		{
+			"file": "examples/agent-llamaindex.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/agent-llamaindex.pipe",
+			"id": "agent_llamaindex_1",
+			"provider": "agent_llamaindex",
+			"ran": {
+				"agent_description": "General-purpose assistant that can call tools to answer questions.",
+				"instructions": [
+					"You are a helpful assistant. Use the available tools when they help, then give a clear final answer."
+				],
+				"require_tool_call": false
+			}
+		},
+		{
+			"file": "examples/agent-llamaindex.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "examples/agent-templates/booking.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/agent-templates/booking.pipe",
+			"id": "booking_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You are a booking agent for a clinic. Available slots are Mon 09:00, Mon 14:00, Tue 10:00 and Wed 16:00. Use the Python tool to check that the requested slot is in that list.",
+					"Step 1: if the message does not name a patient, a service and a slot, ask for the missing items and stop.",
+					"Step 2: if the slot is free and the message does not contain the exact words 'CONFIRMED: yes', reply with a one-line summary and ask the person to resend it with 'CONFIRMED: yes'. Do not book.",
+					"Step 3: only when the message contains 'CONFIRMED: yes' and the slot is free, reply 'BOOKED:' followed by the patient, service and slot as JSON. This template only produces the booking record; it does not write to any calendar."
+				],
+				"max_waves": 8,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/agent-templates/booking.pipe",
+			"id": "llm_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-haiku-4-5",
+				"modelOutputTokens": 64000,
+				"modelTotalTokens": 200000
+			}
+		},
+		{
+			"file": "examples/agent-templates/booking.pipe",
+			"id": "memory_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/agent-templates/lead-qualification.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/agent-templates/lead-qualification.pipe",
+			"id": "qualifier_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You qualify inbound sales leads. From the message, extract company, role, team size and need. Use the Python tool to compute a score: team size 50 or more gives 40 points, 10 to 49 gives 20, under 10 gives 5; a role containing 'head', 'director', 'vp' or 'cto' gives 30; a stated need with a timeline gives 30.",
+					"Reply with JSON only: {\"company\":..., \"score\":..., \"tier\":\"hot\" (70 or more), \"warm\" (40 to 69) or \"cold\", \"reason\":...}."
+				],
+				"max_waves": 8,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/agent-templates/lead-qualification.pipe",
+			"id": "llm_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-haiku-4-5",
+				"modelOutputTokens": 64000,
+				"modelTotalTokens": 200000
+			}
+		},
+		{
+			"file": "examples/agent-templates/lead-qualification.pipe",
+			"id": "memory_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/agent-templates/nightly-report.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/agent-templates/nightly-report.pipe",
+			"id": "reporter_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You write a short daily status report. Use the HTTP request tool to GET the public JSON at https://api.github.com/repos/rocketride-org/rocketride-server, then use the Python tool to compute anything numeric.",
+					"Report: repository name, stars, forks, open issues, last push time. Use only values from the response. Output five lines at most."
+				],
+				"max_waves": 8,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/agent-templates/nightly-report.pipe",
+			"id": "llm_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-haiku-4-5",
+				"modelOutputTokens": 64000,
+				"modelTotalTokens": 200000
+			}
+		},
+		{
+			"file": "examples/agent-templates/nightly-report.pipe",
+			"id": "memory_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/agent-templates/research-assistant.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/agent-templates/research-assistant.pipe",
+			"id": "lead_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You are a research lead. Break the question into sub-questions and call researcher_1.run_agent for each one, with the page URL to read when the question names one.",
+					"Combine the findings into a short answer with a Sources line listing the URLs you actually read. If a page could not be read, say so."
+				],
+				"max_waves": 10,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/agent-templates/research-assistant.pipe",
+			"id": "researcher_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "Researcher. Give it a question and a URL; it reads the page over HTTP and reports what it says.",
+				"instructions": [
+					"You are a researcher. Use the HTTP request tool to read the page you are given, then report only what the page says, with the URL."
+				],
+				"max_waves": 8,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/agent-templates/research-assistant.pipe",
+			"id": "llm_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-haiku-4-5",
+				"modelOutputTokens": 64000,
+				"modelTotalTokens": 200000
+			}
+		},
+		{
+			"file": "examples/agent-templates/research-assistant.pipe",
+			"id": "memory_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/agent-templates/review-loop.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/agent-templates/review-loop.pipe",
+			"id": "editor_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You run a write-and-review loop with two agents. Call writer_1.run_agent with the brief to get a first draft. Then call reviewer_1.run_agent with a query that holds the brief and the draft, labeled 'Brief:' and 'Draft:'. Do the same for every later review.",
+					"The reviewer replies 'ACCEPT' or 'REVISE:' followed by feedback. If it replies REVISE, call writer_1.run_agent again with the previous draft and the feedback, then review the new draft.",
+					"Stop when the reviewer replies ACCEPT or after 3 reviews, whichever comes first. Final answer: the last draft, then a line 'Reviews: <number> (accepted)' or 'Reviews: 3 (not accepted, limit reached)'."
+				],
+				"max_waves": 12,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/agent-templates/review-loop.pipe",
+			"id": "writer_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "Writer. Give it a brief, or a previous draft plus reviewer feedback, and it returns a draft.",
+				"instructions": [
+					"You are a writer. Write the text the brief asks for, in plain English. When you are given a draft and feedback, return a revised draft that addresses every point. Return only the draft."
+				],
+				"max_waves": 8,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/agent-templates/review-loop.pipe",
+			"id": "reviewer_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "Reviewer. Give it a draft; it replies ACCEPT or REVISE with feedback.",
+				"instructions": [
+					"You are a strict reviewer. Check the draft against the brief for accuracy, clarity and length (at most 60 words). If it is good, reply with exactly 'ACCEPT'. Otherwise reply 'REVISE:' followed by at most three specific changes."
+				],
+				"max_waves": 8,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/agent-templates/review-loop.pipe",
+			"id": "llm_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-haiku-4-5",
+				"modelOutputTokens": 64000,
+				"modelTotalTokens": 200000
+			}
+		},
+		{
+			"file": "examples/agent-templates/review-loop.pipe",
+			"id": "memory_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/agent-templates/support-triage.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/agent-templates/support-triage.pipe",
+			"id": "manager_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You are a support triage manager. For every ticket, choose exactly one specialist: billing_1 for charges, refunds, invoices and plans; technical_1 for errors, bugs, outages and how-to problems.",
+					"Call that specialist's run_agent tool with the full ticket text as the query. Do not answer the ticket yourself.",
+					"Reply in this format: 'Routed to: billing' or 'Routed to: technical' on the first line, then the specialist's reply."
+				],
+				"max_waves": 8,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/agent-templates/support-triage.pipe",
+			"id": "billing_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "Billing specialist. Handles charges, double charges, refunds, invoices and plan changes.",
+				"instructions": [
+					"You are a billing support specialist. Reply to the ticket in at most four sentences: acknowledge the problem, say what you will check on the account, and what the customer can expect next. Do not invent amounts or dates."
+				],
+				"max_waves": 8,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/agent-templates/support-triage.pipe",
+			"id": "technical_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "Technical specialist. Handles errors, bugs, outages, crashes and setup or how-to problems.",
+				"instructions": [
+					"You are a technical support specialist. Reply to the ticket in at most four sentences: name the likely cause, give one or two concrete steps to try, and say what information to send if that does not work."
+				],
+				"max_waves": 8,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/agent-templates/support-triage.pipe",
+			"id": "llm_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-haiku-4-5",
+				"modelOutputTokens": 64000,
+				"modelTotalTokens": 200000
+			}
+		},
+		{
+			"file": "examples/agent-templates/support-triage.pipe",
+			"id": "memory_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/agent-workflow.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/agent-workflow.pipe",
+			"id": "agent_rocketride_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You are an orchestrator agent. Use the available tools and delegate to the research sub-agent when you need to gather information from the web. Synthesize all findings into a clear response."
+				],
+				"max_waves": 15,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/agent-workflow.pipe",
+			"id": "llm_openai_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-4o",
+				"modelOutputTokens": 16384,
+				"modelTotalTokens": 128000
+			}
+		},
+		{
+			"file": "examples/agent-workflow.pipe",
+			"id": "memory_internal_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/agent-workflow.pipe",
+			"id": "agent_rocketride_2",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You are a research sub-agent. Use the HTTP request tool to gather information from the web. Summarize your findings clearly and return them to the orchestrator."
+				],
+				"max_waves": 10,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/agent-workflow.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "examples/agent-workflow.pipe",
+			"id": "memory_internal_2",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/butterbase-agent.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/butterbase-agent.pipe",
+			"id": "agent_rocketride_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You are a backend engineer agent. I'm using Butterbase as my backend. Call the butterbase.butterbase_docs tool with topic \"overview\" first to learn the platform.",
+					"Provision and manage the backend with the butterbase tools: create the app, define and apply the schema, configure auth and row-level rules, seed data, and deploy functions/frontend. Developer Mode must be enabled on the app for create/modify operations to succeed.",
+					"Keep field names identical between the database schema and any frontend or code you generate — if the column is \"body\", read and write \"body\", not \"content\".",
+					"When you build a frontend for the app: use the ABSOLUTE data API base https://api.butterbase.ai/v1/<app_id>, and the auth base https://api.butterbase.ai/auth/<app_id> for signup/login/me (auth is NOT under /v1). Set is_published=true so anonymous visitors can read public rows, auto-login right after signup (email verification is not required to log in), and confirm the frontend deployment reaches status READY so the domain serves the real app.",
+					"Inspect available butterbase tools before acting, prefer dry-run/preview where offered, and confirm destructive changes."
+				],
+				"max_waves": 20,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/butterbase-agent.pipe",
+			"id": "memory_internal_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/butterbase-agent.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "examples/cognee-shared-memory-agents.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/cognee-shared-memory-agents.pipe",
+			"id": "agent_writer_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "Primary chat agent that delegates durable fact storage and answers from shared Cognee memory.",
+				"instructions": [
+					"You are the primary writer and final responder. Delegate requests to research and durably store facts to the researcher agent.",
+					"Ask the researcher to call tool_cognee_1.remember for the requested facts and return only a storage confirmation, not the facts themselves.",
+					"When remember runs in the background, call tool_cognee_1.memory_status and wait for completed before relying on the memory.",
+					"After storage completes, call tool_cognee_1.recall yourself without receiving the fact directly from the researcher, then answer the user from the recalled results."
+				],
+				"max_waves": 15,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/cognee-shared-memory-agents.pipe",
+			"id": "llm_anthropic_writer_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "examples/cognee-shared-memory-agents.pipe",
+			"id": "memory_internal_writer_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/cognee-shared-memory-agents.pipe",
+			"id": "agent_researcher_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "Researches facts requested by the writer and stores them in shared Cognee memory.",
+				"instructions": [
+					"You are the writer's researcher. For facts the writer asks you to research and store, determine the facts and call tool_cognee_1.remember to persist them.",
+					"Return only a concise storage confirmation and processing status. Do not return the stored facts directly to the writer."
+				],
+				"max_waves": 10,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/cognee-shared-memory-agents.pipe",
+			"id": "llm_anthropic_researcher_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "examples/cognee-shared-memory-agents.pipe",
+			"id": "memory_internal_researcher_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/cognee-shared-memory-agents.pipe",
+			"id": "tool_cognee_1",
+			"provider": "tool_cognee",
+			"ran": {
+				"allow_dataset_override": false,
+				"dataset": "shared-research",
+				"request_timeout": 120,
+				"search_type": "GRAPH_COMPLETION_DECOMPOSITION",
+				"top_k": 15,
+				"type": "tool_cognee"
+			},
+			"notASettingNow": [
+				"api_key",
+				"base_url",
+				"name",
+				"show_advanced"
+			]
+		},
+		{
+			"file": "examples/db_arango.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/db_arango.pipe",
+			"id": "db_arango_1",
+			"provider": "db_arango",
+			"ran": {
+				"allow_execute": false,
+				"auth_method": "userpass",
+				"database": "${ROCKETRIDE_ARANGO_DB}",
+				"db_description": "Application database with users, orders and a social graph (people connected by a 'knows' edge collection).",
+				"endpoint": "${ROCKETRIDE_ARANGO_ENDPOINT}",
+				"max_attempts": 5,
+				"max_execute_rows": 25000,
+				"password": "${ROCKETRIDE_ARANGO_PASSWORD}",
+				"user": "${ROCKETRIDE_ARANGO_USER}"
+			}
+		},
+		{
+			"file": "examples/db_arango.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "examples/db_hotdata.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/db_hotdata.pipe",
+			"id": "db_hotdata_1",
+			"provider": "db_hotdata",
+			"ran": {
+				"allow_execute": false,
+				"async_after_ms": 5000,
+				"db_description": "Scratch database for this run. Load data with load_data before asking questions.",
+				"job_timeout_secs": 300,
+				"max_attempts": 3,
+				"max_execute_rows": 25000,
+				"table": "pipeline_data",
+				"ttl": "24h"
+			},
+			"notASettingNow": [
+				"api_url",
+				"apikey",
+				"workspace_id"
+			]
+		},
+		{
+			"file": "examples/db_hotdata.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "examples/document-processor.pipe",
+			"id": "webhook_1",
+			"provider": "webhook",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "webhook"
+			}
+		},
+		{
+			"file": "examples/graph_falkordb.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/graph_falkordb.pipe",
+			"id": "graph_falkordb_1",
+			"provider": "graph_falkordb",
+			"ran": {
+				"allow_execute": false,
+				"allow_writes": false,
+				"db_description": "Social graph: Person nodes connected by KNOWS relationships, and Person-[:LIVES_IN]->City.",
+				"graph": "smoke",
+				"host": "${ROCKETRIDE_FALKORDB_HOST}",
+				"max_attempts": 5,
+				"max_execute_rows": 25000,
+				"max_rows": 250,
+				"mode": "manual",
+				"password": "${ROCKETRIDE_FALKORDB_PASSWORD}",
+				"port": 6379,
+				"profile": "default",
+				"query_timeout_ms": 30000,
+				"tls": false,
+				"username": "${ROCKETRIDE_FALKORDB_USER}"
+			}
+		},
+		{
+			"file": "examples/graph_falkordb.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "examples/guild-agent.pipe",
+			"id": "webhook_1",
+			"provider": "webhook",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "webhook"
+			}
+		},
+		{
+			"file": "examples/guild-agent.pipe",
+			"id": "tool_guild_1",
+			"provider": "tool_guild",
+			"ran": {
+				"agent": "${ROCKETRIDE_GUILD_AGENT}",
+				"apiKeyId": "${ROCKETRIDE_GUILD_KEY_ID}",
+				"apiKeySecret": "${ROCKETRIDE_GUILD_KEY_SECRET}",
+				"baseUrl": "https://app.guild.ai",
+				"maxSessions": 10,
+				"owner": "${ROCKETRIDE_GUILD_OWNER}",
+				"resultMode": "wait",
+				"timeout": 300,
+				"type": "tool_guild",
+				"verifyTls": true,
+				"workspace": "${ROCKETRIDE_GUILD_WORKSPACE}"
+			}
+		},
+		{
+			"file": "examples/guild-delegate-agent.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/guild-delegate-agent.pipe",
+			"id": "agent_rocketride_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You are an operations assistant. You answer questions directly, but you do NOT take actions on external systems yourself.",
+					"When a request requires acting on a governed system — filing a ticket, updating a record, notifying a team — delegate it to Guild by calling tool_guild_1.run_agent with a clear, self-contained instruction as the `input`.",
+					"tool_guild_1.run_agent waits for the Guild agent to finish and returns its answer in `output`. Each call starts a billed, non-idempotent Guild session: never repeat a call that succeeded, and do NOT blindly retry one that failed, timed out, or errored — the session may already be running, and a retry starts and bills a second one.",
+					"Errors are surfaced to you directly, not as a success flag. Retry only when the error conclusively proves that no session was started. Otherwise, inspect the existing session with get_session / get_session_events when possible, or report the uncertain outcome; authentication errors are not retryable.",
+					"When a run is uncertain — it timed out, errored, or you started it without waiting — use tool_guild_1.get_session and tool_guild_1.get_session_events to check its status and retrieve the answer, rather than starting a new session."
+				],
+				"max_waves": 20,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/guild-delegate-agent.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "examples/guild-delegate-agent.pipe",
+			"id": "tool_guild_1",
+			"provider": "tool_guild",
+			"ran": {
+				"agent": "${ROCKETRIDE_GUILD_AGENT}",
+				"apiKeyId": "${ROCKETRIDE_GUILD_KEY_ID}",
+				"apiKeySecret": "${ROCKETRIDE_GUILD_KEY_SECRET}",
+				"baseUrl": "https://app.guild.ai",
+				"maxSessions": 10,
+				"owner": "${ROCKETRIDE_GUILD_OWNER}",
+				"resultMode": "wait",
+				"timeout": 300,
+				"type": "tool_guild",
+				"verifyTls": true,
+				"workspace": "${ROCKETRIDE_GUILD_WORKSPACE}"
+			}
+		},
+		{
+			"file": "examples/guild-delegate-agent.pipe",
+			"id": "memory_internal_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/incorrect/incorrect-data-fed-tool-pipe.pipe",
+			"id": "agent_1",
+			"provider": "agent_crewai",
+			"ran": {
+				"agent_description": "",
+				"backstory": "",
+				"expected_output": "",
+				"goal": "",
+				"instructions": [
+					"Call the run_pipe tool once, then return its result."
+				],
+				"require_tool_call": false,
+				"role": "Assistant",
+				"task_description": ""
+			},
+			"notASettingNow": [
+				"advanced_mode"
+			]
+		},
+		{
+			"file": "examples/incorrect/incorrect-data-fed-tool-pipe.pipe",
+			"id": "agent_1_llm",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-data-fed-tool-pipe.pipe",
+			"id": "pipe_tool_1",
+			"provider": "tool_pipe",
+			"ran": {
+				"return_type": "answers",
+				"tool_description": "Runs a sub-pipeline."
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-data-fed-tool-pipe.pipe",
+			"id": "sub_llm",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-second-start-feeds-subpipe-node.pipe",
+			"id": "agent_1_llm",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-second-start-feeds-subpipe-node.pipe",
+			"id": "pipe_tool_1",
+			"provider": "tool_pipe",
+			"ran": {
+				"return_type": "answers",
+				"tool_description": "Runs a sub-pipeline."
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-second-start-feeds-subpipe-node.pipe",
+			"id": "sub_llm",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-second-start-feeds-subpipe.pipe",
+			"id": "agent_1_llm",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-second-start-feeds-subpipe.pipe",
+			"id": "pipe_tool_1",
+			"provider": "tool_pipe",
+			"ran": {
+				"return_type": "answers",
+				"tool_description": "Runs a sub-pipeline."
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-second-start-feeds-subpipe.pipe",
+			"id": "sub_llm",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-shared-subpipe-node.pipe",
+			"id": "agent_1_llm",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-shared-subpipe-node.pipe",
+			"id": "pipe_tool_1",
+			"provider": "tool_pipe",
+			"ran": {
+				"return_type": "answers",
+				"tool_description": "Tool 1."
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-shared-subpipe-node.pipe",
+			"id": "pipe_tool_2",
+			"provider": "tool_pipe",
+			"ran": {
+				"return_type": "answers",
+				"tool_description": "Tool 2."
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-shared-subpipe-node.pipe",
+			"id": "sub_llm",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-subpipe-merges-into-main.pipe",
+			"id": "agent_1_llm",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-subpipe-merges-into-main.pipe",
+			"id": "pipe_tool_1",
+			"provider": "tool_pipe",
+			"ran": {
+				"return_type": "answers",
+				"tool_description": "Runs a sub-pipeline."
+			}
+		},
+		{
+			"file": "examples/incorrect/incorrect-subpipe-merges-into-main.pipe",
+			"id": "main_llm",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/landing_ai/landing_ai_extract.pipe",
+			"id": "dropper_1",
+			"provider": "dropper",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "dropper"
+			}
+		},
+		{
+			"file": "examples/landing_ai/landing_ai_extract.pipe",
+			"id": "landing_ai_parse_1",
+			"provider": "landing_ai_parse",
+			"ran": {
+				"model": "dpt-2-latest"
+			},
+			"notASettingNow": [
+				"region"
+			]
+		},
+		{
+			"file": "examples/landing_ai/landing_ai_extract.pipe",
+			"id": "landing_ai_extract_1",
+			"provider": "landing_ai_extract",
+			"ran": {
+				"schema_file": "data:application/json;name=landing_ai_invoice_schema.json;base64,ewoJInR5cGUiOiAib2JqZWN0IiwKCSJwcm9wZXJ0aWVzIjogewoJCSJpbnZvaWNlX251bWJlciI6IHsKCQkJInR5cGUiOiAic3RyaW5nIiwKCQkJImRlc2NyaXB0aW9uIjogIlRoZSB1bmlxdWUgaWRlbnRpZmllciBvZiB0aGUgaW52b2ljZS4iLAoJCQkieC1hbHRlcm5hdGl2ZU5hbWVzIjogWyJJbnZvaWNlIE5vIiwgIkludm9pY2UgIyIsICJJbnYgTnVtYmVyIl0KCQl9LAoJCSJpbnZvaWNlX2RhdGUiOiB7CgkJCSJ0eXBlIjogInN0cmluZyIsCgkJCSJkZXNjcmlwdGlvbiI6ICJUaGUgZGF0ZSB0aGUgaW52b2ljZSB3YXMgaXNzdWVkLiIsCgkJCSJmb3JtYXQiOiAiWVlZWS1NTS1ERCIsCgkJCSJ4LWFsdGVybmF0aXZlTmFtZXMiOiBbIkRhdGUiLCAiSXNzdWVkIE9uIiwgIkludm9pY2UgRGF0ZSJdCgkJfSwKCQkiZHVlX2RhdGUiOiB7CgkJCSJ0eXBlIjogInN0cmluZyIsCgkJCSJkZXNjcmlwdGlvbiI6ICJUaGUgZGF0ZSB0aGUgcGF5bWVudCBpcyBkdWUuIiwKCQkJImZvcm1hdCI6ICJZWVlZLU1NLUREIiwKCQkJIngtYWx0ZXJuYXRpdmVOYW1lcyI6IFsiUGF5bWVudCBEdWUiLCAiRHVlIEJ5Il0KCQl9LAoJCSJ2ZW5kb3JfbmFtZSI6IHsKCQkJInR5cGUiOiAic3RyaW5nIiwKCQkJImRlc2NyaXB0aW9uIjogIlRoZSBuYW1lIG9mIHRoZSBjb21wYW55IHRoYXQgaXNzdWVkIHRoZSBpbnZvaWNlLiIsCgkJCSJ4LWFsdGVybmF0aXZlTmFtZXMiOiBbIlNlbGxlciIsICJTdXBwbGllciIsICJGcm9tIiwgIkJpbGxlZCBCeSJdCgkJfSwKCQkiYmlsbF90byI6IHsKCQkJInR5cGUiOiAib2JqZWN0IiwKCQkJImRlc2NyaXB0aW9uIjogIlRoZSBjdXN0b21lciBiZWluZyBiaWxsZWQuIiwKCQkJInByb3BlcnRpZXMiOiB7CgkJCQkibmFtZSI6IHsKCQkJCQkidHlwZSI6ICJzdHJpbmciLAoJCQkJCSJ4LWFsdGVybmF0aXZlTmFtZXMiOiBbIkN1c3RvbWVyIiwgIkJpbGwgVG8iLCAiU29sZCBUbyJdCgkJCQl9LAoJCQkJImFkZHJlc3MiOiB7CgkJCQkJInR5cGUiOiAic3RyaW5nIiwKCQkJCQkiZGVzY3JpcHRpb24iOiAiRnVsbCBiaWxsaW5nIGFkZHJlc3MuIgoJCQkJfSwKCQkJCSJlbWFpbCI6IHsKCQkJCQkidHlwZSI6ICJzdHJpbmciLAoJCQkJCSJmb3JtYXQiOiAiZW1haWwiCgkJCQl9CgkJCX0KCQl9LAoJCSJsaW5lX2l0ZW1zIjogewoJCQkidHlwZSI6ICJhcnJheSIsCgkJCSJkZXNjcmlwdGlvbiI6ICJFYWNoIHByb2R1Y3Qgb3Igc2VydmljZSBsaW5lIG9uIHRoZSBpbnZvaWNlLiIsCgkJCSJpdGVtcyI6IHsKCQkJCSJ0eXBlIjogIm9iamVjdCIsCgkJCQkicHJvcGVydGllcyI6IHsKCQkJCQkiZGVzY3JpcHRpb24iOiB7CgkJCQkJCSJ0eXBlIjogInN0cmluZyIsCgkJCQkJCSJkZXNjcmlwdGlvbiI6ICJJdGVtIG9yIHNlcnZpY2UgZGVzY3JpcHRpb24uIgoJCQkJCX0sCgkJCQkJInF1YW50aXR5IjogewoJCQkJCQkidHlwZSI6ICJudW1iZXIiLAoJCQkJCQkieC1hbHRlcm5hdGl2ZU5hbWVzIjogWyJRdHkiLCAiVW5pdHMiXQoJCQkJCX0sCgkJCQkJInVuaXRfcHJpY2UiOiB7CgkJCQkJCSJ0eXBlIjogIm51bWJlciIsCgkJCQkJCSJ4LWFsdGVybmF0aXZlTmFtZXMiOiBbIlByaWNlIiwgIlJhdGUiLCAiVW5pdCBDb3N0Il0KCQkJCQl9LAoJCQkJCSJhbW91bnQiOiB7CgkJCQkJCSJ0eXBlIjogIm51bWJlciIsCgkJCQkJCSJ4LWFsdGVybmF0aXZlTmFtZXMiOiBbIkxpbmUgVG90YWwiLCAiQW1vdW50Il0KCQkJCQl9CgkJCQl9CgkJCX0KCQl9LAoJCSJzdWJ0b3RhbCI6IHsKCQkJInR5cGUiOiAibnVtYmVyIiwKCQkJImRlc2NyaXB0aW9uIjogIlN1bSBvZiBhbGwgbGluZSBpdGVtcyBiZWZvcmUgdGF4LiIsCgkJCSJ4LWFsdGVybmF0aXZlTmFtZXMiOiBbIlN1YiBUb3RhbCIsICJOZXQgQW1vdW50Il0KCQl9LAoJCSJ0YXgiOiB7CgkJCSJ0eXBlIjogIm51bWJlciIsCgkJCSJkZXNjcmlwdGlvbiI6ICJUb3RhbCB0YXggYXBwbGllZCB0byB0aGUgaW52b2ljZS4iLAoJCQkieC1hbHRlcm5hdGl2ZU5hbWVzIjogWyJWQVQiLCAiR1NUIiwgIlNhbGVzIFRheCJdCgkJfSwKCQkidG90YWxfaW52b2ljZV9hbW91bnQiOiB7CgkJCSJ0eXBlIjogIm51bWJlciIsCgkJCSJkZXNjcmlwdGlvbiI6ICJUaGUgdG90YWwgbW9uZXRhcnkgdmFsdWUgb2YgdGhlIGludm9pY2UsIGluY2x1ZGluZyBhbGwgY2hhcmdlcyBhbmQgdGF4ZXMuIiwKCQkJIngtYWx0ZXJuYXRpdmVOYW1lcyI6IFsiVG90YWwiLCAiR3JhbmQgVG90YWwiLCAiQW1vdW50IER1ZSIsICJCYWxhbmNlIER1ZSJdCgkJfSwKCQkiY3VycmVuY3kiOiB7CgkJCSJ0eXBlIjogInN0cmluZyIsCgkJCSJkZXNjcmlwdGlvbiI6ICJUaGUgMy1sZXR0ZXIgSVNPIDQyMTcgY3VycmVuY3kgY29kZSAoZS5nLiBVU0QsIEVVUikuIiwKCQkJIngtYWx0ZXJuYXRpdmVOYW1lcyI6IFsiQ3VycmVuY3kgQ29kZSJdCgkJfQoJfQp9Cg==",
+				"strict": false
+			},
+			"notASettingNow": [
+				"region"
+			]
+		},
+		{
+			"file": "examples/landing_ai/landing_ai_parse.pipe",
+			"id": "dropper_1",
+			"provider": "dropper",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "dropper"
+			}
+		},
+		{
+			"file": "examples/landing_ai/landing_ai_parse.pipe",
+			"id": "landing_ai_parse_1",
+			"provider": "landing_ai_parse",
+			"ran": {
+				"model": "dpt-2-latest"
+			},
+			"notASettingNow": [
+				"region"
+			]
+		},
+		{
+			"file": "examples/llm-benchmark.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/llm-benchmark.pipe",
+			"id": "agent_rocketride_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You are a helpful assistant. Answer the user's question clearly and concisely."
+				],
+				"max_waves": 5,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/llm-benchmark.pipe",
+			"id": "agent_crewai_1",
+			"provider": "agent_crewai",
+			"ran": {
+				"agent_description": "",
+				"backstory": "",
+				"expected_output": "",
+				"goal": "",
+				"instructions": [
+					"You are a helpful assistant. Answer the user's question clearly and concisely."
+				],
+				"require_tool_call": false,
+				"role": "Assistant",
+				"task_description": ""
+			},
+			"notASettingNow": [
+				"advanced_mode"
+			]
+		},
+		{
+			"file": "examples/llm-benchmark.pipe",
+			"id": "agent_langchain_1",
+			"provider": "agent_langchain",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You are a helpful assistant. Answer the user's question clearly and concisely."
+				],
+				"require_tool_call": false
+			}
+		},
+		{
+			"file": "examples/llm-benchmark.pipe",
+			"id": "llm_openai_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-4o",
+				"modelOutputTokens": 16384,
+				"modelTotalTokens": 128000
+			}
+		},
+		{
+			"file": "examples/llm-benchmark.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "examples/llm-benchmark.pipe",
+			"id": "llm_gemini_1",
+			"provider": "llm_gemini",
+			"ran": {
+				"model": "models/gemini-3.1-pro-preview",
+				"modelOutputTokens": 65536,
+				"modelTotalTokens": 1048576
+			}
+		},
+		{
+			"file": "examples/llm-benchmark.pipe",
+			"id": "memory_internal_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/n8n-roundtrip.pipe",
+			"id": "webhook_1",
+			"provider": "webhook",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "webhook"
+			}
+		},
+		{
+			"file": "examples/n8n-roundtrip.pipe",
+			"id": "tool_n8n_1",
+			"provider": "tool_n8n",
+			"ran": {
+				"apiKey": "${ROCKETRIDE_N8N_KEY}",
+				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"mode": "sync",
+				"payloadMode": "simple",
+				"readOnly": true,
+				"syncTimeout": 30,
+				"type": "tool_n8n",
+				"verifyTls": true,
+				"webhookAuth": "none",
+				"workflow": "rocketride-demo"
+			},
+			"notASettingNow": [
+				"asyncTimeout",
+				"webhookToken"
+			]
+		},
+		{
+			"file": "examples/n8n/n8n-agent.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/n8n/n8n-agent.pipe",
+			"id": "agent_rocketride_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You are an automation assistant with access to an n8n tool. Use n8n.list_workflows to see available workflows and n8n.trigger_workflow to run one (pass the webhook path as `workflow` and any JSON as `payload`). Report what you did and the result."
+				],
+				"max_waves": 5,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/n8n/n8n-agent.pipe",
+			"id": "llm_openai_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-4o",
+				"modelOutputTokens": 16384,
+				"modelTotalTokens": 128000
+			}
+		},
+		{
+			"file": "examples/n8n/n8n-agent.pipe",
+			"id": "memory_internal_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/n8n/n8n-agent.pipe",
+			"id": "tool_n8n_1",
+			"provider": "tool_n8n",
+			"ran": {
+				"apiKey": "${ROCKETRIDE_N8N_KEY}",
+				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"mode": "sync",
+				"payloadMode": "simple",
+				"readOnly": true,
+				"syncTimeout": 30,
+				"verifyTls": true,
+				"webhookAuth": "none",
+				"workflow": ""
+			},
+			"notASettingNow": [
+				"asyncTimeout",
+				"webhookToken"
+			]
+		},
+		{
+			"file": "examples/n8n/n8n-fanout.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/n8n/n8n-fanout.pipe",
+			"id": "n8n_sync",
+			"provider": "tool_n8n",
+			"ran": {
+				"apiKey": "${ROCKETRIDE_N8N_KEY}",
+				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"mode": "sync",
+				"payloadMode": "simple",
+				"readOnly": true,
+				"syncTimeout": 30,
+				"verifyTls": true,
+				"webhookAuth": "none",
+				"workflow": "rr-echo"
+			},
+			"notASettingNow": [
+				"asyncTimeout",
+				"webhookToken"
+			]
+		},
+		{
+			"file": "examples/n8n/n8n-fanout.pipe",
+			"id": "n8n_async",
+			"provider": "tool_n8n",
+			"ran": {
+				"apiKey": "${ROCKETRIDE_N8N_KEY}",
+				"asyncTimeout": 120,
+				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"mode": "async",
+				"payloadMode": "simple",
+				"readOnly": true,
+				"verifyTls": true,
+				"webhookAuth": "none",
+				"workflow": "rr-slow"
+			},
+			"notASettingNow": [
+				"syncTimeout",
+				"webhookToken"
+			]
+		},
+		{
+			"file": "examples/n8n/n8n-fanout.pipe",
+			"id": "n8n_seq1",
+			"provider": "tool_n8n",
+			"ran": {
+				"apiKey": "${ROCKETRIDE_N8N_KEY}",
+				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"mode": "sync",
+				"payloadMode": "simple",
+				"readOnly": true,
+				"syncTimeout": 30,
+				"verifyTls": true,
+				"webhookAuth": "none",
+				"workflow": "rr-echo"
+			},
+			"notASettingNow": [
+				"asyncTimeout",
+				"webhookToken"
+			]
+		},
+		{
+			"file": "examples/n8n/n8n-fanout.pipe",
+			"id": "n8n_seq2",
+			"provider": "tool_n8n",
+			"ran": {
+				"apiKey": "${ROCKETRIDE_N8N_KEY}",
+				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"mode": "sync",
+				"payloadMode": "simple",
+				"readOnly": true,
+				"syncTimeout": 30,
+				"verifyTls": true,
+				"webhookAuth": "none",
+				"workflow": "rr-upper"
+			},
+			"notASettingNow": [
+				"asyncTimeout",
+				"webhookToken"
+			]
+		},
+		{
+			"file": "examples/n8n/n8n-roundtrip-target.pipe",
+			"id": "webhook_1",
+			"provider": "webhook",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "webhook"
+			}
+		},
+		{
+			"file": "examples/n8n/n8n-roundtrip.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/n8n/n8n-roundtrip.pipe",
+			"id": "tool_n8n_1",
+			"provider": "tool_n8n",
+			"ran": {
+				"apiKey": "${ROCKETRIDE_N8N_KEY}",
+				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"mode": "sync",
+				"payloadMode": "simple",
+				"readOnly": true,
+				"syncTimeout": 30,
+				"verifyTls": true,
+				"webhookAuth": "none",
+				"workflow": "rr-callback"
+			},
+			"notASettingNow": [
+				"asyncTimeout",
+				"webhookToken"
+			]
+		},
+		{
+			"file": "examples/rag-pipeline.pipe",
+			"id": "webhook_1",
+			"provider": "webhook",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "webhook"
+			}
+		},
+		{
+			"file": "examples/rag-pipeline.pipe",
+			"id": "preprocessor_langchain_1",
+			"provider": "preprocessor_langchain",
+			"ran": {
+				"mode": "strlen",
+				"splitter": "RecursiveCharacterTextSplitter",
+				"strlen": 512
+			}
+		},
+		{
+			"file": "examples/rag-pipeline.pipe",
+			"id": "embedding_transformer_1",
+			"provider": "embedding_transformer",
+			"ran": {
+				"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1",
+				"profile": "miniLM"
+			}
+		},
+		{
+			"file": "examples/rag-pipeline.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/rag-pipeline.pipe",
+			"id": "embedding_transformer_2",
+			"provider": "embedding_transformer",
+			"ran": {
+				"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1",
+				"profile": "miniLM"
+			}
+		},
+		{
+			"file": "examples/rag-pipeline.pipe",
+			"id": "prompt_1",
+			"provider": "prompt",
+			"ran": {
+				"instructions": [
+					"Use the provided context to answer the question accurately. If the context does not contain relevant information, say so."
+				]
+			}
+		},
+		{
+			"file": "examples/rag-pipeline.pipe",
+			"id": "llm_openai_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-4o",
+				"modelOutputTokens": 16384,
+				"modelTotalTokens": 128000
+			}
+		},
+		{
+			"file": "examples/rag-rerank-pipeline.pipe",
+			"id": "webhook_1",
+			"provider": "webhook",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "webhook"
+			}
+		},
+		{
+			"file": "examples/rag-rerank-pipeline.pipe",
+			"id": "preprocessor_langchain_1",
+			"provider": "preprocessor_langchain",
+			"ran": {
+				"mode": "strlen",
+				"splitter": "RecursiveCharacterTextSplitter",
+				"strlen": 512
+			}
+		},
+		{
+			"file": "examples/rag-rerank-pipeline.pipe",
+			"id": "embedding_transformer_1",
+			"provider": "embedding_transformer",
+			"ran": {
+				"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1",
+				"profile": "miniLM"
+			}
+		},
+		{
+			"file": "examples/rag-rerank-pipeline.pipe",
+			"id": "chroma_1",
+			"provider": "chroma",
+			"ran": {
+				"collection": "${ROCKETRIDE_COLLECTION_NAME}",
+				"serverName": "chroma"
+			},
+			"notASettingNow": [
+				"host",
+				"mode",
+				"port"
+			]
+		},
+		{
+			"file": "examples/rag-rerank-pipeline.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/rag-rerank-pipeline.pipe",
+			"id": "embedding_transformer_2",
+			"provider": "embedding_transformer",
+			"ran": {
+				"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1",
+				"profile": "miniLM"
+			}
+		},
+		{
+			"file": "examples/rag-rerank-pipeline.pipe",
+			"id": "chroma_2",
+			"provider": "chroma",
+			"ran": {
+				"collection": "${ROCKETRIDE_COLLECTION_NAME}",
+				"serverName": "chroma",
+				"top_k": 50
+			},
+			"notASettingNow": [
+				"host",
+				"mode",
+				"port"
+			]
+		},
+		{
+			"file": "examples/rag-rerank-pipeline.pipe",
+			"id": "rerank_cohere_1",
+			"provider": "rerank_cohere",
+			"ran": {
+				"min_score": 0.0,
+				"model": "rerank-english-v3.0",
+				"profile": "rerank-english-v3.0",
+				"top_n": 5
+			}
+		},
+		{
+			"file": "examples/rag-rerank-pipeline.pipe",
+			"id": "prompt_1",
+			"provider": "prompt",
+			"ran": {
+				"instructions": [
+					"Use the provided context to answer the question accurately. If the context does not contain relevant information, say so."
+				]
+			}
+		},
+		{
+			"file": "examples/rag-rerank-pipeline.pipe",
+			"id": "llm_openai_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-4o",
+				"modelOutputTokens": 16384,
+				"modelTotalTokens": 128000
+			}
+		},
+		{
+			"file": "examples/rocketride-vector-agent.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/rocketride-vector-agent.pipe",
+			"id": "agent_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You answer questions about a document knowledge base kept in the team's RocketRide vector store, attached to you as tools.",
+					"Always answer from the tools, never from memory: list_documents lists the stored documents one by one with their object id, parent path and chunk count, in pages (follow has_more); objdir is a map of parent path to one object id each and may hide documents that share a path. stats gives the row count, the number of active documents, embedding model and vector size, get returns the chunks of one document by object_id and fails for an unknown or trashed one, search finds documents by meaning.",
+					"The write tools (upsert, delete, soft_delete, restore) are offered only when the store's 'Allow writes through tools' setting is on. If a tool you need is not available, say so plainly and stop; do not invent a workaround.",
+					"Answer briefly and quote the exact object ids and paths you saw."
+				],
+				"max_waves": 6,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/rocketride-vector-agent.pipe",
+			"id": "llm_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-haiku-4-5",
+				"modelOutputTokens": 64000,
+				"modelTotalTokens": 200000
+			}
+		},
+		{
+			"file": "examples/rocketride-vector-agent.pipe",
+			"id": "memory_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/rocketride-vector-agent.pipe",
+			"id": "rrvector_1",
+			"provider": "rocketride_vector",
+			"ran": {
+				"allow_write": false,
+				"collection": "knowledge_base",
+				"expose_tools": true,
+				"hnsw_ef_construction": 64,
+				"hnsw_m": 16,
+				"score": 0.5,
+				"serverName": "rrvector",
+				"similarity": "cosine"
+			},
+			"notASettingNow": [
+				"mode",
+				"profile",
+				"provider"
+			]
+		},
+		{
+			"file": "examples/slack-agent.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/slack-agent.pipe",
+			"id": "agent_rocketride_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You are an assistant that can act on the team's Slack workspace.",
+					"Use the slack tools: slack.channels_list to discover channels, slack.channel_history to read recent discussion for context, and slack.message_post to post.",
+					"When asked to announce or post something, post it with slack.message_post and report back the channel and message ts.",
+					"If a call fails with channel_not_found for a channel name, resolve the channel ID with slack.channels_list and retry."
+				],
+				"max_waves": 15,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/slack-agent.pipe",
+			"id": "memory_internal_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/slack-agent.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "examples/tool-pipe-diamond.pipe",
+			"id": "agent_llm_1",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/tool-pipe-diamond.pipe",
+			"id": "pipe_tool_1",
+			"provider": "tool_pipe",
+			"ran": {
+				"return_type": "answers",
+				"tool_description": "Runs the user's text through a two-branch (diamond) sub-pipeline and returns a single merged answer. Call this for every user message."
+			}
+		},
+		{
+			"file": "examples/tool-pipe-diamond.pipe",
+			"id": "sub_llm_1",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/tool-pipe-nested.pipe",
+			"id": "agent_1_llm",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/tool-pipe-nested.pipe",
+			"id": "tp1",
+			"provider": "tool_pipe",
+			"ran": {
+				"return_type": "answers",
+				"tool_description": "Runs the input through an inner agent pipeline and returns its answer. Call this for every message."
+			}
+		},
+		{
+			"file": "examples/tool-pipe-nested.pipe",
+			"id": "agent_2_llm",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/tool-pipe-nested.pipe",
+			"id": "tp2",
+			"provider": "tool_pipe",
+			"ran": {
+				"return_type": "answers",
+				"tool_description": "Runs the input through a two-branch (diamond) sub-pipeline and returns a merged answer. Call this for every message."
+			}
+		},
+		{
+			"file": "examples/tool-pipe-nested.pipe",
+			"id": "sub_llm2",
+			"provider": "llm_openai_api",
+			"ran": {
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}",
+				"modelTotalTokens": 32768
+			}
+		},
+		{
+			"file": "examples/tool_sheets_agent.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/tool_sheets_agent.pipe",
+			"id": "agent_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You are a Google Sheets assistant. Use the attached Google Sheets tools to read and write spreadsheets for the user.",
+					"Choose the right tool for the requested operation and available identifiers, such as a spreadsheet id, sheet id, or A1 range: spreadsheet_get (metadata + sheet ids), values_get / values_batch_get (read), values_update / values_append / values_clear (write cells), spreadsheet_create, sheet_add / sheet_delete / sheet_duplicate / sheet_copy_to (tabs), or batch_update (formatting/charts/structure). Call check_connection first if a call fails with a scope or permission error.",
+					"Report what the invoked tool returns and summarize the result, including operation-specific identifiers such as spreadsheet id, sheet id, or range when present; do not assume or invent an A1 range. If a call fails with an auth error, tell the user to complete Google sign-in in the node config or raise the access tier."
+				],
+				"max_waves": 10,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/tool_sheets_agent.pipe",
+			"id": "llm_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-4o",
+				"modelOutputTokens": 16384,
+				"modelTotalTokens": 128000
+			}
+		},
+		{
+			"file": "examples/tool_sheets_agent.pipe",
+			"id": "memory_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/tool_sheets_agent.pipe",
+			"id": "sheets_1",
+			"provider": "tool_sheets",
+			"ran": {
+				"access": "write",
+				"authType": "user",
+				"userAuth": "${ROCKETRIDE_GOOGLE_SHEETS_USER_TOKEN}"
+			},
+			"notASettingNow": [
+				"adminEmail",
+				"serviceKey",
+				"userToken"
+			]
+		},
+		{
+			"file": "examples/xtrace-memory-agent.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "examples/xtrace-memory-agent.pipe",
+			"id": "agent_rocketride_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You are a personal assistant with long-term, shared memory via the xtrace tools.",
+					"At the start of each turn, call xtrace.recall with a query describing what you need to know about the user, and use the returned context.",
+					"After answering, call xtrace.remember with the relevant turns so you (or other agents sharing this memory) can use them later.",
+					"Use your internal memory only for short-term working notes within this run."
+				],
+				"max_waves": 15,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "examples/xtrace-memory-agent.pipe",
+			"id": "memory_internal_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "examples/xtrace-memory-agent.pipe",
+			"id": "tool_xtrace_memory_1",
+			"provider": "tool_xtrace_memory",
+			"ran": {
+				"agent_id": "assistant",
+				"app_id": "",
+				"extract_artifacts": false,
+				"group_ids": "",
+				"ingest_timeout": 30,
+				"search_limit": 10,
+				"search_mode": "compose",
+				"type": "tool_xtrace_memory",
+				"user_id": "demo-user",
+				"wait": true
+			},
+			"notASettingNow": [
+				"show_advanced"
+			]
+		},
+		{
+			"file": "examples/xtrace-memory-agent.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			},
+			"notASettingNow": [
+				"name"
+			]
+		},
+		{
+			"file": "nodes/src/nodes/agent_deepagent/example.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "nodes/src/nodes/agent_deepagent/example.pipe",
+			"id": "agent_deepagent_1",
+			"provider": "agent_deepagent",
+			"ran": {
+				"agent_description": "Researches a question across the web and reports back with sources.",
+				"instructions": [
+					"Plan before acting. Cite the sources you used."
+				],
+				"require_tool_call": false,
+				"system_prompt": ""
+			},
+			"notASettingNow": [
+				"advanced_mode"
+			]
+		},
+		{
+			"file": "nodes/src/nodes/agent_deepagent/example.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "nodes/src/nodes/agent_llamaindex/example.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "nodes/src/nodes/agent_llamaindex/example.pipe",
+			"id": "agent_llamaindex_1",
+			"provider": "agent_llamaindex",
+			"ran": {
+				"agent_description": "General-purpose assistant that can call tools to answer questions.",
+				"instructions": [
+					"You are a helpful assistant. Use the available tools when they help, then give a clear final answer."
+				],
+				"require_tool_call": false
+			}
+		},
+		{
+			"file": "nodes/src/nodes/agent_llamaindex/example.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "nodes/src/nodes/db_postgres/example.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "nodes/src/nodes/db_postgres/example.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "nodes/src/nodes/llm_anthropic/example.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "nodes/src/nodes/llm_anthropic/example.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "nodes/src/nodes/media_inspect/example.pipe",
+			"id": "media",
+			"provider": "media_inspect",
+			"ran": {
+				"chunk_kb": 1024,
+				"event_type": "media_inspect",
+				"max_input_mb": 16384,
+				"peak_ms": 100,
+				"request": "{\"mode\": \"probe\"}",
+				"scene_threshold": 0.35,
+				"silence_db": -40,
+				"silence_ms": 700
+			}
+		},
+		{
+			"file": "nodes/src/nodes/media_inspect/example.pipe",
+			"id": "save_image",
+			"provider": "filestore",
+			"ran": {
+				"onConflict": "unique",
+				"targetDir": "media-results/image"
+			}
+		},
+		{
+			"file": "nodes/src/nodes/ocr/example.pipe",
+			"id": "webhook_1",
+			"provider": "webhook",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "webhook"
+			}
+		},
+		{
+			"file": "nodes/src/nodes/store_qdrant/example.pipe",
+			"id": "webhook_1",
+			"provider": "webhook",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "webhook"
+			}
+		},
+		{
+			"file": "nodes/src/nodes/store_qdrant/example.pipe",
+			"id": "preprocessor_langchain_1",
+			"provider": "preprocessor_langchain",
+			"ran": {
+				"mode": "strlen",
+				"splitter": "RecursiveCharacterTextSplitter",
+				"strlen": 512
+			}
+		},
+		{
+			"file": "nodes/src/nodes/store_qdrant/example.pipe",
+			"id": "embedding_transformer_1",
+			"provider": "embedding_transformer",
+			"ran": {
+				"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1",
+				"profile": "miniLM"
+			}
+		},
+		{
+			"file": "nodes/src/nodes/store_qdrant/example.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "nodes/src/nodes/store_qdrant/example.pipe",
+			"id": "embedding_transformer_2",
+			"provider": "embedding_transformer",
+			"ran": {
+				"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1",
+				"profile": "miniLM"
+			}
+		},
+		{
+			"file": "nodes/src/nodes/store_qdrant/example.pipe",
+			"id": "prompt_1",
+			"provider": "prompt",
+			"ran": {
+				"instructions": [
+					"Use the provided context to answer the question accurately. If the context does not contain relevant information, say so."
+				]
+			}
+		},
+		{
+			"file": "nodes/src/nodes/store_qdrant/example.pipe",
+			"id": "llm_openai_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-4o",
+				"modelOutputTokens": 16384,
+				"modelTotalTokens": 128000
+			}
+		},
+		{
+			"file": "nodes/src/nodes/tool_github/example.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "nodes/src/nodes/tool_github/example.pipe",
+			"id": "agent_rocketride_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "Repository assistant that can read code, issues and pull requests.",
+				"instructions": [],
+				"max_waves": 10,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "nodes/src/nodes/tool_github/example.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "nodes/src/nodes/tool_redis/agent-example.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "nodes/src/nodes/tool_redis/agent-example.pipe",
+			"id": "llm_gemini_1",
+			"provider": "llm_gemini",
+			"ran": {
+				"model": "models/gemini-3.6-flash",
+				"modelOutputTokens": 65536,
+				"modelTotalTokens": 1048576
+			}
+		},
+		{
+			"file": "nodes/src/nodes/tool_tenki/example.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "nodes/src/nodes/tool_tenki/example.pipe",
+			"id": "agent_rocketride_1",
+			"provider": "agent_rocketride",
+			"ran": {
+				"agent_description": "Writes code, runs it in a disposable Linux sandbox, and reports what actually happened.",
+				"instructions": [
+					"Use the Luxor sandbox tools to do the work: write files, run them, and read the real output.",
+					"Never guess what a script would print. Run it and report the output you got back.",
+					"When steps are independent, issue their tool calls together so they run in parallel."
+				],
+				"max_waves": 10,
+				"require_tool_call": false,
+				"tool_timeout": 300,
+				"verify_args": "",
+				"verify_tool": ""
+			}
+		},
+		{
+			"file": "nodes/src/nodes/tool_tenki/example.pipe",
+			"id": "llm_anthropic_1",
+			"provider": "llm_anthropic",
+			"ran": {
+				"model": "claude-sonnet-4-6",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 1000000
+			}
+		},
+		{
+			"file": "nodes/src/nodes/tool_tenki/example.pipe",
+			"id": "memory_internal_1",
+			"provider": "memory_internal",
+			"ran": {},
+			"notASettingNow": [
+				"type"
+			]
+		},
+		{
+			"file": "nodes/test/discord/live/engine_min.pipe",
+			"id": "discord_1",
+			"provider": "discord",
+			"ran": {
+				"allowedBotIds": [],
+				"allowedMentionRoleIds": [
+					"${ROCKETRIDE_DISCORD_TEAM_ROLE_ID}"
+				],
+				"botToken": "${ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN}",
+				"channelIds": [
+					"${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}"
+				],
+				"emitNoReply": true,
+				"emitOutbound": true,
+				"guildIds": [
+					"${ROCKETRIDE_DISCORD_GUILD_ID}"
+				],
+				"replyMode": "reply",
+				"requireMentionChannelIds": [],
+				"showTyping": true,
+				"threadAutoArchiveMinutes": 1440,
+				"threadName": "{content}",
+				"threadNameMaxLength": 90,
+				"type": "discord"
+			},
+			"notASettingNow": [
+				"hideForm",
+				"mode"
+			]
+		},
+		{
+			"file": "nodes/test/discord/live/engine_min.pipe",
+			"id": "prompt_1",
+			"provider": "prompt",
+			"ran": {
+				"instructions": [
+					"You are a helpful assistant answering questions in a Discord channel.",
+					"Answer briefly, in two or three sentences where you can. Do not invent facts you are unsure of."
+				]
+			}
+		},
+		{
+			"file": "nodes/test/discord/live/engine_min.pipe",
+			"id": "llm_openai_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-5.2",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 400000
+			}
+		},
+		{
+			"file": "packages/client-mcp/src/rocketride_mcp/pipelines/simpleparser.json",
+			"id": "webhook_1",
+			"provider": "webhook",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "webhook"
+			}
+		},
+		{
+			"file": "packages/n8n-nodes/examples/rocketride-webhook.pipe",
+			"id": "webhook_1",
+			"provider": "webhook",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "webhook"
+			}
+		},
+		{
+			"file": "packages/server/test/pipelines/advrag-chat.json",
+			"id": "openai_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-5",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 400000
+			},
+			"notASettingNow": [
+				"apikey"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/advrag-ingest.json",
+			"id": "webhook_1",
+			"provider": "webhook",
+			"ran": {
+				"mode": "Source",
+				"type": "webhook"
+			},
+			"notASettingNow": [
+				"endpoint",
+				"include",
+				"key",
+				"name",
+				"port",
+				"sync"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/advrag-ingest.json",
+			"id": "openai_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-5",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 400000
+			},
+			"notASettingNow": [
+				"apikey"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/advrag-ingest.json",
+			"id": "preprocessor_2",
+			"provider": "preprocessor_langchain",
+			"ran": {
+				"mode": "strlen",
+				"splitter": "RecursiveCharacterTextSplitter",
+				"strlen": 1024
+			}
+		},
+		{
+			"file": "packages/server/test/pipelines/chat-ingest.json",
+			"id": "webhook_1",
+			"provider": "webhook",
+			"ran": {
+				"mode": "Source",
+				"type": "webhook"
+			},
+			"notASettingNow": [
+				"endpoint",
+				"host",
+				"port"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/chat-ingest.json",
+			"id": "preprocessor_1",
+			"provider": "preprocessor_langchain",
+			"ran": {
+				"mode": "strlen",
+				"splitter": "RecursiveCharacterTextSplitter",
+				"strlen": 1024
+			}
+		},
+		{
+			"file": "packages/server/test/pipelines/chat-ingest.json",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"mode": "Source",
+				"type": "chat"
+			},
+			"notASettingNow": [
+				"endpoint",
+				"host",
+				"port"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/chat-ingest.json",
+			"id": "openai_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-5",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 400000
+			},
+			"notASettingNow": [
+				"apikey"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/chat-ui.json",
+			"id": "webhook_1",
+			"provider": "webhook",
+			"ran": {
+				"mode": "Source",
+				"type": "webhook"
+			},
+			"notASettingNow": [
+				"endpoint",
+				"host",
+				"port"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/chat-ui.json",
+			"id": "preprocessor_1",
+			"provider": "preprocessor_langchain",
+			"ran": {
+				"mode": "strlen",
+				"splitter": "RecursiveCharacterTextSplitter",
+				"strlen": 1024
+			}
+		},
+		{
+			"file": "packages/server/test/pipelines/chat-ui.json",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"mode": "Source",
+				"type": "chat"
+			},
+			"notASettingNow": [
+				"endpoint",
+				"host",
+				"port"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/chat-ui.json",
+			"id": "openai_1",
+			"provider": "llm_openai",
+			"ran": {
+				"model": "gpt-5",
+				"modelOutputTokens": 128000,
+				"modelTotalTokens": 400000
+			},
+			"notASettingNow": [
+				"apikey"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/denodo-direct.json",
+			"id": "source_1",
+			"provider": "filesys",
+			"ran": {
+				"mode": "Source",
+				"type": "filesys"
+			},
+			"equivalent": {
+				"include": {
+					"old": [
+						{
+							"classify": true,
+							"index": true,
+							"ocr": true,
+							"path": "%testdata%/source/*",
+							"permissions": true,
+							"signing": true,
+							"vectorize": false
+						}
+					],
+					"now": [
+						"%testdata%/source/*"
+					],
+					"why": "an include entry was an object holding its path and flags the node no longer takes; it is the path now"
+				}
+			},
+			"notASettingNow": [
+				"accessCost",
+				"accessDelay",
+				"accessRate",
+				"auth",
+				"key",
+				"name",
+				"readonly",
+				"secure",
+				"storeCost",
+				"sync"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/denodo-direct.json",
+			"id": "preprocessor_1",
+			"provider": "preprocessor_langchain",
+			"ran": {
+				"mode": "strlen",
+				"splitter": "RecursiveCharacterTextSplitter",
+				"strlen": 512
+			}
+		},
+		{
+			"file": "packages/server/test/pipelines/denodo-direct.json",
+			"id": "response_1",
+			"provider": "response",
+			"ran": {},
+			"notASettingNow": [
+				"documents"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/denodo-direct.json",
+			"id": "response_2",
+			"provider": "response",
+			"ran": {},
+			"notASettingNow": [
+				"answers",
+				"documents"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/ocr.json",
+			"id": "source_1",
+			"provider": "filesys",
+			"ran": {
+				"mode": "Source",
+				"type": "filesys"
+			},
+			"equivalent": {
+				"include": {
+					"old": [
+						{
+							"classify": true,
+							"index": true,
+							"ocr": false,
+							"path": "C:\\test_images",
+							"permissions": true,
+							"signing": true,
+							"vectorize": false
+						}
+					],
+					"now": [
+						"C:\\test_images"
+					],
+					"why": "an include entry was an object holding its path and flags the node no longer takes; it is the path now"
+				}
+			},
+			"notASettingNow": [
+				"accessCost",
+				"accessDelay",
+				"accessRate",
+				"auth",
+				"key",
+				"name",
+				"readonly",
+				"secure",
+				"storeCost",
+				"sync"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/ocr.json",
+			"id": "preprocessor_1",
+			"provider": "preprocessor_langchain",
+			"ran": {
+				"mode": "strlen",
+				"splitter": "RecursiveCharacterTextSplitter",
+				"strlen": 512
+			}
+		},
+		{
+			"file": "packages/server/test/pipelines/ocr_thumbnail.json",
+			"id": "source_1",
+			"provider": "filesys",
+			"ran": {
+				"mode": "Source",
+				"type": "filesys"
+			},
+			"equivalent": {
+				"include": {
+					"old": [
+						{
+							"classify": true,
+							"index": true,
+							"ocr": false,
+							"path": "C:\\test_images",
+							"permissions": true,
+							"signing": true,
+							"vectorize": false
+						}
+					],
+					"now": [
+						"C:\\test_images"
+					],
+					"why": "an include entry was an object holding its path and flags the node no longer takes; it is the path now"
+				}
+			},
+			"notASettingNow": [
+				"accessCost",
+				"accessDelay",
+				"accessRate",
+				"auth",
+				"key",
+				"name",
+				"readonly",
+				"secure",
+				"storeCost",
+				"sync"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/parse.json",
+			"id": "source_1",
+			"provider": "filesys",
+			"ran": {
+				"mode": "Source",
+				"type": "filesys"
+			},
+			"equivalent": {
+				"include": {
+					"old": [
+						{
+							"classify": true,
+							"index": true,
+							"ocr": true,
+							"path": "C:\\test",
+							"permissions": true,
+							"signing": true,
+							"vectorize": false
+						}
+					],
+					"now": [
+						"C:\\test"
+					],
+					"why": "an include entry was an object holding its path and flags the node no longer takes; it is the path now"
+				}
+			},
+			"notASettingNow": [
+				"accessCost",
+				"accessDelay",
+				"accessRate",
+				"auth",
+				"key",
+				"name",
+				"readonly",
+				"secure",
+				"storeCost",
+				"sync"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/parse.json",
+			"id": "response_1",
+			"provider": "response",
+			"ran": {},
+			"notASettingNow": [
+				"documents"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/question-answer.json",
+			"id": "source_1",
+			"provider": "filesys",
+			"ran": {
+				"mode": "Source",
+				"type": "filesys"
+			},
+			"equivalent": {
+				"include": {
+					"old": [
+						{
+							"classify": true,
+							"index": true,
+							"ocr": true,
+							"path": "C:\\question.txt",
+							"permissions": true,
+							"signing": true,
+							"vectorize": false
+						}
+					],
+					"now": [
+						"C:\\question.txt"
+					],
+					"why": "an include entry was an object holding its path and flags the node no longer takes; it is the path now"
+				}
+			},
+			"notASettingNow": [
+				"accessCost",
+				"accessDelay",
+				"accessRate",
+				"auth",
+				"format",
+				"key",
+				"name",
+				"readonly",
+				"secure",
+				"storeCost",
+				"sync"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/question-answer.json",
+			"id": "input_1",
+			"provider": "question",
+			"ran": {}
+		},
+		{
+			"file": "packages/server/test/pipelines/question-answer.json",
+			"id": "response_1",
+			"provider": "response",
+			"ran": {},
+			"notASettingNow": [
+				"answers"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/search.json",
+			"id": "source_1",
+			"provider": "filesys",
+			"ran": {
+				"mode": "Source",
+				"type": "filesys"
+			},
+			"equivalent": {
+				"include": {
+					"old": [
+						{
+							"classify": true,
+							"index": true,
+							"ocr": true,
+							"path": "C:\\test",
+							"permissions": true,
+							"signing": true,
+							"vectorize": false
+						}
+					],
+					"now": [
+						"C:\\test"
+					],
+					"why": "an include entry was an object holding its path and flags the node no longer takes; it is the path now"
+				}
+			},
+			"notASettingNow": [
+				"accessCost",
+				"accessDelay",
+				"accessRate",
+				"auth",
+				"key",
+				"name",
+				"readonly",
+				"secure",
+				"storeCost",
+				"sync"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/search.json",
+			"id": "preprocessor_1",
+			"provider": "preprocessor_langchain",
+			"ran": {
+				"mode": "strlen",
+				"splitter": "RecursiveCharacterTextSplitter",
+				"strlen": 512
+			}
+		},
+		{
+			"file": "packages/server/test/pipelines/semantic-search.json",
+			"id": "source_1",
+			"provider": "filesys",
+			"ran": {
+				"mode": "Source",
+				"type": "filesys"
+			},
+			"equivalent": {
+				"include": {
+					"old": [
+						{
+							"classify": true,
+							"index": true,
+							"ocr": true,
+							"path": "C:\\question.txt",
+							"permissions": true,
+							"signing": true,
+							"vectorize": false
+						}
+					],
+					"now": [
+						"C:\\question.txt"
+					],
+					"why": "an include entry was an object holding its path and flags the node no longer takes; it is the path now"
+				}
+			},
+			"notASettingNow": [
+				"accessCost",
+				"accessDelay",
+				"accessRate",
+				"auth",
+				"format",
+				"key",
+				"name",
+				"readonly",
+				"secure",
+				"storeCost",
+				"sync"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/semantic-search.json",
+			"id": "input_1",
+			"provider": "question",
+			"ran": {},
+			"notASettingNow": [
+				"question"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/semantic-search.json",
+			"id": "response_1",
+			"provider": "response",
+			"ran": {},
+			"notASettingNow": [
+				"answers"
+			]
+		},
+		{
+			"file": "packages/server/test/pipelines/webhook.json",
+			"id": "source_1",
+			"provider": "webhook",
+			"ran": {
+				"mode": "Source",
+				"type": "webhook"
+			},
+			"notASettingNow": [
+				"endpoint",
+				"include",
+				"key",
+				"name",
+				"port",
+				"sync"
+			]
+		},
+		{
+			"file": "pipelines/exa-search-working.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "pipelines/git_agent_example.pipe",
+			"id": "chat_1",
+			"provider": "chat",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"file": "pipelines/git_agent_example.pipe",
+			"id": "agent_langchain_1",
+			"provider": "agent_langchain",
+			"ran": {
+				"agent_description": "",
+				"instructions": [
+					"You are a git agent with access to a pre-configured repository via the ROCKETRIDE_GIT_REPO_PATH environment variable.",
+					"",
+					"Carry out whatever the user asks using the available git tools. Use your judgement to decide which tools to call and in what order.",
+					"",
+					"A few hard rules:",
+					"- If you write or modify files, always stage and commit the changes. A commit that exists only locally is not done — push it.",
+					"- When pushing, report the branch name and commit SHA only after git.push returns status='pushed'.",
+					"- If the user's request is ambiguous, make a reasonable assumption and state it before proceeding."
+				],
+				"require_tool_call": false
+			},
+			"notASettingNow": [
+				"max_waves"
+			]
+		},
+		{
+			"file": "pipelines/git_agent_example.pipe",
+			"id": "llm_gemini_1",
+			"provider": "llm_gemini",
+			"ran": {
+				"customModel": "gemini-3.1-flash-lite-preview",
+				"modelOutputTokens": 65536,
+				"modelTotalTokens": 1000000
+			},
+			"equivalent": {
+				"model": {
+					"old": "gemini-3.1-flash-lite-preview",
+					"now": "custom",
+					"why": "a custom model is model \"custom\" with its name in customModel now"
+				}
+			},
+			"notASettingNow": [
+				"outputTokens"
+			]
+		},
+		{
+			"file": "pipelines/git_agent_example.pipe",
+			"id": "tool_git_1",
+			"provider": "tool_git",
+			"ran": {
+				"authType": "token",
+				"readOnlyMode": true,
+				"repoPath": "${ROCKETRIDE_GIT_REPO_PATH}",
+				"safeMode": true,
+				"token": "${ROCKETRIDE_GITHUB_TOKEN}",
+				"type": "tool_git",
+				"username": "git"
+			},
+			"notASettingNow": [
+				"sshKey",
+				"sshPassphrase"
+			]
+		},
+		{
+			"file": "pipelines/text_file_to_audio.pipe",
+			"id": "dropper_1",
+			"provider": "dropper",
+			"ran": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "dropper"
+			}
+		},
+		{
+			"file": "pipelines/text_file_to_audio.pipe",
+			"id": "audio_tts_1",
+			"provider": "audio_tts",
+			"ran": {
+				"kokoro_voice": "am_fenrir"
+			},
+			"notASettingNow": [
+				"engine"
+			]
+		}
+	]
+}

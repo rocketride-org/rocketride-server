@@ -31,7 +31,7 @@
       "id": "preprocessor_1",
       "provider": "preprocessor_langchain",
       "ui": {},
-      "config": {},
+      "config": {"mode": "strlen", "splitter": "RecursiveCharacterTextSplitter", "strlen": 512},
       "input": [
         {
           "lane": "text",

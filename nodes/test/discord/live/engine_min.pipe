@@ -20,7 +20,12 @@
             "${ROCKETRIDE_DISCORD_TEAM_ROLE_ID}"
           ],
           "emitNoReply": true,
-          "emitOutbound": true
+          "emitOutbound": true,
+          "allowedBotIds": [],
+          "replyMode": "reply",
+          "requireMentionChannelIds": [],
+          "showTyping": true,
+          "threadNameMaxLength": 90
         }
       },
       "ui": {
@@ -69,7 +74,7 @@
       "id": "llm_openai_1",
       "provider": "llm_openai",
       "name": "OpenAI",
-      "config": {},
+      "config": {"model": "gpt-5.2"},
       "input": [
         {
           "lane": "questions",

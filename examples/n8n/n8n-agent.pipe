@@ -34,7 +34,8 @@
 			"provider": "tool_n8n",
 			"config": {
 				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}"
+				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"mode": "sync"
 			},
 			"control": [{ "classType": "tool", "from": "agent_rocketride_1" }],
 			"ui": { "position": { "x": 500, "y": 520 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }

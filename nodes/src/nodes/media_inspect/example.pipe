@@ -56,7 +56,8 @@
       "id": "save_image",
       "provider": "filestore",
       "config": {
-        "targetDir": "media-results/image"
+        "targetDir": "media-results/image",
+        "onConflict": "unique"
       },
       "input": [
         {

@@ -84,21 +84,34 @@ def _bundled() -> List[str]:
     return sorted(found)
 
 
-def _doc_pipelines() -> List[Tuple[str, Dict[str, Any]]]:
-    """Every whole pipeline a doc shows in a JSON block (one that parses and holds ``components``), named ``file#n``."""
+def _doc_blocks() -> List[Tuple[str, str]]:
+    """Every docs JSON block that shows pipeline components, named ``file#n``, as its text."""
     found = []
     for path in sorted({path for pattern in DOC_GLOBS for path in REPO_ROOT.glob(pattern)}):
         text = path.read_text(encoding='utf-8')
         for index, block in enumerate(_JSON_BLOCK.findall(text), 1):
-            if '"components"' not in block:
-                continue
-            try:
-                parsed = json5.loads(block) if json5 else json.loads(block)
-            except ValueError:
-                continue
-            pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
-            if isinstance(pipeline, dict) and isinstance(pipeline.get('components'), list):
-                found.append((f'{path.relative_to(REPO_ROOT).as_posix()}#{index}', pipeline))
+            if '"components"' in block:
+                found.append((f'{path.relative_to(REPO_ROOT).as_posix()}#{index}', block))
+    return found
+
+
+def _doc_pipelines() -> List[Tuple[str, Dict[str, Any]]]:
+    """
+    Every whole pipeline a doc shows in a JSON block, named ``file#n``.
+
+    A block that carries the format marker is a whole pipeline and must parse
+    (:func:`test_every_doc_example_that_carries_the_marker_parses`); one
+    without it is a fragment (``...`` for the rest) and is not read.
+    """
+    found = []
+    for name, block in _doc_blocks():
+        try:
+            parsed = json5.loads(block) if json5 else json.loads(block)
+        except ValueError:
+            continue
+        pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+        if isinstance(pipeline, dict) and isinstance(pipeline.get('components'), list):
+            found.append((name, pipeline))
     return found
 
 
@@ -202,15 +215,22 @@ def _config_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
     for component in pipeline.get('components') or []:
         if not isinstance(component, dict) or not isinstance(component.get('provider'), str):
             continue
+        if component['provider'] == '...':
+            continue  # a skeleton's elided provider (the docs' field-layout examples), no node to check
         schema = node_schema(component['provider'])
         if schema is None:
+            problems.append(f'{name} {component.get("id")}: no node serves the provider {component["provider"]!r}')
             continue
         config = component.get('config') or {}
         try:
             resolveConfig(schema, IJson.toDict(config))
         except (ConfigError, ValueError) as error:
-            if '${' not in json.dumps(config):
-                problems.append(f'{name} {component.get("id")}: {error}')
+            # A ${ROCKETRIDE_*} value is checked when a run fills it, so only its value's own complaint is set aside;
+            # an unknown or misplaced key is a problem whatever the values hold
+            filled_later = '${ROCKETRIDE_' in json.dumps(config)
+            for part in str(error).split('; '):
+                if not filled_later or 'unknown config key' in part or 'no place' in part:
+                    problems.append(f'{name} {component.get("id")}: {part}')
     return problems
 
 
@@ -219,6 +239,45 @@ def test_every_shipped_pipeline_is_in_the_current_format():
     problems = []
     for name, pipeline in _shipped():
         problems.extend(_config_problems(name, pipeline))
+    assert problems == []
+
+
+def test_every_doc_example_that_carries_the_marker_parses():
+    """A docs block with the format marker is a whole pipeline: a typo that breaks it fails here, never drops it."""
+    broken = []
+    for name, block in _doc_blocks():
+        if '"schema"' not in block:
+            continue
+        try:
+            json5.loads(block) if json5 else json.loads(block)
+        except ValueError as error:
+            broken.append(f'{name}: {error}')
+    assert broken == []
+
+
+#: What each rewritten component ran with before the rewrite into the current format.
+RAN = REPO_ROOT / 'testdata' / 'contracts' / 'shipped_pipelines_ran.json'
+
+
+def test_every_rewritten_component_resolves_to_what_it_ran_with():
+    """The rewrite kept each node's meaning: its config resolves to every value the old file ran with."""
+    problems = []
+    for case in json.loads(RAN.read_text(encoding='utf-8'))['cases']:
+        components = {c.get('id'): c for c in _components(case['file'])}
+        component = components.get(case['id'])
+        if component is None:
+            problems.append(f'{case["file"]} {case["id"]}: the component is gone')
+            continue
+        view = resolveConfig(node_schema(case['provider']), IJson.toDict(component.get('config') or {}))
+        now = dict(view.to_dict())
+        for key, value in case['ran'].items():
+            if now.get(key) != value:
+                problems.append(f'{case["file"]} {case["id"]} {key}: ran with {value!r}, resolves to {now.get(key)!r}')
+        for key, change in (case.get('equivalent') or {}).items():
+            if now.get(key) != change['now']:
+                problems.append(
+                    f'{case["file"]} {case["id"]} {key}: resolves to {now.get(key)!r}, not {change["now"]!r}'
+                )
     assert problems == []
 
 

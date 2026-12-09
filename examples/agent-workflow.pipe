@@ -58,7 +58,8 @@
 			"id": "agent_rocketride_2",
 			"provider": "agent_rocketride",
 			"config": {
-				"instructions": ["You are a research sub-agent. Use the HTTP request tool to gather information from the web. Summarize your findings clearly and return them to the orchestrator."]
+				"instructions": ["You are a research sub-agent. Use the HTTP request tool to gather information from the web. Summarize your findings clearly and return them to the orchestrator."],
+				"max_waves": 10
 			},
 			"control": [
 				{ "classType": "tool", "from": "agent_rocketride_1" }
@@ -68,7 +69,7 @@
 		{
 			"id": "llm_anthropic_1",
 			"provider": "llm_anthropic",
-			"config": {},
+			"config": { "model": "claude-sonnet-4-6" },
 			"control": [
 				{ "classType": "llm", "from": "agent_rocketride_2" }
 			],

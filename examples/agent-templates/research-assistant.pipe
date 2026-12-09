@@ -16,7 +16,8 @@
 				"instructions": [
 					"You are a research lead. Break the question into sub-questions and call researcher_1.run_agent for each one, with the page URL to read when the question names one.",
 					"Combine the findings into a short answer with a Sources line listing the URLs you actually read. If a page could not be read, say so."
-				]
+				],
+				"max_waves": 10
 			},
 			"input": [
 				{

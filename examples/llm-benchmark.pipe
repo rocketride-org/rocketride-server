@@ -41,7 +41,7 @@
 		{
 			"id": "llm_anthropic_1",
 			"provider": "llm_anthropic",
-			"config": {},
+			"config": { "model": "claude-sonnet-4-6" },
 			"control": [
 				{ "classType": "llm", "from": "agent_crewai_1" }
 			],
@@ -50,7 +50,7 @@
 		{
 			"id": "llm_gemini_1",
 			"provider": "llm_gemini",
-			"config": {},
+			"config": { "model": "models/gemini-3.1-pro-preview" },
 			"control": [
 				{ "classType": "llm", "from": "agent_langchain_1" }
 			],

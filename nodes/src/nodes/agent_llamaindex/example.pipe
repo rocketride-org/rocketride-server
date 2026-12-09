@@ -52,7 +52,7 @@
     {
       "id": "llm_anthropic_1",
       "provider": "llm_anthropic",
-      "config": {},
+      "config": {"model": "claude-sonnet-4-6"},
       "control": [
         {
           "classType": "llm",

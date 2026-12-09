@@ -164,7 +164,9 @@
       "id": "preprocessor_2",
       "provider": "preprocessor_langchain",
       "config": {
-        "strlen": 1024
+        "strlen": 1024,
+        "mode": "strlen",
+        "splitter": "RecursiveCharacterTextSplitter"
       },
       "ui": {
         "position": {

@@ -54,7 +54,8 @@
       "provider": "llm_openai_api",
       "name": "OpenAI-Compatible API",
       "config": {
-        "model": "${ROCKETRIDE_OLLAMA_MODEL}"
+        "model": "${ROCKETRIDE_OLLAMA_MODEL}",
+        "modelTotalTokens": 32768
       },
       "ui": {
         "position": {
@@ -141,7 +142,8 @@
       "provider": "llm_openai_api",
       "name": "OpenAI-Compatible API",
       "config": {
-        "model": "${ROCKETRIDE_OLLAMA_MODEL}"
+        "model": "${ROCKETRIDE_OLLAMA_MODEL}",
+        "modelTotalTokens": 32768
       },
       "ui": {
         "position": {

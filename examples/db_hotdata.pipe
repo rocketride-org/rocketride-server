@@ -23,7 +23,14 @@
       "provider": "db_hotdata",
       "name": "Hotdata",
       "config": {
-        "db_description": "Scratch database for this run. Load data with load_data before asking questions."
+        "db_description": "Scratch database for this run. Load data with load_data before asking questions.",
+        "allow_execute": false,
+        "async_after_ms": 5000,
+        "job_timeout_secs": 300,
+        "max_attempts": 3,
+        "max_execute_rows": 25000,
+        "table": "pipeline_data",
+        "ttl": "24h"
       },
       "input": [
         {
@@ -44,7 +51,7 @@
       "id": "llm_anthropic_1",
       "provider": "llm_anthropic",
       "name": "Anthropic",
-      "config": {},
+      "config": {"model": "claude-sonnet-4-6"},
       "control": [
         {
           "classType": "llm",

@@ -32,7 +32,8 @@
           "Use the Luxor sandbox tools to do the work: write files, run them, and read the real output.",
           "Never guess what a script would print. Run it and report the output you got back.",
           "When steps are independent, issue their tool calls together so they run in parallel."
-        ]
+        ],
+        "max_waves": 10
       },
       "input": [
         {
@@ -57,7 +58,7 @@
       "id": "llm_anthropic_1",
       "provider": "llm_anthropic",
       "name": "Anthropic",
-      "config": {},
+      "config": {"model": "claude-sonnet-4-6"},
       "control": [
         {
           "classType": "llm",

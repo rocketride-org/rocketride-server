@@ -73,7 +73,9 @@
       "config": {
         "type": "tool_xtrace_memory",
         "user_id": "demo-user",
-        "agent_id": "assistant"
+        "agent_id": "assistant",
+        "group_ids": "",
+        "search_mode": "compose"
       },
       "ui": {
         "position": {
@@ -117,7 +119,8 @@
       "provider": "llm_anthropic",
       "name": "Anthropic",
       "config": {
-        "name": "Anthropic"
+        "name": "Anthropic",
+        "model": "claude-sonnet-4-6"
       },
       "ui": {
         "position": {

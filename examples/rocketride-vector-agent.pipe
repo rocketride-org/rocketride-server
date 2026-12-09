@@ -57,7 +57,8 @@
       "provider": "rocketride_vector",
       "config": {
         "collection": "knowledge_base",
-        "expose_tools": true
+        "expose_tools": true,
+        "allow_write": false
       },
       "control": [
         {

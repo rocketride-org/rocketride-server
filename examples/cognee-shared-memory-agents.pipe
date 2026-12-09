@@ -28,7 +28,7 @@
 			"id": "llm_anthropic_writer_1",
 			"provider": "llm_anthropic",
 			"name": "Writer LLM",
-			"config": {},
+			"config": { "model": "claude-sonnet-4-6" },
 			"control": [{ "classType": "llm", "from": "agent_writer_1" }],
 			"ui": { "position": { "x": 100, "y": 420 }, "nodeType": "default", "formDataValid": true }
 		},
@@ -49,7 +49,8 @@
 				"instructions": [
 					"You are the writer's researcher. For facts the writer asks you to research and store, determine the facts and call tool_cognee_1.remember to persist them.",
 					"Return only a concise storage confirmation and processing status. Do not return the stored facts directly to the writer."
-				]
+				],
+				"max_waves": 10
 			},
 			"control": [{ "classType": "tool", "from": "agent_writer_1" }],
 			"ui": { "position": { "x": 500, "y": 420 }, "nodeType": "default", "formDataValid": true }
@@ -58,7 +59,7 @@
 			"id": "llm_anthropic_researcher_1",
 			"provider": "llm_anthropic",
 			"name": "Researcher LLM",
-			"config": {},
+			"config": { "model": "claude-sonnet-4-6" },
 			"control": [{ "classType": "llm", "from": "agent_researcher_1" }],
 			"ui": { "position": { "x": 460, "y": 620 }, "nodeType": "default", "formDataValid": true }
 		},
@@ -77,7 +78,11 @@
 			"config": {
 				"dataset": "shared-research",
 				"type": "tool_cognee",
-				"name": "Shared Cognee memory"
+				"name": "Shared Cognee memory",
+				"allow_dataset_override": false,
+				"request_timeout": 120,
+				"search_type": "GRAPH_COMPLETION_DECOMPOSITION",
+				"top_k": 15
 			},
 			"control": [
 				{ "classType": "tool", "from": "agent_researcher_1" },

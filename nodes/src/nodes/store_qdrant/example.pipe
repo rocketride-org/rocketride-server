@@ -47,7 +47,7 @@
     {
       "id": "preprocessor_langchain_1",
       "provider": "preprocessor_langchain",
-      "config": {},
+      "config": {"mode": "strlen", "splitter": "RecursiveCharacterTextSplitter", "strlen": 512},
       "input": [
         {
           "lane": "text",
@@ -70,7 +70,7 @@
     {
       "id": "embedding_transformer_1",
       "provider": "embedding_transformer",
-      "config": {},
+      "config": {"miniLM": {"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1"}, "profile": "miniLM"},
       "input": [
         {
           "lane": "documents",
@@ -139,7 +139,7 @@
     {
       "id": "embedding_transformer_2",
       "provider": "embedding_transformer",
-      "config": {},
+      "config": {"miniLM": {"model": "sentence-transformers/multi-qa-MiniLM-L6-cos-v1"}, "profile": "miniLM"},
       "input": [
         {
           "lane": "questions",
