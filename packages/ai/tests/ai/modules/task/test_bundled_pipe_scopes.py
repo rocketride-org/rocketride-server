@@ -85,12 +85,12 @@ def _bundled() -> List[str]:
 
 
 def _doc_blocks() -> List[Tuple[str, str]]:
-    """Every docs JSON block that shows pipeline components, named ``file#n``, as its text."""
+    """Every docs JSON block that shows pipeline components or carries the format marker, named ``file#n``."""
     found = []
     for path in sorted({path for pattern in DOC_GLOBS for path in REPO_ROOT.glob(pattern)}):
         text = path.read_text(encoding='utf-8')
         for index, block in enumerate(_JSON_BLOCK.findall(text), 1):
-            if '"components"' in block:
+            if '"components"' in block or '"schema"' in block:
                 found.append((f'{path.relative_to(REPO_ROOT).as_posix()}#{index}', block))
     return found
 
@@ -225,13 +225,28 @@ def _config_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
         try:
             resolveConfig(schema, IJson.toDict(config))
         except (ConfigError, ValueError) as error:
-            # A ${ROCKETRIDE_*} value is checked when a run fills it, so only its value's own complaint is set aside;
-            # an unknown or misplaced key is a problem whatever the values hold
-            filled_later = '${ROCKETRIDE_' in json.dumps(config)
+            # A ${ROCKETRIDE_*} value is checked when a run fills it, so the complaint about that one setting is
+            # set aside; every other complaint (another setting's value, an unknown or misplaced key) is a problem
+            filled = _filled_later(config)
             for part in str(error).split('; '):
-                if not filled_later or 'unknown config key' in part or 'no place' in part:
-                    problems.append(f'{name} {component.get("id")}: {part}')
+                named = re.match(r'"([^"]+)"', part)
+                if named and named.group(1).split('[')[0] in filled and 'unknown config key' not in part:
+                    continue
+                problems.append(f'{name} {component.get("id")}: {part}')
     return problems
+
+
+def _filled_later(config: Any, prefix: str = '') -> set:
+    """The settings of a config whose value holds a ``${ROCKETRIDE_*}`` reference, by dotted path and short name."""
+    found = set()
+    if isinstance(config, dict):
+        for key, value in config.items():
+            path = f'{prefix}{key}'
+            if isinstance(value, dict):
+                found |= _filled_later(value, f'{path}.')
+            elif '${ROCKETRIDE_' in json.dumps(value):
+                found |= {path, key}
+    return found
 
 
 def test_every_shipped_pipeline_is_in_the_current_format():
@@ -249,9 +264,13 @@ def test_every_doc_example_that_carries_the_marker_parses():
         if '"schema"' not in block:
             continue
         try:
-            json5.loads(block) if json5 else json.loads(block)
+            parsed = json5.loads(block) if json5 else json.loads(block)
         except ValueError as error:
             broken.append(f'{name}: {error}')
+            continue
+        pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+        if not isinstance(pipeline, dict) or not isinstance(pipeline.get('components'), list):
+            broken.append(f'{name}: carries the format marker but no components list')
     assert broken == []
 
 
@@ -267,6 +286,11 @@ def test_every_rewritten_component_resolves_to_what_it_ran_with():
         component = components.get(case['id'])
         if component is None:
             problems.append(f'{case["file"]} {case["id"]}: the component is gone')
+            continue
+        if component.get('provider') != case['provider']:
+            problems.append(
+                f'{case["file"]} {case["id"]}: provider {component.get("provider")!r}, not {case["provider"]!r}'
+            )
             continue
         view = resolveConfig(node_schema(case['provider']), IJson.toDict(component.get('config') or {}))
         now = dict(view.to_dict())

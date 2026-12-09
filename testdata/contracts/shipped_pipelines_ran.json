@@ -2618,7 +2618,7 @@
 					"now": [
 						"%testdata%/source/*"
 					],
-					"why": "an include entry was an object holding its path and flags the node no longer takes; it is the path now"
+					"why": "an include entry was an object holding its path and flags (classify, index, ocr, permissions, signing, vectorize) the filesys node no longer takes; it is the path now, and OCR is an ocr node in the graph"
 				}
 			},
 			"notASettingNow": [
@@ -2649,19 +2649,45 @@
 			"id": "response_1",
 			"provider": "response",
 			"ran": {},
-			"notASettingNow": [
-				"documents"
-			]
+			"equivalent": {
+				"lanes": {
+					"old": {
+						"documents": "procdocs"
+					},
+					"now": [
+						{
+							"laneId": "documents",
+							"laneName": "procdocs"
+						}
+					],
+					"why": "the old keys map (lane to result key) is the lanes list now"
+				}
+			}
 		},
 		{
 			"file": "packages/server/test/pipelines/denodo-direct.json",
 			"id": "response_2",
 			"provider": "response",
 			"ran": {},
-			"notASettingNow": [
-				"answers",
-				"documents"
-			]
+			"equivalent": {
+				"lanes": {
+					"old": {
+						"documents": "defdocs",
+						"answers": "defanswers"
+					},
+					"now": [
+						{
+							"laneId": "documents",
+							"laneName": "defdocs"
+						},
+						{
+							"laneId": "answers",
+							"laneName": "defanswers"
+						}
+					],
+					"why": "the old keys map (lane to result key) is the lanes list now"
+				}
+			}
 		},
 		{
 			"file": "packages/server/test/pipelines/ocr.json",
@@ -2687,7 +2713,7 @@
 					"now": [
 						"C:\\test_images"
 					],
-					"why": "an include entry was an object holding its path and flags the node no longer takes; it is the path now"
+					"why": "an include entry was an object holding its path and flags (classify, index, ocr, permissions, signing, vectorize) the filesys node no longer takes; it is the path now, and OCR is an ocr node in the graph"
 				}
 			},
 			"notASettingNow": [
@@ -2737,7 +2763,7 @@
 					"now": [
 						"C:\\test_images"
 					],
-					"why": "an include entry was an object holding its path and flags the node no longer takes; it is the path now"
+					"why": "an include entry was an object holding its path and flags (classify, index, ocr, permissions, signing, vectorize) the filesys node no longer takes; it is the path now, and OCR is an ocr node in the graph"
 				}
 			},
 			"notASettingNow": [
@@ -2777,7 +2803,7 @@
 					"now": [
 						"C:\\test"
 					],
-					"why": "an include entry was an object holding its path and flags the node no longer takes; it is the path now"
+					"why": "an include entry was an object holding its path and flags (classify, index, ocr, permissions, signing, vectorize) the filesys node no longer takes; it is the path now, and OCR is an ocr node in the graph"
 				}
 			},
 			"notASettingNow": [
@@ -2798,9 +2824,20 @@
 			"id": "response_1",
 			"provider": "response",
 			"ran": {},
-			"notASettingNow": [
-				"documents"
-			]
+			"equivalent": {
+				"lanes": {
+					"old": {
+						"documents": "procdocs"
+					},
+					"now": [
+						{
+							"laneId": "documents",
+							"laneName": "procdocs"
+						}
+					],
+					"why": "the old keys map (lane to result key) is the lanes list now"
+				}
+			}
 		},
 		{
 			"file": "packages/server/test/pipelines/question-answer.json",
@@ -2826,7 +2863,7 @@
 					"now": [
 						"C:\\question.txt"
 					],
-					"why": "an include entry was an object holding its path and flags the node no longer takes; it is the path now"
+					"why": "an include entry was an object holding its path and flags (classify, index, ocr, permissions, signing, vectorize) the filesys node no longer takes; it is the path now, and OCR is an ocr node in the graph"
 				}
 			},
 			"notASettingNow": [
@@ -2854,9 +2891,20 @@
 			"id": "response_1",
 			"provider": "response",
 			"ran": {},
-			"notASettingNow": [
-				"answers"
-			]
+			"equivalent": {
+				"lanes": {
+					"old": {
+						"answers": "search_answers"
+					},
+					"now": [
+						{
+							"laneId": "answers",
+							"laneName": "search_answers"
+						}
+					],
+					"why": "the old keys map (lane to result key) is the lanes list now"
+				}
+			}
 		},
 		{
 			"file": "packages/server/test/pipelines/search.json",
@@ -2882,7 +2930,7 @@
 					"now": [
 						"C:\\test"
 					],
-					"why": "an include entry was an object holding its path and flags the node no longer takes; it is the path now"
+					"why": "an include entry was an object holding its path and flags (classify, index, ocr, permissions, signing, vectorize) the filesys node no longer takes; it is the path now, and OCR is an ocr node in the graph"
 				}
 			},
 			"notASettingNow": [
@@ -2932,7 +2980,7 @@
 					"now": [
 						"C:\\question.txt"
 					],
-					"why": "an include entry was an object holding its path and flags the node no longer takes; it is the path now"
+					"why": "an include entry was an object holding its path and flags (classify, index, ocr, permissions, signing, vectorize) the filesys node no longer takes; it is the path now, and OCR is an ocr node in the graph"
 				}
 			},
 			"notASettingNow": [
@@ -2963,9 +3011,20 @@
 			"id": "response_1",
 			"provider": "response",
 			"ran": {},
-			"notASettingNow": [
-				"answers"
-			]
+			"equivalent": {
+				"lanes": {
+					"old": {
+						"answers": "search_answers"
+					},
+					"now": [
+						{
+							"laneId": "answers",
+							"laneName": "search_answers"
+						}
+					],
+					"why": "the old keys map (lane to result key) is the lanes list now"
+				}
+			}
 		},
 		{
 			"file": "packages/server/test/pipelines/webhook.json",
