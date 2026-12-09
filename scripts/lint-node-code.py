@@ -2355,13 +2355,11 @@ class FileLint:
         if not name:
             return False
         node, _, file = self.rel.partition('/')
-        function = None
-        current = parents.get(call)
-        while current is not None and not isinstance(current, ast.Module):
-            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                function = current.name
-                break
-            current = parents.get(current)
+        # The function the call runs in, not the one it is written under: a default or a decorator runs in the
+        # scope around its def (scope_of), so a default of _ca_certs is module code and one of a function
+        # nested in _ca_certs is _ca_certs's own
+        scope = self.scope_of(call, parents)
+        function = scope.name if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
         for exception in OUTBOUND_EXCEPTIONS:
             if exception.node != node or exception.keyword != keyword:
                 continue

@@ -4335,6 +4335,25 @@ def test_google_workspaces_certifi_roots_are_a_named_exception_in_that_function_
     assert [line for _, line, _ in other_node] == [9, 15]
 
 
+_GOOGLE_HEADERS = """
+import certifi
+
+
+def _ca_certs(roots=certifi.where()):
+    def inner(fallback=certifi.where()):
+        return fallback
+
+    return certifi.where()
+"""
+
+
+def test_the_google_exception_holds_where_the_call_runs_not_where_it_is_written(tmp_path):
+    # A default of _ca_certs runs at module scope: it warns. A default of a function nested in _ca_certs runs in
+    # _ca_certs's body, as does the return: both are excepted
+    found = outbound_found(named_node(tmp_path, 'tool_google_workspace', {'google_client.py': _GOOGLE_HEADERS}))
+    assert found == [('google_client.py', 5, 'certifi.where()')]
+
+
 def test_a_client_given_the_outbound_helpers_settings_reads_no_environment(tmp_path):
     """httpx_kwargs() always carries trust_env=False: a client built with it passes http-client and warns of nothing."""
     source = """
