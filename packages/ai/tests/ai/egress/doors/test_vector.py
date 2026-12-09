@@ -1234,7 +1234,7 @@ def test_render_builds_the_text_in_chunk_order(lite):
         'total': 3,
         'next': None,
         # the setup record is row 1; the chunks are rows 2 to 5, in the order they were sent
-        'version': _version_of([(2, 'C'), (3, 'A'), (4, 'B'), (5, None)]),
+        'version': _version_of([(2, 2, 'C'), (3, 0, 'A'), (4, 1, 'B'), (5, 3, None)]),
     }
     empty = {'text': '', 'offset': 0, 'total': 0, 'next': None, 'version': EMPTY_VERSION}
     assert _call(lite, 'render', collection='docs', objectId='none') == empty
@@ -1293,7 +1293,7 @@ def test_render_page_boundaries_around_multibyte_characters(lite):
         return _call(lite, 'render', collection='docs', objectId='a', offset=offset, length=length)
 
     # the version: of the four chunks, rows 2 to 5 (the setup record is row 1)
-    v = _version_of(list(zip(range(2, 6), RENDER_CHUNKS)))
+    v = _version_of([(i + 2, i, t) for i, t in enumerate(RENDER_CHUNKS)])
     assert page(0, 3) == {'text': 'aé\U0001f600', 'offset': 0, 'total': 7, 'next': 3, 'version': v}
     assert page(2, 1) == {'text': '\U0001f600', 'offset': 2, 'total': 7, 'next': 3, 'version': v}
     assert page(3, 10) == {'text': '中b\U00010348é', 'offset': 3, 'total': 7, 'next': None, 'version': v}
@@ -1354,7 +1354,7 @@ def test_render_reads_only_the_chunks_its_page_covers(lite, monkeypatch):
         'offset': 0,
         'total': 1000,
         'next': 12,
-        'version': _version_of([(i, 'abcde') for i in range(2, 202)]),
+        'version': _version_of([(i, i - 2, 'abcde') for i in range(2, 202)]),
     }
     assert len(_render_rows(seen)) == 3
     seen.clear()
@@ -1363,7 +1363,7 @@ def test_render_reads_only_the_chunks_its_page_covers(lite, monkeypatch):
         'offset': 500,
         'total': 1000,
         'next': 507,
-        'version': _version_of([(i, 'abcde') for i in range(2, 202)]),
+        'version': _version_of([(i, i - 2, 'abcde') for i in range(2, 202)]),
     }
     assert [row[0] for row in _render_rows(seen)] == [100, 101]
 
@@ -1379,7 +1379,7 @@ def test_render_past_the_end_reads_one_row_and_no_content(lite):
         'offset': 250,
         'total': 250,
         'next': None,
-        'version': _version_of([(i, 'abcde') for i in range(2, 52)]),
+        'version': _version_of([(i, i - 2, 'abcde') for i in range(2, 52)]),
     }
     assert [(row[0], row[4]) for row in _render_rows(seen)] == [(49, None)]
 
@@ -1407,7 +1407,7 @@ def test_render_keeps_the_highest_id_of_a_repeated_chunk_id(lite):
         'offset': 0,
         'total': 3,
         'next': None,
-        'version': _version_of([(2, 'A'), (3, 'B'), (4, 'Zz')]),
+        'version': _version_of([(2, 0, 'A'), (3, 1, 'B'), (4, 1, 'Zz')]),
     }
 
 
@@ -1425,7 +1425,7 @@ def test_render_counts_a_nul_as_a_character(lite):
         'offset': 2,
         'total': 5,
         'next': 4,
-        'version': _version_of([(2, 'a\x00b'), (3, 'cd')]),
+        'version': _version_of([(2, 0, 'a\x00b'), (3, 1, 'cd')]),
     }
 
 
@@ -1448,27 +1448,29 @@ def _md5_hex(data):
 
 def _version_of(rows):
     """
-    The render version the rule makes of an object's ``(id, content)`` rows, written here apart from the door's.
+    The render version the rule makes of an object's ``(id, chunkId, content)`` rows, written here apart from the door's.
 
     The row count, a dot, and the md5 of the rows' hashes joined by commas in
-    id order, each row's hash md5("<id>:<md5 of its content's UTF-8>"), a
+    id order, each row's hash md5("<id>:<chunkId>:<md5 of its content's UTF-8>"), a
     NULL content as ''.
     """
     if not rows:
         return EMPTY_VERSION
-    hashes = [_md5_hex(f'{i}:{_md5_hex((c or "").encode("utf-8"))}'.encode()) for i, c in sorted(rows)]
+    hashes = [_md5_hex(f'{i}:{k}:{_md5_hex((c or "").encode("utf-8"))}'.encode()) for i, k, c in sorted(rows)]
     return f'{len(rows)}.{_md5_hex(",".join(hashes).encode())}'
 
 
 def _old_version(rows):
     """What the version was before it was bound to the content: ``"<highest id>.<count>.<sum of ids>"``."""
-    ids = [i for i, _ in rows]
+    ids = [i for i, *_ in rows]
     return f'{max(ids, default=0)}.{len(ids)}.{sum(ids)}'
 
 
 def _stored_rows(stored, collection):
-    """Object ``a``'s ``(id, content)`` rows, as the database holds them."""
-    return [(int(i), c) for i, c in stored(f"SELECT id, content FROM {collection} WHERE objectId = 'a'")]
+    """Object ``a``'s ``(id, chunkId, content)`` rows, as the database holds them."""
+    return [
+        (int(i), int(k), c) for i, k, c in stored(f"SELECT id, chunkId, content FROM {collection} WHERE objectId = 'a'")
+    ]
 
 
 def _version_seed(backend, collection):
@@ -1664,7 +1666,7 @@ def _check_in_place_edit_changes_the_version(backend, collection, stored):
     version = _page(backend, collection, 0)['version']
     stored(f"UPDATE {collection} SET content = 'XYZ' WHERE objectId = 'a' AND chunkId = 1")
     after = _stored_rows(stored, collection)
-    assert sorted(i for i, _ in before) == sorted(i for i, _ in after)
+    assert sorted(i for i, *_ in before) == sorted(i for i, *_ in after)
     assert _old_version(before) == _old_version(after)
     _refused_as_changed(backend, collection, 3, version)
     again, pages = _read_with_version(backend, collection)
@@ -1683,6 +1685,21 @@ def _check_swapped_content_changes_the_version(backend, collection, stored):
     _refused_as_changed(backend, collection, 6, version)
     again, pages = _read_with_version(backend, collection)
     assert again != version and ''.join(pages) == 'ghidefabc'
+
+
+def _check_swapped_chunk_ids_change_the_version(backend, collection, stored):
+    # Failing first: two rows swap their chunkIds, the same ids and the same contents in another order of the text.
+    # The digest bound each content to its id only, so the version stayed, page two passed, and the read joined
+    # 'abc' (the old first chunk) to the new order's rest, a text that never existed. Each row's hash now binds its
+    # chunkId too
+    version = _page(backend, collection, 0)['version']
+    stored(
+        f'UPDATE {collection} SET chunkId = CASE chunkId WHEN 0 THEN 2 WHEN 2 THEN 0 ELSE chunkId END '
+        "WHERE objectId = 'a'"
+    )
+    _refused_as_changed(backend, collection, 3, version)
+    again, pages = _read_with_version(backend, collection)
+    assert again != version and again == _stored_version(stored, collection) and ''.join(pages) == 'ghidefabc'
 
 
 #: Two sets of object ``a``'s rows, ``(id, chunkId, content)``, of one highest id, row count and sum of ids (6, 3,
@@ -1732,7 +1749,7 @@ def _check_recreate(backend, collection, stored, chunks):
         chunks=[_chunk('a', i, [1, 0], content=t) for i, t in enumerate(chunks)],
     )
     after = _stored_rows(stored, collection)
-    assert sorted(i for i, _ in before) == sorted(i for i, _ in after)
+    assert sorted(i for i, *_ in before) == sorted(i for i, *_ in after)
     return version, before, after
 
 
@@ -1804,6 +1821,28 @@ def test_render_version_changes_when_two_rows_swap_their_content(lite, db_path):
     _check_swapped_content_changes_the_version(lite, 'docs', _sqlite_stored(db_path))
 
 
+def test_a_stale_version_is_refused_as_changed_even_where_the_page_passes_the_byte_cap(lite, db_path, monkeypatch):
+    # Failing first: a chunk grown past the byte cap after page one made page two an overflow, so the reader got the
+    # cap, not document_changed, and never took its restart. The version asked is checked first, read alone
+    _version_seed(lite, 'docs')
+    version = _page(lite, 'docs', 0)['version']
+    _sqlite_stored(db_path)("UPDATE docs SET content = '" + 'x' * 2000 + "' WHERE objectId = 'a' AND chunkId = 1")
+    monkeypatch.setattr(vector, 'MAX_RESULT_BYTES', 500)
+    _refused_as_changed(lite, 'docs', 3, version)
+    # The mutation pair: the current version, or none, still meets the cap, which stands for what is there now
+    current = _call(lite, 'render', collection='docs', objectId='a', offset=0, length=3)['version']
+    assert current != version
+    for asked in ({'version': current}, {}):
+        with pytest.raises(DoorQueryFailure) as failure:
+            _page(lite, 'docs', 3, **asked)
+        assert failure.value.kind == KIND_OVERFLOW
+
+
+def test_render_version_changes_when_two_rows_swap_their_chunk_ids(lite, db_path):
+    _version_seed(lite, 'docs')
+    _check_swapped_chunk_ids_change_the_version(lite, 'docs', _sqlite_stored(db_path))
+
+
 def test_render_version_tells_apart_two_row_sets_of_one_highest_id_count_and_id_sum(lite, db_path):
     _check_equal_triple_row_sets_change_the_version(lite, 'docs', _sqlite_stored(db_path))
 
@@ -1815,7 +1854,7 @@ def test_render_reads_rows_whose_ids_are_near_2_to_the_62_with_no_version_asked(
     big = 2**62
     rows = [(big, 0, 'abc'), (big + 1, 1, 'def')]
     _insert_rows(_sqlite_stored(db_path), 'docs', rows)
-    version = _version_of([(i, content) for i, _, content in rows])
+    version = _version_of(rows)
     assert _call(lite, 'render', collection='docs', objectId='a') == {
         'text': 'abcdef',
         'offset': 0,
@@ -1840,19 +1879,25 @@ def test_render_version_stays_when_the_collection_is_made_again_with_the_same_co
 
 
 def test_render_version_is_the_same_digest_on_sqlite_as_postgres_makes():
-    # rr_digest makes Postgres's md5(string_agg(md5(id::text || ':' || md5(content)), ',' ORDER BY id)) of the same
-    # rows, fed in any order: a NULL content is '', a NUL and astral characters are hashed as their UTF-8
-    rows = [(9, 'ghi'), (2, None), (2**62, 'a\x00b'), (5, '\U0001f600é')]
+    # rr_digest makes Postgres's md5(string_agg(md5(id::text || ':' || chunkId::text || ':' || md5(content)), ','
+    # ORDER BY id)) of the same rows, fed in any order: a NULL content is '', a NUL and astral characters are hashed
+    # as their UTF-8
+    rows = [(9, 3, 'ghi'), (2, 0, None), (2**62, 1, 'a\x00b'), (5, 2, '\U0001f600é')]
     digest = vector._RowsDigest()
-    for i, content in rows:
-        digest.step(i, content)
+    for i, k, content in rows:
+        digest.step(i, k, content)
     assert f'{len(rows)}.{digest.finalize()}' == _version_of(rows)
     assert vector._RowsDigest().finalize() is None
     # Swapping two rows' content changes it; their order of arrival does not
     swapped = vector._RowsDigest()
-    for i, content in [(9, None), (2, 'ghi'), (2**62, 'a\x00b'), (5, '\U0001f600é')]:
-        swapped.step(i, content)
+    for i, k, content in [(9, 3, None), (2, 0, 'ghi'), (2**62, 1, 'a\x00b'), (5, 2, '\U0001f600é')]:
+        swapped.step(i, k, content)
     assert swapped.finalize() != digest.finalize()
+    # So does swapping two rows' chunkIds: the same rows and contents, in another order of the text
+    moved = vector._RowsDigest()
+    for i, k, content in [(9, 0, 'ghi'), (2, 3, None), (2**62, 1, 'a\x00b'), (5, 2, '\U0001f600é')]:
+        moved.step(i, k, content)
+    assert moved.finalize() != digest.finalize()
 
 
 @pytest.mark.skipif(not hasattr(sqlite3.Connection, 'setlimit'), reason='Connection.setlimit is Python 3.11+')
@@ -4454,6 +4499,12 @@ def test_live_pgvector_render_version_changes_when_two_rows_swap_their_content(l
     _check_swapped_content_changes_the_version(backend, collection, _pg_stored(admin))
 
 
+def test_live_pgvector_render_version_changes_when_two_rows_swap_their_chunk_ids(live_pgvector):
+    backend, admin, collection = live_pgvector
+    _version_seed(backend, collection)
+    _check_swapped_chunk_ids_change_the_version(backend, collection, _pg_stored(admin))
+
+
 def test_live_pgvector_render_version_changes_when_the_collection_is_made_again_with_other_content(live_pgvector):
     backend, admin, collection = live_pgvector
     _version_seed(backend, collection)
@@ -4474,7 +4525,7 @@ def test_live_pgvector_render_reads_rows_whose_ids_are_near_2_to_the_62(live_pgv
     rows = [(big, 0, 'abc'), (big + 1, 1, 'def')]
     _insert_rows(_pg_stored(admin), collection, rows)
     body = _call(backend, 'render', collection=collection, objectId='a')
-    assert body['text'] == 'abcdef' and body['version'] == _version_of([(i, t) for i, _, t in rows])
+    assert body['text'] == 'abcdef' and body['version'] == _version_of(rows)
 
 
 def test_live_pgvector_render_refuses_a_version_that_is_not_the_objects(live_pgvector):

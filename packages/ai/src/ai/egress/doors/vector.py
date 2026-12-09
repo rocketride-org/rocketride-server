@@ -359,10 +359,11 @@ PG_SQL = {
     # what it needs. render_document stays as rocketride_vector wrote it, unused by the door.
     # Every row also carries the object's version, of this same snapshot (one statement, one snapshot): the
     # count of the rows the window holds (all of them, before one per chunkId is kept) and a digest bound to their
-    # content. Each row is hashed as md5(id || ':' || md5(content)), a NULL content as ''; the row hashes are
-    # joined in id order and the join is hashed again: md5(string_agg(row hash, ',' ORDER BY id)). The digest is
-    # of the exact list of (id, content) pairs, so it changes when any row is added, removed or edited in place
-    # (an UPDATE through the database door changes no id), and when two rows swap their content. It is not a sum
+    # content and place. Each row is hashed as md5(id || ':' || chunkId || ':' || md5(content)), a NULL content as
+    # ''; the row hashes are joined in id order and the join is hashed again: md5(string_agg(row hash, ',' ORDER BY
+    # id)). The digest is of the exact list of (id, chunkId, content) triples, so it changes when any row is added,
+    # removed or edited in place (an UPDATE through the database door changes no id), when two rows swap their
+    # content, and when rows swap their chunkIds (the same rows and contents in another order). It is not a sum
     # or an XOR, in which two different sets of rows can cancel to one value (ids taken at INSERT and committed out
     # of order can give two sets of one highest id, count and sum), and nothing in it is integer arithmetic, so no
     # id overflows it. A collection dropped and made again with the same ids and different content gets another
@@ -379,7 +380,8 @@ PG_SQL = {
         'CASE WHEN w.pos_end > %s AND w.pos_end - w.len < %s '
         'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content, '
         '(SELECT COUNT(*) FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS n_rows, '
-        "(SELECT md5(string_agg(md5(id::text || ':' || md5(COALESCE(content, ''))), ',' ORDER BY id)) "
+        "(SELECT md5(string_agg(md5(id::text || ':' || COALESCE(chunkId::text, '') || ':' || "
+        "md5(COALESCE(content, ''))), ',' ORDER BY id)) "
         'FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS digest '
         'FROM (SELECT id, chunkId, len, '
         'SUM(len) OVER (ORDER BY chunkId ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS pos_end, '
@@ -389,6 +391,14 @@ PG_SQL = {
         'FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS latest '
         'WHERE rn = 1) AS w '
         'WHERE (w.pos_end > %s AND w.pos_end - w.len < %s) OR w.pos_end = w.total ORDER BY w.chunkId'
+    ),
+    # render_page's version alone, no content read out: the count and the digest of the same window, as it makes
+    # them. A request that carries a version whose page passes the byte cap is checked against it (_render).
+    'render_version': (
+        'SELECT (SELECT COUNT(*) FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS n_rows, '
+        "(SELECT md5(string_agg(md5(id::text || ':' || COALESCE(chunkId::text, '') || ':' || "
+        "md5(COALESCE(content, ''))), ',' ORDER BY id)) "
+        'FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s) AS digest'
     ),
     # fmt: off
     'create_hnsw_index': (
@@ -474,7 +484,7 @@ SQLITE_SQL = {
         'CASE WHEN w.pos_end > ? AND w.pos_end - w.len < ? '
         'THEN (SELECT r.content FROM {collection} AS r WHERE r.id = w.id) END AS content, '
         '(SELECT COUNT(*) FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) AS n_rows, '
-        '(SELECT rr_digest(id, content) FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) '
+        '(SELECT rr_digest(id, chunkId, content) FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) '
         'AS digest '
         'FROM (SELECT id, chunkId, len, '
         'SUM(len) OVER (ORDER BY chunkId ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS pos_end, '
@@ -484,6 +494,12 @@ SQLITE_SQL = {
         'FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) AS latest '
         'WHERE rn = 1) AS w '
         'WHERE (w.pos_end > ? AND w.pos_end - w.len < ?) OR w.pos_end = w.total ORDER BY w.chunkId'
+    ),
+    # Postgres's render_version: render_page's count and digest alone
+    'render_version': (
+        'SELECT (SELECT COUNT(*) FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) AS n_rows, '
+        '(SELECT rr_digest(id, chunkId, content) FROM {collection} WHERE objectId = ? AND chunkId >= ? AND chunkId < ?) '
+        'AS digest'
     ),
     # Only a blob of the collection's width is read whole (length() reads no blob): a batch is bounded in bytes
     'search_embeddings': (
@@ -1086,9 +1102,9 @@ def _md5(data: bytes) -> Any:
     return hashlib.md5(data, usedforsecurity=False)
 
 
-def _row_digest(row_id: int, content: Any) -> bytes:
+def _row_digest(row_id: int, chunk_id: Any, content: Any) -> bytes:
     """
-    One row's hash in ``render_page``'s version: md5 of ``"<id>:<md5 hex of content>"``, as Postgres makes it.
+    One row's hash in ``render_page``'s version: md5 of ``"<id>:<chunkId>:<md5 hex of content>"``, as Postgres makes it.
 
     A NULL content is ``''``; a text is hashed as its UTF-8 bytes (Postgres's
     ``md5(text)``), a blob as its bytes, anything else as its text.
@@ -1101,16 +1117,17 @@ def _row_digest(row_id: int, content: Any) -> bytes:
         data = content
     else:
         data = str(content).encode('utf-8')
-    return _md5(f'{row_id}:{_md5(data).hexdigest()}'.encode('ascii')).digest()
+    place = '' if chunk_id is None else str(int(chunk_id))
+    return _md5(f'{row_id}:{place}:{_md5(data).hexdigest()}'.encode('ascii')).digest()
 
 
 class _RowsDigest:
     """
-    SQLite's ``rr_digest(id, content)``: ``render_page``'s digest, the one Postgres's statement makes.
+    SQLite's ``rr_digest(id, chunkId, content)``: ``render_page``'s digest, the one Postgres's statement makes.
 
     md5 of the rows' hashes (:func:`_row_digest`, in hex) joined by ``,`` in
     id order, NULL when there are none: Postgres's ``md5(string_agg(md5(id ||
-    ':' || md5(content)), ',' ORDER BY id))``. SQLite feeds an aggregate its
+    ':' || chunkId || ':' || md5(content)), ',' ORDER BY id))``. SQLite feeds an aggregate its
     rows in no promised order, so each row's 16-byte hash is kept with its id
     and they are put in id order at the end: one id and 16 bytes a row of the
     object, never its content.
@@ -1120,9 +1137,9 @@ class _RowsDigest:
         """No rows yet."""
         self._rows: List[Tuple[int, bytes]] = []
 
-    def step(self, row_id: Any, content: Any) -> None:
+    def step(self, row_id: Any, chunk_id: Any, content: Any) -> None:
         """Take one row: its id and its hash."""
-        self._rows.append((int(row_id), _row_digest(int(row_id), content)))
+        self._rows.append((int(row_id), _row_digest(int(row_id), chunk_id, content)))
 
     def finalize(self) -> Optional[str]:
         """The digest, 32 lowercase hex digits; None for no rows."""
@@ -1986,6 +2003,23 @@ class _Store:
                     break
         return ''.join(pieces), total, version
 
+    def render_version(self, cur: Any, collection: str, object_id: str) -> str:
+        """
+        The object's version as :meth:`render` answers it, read alone: no content is sent.
+
+        Args:
+            cur: The operation's cursor.
+            collection: The collection.
+            object_id: The object.
+
+        Returns:
+            ``"<row count>.<digest>"``, or :data:`EMPTY_RENDER_VERSION` for an object with no rows.
+        """
+        window = (object_id, 0, RENDER_WINDOW)
+        cur.execute(self.format('render_version', collection), window + window)
+        n_rows, digest = cur.fetchone()
+        return f'{int(n_rows)}.{digest}' if n_rows else EMPTY_RENDER_VERSION
+
     def drop(self, cur: Any, collection: str) -> None:
         """Drop the collection's table (its index goes with it)."""
         cur.execute(self.format('drop_collection', collection))
@@ -2711,7 +2745,7 @@ class _SqliteStore(_Store):
             # render_page's character count (SQLite's length() stops at a NUL)
             conn.create_function('rr_length', 1, _char_length, deterministic=True)
             # render_page's version digest (Postgres makes it with md5 and string_agg)
-            conn.create_aggregate('rr_digest', 2, _RowsDigest)
+            conn.create_aggregate('rr_digest', 3, _RowsDigest)
             sqlite_guard.guard(conn)
             conn.set_progress_handler(self._progress, SQLITE_PROGRESS_STEPS)
         except sqlite3.Error as exc:
@@ -3642,7 +3676,20 @@ class VectorBackend:
         text, total, version = '', 0, EMPTY_RENDER_VERSION
         with store.transaction(write=False) as cur:
             if store.exists(cur, collection):
-                text, total, version = store.render(cur, collection, object_id, offset, length)
+                try:
+                    text, total, version = store.render(cur, collection, object_id, offset, length)
+                except DoorQueryFailure as failure:
+                    # A page over the byte cap asked of an older version: the object changed since the reader's
+                    # first page (a chunk grew past the cap, say), which the reader restarts on; the cap stands
+                    # only for the version it asked. Read alone, the version sends no content
+                    if asked is None or failure.kind != KIND_OVERFLOW:
+                        raise
+                    try:
+                        version = store.render_version(cur, collection, object_id)
+                    except Exception:  # noqa: BLE001 - the overflow is the answer when the version cannot be read
+                        raise failure from None
+                    if version == asked:
+                        raise
         if asked is not None and asked != version:
             raise DocumentChanged(
                 'render: the object changed while it was being read (it was replaced, edited, added to or removed '
