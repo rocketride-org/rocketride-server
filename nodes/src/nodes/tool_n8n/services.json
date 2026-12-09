@@ -197,7 +197,7 @@
 	],
 	"test": {
 		"requires": ["ROCKETRIDE_N8N_KEY", "ROCKETRIDE_N8N_WORKFLOW"],
-		"profiles": ["default"],
+		"profiles": ["sync"],
 		"cases": [
 			{
 				"name": "Trigger smoke test (needs a live n8n + key)",
