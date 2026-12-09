@@ -353,6 +353,10 @@ async def test_a_restart_in_place_releases_the_controls_iglobals_only_when_its_c
     An unchanged restart keeps the IGlobals, as it always did. A changed one
     releases them, and that is now the only thing standing between a caller
     and a client - or a credential - built from a configuration that is gone.
+    Each frame names the configuration it retires: the control's old key and
+    each caller's old fingerprint, never the key the control runs on now, so
+    the engine ends what was built from the old configuration and keeps a
+    slot already built from the new one.
     """
     ts = _server()
     dev = await _start(ts, _pipeline())
@@ -360,9 +364,8 @@ async def test_a_restart_in_place_releases_the_controls_iglobals_only_when_its_c
     seen: List[Tuple[str, Any]] = []
 
     async def release(self, control_id, global_key=None):
-        """Record the released control beside the fingerprint it carries when the frame goes."""
-        # What the control runs on when the frame goes: already the new one
-        seen.append((control_id, dev.global_key))
+        """Record the released control beside the fingerprint the frame names."""
+        seen.append((control_id, global_key))
         return True
 
     monkeypatch.setattr(TaskEngine, 'release_globals', release)
@@ -375,14 +378,19 @@ async def test_a_restart_in_place_releases_the_controls_iglobals_only_when_its_c
     await _drain(ts)
     assert same['token'] == dev.control_id and dev.global_key == first_key and seen == []
 
-    # Another configuration: every caller's IGlobal of this control goes from
-    # the engine the control keeps
+    # A caller with values of their own runs on a fingerprint of their own, computed for this configuration
+    dev._caller_keys[(first_key, (('ROCKETRIDE_K', 'theirs'),))] = 'c' * 64
+
+    # Another configuration: the slots built from the old one go from the
+    # engine the control keeps, the control's and that caller's, and nothing
+    # names the key the control runs on now
     changed = await ts.restart_task(
         {'arguments': {'token': dev.control_id, 'pipeline': _pipeline(instructions='second draft')}}, conn=conn
     )
     await _drain(ts)
     assert changed['token'] == dev.control_id and dev.task is engine and dev.global_key != first_key
-    assert seen == [(dev.key, dev.global_key)]
+    assert seen == [(dev.key, first_key), (dev.key, 'c' * 64)]
+    assert all(key != dev.global_key for _, key in seen)
 
 
 @pytest.mark.asyncio
