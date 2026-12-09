@@ -71,8 +71,6 @@
 			"minLength": 1
 		},
 		"tool_masky.maxCreditsPerCall": {
-			"param": true,
-			"tool": false,
 			"type": "number",
 			"title": "Max Credits per Call",
 			"description": "Cost guard: refuse any render whose estimate is higher. 0 turns the guard off.",
@@ -108,8 +106,6 @@
 			]
 		},
 		"tool_masky.readOnly": {
-			"param": true,
-			"tool": false,
 			"type": "boolean",
 			"title": "Read-only mode",
 			"description": "When enabled, every agent tool that changes or spends anything (create, train, set, add, speak, generate, edit, conversations and turns, agent binding, visibility, rename, delete, restore) is hidden from the agent rather than merely refused. Listing, get, get_generation and estimate_cost remain. Does not affect the pipeline action. Safe for agents that should only inspect the account.",
@@ -120,8 +116,6 @@
 			]
 		},
 		"tool_masky.allowDelete": {
-			"param": true,
-			"tool": false,
 			"type": "boolean",
 			"title": "Allow deletion",
 			"description": "Destructive: enable only when the agent is trusted to delete Masky conversations, turns and agent bindings. Deleted conversations can't be recovered.",
@@ -132,8 +126,6 @@
 			]
 		},
 		"tool_masky.allowPublicSharing": {
-			"param": true,
-			"tool": false,
 			"type": "boolean",
 			"title": "Allow public sharing",
 			"description": "Off by default. When off, making an avatar or conversation public, creating a public avatar, and scene video with Share Page Public (agent tools and the scene_video action) are refused. Making something private is never gated.",
@@ -259,8 +251,6 @@
 			]
 		},
 		"tool_masky.share": {
-			"param": true,
-			"tool": false,
 			"type": "string",
 			"title": "Share Page",
 			"description": "Scene video: Masky creates a share page for every clip; choose who can open it.",

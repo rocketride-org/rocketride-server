@@ -99,8 +99,8 @@ export interface IAgentConnectionsContext {
 /**
  * A credential type: what a connection of it is made of.
  *
- * Server: `rrext_credentials` `types`, the shared credential types as the
- * engine resolved them (`core/services.credentials.json`). A type with scopes
+ * Server: `rrext_credentials` `types`, the credential types the nodes declare,
+ * as the engine resolved them. A type with scopes
  * has a `scopes` field among them: what a connection of it allows.
  */
 export interface IConnectionType {
@@ -249,6 +249,12 @@ export interface IConnection {
 	 * Absent when nothing is wrong.
 	 */
 	problem?: string;
+	/**
+	 * On the connection a save just answered: what its fields ask for that its
+	 * node will not do, in the server's words (a region its custom endpoint
+	 * replaces). The save stood. Absent otherwise, and on a listed connection.
+	 */
+	warnings?: string[];
 	/** Its last test, when the server keeps one. */
 	lastTest?: { ok: boolean; at: string; message?: string };
 	/** How many node choices (any level, any agent) name it; absent when the server does not count. */

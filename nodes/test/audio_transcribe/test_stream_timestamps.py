@@ -22,7 +22,10 @@ from __future__ import annotations
 import importlib.util
 import os
 import sys
+import threading
 import types
+
+import pytest
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _NODE_DIR = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'audio_transcribe')
@@ -53,6 +56,15 @@ def _load_transcribe():
         def feed(self, chunk: bytes):
             self.onData(chunk)
             self._bytes_fed += len(chunk)
+
+        def end(self):
+            """The data thread's end of stream: outside the reader's try, so an error there is lost."""
+            thread = threading.Thread(target=self.onData, args=(None,))
+            thread.start()
+            thread.join()
+
+        def stop(self):
+            pass
 
     pkg = types.ModuleType(pkg_name)
     pkg.__path__ = [_NODE_DIR]
@@ -119,9 +131,25 @@ def test_final_flush_keeps_the_absolute_position():
 
     for _ in range(5):
         node.feed(ONE_SECOND)
-    node.onData(None)  # end of stream flushes the 1s remainder
+    node.end()
+    node.stop()  # the 1s remainder is flushed at stop
 
     assert [ts for ts, _ in emitted] == [0.5, 2.5, 4.5]
+
+
+def test_a_failed_final_transcription_is_raised_by_stop():
+    """Whisper failing on the last buffer fails stop(); it used to die on the data thread and END returned normally."""
+    Transcribe = _load_transcribe()
+
+    def fail(audio):
+        raise ConnectionError('whisper unreachable')
+
+    node = Transcribe(segment_callback=lambda segments: None, transcribe=fail, chunk_duration=2)
+    node.start()
+    node.feed(ONE_SECOND)
+    node.end()
+    with pytest.raises(ConnectionError, match='whisper unreachable'):
+        node.stop()
 
 
 def test_timestamp_is_captured_at_buffer_start_not_flush():

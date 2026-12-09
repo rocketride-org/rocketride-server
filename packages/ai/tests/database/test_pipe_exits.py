@@ -190,11 +190,15 @@ class _Engine:
         self._loop = asyncio.get_running_loop()
         self.returned = asyncio.Event()
 
-    def getPipe(self, trace_level=None):
+    def getPipe(self, trace_level=None, caller=None, fetchToken=None):
         """Hand out a new binding.
 
         Args:
             trace_level: The binding's trace level; not used.
+            caller: The caller context the opener names, which the engine
+                stamps on the pipe as it hands it out; not used here.
+            fetchToken: The binding's fetch token, which the engine keeps in
+                C++ and nothing in Python reads back; not used here.
 
         Returns:
             The pipe head.

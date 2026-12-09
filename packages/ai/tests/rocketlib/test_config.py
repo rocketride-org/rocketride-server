@@ -27,15 +27,18 @@
 from __future__ import annotations
 
 import copy
+import re
 
 import pytest
 from rocketlib.config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, resolveConfig
 
 from tests.rocketlib.schemas import (
     CAP_GPU,
+    EXCLUSIVE,
     DEPTH_ESTIMATE,
     DETECTOR,
     GOOGLE_WORKSPACE,
+    PATTERNED,
     QDRANT,
 )
 
@@ -77,12 +80,30 @@ class TestDefaults:
         view = resolveConfig(QDRANT, {'name': 'My store'})
         assert 'name' not in view
 
-    def test_engine_owned_secure_parameters_section_is_tolerated(self):
-        # A saved pipeline carries the engine's encrypted-secret section at the
-        # config root; re-validating it must not report it as an unknown key
+    def test_a_block_an_older_engine_wrote_is_ignored_not_refused(self):
+        # The engine no longer seals a pipeline's secrets, but a STORED
+        # pipeline may still carry the section an older one wrote at its
+        # config root, beside the plain values. Such a pipeline must still
+        # load: the resolver skips the key instead of refusing the node with
+        # 'unknown config key', which would be a node that worked yesterday
+        # refusing today over something nothing reads
         stored = {'mode': 'cloud', 'secureParameters': {'secure': ['cloud.apikey.key'], 'token': 'blob'}}
         view = resolveConfig(QDRANT, stored)
         assert 'secureParameters' not in view
+
+        # The ordinary case after the sealing: the block beside a plain value,
+        # and the value is what the node is given
+        beside = {
+            'mode': 'cloud',
+            'cloud': {'apikey': {'key': 'k-in-the-open'}},
+            'secureParameters': {'secure': ['cloud.apikey.key'], 'token': 'blob'},
+        }
+        # Read by its DECLARED key, which is the leaf name: the view is
+        # addressed by what the node declares ('key'), never by the stored
+        # path the sealed block happens to list ('cloud.apikey.key')
+        served = resolveConfig(QDRANT, beside)
+        assert served.key == 'k-in-the-open'
+        assert 'secureParameters' not in served
         with pytest.raises(ConfigError, match='unknown config key "cloud.secureParameters"'):
             resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {'secureParameters': {}}})
 
@@ -264,6 +285,51 @@ class TestHardErrors:
             resolveConfig(QDRANT, {'score': -0.1})
         assert '-0.1' not in str(raised.value)
 
+    def test_an_exclusive_bound_is_enforced(self):
+        """A value ON an exclusive bound is refused; one just inside it resolves.
+
+        That is the case an inclusive bound accepts and an exclusive one must not, so a fix that
+        merely re-read `minimum` would pass every other case here.
+        """
+        # The bound is named, never the rejected value
+        with pytest.raises(ConfigError, match='"timeout" must be > 0') as raised:
+            resolveConfig(EXCLUSIVE, {'timeout': 0})
+        assert '0.0' not in str(raised.value)
+        with pytest.raises(ConfigError, match='"tries" must be > 0'):
+            resolveConfig(EXCLUSIVE, {'tries': 0})
+        with pytest.raises(ConfigError, match='"ratio" must be < 1'):
+            resolveConfig(EXCLUSIVE, {'ratio': 1})
+
+        # Just inside each bound still resolves, or "refuses 0" would be indistinguishable from
+        # a validator that refuses every number
+        view = resolveConfig(EXCLUSIVE, {'timeout': 0.001, 'ratio': 0.999, 'tries': 1})
+        assert view.timeout == 0.001
+        assert view.ratio == 0.999
+        assert view.tries == 1
+
+    def test_a_number_that_is_not_finite_is_refused_before_any_bound(self):
+        """A number that is not finite is refused before any bound is asked.
+
+        Every comparison with NaN is False, so it would otherwise satisfy all of them at once.
+        """
+        for bad in (float('nan'), float('inf'), float('-inf')):
+            with pytest.raises(ConfigError, match='"timeout" must be a finite number'):
+                resolveConfig(EXCLUSIVE, {'timeout': bad})
+
+        # The control: an ordinary float in range is untouched by the new check
+        assert resolveConfig(EXCLUSIVE, {'timeout': 1.5}).timeout == 1.5
+
+    def test_a_bool_is_refused_as_a_type_and_never_reaches_a_bound(self):
+        """``isinstance(True, int)`` is True in Python, so a bool could have satisfied a bound.
+
+        It cannot: the type check excludes bool for both numeric kinds and the value returns on a
+        type mismatch, so ``True`` is reported as the wrong type rather than compared with 0.
+        """
+        with pytest.raises(ConfigError, match='"timeout" expects number, got bool'):
+            resolveConfig(EXCLUSIVE, {'timeout': True})
+        with pytest.raises(ConfigError, match='"tries" expects integer, got bool'):
+            resolveConfig(EXCLUSIVE, {'tries': True})
+
     def test_type_mismatch(self):
         with pytest.raises(ConfigError, match='"maxEdge" expects integer, got str'):
             resolveConfig(DEPTH_ESTIMATE, {'maxEdge': '640'})
@@ -315,13 +381,62 @@ class TestHardErrors:
         assert resolveConfig(schema, {'mode': 'b.1', 'b.1': {}}).mode == 'b.1'
 
     def test_a_flat_dotted_group_key_is_refused(self):
-        # "cloud.apikey" written as one key with the leaf beneath it: the
-        # encrypt walk would never reach the secret, so the shape is refused
+        # "cloud.apikey" written as one key with the leaf beneath it: a reader
+        # addressed by path descends object by object and never reaches the
+        # value, so the shape is refused rather than read as missing
         with pytest.raises(ConfigError, match='"cloud.apikey" must be written nested'):
             resolveConfig(QDRANT, {'mode': 'cloud', 'cloud.apikey': {'key': 'abcd'}})
         with pytest.raises(ConfigError, match='"cloud.apikey.key" must be written nested'):
             resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {'apikey.key': 'abcd'}})
         assert resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {'apikey': {'key': 'abcd'}}}).key == 'abcd'
+
+    def test_a_branch_with_a_dotted_name_split_into_nesting_is_refused(self):
+        # A branch named "gpt-5.2" is ONE key of the stored tree, as the node form writes it. Split at its dot
+        # ("gpt-5" > "2") the tree is an unknown key, never read as the branch's settings
+        from tests.rocketlib.schemas import _leaf
+
+        schema = {
+            'properties': [
+                {
+                    'name': 'model',
+                    'path': 'model',
+                    'type': 'string',
+                    'default': 'gpt-5.2',
+                    'enum': {'gpt-5.2': {'properties': [_leaf('tokens', 'gpt-5.2.tokens', type='integer', default=1)]}},
+                },
+            ],
+            'params': [],
+            'capabilities': 0,
+        }
+        assert resolveConfig(schema, {'model': 'gpt-5.2', 'gpt-5.2': {'tokens': 3}}).tokens == 3
+        with pytest.raises(ConfigError, match='unknown config key "gpt-5"'):
+            resolveConfig(schema, {'model': 'gpt-5.2', 'gpt-5': {'2': {'tokens': 3}}})
+
+    def test_a_split_name_whose_head_is_another_declared_branch_is_refused(self):
+        # Both "gpt-5" and "gpt-5.2" are branches: "gpt-5" > "2" walks into the real "gpt-5" block, whose level
+        # holds no key "2", even though the dot-joined path spells the branch "gpt-5.2"
+        from tests.rocketlib.schemas import _leaf
+
+        schema = {
+            'properties': [
+                {
+                    'name': 'model',
+                    'path': 'model',
+                    'type': 'string',
+                    'default': 'gpt-5.2',
+                    'enum': {
+                        'gpt-5': {'properties': [_leaf('tokens', 'gpt-5.tokens', type='integer', default=1)]},
+                        'gpt-5.2': {'properties': [_leaf('tokens', 'gpt-5.2.tokens', type='integer', default=1)]},
+                    },
+                },
+            ],
+            'params': [],
+            'capabilities': 0,
+        }
+        assert resolveConfig(schema, {'model': 'gpt-5.2', 'gpt-5.2': {'tokens': 3}}).tokens == 3
+        assert resolveConfig(schema, {'model': 'gpt-5', 'gpt-5': {'tokens': 4}}).tokens == 4
+        with pytest.raises(ConfigError, match='unknown config key "gpt-5.2"'):
+            resolveConfig(schema, {'model': 'gpt-5.2', 'gpt-5': {'2': {'tokens': 3}}})
 
     def test_array_items_validated(self):
         with pytest.raises(ConfigError, match=r'"tuning.tags\[1\]" expects string'):
@@ -704,3 +819,141 @@ class TestNodeGroup:
             resolveConfig(schema, {})
         with pytest.raises(ConfigError, match=r'reserved'):
             resolveConfig(schema, {'node': 'x'}, node=self.NODE)
+
+
+# ==== Dotted names across the shipped nodes ==================================
+
+
+def _dotted_names(indexed):
+    """Every declared name holding a dot, with the level it is declared at: ``(level, name)``."""
+    return sorted((level, name) for level, names in indexed.children.items() for name in names if '.' in name)
+
+
+def test_every_shipped_nodes_dotted_names_refuse_the_split_form():
+    """
+    For every name a shipped node declares that holds a dot, the stored tree split at that dot is refused.
+
+    The resolver and the node form store such a name as one key ("rerank-english-v3.0"); read as a path, the
+    split tree ("rerank-english-v3" > "0") would spell the same dotted path and pass as that setting.
+    """
+    from rocketlib import IJson, getServiceDefinitions
+    from rocketlib.config import _index_schema, _segments
+
+    from ai.common.node_config import node_schema
+
+    listed = IJson.toDict(getServiceDefinitions([], True))
+    services = listed.get('services', listed)
+    checked, passed_split = 0, []
+    for provider in sorted(services):
+        schema = node_schema(provider)
+        if schema is None:
+            continue
+        indexed = _index_schema(schema)
+        for level, name in _dotted_names(indexed):
+            head, tail = name.split('.', 1)
+            stored: dict = {}
+            node = stored
+            for segment in _segments(level, indexed) if level else []:
+                node = node.setdefault(segment, {})
+            node[head] = {tail: {}}
+            split_path = f'{level}.{head}' if level else head
+            try:
+                resolveConfig(schema, stored)
+            except ConfigError as error:
+                # The split head, or, where the head is itself a declared name ("gpt-5"), the key inside it
+                if f'unknown config key "{split_path}' in str(error):
+                    checked += 1
+                    continue
+            passed_split.append(f'{provider}: {split_path} > {tail}')
+    assert passed_split == []
+    assert checked > 0
+
+# ==== A schema that names the form of a value =================================
+
+
+class TestPattern:
+    """``pattern`` is enforced, so a setting its own schema refuses no longer resolves."""
+
+    def test_a_value_the_pattern_refuses_is_refused(self):
+        with pytest.raises(ConfigError, match=r'"prefix" must have the form') as refused:
+            resolveConfig(PATTERNED, {'prefix': 'no-colon-at-the-end'})
+        # The pattern is named, the value never: it is the schema's and safe to print, while a
+        # secret pasted into the wrong field must not be -- the rule the bounds already follow
+        assert 'no-colon-at-the-end' not in str(refused.value)
+
+    def test_a_value_the_pattern_accepts_resolves(self):
+        assert resolveConfig(PATTERNED, {'prefix': 'tenant:'})['prefix'] == 'tenant:'
+
+    def test_the_default_is_held_to_it_too(self):
+        # Nothing stored: the default resolves, and it matches its own pattern
+        assert resolveConfig(PATTERNED, {})['prefix'] == 'rr:'
+
+    def test_an_empty_value_is_not_a_form_problem(self):
+        # Empty means absent, and absence is what `required` is about, not the form
+        assert resolveConfig(PATTERNED, {'note': ''})['note'] == ''
+
+    def test_a_placeholder_is_checked_once_it_is_expanded_not_before(self):
+        # A ${...} value is typed only when expanded, so the form cannot be read here either
+        view = resolveConfig(PATTERNED, {'prefix': '${ROCKETRIDE_PREFIX}'})
+        assert view['prefix'] == '${ROCKETRIDE_PREFIX}'
+
+    def test_a_pattern_that_does_not_compile_refuses_nothing(self):
+        # The schema's defect, not the value's. Refusing every save over it would be worse than
+        # checking nothing; a test over every shipped schema is what catches it, where it can be
+        # fixed. `label`'s pattern is an unterminated character class on purpose.
+        label = next(leaf for leaf in PATTERNED['properties'] if leaf['name'] == 'label')
+        with pytest.raises(re.error):
+            # The control: a fixture that compiles would make this case assert the opposite of
+            # what it reads as. '^[a-z(((]$' was used here first and compiles in both engines.
+            re.compile(label['pattern'])
+
+        assert resolveConfig(PATTERNED, {'label': 'anything at all'})['label'] == 'anything at all'
+
+    def test_the_form_and_the_length_are_both_reported(self):
+        with pytest.raises(ConfigError) as refused:
+            resolveConfig(PATTERNED, {'account': 'A'})
+        problems = str(refused.value)
+        assert 'at least 3 characters' in problems, problems
+        assert 'must have the form' in problems, problems
+
+    def test_a_value_longer_than_the_search_limit_is_refused_on_its_length(self):
+        """A search costs time in the length of the value, so the length is bounded first.
+
+        ``note`` names no maxLength of its own and its pattern takes a printable value of any
+        length, so this is the leaf where the resolver's own limit is the only thing bounding the
+        work -- without it, a value of any size would be searched.
+        """
+        # At the limit, nothing has changed: the value resolves as before
+        assert len(resolveConfig(PATTERNED, {'note': 'a' * 1024})['note']) == 1024
+
+        with pytest.raises(ConfigError, match=r'"note" must be at most 1024 characters') as refused:
+            resolveConfig(PATTERNED, {'note': 'a' * 1025})
+
+        # The reason is the length and not the form, which is what says the value was never
+        # searched: its pattern would have taken it
+        assert 'must have the form' not in str(refused.value)
+
+    def test_a_leaf_that_says_its_form_in_words_is_refused_in_those_words(self):
+        """A pattern is no answer to give a person: the database nodes' is 737 characters.
+
+        So the refusal prints the leaf's own sentence where it has one, and the pattern stays the
+        fallback for a form short enough to read -- `prefix`, which has no sentence, still names
+        its pattern, and the case above holds it to that.
+        """
+        with pytest.raises(ConfigError) as refused:
+            resolveConfig(PATTERNED, {'named': 'NotLowerCase'})
+
+        problem = str(refused.value)
+        assert '"named" must be lower-case letters, nothing else' in problem, problem
+        assert '^[a-z]+$' not in problem, f'the pattern was printed as well as the sentence: {problem}'
+        # The value is still never repeated, sentence or not
+        assert 'NotLowerCase' not in problem
+
+    def test_a_leaf_that_names_its_own_maxlength_reports_that_length_once(self):
+        """The leaf's bound is the search limit, so the length must not be said twice."""
+        with pytest.raises(ConfigError) as refused:
+            resolveConfig(PATTERNED, {'account': 'a' * 25})
+
+        problems = str(refused.value)
+        assert problems.count('at most 24 characters') == 1, problems
+        assert 'must have the form' not in problems, problems

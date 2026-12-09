@@ -171,7 +171,10 @@ class ServicesMixin(DAPClient):
         ``pipeline``, as on ``use()``): the server loads it from the app's
         version exactly as a run does, and checks its connections, and
         records what its nodes need, under the app's agent key
-        (``app:<appId>/<project_id>``).
+        (``app:<appId>/<project_id>``). A by-reference validate answers its
+        diagnostics only (no ``pipeline``, ``component`` or ``converted``):
+        the pipe is the publisher's, not the caller's; its text is the app's
+        own file (``pipe``), read from the app's source.
 
         Args:
             pipeline: Pipeline configuration to validate (XOR with ``app``).

@@ -33,10 +33,11 @@ task lifecycle.
 """
 
 from typing import TYPE_CHECKING, Dict, Any
-from ai.account.file_store import SYSTEM_TREES, normalize_path, parse_scope
+from ai.account.file_store import SYSTEM_TREES, UNCONDITIONAL, normalize_path, parse_scope
 from ai.account.roots import KIND_ME, KIND_ORG, KIND_TEAM, RootError, format_root
+from ai.account.store import VersionMismatchError
 from ai.common.dap import DAPConn, TransportBase
-from ..types import SessionChanged, require_session, require_standing, session_standing, standing_holds
+from ..types import SessionChanged, TaskError, require_session, require_standing, session_standing, standing_holds
 
 #: The store subcommands that change storage: once the session changed, what they changed stands (R324)
 _STORE_CHANGES = frozenset({'fs_write', 'fs_close', 'fs_delete', 'fs_mkdir', 'fs_rmdir', 'fs_rename', 'fs_put_json'})
@@ -68,6 +69,51 @@ def _store_session_changed(subcommand: str, args: Dict[str, Any]) -> str:
 
 if TYPE_CHECKING:
     from ..task_server import TaskServer
+
+
+def _version_mismatch(path: str, verb: str) -> TaskError:
+    """
+    The refusal of a conditional write or delete whose condition did not hold: coded, naming the path only.
+
+    The stored version is never in it (nor the physical path the backend's
+    error names): the caller reads the file again to see what stands. It
+    speaks for the refused attempt only: an earlier request whose answer was
+    lost, or on S3 an earlier attempt of the same call (a retry after a
+    transport failure), may already have stored the caller's bytes, and
+    another writer may since have replaced them.
+
+    Args:
+        path: The path as the caller sent it.
+        verb: What was refused ('written', 'deleted').
+    """
+    return TaskError(
+        TaskError.STORE_VERSION_MISMATCH,
+        f'{path} was not {verb} by the refused attempt: it changed since it was read (another writer replaced, '
+        f'created or deleted it). An earlier request whose answer was lost, or an earlier attempt of this call, may '
+        f'already have stored these bytes, and another writer may since have replaced them. Read it again to see '
+        f'what stands.',
+    )
+
+
+def _if_version(args: Dict[str, Any], *, absent_allowed: bool) -> Any:
+    """
+    The condition a store request carries: ``ifVersion`` as sent, or UNCONDITIONAL when the key is not there.
+
+    The key's ABSENCE is the unconditional request every client sent before
+    versions existed, so an older client is served exactly as before. A
+    string is a version the caller read; JSON null (where ``absent_allowed``)
+    means "only while no file is there".
+
+    Raises:
+        ValueError: ``ifVersion`` is there but is neither a non-empty string nor (where allowed) null.
+    """
+    if 'ifVersion' not in args:
+        return UNCONDITIONAL
+    value = args['ifVersion']
+    if (isinstance(value, str) and value) or (value is None and absent_allowed):
+        return value
+    allowed = 'a non-empty version string or null' if absent_allowed else 'a non-empty version string'
+    raise ValueError(f'"ifVersion" must be {allowed}')
 
 
 class _CapExceeded(ValueError):
@@ -422,12 +468,27 @@ class StoreCommands(DAPConn):
         is writing a whole small document (a workspace file, a prefs blob)
         never opens that window.
 
+        Optional ``ifVersion`` makes the write conditional, decided
+        atomically by the storage backend (``FileStore.put_json_with_version``):
+        a version string (as ``fs_get_json`` answered it) writes only while the
+        file is still at that version; JSON null writes only while no file is
+        there. Without the key the write is unconditional, as it always was.
+        A condition that does not hold is refused with the code
+        ``STORE_VERSION_MISMATCH`` and nothing is written. The path is
+        authorized before any of this: a path the caller may not write is
+        refused the same way with or without ``ifVersion``.
+
+        A version is an opaque string: clients compare it for equality only.
+
         Args:
             request: Original DAP request.
-            args:    Must contain ``path`` and ``value`` (any JSON value).
+            args:    Must contain ``path`` and ``value`` (any JSON value);
+                     optional ``ifVersion`` (a string, or null).
 
         Returns:
-            DAP response with body.bytesWritten.
+            DAP response with body.bytesWritten and body.version (the file's
+            new version, or null when the backend gave none: always null for
+            an unconditional write).
         """
         fs = self._get_file_store()
         path = args.get('path')
@@ -437,40 +498,78 @@ class StoreCommands(DAPConn):
         # target file — that is the data-loss class this command prevents.
         if 'value' not in args:
             return self.build_error(request, 'put_json requires a "value"')
-        written = await fs.put_json(path, args['value'])
-        return self.build_response(request, body={'bytesWritten': written})
+        try:
+            if_version = _if_version(args, absent_allowed=True)
+        except ValueError as e:
+            return self.build_error(request, f'put_json: {e}')
+        try:
+            written, version = await fs.put_json_with_version(path, args['value'], if_version=if_version)
+        except VersionMismatchError:
+            raise _version_mismatch(path, 'written') from None
+        return self.build_response(request, body={'bytesWritten': written, 'version': version})
 
     async def _store_fs_get_json(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
         Read and parse a JSON file in ONE operation — the counterpart to
         ``fs_put_json``.
 
+        With ``withVersion: true`` the answer also carries ``version``: the
+        version of exactly what was read, from the same backend read
+        (``FileStore.get_json_with_version``), for a later ``fs_put_json`` or
+        ``fs_delete`` to send as ``ifVersion``. Without it, the read is the one
+        it always was (no version is looked up). The path is authorized before
+        the backend is read either way, so a refusal carries no version and
+        says nothing of whether the file exists.
+
+        A version is an opaque string: clients compare it for equality only.
+
         Args:
             request: Original DAP request.
-            args:    Must contain ``path``.
+            args:    Must contain ``path``; optional ``withVersion`` (bool).
 
         Returns:
-            DAP response with body.value.
+            DAP response with body.value, and body.version when asked for.
         """
         fs = self._get_file_store()
         path = args.get('path')
         if not isinstance(path, str) or not path:
             return self.build_error(request, 'get_json requires a non-empty "path" string')
+        if args.get('withVersion') is True:
+            value, version = await fs.get_json_with_version(path)
+            return self.build_response(request, body={'value': value, 'version': version})
         value = await fs.get_json(path)
         return self.build_response(request, body={'value': value})
 
     async def _store_fs_delete(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Delete a file.
+        Delete a file; with ``ifVersion``, only while it is at that version.
+
+        ``ifVersion`` (a version string, as ``fs_get_json`` answered it) has
+        the backend check the version as it deletes (``IStore.delete_file``):
+        a file at another version is refused with ``STORE_VERSION_MISMATCH``
+        and left as it is. Without the key the delete is unconditional, as it
+        always was.
 
         Args:
             request: Original DAP request.
-            args:    Must contain ``path``.
+            args:    Must contain ``path``; optional ``ifVersion``.
 
         Returns:
             Empty success DAP response.
         """
-        await self._get_file_store().delete(args.get('path'))
+        path = args.get('path')
+        try:
+            if_version = _if_version(args, absent_allowed=False)
+        except ValueError as e:
+            return self.build_error(request, f'fs_delete: {e}')
+        fs = self._get_file_store()
+        if if_version is UNCONDITIONAL:
+            await fs.delete(path)
+            return self.build_response(request)
+        try:
+            await fs.delete(path, if_version=if_version)
+        except VersionMismatchError:
+            raise _version_mismatch(path, 'deleted') from None
         return self.build_response(request)
 
     def _virtual_scope_mounts(self) -> list:

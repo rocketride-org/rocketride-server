@@ -22,6 +22,7 @@
 # =============================================================================
 
 from .IGlobal import IGlobal
+from ai.common.egress_chat import sanitize_provider_message
 from ai.common.llm_base import LLMBase
 from rocketlib import AVI_ACTION, warning
 from ai.common.schema import Doc
@@ -92,7 +93,8 @@ class IInstance(LLMBase):
                     self._cache_from_image = True
                     self.instance.writeText(self._cached_answer)
                 except Exception as e:
-                    warning(f'OpenAI Vision: inference failed on image lane: {e}')
+                    # The error's text may be the SDK's own: sanitized, as every line a caller sees is
+                    warning(f'OpenAI Vision: inference failed on image lane: {sanitize_provider_message(str(e))}')
 
             self.image_data = None
             return self.preventDefault()
@@ -130,7 +132,9 @@ class IInstance(LLMBase):
                     answer = self._question(question)
                 except Exception as e:
                     chunk_id = doc.metadata.chunkId if doc.metadata else 'unknown'
-                    warning(f'OpenAI Vision: inference failed for chunk {chunk_id}: {e}')
+                    warning(
+                        f'OpenAI Vision: inference failed for chunk {chunk_id}: {sanitize_provider_message(str(e))}'
+                    )
                     continue
 
                 answer_text = answer.getText()

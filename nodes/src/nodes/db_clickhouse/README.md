@@ -200,9 +200,13 @@ server from the environment where the pipeline runs.
 
 For LLM-generated SQL, the node only accepts `SELECT`, optionally preceded by
 `EXPLAIN`. It masks literals and comments, and rejects multi-statement input
-and CTEs plus a `SELECT` with `INTO`, a row lock or a `SETTINGS` clause. It
-validates each safe candidate with `EXPLAIN` and feeds database errors to the
-LLM for the next attempt.
+and CTEs plus a `SELECT` with `INTO` or a row lock. ClickHouse then parses each
+candidate itself (`EXPLAIN AST`, which runs nothing), and the node rejects one
+whose tree has a `SETTINGS` clause anywhere (a subquery included), `INTO
+OUTFILE`, `FORMAT`, `PARALLEL WITH` or `EXPLAIN` options (`EXPLAIN PLAN
+header = 1`). It validates each safe candidate with
+`EXPLAIN` and feeds database errors and these refusals to the LLM for the next
+attempt.
 
 The `EXPLAIN` and the query are sent with the settings `readonly=1` and
 `max_execution_time=60`: ClickHouse refuses writes, DDL, setting changes inside
@@ -221,9 +225,12 @@ node writes a warning to the log that says what to change in the profile.
 
 A user who may change `max_execution_time` (a `readonly=2` profile, or a
 `CHANGEABLE_IN_READONLY` constraint) could also lift the limit from a
-`SETTINGS` clause in the query. The shape check rejects that clause; to have the
-server refuse it too, constrain the setting in the profile, for example
-`max_execution_time MIN 1 MAX 60`. With `readonly=2` the node cannot send
+`SETTINGS` clause in the query. The node rejects that clause after ClickHouse's
+own parse of the query; to have the server refuse the change too, constrain the
+setting in the profile, for example `max_execution_time MIN 1 MAX 60`.
+ClickHouse applies the five settings that rewrite a query (`select`, `filter`,
+`order`, `sort`, `page`) before it prints the tree, so a `SETTINGS` clause of
+only these passes; they cannot change the time limit. With `readonly=2` the node cannot send
 `readonly=1`, so table functions such as `url()` and `file()` run when the user
 holds the grants for them: do not grant them to this user. The shape check is a
 first pass, not the guarantee; connect as a user with `SELECT` on the tables it

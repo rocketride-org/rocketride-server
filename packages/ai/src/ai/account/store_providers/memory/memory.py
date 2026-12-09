@@ -96,6 +96,31 @@ class MemoryStore(IStore):
         self._versions[filename] = self._versions.get(filename, 0) + 1
         return True
 
+    async def write_object_if_version(self, filename: str, data: bytes, expected_version: str) -> str:
+        """
+        Replace the file with ``data`` only while it is at ``expected_version``; an absent file is a mismatch.
+
+        The check and the store run with no await between them, so on the
+        event loop that owns this store no other call can come between them.
+        Bytes are kept as ``write_object`` keeps them here (latin-1 text).
+
+        Returns:
+            The new version.
+
+        Raises:
+            VersionMismatchError: If the file is absent or at another version; nothing was written.
+        """
+        # 1. Only the version the caller read may be replaced: an absent file has none
+        filename = _check_path(filename)
+        current = str(self._versions[filename]) if filename in self._files else None
+        if current != expected_version:
+            raise VersionMismatchError(filename=filename, expected_version=expected_version, actual_version=current)
+
+        # 2. The bytes become the file, versioned as every write is
+        self._files[filename] = data.decode('latin-1')
+        self._versions[filename] += 1
+        return str(self._versions[filename])
+
     async def delete_file(self, filename: str, expected_version: Optional[str] = None) -> None:
         filename = _check_path(filename)
         if filename not in self._files:
@@ -108,8 +133,9 @@ class MemoryStore(IStore):
                     expected_version=expected_version,
                     actual_version=current,
                 )
+        # The version counter stays: a file created again at this path continues
+        # from it, so it never shows a version a reader of the deleted file holds
         del self._files[filename]
-        del self._versions[filename]
 
     async def list_files(self, prefix: str = '') -> list:
         prefix = _check_path(prefix)

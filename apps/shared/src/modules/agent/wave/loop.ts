@@ -112,6 +112,12 @@ export interface LoopOptions {
 	 * against nothing.
 	 */
 	appFolder?: (ref: string) => Promise<string | null>;
+	/**
+	 * The longest a wave waits, in milliseconds, for a timed-out call that may still write a package.json
+	 * before it resolves the apps its calls name by id (runWave); anything but a positive number means
+	 * LATE_MANIFEST_WAIT_MS.
+	 */
+	lateManifestWaitMs?: number;
 	/** The values the file tools hid this run; any other result that quotes one shows its marker. */
 	secrets?: SecretMarkers;
 	/** Notes for the model each wave (files someone else changed), after what came of the last reply. */
@@ -143,6 +149,9 @@ export interface LoopResult {
 
 /** The time limit for a tool call when the options set none: 5 minutes, Wave's default. */
 export const TOOL_TIMEOUT_MS = 300_000;
+
+/** The longest a wave waits for a timed-out call that may still write a package.json, when the options set none: 30 seconds. */
+export const LATE_MANIFEST_WAIT_MS = 30_000;
 
 // =============================================================================
 // TEXTS — Wave's words, which its prompt teaches the model to read
@@ -176,6 +185,23 @@ const PRIMARY_ARGS = ['path', 'oldPath', 'target', 'app', 'name', 'task_token', 
 function heldBackMessage(waitsFor: ToolCall): string {
 	const target = primaryArg(waitsFor.args);
 	return `Not run: it waits for ${waitsFor.tool}${target ? ` on ${target}` : ''}, which timed out and is still running. You will be told when that call ends; then plan this one again.`;
+}
+
+/**
+ * The error of a call naming its app by id or name, not run because a timed-out call that may still write
+ * a package.json (so move that id) had not ended after the wave waited `waitedMs` for it.
+ */
+function lateManifestMessage(writer: ToolCall, waitedMs: number): string {
+	const target = primaryArg(writer.args);
+	return `Not run: it names its app by id or name, and ${writer.tool}${target ? ` on ${target}` : ''}, which timed out and is still running, can change which folder that names; it had not ended after ${waitedMs / 1000} s. Name the app by its folder (apps/<folder>) instead, or plan this call again once that call ends.`;
+}
+
+/** The error of a call naming its app by id whose id moved to another folder, which another call of its wave works on, while it waited for a timed-out package.json write. */
+const MOVED_APP = 'Not run: the app this call names by id or name moved to another folder while it waited for a timed-out call that wrote a package.json, and another call in this step works on that folder. Plan this call again.';
+
+/** `ms` when it is a positive number, else `fallback`. */
+function positiveOr(ms: number | undefined, fallback: number): number {
+	return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : fallback;
 }
 
 /** The error for a call left out of required arguments: it names them. */
@@ -412,17 +438,47 @@ function writePaths(call: ToolCall): string[] {
 /** The tools that may name an app by manifest id or name as well as by folder (writePaths). */
 const APP_REF_TOOLS: ReadonlySet<string> = new Set(['check_app', 'deploy_app', 'publish_app']);
 
+/** A call's held paths (heldPaths), and whether it names an app by id or name, which a manifest write can move. */
+interface Held {
+	readonly paths: string[];
+	/** An APP_REF_TOOLS call whose app is not named by its own folder: package.json writes can change which folder it names. */
+	readonly byId: boolean;
+}
+
 /**
  * writePaths, with an app named by manifest id or name resolved to its folder (`appFolder`), so a
  * check_app {"app": "<id>"} beside an edit under that app runs in planned order like one naming the
- * folder. A ref that resolves to nothing keeps its own key, which orders against nothing.
+ * folder. A ref that resolves to nothing keeps its own key, which orders against nothing. A ref that
+ * names an existing folder resolves to that folder whatever the manifests say (findApp), so only a ref
+ * that resolves elsewhere, or to nothing, is by id.
  */
-async function heldPaths(call: ToolCall, appFolder: (ref: string) => Promise<string | null>): Promise<string[]> {
+async function heldPaths(call: ToolCall, appFolder?: (ref: string) => Promise<string | null>): Promise<Held> {
 	const paths = writePaths(call);
 	const ref = call.args.app;
-	if (!APP_REF_TOOLS.has(call.tool) || typeof ref !== 'string' || !ref.trim()) return paths;
+	if (!APP_REF_TOOLS.has(call.tool) || typeof ref !== 'string' || !ref.trim()) return { paths, byId: false };
+	if (!appFolder) return { paths, byId: true };
 	const folder = await appFolder(ref).catch(() => null);
-	return folder ? cleanPath(`apps/${folder}`) : paths;
+	if (!folder) return { paths, byId: true };
+	return { paths: cleanPath(`apps/${folder}`), byId: folder !== stripAppsPrefix(ref) };
+}
+
+/** The tools that can make, change, move or remove an app's package.json, so its manifest id (manifestFolders). */
+const MANIFEST_WRITERS: ReadonlySet<string> = new Set(['write_file', 'edit_file', 'delete_file', 'rename', 'create_app']);
+
+/** A written path that is an app's package.json (`apps/<f>/package.json`), or holds one (`apps/<f>`, `apps`); group 1 is the folder it holds. */
+const MANIFEST_PATH = /^(apps(?:\/[^/]+)?)(?:\/package\.json)?$/i;
+
+/**
+ * The app folders whose package.json a call may write, so whose manifest id it may make, move or take
+ * away: its written path is the folder's package.json, the folder, or `apps` itself. An app named by id or
+ * name resolves through these manifests, so a call naming one (APP_REF_TOOLS) holds these folders too.
+ */
+function manifestFolders(call: ToolCall): string[] {
+	if (!MANIFEST_WRITERS.has(call.tool)) return [];
+	return writePaths(call).flatMap((path) => {
+		const folder = MANIFEST_PATH.exec(path)?.[1];
+		return folder ? [folder] : [];
+	});
 }
 
 /**
@@ -630,14 +686,26 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T | nul
  * overlap, and calls on one file run as planned. A call is not started when an earlier overlapping
  * call ran past its limit or was held back, or when a timed-out call from an earlier wave still
  * writes a file it reads or writes: it would land under that change, or read the file before the
- * change lands. A failed prepare or refused act holds nothing back.
+ * change lands. A call that names its app by id or name (not by its own folder) also holds every app
+ * folder whose package.json another call of the wave may write: the id was resolved before any of them
+ * ran, and such a write can make, move or take away the id. When a timed-out call from an earlier wave
+ * may still write a package.json, each call naming its app by id (and only such a call) first waits for
+ * it, at most `lateManifestWaitMs`, and resolves its id again; past that it is not run, and says to name
+ * the app by its folder. Such a refusal holds back no other call: the timed-out call's own files are held
+ * by it directly. A failed prepare or refused act holds nothing back.
  */
-async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (tool: string) => number; late: Map<Promise<unknown>, LateCall>; signal: AbortSignal; userTime?: UserTime; appFolder?: LoopOptions['appFolder'] }): Promise<CallOutcome[]> {
+async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (tool: string) => number; late: Map<Promise<unknown>, LateCall>; signal: AbortSignal; userTime?: UserTime; appFolder?: LoopOptions['appFolder']; lateManifestWaitMs: number }): Promise<CallOutcome[]> {
 	// step: every key is known before any call starts, so the order is the plan's; with no resolver, at once.
 	// The lookup reads the workspace, which can stall: a stop ends the wait, and no call starts
 	const { appFolder } = opts;
-	const held = appFolder ? await untilAborted(Promise.all(calls.map((call) => heldPaths(call, appFolder))), opts.signal) : calls.map(writePaths);
-	if (held === null) return calls.map(() => notStarted(0));
+	const resolved = await untilAborted(Promise.all(calls.map((call) => heldPaths(call, appFolder))), opts.signal);
+	if (resolved === null) return calls.map(() => notStarted(0));
+	// step: a call that timed out in an earlier wave and still runs holds its files too
+	const running = [...opts.late.values()].filter((late) => !late.ended);
+	// step: an id resolved above may name another folder once a manifest write of this wave lands
+	const manifests = calls.flatMap(manifestFolders);
+	const byId = resolved.map((r) => r.byId);
+	const held = resolved.map((r, i) => (byId[i] ? [...r.paths, ...manifests] : r.paths));
 	const touched = calls.map((call, i) => [...readPaths(call), ...held[i]]);
 	const outcomes: Promise<CallOutcome>[] = [];
 	// the timed-out call each held-back call waits for, by index; set before that call's outcome settles
@@ -646,8 +714,47 @@ async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (
 		waitsFor[i] = blocking;
 		return { ok: false, error: heldBackMessage(blocking), ms: 0, timedOut: false, unstarted: true };
 	};
-	// step: a call that timed out in an earlier wave and still runs holds its files too
-	const running = [...opts.late.values()].filter((late) => !late.ended);
+	/** A call not run for a reason of its own, which holds back no other call. */
+	const refused = (error: string): CallOutcome => ({ ok: false, error, ms: 0, timedOut: false, unstarted: true });
+
+	// step: the timed-out calls that may still write a package.json, so move an id resolved above, and the one bounded wait for them all
+	const writers = running.filter((late) => manifestFolders(late.call).length > 0);
+	let writersEnd: Promise<unknown> | null = null;
+	const writersEnded = (): Promise<unknown> => {
+		if (writersEnd) return writersEnd;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const bound = new Promise<void>((resolve) => {
+			timer = setTimeout(resolve, opts.lateManifestWaitMs);
+		});
+		const ended = Promise.all([...opts.late].flatMap(([settles, late]) => (writers.includes(late) ? [settles] : [])));
+		writersEnd = untilAborted(Promise.race([ended, bound]), opts.signal).finally(() => clearTimeout(timer));
+		return writersEnd;
+	};
+	/** The paths each call naming its app by id holds once its id was resolved again after the wait (afterWriters), by index. */
+	const refreshed: (string[] | undefined)[] = [];
+	/**
+	 * A call naming its app by id, once the timed-out manifest writers ended or the wait for them ran out: not
+	 * run while one still runs; else its id is resolved again. A call whose app moved to a folder that another
+	 * call of this wave works on, by its first resolve or by one again after the wait, is not run, since it was
+	 * not ordered against that call. A timed-out call still writing a path it now holds holds it back, as the
+	 * guard before the wait does.
+	 */
+	const afterWriters = async (i: number, run: () => Promise<CallOutcome>): Promise<CallOutcome> => {
+		await writersEnded();
+		if (opts.signal.aborted) return notStarted(0);
+		const stuck = writers.find((late) => !late.ended);
+		if (stuck) return refused(lateManifestMessage(stuck.call, opts.lateManifestWaitMs));
+		const again = await untilAborted(heldPaths(calls[i], appFolder), opts.signal);
+		if (again === null) return notStarted(0);
+		const moved = again.paths.join('\n') !== resolved[i].paths.join('\n');
+		const holds = [...again.paths, ...manifests];
+		// step: the check against the others and the registration run in one synchronous block, so of two calls that land on one folder the second sees the first
+		if (moved && calls.some((_, j) => j !== i && (overlaps(touched[j], again.paths) || overlaps(refreshed[j] ?? [], again.paths)))) return refused(MOVED_APP);
+		refreshed[i] = holds;
+		const writing = [...opts.late.values()].find((late) => !late.ended && overlaps([...readPaths(calls[i]), ...holds], late.paths));
+		if (writing) return holdBack(i, writing.call);
+		return moved ? runOne(calls[i], holds, steps, opts.timeoutMs(calls[i].tool), opts.late, opts.signal, opts.userTime) : run();
+	};
 
 	calls.forEach((call, i) => {
 		const blocking = running.find((late) => overlaps(touched[i], late.paths));
@@ -656,7 +763,9 @@ async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (
 			return;
 		}
 		const earlier = outcomes.flatMap((outcome, j) => (overlaps(touched[i], held[j]) ? [{ outcome, j }] : []));
-		const start = (): Promise<CallOutcome> => runOne(call, held[i], steps, opts.timeoutMs(call.tool), opts.late, opts.signal, opts.userTime);
+		const run = (): Promise<CallOutcome> => runOne(call, held[i], steps, opts.timeoutMs(call.tool), opts.late, opts.signal, opts.userTime);
+		// step: a call naming its app by id first waits, bounded, for a timed-out call that may still move the id; no other call does
+		const start = byId[i] && writers.length > 0 ? (): Promise<CallOutcome> => afterWriters(i, run) : run;
 		// With nothing to wait for, the call starts now, in this turn, so unrelated calls overlap fully.
 		if (earlier.length === 0) {
 			outcomes.push(start());
@@ -745,7 +854,7 @@ class WaveRun {
 
 		const runnable = prepared.flatMap((p) => ('args' in p ? [{ tool: p.call.tool, args: p.args }] : []));
 		const steps: CallSteps = { prepare: (call) => this.prepare(call), approve: this.o.approve };
-		const outcomes = (await runWave(runnable, steps, { timeoutMs: (tool) => this.limit(tool), late: this.late, signal: this.o.signal, userTime: this.o.userTime, appFolder: this.o.appFolder })).map((outcome) => redactOutcome(outcome, this.o.secrets));
+		const outcomes = (await runWave(runnable, steps, { timeoutMs: (tool) => this.limit(tool), late: this.late, signal: this.o.signal, userTime: this.o.userTime, appFolder: this.o.appFolder, lateManifestWaitMs: positiveOr(this.o.lateManifestWaitMs, LATE_MANIFEST_WAIT_MS) })).map((outcome) => redactOutcome(outcome, this.o.secrets));
 
 		let next = 0;
 		const ran: RanCall[] = [];
