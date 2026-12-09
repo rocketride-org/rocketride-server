@@ -846,9 +846,14 @@ def _parse_tool_call_envelope(raw: str) -> Any:
         marker = re.search(rf'(?m)^[ 	]*{re.escape(FINAL_SENTINEL)}', raw)
         if marker:
             # A tool call written before the sentinel wins, preamble or not: the answer after it is a guess the tool never backed.
-            call = _parse_tool_call_envelope(raw[: marker.start()])
-            if call is not None and call.tool_calls:
-                return call
+            # The first object that parses counts, not the first `{`: a preamble may hold braces ("Looking up {customer}.").
+            prefix = raw[: marker.start()]
+            for brace in re.finditer(r'\{', prefix):
+                if isinstance(_extract_first_json_object(prefix[brace.start() :]), dict):
+                    call = _parse_tool_call_envelope(prefix[brace.start() :])
+                    if call is not None and call.tool_calls:
+                        return call
+                    break
             # DELIVERED AS WRITTEN, which the prompt promises and the README
             # repeats — so only the SEPARATOR comes off, never the answer's own
             # whitespace. One newline, or one space on the same line, is what

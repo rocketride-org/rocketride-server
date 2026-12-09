@@ -454,6 +454,15 @@ def test_a_tool_call_after_a_preamble_before_a_guessed_final_still_runs(dp):
     assert [c['name'] for c in dp._parse_tool_call_envelope(raw).tool_calls] == ['crm.lookup']
 
 
+def test_a_tool_call_after_a_preamble_with_braces_before_a_guessed_final_still_runs(dp):
+    """Braces in the preamble do not hide the tool call that follows: the call runs, the guess is dropped."""
+    raw = 'Looking up {customer}.\n{"type":"tool_call","name":"crm.lookup","args":{"q":"x"}}\nFINAL>>> Bob'
+
+    msg = dp._parse_tool_call_envelope(raw)
+
+    assert [c['name'] for c in msg.tool_calls] == ['crm.lookup'], 'the guess was delivered instead of the tool call'
+
+
 def test_a_broken_tool_call_after_a_preamble_is_asked_for_again(llm_answering):
     """Text naming a tool_call that did not parse is not prose: the model is asked again (#3855)."""
     broken = 'Calling it now: {"type":"tool_call","name":"crm.lookup","args":{"q":"a "b" c"}}'
