@@ -90,7 +90,23 @@ verification on. Its HTTP session ignores proxy settings, `.netrc`, `REQUESTS_CA
 
 Guild uses HTTP Basic authentication with a trigger API key: **API Key ID** is the username
 and **API Key Secret** is the password. Configure both halves, along with the workspace owner
-and workspace; the secret is a secure field.
+and workspace; the secret is a secure field. Leave both halves empty to use a Guild connection
+instead (below); one half alone fails the start.
+
+### Agent Connections
+
+With both key halves empty, the node holds no key of its own: it uses the one a **Guild**
+connection holds (Settings → Agent Connections → Add connection → Guild, then choose it for the
+node, for yourself, your team or the workspace). The connection holds the key's id and secret
+and, optionally, a custom endpoint (an enterprise or self-hosted Guild; empty is Guild Cloud)
+and the PEM certificate of a private CA, trusted beside the usual roots, never instead of them.
+The workspace owner, workspace, agent and run options stay the node's own settings. The node
+fetches the connection when the pipeline starts and keeps its HTTP session, for that caller
+only, until the pipeline ends; the key goes only to the connection's endpoint. On a connection
+the endpoint is the connection's: a Guild Base URL set on the node (other than Guild Cloud)
+fails the start saying so. A pipeline whose node has neither a key nor a connection fails to
+start with a sentence naming what to do. Every pipeline saved with a key runs exactly as before
+and asks for no connection.
 
 ## Notes
 
