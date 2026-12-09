@@ -1224,9 +1224,13 @@ function main() {
 			changed = extractBundleBody(original) !== candidateBody.trim();
 			if (changed) writeVersion(prev, candidateBody, 'shell:remint');
 		} catch (err) {
-			if (changed) fs.writeFileSync(versionPath, original);
-			restoreDerived();
-			cleanup();
+			// The derived files and the scratch folder are put back even when putting vN back throws
+			try {
+				if (changed) fs.writeFileSync(versionPath, original);
+			} finally {
+				restoreDerived();
+				cleanup();
+			}
 			throw err;
 		}
 
@@ -1238,9 +1242,14 @@ function main() {
 			writeApiVersion(prev);
 		} catch (err) {
 			// Put the previous vN back, and the derived files committed with it,
-			// so the tree stays as it was.
-			if (changed) fs.writeFileSync(versionPath, original);
-			restoreDerived();
+			// so the tree stays as it was: the derived files even when putting vN
+			// back throws
+			try {
+				if (changed) fs.writeFileSync(versionPath, original);
+			} finally {
+				restoreDerived();
+				cleanup();
+			}
 			throw err;
 		}
 		cleanup();
