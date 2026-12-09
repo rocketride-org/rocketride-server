@@ -165,9 +165,8 @@ TEST_CASE("store::ILoader::a handle kept past endLoad refuses instead of crashin
     loader.endLoad();
 
     // Reading through the handle is refused, not a crash. The read must be
-    // FORCED: py::object::attr() hands back a lazy accessor, so asserting on
-    // the accessor alone never fetches the attribute and never throws - the
-    // first version of this line passed while testing nothing
+    // FORCED: py::object::attr() hands back a lazy accessor, so an assertion
+    // on the accessor alone fetches nothing and cannot throw
     REQUIRE_THROWS(py::cast<int>(handle.attr("openMode")));
 
     // And so is the callable captured while it was live. This is the case a
@@ -225,14 +224,10 @@ TEST_CASE("store::ILoader::a write to the handle's config is refused, not lost")
     REQUIRE_THROWS(config.attr("append")("value"));
     REQUIRE_THROWS(config.attr("clear")());
 
-    // A DELETE too, which is the one that needs saying. Every delete throws
-    // today for an unrelated reason - delitem tests both branches the wrong
-    // way round - so this assertion passes either way RIGHT NOW and would
-    // stop meaning anything if left at that. What it is really here for is
-    // the moment that bug is fixed: a delete would then reach the copy and
-    // drop a key silently, and this line is what keeps the refusal ahead of
-    // it. The message is checked, not just the throw, so the assertion
-    // cannot be satisfied by the unrelated error
+    // A DELETE too. The message is required, not just the throw: a delete
+    // can fail for reasons that have nothing to do with the snapshot, and
+    // this assertion is about the refusal, so it must not be satisfiable by
+    // any other error
     try {
         config.attr("__delitem__")("snapshotProbe");
         FAIL("a delete through a snapshot must be refused");
@@ -333,20 +328,16 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
     // Nothing reached the endpoint through the attempt
     REQUIRE(jobConfig["nested"]["inner"].asString() == "second");
 
-    // AN ARRAY CHILD IS STILL AN ARRAY, and an empty one too. The first
-    // version of the snapshot built the copy through the class's Python
-    // constructors, where there is no list constructor at all: py::list
-    // converted to py::dict, so dict(list) ran in Python - it RAISED for
-    // this list of objects, and turned an empty list into an empty OBJECT.
-    // Both shapes are asserted because the two failed differently, and the
-    // empty one failed silently
+    // AN ARRAY CHILD IS STILL AN ARRAY, and an empty one too: a copy made by
+    // converting through Python has no list constructor to use, so a list
+    // would reach dict(list) - raising for a list of objects and turning an
+    // empty list into an empty OBJECT. Both shapes are asserted because
+    // those two fail differently, and the empty one fails silently.
+    //
     // The shape is read through repr (the value's own stringify), NOT through
-    // toDict. toDict is DECLARED py::dict and hands its result back through
-    // that type, so an array root is converted with dict(list) and raises -
-    // which is a fault of its own, older than the snapshot and reachable
-    // through any array-valued config, and not this case's to assert. The
-    // first version of these lines went through it and failed on exactly
-    // that, with the snapshot itself perfectly correct
+    // toDict: toDict is declared py::dict and hands its result back through
+    // that type, so an array root is converted and raises whatever the
+    // snapshot did
     py::object listChild = handle.attr("jobConfig").attr("__getitem__")("list");
     REQUIRE(py::cast<std::string>(py::str(listChild)).front() == '[');
     REQUIRE(py::len(listChild) == 1);

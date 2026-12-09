@@ -527,15 +527,9 @@ public:
     ///     Given a key, delete an item
     //-------------------------------------------------------------
     void delitem(const py::object &item) {
-        // A DELETE IS A WRITE. This guard looks unreachable today and is
-        // not: both branches below test the wrong way round (an object
-        // takes the array branch and an array takes the object branch), so
-        // every delete currently throws before it can lose anything. That
-        // is a bug of its own, being fixed elsewhere, and the moment it is
-        // fixed a delete through a snapshot would start succeeding and
-        // silently dropping a key - the exact loss this class refuses for
-        // every other mutator. The guard goes in now so the two changes
-        // cannot cross and open it between them
+        // A DELETE IS A WRITE, so a snapshot refuses it as it refuses every
+        // other mutator: a handle's config is a copy, and dropping a key
+        // through it would lose that key for nobody's benefit
         refuseIfSnapshot();
 
         // If this is null, done
