@@ -91,6 +91,11 @@ const NODES_CONTRACT = 2;
 // The node the engine itself needs stays in the server; so do the C++ ones
 const SERVER_NODES = new Set(['core']);
 
+// A test node (a folder named test_*) is for this repository's suites, which load it from
+// nodes/src/nodes in a source tree; no packaged build carries it: not the archive, not the
+// index, not the server's nodes or their requirement files
+const isTestNode = (name) => name.startsWith('test_');
+
 // Build inputs or runtime files - none of it belongs in dist.
 const IGNORE = ['**/CMakeLists.txt', '**/src/**', '**/lib/**', '**/scripts/**', '**/target/**', '**/__pycache__/**'];
 
@@ -164,6 +169,14 @@ async function packageNodes(stats, { srcNodeDirs, distDir, libraryOf, copyFile, 
 
 		if (!(await isDirectory(src))) {
 			await copyFile(src, path.join(distDir, name), stats);
+			continue;
+		}
+
+		// Left out, and an older build's copy in the server goes (its requirement files go
+		// in dropStale, since it is not packaged)
+		if (isTestNode(name)) {
+			await removeDir(path.join(distDir, name));
+			await forget(src);
 			continue;
 		}
 
@@ -799,6 +812,7 @@ module.exports = [module.exports, ...CPP_NODES.map(makeNodeModule)];
 module.exports.DIST_DIR = DIST_DIR;
 module.exports.TEST_DIR = TEST_DIR;
 module.exports.packageNode = packageNode;
+module.exports.isTestNode = isTestNode;
 module.exports.contentDigest = contentDigest;
 module.exports.syncNodes = syncNodes;
 module.exports.NODES_CONTRACT = NODES_CONTRACT;
