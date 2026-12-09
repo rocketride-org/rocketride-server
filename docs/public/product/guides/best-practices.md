@@ -31,16 +31,20 @@ from a connection (such as `llm_openai` or `llm_anthropic`) is refused when it i
 validated, started or published, naming `apikey` as a setting the node does not
 declare: remove it from the file and choose a connection for the node.
 
-A few nodes still declare their own key field (for example `tool_n8n`'s
-`apiKey`, `telegram`'s `botToken` and `llm_baidu_qianfan`'s `apikey`). Set that
-field with a `${ROCKETRIDE_...}` reference, never the key itself, and put the
-value in the environment the run is started from.
+A few nodes can sign in either with their own key field or with a connection
+(for example `tool_n8n`'s `apiKey` and `telegram`'s `botToken`, chosen by the
+node's `authMode`). In a pipeline you share, set `authMode` to `"connection"`,
+leave the node's own key empty and choose an n8n or Telegram connection for the
+node, never the key itself.
 
-`${...}` references are otherwise for non-secret configuration. They are expanded
-server-side when the run is submitted: the SDK sends `ROCKETRIDE_`-prefixed
-variables from the client environment, and only `ROCKETRIDE_`-prefixed
-references are substituted. References to any other variable (such as
-`${OPENAI_API_KEY}`) are replaced with `<REDACTED>`, not passed through.
+No pipeline takes a `${ROCKETRIDE_...}` placeholder. Validate and every start
+refuse one, naming the node and the field, and a published version holding one
+is refused at its start until you change it and publish it again. Nothing is
+rewritten. Write every other value (model name, URL, collection, prompt) in the
+node's settings. A value that should vary per request is a pipeline parameter,
+passed with each call, and only for a field the node marks as one; never a
+secret. The variables on your organization, team and user settings pages are
+still stored and shown there, but no pipeline reads them.
 
 Connections are chosen **per node**: a node gets only the connection chosen for
 it, and nodes do not share credential state.

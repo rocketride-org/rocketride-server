@@ -80,8 +80,8 @@ key on it): a literal short id, unique per file, one dot-free segment of letters
 or `-`, which also names the file (`pipelines/<id>/<id>.pipe`; `rocketride pipe new <id>`
 writes both). The deploying organization attaches its developer id. Never reuse one.
 
-> **Pitfall 3 — variable in `project_id`.** `"project_id": "${ROCKETRIDE_PROJECT_ID}"` is not
-> allowed: tooling reads `project_id` straight from the file without environment resolution.
+> **Pitfall 3 — placeholder in `project_id`.** `project_id` is written as a literal: tooling
+> reads it straight from the file, and validate refuses a `${...}` placeholder anywhere in a pipeline.
 
 **Wrapper note:** some existing files wrap the pipeline as `{ "pipeline": { ... } }`; the
 client unwraps this on load. Author the flat form.
@@ -213,7 +213,7 @@ with `missing 'config' object`. Common shapes:
 - Source nodes: `{ "hideForm": true, "mode": "Source", "type": "<provider>" }`
 - Tool nodes: `{ "type": "<provider>" }`; `memory_internal`: `{}`
 
-String values support `${ROCKETRIDE_*}` substitution (see Profiles & Config).
+String values are written as they are; no pipeline takes a `${...}` placeholder (see Profiles & Config).
 
 ### `input` (array; required on non-source, non-invoked components)
 
@@ -395,47 +395,56 @@ no API key: `"config": { "profile": "miniLM" }`.
 and **every vector store needs an embedding component in front of it** — for `documents` being
 stored and for `questions` being searched.
 
-### Environment variable substitution
+### No placeholders: where values go
 
-Any string value inside `config` may reference `${ROCKETRIDE_<NAME>}`; the value is injected
-server-side when the pipeline starts.
+No pipeline takes a `${ROCKETRIDE_<NAME>}` placeholder. Validate and every start refuse a
+pipeline holding one, naming the node and the field:
 
-1. **Only variables prefixed `ROCKETRIDE_` are substituted.** Any other `${VAR}` reference is
-   replaced with `<REDACTED>` (anti-exfiltration guard) — it does NOT pass through.
-2. A `${ROCKETRIDE_*}` reference with no defined value stays as literal text.
-3. Values come from the merged environment: org/team/user variables configured server-side, plus
-   the `ROCKETRIDE_*` variables the client was constructed with (its `env`, or `process.env` in
-   Node; the client does not load `.env` files). Keys are not variables: a node with a
-   `credentials` block takes its key from the connection chosen in Agent Connections.
-4. `project_id` never takes a variable (Pitfall 3).
-5. **A field a credential scope reads is a literal, never `${...}`.** A node that reaches a
-   service through a connection names, in its `services.json` `credentials` block, the config
-   fields its access is scoped by (`azure`'s `containers`). Write the value itself
-   (`"containers": ["reports"]`): start, restart and validate refuse a pipeline that sets such a
-   field from the environment (`TASK_INVALID_ARGUMENT`, "a scope field must be a literal"), so
-   the value is the same for every caller and the connection can list it. A scope chosen per
-   call is the exception: `qdrant`'s `collection` is granted from the connection's whole list,
-   so it may be a per-call parameter, within the connection's list. The
-   service's server and key are the connection's, chosen in Settings > Agent Connections, never
-   the pipeline's.
-6. **A connection's key is never a variable.** A node that takes its credentials from a
-   connection (its schema has no key field: the LLM, embedding and store nodes, among others)
-   reaches its service through the connection chosen for it (Settings > Agent Connections; over
-   MCP, `list_integrations` gives the setup steps). A node that still declares its own key field
-   (`tool_masky`'s `apikey`, `tool_n8n`'s `apiKey`, `telegram`'s `botToken`) takes it as a
-   `${ROCKETRIDE_*}` reference, never a literal.
+```text
+<component>: <field> holds ${ROCKETRIDE_<NAME>}, which would be read from the environment the run happens in; no pipeline takes one. Choose a connection for the node for a secret, or write the value in the node's setting.
+```
 
-`${ROCKETRIDE_*}` variables are for non-secret settings and for the key of a node with no
-`credentials` block (point 6). The user sets their values server-side: `account.getEnvironmentKeys()`
-lists the names already set, so tell the user which ones the pipeline still needs rather than
-writing a value anywhere. Keys do not go in `.env` or any other
-file: a node with a `credentials` block takes its key from the connection chosen for it in
-Settings > Agent Connections (point 6), and validate's `credentials[]` says, per node, whether
-that connection is `bound`, `unbound` or `insufficient`.
+A published version holding one is refused at its start, the sentence ending ", and publish it
+again." Nothing is rewritten for you: change the pipeline. The engine's `$ENV[...]` macro is
+refused the same way, its sentence ending "Put the value in the node's settings or its
+connection." A `${...}` of any other name is never filled from the environment either. The
+org, team and user variables on their settings page are still stored and shown, but no pipeline
+reads them.
 
-> **Pitfall 6 — wrong prefix.** `"instructions": ["${SUPPORT_PROMPT}"]` does not substitute (it
-> arrives as `<REDACTED>`). Name it `ROCKETRIDE_SUPPORT_PROMPT` and reference
-> `${ROCKETRIDE_SUPPORT_PROMPT}`.
+Every value goes in one of three places:
+
+1. **A secret (API key, token, password) is the node's connection.** A node that takes its
+   credentials from a connection (the LLM, embedding and store nodes, among others, and
+   `telegram`, `tool_masky`, `mcp_client` and `http_request` in their connection mode) reaches its
+   service through the connection chosen for it (Settings > Agent Connections; over MCP,
+   `list_integrations` gives the setup steps). The node's own secret setting (`telegram`'s
+   `botToken`, `tool_masky`'s `apikey`) is left empty. Google nodes sign in as a person with the
+   node's own "Login with Google", which writes the token into the node's config (no variable
+   carries it); Google Sheets can instead run as a service account on a Google Sheets connection
+   (`authType: "connection"`).
+2. **Any other value is written in the node's setting:** model name, URL, collection, ids, paths
+   and prompts (`"instructions": ["Answer questions about our refund policy."]`).
+3. **A value that should vary per request is a pipeline parameter:** a field the node marks
+   `"param": true`, mapped in the pipeline's `parameters` and passed per call with
+   `submit`/`pipe`/`send` params. Only a param field can be one, and never a secret.
+
+Two kinds of field are always written in:
+
+- `project_id` (Pitfall 3).
+- **A field a credential scope reads.** A node that reaches a service through a connection
+  names, in its `services.json` `credentials` block, the config fields its access is scoped by
+  (`azure`'s `containers`). Write the value itself (`"containers": ["reports"]`), so the value
+  is the same for every caller and the connection can list it. A scope chosen per call is the
+  exception: `qdrant`'s `collection` is granted from the connection's whole list, so it may be a
+  per-call parameter, within the connection's list. The service's server and key are the
+  connection's, chosen in Settings > Agent Connections, never the pipeline's.
+
+Keys do not go in `.env` or any other file: a node with a `credentials` block takes its key from
+the connection chosen for it in Settings > Agent Connections (point 1), and validate's
+`credentials[]` says, per node, whether that connection is `bound`, `unbound` or `insufficient`.
+
+> **Pitfall 6 — a placeholder for a prompt.** `"instructions": ["${ROCKETRIDE_SUPPORT_PROMPT}"]`
+> is refused at validate. Write the prompt itself in `instructions`.
 
 ---
 
@@ -807,19 +816,20 @@ pointing at `agent_llamaindex_1`.
 
 ```json
 { "id": "mcp_client_1", "provider": "mcp_client",
-  "config": { "serverName": "mcp", "transport": "streamable-http", "streamable-http": { "endpoint": "${ROCKETRIDE_MCP_ENDPOINT}" } },
+  "config": { "serverName": "mcp", "transport": "streamable-http", "streamable-http": { "endpoint": "https://mcp.example.com/mcp" }, "authMode": "connection" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
 Connects to an external MCP server and exposes its tools to the controlling agent. Transports
 (`transport`): `streamable-http` (default, `endpoint` field), `stdio` (`commandLine`, default
 the bundled RocketRide MCP server), `sse` (legacy, `sse_endpoint` field). A plain `tool` node:
-control wiring only, no lanes.
+control wiring only, no lanes. The endpoint is written in. A server that takes a token is
+reached with `"authMode": "connection"` and an MCP server connection (`mcp`) chosen for the
+node: the node's own `bearer` stays empty and the endpoint must be on the connection's server.
 
-A published stdio server usually reads its API key from an environment variable: set it in
-`env`, which is added to the engine's environment for that process. `mcp_client` has no
-`credentials` block, so that key is a `${ROCKETRIDE_*}` reference whose value the user sets
-server-side. `allowedTools` exposes
+A stdio server's `env` is added to the engine's environment for that process. The stdio
+transport has no connection, so a server that needs a key is reached over HTTP on an MCP server
+connection instead; keep stdio for servers that take none. `allowedTools` exposes
 only the listed tools; the agent never sees the others and a call to one is refused before it
 reaches the server. Leave it empty to expose every tool. `allowedTools` is a parameter of the
 call: a pipeline can expose it in its `parameters` map so each caller narrows the tools
@@ -827,10 +837,9 @@ differently; an agent cannot set it. Stdio servers do not run on RocketRide Clou
 
 ```json
 { "id": "mcp_client_1", "provider": "mcp_client",
-  "config": { "serverName": "github", "transport": "stdio",
-    "stdio": { "commandLine": "npx -y @modelcontextprotocol/server-github",
-               "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${ROCKETRIDE_GITHUB_TOKEN}" } },
-    "allowedTools": [{ "toolName": "search_issues" }, { "toolName": "get_issue" }] },
+  "config": { "serverName": "files", "transport": "stdio",
+    "stdio": { "commandLine": "npx -y @modelcontextprotocol/server-filesystem /data" },
+    "allowedTools": [{ "toolName": "list_directory" }, { "toolName": "read_file" }] },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
@@ -894,7 +903,7 @@ Three distinct mechanisms — choose deliberately:
 | --- | --- | --- |
 | `memory_internal` | Run-scoped agent scratchpad | `control: [{ "classType": "memory", "from": "<agent_rocketride id>" }]`; config `{}`. Required (exactly 1) by `agent_rocketride` only |
 | `memory_persistent` | Experimental; does not carry chat history yet | **Data lanes, not control**: pass-through on `questions → questions` and `answers → answers`. It keys sessions by a `session_id` in question metadata, but `Question` has no metadata field, so it stores nothing today. `backend`: `memory` (in-process, default), `redis`. Do not use it for conversation memory |
-| `tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "tool_mem0" }` plus `api_key` (no `credentials` block, so a `${ROCKETRIDE_MEM0_APIKEY}` reference) and `user_id`. Exposes `<nodeId>.remember` / `<nodeId>.recall`. Complements — does not replace — the agent's required `memory` node |
+| `tool_mem0` | Long-term shared memory as agent tools | `control: [{ "classType": "tool", "from": "<agent id>" }]`; config `{ "type": "tool_mem0" }` plus `api_key` (Mem0 has no connection type, so its key is written in the node's API Key setting, never a `${...}` placeholder) and `user_id`. Exposes `<nodeId>.remember` / `<nodeId>.recall`. Complements — does not replace — the agent's required `memory` node |
 
 Conversation memory: `memory_internal` lasts for one question and the engine keeps nothing
 between messages. To continue a conversation, send the earlier messages with each question
@@ -1228,8 +1237,8 @@ Two Postgres providers, two different jobs; mixing them up fails validation:
 
 Neither node holds a host, user or password: each logs in with a
 `postgres` connection that holds the server's address and login and allows the write tier and
-the node's `database` (a scope field: a literal, never `${...}`, rule 5 of the substitution
-rules). A run with no connection chosen for the node is refused (`TASK_AUTH_REQUIRED`), and a
+the node's `database` (a scope field, always written in: see "No placeholders: where values
+go"). A run with no connection chosen for the node is refused (`TASK_AUTH_REQUIRED`), and a
 pipeline that still writes the old `host`/`port`/`user`/`password` is refused at validate, start
 and publish, naming each as a setting the node does not declare.
 
@@ -1415,7 +1424,7 @@ For a no-RAG chat, drop `embedding_transformer_1`, `qdrant_1`, and `prompt_1` an
       `apikey` on a node that runs on a connection; `memory_internal` config is `{}`
 - [ ] No key in any config or file: every node with a `credentials` block has a connection
       chosen in Settings > Agent Connections (validate's `credentials[]` reports it `bound`);
-      every `${ROCKETRIDE_*}` variable has a value set server-side
+      no `${...}` placeholder anywhere (validate refuses one)
 - [ ] Ingestion-only pipelines end in a store; response nodes only where results return to the client
 - [ ] Media-lane smoke tests use CONTENT-BEARING fixtures — an image with
       visible text, audio with speech. A blank/1×1 file proves the branch
@@ -1457,7 +1466,7 @@ Runtime errors:
 | `KeyError: 'answers'` | Custom `laneName` changed the response key — read keys via `result_types` |
 | `Pipeline is already running` | `use()` while running — `use_existing=True`, `terminate()` first, or a distinct `token=` segment per instance |
 | `Component not found` / `Lane not supported` | Provider or lane not in the catalog — check spelling and `lanes` |
-| `Connection refused` / `Invalid API key` | External service down, or wrong values — check hosts, ports and `${ROCKETRIDE_*}` names, and the connection chosen for the node in Agent Connections |
+| `Connection refused` / `Invalid API key` | External service down, or wrong values — check the hosts, ports and values written in the node's settings, and the connection chosen for the node in Agent Connections |
 
 ---
 

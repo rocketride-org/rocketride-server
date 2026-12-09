@@ -255,7 +255,7 @@ fourth pass. Per-item scores in the tables below are the 10/21 measurement.
 | 10 | Authenticate a headless script with an API key instead of a browser login. |
 | 7 | Log in from a TypeScript app with OAuth/PKCE and log out cleanly. |
 | 10 | Reconnect automatically when the server drops, and surface connection state in my app. |
-| 10 | Use environment-variable substitution (`${ROCKETRIDE_APIKEY}`) inside a `.pipe` file. |
+| 10 | A `.pipe` holds a `${ROCKETRIDE_...}` placeholder and validate refuses it — where does each value go instead? |
 | 10 | What is the `.rocketride/` folder in my workspace, and which parts may I edit? |
 | 9 | Check what server version and features I'm connected to. |
 | 8 | Write a check script that proves my project's connection and pipeline are healthy. |
@@ -521,7 +521,7 @@ fourth pass. Per-item scores in the tables below are the 10/21 measurement.
 | 9 | Create teams and use them as deploy audiences. |
 | 10 | Create an API key for CI; revoke it later. |
 | 10 | Set the org's OpenAI key once so every member's pipelines use it. |
-| 9 | Layered environment secrets — org vs team vs user precedence. |
+| 9 | Org, team and user variables — what they hold now that no pipeline reads them. |
 | 9 | Use server-side secrets in pipelines with no local `.env` at all. |
 | 10 | What can members do vs admins? |
 | 5 | A key leaked — rotate it everywhere, fast. |
@@ -721,7 +721,7 @@ plausible-but-wrong answer.
 | 1 | Route documents down different branches by a value in the document. |
 | 5 | Build a pipeline that retries only the failed documents of a batch. |
 | 8 | Add a mid-pipeline HTTP call without blocking the whole lane. |
-| 10 | Reference an environment variable in a `.pipe` so no secret is committed. |
+| 10 | Keep a node's secret out of a committed `.pipe` without a placeholder. |
 | 8 | Share one `.pipe` across a team and keep per-developer settings out of it. |
 | 10 | Reuse a running pipeline instead of starting a second one. |
 | 10 | Give a provisioned pipeline a TTL and understand what happens at expiry. |

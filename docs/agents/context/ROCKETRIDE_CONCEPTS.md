@@ -51,10 +51,12 @@ file-download URLs handed out by the platform are plain HTTP redirects.)
 - **Who**: `ROCKETRIDE_APIKEY` for scripts and headless services; interactive
   cloud login (OAuth/PKCE) for people. Both end in the same authenticated
   session.
-- **Secrets are layered server-side**: an org admin can set environment
-  secrets (API keys for LLM providers, database credentials) at the org,
-  team, or user level; they merge server-side, most-specific wins, and
-  pipelines resolve `${ROCKETRIDE_*}` substitutions against the merged set.
+- **Secrets are connections, held server-side**: API keys for LLM
+  providers, database credentials and other secrets are connections
+  (Settings > Agent Connections), chosen for each node that uses one. Every
+  other value is written in the node's settings, or passed per call as a
+  pipeline parameter where the node marks the field as one. No pipeline takes
+  a `${ROCKETRIDE_...}` placeholder: validate and every start refuse one.
   A pipeline can therefore run with no local secrets at all.
 
 ### Credentials and the two-pair contract
@@ -92,9 +94,9 @@ The rules:
 Mixed topology (local dev, cloud deploy) changes semantics, not just
 addresses: a deployed artifact is self-contained payload and may not assume
 local resources exist on the deploy server; schedules run on the **deploy
-server's** clock and resolve secrets from **its** layered environment (not
-your local `.env`); and task tokens returned by lifecycle verbs belong to
-the deploy server — monitor those runs with a client on the deploy pair.
+server's** clock and take secrets from the connections chosen for their
+nodes on **that** server (never your local `.env`); and task tokens returned
+by lifecycle verbs belong to the deploy server — monitor those runs with a client on the deploy pair.
 
 ## Artifact lifecycle — deploy, publish, version
 

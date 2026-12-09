@@ -21,8 +21,8 @@ the MCP `is_error` flag mirrors it, and `structured_content` mirrors the text JS
 
 | Tool | Input | Result (key fields) |
 |---|---|---|
-| `list_components` | — | `{ok, components: [{name, category, summary, wiring?}], note?}`. **No `lanes`/`invoke`** — wire from the bundled L1 index. Components whose integration isn't configured are **hidden**, with `note` pointing at `list_integrations`. |
-| `describe_component` | `{name}` | Full service definition (the L2 schema). |
+| `list_components` | — | `{ok, components: [{name, category, summary, connection?}], note?}`. **No `lanes`/`invoke`** — wire from the bundled L1 index. `connection` (a credential type) marks a node that runs on an Agent Connections connection; such a node is **hidden** until the caller has a connection of that type, with `note` pointing at `list_integrations`. A node that takes its secret in its own setting is listed: the secret is written in its config. |
+| `describe_component` | `{name}` | Full service definition (the L2 schema), plus `credentials: {status, connection, scopes, setup}` for a node that runs on a connection, or `credentials: {status: "set on the node", setup}` for a node that takes its secret in its own setting (`setup.settings` names each secret setting by `title` and `path`, never a value). |
 | `resolve_config` | `{provider, config?}` | `{ok, provider, resolved, paths, params, paramKeys, envKeys, hint?}` — what a component config actually becomes at load: schema defaults applied, the selected branch flattened; omit `config` for defaults. `paths` maps each key to where it is stored; `paramKeys` (with a `hint`) names the per-call parameters. A config that does not fit the schema is an error naming the key. |
 | `validate_pipeline` | `{pipeline}` (inline object) | `{ok, errors, warnings}` — the compiler. Zero errors before any run. |
 | `describe_pipeline` | `{pipeline}` | Static per-node summary (preflight aid, not a gate). |
@@ -88,7 +88,7 @@ chapters/console but **empty traces**.
 
 | Tool | Purpose |
 |---|---|
-| `list_integrations` | Bare: per-integration readiness rows. With `{name}`: field detail + `setup` instructions to relay to the user. Secret **values never transit MCP** — there is no `set_env`; credentials are configured out-of-band (env/account), and pipelines still reference `${ROCKETRIDE_*}`. A row with `connection` runs on an Agent Connections connection of that type (status `connected`/`available`/`unconfirmed`/`unavailable here`, never `configured`, no wiring): relay its `setup` (add one in Settings > Agent Connections, choose it for the node). |
+| `list_integrations` | Bare: per-integration readiness rows. With `{name}`: `{ok, name, title, fields, status, setup}`, plus `connection` and `scopes` for a node that runs on a connection; `fields` lists each secret setting by `path`, `title` and `required`. A row with `connection` runs on an Agent Connections connection of that type (status `connected`/`available`/`unconfirmed`/`unavailable here`, never `configured`): relay its `setup` (add one in Settings > Agent Connections, choose it for the node). A node with no `credentials` block and a secret setting is `set on the node`: its `setup` is `{settings: [{title, path, required}], how, docs}`, and the secret is written in the node's config. Only connection ids, names and levels and secret setting titles and paths are reported. Values never transit MCP, and no reply proposes a placeholder: a pipeline takes no `${...}`. |
 
 ## Gaps the skills must compensate for (server-verified, current)
 
