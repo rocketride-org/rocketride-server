@@ -1410,7 +1410,7 @@ An action that must only ever be asked for by name — it is slow, or needs a da
 
 **Problem:** An action cannot work on every OS — it needs a Linux engine, or WSL — and a loud skip at run time hides that.
 
-**Solution:** List the `os.platform()` values it runs on in `platforms`, and say why it does not run elsewhere in `unavailable` (a string, or a function of the platform). Elsewhere the action is left out of `--help` and of global commands, and calling it by name, or as a step, fails with the reason:
+**Solution:** List the `os.platform()` values it runs on in `platforms`, and say why it does not run elsewhere in `unavailable` (a string, or a function of the platform). Elsewhere the action is left out of `--help` and of global commands, and calling it by name, or naming it in another action's `steps`, fails with the reason:
 
 ```javascript
 {

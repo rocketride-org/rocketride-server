@@ -147,8 +147,9 @@ does: nothing of the store is mounted into the container, and the store's
 address and `RR_STORE_SECRET_KEY` stay in the engine (see
 [Security](/operate/security)). A store with no key pair in
 `RR_STORE_SECRET_KEY` takes its keys from `AWS_ACCESS_KEY_ID` and
-`AWS_SECRET_ACCESS_KEY`, and those reach every task, in a container as in a
-child process, since the `AWS_*` variables are passed on for the AWS nodes.
+`AWS_SECRET_ACCESS_KEY` in the engine. A task, in a container as in a child
+process, gets an `AWS_*` variable only when `RR_SUBPROCESS_ENV` opts it in on
+a self-hosted engine, and never on a hosted one.
 
 The daemon must find the directories `RR_DOCKER_MOUNTS` names at the same
 paths, as it does when the engine runs on the daemon's host, which is how the
@@ -188,10 +189,12 @@ left behind.
   container's exit code, 137 for `SIGKILL`, not as `Stopped unexpectedly`. A
   crash the engine reports itself ends as `Stopped unexpectedly`, as without
   containers.
-- A task that loses its connection to the engine stops at once: its input
-  closes, and it does not run on without the engine. It ends as
+- A task whose input closes stops at once (`--autoterm`): its input is the
+  `docker start -a -i` or `kubectl attach -i` process, which ends when the
+  engine ends, and the task does not run on without the engine. It ends as
   `Stopped unexpectedly`, with what happened in its console. A node whose own
-  code ends the process with exit code 0 reads the same.
+  code ends the process with exit code 0 reads the same. A drop of the task's
+  data connection alone is dialled again, and the task runs on.
 - A stop that the daemon refuses or does not answer gives up about 40 s after
   it was asked for, with a warning. The task runs on until it ends; meanwhile a
   start of the same listener, poller or scan is refused

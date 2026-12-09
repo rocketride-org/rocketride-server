@@ -241,7 +241,9 @@ For the Python, `ruff check` and `ruff format --check`, as in
 ./builder container:test                 # Linux only: container:build, the image probes, then --runtime=docker
 ```
 
-Expect the same counts as under spawn. Unless `--taskserver` names one, the
+Expect the same counts as under spawn, except the database door tests (those
+with a `rig` fixture): a task in a container or a pod has no doors yet, so
+they skip. Unless `--taskserver` names one, the
 builder starts a test server of its own and prints
 `Server ready on port <port> (mocks enabled, runtime <name>)`.
 
@@ -342,6 +344,7 @@ runs it. Save this pipeline, which needs no keys, as `hello.pipe`:
 
 ```json
 {
+	"schema": 2,
 	"project_id": "11111111-2222-3333-4444-555555555555",
 	"version": 1,
 	"components": [
@@ -376,13 +379,14 @@ function rrcli { .\engine.exe -c "from rocketride.cli.main import main; main()" 
 ```
 
 ```bash
-rrcli start                                 # Pipeline started.  Token: tk_...
-rrcli list                                  # Status: Webhook ready - system is ready to accept requests
-rrcli upload ../../README.md --token tk_... # Uploaded 1 of 1 file(s)
-rrcli stop --token tk_...                   # Task tk_... terminated.
+rrcli start                                       # Pipeline started.  Token: =control/...
+rrcli list                                        # Status: Webhook ready - system is ready to accept requests
+rrcli upload ../../README.md --token =control/... # Uploaded 1 of 1 file(s)
+rrcli stop --token =control/...                   # Task =control/... terminated.
 ```
 
-Between `start` and `stop` the task is running: that is the time to look at
+`--token` takes the token `start` printed. Between `start` and `stop` the
+task is running: that is the time to look at
 it.
 
 ## Watching a task
