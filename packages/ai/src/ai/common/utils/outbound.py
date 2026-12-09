@@ -42,13 +42,15 @@ the SharePoint connector, and SDKs that build a transport with no proxy hook.
 """
 
 import atexit
+import http.client
 import functools
 import os
 import re
+import socket
 import ssl
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional
 from urllib.parse import quote, unquote, urlsplit
 
 __all__ = [
@@ -838,16 +840,15 @@ def outbound_session(session: Any) -> Any:
     return session
 
 
-#: What :func:`urllib_opener` says, once, when the operator's proxy is an https:// one it cannot reach safely
-HTTPS_PROXY_WARNING = (
-    'outbound: the outbound proxy is an https:// proxy, which a urllib request cannot reach without sending its '
-    'credentials in clear; the request goes direct'
+#: Why an https:// proxy's TLS was refused: its certificate is one neither the machine's store nor the operator's CA
+#: file trusts. Names the setting, never the proxy's URL or its login
+PROXY_CERTIFICATE_UNTRUSTED = (
+    "The outbound proxy's certificate is not trusted: the machine's store and the operator's CA file do not "
+    'vouch for it. Add the CA that issued it to RR_OUTBOUND_CA_FILE.'
 )
 
 
-def urllib_opener(
-    *handlers: Any, https_proxy_warning: str = HTTPS_PROXY_WARNING, warn: Optional[Callable[[str], None]] = None
-) -> urllib.request.OpenerDirector:
+def urllib_opener(*handlers: Any) -> urllib.request.OpenerDirector:
     """
     The urllib opener a node sends through: the operator's proxy and CA when the install names them, nothing else.
 
@@ -855,32 +856,86 @@ def urllib_opener(
     process environment and take neither the operator's proxy nor its CA. This one keeps the environment's proxies
     out (``ProxyHandler({})``), verifies against the machine's store with the operator's CA beside it
     (:func:`ssl_context` with ``system_store=True``), and sends through the operator's proxy for every host, whatever
-    the environment's NO_PROXY names. An https:// operator proxy is not used: urllib opens no TLS to a proxy, so the
-    CONNECT and the proxy's credentials would go in clear to a proxy that expects TLS. The request goes direct
-    instead, and that is said once (``warn``).
+    the environment's NO_PROXY names.
+
+    An https:// operator proxy is reached over TLS, verified with the same context: the ``CONNECT`` and its
+    ``Proxy-Authorization`` travel inside that TLS, never in clear, and the target's own TLS session runs inside the
+    tunnel (:class:`_ProxyTunnelConnection`). A proxy whose certificate is not trusted is refused before anything is
+    sent to it (:data:`PROXY_CERTIFICATE_UNTRUSTED`).
 
     Built per call, from the setting as it is then: an opener built at import would hold no setting at all, since an
     engine reads it after its nodes' modules load.
 
     Args:
         *handlers: The caller's own handlers (a redirect handler, say), added after these.
-        https_proxy_warning: What is said when the operator's proxy is an https:// one.
-        warn: Says it; by default once per process and message (a rocketlib warning).
 
     Returns:
         The opener.
     """
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl_context(system_store=True)), *handlers
-    )
+    context = ssl_context(system_store=True)
     proxies = requests_kwargs().get('proxies')
-    if not proxies:
-        return opener
-    if any(url.lower().startswith('https://') for url in proxies.values()):
-        (warn or _warn_once)(https_proxy_warning)
-        return opener
-    opener.add_handler(_OperatorProxyHandler(proxies))
+    https_proxy = bool(proxies) and any(url.lower().startswith('https://') for url in proxies.values())
+    https = _HttpsProxyTunnelHandler(context) if https_proxy else urllib.request.HTTPSHandler(context=context)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), https, *handlers)
+    if proxies:
+        opener.add_handler(_OperatorProxyHandler(proxies))
     return opener
+
+
+class _ProxyTunnelConnection(http.client.HTTPSConnection):
+    """
+    An HTTPS connection through an https:// proxy: TLS to the proxy, ``CONNECT`` inside it, TLS to the target inside.
+
+    ``http.client`` sends a tunnel's ``CONNECT`` on a plain socket, so an https:// proxy's login would cross in clear.
+    Here the socket to the proxy is wrapped in TLS first (``proxy_context``, verified against the proxy's own name),
+    the ``CONNECT`` and its headers are sent on that, and the target's session is a second TLS session over the
+    first: urllib3's ``SSLTransport``, the transport its own https:// proxy pool uses (urllib3 ships in every engine
+    with requests), verified with the request's context against the target's name. A request with no tunnel (plain
+    http through the proxy) is sent on the proxy's TLS session as it is.
+    """
+
+    def __init__(self, *args: Any, proxy_context: ssl.SSLContext, **kwargs: Any) -> None:
+        """An HTTPS connection whose host is the proxy; ``proxy_context`` verifies the proxy's certificate."""
+        super().__init__(*args, **kwargs)
+        self._proxy_context = proxy_context
+
+    def connect(self) -> None:
+        """Open TLS to the proxy, then the tunnel and the target's TLS inside it."""
+        # The import is here, so a urllib3 that ever moved its transport fails the https:// proxy only
+        from urllib3.util.ssltransport import SSLTransport
+
+        sock = socket.create_connection((self.host, self.port), self.timeout, self.source_address)
+        try:
+            proxy = self._proxy_context.wrap_socket(sock, server_hostname=self.host)
+        except ssl.SSLCertVerificationError:
+            sock.close()
+            raise OSError(PROXY_CERTIFICATE_UNTRUSTED) from None
+        except BaseException:
+            sock.close()
+            raise
+        self.sock = proxy
+        if self._tunnel_host:
+            # http.client's own CONNECT, its headers (Proxy-Authorization among them), and its refusal on a non-200
+            # ("Tunnel connection failed: 407 ..."), all on the proxy's TLS session
+            self._tunnel()
+            self.sock = SSLTransport(proxy, self._context, server_hostname=self._tunnel_host)
+
+
+class _HttpsProxyTunnelHandler(urllib.request.HTTPSHandler):
+    """The HTTPS handler of an opener whose operator proxy is an https:// one: every request on a proxy tunnel."""
+
+    def __init__(self, context: ssl.SSLContext) -> None:
+        """Verify the proxy and the target with ``context`` (the machine's store and the operator's CA)."""
+        super().__init__(context=context)
+        self._tunnel_context = context
+
+    def https_open(self, req: Any) -> Any:
+        """Open the request on a :class:`_ProxyTunnelConnection` (the operator's proxy handler set the proxy)."""
+        return self.do_open(
+            functools.partial(_ProxyTunnelConnection, proxy_context=self._tunnel_context),
+            req,
+            context=self._tunnel_context,
+        )
 
 
 class _OperatorProxyHandler(urllib.request.ProxyHandler):
@@ -906,11 +961,3 @@ class _OperatorProxyHandler(urllib.request.ProxyHandler):
         if orig_type == proxy_type or orig_type == 'https':
             return None
         return self.parent.open(req, timeout=req.timeout)
-
-
-@functools.lru_cache(maxsize=None)
-def _warn_once(message: str) -> None:
-    """Say a warning once per process, however many requests run into it; memoised on the fixed message."""
-    from rocketlib import warning
-
-    warning(message)
