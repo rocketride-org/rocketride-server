@@ -159,6 +159,33 @@ set bearer or Basic authentication when the equivalent advanced object is absent
 advanced `auth` object supports `none`, `basic`, `bearer`, and an API key placed in a
 header or query parameter.
 
+### Agent Connections
+
+With Authentication set to **HTTP API connection**, the node holds no credential of its own: the credential is the
+one an **Agent Connections** connection of the HTTP API type holds (Settings → Agent Connections → Add connection →
+HTTP API, then choose it for the node, for yourself, your team or the workspace). The connection names:
+
+- **API URL**: the API's `https://` URL, its server and optionally the path every request stays under, such as
+  `https://api.example.com/v2`;
+- **Credential type**: a bearer token, a user name and password (Basic), or an API key in a header of the API's
+  choosing (any header but `Host`, a connection-level header such as `Connection` or `Transfer-Encoding`, or
+  `Content-Length` / `Content-Type`);
+- the token or key, or the user name and password.
+
+The node fetches the connection when the pipeline starts and keeps it, for that caller only, until the pipeline
+ends. Before every call it holds the call's final URL, every path and query parameter applied, to the connection:
+`https` only, the same host (compared as a DNS name, so a look-alike in another script or a subdomain is another
+host), the same port, and under the API URL's path segment by segment (`/v2` admits `/v2/users`, never `/v20` or
+`/v1`). A URL that fails any of these is refused before anything is resolved or sent, and the credential is never
+attached to it. The node's network boundary still applies: a connection whose host resolves to a private or
+link-local address is refused, as every call of this tool is. A redirect is never followed.
+
+On a connection the URL whitelist is optional and only narrows the calls further; default headers need no pinned
+whitelist, since the connection's origin pins them too. Per-call credentials are refused, as for every configured
+credential. A pipeline whose node has no connection chosen fails to start with a sentence naming what to do. Every
+other Authentication type, and every pipeline saved before connections existed, runs exactly as before and asks for
+no connection.
+
 ## Notes
 
 ### Request bodies and timeout

@@ -140,6 +140,46 @@
 			"env": "ROCKETRIDE_HTTP_REQUEST_APIKEY",
 			"required": true
 		},
+		"http_request.apiUrl": {
+			"type": "string",
+			"title": "API URL",
+			"description": "The API's https URL: its server, and optionally the path every request stays under (https://api.example.com/v2). The node sends the connection's credential only to this server and port, under this path.",
+			"format": "url",
+			"required": true
+		},
+		"http_request.apiAuth": {
+			"type": "string",
+			"title": "Credential type",
+			"description": "How the credential is sent: a bearer token (Authorization: Bearer), a user name and password (Basic), or a key in a header of the API's choosing.",
+			"default": "bearer",
+			"enum": [
+				["bearer", "Bearer token"],
+				["basic", "User name and password"],
+				["api_key", "API key header"]
+			]
+		},
+		"http_request.apiToken": {
+			"type": "string",
+			"title": "Token or API key",
+			"description": "The bearer token, or the API key's value. Not used for a user name and password.",
+			"secret": true
+		},
+		"http_request.apiUsername": {
+			"type": "string",
+			"title": "User name",
+			"description": "The user name, for a user name and password."
+		},
+		"http_request.apiPassword": {
+			"type": "string",
+			"title": "Password",
+			"description": "The password, for a user name and password. May be empty.",
+			"secret": true
+		},
+		"http_request.apiHeaderName": {
+			"type": "string",
+			"title": "API key header",
+			"description": "The header the API key travels in, e.g. X-API-Key. Not Host, and not a connection-level header (Connection, Transfer-Encoding and the like)."
+		},
 		"http_request.headerName": {
 			"type": "string",
 			"title": "Header name",
@@ -200,7 +240,7 @@
 			"name": "authType",
 			"type": "string",
 			"title": "Authentication",
-			"description": "Credential applied to every request this node sends. Set it here with a ${ROCKETRIDE_*} placeholder (resolved on the engine from the org, team, and user environment) instead of passing tokens per call. When set, the URL whitelist must be non-empty and every pattern must pin one exact https host, and per-call auth is rejected.",
+			"description": "Credential applied to every request this node sends. Set it here with a ${ROCKETRIDE_*} placeholder (resolved on the engine from the org, team, and user environment) instead of passing tokens per call. When set, the URL whitelist must be non-empty and every pattern must pin one exact https host, and per-call auth is rejected. With an HTTP API connection the credential is the connection's (Settings > Agent Connections) and goes only to the connection's https server and port, under its path, checked on every call; the whitelist is optional there and only narrows it, and per-call auth is rejected.",
 			"default": "none",
 			"enum": {
 				"none": {
@@ -217,6 +257,9 @@
 				"api_key": {
 					"title": "API key header",
 					"properties": ["http_request.authHeaderName", "http_request.authHeaderValue"]
+				},
+				"connection": {
+					"title": "HTTP API connection (Settings > Agent Connections)"
 				}
 			}
 		},
@@ -225,6 +268,22 @@
 		"http_request.rateLimitPerMinute",
 		"http_request.maxConcurrentRequests"
 	],
+	//
+	// Optional:
+	//		The connection mode (authType "connection" only): an HTTP API connection
+	//		the server holds. The node fetches it when it starts and sends its
+	//		credential itself, only to the connection's https server and port and
+	//		under its path (ai.common.utils.ConnectionOrigin), checked on every
+	//		call before the credential is attached. Every other authType, the
+	//		default included, asks for no connection and runs as before.
+	//
+	"credentials": {
+		"type": "http",
+		"label": "HTTP API",
+		"description": "An HTTP API the HTTP Request tool may call with a credential: its https URL (the server, and optionally the path every request stays under) and how the credential is sent (a bearer token, a user name and password, or an API key header). The tool sends the credential only to that server and port, under that path.",
+		"properties": ["http_request.apiUrl", "http_request.apiAuth", "http_request.apiToken", "http_request.apiUsername", "http_request.apiPassword", "http_request.apiHeaderName"],
+		"when": { "authType": ["connection"] }
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "default",

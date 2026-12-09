@@ -63,13 +63,21 @@ def execute_request(
     auth: Optional[Dict[str, Any]] = None,
     body: Optional[Dict[str, Any]] = None,
     timeout: Optional[float] = None,
+    origin: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Execute an HTTP request and return a structured response.
 
-    Raises ``requests.RequestException`` on transport-level failures.
+    ``origin`` is the connection's (``ai.common.utils.ConnectionOrigin``) in the connection mode: the final URL,
+    every path and query parameter applied, must be on its server and under its path, or nothing is resolved, no
+    credential is attached and nothing is sent. None in every other mode.
+
+    Raises ``requests.RequestException`` on transport-level failures, and ``ConnectionOriginError`` (a
+    ``ValueError``) for a URL off the connection's origin.
     """
     start = time.monotonic()
     resolved_url = _build_final_url(url, path_params=path_params, query_params=query_params, auth=auth)
+    if origin is not None:
+        origin.require(resolved_url)
     validated_addresses = _validate_public_url(resolved_url)
 
     req_headers = dict(headers or {})
