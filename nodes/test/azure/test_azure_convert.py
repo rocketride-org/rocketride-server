@@ -206,7 +206,7 @@ _STATE_CASES = [
 def test_a_converted_node_keeps_the_old_key_while_its_connection_is_for_that_account(node, case):
     """A9: the old key named every object URL: account name, "/", suffix (blob.cpp:102-109 @ a4a7e1e2c2)."""
     from ai.egress.keyring import AccountRef
-    from ai.modules.task.task_convert import state_key_rule
+    from ai.modules.task.state_key import state_key_rule
     from ai.modules.task.task_credentials import fill_state_key
 
     result, kept = _convert(node, {'parameters': case['parameters'], 'include': ['reports/*']})

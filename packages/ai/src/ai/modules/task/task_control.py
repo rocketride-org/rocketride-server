@@ -74,7 +74,8 @@ from ai.constants import CONST_SPEND_ALLOW_SECONDS
 
 from .engine_key import EngineContent, IndexMap, index_map_of
 from .pipeline import resolve_pipeline_env
-from .task_convert import STATE_KEY_FIELD
+from . import state_key
+from .state_key import STATE_KEY_FIELD
 from .types import EngineState, LAUNCH_TYPE, TaskError
 
 # A config value that IS one ``${ROCKETRIDE_*}`` placeholder and nothing else:
@@ -1446,11 +1447,10 @@ class TaskControl:
                 entry = entries[index] = {}
             entry[CREDENTIAL_KEY] = copy.deepcopy(credential.value)
             # Deferred: task_credentials reads the egress types, which this module's importers need not load
-            from .task_convert import state_key_rule
             from .task_credentials import fill_state_key
 
             key = (
-                fill_state_key(pin, credential.account, state_key_rule(component.get('provider')))
+                fill_state_key(pin, credential.account, state_key.state_key_rule(component.get('provider')))
                 if pin is not None
                 else None
             )

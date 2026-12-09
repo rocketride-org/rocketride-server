@@ -41,6 +41,7 @@ trailing commas are allowed, so they cannot be read with a strict JSON parser.
 | `properties`          |    ✓     | Ordered list of properties shown in the node's config panel (see below). May be `[]` for a node with no configuration. |
 | `test`                |          | Automated test cases (see [Node Testing](testing.md)).                 |
 | `fulltest`            |          | Extended cases run only by the full test sweep (see [Node Testing](testing.md)). |
+| `stateKeyRule`        |          | Store nodes only: how the endpoint key that names the node's stored scan state is made from its settings, and which store it belongs to (see below). Read by the server only; new nodes do not carry it. |
 | `legacy`              |          | Migration data for a node that existed before this format (see below). Never read by the engine, the resolver, the catalog or the UI; new nodes do not carry it. |
 
 ---
@@ -162,6 +163,51 @@ Each entry is one of:
   budgets). `"tool": true` without `"param": true` is a load error.
 
 ---
+
+## `stateKeyRule`: the identity of a store node's stored scan state
+
+A store node (S3 and S3-compatible stores, Azure Blob Storage) keys its delta
+state, and the authority of every object URL it makes, by an endpoint key. A
+node that keeps an endpoint key from before it keyed by its connection holds it
+as a pin in its hidden `stateKey` setting, `{"key": template, "store":
+[patterns]}`: with it the node neither scans its store in full again nor makes
+new object URLs. The services file says how such a key is made, in its
+top-level `stateKeyRule` (Azure Blob Storage's, and the S3 one's
+`storeWhenEmpty`):
+
+```jsonc
+"stateKeyRule": {
+    "requires": ["parameters.accountName"],                                   // optional: no key without these
+    "key": "{parameters.accountName}/{parameters.endpointSuffix|blob.core.windows.net}",
+    "store": "{parameters.accountName}.{parameters.endpointSuffix|blob.core.windows.net}"
+}
+// S3: "storeWhenEmpty": [".amazonaws.com", ".amazonaws.com.cn"], the store when "store" fills to nothing
+```
+
+In a template, `{path}` and `{path|default}` read the node's settings at
+`path` (the default when the setting is absent), and `{=field}` names a plain
+(not `"secret": true`) field of the node's connection type, which the server
+fills at a run; S3's `accessKeyId` is the only one allowed. At each run the
+server takes a pin only when it is exactly one the rule makes: the pin's key
+is read back through `key`, and the rule over the values read must give that
+very key and those very store patterns, so a pin of an author's own making
+(another store's key, wider store patterns) gives no key, and a log line says
+so. A pin with no `store` (a key set from a `${ROCKETRIDE_*}` variable) takes
+the store the rule makes from its key. The pin then holds only while the run's
+connection is for the pin's store: its host, a port other than 80 or 443, and a
+base path; a `.suffix` pattern holds for a host under that domain, and on AWS's
+own domains only for an S3 service endpoint. Otherwise the node keys by its
+connection and scans its store in full once.
+
+The engine never reads the rule; the server reads it through
+`engLib.getServiceDefinition(type)` (`ai.modules.task.state_key`), and the bulk
+catalog payload does not carry it. A node that declares the `sync` capability
+may not carry one: the engine opens the key store every caller shares for sync
+endpoints, and a pin names an entry of it. The CI check (`test_state_key`'s
+`_state_key_rule_problems`) refuses a malformed rule, and
+`testdata/contracts/state_key_pins.json` holds the shipped stores' pins with the
+store and key each gives. Do not add a rule to a new node: a new node keys by
+its connection from the start.
 
 ## `legacy`: converting pipelines written against the old format
 
