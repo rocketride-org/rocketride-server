@@ -31,7 +31,7 @@ against that node's own schema, as a start resolves it, and a key the schema doe
 the old node-config format (a ``profile`` with its branch blocks, ``parameters`` on a source, a key the node no
 longer takes) is the shape it catches.
 
-Only unknown keys are reported: a test may leave a required value out on purpose, and a value the code computes
+Only keys the schema does not take are reported (an unknown key, or a dotted key written flat where the setting is nested): a test may leave a required value out on purpose, and a value the code computes
 is read as a ``${ROCKETRIDE_...}`` placeholder, which the resolver does not check. A provider may be written as a
 module-level string constant. A literal written in an old shape on purpose (a test of the refusal itself, or a
 config a unit test only carries and never starts) says so, with its reason, in a comment holding ``old shape on purpose`` on
@@ -92,7 +92,7 @@ MARKED = {
 }
 
 _PYTHON_BLOCK = re.compile(r'^```(?:python|py)\s*\n(.*?)^```', re.S | re.M)
-_UNKNOWN_KEY = re.compile(r'unknown config key "[^"]+"')
+_UNKNOWN_KEY = re.compile(r'unknown config key "[^"]+"|config key "[^"]+" must be written nested')
 
 
 class _Computed(Exception):
