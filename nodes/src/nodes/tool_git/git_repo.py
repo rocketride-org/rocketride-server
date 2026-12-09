@@ -824,10 +824,12 @@ class GitRepo:
         until_ts = _parse_ts(until) if until else None
 
         commits = []
+        # The walk runs newest commit time first, so the range uses commit time as git log does;
+        # a rebased commit keeps an older author date and would otherwise end the walk early.
         for commit in repo.walk(start, _GIT_SORT_TIME):
-            if since_ts and commit.author.time < since_ts:
+            if since_ts and commit.commit_time < since_ts:
                 break
-            if until_ts and commit.author.time > until_ts:
+            if until_ts and commit.commit_time > until_ts:
                 continue
             if author and author.lower() not in commit.author.name.lower():
                 continue
