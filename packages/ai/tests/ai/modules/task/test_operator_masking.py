@@ -125,3 +125,48 @@ def test_a_restart_replaces_the_group_and_a_short_password_is_not_held():
         assert credential_scrub.mask('password short1, login ops:short1', []) == 'password short1, login ***'
     finally:
         credential_scrub._held.pop(credential_scrub.OPERATOR_KEY, None)
+
+
+def test_a_basic_header_aiohttp_builds_over_latin1_bytes_is_masked():
+    # aiohttp's BasicAuth (and requests) encode user:password as Latin-1, so a password outside ASCII has a header
+    # that is not the base64 of its UTF-8 bytes; that header is held too, beside the UTF-8 one
+    latin1_header = 'b3BzOlByeCFw5HNzLzIwMjY='
+    utf8_header = base64.b64encode('ops:Prx!päss/2026'.encode()).decode()
+    assert base64.b64encode('ops:Prx!päss/2026'.encode('latin-1')).decode() == latin1_header != utf8_header
+    try:
+        credential_scrub.register_operator('ops:Prx%21p%C3%A4ss%2F2026', {})
+        for header in (latin1_header, utf8_header):
+            text = f"headers={{'Proxy-Authorization': 'Basic {header}'}}"
+            assert credential_scrub.mask(text, [_control()]) == "headers={'Proxy-Authorization': 'Basic ***'}"
+    finally:
+        credential_scrub._held.pop(credential_scrub.OPERATOR_KEY, None)
+
+
+def test_aiohttps_own_basic_header_for_a_latin1_password_is_masked():
+    aiohttp = pytest.importorskip('aiohttp')
+    header = aiohttp.BasicAuth('ops', 'Prx!päss/2026').encode()
+    try:
+        credential_scrub.register_operator('ops:Prx%21p%C3%A4ss%2F2026', {})
+        assert credential_scrub.mask(f'Proxy-Authorization: {header}', [_control()]) == 'Proxy-Authorization: Basic ***'
+    finally:
+        credential_scrub._held.pop(credential_scrub.OPERATOR_KEY, None)
+
+
+@pytest.mark.parametrize(
+    'proxy_auth, environ',
+    [
+        (':Prx%21pw%2F2026', {}),
+        ('', {'HTTPS_PROXY': 'http://:Prx%21pw%2F2026@proxy.example:3128'}),
+    ],
+    ids=['outbound-setting', 'ambient-variable'],
+)
+def test_a_proxy_login_with_no_user_has_its_basic_pair_masked(proxy_auth, environ):
+    # aiohttp sends a Basic header for http://:password@host too, over ':password'
+    header = base64.b64encode(b':Prx!pw/2026').decode()
+    assert header == 'OlByeCFwdy8yMDI2'
+    try:
+        credential_scrub.register_operator(proxy_auth, environ)
+        assert credential_scrub.mask(f'Proxy-Authorization: Basic {header}', []) == 'Proxy-Authorization: Basic ***'
+        assert credential_scrub.mask('refused Prx!pw/2026', []) == 'refused ***'
+    finally:
+        credential_scrub._held.pop(credential_scrub.OPERATOR_KEY, None)
