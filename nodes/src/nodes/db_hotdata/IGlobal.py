@@ -94,7 +94,7 @@ class IGlobal(IGlobalBase):
         # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
         # roots, the server's outbound CA and the connection's own CA
         from ai.common.utils import no_cookies
-        from ai.common.utils.outbound import httpx_kwargs
+        from ai.common.utils.outbound import connection_httpx_kwargs, httpx_kwargs
 
         cfg = self.config
 
@@ -125,7 +125,7 @@ class IGlobal(IGlobalBase):
         # budget (its job_timeout_secs) rides a per-call view
         self.client = HotdataClient(
             http=httpx.Client(
-                **httpx_kwargs(extra_pem=ca),
+                **connection_httpx_kwargs(ca, base='certifi'),
                 cookies=no_cookies(),
                 base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
                 headers={

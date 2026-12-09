@@ -47,7 +47,7 @@ class IGlobal(StoreGlobalBase):
         # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
         # roots, the server's outbound CA and the connection's own CA
         from ai.common.utils import no_cookies
-        from ai.common.utils.outbound import httpx_kwargs
+        from ai.common.utils.outbound import connection_httpx_kwargs
 
         from .qdrant import QdrantClient
 
@@ -68,7 +68,7 @@ class IGlobal(StoreGlobalBase):
             # qdrant_client passes what it does not take itself to httpx: nothing from the engine's environment,
             # the operator's outbound proxy, and the usual roots with the operator's CA and the connection's own
             # beside them, as every other converted node builds its client
-            **httpx_kwargs(extra_pem=ca),
+            **connection_httpx_kwargs(ca, base='certifi'),
             cookies=no_cookies(),
             # The SDK's version check runs on a thread of its own with a bare httpx.get, which follows the
             # environment's proxy and sends the connection's API key with it; the node never needs the check
