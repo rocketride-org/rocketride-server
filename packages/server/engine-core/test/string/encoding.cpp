@@ -66,10 +66,16 @@ TEST_CASE("string::encoding") {
         // shape that used to be consumed as a partner
         //
         // The expectations are written by BYTE VALUE rather than as escapes
-        // in a string, where one wrong character is invisible
-        const char fffd[] = {char(0xEF), char(0xBF), char(0xBD), 0};
-        const char smile[] = {char(0xF0), char(0x9F), char(0x98), char(0x80),
-                              0};
+        // in a string, where one wrong character is invisible. The arrays
+        // are UNSIGNED char: every one of these bytes is above 127, so
+        // writing them as `char` truncates a constant (MSVC C4310, an error
+        // in this build), and a cast to char would only silence the same
+        // truncation. They are read back through a char pointer, which is
+        // what Text is made of
+        const unsigned char fffdBytes[] = {0xEF, 0xBF, 0xBD, 0};
+        const unsigned char smileBytes[] = {0xF0, 0x9F, 0x98, 0x80, 0};
+        const char *const fffd = reinterpret_cast<const char *>(fffdBytes);
+        const char *const smile = reinterpret_cast<const char *>(smileBytes);
 
         const Utf16Chr lastIsLead[] = {0x0078, 0xD800, 0};
         REQUIRE(_tr<Text, Utf16View>(Utf16View{lastIsLead, 2})
