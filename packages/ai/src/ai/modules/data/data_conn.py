@@ -1424,9 +1424,11 @@ class DataConn(DAPConn):
                     self._put_back(target, conn_pipe.pipe, conn_pipe.trace_id)
                     self.debug_message(f'Returned pipe {conn_pipe.pipe_id} to endpoint')
                 finally:
-                    # Its putPipe ran the binding's endInstance: the control's release marks may go
-                    _CONTROL_PIPES.returned(conn_pipe.caller)
-                    self._record_hold(conn_pipe.hold_started, conn_pipe.written, conn_pipe.trace_id)
+                    try:
+                        self._record_hold(conn_pipe.hold_started, conn_pipe.written, conn_pipe.trace_id)
+                    finally:
+                        # Its putPipe ran the binding's endInstance: the control's release marks may go
+                        _CONTROL_PIPES.returned(getattr(conn_pipe, 'caller', None))
 
             # Release the entry
             if conn_pipe.entry:
@@ -1730,8 +1732,10 @@ class DataConn(DAPConn):
                         if stopwatch is not None:
                             self._book_step_cpu(stopwatch)
                             stopwatch = None
-                        _CONTROL_PIPES.returned(caller)
-                        self._record_hold(hold_started, 0, failed_trace_id)
+                        try:
+                            self._record_hold(hold_started, 0, failed_trace_id)
+                        finally:
+                            _CONTROL_PIPES.returned(caller)
                     raise
                 finally:
                     if stopwatch is not None:
@@ -2419,8 +2423,10 @@ class DataConn(DAPConn):
             try:
                 self._put_back(self._target, pipe, trace_id)
             finally:
-                _CONTROL_PIPES.returned(caller)
-                self._record_hold(hold_started, 0, trace_id)
+                try:
+                    self._record_hold(hold_started, 0, trace_id)
+                finally:
+                    _CONTROL_PIPES.returned(caller)
 
     def _tool_exec(self, pipe: Any, call: ToolCall, conn_pipe: Optional[DataConnPipe]) -> Tuple[Any, int]:
         """
