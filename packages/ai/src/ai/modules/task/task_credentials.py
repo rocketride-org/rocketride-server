@@ -1041,7 +1041,7 @@ def when_holds(when: When, provider: str, stored: Any, schema: Optional[Mapping[
         else:
             from rocketlib import IJson, resolveConfig
 
-            view = resolveConfig(dict(schema), IJson.toDict(dict(config)))
+            view = resolveConfig(dict(schema), IJson.toDict(dict(config)), provider=provider)
         values: Mapping[str, Any] = view.to_dict()
     except Exception:
         # Step 3: a config that does not resolve: each key as stored, else
