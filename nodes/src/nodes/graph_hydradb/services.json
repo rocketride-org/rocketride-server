@@ -114,34 +114,5 @@
 		"label": "HydraDB",
 		"description": "The HydraDB API, with an API key: HydraDB's own, or a private deployment at the connection's Custom endpoint. It has no scopes: a node reaches every database and collection the key can, since HydraDB takes them in a form field, a JSON body or a query, never in the path.",
 		"properties": ["hydradb.apikey", "hydradb.customEndpoint", "hydradb.caCertificate"]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"collection": "default"
-			}
-		},
-		// The key and the endpoint left the node for its connection. The endpoint
-		// is named. The key's value never is: a rule on it would echo the key
-		"dropped": ["api_key", "base_url"],
-		"warn": [
-			// R121 entry 4, option (a): the notice names the account variable the
-			// key's field was wired to. It hangs on the key, which every pipe saved
-			// before the conversion holds (the field was required: the key or the
-			// variable's marker) and no current pipe does; a secret rule names
-			// nothing of it. The database, which current pipes keep, would tell
-			// every current pipe too (legacy.warn reads current configs, R322)
-			{
-				"key": "api_key",
-				"secret": true,
-				"message": "graph_hydradb no longer holds a HydraDB key: the key this pipe used, its own or one read from the variable ROCKETRIDE_GRAPH_HYDRADB_APIKEY, is not read. Create a HydraDB connection with that key and choose it for this node (Settings > Agent Connections)"
-			},
-			{
-				"key": "base_url",
-				"message": "this pipe reached HydraDB at {value}, which graph_hydradb no longer holds: its HydraDB connection names the endpoint now. For a private deployment, set that address as the connection's Custom endpoint (Settings > Agent Connections); left empty, the connection reaches https://api.hydradb.com. An http:// address is reached exactly as written: the node no longer follows a redirect from it to https (that would leave the connection), so give the deployment's https:// address"
-			}
-		]
 	}
 }

@@ -63,43 +63,5 @@
 		"label": "Firestore",
 		"description": "Cloud Firestore (Native mode) over gRPC, with a Google Cloud service account's key, which the node signs in with. The connection reaches every project and database the service account can: grant the service account only the projects and databases it needs.",
 		"properties": ["firestore.serviceAccountKey"]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {
-				"database": "(default)"
-			}
-		},
-		// The node signed in itself before (gcp.authType). The key file moves to
-		// the connection and is dropped from the node with no message (its value
-		// is the key); projectId, database and collection stay
-		"dropped": ["authType", "serviceAccountKey"],
-		// Rod's ruling (2026-12-03, tool_gcs R344): Application Default Credentials
-		// (the engine host's own identity) are not supported, and fail loudly.
-		// ADC was authType's default, never written ("absent"): a pipe saved before
-		// the conversion (an old shape, or one still holding a dropped key, such as
-		// a key file stored with no authType, which the old node ignored for ADC)
-		// that stores no authType is refused as one that stored adc. A pipe with
-		// neither signal cannot be told from one saved after the change; it is
-		// refused at start for having no connection, naming the node (README)
-		"refuse": [
-			{
-				"key": "authType",
-				"in": ["adc"],
-				"absent": "adc",
-				"message": "this node used the engine host's own Google credentials (ADC), which a node no longer holds; create a Firestore connection with a service account key and choose it (Settings > Agent Connections)"
-			}
-		],
-		// The project is named in this notice, not by a rule of its own: projectId stays
-		// on the node, and legacy.warn reads a current config too (R322), so a rule on it
-		// would repeat at every validate and start of a pipe already converted
-		"warn": [
-			{
-				"key": "authType",
-				"message": "this pipe signed in to Google Cloud with {value} (a service account key file in the node's settings), which db_firestore no longer holds: create a Firestore connection from that key file and choose it for this node (Settings > Agent Connections). The node's Project ID names the project it reaches, and the key's service account needs access to it; if the Project ID is empty, set it to the key file's project_id, which the node no longer reads from the key. FIRESTORE_EMULATOR_HOST no longer reroutes the node"
-			}
-		]
 	}
 }

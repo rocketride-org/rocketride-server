@@ -81,9 +81,8 @@ def test_the_service_declares_a_hydradb_credential_and_no_key_or_endpoint():
     assert 'ROCKETRIDE_GRAPH_HYDRADB_APIKEY' not in declared
     # The database stays the node's, with its account variable
     assert service['propertyDefinitions']['hydradb.database']['env'] == 'ROCKETRIDE_GRAPH_HYDRADB_DATABASE'
-    # A pipe written with a key or an API URL converts: both are dropped, never refused
-    assert {'api_key', 'base_url'} <= set(service['legacy']['dropped'])
-    assert 'refuse' not in service['legacy']
+    # The old-format section is gone: no pipeline is converted any more
+    assert 'legacy' not in service
 
 
 @pytest.mark.parametrize('key', ['api_key', 'base_url'])

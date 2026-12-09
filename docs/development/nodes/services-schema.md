@@ -258,10 +258,10 @@ its connection from the start.
 A node that shipped before `propertyDefinitions`/`properties` may still carry a
 `legacy` object: the data a server once used to rewrite a `.pipe` saved against
 the old `preconfig`/`fields` format. The server no longer converts with it.
-Two things still read parts of it until the blocks are gone: the engine's
+One thing still reads part of it until the blocks are gone: the engine's
 definition loader normalizes the `when` conditions of its `dropped` entries
-when it loads a node, and the model sync tool (`tools/sync_models`) leaves a
-`dropped` field out of the profiles it writes. A pipeline now
+when it loads a node (`services.cpp`). The model sync tool
+(`tools/sync_models`) no longer reads one at all. A pipeline now
 names its format in its root `schema` member (`"schema": 2`), and the server
 refuses one without it at validate, start and publish, so no old-format
 pipeline is rewritten. The blocks are being removed from the services files; do
