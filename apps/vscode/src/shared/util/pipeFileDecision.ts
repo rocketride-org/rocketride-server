@@ -160,8 +160,8 @@ export function withStoreBlock(text: string): string | undefined {
 
 /**
  * The starter content a genuinely new, empty file receives: the format
- * marker, the minted id, the default store block (plan §9: every pipeline
- * carries one) and no components.
+ * marker, the minted id, the default store block (every pipeline carries
+ * one) and no components.
  */
 export function emptyPipelineSkeleton(projectId: string): string {
 	return JSON.stringify({ schema: PIPELINE_FORMAT_SCHEMA, project_id: projectId, store: defaultStoreBlock(), components: [] }, null, 2);
