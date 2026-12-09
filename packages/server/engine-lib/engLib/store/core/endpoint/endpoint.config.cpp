@@ -27,168 +27,6 @@
 #include <cctype>
 
 namespace engine::store {
-namespace {
-//---------------------------------------------------------------------
-/// @details
-///		Decrypts the secrets within the service config and puts the
-///		hidden token values back at their registered paths. The service
-///		config is the root of the path-addressed stored tree: a root
-///		leaf sits directly under it, a branch leaf under its branch block,
-///		and the encrypted section lives at the root
-///	@param[inout] service
-///		Service config to decrypt
-//---------------------------------------------------------------------
-Error decryptParameters(json::Value &service) noexcept {
-    // Ge the service configuration information
-    auto serviceInfo = IServices::getServiceDefinitionFromService(service);
-    if (!serviceInfo) return serviceInfo.ccode();
-
-    // If it doesn't have secure parameters, we are done
-    if (!service.isMember("secureParameters")) return {};
-    auto &secureSection = service["secureParameters"];
-
-    // Find the token
-    Text token;
-    if (auto ccode = secureSection.lookupAssign("token", token)) return ccode;
-    if (!token) return {};
-
-    // Decode the token
-    auto decoded = crypto::base64Decode(token);
-    if (!decoded) return decoded.ccode();
-
-    // Decrypt the token
-    auto plaintext = crypto::paramTokenDecrypt(*decoded);
-    if (!plaintext) return plaintext.ccode();
-
-    // Parse the JSON as plain DATA, never the vars subsystem: a secure value
-    // is returned exactly as stored. parse() expanded the decrypted content's
-    // %name% / $ENV[...] against this process's own environment, which
-    // parameter content must never reach. Twin of
-    // PipelineConfig::decryptSection, which parses the same way.
-    auto res = json::parseData(plaintext->toTextView());
-    if (!res) return res.ccode();
-    auto secureValues = *res;
-
-    // A NULL payload is what this endpoint's own encrypt produces for a config
-    // with nothing secret in it: encryptParameters leaves `secretValues` null
-    // (it is only assigned for a SECURE parameter that has a value), stringifies
-    // it to "null", and writes the block unconditionally. So null means "no
-    // values", it is accepted, and nothing is restored from it — a guard has to
-    // accept what the engine itself writes. Any OTHER non-object is refused,
-    // since members are read by name below
-    if (!secureValues.isNull() && !secureValues.isObject())
-        return APERR(Ec::InvalidParam,
-                     "'secureParameters.token' must hold an object");
-
-    // Extract each from the config
-    for (auto &param : (*serviceInfo)->secureParameters) {
-        // Get the key and flags from the parameter specs
-        const auto keyName = param.first;
-        const auto type = param.second;
-
-        // Based on the type
-        switch (type) {
-            case PARAM_TYPE::SECURE: {
-                // If this is already defined, we can skip it. This
-                // allows us to update passwords, etc
-                if (findNested(service, keyName)) continue;
-
-                // If it not here either, skip it. The token holds the
-                // values flat, keyed by the dotted path
-                if (!secureValues.isMember(keyName)) continue;
-
-                // Save it back at its nested position
-                setNested(service, keyName, secureValues[keyName]);
-                break;
-            }
-            default:
-                // For other types, ignore it
-                continue;
-        }
-    }
-
-    // Remove the secure section now
-    service.removeMember("secureParameters");
-    return {};
-}
-
-//---------------------------------------------------------------------
-/// @details
-///		Encrypts the secrets within the service config. For secure
-///		parameters, it places the values into the secure section under
-///		their registered path and removes them from the config tree. The
-///		service config is the root of the path-addressed stored tree, so a
-///		secret inside a selector branch block - selected or not - is
-///		lifted as well as a root one
-///	@param[in]	config
-///		Endpoint configuration, the service definition is looked up on it
-///	@param[inout] service
-///		Decrypted service config to encrypt in place
-//---------------------------------------------------------------------
-Error encryptParameters(IServiceConfig &config, json::Value &service) noexcept {
-    json::Value secureNames(json::arrayValue);
-    json::Value readonlyNames(json::arrayValue);
-    json::Value secretValues;
-
-    // Ge the service configuration information
-    auto serviceInfo =
-        IServices::getServiceDefinitionFromService(config.serviceConfig);
-    if (!serviceInfo) return serviceInfo.ccode();
-
-    // Extract each from the config
-    for (auto &param : (*serviceInfo)->secureParameters) {
-        // Get the key and flags from the parameter specs
-        const auto keyName = param.first;
-        const auto type = param.second;
-
-        // If we do not have a value on the input, skip this
-        const auto *found = findNested(service, keyName);
-        if (!found) continue;
-        // An empty secret stays in the tree as stored: listed, the server
-        // (which never decrypts) would read the setting as holding a value
-        if (type == PARAM_TYPE::SECURE && isEmptyValue(*found)) continue;
-
-        // Get the value
-        auto value = *found;
-
-        // Based on the type
-        switch (type) {
-            case PARAM_TYPE::SECURE:
-                // Remove it from the config (at its nested position)
-                removeNested(service, keyName);
-
-                // And add it to the secret names for the UI
-                secureNames.append(keyName);
-                break;
-
-            default:
-                // For other types, ignore it
-                continue;
-        }
-
-        // Copy it over regardless - flat, keyed by the dotted path
-        secretValues[keyName] = value;
-    }
-
-    // Encrypt secrets
-    auto ciphertext = crypto::paramTokenEncrypt(secretValues.stringify());
-    if (!ciphertext) return ciphertext.ccode();
-
-    // Convert into a string
-    auto token = crypto::base64Encode(*ciphertext);
-
-    // Create secureSection object
-    json::Value secureSection;
-    secureSection["readonly"] = readonlyNames;
-    secureSection["secure"] = secureNames;
-    secureSection["token"] = token;
-
-    // Save it at the root of the config tree
-    service["secureParameters"] = secureSection;
-    return {};
-}
-
-}  // namespace
 
 //------------------------------------------------------------------
 /// @details
@@ -246,8 +84,25 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
         return APERR(Ec::InvalidParam, "Invalid service mode", mode,
                      "specified");
 
-    // Decrypt our copy of the parameters
-    if (ccode = decryptParameters(config.serviceConfig)) return ccode;
+    // A STORED SEALED VALUE IS NOT OPENED HERE ANY MORE. This read used to
+    // decrypt the config's sealed block and put each value back at its
+    // registered path; nothing seals one now, and nothing opens one. What is
+    // left to do is refuse a config that cannot run: a setting listed as
+    // sealed with no plain value beside it would start its node with nothing
+    // where its secret belongs. The same refusal validate makes, so a person
+    // meets it when they save rather than first at a run
+    // THE BLOCK'S SHAPE FIRST, because nothing else on this path asks. A
+    // secureParameters that is a string or a list was refused by validate
+    // and accepted here, so a pipeline that could never run reported itself
+    // ready and failed at every send. Two questions, each answering for
+    // itself: what is malformed, then what has no value beside it
+    if (ccode = store::pipeline::PipelineConfig::validateSecureParameters(
+            config.serviceConfig))
+        return ccode;
+
+    if (ccode = store::pipeline::PipelineConfig::refuseSealedOnlyValues(
+            config.serviceConfig, config.name))
+        return ccode;
 
     // Save the decrypted parameters
     if (auto ccode =
@@ -361,7 +216,6 @@ TextView IServiceEndpoint::traceLevelName(PIPELINE_TRACE_LEVEL level) noexcept {
 Error IServiceEndpoint::getConfig(json::Value &_serviceConfig) noexcept {
     using namespace ap::url;
 
-    Error ccode;
     // Get the actual unique key from the unencoded parameters
     Text subkey;
     if (auto ccode = getConfigSubKey(subkey)) return ccode;
@@ -370,8 +224,8 @@ Error IServiceEndpoint::getConfig(json::Value &_serviceConfig) noexcept {
     // Build the url
     Url key = builder() << protocol(config.protocol) << component(subkey);
 
-    // Start from the decrypted config: the secrets are back at their
-    // registered paths in the tree, where the encrypt walk finds them
+    // The config as it stands: nothing was lifted out of the tree, so
+    // nothing has to be put back
     _serviceConfig = config.serviceConfig;
 
     // Update the settings we need
@@ -379,9 +233,11 @@ Error IServiceEndpoint::getConfig(json::Value &_serviceConfig) noexcept {
     _serviceConfig["type"] = config.logicalType;
     _serviceConfig["key"] = (TextView)key;
 
-    // Encrypt the parameters that matter, in place
-    if ((ccode = encryptParameters(config, _serviceConfig))) return ccode;
-
+    // NOTHING IS SEALED ON THE WAY OUT. This wrote each secret into a token
+    // in the config's `secureParameters` block and took it out of the tree;
+    // the engine no longer seals or opens one, so the config written here is
+    // the config as it stands, secrets included where the stored pipeline
+    // holds them. A connection is how a secret stays out of a pipeline
     return {};
 }
 

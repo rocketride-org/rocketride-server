@@ -380,7 +380,9 @@ private:
         // Empty everywhere but inside an array item, where it names that
         // construct ("an array item") - "param" and "secret" are load
         // errors there: an item has no path of its own, so the array as a
-        // whole is the parameter and the encrypt walk cannot reach it.
+        // whole is the parameter and nothing addressed by path can reach
+        // inside it (the sealing walk was one such reader; the resolver
+        // still is).
         // Selector branches leave it alone (a branch leaf may be a
         // parameter; a branch inside an item is still inside the item)
         Text nestedIn;
@@ -393,8 +395,8 @@ private:
 
         // Set while a "credentials" block's fields expand. They are typed
         // in the Add credential form and kept in the keyring, never in
-        // the node's config: none is registered for the config's
-        // encrypt/decrypt, and none may be a parameter
+        // the node's config: none is registered as one of the config's
+        // secret leaves, and none may be a parameter
         bool credential = false;
     };
 

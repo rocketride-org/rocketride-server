@@ -67,10 +67,17 @@ ENV_PLACEHOLDER = re.compile(r'\$\{(ROCKETRIDE_[A-Za-z0-9_]*)\}')
 #: Root-level keys the editor owns that are not node configuration.
 EDITOR_OWNED_KEYS = frozenset({'name'})
 
-# Written by the engine, never by a node author: the encrypted-secret
-# section a stored pipeline carries at the config root. The engine decrypts
-# it before a node runs, so the resolver skips it rather than reporting it
-ENGINE_OWNED_KEYS = frozenset({'secureParameters'})
+# A block AN OLDER ENGINE WROTE, ignored. The engine once sealed a pipeline's
+# secret settings into a `secureParameters` section at the config root and
+# opened it again before a node ran. It no longer seals or opens one - a secret
+# a pipeline holds, it holds in the open, and one that should not be in a
+# pipeline belongs in a connection - but a STORED pipeline may still carry the
+# section beside its plain values, and such a pipeline must still load.
+#
+# So the resolver skips the key rather than reporting it. Without this a node
+# would refuse to start on `unknown config key "secureParameters"`, which is a
+# node that worked yesterday refusing today over something no one reads.
+LEGACY_ENGINE_KEYS = frozenset({'secureParameters'})
 
 #: Written by the server, never by a node author or a pipeline: the root key
 #: under which a node whose service declares ``credentials`` finds its
@@ -1008,12 +1015,17 @@ def _flatten_conn_config(
         path = f'{prefix}{key}'
         if '.' in key and key not in indexed.children.get(prefix.rstrip('.'), ()):
             # Several segments written as one flat dotted key ("cloud.apikey":
-            # ..., or "cloud.auth": {...}) would resolve like the nested tree,
-            # but the engine's encrypt walk descends object by object and
-            # would never find a secret beneath it, so it would stay plaintext.
+            # ..., or "cloud.auth": {...}) are not what any reader addressed by
+            # path descends to: each walks object by object, so the value under
+            # a flat key is never reached and the setting reads as missing.
             # Only the nested shape is accepted; a dotted key that IS a declared
             # child name (a branch block such as "gpt-5.2") is a single segment
             # and passes.
+            #
+            # The sealing walk was the reader this rule was first written for,
+            # and a flat key left its secret unsealed in the saved pipeline.
+            # That walk is gone; the rule stays, because the resolver below is
+            # addressed by path in exactly the same way.
             problems.append(f'config key "{path}" must be written nested, not as one dotted key')
             continue
         if path in indexed.leaves:
@@ -1027,7 +1039,7 @@ def _flatten_conn_config(
             if value is None:
                 continue
             _flatten_conn_config(value, f'{path}.', indexed, out, problems)
-        elif not prefix and (key in EDITOR_OWNED_KEYS or key in ENGINE_OWNED_KEYS):
+        elif not prefix and (key in EDITOR_OWNED_KEYS or key in LEGACY_ENGINE_KEYS):
             continue
         else:
             problems.append(f'unknown config key "{path}"')

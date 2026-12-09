@@ -470,7 +470,10 @@ CONST_SUBPROCESS_ENV_NEVER = frozenset(
         'RR_STORE_SECRET_KEY',
         # The fetch-URL signing key (ai.account.file_store, ai.modules.task.fetch)
         'RR_SIGNING_KEY',
-        # The deployment's parameter-token secret, a server secret no task has any use for
+        # The retired parameter-token secret. Nothing reads it now that the engine no
+        # longer seals a pipeline's parameters, but a deployment that still sets it
+        # keeps the guarantee it had: the name stays blocked rather than becoming a
+        # secret that a bare '*' would start passing to tasks
         'RR_PARAM_TOKEN_SECRET',
         # The hosted server's (the SaaS extension's): its master encryption key, its
         # database and Redis URLs (both may carry credentials), its Stripe key and

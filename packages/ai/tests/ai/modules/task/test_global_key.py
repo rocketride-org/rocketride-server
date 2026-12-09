@@ -51,7 +51,7 @@ from typing import Any, List, Tuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from rocketlib.config import ENGINE_OWNED_KEYS
+from rocketlib.config import LEGACY_ENGINE_KEYS
 
 from ai.common import node_config
 from ai.constants import CONST_ENGINE_IDLE_TTL
@@ -156,7 +156,7 @@ async def test_the_key_hashes_each_nodes_resolved_values_and_nothing_the_resolve
     The bytes are the resolved config by stack index: defaults in, env filled, a skipped key nowhere.
 
     The resolver skips a stale ``secureParameters`` block a saved pipeline
-    may still carry (``ENGINE_OWNED_KEYS``), and nothing puts it back: specs
+    may still carry (``LEGACY_ENGINE_KEYS``), and nothing puts it back: specs
     apart only in such a block hash to one key.
     """
     # The small catalog's resolver, skipping the engine-owned keys at the
@@ -165,7 +165,7 @@ async def test_the_key_hashes_each_nodes_resolved_values_and_nothing_the_resolve
 
     def skipping(provider, config):
         """Resolve ``config`` without the engine-owned keys."""
-        return resolve(provider, {key: value for key, value in config.items() if key not in ENGINE_OWNED_KEYS})
+        return resolve(provider, {key: value for key, value in config.items() if key not in LEGACY_ENGINE_KEYS})
 
     monkeypatch.setattr(node_config, 'resolve_node_config', skipping)
 
@@ -213,7 +213,7 @@ async def test_two_specs_apart_only_in_a_stale_block_are_one_control(catalog, en
 
     def skipping(provider, config):
         """Resolve ``config`` without the engine-owned keys."""
-        return resolve(provider, {key: value for key, value in config.items() if key not in ENGINE_OWNED_KEYS})
+        return resolve(provider, {key: value for key, value in config.items() if key not in LEGACY_ENGINE_KEYS})
 
     monkeypatch.setattr(node_config, 'resolve_node_config', skipping)
     monkeypatch.setattr(task_engine, 'resolve_node_config', skipping)

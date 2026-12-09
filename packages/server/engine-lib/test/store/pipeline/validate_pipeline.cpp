@@ -535,3 +535,84 @@ TEST_CASE("store::validatePipeline::aNonStringTypeIsNotACrash") {
         REQUIRE((answer.hasCcode() || !reported(*answer).empty()));
     }
 }
+
+// VALIDATE DOES NOT HAND BACK A STORED SECRET IN PLAIN TEXT.
+//
+// It used to. The reply was built by unsealing the stored block and then
+// re-sealing only the paths the node's definition registers as secret - so a
+// block moved under a node that registers NONE was unsealed and never sealed
+// again, and its values rode out in the answer. Move an encrypted block under
+// response_text, webhook or chunker and validate returned the password.
+//
+// Nothing unseals a stored block now, in either form of validate, so there is
+// no plain value to hand back. And a config whose listed setting has no value
+// beside it is refused outright, naming the setting, because such a config
+// cannot run: that is a refusal where there used to be a leaky success.
+//-----------------------------------------------------------------------------
+TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
+    // A block listing a setting, with nothing in the open: the shape the
+    // report moved under a node with no secret field of its own
+    const auto sealedOnly = []() {
+        json::Value config = json::objectValue;
+        config["type"] = "webhook";
+        config["secureParameters"]["secure"].append("password");
+        config["secureParameters"]["token"] = "an-opaque-stored-token";
+        return config;
+    };
+
+    SECTION("the whole-pipeline form refuses it, and returns no plain value") {
+        json::Value root = R"({"pipeline": {"source": "a",
+            "components": [{"id": "a", "provider": "webhook",
+                            "config": {}}]}})"_json;
+        root["pipeline"]["components"][json::ArrayIndex(0)]["config"] =
+            sealedOnly();
+
+        auto answer = validatePipelineOrComponent(root);
+        REQUIRE_NO_ERROR(answer);
+
+        const auto said = reported(root);
+        REQUIRE_FALSE(said.empty());
+        REQUIRE(said.front().find("password") != Text::npos);
+
+        // Whatever else the reply holds, it does not hold the setting in the
+        // open: nothing unsealed it, so there is nothing to hold
+        const auto &config = (*answer)["pipeline"]["components"]
+                                      [json::ArrayIndex(0)]["config"];
+        REQUIRE_FALSE(config.isMember("password"));
+    }
+
+    SECTION("the single-component form refuses it, and returns no plain value") {
+        json::Value root(json::objectValue);
+        json::Value component = R"({"id": "a", "provider": "webhook"})"_json;
+        component["config"] = sealedOnly();
+        root["component"] = component;
+
+        auto answer = validatePipelineOrComponent(root);
+        REQUIRE_NO_ERROR(answer);
+        REQUIRE((*answer).isMember("errors"));
+        REQUIRE_FALSE((*answer)["component"]["config"].isMember("password"));
+    }
+
+    SECTION("a listed setting WITH a value beside it is returned as it was sent") {
+        // Not refused - nothing is missing - and not altered: the block is
+        // ignored, and the value that was in the open stays in the open,
+        // exactly as the caller sent it. Validate neither seals nor unseals
+        json::Value root(json::objectValue);
+        json::Value component = R"({"id": "a", "provider": "webhook"})"_json;
+        auto config = sealedOnly();
+        config["password"] = "k-in-the-open";
+        component["config"] = config;
+        root["component"] = component;
+
+        auto answer = validatePipelineOrComponent(root);
+        REQUIRE_NO_ERROR(answer);
+
+        const auto &returned = (*answer)["component"]["config"];
+        REQUIRE(returned["password"].asString() == "k-in-the-open");
+        // The block is still there, untouched: this validate does not rewrite
+        // a stored config
+        REQUIRE(returned.isMember("secureParameters"));
+        REQUIRE(returned["secureParameters"]["token"].asString()
+                == "an-opaque-stored-token");
+    }
+}
