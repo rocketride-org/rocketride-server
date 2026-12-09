@@ -303,6 +303,10 @@ def test_butterbase_on_a_connection_refuses_an_endpoint_off_its_server(monkeypat
 # ==== Every request held to the origin: redirects, on the real httpx ===================
 
 
+#: The bearer each request carries: the MCP clients send the node's headers per request (the pooled client holds none)
+_TOKEN_HEADER = {'Authorization': 'Bearer conn-token-5678'}
+
+
 def _real_client(monkeypatch, handler, origin=None, headers=None):
     """The node's own pooled client, on the real httpx with a mock transport (``handler`` answers every request)."""
     import httpx
@@ -339,7 +343,7 @@ def test_a_redirect_off_the_connections_origin_is_refused_before_it_is_sent(monk
     http = _real_client(monkeypatch, handler, ConnectionOrigin.of('https://mcp.example.com/v1'))
     try:
         with pytest.raises(ConnectionOriginError):
-            http.post('https://mcp.example.com/v1/mcp', content=b'{}')
+            http.post('https://mcp.example.com/v1/mcp', content=b'{}', headers=_TOKEN_HEADER)
     finally:
         http.close()
     assert seen == [('https://mcp.example.com/v1/mcp', 'Bearer conn-token-5678')]
@@ -349,7 +353,7 @@ def test_a_redirect_off_the_connections_origin_is_refused_before_it_is_sent(monk
     seen.clear()
     http = _real_client(monkeypatch, handler)
     try:
-        http.post('https://mcp.example.com/v1/mcp', content=b'{}')
+        http.post('https://mcp.example.com/v1/mcp', content=b'{}', headers=_TOKEN_HEADER)
     finally:
         http.close()
     assert len(seen) == 2 and seen[1][0] == target
@@ -368,7 +372,7 @@ def test_a_request_on_the_connections_origin_is_sent_with_its_token(monkeypatch)
 
     http = _real_client(monkeypatch, handler, ConnectionOrigin.of('https://mcp.example.com/v1'))
     try:
-        http.post('https://mcp.example.com/v1/messages?session=1', content=b'{}')
+        http.post('https://mcp.example.com/v1/messages?session=1', content=b'{}', headers=_TOKEN_HEADER)
     finally:
         http.close()
     assert seen == [('https://mcp.example.com/v1/messages?session=1', 'Bearer conn-token-5678')]
