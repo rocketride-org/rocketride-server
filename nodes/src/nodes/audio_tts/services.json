@@ -143,10 +143,11 @@
 	//
 	// Optional:
 	//		Test configuration for automated node testing. The node has no
-	//		selector; "kokoro" labels the one configuration.
+	//		selector: Kokoro is its only engine, so "default" is the one
+	//		configuration, the voice at its default.
 	//
 	"test": {
-		"profiles": ["kokoro"],
+		"profiles": ["default"],
 		"requiresHardware": { "cuda": { "vramGb": 2 }, "mps": { "ramGb": 4 }, "cpu": { "ramGb": 4 } },
 		"outputs": ["audio"],
 		"cases": [

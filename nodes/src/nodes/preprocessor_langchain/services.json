@@ -182,7 +182,7 @@
 		}
 	],
 	"test": {
-		"profiles": ["default"],
+		"profiles": ["RecursiveCharacterTextSplitter"],
 		"outputs": ["documents"],
 		"cases": [
 			{
