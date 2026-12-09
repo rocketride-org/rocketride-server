@@ -54,6 +54,26 @@ def test_an_ordinary_decimal_is_the_json_number_it_was(value, expected):
     assert isinstance(result, float) and result == expected
 
 
+def test_a_money_like_column_stays_a_number_in_every_row():
+    # Two decimal places at ordinary magnitudes, as NUMERIC(12,2) or MONEY returns them: every row a JSON number,
+    # never text, so a column of prices reads as numbers throughout
+    column = [
+        Decimal('0.00'),
+        Decimal('0.01'),
+        Decimal('0.10'),
+        Decimal('19.99'),
+        Decimal('-42.10'),
+        Decimal('1234.56'),
+        Decimal('99999.95'),
+        Decimal('1000000.00'),
+        Decimal('9999999999.99'),
+    ]
+    rows = [sanitize_row({'price': value}) for value in column]
+    assert all(isinstance(row['price'], float) for row in rows)
+    assert [Decimal(repr(row['price'])) for row in rows] == column
+    assert json.loads(json.dumps(rows)) == [{'price': float(value)} for value in column]
+
+
 @pytest.mark.parametrize('text', ['NaN', 'Infinity', '-Infinity', 'sNaN'])
 def test_a_decimal_that_is_no_number_comes_back_as_its_text(text):
     assert sanitize_value(Decimal(text)) == str(Decimal(text))
