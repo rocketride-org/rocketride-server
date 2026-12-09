@@ -2090,7 +2090,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.params - Per-call parameter values by public name
 	 * @param options.data - The payload (a string is sent as UTF-8)
 	 * @param options.objinfo - Object metadata for the payload
-	 * @param options.mimetype - The payload's MIME type (default `application/octet-stream`)
+	 * @param options.mimetype - The payload's MIME type. Omitted, a string payload is sent as
+	 *                 `text/plain` and binary as `application/octet-stream`
 	 * @param options.onSSE - Callback for the request's SSE events
 	 * @param options.threads - Engine threads (spec calls only)
 	 * @param options.args - Engine arguments (spec calls only)
@@ -2454,6 +2455,12 @@ export class RocketRideClient extends DAPClient {
 		let buffer: Uint8Array;
 		if (typeof data === 'string') {
 			buffer = new TextEncoder().encode(data);
+			// The documented detection, finally done: a string with no mimetype opened the pipe
+			// as application/octet-stream -- the pipe's own default, for data nothing has looked
+			// at -- so a node that branches on text took the branch for bytes. A string IS text,
+			// and this method has just encoded it as UTF-8. Binary keeps octet-stream, because
+			// there nothing can be detected without reading the payload.
+			mimetype = mimetype ?? 'text/plain';
 		} else if (data instanceof Uint8Array) {
 			buffer = data;
 		} else {

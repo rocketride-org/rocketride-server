@@ -570,7 +570,7 @@ const ocr = await client.getService('ocr');
 
 ### `send(token, data, objinfo?, mimetype?, onSSE?, team?, params?): Promise<PIPELINE_RESULT | undefined>`
 
-Send data directly to a pipeline in one shot (internally: open pipe → write → close). `token` is the control id, or an address (`[<root>/]developerId.pipelineId[.source]`, a root such as `@Production/` naming one rung) that the open resolves the way `submit()` resolves a name, starting a published rung when nothing is live; the pipe's later frames name the control id the open answered with. The positional `team` slot is retired and stays only until 2.0: pass `undefined` (any value throws); a rooted address names the rung.
+Send data directly to a pipeline in one shot (internally: open pipe → write → close). A string payload is sent as `text/plain` and binary as `application/octet-stream` unless `mimetype` says otherwise. `token` is the control id, or an address (`[<root>/]developerId.pipelineId[.source]`, a root such as `@Production/` naming one rung) that the open resolves the way `submit()` resolves a name, starting a published rung when nothing is live; the pipe's later frames name the control id the open answered with. The positional `team` slot is retired and stays only until 2.0: pass `undefined` (any value throws); a rooted address names the rung.
 
 ```typescript
 send(token: string, data: string | Uint8Array, objinfo?: Record<string, unknown>, mimetype?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>)
@@ -1452,7 +1452,7 @@ interface TASK_STATUS {
 
 ### MIME Types
 
-The SDK does not guess MIME types from file extensions. Resolution order for uploads: explicit `mimetype` on the file object / `send()` / `pipe()` call → the browser `File.type` (`sendFiles` only) → `application/octet-stream`. Always pass an explicit MIME type in Node.js, where `File.type` is usually empty.
+The SDK does not guess MIME types from file extensions. Resolution order for uploads: explicit `mimetype` on the file object / `send()` / `pipe()` call → the browser `File.type` (`sendFiles` only) → `text/plain` for a string payload passed to `send()` → `application/octet-stream`. Always pass an explicit MIME type in Node.js, where `File.type` is usually empty.
 
 The MIME type determines which **source lane** receives the data: `application/rocketride-question` → questions lane (the format `chat()` uses); `text/*` → text; `image/*` → image; `video/*` → video; `audio/*` → audio; others → data lane. If a pipe `open()` fails with a lane error, the source component has no lane matching your MIME type (try `text/plain` for text sources).
 
