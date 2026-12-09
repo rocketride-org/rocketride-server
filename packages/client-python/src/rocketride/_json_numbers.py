@@ -40,13 +40,15 @@ policy is named in the module that skips it, rather than left for a reader to di
 Functions:
     parse_finite_float: Python's float rounding, refusing overflow and underflow-to-zero.
     reject_json_constant: Refuse NaN, Infinity and -Infinity.
+    refuse_nonfinite: The same refusal after the parse, for a reader that takes no hooks.
 """
 
 from __future__ import annotations
 
 import math
+from typing import Any
 
-__all__ = ['parse_finite_float', 'reject_json_constant']
+__all__ = ['parse_finite_float', 'refuse_nonfinite', 'reject_json_constant']
 
 
 def parse_finite_float(literal: str) -> float:
@@ -85,3 +87,43 @@ def reject_json_constant(literal: str) -> None:
         ValueError: Always; the caller turns it into that file's refusal.
     """
     raise ValueError(f'non-JSON numeric constant {literal!r}')
+
+
+def refuse_nonfinite(value: Any, *, path: str = '') -> None:
+    """
+    Walk a parsed document and refuse any float that is not finite.
+
+    For a reader that cannot take the hooks above. ``json5`` is the case this exists for: it
+    accepts ``NaN`` and ``Infinity`` as JSON5 syntax rather than as an extension, and it offers no
+    ``parse_float`` or ``parse_constant``, so the only place left to look is the result.
+
+    What this CANNOT see, and the hooks can: a literal that underflows. ``1e-400`` is already
+    ``0.0`` by the time a walk reaches it, and ``0.0`` is what a plain ``0`` gives too, so the two
+    are the same value and no walk can tell them apart. A reader that takes the hooks refuses it;
+    a reader that walks does not. That difference is named here rather than left to be found.
+
+    The path this builds is inside the document -- ``components[0].config.retries`` -- and nothing
+    more. Which FILE it came from is the caller's to add, because the caller is the one that knows
+    it and already says it for a syntax error; starting the walk at a file name would join a dot
+    onto it and read as one address ("pipeline.pipe.components[0]...").
+
+    Args:
+        value: The parsed document, or any part of one.
+        path: Where in the document this part came from. Left empty by every caller; it is how the
+            walk carries its position into itself.
+
+    Raises:
+        ValueError: A float in the document is NaN, inf or -inf.
+    """
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            where = path or 'the document'
+            raise ValueError(f'{where} holds the non-finite number {value!r}, which is not JSON')
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            refuse_nonfinite(item, path=f'{path}.{key}' if path else str(key))
+        return
+    if isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            refuse_nonfinite(item, path=f'{path}[{index}]')

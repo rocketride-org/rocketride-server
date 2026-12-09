@@ -31,6 +31,7 @@ import pytest
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 from ._operator_ca import built_contexts, certifi_names, common_names, no_operator_ca, operator_ca
+from ._operator_ca import private_ca as _operator_private_ca
 
 # ---------------------------------------------------------------------------
 # Stubs
@@ -1109,26 +1110,56 @@ def _private_ca() -> str:
 
 
 def test_a_connections_ca_is_trusted_beside_the_usual_roots_never_instead_of_them(monkeypatch):
-    # The usual roots, the server's outbound CA and the connection's own, one context for the API client
+    # The usual roots, the server's outbound CA and the connection's own for the API client; the uploads client,
+    # which reaches the storage URL an upload names, the usual roots and the server's CA
     operator_ca(monkeypatch, 'Hotdata test operator CA')
     built = built_contexts(monkeypatch)
 
     g = _begun(server=_server(customEndpoint='https://hd.internal.example/', caCertificate=_private_ca()))
     try:
-        [context] = built
-        assert common_names(context) == [*certifi_names(), 'Hotdata test operator CA', 'Hotdata test private CA']
+        api, uploads = built
+        assert common_names(api) == [*certifi_names(), 'Hotdata test operator CA', 'Hotdata test private CA']
+        assert common_names(uploads) == [*certifi_names(), 'Hotdata test operator CA']
     finally:
         g.endGlobal()
 
 
 def test_no_ca_keeps_the_clients_default_trust(monkeypatch):
-    # With no CA on the connection and none on the server, the API client trusts certifi's roots, as httpx's default
+    # With no CA on the connection and none on the server, no context is needed: both clients keep httpx's default
     no_operator_ca(monkeypatch)
     built = built_contexts(monkeypatch)
     g = _begun()
     try:
-        [context] = built
-        assert common_names(context) == certifi_names()
+        assert built == []
+    finally:
+        g.endGlobal()
+
+
+def test_both_clients_go_through_the_servers_outbound_proxy_trusting_its_ca(monkeypatch):
+    """With the server's outbound setting, the API client and the uploads client send through its proxy and trust its CA."""
+    from ._real_utils import real_utils
+
+    outbound = real_utils('outbound')
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+    ca = _operator_private_ca('Hotdata test operator CA')
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(proxy='http://proxy.corp.example:3128', ca_pem=ca))
+
+    # The keywords each client is built with (the node's two, which both keep no cookies)
+    built = []
+    real = httpx.Client
+
+    def recording(**kwargs):
+        if 'cookies' in kwargs:
+            built.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(httpx, 'Client', recording)
+    g = _begun()
+    try:
+        assert len(built) == 2, 'the API client and the uploads client'
+        for kwargs in built:
+            assert kwargs['trust_env'] is False and kwargs['proxy'] == 'http://proxy.corp.example:3128'
+            assert 'Hotdata test operator CA' in common_names(kwargs['verify'])
     finally:
         g.endGlobal()
 
