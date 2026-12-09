@@ -525,6 +525,21 @@ def _require_format(pipeline: Dict[str, Any], version: bool) -> None:
         raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
 
 
+def _runs_a_version(control: Any) -> bool:  # noqa: ANN401
+    """
+    Whether a control runs a registry version: a deployment's run, or a run of an app's own pipe.
+
+    Its refusals say to publish the pipeline again, as validate of that pipe says.
+
+    Args:
+        control: The control (``TaskControl``).
+
+    Returns:
+        True for a registry version.
+    """
+    return control.run_kind != 'dev' or control.by_reference is not None
+
+
 def _require_valid_parameters(pipeline: Dict[str, Any]) -> None:
     """
     Refuse a pipeline whose ``parameters`` map is malformed (plan 5.4 item 1).
@@ -544,23 +559,39 @@ def _require_valid_parameters(pipeline: Dict[str, Any]) -> None:
         )
 
 
-def _require_valid_placeholders(pipeline: Dict[str, Any]) -> None:
+def _require_valid_placeholders(pipeline: Dict[str, Any], version: bool = False) -> None:
     """
-    Refuse a pipeline with a ``${...}`` placeholder outside a config value or outside ``ROCKETRIDE_*`` (plan 6.2).
+    Refuse a pipeline holding a ``${...}`` placeholder anywhere, whatever its name (``validate_placeholders``).
 
     Args:
-        pipeline: The pipeline about to start.
+        pipeline: The pipeline about to start, as written.
+        version: The pipeline is a registry version (a deployed rung's start), whose refusal says to publish again.
 
     Raises:
-        TaskError: TASK_INVALID_ARGUMENT on ``pipeline`` naming the first problem.
+        TaskError: TASK_INVALID_ARGUMENT on ``pipeline`` naming every field that holds one.
     """
-    errors = validate_placeholders(pipeline)
-    if errors:
-        raise TaskError(
-            TaskError.INVALID_ARGUMENT,
-            'placeholders: ' + '; '.join(e['message'] for e in errors),
-            field='pipeline',
-        )
+    refusal = _placeholders_refusal(pipeline, version)
+    if refusal:
+        raise TaskError(TaskError.INVALID_ARGUMENT, refusal, field='pipeline')
+
+
+def _placeholders_refusal(pipeline: Dict[str, Any], version: bool) -> Optional[str]:
+    """
+    The start door's refusal of a pipeline holding a ``${...}`` placeholder, in its words, or None.
+
+    Asked of the pipeline AS WRITTEN: a placeholder the server fills would no longer show once filled. The start
+    door asks it, and so do the pre-launch checks of every control, a dormant one's included, whose pipeline may
+    have been admitted before placeholders were refused.
+
+    Args:
+        pipeline: The pipeline as written.
+        version: The pipeline is a registry version, whose refusal says to publish again.
+
+    Returns:
+        ``placeholders: `` and every field's sentence, or None.
+    """
+    errors = validate_placeholders(pipeline, version=version)
+    return 'placeholders: ' + '; '.join(e['message'] for e in errors) if errors else None
 
 
 #: The kinds of scope a deletion releases: a team's runs and an org's runs.
@@ -5423,9 +5454,10 @@ class TaskServer(DAPBase):
         # a registry version, as validate of that pipe says), then the
         # parameters map and the placeholders
         validate_component_ids(control.pipeline)
-        _require_format(control.pipeline, version=control.run_kind != 'dev' or control.by_reference is not None)
+        version = _runs_a_version(control)
+        _require_format(control.pipeline, version=version)
         _require_valid_parameters(control.pipeline)
-        _require_valid_placeholders(control.pipeline)
+        _require_valid_placeholders(control.pipeline, version=version)
 
         # Step 4: the address, and the provider of the source component
         control.address = build_address(control.developer_id, control.project_id, control.source)
@@ -5580,8 +5612,9 @@ class TaskServer(DAPBase):
         # an engine, a warm one included (an engine's own start checked its first
         # control only): on every engine, a node whose engine environment still
         # sets a variable it once read (R427); on a hosted one, the hosted policy
-        # (nosaas nodes, the stdio MCP transport)
-        refusal = hosted_refusal(resolve_pipeline_env(control.pipeline, control.env))
+        # (nosaas nodes, the stdio MCP transport). First, on the spec as written, a placeholder
+        refusal = _placeholders_refusal(control.pipeline, _runs_a_version(control))
+        refusal = refusal or hosted_refusal(resolve_pipeline_env(control.pipeline, control.env))
         if refusal:
             raise ValueError(refusal)
 
@@ -6442,8 +6475,10 @@ class TaskServer(DAPBase):
         # engine is about to start with. A shared engine's own start sees only its shape, so this is the check
         # between a dormant control and its new engine; the rules are read now (the engine's environment, the
         # node definitions, whether it is hosted), not when the control was first admitted. No await since the
-        # wait above, so the spec checked is the one captured below
-        refusal = hosted_refusal(resolve_pipeline_env(control.pipeline, control.env))
+        # wait above, so the spec checked is the one captured below. A dormant control admitted before placeholders
+        # were refused may still hold one: asked first, on the spec as written
+        refusal = _placeholders_refusal(control.pipeline, _runs_a_version(control))
+        refusal = refusal or hosted_refusal(resolve_pipeline_env(control.pipeline, control.env))
         if refusal:
             raise ValueError(refusal)
 
