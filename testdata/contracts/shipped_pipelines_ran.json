@@ -808,14 +808,11 @@
 			"provider": "db_arango",
 			"ran": {
 				"allow_execute": false,
-				"auth_method": "userpass",
-				"database": "${ROCKETRIDE_ARANGO_DB}",
+				"auth_method": "connection",
+				"database": "your-database",
 				"db_description": "Application database with users, orders and a social graph (people connected by a 'knows' edge collection).",
-				"endpoint": "${ROCKETRIDE_ARANGO_ENDPOINT}",
 				"max_attempts": 5,
-				"max_execute_rows": 25000,
-				"password": "${ROCKETRIDE_ARANGO_PASSWORD}",
-				"user": "${ROCKETRIDE_ARANGO_USER}"
+				"max_execute_rows": 25000
 			}
 		},
 		{
@@ -897,17 +894,12 @@
 				"allow_writes": false,
 				"db_description": "Social graph: Person nodes connected by KNOWS relationships, and Person-[:LIVES_IN]->City.",
 				"graph": "smoke",
-				"host": "${ROCKETRIDE_FALKORDB_HOST}",
 				"max_attempts": 5,
 				"max_execute_rows": 25000,
 				"max_rows": 250,
-				"mode": "manual",
-				"password": "${ROCKETRIDE_FALKORDB_PASSWORD}",
-				"port": 6379,
-				"profile": "default",
-				"query_timeout_ms": 30000,
-				"tls": false,
-				"username": "${ROCKETRIDE_FALKORDB_USER}"
+				"mode": "connection",
+				"profile": "connection",
+				"query_timeout_ms": 30000
 			}
 		},
 		{
@@ -1341,8 +1333,7 @@
 			"id": "tool_n8n_1",
 			"provider": "tool_n8n",
 			"ran": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
@@ -1407,8 +1398,7 @@
 			"id": "tool_n8n_1",
 			"provider": "tool_n8n",
 			"ran": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
@@ -1437,8 +1427,7 @@
 			"id": "n8n_sync",
 			"provider": "tool_n8n",
 			"ran": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
@@ -1457,9 +1446,8 @@
 			"id": "n8n_async",
 			"provider": "tool_n8n",
 			"ran": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
 				"asyncTimeout": 120,
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "async",
 				"payloadMode": "simple",
 				"readOnly": true,
@@ -1477,8 +1465,7 @@
 			"id": "n8n_seq1",
 			"provider": "tool_n8n",
 			"ran": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
@@ -1497,8 +1484,7 @@
 			"id": "n8n_seq2",
 			"provider": "tool_n8n",
 			"ran": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
@@ -1537,8 +1523,7 @@
 			"id": "tool_n8n_1",
 			"provider": "tool_n8n",
 			"ran": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "sync",
 				"payloadMode": "simple",
 				"readOnly": true,
@@ -1969,8 +1954,7 @@
 			"provider": "tool_sheets",
 			"ran": {
 				"access": "write",
-				"authType": "user",
-				"userAuth": "${ROCKETRIDE_GOOGLE_SHEETS_USER_TOKEN}"
+				"authType": "connection"
 			},
 			"notASettingNow": [
 				"adminEmail",

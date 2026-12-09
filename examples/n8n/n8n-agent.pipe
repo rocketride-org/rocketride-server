@@ -33,8 +33,7 @@
 			"id": "tool_n8n_1",
 			"provider": "tool_n8n",
 			"config": {
-				"apiKey": "${ROCKETRIDE_N8N_KEY}",
-				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"authMode": "connection",
 				"mode": "sync"
 			},
 			"control": [{ "classType": "tool", "from": "agent_rocketride_1" }],
