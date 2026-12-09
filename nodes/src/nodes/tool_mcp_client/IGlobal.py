@@ -183,13 +183,7 @@ def _open_http(
     refused in words.
     """
     # deferred: an engine-path import (a test may stand in for ai while the node loads)
-    from ai.common.utils.outbound import connection_httpx_kwargs, httpx_kwargs
-
-    if connection_origin is not None:
-        trust = connection_httpx_kwargs(connection_ca, base='system', pinned=True)
-    else:
-        # The system's store, as before, with the operator's outbound CA and proxy when the install names them
-        trust = httpx_kwargs(system_store=True)
+    from ai.common.utils.outbound import connection_httpx_kwargs
 
     origin = _origin(endpoint)
     private = (*(headers or {}), *_SESSION_HEADERS)
@@ -201,7 +195,10 @@ def _open_http(
                 request.headers.pop(name, None)
 
     return httpx.Client(
-        **trust,
+        # The system's store with the operator's outbound CA and proxy when the install names them; on a connection
+        # that gives its own CA, that CA and the operator's only. With no CA (every mode but such a connection) this
+        # is exactly httpx_kwargs(system_store=True), as before
+        **connection_httpx_kwargs(connection_ca if connection_origin is not None else '', base='system', pinned=True),
         follow_redirects=True,
         headers={'Accept-Encoding': 'identity'},
         cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
