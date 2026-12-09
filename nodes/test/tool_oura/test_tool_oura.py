@@ -32,6 +32,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 # ---------------------------------------------------------------------------
@@ -61,20 +62,6 @@ def _build_import_stubs():
     runtime (depends, rocketlib, ai.common) — stub all of it.
     """
     requests = MagicMock()
-    # Use real exception classes so oura_client's except clauses (which
-    # reference these) can actually catch them under the stub.
-    requests.Timeout = TimeoutError
-    requests.ConnectionError = ConnectionError
-    requests.RequestException = Exception
-
-    class _HTTPError(Exception):
-        """Stand-in for requests.HTTPError, which carries the failed response."""
-
-        def __init__(self, *args, response=None):
-            super().__init__(*args)
-            self.response = response
-
-    requests.HTTPError = _HTTPError
 
     # oura_client compares against named HTTP status codes per repo convention
     # (from requests.status_codes import codes); mirror the real values here.
@@ -328,7 +315,7 @@ def _resp(status, payload=None, text='', headers=None):
     resp = MagicMock()
     resp.status_code = status
     resp.text = text
-    resp.reason = 'reason'
+    resp.reason_phrase = 'reason'
     resp.headers = headers or {}
     if payload is None:
         resp.json.side_effect = ValueError('no json')
@@ -452,7 +439,7 @@ def test_begin_global_rejects_a_whitespace_only_token():
 
 def _make_instance():
     inst = inst_mod.IInstance.__new__(inst_mod.IInstance)
-    inst.IGlobal = type('FakeGlobal', (), {'token': 'tok'})()
+    inst.IGlobal = type('FakeGlobal', (), {'client': 'the-client'})()
     return inst
 
 
@@ -680,46 +667,71 @@ def test_escape_hatches_exclude_ring_battery_level():
 def test_call_returns_parsed_json_on_success():
     """A successful response is parsed and handed back to the caller."""
     with patch.object(mod, 'get_with_retry', return_value=_resp(200, {'data': [{'id': '1'}]})):
-        assert mod.call('tok', '/usercollection/daily_sleep') == {'data': [{'id': '1'}]}
+        assert mod.call(MagicMock(), '/usercollection/daily_sleep') == {'data': [{'id': '1'}]}
 
 
-def test_call_sends_bearer_token_and_drops_none_params():
-    """The bearer header is set and None-valued params are stripped."""
+def test_open_client_carries_the_bearer_token_and_base_url():
+    """The client the IGlobal opens sends the bearer header to the Oura base URL, ignoring the environment."""
+    with mod.open_client('tok') as client:
+        assert client.headers['Authorization'] == 'Bearer tok'
+        assert str(client.base_url).rstrip('/') == mod.BASE_URL
+        assert client.trust_env is False
+
+
+def test_open_client_keeps_no_cookie():
+    """A cookie an answer sets is not kept, so nothing of one call reaches the next."""
+    with mod.open_client('tok') as client:
+        request = httpx.Request('GET', mod.BASE_URL + '/usercollection/daily_sleep')
+        answer = httpx.Response(200, headers={'Set-Cookie': 'sid=one-caller; Path=/'}, request=request)
+        client.cookies.extract_cookies(answer)
+
+        assert len(client.cookies.jar) == 0
+
+
+def test_call_sends_through_the_client_and_drops_none_params():
+    """The request goes through the caller's client and None-valued params are stripped."""
+    client = MagicMock()
     fake = MagicMock(return_value=_resp(200, {}))
     with patch.object(mod, 'get_with_retry', fake):
-        mod.call('tok', '/usercollection/daily_sleep', params={'start_date': '2026-07-01', 'next_token': None})
+        mod.call(client, '/usercollection/daily_sleep', params={'start_date': '2026-07-01', 'next_token': None})
     kwargs = fake.call_args.kwargs
-    assert kwargs['headers']['Authorization'] == 'Bearer tok'
+    assert kwargs['client'] is client
+    assert fake.call_args.args == ('/usercollection/daily_sleep',)
     assert kwargs['params'] == {'start_date': '2026-07-01'}
+
+
+def _status_error(resp):
+    """The error httpx raises for a failed status, carrying the response."""
+    return httpx.HTTPStatusError(str(resp.status_code), request=httpx.Request('GET', mod.BASE_URL), response=resp)
 
 
 def test_call_maps_http_error_through_map_error():
     """A non-retryable status still yields the status-specific message."""
-    err = mod.requests.HTTPError('401', response=_resp(401, {'detail': 'invalid token'}))
+    err = _status_error(_resp(401, {'detail': 'invalid token'}))
     with patch.object(mod, 'get_with_retry', side_effect=err):
         with pytest.raises(ValueError, match='authentication failed'):
-            mod.call('tok', '/usercollection/daily_sleep')
+            mod.call(MagicMock(), '/usercollection/daily_sleep')
 
 
 def test_call_timeout_survives_retry_as_timeout_message():
     """A timeout that outlives the retry policy is reported as a timeout."""
-    with patch.object(mod, 'get_with_retry', side_effect=mod.requests.Timeout()):
+    with patch.object(mod, 'get_with_retry', side_effect=httpx.ReadTimeout('slow')):
         with pytest.raises(ValueError, match='timed out'):
-            mod.call('tok', '/usercollection/daily_sleep')
+            mod.call(MagicMock(), '/usercollection/daily_sleep')
 
 
 def test_call_connection_error_survives_retry_as_request_failed():
     """A connection error that outlives the retry policy is reported clearly."""
-    with patch.object(mod, 'get_with_retry', side_effect=mod.requests.ConnectionError('boom')):
+    with patch.object(mod, 'get_with_retry', side_effect=httpx.ConnectError('boom')):
         with pytest.raises(ValueError, match='request failed'):
-            mod.call('tok', '/usercollection/daily_sleep')
+            mod.call(MagicMock(), '/usercollection/daily_sleep')
 
 
 def test_call_non_json_success_body_raises():
     """A 2xx with an unparseable body is reported instead of returned raw."""
     with patch.object(mod, 'get_with_retry', return_value=_resp(200)):
         with pytest.raises(ValueError, match='non-JSON'):
-            mod.call('tok', '/usercollection/daily_sleep')
+            mod.call(MagicMock(), '/usercollection/daily_sleep')
 
 
 # ---------------------------------------------------------------------------
@@ -738,3 +750,25 @@ def test_begin_global_installs_depends_before_reading_the_token():
     with patch.dict(sys.modules, {'depends': depends_stub}):
         glb.beginGlobal()
     assert len(calls) == 1 and glb.token == 'cfg-token'
+    glb.endGlobal()
+
+
+def test_client_is_built_once_at_start_and_closed_at_end():
+    """The one client is opened at start; two tool calls send through it; endGlobal closes it."""
+    glb = _begin({'token': 'cfg-token'})
+    client = glb.client
+    assert isinstance(client, httpx.Client)
+    assert client.headers['Authorization'] == 'Bearer cfg-token'
+
+    inst = inst_mod.IInstance.__new__(inst_mod.IInstance)
+    inst.IGlobal = glb
+    fake = MagicMock(return_value=_resp(200, {'id': 'me'}))
+    with patch.object(mod, 'get_with_retry', fake):
+        inst.personal_info({})
+        inst.personal_info({})
+    assert fake.call_count == 2
+    assert all(call.kwargs['client'] is client for call in fake.call_args_list)
+
+    glb.endGlobal()
+    assert client.is_closed
+    assert glb.client is None

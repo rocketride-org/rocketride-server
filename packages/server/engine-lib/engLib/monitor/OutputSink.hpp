@@ -195,5 +195,27 @@ bool installed() noexcept;
 bool moveKeeping(int src, int target) noexcept;
 #endif
 
+namespace testing {
+
+//-----------------------------------------------------------------------------
+/// @details
+///		For the tests: hook runs at the start of every batch a reader
+///		writes on (nullptr for none), so a test can hold a reader in its
+///		write as a real stream read slowly does
+//-----------------------------------------------------------------------------
+void setForwardHook(void (*hook)()) noexcept;
+
+//-----------------------------------------------------------------------------
+/// @details
+///		For the tests: start a reader of its own, as the sink's stderr
+///		reader, writing what it reads on to realFd
+///	@returns
+///		The write end of its pipe (what node output would be written to),
+///		or -1 when it could not be started
+//-----------------------------------------------------------------------------
+int startReader(int realFd) noexcept;
+
+}  // namespace testing
+
 }  // namespace sink
 }  // namespace engine::monitor

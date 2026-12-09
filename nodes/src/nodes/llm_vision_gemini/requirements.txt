@@ -1,4 +1,3 @@
-# google-genai 2 sends through a given httpx client (HttpOptions.httpx_client / httpx_async_client),
-# where the proxy's hooks ride, and sends the key as x-goog-api-key, where the type writes the connection's
-# Below 3 (R380): google-genai 3 calls Gemini at /v1/, not /v1beta/; its support is the next PR
+# Below 3: google-genai 3 calls the Gemini API at /v1/ rather than /v1beta/, which this node has not
+# been moved to yet
 google-genai>=2,<3

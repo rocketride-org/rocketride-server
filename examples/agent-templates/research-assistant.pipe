@@ -1,0 +1,112 @@
+{
+	"components": [
+		{
+			"id": "chat_1",
+			"provider": "chat",
+			"config": {
+				"hideForm": true,
+				"mode": "Source",
+				"type": "chat"
+			}
+		},
+		{
+			"id": "lead_1",
+			"provider": "agent_rocketride",
+			"config": {
+				"instructions": [
+					"You are a research lead. Break the question into sub-questions and call researcher_1.run_agent for each one, with the page URL to read when the question names one.",
+					"Combine the findings into a short answer with a Sources line listing the URLs you actually read. If a page could not be read, say so."
+				],
+				"max_waves": 10
+			},
+			"input": [
+				{
+					"lane": "questions",
+					"from": "chat_1"
+				}
+			]
+		},
+		{
+			"id": "researcher_1",
+			"provider": "agent_rocketride",
+			"config": {
+				"instructions": [
+					"You are a researcher. Use the HTTP request tool to read the page you are given, then report only what the page says, with the URL."
+				],
+				"max_waves": 8,
+				"agent_description": "Researcher. Give it a question and a URL; it reads the page over HTTP and reports what it says."
+			},
+			"control": [
+				{
+					"classType": "tool",
+					"from": "lead_1"
+				}
+			]
+		},
+		{
+			"id": "llm_1",
+			"provider": "llm_anthropic",
+			"config": {
+				"model": "claude-haiku-4-5"
+			},
+			"control": [
+				{
+					"classType": "llm",
+					"from": "lead_1"
+				},
+				{
+					"classType": "llm",
+					"from": "researcher_1"
+				}
+			]
+		},
+		{
+			"id": "memory_1",
+			"provider": "memory_internal",
+			"config": {},
+			"control": [
+				{
+					"classType": "memory",
+					"from": "lead_1"
+				},
+				{
+					"classType": "memory",
+					"from": "researcher_1"
+				}
+			]
+		},
+		{
+			"id": "tool_http_request_1",
+			"provider": "tool_http_request",
+			"config": {
+				"type": "tool_http_request",
+				"allowPOST": false,
+				"allowPUT": false,
+				"allowPATCH": false,
+				"allowDELETE": false
+			},
+			"control": [
+				{
+					"classType": "tool",
+					"from": "researcher_1"
+				}
+			]
+		},
+		{
+			"id": "response_answers_1",
+			"provider": "response_answers",
+			"config": {
+				"laneName": "answers"
+			},
+			"input": [
+				{
+					"lane": "answers",
+					"from": "lead_1"
+				}
+			]
+		}
+	],
+	"project_id": "template-research-assistant",
+	"schema": 2,
+	"version": 1
+}

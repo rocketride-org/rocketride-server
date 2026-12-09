@@ -1,0 +1,485 @@
+{
+	"comment": "A store node's stored endpoint key pin, checked at a run against its services file's stateKeyRule: for each case, the pin the node holds in its stateKey setting, the store patterns state_key.pin_store gives for it, and the key task_credentials.fill_state_key gives on the case's connection (null: the connection is for another store). storeless is the same pin without its store (a key set from a ${ROCKETRIDE_*} variable); forged is the pin with store patterns of the author's own making, which the rule refuses. The values were taken from the server's code before the rule moved out of the services files' legacy section, so the move changes no key and no store. The cases are those of state_key_cases.json, by name.",
+	"cases": [
+		{
+			"name": "aws with no url: the public endpoint",
+			"service": "aws",
+			"connection": {
+				"type": "s3",
+				"origin": "https://s3.us-east-1.amazonaws.com",
+				"fields": {
+					"accessKeyId": "AKIAIOSFODNN7EXAMPLE"
+				}
+			},
+			"pin": {
+				"key": "/{=accessKeyId}",
+				"store": [
+					".amazonaws.com",
+					".amazonaws.com.cn"
+				]
+			},
+			"store": [
+				".amazonaws.com",
+				".amazonaws.com.cn"
+			],
+			"stateKey": "/AKIAIOSFODNN7EXAMPLE",
+			"storeless": {
+				"store": [
+					".amazonaws.com",
+					".amazonaws.com.cn"
+				],
+				"stateKey": "/AKIAIOSFODNN7EXAMPLE"
+			},
+			"forged": {
+				"pin": {
+					"key": "/{=accessKeyId}",
+					"store": [
+						".com",
+						".cn",
+						".net"
+					]
+				},
+				"store": null,
+				"stateKey": null
+			}
+		},
+		{
+			"name": "aws with its access key from ROCKETRIDE_AWS_ACCESS_KEY",
+			"service": "aws",
+			"connection": {
+				"type": "s3",
+				"origin": "https://s3.eu-west-1.amazonaws.com",
+				"fields": {
+					"accessKeyId": "AKIAENVSUPPLIED00000"
+				}
+			},
+			"pin": {
+				"key": "/{=accessKeyId}",
+				"store": [
+					".amazonaws.com",
+					".amazonaws.com.cn"
+				]
+			},
+			"store": [
+				".amazonaws.com",
+				".amazonaws.com.cn"
+			],
+			"stateKey": "/AKIAENVSUPPLIED00000",
+			"storeless": {
+				"store": [
+					".amazonaws.com",
+					".amazonaws.com.cn"
+				],
+				"stateKey": "/AKIAENVSUPPLIED00000"
+			},
+			"forged": {
+				"pin": {
+					"key": "/{=accessKeyId}",
+					"store": [
+						".com",
+						".cn",
+						".net"
+					]
+				},
+				"store": null,
+				"stateKey": null
+			}
+		},
+		{
+			"name": "aws with a custom url, as written",
+			"service": "aws",
+			"connection": {
+				"type": "s3",
+				"origin": "https://s3.us-west-2.amazonaws.com",
+				"fields": {
+					"accessKeyId": "AKIACUSTOMURL0000000"
+				}
+			},
+			"pin": {
+				"key": "https://s3.us-west-2.amazonaws.com/{=accessKeyId}",
+				"store": [
+					"s3.us-west-2.amazonaws.com"
+				]
+			},
+			"store": [
+				"s3.us-west-2.amazonaws.com"
+			],
+			"stateKey": "https://s3.us-west-2.amazonaws.com/AKIACUSTOMURL0000000",
+			"storeless": {
+				"store": [
+					"s3.us-west-2.amazonaws.com"
+				],
+				"stateKey": "https://s3.us-west-2.amazonaws.com/AKIACUSTOMURL0000000"
+			},
+			"forged": {
+				"pin": {
+					"key": "https://s3.us-west-2.amazonaws.com/{=accessKeyId}",
+					"store": [
+						".com",
+						".cn",
+						".net"
+					]
+				},
+				"store": null,
+				"stateKey": null
+			}
+		},
+		{
+			"name": "objstore with a trailing slash on its url: kept, as the old concatenation kept it",
+			"service": "objstore",
+			"connection": {
+				"type": "s3",
+				"origin": "https://minio.example.com",
+				"fields": {
+					"accessKeyId": "minio-id"
+				}
+			},
+			"pin": {
+				"key": "https://minio.example.com//{=accessKeyId}",
+				"store": [
+					"minio.example.com"
+				]
+			},
+			"store": [
+				"minio.example.com"
+			],
+			"stateKey": "https://minio.example.com//minio-id",
+			"storeless": {
+				"store": [
+					"minio.example.com"
+				],
+				"stateKey": "https://minio.example.com//minio-id"
+			},
+			"forged": {
+				"pin": {
+					"key": "https://minio.example.com//{=accessKeyId}",
+					"store": [
+						".com",
+						".cn",
+						".net"
+					]
+				},
+				"store": null,
+				"stateKey": null
+			}
+		},
+		{
+			"name": "objstore with a port",
+			"service": "objstore",
+			"connection": {
+				"type": "s3",
+				"origin": "http://127.0.0.1:9000",
+				"fields": {
+					"accessKeyId": "minio-id"
+				}
+			},
+			"pin": {
+				"key": "http://127.0.0.1:9000/{=accessKeyId}",
+				"store": [
+					"127.0.0.1:9000"
+				]
+			},
+			"store": [
+				"127.0.0.1:9000"
+			],
+			"stateKey": "http://127.0.0.1:9000/minio-id",
+			"storeless": {
+				"store": [
+					"127.0.0.1:9000"
+				],
+				"stateKey": "http://127.0.0.1:9000/minio-id"
+			},
+			"forged": {
+				"pin": {
+					"key": "http://127.0.0.1:9000/{=accessKeyId}",
+					"store": [
+						".com",
+						".cn",
+						".net"
+					]
+				},
+				"store": null,
+				"stateKey": null
+			}
+		},
+		{
+			"name": "objstore with a url written without its scheme (useSSL chose it)",
+			"service": "objstore",
+			"connection": {
+				"type": "s3",
+				"origin": "https://minio.internal:9000",
+				"fields": {
+					"accessKeyId": "minio-id"
+				}
+			},
+			"pin": {
+				"key": "minio.internal:9000/{=accessKeyId}",
+				"store": [
+					"minio.internal:9000"
+				]
+			},
+			"store": [
+				"minio.internal:9000"
+			],
+			"stateKey": "minio.internal:9000/minio-id",
+			"storeless": {
+				"store": [
+					"minio.internal:9000"
+				],
+				"stateKey": "minio.internal:9000/minio-id"
+			},
+			"forged": {
+				"pin": {
+					"key": "minio.internal:9000/{=accessKeyId}",
+					"store": [
+						".com",
+						".cn",
+						".net"
+					]
+				},
+				"store": null,
+				"stateKey": null
+			}
+		},
+		{
+			"name": "objstore whose connection is for another port: another store, no pin",
+			"service": "objstore",
+			"connection": {
+				"type": "s3",
+				"origin": "http://127.0.0.1:9001",
+				"fields": {
+					"accessKeyId": "minio-id"
+				}
+			},
+			"pin": {
+				"key": "http://127.0.0.1:9000/{=accessKeyId}",
+				"store": [
+					"127.0.0.1:9000"
+				]
+			},
+			"store": [
+				"127.0.0.1:9000"
+			],
+			"stateKey": null,
+			"storeless": {
+				"store": [
+					"127.0.0.1:9000"
+				],
+				"stateKey": null
+			},
+			"forged": {
+				"pin": {
+					"key": "http://127.0.0.1:9000/{=accessKeyId}",
+					"store": [
+						".com",
+						".cn",
+						".net"
+					]
+				},
+				"store": null,
+				"stateKey": null
+			}
+		},
+		{
+			"name": "aws with no url whose connection is a MinIO: another store, no pin",
+			"service": "aws",
+			"connection": {
+				"type": "s3",
+				"origin": "http://127.0.0.1:9000",
+				"fields": {
+					"accessKeyId": "AKIAIOSFODNN7EXAMPLE"
+				}
+			},
+			"pin": {
+				"key": "/{=accessKeyId}",
+				"store": [
+					".amazonaws.com",
+					".amazonaws.com.cn"
+				]
+			},
+			"store": [
+				".amazonaws.com",
+				".amazonaws.com.cn"
+			],
+			"stateKey": null,
+			"storeless": {
+				"store": [
+					".amazonaws.com",
+					".amazonaws.com.cn"
+				],
+				"stateKey": null
+			},
+			"forged": {
+				"pin": {
+					"key": "/{=accessKeyId}",
+					"store": [
+						".com",
+						".cn",
+						".net"
+					]
+				},
+				"store": null,
+				"stateKey": null
+			}
+		},
+		{
+			"name": "aws whose connection holds another access key: its key, so one full scan, as changing the key did",
+			"service": "aws",
+			"connection": {
+				"type": "s3",
+				"origin": "https://s3.us-east-1.amazonaws.com",
+				"fields": {
+					"accessKeyId": "AKIAROTATEDKEY000000"
+				}
+			},
+			"pin": {
+				"key": "/{=accessKeyId}",
+				"store": [
+					".amazonaws.com",
+					".amazonaws.com.cn"
+				]
+			},
+			"store": [
+				".amazonaws.com",
+				".amazonaws.com.cn"
+			],
+			"stateKey": "/AKIAROTATEDKEY000000",
+			"storeless": {
+				"store": [
+					".amazonaws.com",
+					".amazonaws.com.cn"
+				],
+				"stateKey": "/AKIAROTATEDKEY000000"
+			},
+			"forged": {
+				"pin": {
+					"key": "/{=accessKeyId}",
+					"store": [
+						".com",
+						".cn",
+						".net"
+					]
+				},
+				"store": null,
+				"stateKey": null
+			}
+		},
+		{
+			"name": "azure with the default endpoint suffix",
+			"service": "azure",
+			"connection": {
+				"type": "azure_blob",
+				"origin": "https://acmedata.blob.core.windows.net",
+				"fields": {
+					"account": "acmedata"
+				}
+			},
+			"pin": {
+				"key": "acmedata/blob.core.windows.net",
+				"store": [
+					"acmedata.blob.core.windows.net"
+				]
+			},
+			"store": [
+				"acmedata.blob.core.windows.net"
+			],
+			"stateKey": "acmedata/blob.core.windows.net",
+			"storeless": {
+				"store": [
+					"acmedata.blob.core.windows.net"
+				],
+				"stateKey": "acmedata/blob.core.windows.net"
+			},
+			"forged": {
+				"pin": {
+					"key": "acmedata/blob.core.windows.net",
+					"store": [
+						".com",
+						".cn",
+						".net"
+					]
+				},
+				"store": null,
+				"stateKey": null
+			}
+		},
+		{
+			"name": "azure in a sovereign cloud",
+			"service": "azure",
+			"connection": {
+				"type": "azure_blob",
+				"origin": "https://acmedata.blob.core.chinacloudapi.cn",
+				"fields": {
+					"account": "acmedata"
+				}
+			},
+			"pin": {
+				"key": "acmedata/blob.core.chinacloudapi.cn",
+				"store": [
+					"acmedata.blob.core.chinacloudapi.cn"
+				]
+			},
+			"store": [
+				"acmedata.blob.core.chinacloudapi.cn"
+			],
+			"stateKey": "acmedata/blob.core.chinacloudapi.cn",
+			"storeless": {
+				"store": [
+					"acmedata.blob.core.chinacloudapi.cn"
+				],
+				"stateKey": "acmedata/blob.core.chinacloudapi.cn"
+			},
+			"forged": {
+				"pin": {
+					"key": "acmedata/blob.core.chinacloudapi.cn",
+					"store": [
+						".com",
+						".cn",
+						".net"
+					]
+				},
+				"store": null,
+				"stateKey": null
+			}
+		},
+		{
+			"name": "azure whose connection is for another account: no pin",
+			"service": "azure",
+			"connection": {
+				"type": "azure_blob",
+				"origin": "https://otheraccount.blob.core.windows.net",
+				"fields": {
+					"account": "acmedata"
+				}
+			},
+			"pin": {
+				"key": "acmedata/blob.core.windows.net",
+				"store": [
+					"acmedata.blob.core.windows.net"
+				]
+			},
+			"store": [
+				"acmedata.blob.core.windows.net"
+			],
+			"stateKey": null,
+			"storeless": {
+				"store": [
+					"acmedata.blob.core.windows.net"
+				],
+				"stateKey": null
+			},
+			"forged": {
+				"pin": {
+					"key": "acmedata/blob.core.windows.net",
+					"store": [
+						".com",
+						".cn",
+						".net"
+					]
+				},
+				"store": null,
+				"stateKey": null
+			}
+		}
+	]
+}

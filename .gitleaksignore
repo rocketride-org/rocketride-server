@@ -10,9 +10,7 @@ fd6b61d56b0671f7a3d24d0314d060a3d0d61b8c:nodes/src/nodes/tool_exa_search/service
 # because gitleaks scans main..HEAD across the whole promoted history.
 5d9963f7e0da46ed1f8fdb7c0fae9f399c343614:.config:generic-api-key:58
 
-# False positive: example values ("example-api-key", "example-password") in the
-# parameter token test fixtures, added in ac6a40ae. Later commits mark the same
-# lines with gitleaks:allow.
-ac6a40ae05fc07e87d2d825b7daf6eaeb9af8caf:packages/server/engine-lib/test/store/pipeline/secure_parameters.cpp:pipe-file-api-key:79
-ac6a40ae05fc07e87d2d825b7daf6eaeb9af8caf:packages/server/engine-lib/test/store/pipeline/secure_parameters.cpp:pipe-file-api-key:81
-ac6a40ae05fc07e87d2d825b7daf6eaeb9af8caf:packages/server/engine-core/test/crypto/paramToken.cpp:pipe-file-api-key:29
+# The parameter-token fixtures' entries are gone with the fixtures: both files
+# are deleted, and CI scans a pull request's own commit range
+# (`gitleaks detect --log-opts BASE..HEAD`) rather than the whole history, so
+# no future range reaches the commit these pinned.

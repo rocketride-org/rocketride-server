@@ -33,8 +33,9 @@ from typing import TYPE_CHECKING, Dict, Any, List, NamedTuple, Optional, TypedDi
 from .types import AVI_ACTION, OPEN_MODE, ENDPOINT_MODE, SERVICE_MODE, Entry, IControl, IInvoke, IJson
 from .error import APERR, Ec
 from .config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, resolveConfig
-from .doors import NodeFiles, NodeState
+from .doors import NodeDatabase, NodeFiles, NodeGraph, NodeState, NodeVector
 from .gateway import NodeServer, node_server
+from .credentials import BindingServer
 
 if TYPE_CHECKING:
     from ai.common.schema import Doc, Question, Answer
@@ -237,17 +238,15 @@ class IEndpointBase:
     @property
     def server(self) -> NodeServer:
         """
-        Clients aimed at the egress proxy, for engine-level work such as a source's scan (plan §5).
+        The engine-level ``self.server``, for work such as a source's scan.
 
-        The same object as every node's ``self.server``: a client is built
-        from the credential's resolved value, which names its control, not
-        from anything about this endpoint::
-
-            # account: the credential's resolved value from the node's config
-            with self.server.http(account) as client:
-                listing = client.get('/v1/files').json()
+        The same object every node without a credential of its own gets.
         """
-        return node_server
+        server = self.__dict__.get(_SERVER_KEY)
+        if server is None:
+            server = BindingServer(node_server, self)
+            self.__dict__[_SERVER_KEY] = server
+        return server
 
     @property
     def process(self) -> 'ProcessApi':
@@ -474,23 +473,34 @@ class IGlobalBase:
     """
     Base class for all IGlobals.
 
-    One IGlobal per GLOBAL KEY per node (plan 4.1 rule 1): the server keys
-    every control by a hash of its whole resolved configuration, so the
-    controls of one configuration (callers of one pipeline with the same
-    values) share one IGlobal and a control of another configuration gets its
-    own. The engine builds it on the key's first request, from the config
-    that rode that open, and ends it when the server releases the key (the
-    last control using it on the engine ended) or after it has been idle for
-    a while. Everything the configuration needs across requests - clients,
-    pools, sessions, handles - is built here in ``beginGlobal`` from
-    ``self.config`` and closed in ``endGlobal``. An instance reaches only the
-    IGlobal of its own configuration, but that IGlobal may serve several
-    callers: per-caller state belongs on the instance (``self.caller``,
-    ``self.state``), never here, and the bindings of every control sharing
-    it run concurrently on it. The engine's slot lock serializes the
-    build, the end and the claim of a binding, not the node's own methods:
-    mutable state read across I/O that releases the GIL, and a client that
-    is not thread-safe, still need their own lock here.
+    ONE IGLOBAL PER CALLER per node (plan 4.1 rule 1). The engine keys it by
+    the control a request came through, the caller inside it (their org and
+    their user) and the fingerprint of the configuration that request
+    carried. So one caller's IGlobal is never another caller's, and to a
+    caller the node looks like their own engine.
+
+    That is what makes this the place to keep a caller's CONNECTIONS,
+    CLIENTS, SESSIONS and CREDENTIALS: they are that caller's, they live as
+    long as their slot, and nothing of theirs is ever handed to anyone else.
+    Build them in ``beginGlobal`` from ``self.config`` and close them in
+    ``endGlobal``. Module scope stays shared by everything in the process
+    and holds none of it.
+
+    Two callers with no user of one control and org share that control's own
+    slot, so what an anonymous caller's IGlobal holds is the control's rather
+    than one person's. The engine builds a slot on that caller's first
+    request, from the configuration that request carried, and ends it when
+    the server releases the control (it ended, or its configuration changed),
+    when the cap on live callers of one control needs the room, or after it
+    has been idle for a while. A connection changed while an IGlobal holds it
+    takes effect when that IGlobal is next built.
+
+    The engine's slot lock serializes the build, the end and the claim of a
+    binding, not the node's own methods. One caller can still have several
+    requests in flight on one IGlobal, so mutable state read across I/O that
+    releases the GIL, and a client that is not thread-safe, still need their
+    own lock here. Per-REQUEST state belongs on the instance
+    (``self.caller``, ``self.state``), never here.
 
     These calls may all be overridden in derived
     classes. The engine will call these functions.
@@ -586,28 +596,33 @@ class IGlobalBase:
     @property
     def server(self) -> NodeServer:
         """
-        Clients aimed at the egress proxy, built here once per control (plan §5).
+        This node's ``self.server``, bound to its credential when it has one.
 
-        ``beginGlobal`` is where a node builds its clients. A node whose
-        service declares ``credentials`` gets a server bound to its
-        credential's resolved value (``credential`` in its config, written by
-        the server), which names this IGlobal's control, so a client built
-        from it serves exactly that control::
-
-            def beginGlobal(self):
-                cred = self.server.credential()
-                self.client = OpenAI(
-                    base_url=cred.url, api_key='rr-egress', http_client=self.server.http(self.server.account)
-                )
-
-        The ``api_key`` is a placeholder: the proxy writes the real key in.
-        Any other node gets the shared, unbound ``node_server``.
+        A node whose service declares ``credentials`` gets a server bound to
+        its credential's resolved value (``credential`` in its config, written
+        by the server), which names this IGlobal's control; ``beginGlobal`` is
+        where it builds its clients and keeps them. Any other node gets the
+        shared, unbound ``node_server``.
         """
         # The server's value, read from the control's own config: the resolver
         # skips the key, so self.config never serves it
         conn_config = getattr(self.glb, 'connConfig', None)
         account = conn_config.get(CREDENTIAL_KEY) if isinstance(conn_config, Mapping) else None
-        return NodeServer(account) if isinstance(account, Mapping) else node_server
+        inner = NodeServer(account) if isinstance(account, Mapping) else node_server
+
+        # Wrapped, so credentials(type) can be asked for HERE: beginGlobal is
+        # where a node asks for its credential and keeps it. Built on first
+        # use and kept - but only once the control's own value is there to
+        # build it from, for the reason the instance's property gives: a read
+        # before that (a constructor's) is answered unbound and not kept
+        if inner is node_server:
+            return BindingServer(inner, self)
+
+        server = self.__dict__.get(_SERVER_KEY)
+        if server is None:
+            server = BindingServer(inner, self)
+            self.__dict__[_SERVER_KEY] = server
+        return server
 
     @property
     def process(self) -> 'ProcessApi':
@@ -1321,7 +1336,11 @@ class Caller(NamedTuple):
     """
 
     controlId: str  #: The control the call came through (transient; never a storage key).
-    globalKey: str  #: The key of the IGlobal the binding runs on, shared by controls of one configuration.
+    #: The fingerprint of the control's resolved configuration. The engine
+    #: keys an IGlobal by control, org, user AND this, so it no longer names
+    #: a set of IGlobals shared by several controls: it says which
+    #: configuration this binding's IGlobal was built from.
+    globalKey: str
     userId: str  #: The calling user.
     teamId: str  #: The team whose environment the control runs with.
     orgId: str  #: The caller's organization.
@@ -1410,6 +1429,39 @@ def freeze_caller(envelope: Any) -> Caller:
 _CALLER_KEY = '_rocketlib_caller'
 _STATE_KEY = '_rocketlib_state'
 _FILES_KEY = '_rocketlib_files'
+_DATABASE_KEY = '_rocketlib_database'
+_VECTOR_KEY = '_rocketlib_vector'
+_GRAPH_KEY = '_rocketlib_graph'
+
+#: The doors that hold a handle on the server, which ``endInstance`` closes (each for every scope word taken).
+_HANDLE_DOOR_KEYS = (_DATABASE_KEY, _VECTOR_KEY, _GRAPH_KEY)
+
+
+def _close_instance_doors(instance: Any) -> None:
+    """
+    Close every database, vector and graph door an instance built, for every scope word; never raises.
+
+    The doors an instance built are the ones under its door keys: each holds
+    the binding's door of its kind for every word taken through ``team``,
+    ``org``, ``at()`` or ``scope()``, so closing each of those closes them all.
+
+    Args:
+        instance: The node's IInstance.
+    """
+    doors = getattr(instance, '__dict__', None) or {}
+    for key in _HANDLE_DOOR_KEYS:
+        door = doors.get(key)
+        if door is None:
+            continue
+        try:
+            door._close_every_scope()
+        except Exception:  # noqa: BLE001 - a close failure never escapes endInstance; the server closes the handle at the binding's end
+            pass
+
+
+#: Where an instance keeps its server (``self.server``), built on first use
+#: and cached, on the same terms as the doors above
+_SERVER_KEY = '_rocketlib_server'
 
 
 class BindingLogger:
@@ -1615,7 +1667,11 @@ class IInstanceBase:
     # pipe (which serves the next binding after putPipe()). The server ends
     # that id with the binding, so an instance kept past it reaches nothing.
     # Whose scope each reaches the server decides from the binding; a node
-    # names a scope word at most (``self.state.at('@team')``).
+    # names a scope word at most (``self.state.at('@team')``,
+    # ``self.database.team``). The database, vector and graph doors hold a
+    # handle on the server, which the server closes when the binding ends
+    # (rolling back an open transaction); the base endInstance closes them
+    # sooner for a node that reaches it.
     # ------------------------------------------------------------------
 
     @property
@@ -1654,18 +1710,60 @@ class IInstanceBase:
         return door
 
     @property
+    def database(self) -> NodeDatabase:
+        """SQL on the database of the scope the server resolves for this binding (R7); closed at ``endInstance``."""
+        # One door per instance, built on first use, reading the binding at each
+        # request like the state door. Two threads building it at once keep one,
+        # so endInstance finds every handle it opened
+        door = self.__dict__.get(_DATABASE_KEY)
+        if door is None:
+            door = self.__dict__.setdefault(_DATABASE_KEY, NodeDatabase(self._bound_correlation_id))
+        return door
+
+    @property
+    def vector(self) -> NodeVector:
+        """The vector collections of the scope the server resolves for this binding (R7); closed at ``endInstance``."""
+        door = self.__dict__.get(_VECTOR_KEY)
+        if door is None:
+            door = self.__dict__.setdefault(_VECTOR_KEY, NodeVector(self._bound_correlation_id))
+        return door
+
+    @property
+    def graph(self) -> NodeGraph:
+        """The graphs of the scope the server resolves for this binding (R7); closed at ``endInstance``."""
+        door = self.__dict__.get(_GRAPH_KEY)
+        if door is None:
+            door = self.__dict__.setdefault(_GRAPH_KEY, NodeGraph(self._bound_correlation_id))
+        return door
+
+    @property
     def server(self) -> NodeServer:
         """
-        Clients aimed at the egress proxy (plan §5); build them in ``beginGlobal`` and keep them there.
+        The IGlobal's ``self.server``; build clients in ``beginGlobal`` and keep them there.
 
         Unlike the storage doors it names no binding: it is the IGlobal's,
         bound to the node's credential when it has one, which names the
-        control. A client made for one call is closed with it::
-
-            with self.server.http(self.server.account) as client:
-                answer = client.post('/v1/lookup', json={'q': text}).json()
+        control. ``credentials(type)`` asks the server for this node's
+        credential, which a node calls in ``beginGlobal`` and keeps on the
+        IGlobal.
         """
-        return self.IGlobal.server if self.IGlobal is not None else node_server
+        # The engine builds this object and only THEN binds its IGlobal
+        # (python-instance.cpp), so a node that reads self.server in its own
+        # constructor has no IGlobal yet. Such a read is answered from the
+        # unbound server and NOT kept: caching it there would serve the
+        # unbound one for the rest of the binding, which is what the IGlobal
+        # exists to replace
+        if self.IGlobal is None:
+            return BindingServer(node_server, self)
+
+        server = self.__dict__.get(_SERVER_KEY)
+        if server is None:
+            # The engine handle rides with it: the ENGINE names the node and
+            # the binding for a credential request, so neither comes from
+            # anything node code passes
+            server = BindingServer(self.IGlobal.server, self)
+            self.__dict__[_SERVER_KEY] = server
+        return server
 
     def _bound_correlation_id(self) -> str:
         """
@@ -1695,10 +1793,11 @@ class IInstanceBase:
 
         The sub-pipe joins this binding's tree: it reports the same ``traceId``
         and inherits its trace level, so its trace and SSE reach the same control as
-        the request that caused them. The binding's caller context, as the server
-        set it on this pipe, is set on the sub-pipe, and the engine binds it into
-        each of its instances as it constructs them, so its nodes read this
-        call's ``settings``.
+        the request that caused them. The binding's caller context comes with it:
+        the engine carries this pipe's caller onto the sub-pipe as it hands it
+        out, and binds it into each of its instances as it constructs them, so
+        its nodes read this call's ``settings``. Nothing here sets it, and the
+        caller cannot be set from Python at all.
 
         Args:
             traceLevel: Ignored when inside a binding (the joined pipe inherits);
@@ -1707,9 +1806,7 @@ class IInstanceBase:
         Returns:
             IServiceFilterPipe: The bound pipe; return it with ``putPipe``.
         """
-        pipe = self.IEndpoint.endpoint.getPipe(traceLevel, parent=self.instance)
-        pipe.caller = self.instance.caller
-        return pipe
+        return self.IEndpoint.endpoint.getPipe(traceLevel, parent=self.instance)
 
     def putPipe(self, pipe: IServiceFilterPipe) -> None:
         """Return a sub-pipe taken with ``getPipe``; the engine ends its instances and clears the caller."""
@@ -1748,6 +1845,7 @@ class IInstanceBase:
         wrapper. Both names of the flush hook are wrapped, since the engine calls whichever one the node defines.
         A subclass that consumes a media lane is then given the per-object hooks it lacks (``_avi_default_hooks``),
         since the engine calls only the hooks a node defines.
+
         """
         super().__init_subclass__(**kwargs)
 
@@ -2319,8 +2417,18 @@ class IInstanceBase:
         pass
 
     def endInstance(self) -> None:
-        """End the instance lifecycle."""
-        pass
+        """
+        End the instance lifecycle.
+
+        Closes the database, vector and graph doors the instance built, for
+        every scope word, rolling back a transaction left open. A node that
+        overrides it calls ``super().endInstance()`` for that; whether or not
+        it does, the server closes the binding's handles when the binding
+        ends (R7, plan Appendix K §7.2), so nothing outlives the binding. The
+        engine calls ``endInstance`` only on a node that defines one, so
+        every node keeps its own lifecycle unchanged.
+        """
+        _close_instance_doors(self)
 
     def checkChanged(self, obj: Entry) -> None:
         """Check if the given object has changed."""

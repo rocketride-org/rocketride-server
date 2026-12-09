@@ -8,136 +8,136 @@ Google Workspace is a collection of cloud productivity services including mail, 
 
 ## What it does
 
-This parent groups five no-lane tool services: Calendar, Docs, Drive, Gmail, and Sheets. Each service authenticates through the shared Google lifecycle, builds only its own Google API client, and registers functions under its own server-name prefix. Select a service according to the resource the agent needs; the individual variant READMEs document their service-specific calls in depth.
+This parent groups five no-lane tool services: Calendar, Docs, Drive, Gmail, and Sheets. Each service authenticates through the shared Google lifecycle, builds only its own Google API client, and registers its own functions. Select a service according to the resource the agent needs; the individual variant READMEs document their service-specific calls in depth.
 
 ## As a tool
 
-Each service registers exactly the functions below. A function name is prefixed by its service name; `check_connection` checks that service's configured access and connection. Individual operation arguments and return shapes are exposed in each function's registered schema.
+Each service registers exactly the functions below; the Description column names the service. Pipeline agents address a function as `<node id>.<function>`, where the node id is that service node's id in the pipeline, so two services' `check_connection` never collide. `check_connection` checks that service's configured access and connection. Individual operation arguments and return shapes are exposed in each function's registered schema.
 
 | Function | Description |
 |---|---|
-| `calendar.check_connection` | Google Calendar operation registered by this service. |
-| `calendar.event_list` | Google Calendar operation registered by this service. |
-| `calendar.event_get` | Google Calendar operation registered by this service. |
-| `calendar.event_instances` | Google Calendar operation registered by this service. |
-| `calendar.freebusy_query` | Google Calendar operation registered by this service. |
-| `calendar.calendar_list` | Google Calendar operation registered by this service. |
-| `calendar.calendar_get` | Google Calendar operation registered by this service. |
-| `calendar.acl_list` | Google Calendar operation registered by this service. |
-| `calendar.event_create` | Google Calendar operation registered by this service. |
-| `calendar.event_update` | Google Calendar operation registered by this service. |
-| `calendar.event_move` | Google Calendar operation registered by this service. |
-| `calendar.event_quick_add` | Google Calendar operation registered by this service. |
-| `calendar.calendar_create` | Google Calendar operation registered by this service. |
-| `calendar.calendar_update` | Google Calendar operation registered by this service. |
-| `calendar.acl_insert` | Google Calendar operation registered by this service. |
-| `calendar.acl_delete` | Google Calendar operation registered by this service. |
-| `calendar.event_delete` | Google Calendar operation registered by this service. |
-| `calendar.calendar_delete` | Google Calendar operation registered by this service. |
-| `docs.check_connection` | Google Docs operation registered by this service. |
-| `docs.document_get` | Google Docs operation registered by this service. |
-| `docs.document_create` | Google Docs operation registered by this service. |
-| `docs.batch_update` | Google Docs operation registered by this service. |
-| `docs.text_append` | Google Docs operation registered by this service. |
-| `docs.text_replace` | Google Docs operation registered by this service. |
-| `docs.image_insert` | Google Docs operation registered by this service. |
-| `docs.table_insert` | Google Docs operation registered by this service. |
-| `drive.check_connection` | Google Drive operation registered by this service. |
-| `drive.file_list` | Google Drive operation registered by this service. |
-| `drive.file_search` | Google Drive operation registered by this service. |
-| `drive.file_get` | Google Drive operation registered by this service. |
-| `drive.file_download` | Google Drive operation registered by this service. |
-| `drive.file_export` | Google Drive operation registered by this service. |
-| `drive.drives_list` | Google Drive operation registered by this service. |
-| `drive.changes_list` | Google Drive operation registered by this service. |
-| `drive.file_create` | Google Drive operation registered by this service. |
-| `drive.file_update` | Google Drive operation registered by this service. |
-| `drive.file_copy` | Google Drive operation registered by this service. |
-| `drive.file_move` | Google Drive operation registered by this service. |
-| `drive.file_trash` | Google Drive operation registered by this service. |
-| `drive.file_untrash` | Google Drive operation registered by this service. |
-| `drive.folder_create` | Google Drive operation registered by this service. |
-| `drive.permission_list` | Google Drive operation registered by this service. |
-| `drive.permission_update` | Google Drive operation registered by this service. |
-| `drive.permission_delete` | Google Drive operation registered by this service. |
-| `drive.permission_create` | Google Drive operation registered by this service. |
-| `drive.file_delete` | Google Drive operation registered by this service. |
-| `gmail.check_connection` | Gmail operation registered by this service. |
-| `gmail.message_list` | Gmail operation registered by this service. |
-| `gmail.message_search` | Gmail operation registered by this service. |
-| `gmail.message_get` | Gmail operation registered by this service. |
-| `gmail.message_modify` | Gmail operation registered by this service. |
-| `gmail.message_batch_modify` | Gmail operation registered by this service. |
-| `gmail.label_apply` | Gmail operation registered by this service. |
-| `gmail.label_remove` | Gmail operation registered by this service. |
-| `gmail.thread_get` | Gmail operation registered by this service. |
-| `gmail.thread_list` | Gmail operation registered by this service. |
-| `gmail.label_list` | Gmail operation registered by this service. |
-| `gmail.label_create` | Gmail operation registered by this service. |
-| `gmail.label_update` | Gmail operation registered by this service. |
-| `gmail.label_delete` | Gmail operation registered by this service. |
-| `gmail.draft_list` | Gmail operation registered by this service. |
-| `gmail.draft_get` | Gmail operation registered by this service. |
-| `gmail.draft_create` | Gmail operation registered by this service. |
-| `gmail.draft_update` | Gmail operation registered by this service. |
-| `gmail.draft_send` | Gmail operation registered by this service. |
-| `gmail.draft_delete` | Gmail operation registered by this service. |
-| `gmail.message_send` | Gmail operation registered by this service. |
-| `gmail.message_trash` | Gmail operation registered by this service. |
-| `gmail.message_untrash` | Gmail operation registered by this service. |
-| `gmail.attachment_get` | Gmail operation registered by this service. |
-| `gmail.history_list` | Gmail operation registered by this service. |
-| `gmail.message_delete` | Gmail operation registered by this service. |
-| `gmail.messages_batchDelete` | Gmail operation registered by this service. |
-| `gmail.thread_modify` | Gmail operation registered by this service. |
-| `gmail.thread_trash` | Gmail operation registered by this service. |
-| `gmail.thread_untrash` | Gmail operation registered by this service. |
-| `gmail.thread_delete` | Gmail operation registered by this service. |
-| `gmail.message_archive` | Gmail operation registered by this service. |
-| `gmail.message_mark_read` | Gmail operation registered by this service. |
-| `gmail.message_mark_unread` | Gmail operation registered by this service. |
-| `gmail.message_star` | Gmail operation registered by this service. |
-| `gmail.message_unstar` | Gmail operation registered by this service. |
-| `gmail.message_get_body` | Gmail operation registered by this service. |
-| `gmail.filter_list` | Gmail operation registered by this service. |
-| `gmail.filter_create` | Gmail operation registered by this service. |
-| `gmail.filter_delete` | Gmail operation registered by this service. |
-| `gmail.watch_start` | Gmail operation registered by this service. |
-| `gmail.watch_stop` | Gmail operation registered by this service. |
-| `gmail.send_as_list` | Gmail operation registered by this service. |
-| `gmail.send_as_get` | Gmail operation registered by this service. |
-| `gmail.send_as_create` | Gmail operation registered by this service. |
-| `gmail.send_as_update` | Gmail operation registered by this service. |
-| `gmail.send_as_delete` | Gmail operation registered by this service. |
-| `gmail.imap_get` | Gmail operation registered by this service. |
-| `gmail.imap_update` | Gmail operation registered by this service. |
-| `gmail.pop_get` | Gmail operation registered by this service. |
-| `gmail.pop_update` | Gmail operation registered by this service. |
-| `gmail.vacation_get` | Gmail operation registered by this service. |
-| `gmail.vacation_update` | Gmail operation registered by this service. |
-| `gmail.forwarding_address_list` | Gmail operation registered by this service. |
-| `gmail.forwarding_address_create` | Gmail operation registered by this service. |
-| `gmail.forwarding_address_delete` | Gmail operation registered by this service. |
-| `gmail.delegate_list` | Gmail operation registered by this service. |
-| `gmail.delegate_create` | Gmail operation registered by this service. |
-| `gmail.delegate_delete` | Gmail operation registered by this service. |
-| `gmail.smime_list` | Gmail operation registered by this service. |
-| `gmail.smime_set_default` | Gmail operation registered by this service. |
-| `gmail.smime_delete` | Gmail operation registered by this service. |
-| `sheets.check_connection` | Google Sheets operation registered by this service. |
-| `sheets.values_get` | Google Sheets operation registered by this service. |
-| `sheets.values_batch_get` | Google Sheets operation registered by this service. |
-| `sheets.spreadsheet_get` | Google Sheets operation registered by this service. |
-| `sheets.values_update` | Google Sheets operation registered by this service. |
-| `sheets.values_batch_update` | Google Sheets operation registered by this service. |
-| `sheets.values_append` | Google Sheets operation registered by this service. |
-| `sheets.values_clear` | Google Sheets operation registered by this service. |
-| `sheets.spreadsheet_create` | Google Sheets operation registered by this service. |
-| `sheets.sheet_add` | Google Sheets operation registered by this service. |
-| `sheets.sheet_delete` | Google Sheets operation registered by this service. |
-| `sheets.sheet_duplicate` | Google Sheets operation registered by this service. |
-| `sheets.sheet_copy_to` | Google Sheets operation registered by this service. |
-| `sheets.batch_update` | Google Sheets operation registered by this service. |
+| `check_connection` | Google Calendar operation registered by this service. |
+| `event_list` | Google Calendar operation registered by this service. |
+| `event_get` | Google Calendar operation registered by this service. |
+| `event_instances` | Google Calendar operation registered by this service. |
+| `freebusy_query` | Google Calendar operation registered by this service. |
+| `calendar_list` | Google Calendar operation registered by this service. |
+| `calendar_get` | Google Calendar operation registered by this service. |
+| `acl_list` | Google Calendar operation registered by this service. |
+| `event_create` | Google Calendar operation registered by this service. |
+| `event_update` | Google Calendar operation registered by this service. |
+| `event_move` | Google Calendar operation registered by this service. |
+| `event_quick_add` | Google Calendar operation registered by this service. |
+| `calendar_create` | Google Calendar operation registered by this service. |
+| `calendar_update` | Google Calendar operation registered by this service. |
+| `acl_insert` | Google Calendar operation registered by this service. |
+| `acl_delete` | Google Calendar operation registered by this service. |
+| `event_delete` | Google Calendar operation registered by this service. |
+| `calendar_delete` | Google Calendar operation registered by this service. |
+| `check_connection` | Google Docs operation registered by this service. |
+| `document_get` | Google Docs operation registered by this service. |
+| `document_create` | Google Docs operation registered by this service. |
+| `batch_update` | Google Docs operation registered by this service. |
+| `text_append` | Google Docs operation registered by this service. |
+| `text_replace` | Google Docs operation registered by this service. |
+| `image_insert` | Google Docs operation registered by this service. |
+| `table_insert` | Google Docs operation registered by this service. |
+| `check_connection` | Google Drive operation registered by this service. |
+| `file_list` | Google Drive operation registered by this service. |
+| `file_search` | Google Drive operation registered by this service. |
+| `file_get` | Google Drive operation registered by this service. |
+| `file_download` | Google Drive operation registered by this service. |
+| `file_export` | Google Drive operation registered by this service. |
+| `drives_list` | Google Drive operation registered by this service. |
+| `changes_list` | Google Drive operation registered by this service. |
+| `file_create` | Google Drive operation registered by this service. |
+| `file_update` | Google Drive operation registered by this service. |
+| `file_copy` | Google Drive operation registered by this service. |
+| `file_move` | Google Drive operation registered by this service. |
+| `file_trash` | Google Drive operation registered by this service. |
+| `file_untrash` | Google Drive operation registered by this service. |
+| `folder_create` | Google Drive operation registered by this service. |
+| `permission_list` | Google Drive operation registered by this service. |
+| `permission_update` | Google Drive operation registered by this service. |
+| `permission_delete` | Google Drive operation registered by this service. |
+| `permission_create` | Google Drive operation registered by this service. |
+| `file_delete` | Google Drive operation registered by this service. |
+| `check_connection` | Gmail operation registered by this service. |
+| `message_list` | Gmail operation registered by this service. |
+| `message_search` | Gmail operation registered by this service. |
+| `message_get` | Gmail operation registered by this service. |
+| `message_modify` | Gmail operation registered by this service. |
+| `message_batch_modify` | Gmail operation registered by this service. |
+| `label_apply` | Gmail operation registered by this service. |
+| `label_remove` | Gmail operation registered by this service. |
+| `thread_get` | Gmail operation registered by this service. |
+| `thread_list` | Gmail operation registered by this service. |
+| `label_list` | Gmail operation registered by this service. |
+| `label_create` | Gmail operation registered by this service. |
+| `label_update` | Gmail operation registered by this service. |
+| `label_delete` | Gmail operation registered by this service. |
+| `draft_list` | Gmail operation registered by this service. |
+| `draft_get` | Gmail operation registered by this service. |
+| `draft_create` | Gmail operation registered by this service. |
+| `draft_update` | Gmail operation registered by this service. |
+| `draft_send` | Gmail operation registered by this service. |
+| `draft_delete` | Gmail operation registered by this service. |
+| `message_send` | Gmail operation registered by this service. |
+| `message_trash` | Gmail operation registered by this service. |
+| `message_untrash` | Gmail operation registered by this service. |
+| `attachment_get` | Gmail operation registered by this service. |
+| `history_list` | Gmail operation registered by this service. |
+| `message_delete` | Gmail operation registered by this service. |
+| `messages_batchDelete` | Gmail operation registered by this service. |
+| `thread_modify` | Gmail operation registered by this service. |
+| `thread_trash` | Gmail operation registered by this service. |
+| `thread_untrash` | Gmail operation registered by this service. |
+| `thread_delete` | Gmail operation registered by this service. |
+| `message_archive` | Gmail operation registered by this service. |
+| `message_mark_read` | Gmail operation registered by this service. |
+| `message_mark_unread` | Gmail operation registered by this service. |
+| `message_star` | Gmail operation registered by this service. |
+| `message_unstar` | Gmail operation registered by this service. |
+| `message_get_body` | Gmail operation registered by this service. |
+| `filter_list` | Gmail operation registered by this service. |
+| `filter_create` | Gmail operation registered by this service. |
+| `filter_delete` | Gmail operation registered by this service. |
+| `watch_start` | Gmail operation registered by this service. |
+| `watch_stop` | Gmail operation registered by this service. |
+| `send_as_list` | Gmail operation registered by this service. |
+| `send_as_get` | Gmail operation registered by this service. |
+| `send_as_create` | Gmail operation registered by this service. |
+| `send_as_update` | Gmail operation registered by this service. |
+| `send_as_delete` | Gmail operation registered by this service. |
+| `imap_get` | Gmail operation registered by this service. |
+| `imap_update` | Gmail operation registered by this service. |
+| `pop_get` | Gmail operation registered by this service. |
+| `pop_update` | Gmail operation registered by this service. |
+| `vacation_get` | Gmail operation registered by this service. |
+| `vacation_update` | Gmail operation registered by this service. |
+| `forwarding_address_list` | Gmail operation registered by this service. |
+| `forwarding_address_create` | Gmail operation registered by this service. |
+| `forwarding_address_delete` | Gmail operation registered by this service. |
+| `delegate_list` | Gmail operation registered by this service. |
+| `delegate_create` | Gmail operation registered by this service. |
+| `delegate_delete` | Gmail operation registered by this service. |
+| `smime_list` | Gmail operation registered by this service. |
+| `smime_set_default` | Gmail operation registered by this service. |
+| `smime_delete` | Gmail operation registered by this service. |
+| `check_connection` | Google Sheets operation registered by this service. |
+| `values_get` | Google Sheets operation registered by this service. |
+| `values_batch_get` | Google Sheets operation registered by this service. |
+| `spreadsheet_get` | Google Sheets operation registered by this service. |
+| `values_update` | Google Sheets operation registered by this service. |
+| `values_batch_update` | Google Sheets operation registered by this service. |
+| `values_append` | Google Sheets operation registered by this service. |
+| `values_clear` | Google Sheets operation registered by this service. |
+| `spreadsheet_create` | Google Sheets operation registered by this service. |
+| `sheet_add` | Google Sheets operation registered by this service. |
+| `sheet_delete` | Google Sheets operation registered by this service. |
+| `sheet_duplicate` | Google Sheets operation registered by this service. |
+| `sheet_copy_to` | Google Sheets operation registered by this service. |
+| `batch_update` | Google Sheets operation registered by this service. |
 
 Write, delete, and sharing calls can be refused by the configured access tier or explicit safety flags. Connection and Google API failures surface through the tool call; call the relevant `check_connection` function when a scope or permission error needs diagnosis.
 
@@ -175,9 +175,18 @@ Google user mode relies on the stored user OAuth token; service mode uses the co
 
 ## Notes
 
-### Separate server names
+### Separate tool nodes
 
-Calendar, Docs, Drive, Gmail, and Sheets use the `calendar`, `docs`, `drive`, `gmail`, and `sheets` prefixes respectively. They are distinct tool servers even though they share authentication lifecycle code.
+Calendar, Docs, Drive, Gmail, and Sheets are distinct tool nodes even though they share authentication lifecycle code; an agent tells their functions apart by each node's id.
+
+### Network and certificates
+
+The node connects directly; it does not use a proxy named in the server's environment (`HTTP_PROXY`, `HTTPS_PROXY`).
+
+- **Google API calls** (and Google's own token endpoints) trust the certifi certificate bundle and ignore `HTTPLIB2_CA_CERTS`. They only reach Google's fixed public hosts.
+- **Token refresh through the OAuth broker** (user sign-in tokens issued by RocketRide) trusts the system's certificate store, because the broker can be an installation's own server behind its own certificate authority.
+
+Each pipeline keeps one Google connection per worker thread and access tier, and closes them all when the pipeline ends.
 
 ## Upstream docs
 
