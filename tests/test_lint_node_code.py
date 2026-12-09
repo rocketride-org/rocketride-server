@@ -64,17 +64,22 @@ def write_node(tmp_path: Path, sources: dict, services: dict | None = None) -> P
     return node
 
 
-def rules(node: Path) -> list:
-    """Return the rule ids the lint reports for a node, in order.
+#: For an http-client test whose fixture writes ``trust_env=False`` by hand: http-client must still read that
+#: form, and outbound-client, which refuses it in node code, is pinned by its own tests.
+OUTBOUND_CLIENT = ('outbound-client',)
+
+
+def rules(node: Path, leaving_out: tuple = ()) -> list:
+    """Return the rule ids the lint reports for a node, in order, without the rules in ``leaving_out``.
 
     Enough for a one-file fixture, where the rule is the whole claim. A fixture with several files
     should use :func:`findings` instead: a list of rule ids says nothing about WHICH file reported,
     so two mistakes that cancel out -- one file silent, another reporting twice -- read as a pass.
     """
-    return [f.rule for f in LINT.lint_node(node)]
+    return [f.rule for f in LINT.lint_node(node) if f.rule not in leaving_out]
 
 
-def findings(node: Path, lines: bool = True) -> list:
+def findings(node: Path, lines: bool = True, leaving_out: tuple = ()) -> list:
     """Return one string per finding, sorted, so a multi-file fixture is pinned to its files.
 
     A list of rule ids cannot say WHICH file reported, so two mistakes that cancel out -- one file
@@ -83,11 +88,12 @@ def findings(node: Path, lines: bool = True) -> list:
 
     ``lines=False`` drops the line for a fixture whose point is which file reports rather than
     where in it: the file is what the rule is about, and a line is one more thing to keep correct
-    when the fixture above it is edited.
+    when the fixture above it is edited. The rules in ``leaving_out`` are not returned.
     """
     return sorted(
         f'{Path(f.path).name}:{f.line} [{f.rule}]' if lines else f'{Path(f.path).name} [{f.rule}]'
         for f in LINT.lint_node(node)
+        if f.rule not in leaving_out
     )
 
 
@@ -433,7 +439,7 @@ def test_an_httpx_client_without_a_refusing_cookie_store_is_refused(tmp_path):
             """
         },
     )
-    assert rules(node) == ['http-client']
+    assert rules(node, leaving_out=OUTBOUND_CLIENT) == ['http-client']
 
 
 def test_an_empty_cookie_dictionary_is_not_a_store_that_refuses(tmp_path):
@@ -449,7 +455,7 @@ def test_an_empty_cookie_dictionary_is_not_a_store_that_refuses(tmp_path):
             """
         },
     )
-    assert rules(node) == ['http-client']
+    assert rules(node, leaving_out=OUTBOUND_CLIENT) == ['http-client']
 
 
 def test_every_kind_of_client_a_node_builds_is_read(tmp_path):
@@ -506,7 +512,7 @@ def test_a_client_built_with_both_is_not_reported(tmp_path):
             """
         },
     )
-    assert rules(node) == []
+    assert rules(node, leaving_out=OUTBOUND_CLIENT) == []
 
 
 def test_a_requests_call_with_no_session_is_refused(tmp_path):
@@ -1661,7 +1667,7 @@ def test_a_requests_session_built_directly_is_refused(tmp_path):
             """
         },
     )
-    assert rules(node) == ['http-client']
+    assert rules(node, leaving_out=OUTBOUND_CLIENT) == ['http-client']
 
 
 def test_a_redirect_following_client_with_a_credential_header_of_its_own_is_refused(tmp_path):
@@ -1684,7 +1690,7 @@ def test_a_redirect_following_client_with_a_credential_header_of_its_own_is_refu
             """
         },
     )
-    assert rules(node) == ['http-client']
+    assert rules(node, leaving_out=OUTBOUND_CLIENT) == ['http-client']
 
 
 def test_a_redirect_following_client_that_takes_its_headers_off_is_not_reported(tmp_path):
@@ -1707,7 +1713,7 @@ def test_a_redirect_following_client_that_takes_its_headers_off_is_not_reported(
             """
         },
     )
-    assert rules(node) == []
+    assert rules(node, leaving_out=OUTBOUND_CLIENT) == []
 
 
 def test_two_classes_of_the_same_name_in_one_file_are_told_apart(tmp_path):
@@ -1735,7 +1741,7 @@ def test_two_classes_of_the_same_name_in_one_file_are_told_apart(tmp_path):
             """
         },
     )
-    assert rules(node) == []
+    assert rules(node, leaving_out=OUTBOUND_CLIENT) == []
 
 
 def test_a_session_of_another_library_is_not_a_requests_session(tmp_path):
@@ -1832,7 +1838,7 @@ def test_a_cookie_store_that_keeps_everything_is_not_a_store_that_refuses(tmp_pa
             """,
         },
     )
-    assert findings(node) == [
+    assert findings(node, leaving_out=OUTBOUND_CLIENT) == [
         'bare.py:7 [http-client]',
         'unset.py:7 [http-client]',
     ]
@@ -1877,7 +1883,7 @@ def test_a_hook_configuration_with_no_request_hook_is_not_protection(tmp_path):
             """,
         },
     )
-    assert findings(node) == [
+    assert findings(node, leaving_out=OUTBOUND_CLIENT) == [
         'empty.py:7 [http-client]',
         'response_only.py:7 [http-client]',
     ]
@@ -1921,7 +1927,7 @@ def test_the_headers_read_for_a_credential_are_the_names_and_not_the_values(tmp_
             """,
         },
     )
-    assert findings(node) == [
+    assert findings(node, leaving_out=OUTBOUND_CLIENT) == [
         'its_own.py:7 [http-client]',
     ]
 
@@ -1982,7 +1988,7 @@ def test_a_headers_mapping_built_a_line_above_the_call_is_the_same_mapping(tmp_p
             """,
         },
     )
-    assert findings(node) == [
+    assert findings(node, leaving_out=OUTBOUND_CLIENT) == [
         'assigned.py:8 [http-client]',
         'filled_in.py:9 [http-client]',
     ]
@@ -3994,7 +4000,7 @@ def test_every_catalog_node_is_clean(node):
 
 
 # =============================================================================
-# outbound-client: warns, never counted, until every node takes ai.common.utils.outbound
+# outbound-client: a finding, counted in the run's exit, outside the named exceptions
 # =============================================================================
 
 _OWN_CLIENT_SETTINGS = """
@@ -4017,29 +4023,30 @@ class IGlobal:
 """
 
 
-def test_a_clients_own_environment_and_roots_warn_and_are_not_counted(tmp_path):
+def test_a_clients_own_environment_and_roots_are_findings(tmp_path):
     node = write_node(tmp_path, {'IGlobal.py': _OWN_CLIENT_SETTINGS})
     warnings = []
-    # Not among the findings a caller counts
-    assert 'outbound-client' not in rules(node)
-    LINT.lint_node(node, warnings)
-    assert sorted((f.rule, f.line, f.message.split(' in node code')[0]) for f in warnings) == [
+    found = LINT.lint_node(node, warnings)
+    # Among the findings a caller counts, and none left among the warnings
+    assert warnings == []
+    assert sorted((f.rule, f.line, f.message.split(' in node code')[0]) for f in found) == [
         ('outbound-client', 13, 'certifi.where()'),
         ('outbound-client', 13, 'ssl.create_default_context()'),
         ('outbound-client', 13, 'trust_env='),
         ('outbound-client', 13, 'verify='),
     ]
-    assert all('ai.common.utils.outbound' in f.message for f in warnings)
+    assert all('ai.common.utils.outbound' in f.message for f in found)
 
 
-def test_a_run_with_only_warnings_passes_and_says_them(tmp_path, monkeypatch, capsys):
+def test_a_run_with_an_outbound_client_finding_fails(tmp_path, monkeypatch, capsys):
     node = write_node(tmp_path, {'IGlobal.py': _OWN_CLIENT_SETTINGS})
     monkeypatch.setattr(LINT.sys, 'argv', ['lint-node-code.py', str(node)])
     with pytest.raises(SystemExit) as ended:
         LINT.main()
     out = capsys.readouterr().out
-    assert ended.value.code == 0
-    assert out.count('warning: ') == 4 and '0 finding(s), 4 warning(s)' in out
+    assert ended.value.code == 1
+    assert 'warning: ' not in out and out.count('[outbound-client]') == 4
+    assert '4 finding(s), 0 warning(s)' in out
 
 
 _HELPER_OWN_KEYWORDS = """
@@ -4068,14 +4075,12 @@ class IGlobal:
 """
 
 
-def test_the_outbound_helpers_own_keywords_and_a_verify_they_built_do_not_warn(tmp_path):
+def test_the_outbound_helpers_own_keywords_and_a_verify_they_built_are_not_findings(tmp_path):
     node = write_node(tmp_path, {'IGlobal.py': _HELPER_OWN_KEYWORDS})
-    warnings = []
-    LINT.lint_node(node, warnings)
-    assert [f for f in warnings if f.rule == 'outbound-client'] == []
+    assert [f for f in LINT.lint_node(node) if f.rule == 'outbound-client'] == []
 
 
-def test_a_verify_from_a_nodes_own_function_named_like_the_helper_still_warns(tmp_path):
+def test_a_verify_from_a_nodes_own_function_named_like_the_helper_is_still_a_finding(tmp_path):
     # Only ai.common.utils.outbound's ssl_context carries the operator's roots; a local one of that name does not
     source = _HELPER_OWN_KEYWORDS.replace(
         'from ai.common.utils.outbound import httpx_kwargs, ssl_context\n',
@@ -4087,13 +4092,11 @@ def test_a_verify_from_a_nodes_own_function_named_like_the_helper_still_warns(tm
 """,
     )
     node = write_node(tmp_path, {'IGlobal.py': source})
-    warnings = []
-    LINT.lint_node(node, warnings)
-    messages = [f.message.split(' in node code')[0] for f in warnings if f.rule == 'outbound-client']
+    messages = [f.message.split(' in node code')[0] for f in LINT.lint_node(node) if f.rule == 'outbound-client']
     assert 'verify=' in messages and 'ssl.SSLContext()' in messages
 
 
-def test_a_verify_name_bound_from_anything_but_the_helper_still_warns(tmp_path):
+def test_a_verify_name_bound_from_anything_but_the_helper_is_still_a_finding(tmp_path):
     source = _HELPER_OWN_KEYWORDS.replace(
         '        trust = ssl_context(extra_pem=self.ca)\n',
         """        trust = ssl_context(extra_pem=self.ca)
@@ -4102,23 +4105,21 @@ def test_a_verify_name_bound_from_anything_but_the_helper_still_warns(tmp_path):
 """,
     )
     node = write_node(tmp_path, {'IGlobal.py': source})
-    warnings = []
-    LINT.lint_node(node, warnings)
-    assert [f.message.split(' in node code')[0] for f in warnings if f.rule == 'outbound-client'] == ['verify=']
+    assert [f.message.split(' in node code')[0] for f in LINT.lint_node(node) if f.rule == 'outbound-client'] == [
+        'verify='
+    ]
 
 
-def outbound_warnings(tmp_path, source):
-    """The outbound-client warnings for one IGlobal.py, as the text before ' in node code', with their lines."""
+def outbound_findings(tmp_path, source):
+    """The outbound-client findings for one IGlobal.py, as the text before ' in node code', with their lines."""
     node = write_node(tmp_path, {'IGlobal.py': source})
-    warnings = []
-    LINT.lint_node(node, warnings)
-    return [(f.message.split(' in node code')[0], f.line) for f in warnings if f.rule == 'outbound-client']
+    return [(f.message.split(' in node code')[0], f.line) for f in LINT.lint_node(node) if f.rule == 'outbound-client']
 
 
-def test_a_helpers_verify_false_still_warns(tmp_path):
+def test_a_helpers_verify_false_is_still_a_finding(tmp_path):
     # httpx_kwargs(verify=False) turns certificate checking off: the one helper keyword that is not the operator's trust
     source = _HELPER_OWN_KEYWORDS.replace('httpx_kwargs(verify=True)', 'httpx_kwargs(verify=False)')
-    found = outbound_warnings(tmp_path, source)
+    found = outbound_findings(tmp_path, source)
     line = source.splitlines().index(next(x for x in source.splitlines() if 'verify=False' in x)) + 1
     assert found == [('verify=', line)]
 
@@ -4134,14 +4135,14 @@ def build(trust):
 """
     )
     source = source.replace('import httpx\n', 'import httpx\n\nfrom ai.common.utils.outbound import httpx_kwargs\n', 1)
-    found = outbound_warnings(tmp_path, source)
+    found = outbound_findings(tmp_path, source)
     line = (
         source.splitlines().index('    return httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies())') + 1
     )
     assert found == [('verify=', line)]
 
 
-def test_a_verify_name_bound_a_second_way_in_the_same_function_still_warns(tmp_path):
+def test_a_verify_name_bound_a_second_way_in_the_same_function_is_still_a_finding(tmp_path):
     # Every binding in the function counts: a for target, a with target and a walrus each bind the name too
     seconds = (
         'for trust in self.choices:\n            pass',
@@ -4155,7 +4156,7 @@ def test_a_verify_name_bound_a_second_way_in_the_same_function_still_warns(tmp_p
         )
         case = tmp_path / f'case{index}'
         case.mkdir()
-        assert [m for m, _ in outbound_warnings(case, source)] == ['verify='], second
+        assert [m for m, _ in outbound_findings(case, source)] == ['verify='], second
 
 
 _MODULE_HELPERS = """
@@ -4166,16 +4167,16 @@ from ai.common.utils.outbound import httpx_kwargs, ssl_context, with_operator_ro
 """
 
 
-def warned_lines(tmp_path, body):
-    """The outbound-client warnings' lines for _MODULE_HELPERS plus ``body``, and the line of each marked ``# here``."""
+def found_lines(tmp_path, body):
+    """The outbound-client findings' lines for _MODULE_HELPERS plus ``body``, and the line of each marked ``# here``."""
     source = _MODULE_HELPERS + body
     marked = [number for number, text in enumerate(source.splitlines(), 1) if '# here' in text]
-    return [line for _, line in outbound_warnings(tmp_path, source)], marked
+    return [line for _, line in outbound_findings(tmp_path, source)], marked
 
 
 def test_a_parameter_named_like_a_helper_is_not_the_helper(tmp_path):
     # The import is shadowed in build: ssl_context there is whatever the caller passed, False included
-    found, marked = warned_lines(
+    found, marked = found_lines(
         tmp_path,
         """
 
@@ -4188,7 +4189,7 @@ def build(ssl_context):
 
 def test_a_default_reads_the_name_in_the_scope_that_runs_it(tmp_path):
     # The default runs at definition time, against the module's trust (False), not build's own
-    found, marked = warned_lines(
+    found, marked = found_lines(
         tmp_path,
         """
 trust = False
@@ -4204,7 +4205,7 @@ def build(client=httpx.Client(**httpx_kwargs(), verify=trust, cookies=no_cookies
 
 def test_a_nested_definitions_header_binds_in_the_enclosing_scope(tmp_path):
     # The walrus in marker's default runs in build and rebinds trust there to False
-    found, marked = warned_lines(
+    found, marked = found_lines(
         tmp_path,
         """
 
@@ -4221,7 +4222,7 @@ def build():
 
 
 def test_a_deep_expression_beside_the_client_is_read_without_running_out_of_stack(tmp_path):
-    # A long sum in the same function is walked without one stack frame per level: the warning, no unreadable finding
+    # A long sum in the same function is walked without one stack frame per level: the finding, no unreadable one
     total = ' + '.join(['1'] * 1200)
     source = (
         _MODULE_HELPERS
@@ -4233,15 +4234,14 @@ def build(trust):
 """
     )
     node = write_node(tmp_path, {'IGlobal.py': source})
-    warnings = []
-    findings = LINT.lint_node(node, warnings)
+    findings = LINT.lint_node(node)
     assert [f.rule for f in findings if f.rule == 'unreadable'] == []
-    assert [f.message.split(' in node code')[0] for f in warnings if f.rule == 'outbound-client'] == ['verify=']
+    assert [f.message.split(' in node code')[0] for f in findings if f.rule == 'outbound-client'] == ['verify=']
 
 
-def test_false_given_through_a_helper_still_warns(tmp_path):
+def test_false_given_through_a_helper_is_still_a_finding(tmp_path):
     # with_operator_roots(False) answers False: certificate checking off, directly or through a name
-    found, marked = warned_lines(
+    found, marked = found_lines(
         tmp_path,
         """
 
@@ -4269,12 +4269,10 @@ def named_node(tmp_path, name, sources):
 
 
 def outbound_found(node):
-    """The outbound-client warnings for one node, as (file, line, text before ' in node code')."""
-    warnings = []
-    LINT.lint_node(node, warnings)
+    """The outbound-client findings for one node, as (file, line, text before ' in node code')."""
     return [
         (f.path.split('/')[-1], f.line, f.message.split(' in node code')[0])
-        for f in warnings
+        for f in LINT.lint_node(node)
         if f.rule == 'outbound-client'
     ]
 
@@ -4364,7 +4362,7 @@ def _ca_certs(roots=certifi.where()):
 
 
 def test_the_google_exception_holds_where_the_call_runs_not_where_it_is_written(tmp_path):
-    # A default of _ca_certs runs at module scope: it warns. A default of a function nested in _ca_certs runs in
+    # A default of _ca_certs runs at module scope: it is a finding. A default of a function nested in _ca_certs runs in
     # _ca_certs's body, as does the return: both are excepted
     found = outbound_found(named_node(tmp_path, 'tool_google_workspace', {'google_client.py': _GOOGLE_HEADERS}))
     assert found == [('google_client.py', 5, 'certifi.where()')]
@@ -4391,7 +4389,7 @@ def test_n8ns_own_verify_tls_setting_is_a_named_exception_in_its_two_request_cal
     # In tool_n8n/n8n_client.py, call's request and preflight's get carry the node's Verify TLS setting
     found = outbound_found(named_node(tmp_path / 'a', 'tool_n8n', {'n8n_client.py': _N8N}))
     assert found == [('n8n_client.py', 14, 'verify=')]
-    # Another file of the node, or another node, still warns on all three
+    # Another file of the node, or another node, still finds all three
     other_file = outbound_found(named_node(tmp_path / 'b', 'tool_n8n', {'IInstance.py': _N8N}))
     assert [line for _, line, _ in other_file] == [6, 10, 14]
     other_node = outbound_found(named_node(tmp_path / 'c', 'tool_zapier', {'n8n_client.py': _N8N}))
@@ -4437,7 +4435,7 @@ def test_weaviates_additional_config_trust_env_is_a_named_exception_in_that_func
 
 
 def test_a_client_given_the_outbound_helpers_settings_reads_no_environment(tmp_path):
-    """httpx_kwargs() always carries trust_env=False: a client built with it passes http-client and warns of nothing."""
+    """httpx_kwargs() always carries trust_env=False: a client built with it passes http-client and outbound-client."""
     source = """
 import httpx
 
@@ -4500,7 +4498,7 @@ class IGlobal:
     assert rules(node) == ['http-client']
 
 
-def test_a_clients_verify_or_trust_env_set_as_an_attribute_warns(tmp_path):
+def test_a_clients_verify_or_trust_env_set_as_an_attribute_is_a_finding(tmp_path):
     source = """
 import requests
 
@@ -4515,9 +4513,9 @@ class IGlobal:
         self.session.close()
 """
     node = write_node(tmp_path, {'IGlobal.py': source})
-    warnings = []
-    LINT.lint_node(node, warnings)
-    assert sorted((f.rule, f.message.split(' in node code')[0]) for f in warnings) == [
+    # The session built directly is also an http-client finding, which its own tests pin
+    found = [f for f in LINT.lint_node(node) if f.rule == 'outbound-client']
+    assert sorted((f.rule, f.message.split(' in node code')[0]) for f in found) == [
         ('outbound-client', '.trust_env ='),
         ('outbound-client', '.verify ='),
     ]

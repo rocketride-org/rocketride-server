@@ -747,6 +747,90 @@ standalone catalog nodes.
    (`model-load`), and an import of another node's code (`other-node-import`):
    code two nodes share lives in `nodes.core` or `ai.common`.
 
+   **A client a node builds takes its proxy and trust from
+   `ai.common.utils.outbound`.** An operator can name an outbound proxy
+   (`RR_OUTBOUND_PROXY`) and a CA bundle trusted beside the usual roots
+   (`RR_OUTBOUND_CA_FILE`), and every client a node builds for itself must
+   honour both. The helpers return what each kind of client takes:
+
+   - **httpx:** `httpx.Client(**httpx_kwargs(), ...)`. Pass `system_store=True`
+     to add the system's store, and `extra_pem=` for a CA the node's own
+     settings name.
+   - **requests:** a session from `no_cookie_session()` (in `ai.common.utils`),
+     which reads nothing from the environment and already carries the
+     operator's proxy and CA, so set nothing on it. For a session another
+     library built (google-auth's `AuthorizedSession`), use
+     `outbound_session(session)`. For a single call, use `**requests_kwargs()`.
+   - **aiohttp:** `**aiohttp_kwargs()` on each request.
+   - **An `ssl.SSLContext`:** `ssl_context(system_store=..., extra_pem=...)`.
+   - **Roots as PEM text** (gRPC's `ssl_channel_credentials`, a driver's CA
+     file): `roots_pem()`.
+   - **A `verify` value a library takes as it is:** `with_operator_roots(verify)`.
+
+   Unset, every helper gives what a node passed before the setting existed.
+
+   The node lint refuses (`outbound-client`) any client setting written by
+   hand, outside the helpers:
+   - a `trust_env` or `verify` keyword, dict key (`{'verify': ...}`) or
+     subscript (`kw['verify'] = ...`);
+   - another library's keyword for the same switch when it turns checking
+     off: aiohttp's `ssl=False`, and `verify_certs`, `cert_reqs` or
+     `verify_ssl` unless given a literal that keeps it on (`True`,
+     `'CERT_REQUIRED'`);
+   - `.trust_env =` or `.verify =`, and a context's own switches:
+     `.verify_mode =` and `.check_hostname =`;
+   - a call to `certifi.where`, `ssl.create_default_context`, `ssl.SSLContext`
+     or `ssl._create_unverified_context`, under any import spelling
+     (`import ssl as s`, `from certifi import where`), and a star import from
+     `ssl` or `certifi`.
+
+   A `verify=` given a helper's answer is not refused (directly, or through a
+   name its function binds only from one). A literal `False` always is.
+
+   The rule reads what is written, so it cannot see a client that is given
+   nothing at all and whose library then ignores the operator's setting. A
+   clean lint run means no node writes its own trust or environment. It does
+   not mean every client takes the operator's proxy. One such omission it
+   does check: an `aiohttp.ClientSession` whose requests do not spread
+   `**aiohttp_kwargs()` (or a name the file binds from it) is refused, unless
+   it was built with them. A session bound to a variable is judged by every
+   request the file makes on it. A session built in one file and used in
+   another is not followed, so keep a session and its requests together.
+
+   **Named exceptions.** Some sites are not a client's own trust or
+   environment, and for those the rule has a named exception:
+   - a library keyword that only shares the name: python-arango's
+     `db(..., verify=)` pings and authenticates;
+   - a node's own documented Verify TLS setting, handed to `requests`.
+
+   To add one:
+   1. Add an `OutboundException` to `OUTBOUND_EXCEPTIONS` in
+      `scripts/lint-node-code.py`. It names:
+      - the node folder, the file, and the function the site sits in;
+      - what the site is on, by dotted name: the call (`http.request`), the
+        object an attribute is set on (`context`), or the dict a key is
+        written in (`kwargs`);
+      - the keyword, attribute or key (or none, for a call itself);
+      - where the reason is about the value, the one parameter of that
+        function the value must be (`value='verify_tls'`). A literal, a
+        constant or another name is then still refused, and so is the
+        parameter once the function binds it again or defaults it to
+        `False`;
+      - a reason a reader can check against the site.
+   2. Make it as narrow as its reason: name the file, the function and the
+      receiver whenever the reason is about one call.
+   3. Add a test in `tests/test_lint_node_code.py` that the exception holds at
+      that site, and that the same code in another file, function or node, or
+      with another value, is still refused.
+
+   A reviewer accepts an exception only when one of these holds:
+   - the site is not a client's trust or environment at all;
+   - it carries a setting the node documents (its README and its
+     `services.json` field) that is on by default and turned off only by the
+     user;
+   - it carries a connection's own documented TLS mode with a standard
+     meaning (libpq's `sslmode`), which the user chooses.
+
    The node test framework's two-replica harness (`nodes/test/framework/replicas.py`)
    runs a node's calls alternately on two independent replicas sharing only the
    server's state and files, and checks the answers match a single replica's.

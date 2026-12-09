@@ -117,9 +117,10 @@ directory and never imports it. One check per rule of the contract:
                    cannot see an omission: a client given none of these,
                    whose library then ignores the operator's setting, passes.
                    One omission it checks, per file: an aiohttp session whose
-                   requests never spread ``aiohttp_kwargs``. WARNS only
-                   (printed as ``warning:``, not counted in the exit) until
-                   every node takes them from there.
+                   requests never spread ``aiohttp_kwargs``. A site that is
+                   not a client's own trust or environment is a named
+                   exception in ``OUTBOUND_EXCEPTIONS``, as narrow as its
+                   reason.
 
 The checks are best-effort static analysis: they refuse the patterns, they do
 not prove their absence. The runtime half is the two-replica test (plan 4.3).
@@ -476,7 +477,7 @@ class OutboundException(NamedTuple):
 
 
 #: The outbound-client rule's named exceptions. Each is as narrow as its reason: one node, the calls the reason is
-#: about, and where it says so, one file and one function. The same code anywhere else still warns.
+#: about, and where it says so, one file and one function. The same code anywhere else is still a finding.
 OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
     OutboundException(
         node='graph_arango',
@@ -571,8 +572,9 @@ OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
     ),
 )
 
-#: Rules whose findings are printed and not yet counted: a run with only these exits 0.
-WARN_RULES = frozenset({'outbound-client'})
+#: Rules whose findings are printed and not yet counted: a run with only these exits 0. A new rule starts here
+#: while the nodes it finds are converted, and leaves once none is left outside its named exceptions.
+WARN_RULES: frozenset = frozenset()
 
 
 # =============================================================================
@@ -2416,7 +2418,7 @@ class FileLint:
         return sorted(self.findings, key=lambda f: (f.line, f.rule))
 
     # -------------------------------------------------------------------------
-    # outbound-client (warns until every node takes ai.common.utils.outbound)
+    # outbound-client (a client's settings come from ai.common.utils.outbound)
     # -------------------------------------------------------------------------
 
     def scope_of(self, node: ast.AST, parents: Dict[ast.AST, ast.AST]) -> ast.AST:
