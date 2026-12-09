@@ -55,6 +55,8 @@ This file is red until ``refuse_underflowing_literals`` exists. That is the poin
 import json
 import time
 
+import json5
+
 import pytest
 
 from rocketride._json_numbers import parse_finite_float, refuse_underflowing_literals
@@ -63,6 +65,11 @@ from rocketride._json_numbers import parse_finite_float, refuse_underflowing_lit
 #: directly in a case below is one more thing that can be eaten between here and the file on disk,
 #: and this probe was wrong that way once already.
 B = chr(92)
+#: The two Unicode separators that end a `//` comment for json5, which is the half of the terminator
+#: set a reader does not think of. U+0085, a form feed and a vertical tab are deliberately NOT here:
+#: json5 refuses a file carrying one of those after a `//` comment, so none can reach the scan.
+LS = chr(0x2028)
+PS = chr(0x2029)
 Q = chr(34)
 S = chr(39)
 
@@ -251,6 +258,16 @@ INSIDE_A_COMMENT = [
     ('an unbalanced double quote in a block comment', '{/* it' + S + 's ' + Q + ' 1e-400 */ ' + Q + 'a' + Q + ': 1}'),
     ('a star-slash inside a line comment', '{' + chr(10) + '// */ 1e-400' + chr(10) + Q + 'a' + Q + ': 1}'),
     ('a double-slash inside a block comment', '{/* // 1e-400 */ ' + Q + 'a' + Q + ': 1}'),
+    # A legitimate zero after each Unicode separator: the comment ends there, so the value IS read,
+    # and these are the controls that stop the two cases below passing by refusing everything.
+    (
+        'a legitimate zero after a U+2028 line separator',
+        '{' + Q + 'components' + Q + ': [], // note' + LS + Q + 'z' + Q + ': 0e-9999}',
+    ),
+    (
+        'a legitimate zero after a U+2029 paragraph separator',
+        '{' + Q + 'components' + Q + ': [], // note' + PS + Q + 'z' + Q + ': 0.0}',
+    ),
     (
         'a second block comment opener inside one, since comments do not nest',
         '{/* a /* 1e-400 */ ' + Q + 'x' + Q + ': 1}',
@@ -262,6 +279,52 @@ INSIDE_A_COMMENT = [
 def test_a_number_inside_a_comment_is_not_a_literal(label, text):
     """A comment is not part of the document, so a number in one is not a value."""
     refuse_underflowing_literals(text)
+
+
+#: A `//` comment ends at U+2028 and U+2029 as well as CR and LF, so what follows one of those is
+#: document text and json5 reads it. Found in review; the scan ran to the next newline instead and
+#: stepped over a literal the reader had accepted, which is the worst shape a miss can take -- a
+#: clean report on a file that loads a silent zero.
+AFTER_A_UNICODE_SEPARATOR = [
+    ('U+2028 LINE SEPARATOR', LS),
+    ('U+2029 PARAGRAPH SEPARATOR', PS),
+]
+
+
+@pytest.mark.parametrize(
+    ('label', 'separator'), AFTER_A_UNICODE_SEPARATOR, ids=[s[0][:24] for s in AFTER_A_UNICODE_SEPARATOR]
+)
+def test_a_line_comment_ends_at_a_unicode_separator_so_what_follows_is_read(label, separator):
+    """Measured against json5 before it was fixed: it reads `tiny` as `0.0` in both documents.
+
+    The pair of legitimate zeros in the comment table above are the controls: the comment ends at the
+    separator there too, and those values must still be accepted.
+    """
+    text = '{' + Q + 'components' + Q + ': [], // note' + separator + Q + 'tiny' + Q + ': 1e-400}'
+
+    with pytest.raises(ValueError, match='underflow'):
+        refuse_underflowing_literals(text)
+
+
+def test_the_terminator_set_is_exactly_the_four_json5_honours():
+    """The other three characters a "line boundary" notion would include, and why they are excluded.
+
+    `str.splitlines()` splits on seven characters; json5 ends a `//` comment at four. For U+0085, a
+    form feed and a vertical tab json5 **refuses the file outright**, so none can reach the scan, and
+    treating one as a terminator would end the comment early and read the words inside it as
+    document text. This case pins the set so that widening it is a deliberate act.
+    """
+    from rocketride._json_numbers import _LINE_ENDS
+
+    assert _LINE_ENDS == chr(10) + chr(13) + LS + PS, repr(_LINE_ENDS)
+
+    for excluded in (chr(0x85), chr(12), chr(11)):
+        assert excluded not in _LINE_ENDS, repr(excluded)
+        # And the reason: a comment holding one of these, with a would-be literal after it, is a
+        # file json5 does not accept at all -- so the scan is never asked about it.
+        text = '{' + Q + 'a' + Q + ': [], // note' + excluded + Q + 'tiny' + Q + ': 1e-400}'
+        with pytest.raises(ValueError):
+            json5.loads(text)
 
 
 # ---------------------------------------------------------------------------

@@ -76,6 +76,23 @@ _NAME_CHARS = '_$'
 
 _HEX_DIGITS = _DIGITS + 'abcdefABCDEF'
 
+#: What ends a ``//`` comment for json5 -- four characters, no more and no fewer, each decided by
+#: asking the library rather than by a notion of "a line boundary":
+#:
+#: * ``\n`` and ``\r`` end one, as they would anywhere;
+#: * **U+2028 and U+2029 also end one.** This is the half that is easy to miss, and missing it is
+#:   not cosmetic: with ``{"a": [], // note "tiny": 1e-400}`` json5 reads ``tiny`` as ``0.0``,
+#:   so a scan that ran to the next ``\n`` would step over a literal the reader had accepted and
+#:   report the file as clean.
+#: * U+0085 NEXT LINE, a form feed and a vertical tab are **not** in the set, and must not be:
+#:   measured, json5 *refuses* a file with any of them after a ``//`` comment, so none can reach
+#:   this scan, and treating one as a terminator would end the comment early and read the words
+#:   inside it as document text.
+#:
+#: Which is why this is not ``str.splitlines()`` logic: that splits on all seven, so it is both
+#: right about two of these and wrong about three.
+_LINE_ENDS = '\n\r  '
+
 
 def parse_finite_float(literal: str) -> float:
     """
@@ -283,7 +300,7 @@ def refuse_underflowing_literals(text: str) -> None:
             following = text[index + 1]
             if following == '/':
                 index += 2
-                while index < length and text[index] not in '\n\r':
+                while index < length and text[index] not in _LINE_ENDS:
                     index += 1
                 continue
             if following == '*':
