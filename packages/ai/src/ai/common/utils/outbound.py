@@ -593,8 +593,10 @@ class _OperatorProxyHandler(urllib.request.ProxyHandler):
         proxy_type, user, password, hostport = urllib.request._parse_proxy(proxy)
         if proxy_type is None:
             proxy_type = orig_type
-        if user and password:
-            creds = base64.b64encode(f'{unquote(user)}:{unquote(password)}'.encode()).decode('ascii')
+        # A user name sends the login, its password empty when the setting gives none (``ops:@``, ``ops@``), as
+        # requests and httpx send it through the same proxy; urllib's own handler would drop it
+        if user:
+            creds = base64.b64encode(f'{unquote(user)}:{unquote(password or "")}'.encode()).decode('ascii')
             req.add_header('Proxy-authorization', 'Basic ' + creds)
         req.set_proxy(unquote(hostport), proxy_type)
         if orig_type == proxy_type or orig_type == 'https':
