@@ -29,9 +29,16 @@ operator's setting through :func:`httpx_kwargs`, :func:`requests_kwargs` or
 node passed before this setting existed (``trust_env=False`` and nothing
 more), so an install that names neither variable behaves as it always has.
 
+A connection's own server is reached through :func:`connection_context` and
+its client shapes: the same base, the operator's certificates, and the
+connection's own CA, pinned to it where the type pins.
+
+The C++ connectors take the operator's CA, but not the proxy, through the
+engine's egress code: Azure Blob and the S3-compatible store on Linux, and
+Azure Blob on Windows, where its bundle stands in place of the Windows store.
 Not covered yet: the server's own outbound calls (OAuth token exchange, the
-database provisioner, model downloads), the C++ nodes (azure, objstore), and
-SDKs that build a transport with no proxy hook.
+database provisioner, model downloads), the S3-compatible store on Windows,
+the SharePoint connector, and SDKs that build a transport with no proxy hook.
 """
 
 import atexit
@@ -60,6 +67,10 @@ __all__ = [
     'with_operator_roots',
     'ssl_context',
     'urllib_opener',
+    'connection_context',
+    'connection_httpx_kwargs',
+    'connection_aiohttp_kwargs',
+    'connection_roots_pem',
 ]
 
 #: The server's variable naming the operator's outbound proxy.
@@ -459,6 +470,143 @@ def roots_pem(*, extra_pem: str = '', public: bool = True) -> str:
     if extra_pem.strip():
         parts.append(extra_pem.strip())
     return '\n'.join(parts) + '\n'
+
+
+# =============================================================================
+# A connection's trust: one way for every client a connection builds
+# =============================================================================
+#
+# A connection may carry the authority its own server's certificate chains to (``caCertificate``,
+# ``sslrootcert``). Every client a node builds for a connection takes its trust from these, so each starts
+# from one base, adds the operator's certificates (RR_OUTBOUND_CA_FILE) and the connection's own, and pins
+# to the connection's own where that type pins:
+#
+#   - ``base``: where trust starts: ``'system'``, the machine's store, or ``'certifi'``, certifi's bundle.
+#   - ``pinned``: when the connection gives its own authority, trust it and the operator's certificates
+#     only, not the public list; when it gives none, ``pinned`` changes nothing and the base applies.
+#
+# A type keeps its base and its pinning here exactly as it built them by hand before; which types pin is a
+# product decision made per type, one argument at each call.
+
+
+def connection_context(ca_pem: str = '', *, base: str = 'system', pinned: bool = False) -> ssl.SSLContext:
+    """
+    A TLS context for a connection's server: the base, the operator's certificates and the connection's own CA.
+
+    Args:
+        ca_pem: The connection's own CA certificates (PEM text); '' for none.
+        base: ``'system'`` (the machine's store) or ``'certifi'`` (certifi's bundle).
+        pinned: Trust only the connection's CA and the operator's certificates when the connection gives one.
+
+    Returns:
+        The context.
+
+    Raises:
+        ValueError: An unknown base.
+    """
+    if base not in ('system', 'certifi'):
+        raise ValueError(f'a connection trust base is system or certifi, not {base!r}')
+    if pinned and ca_pem.strip():
+        # The connection's authority and the operator's, nothing else: no public root is loaded
+        return ssl.create_default_context(cadata=roots_pem(extra_pem=ca_pem, public=False))
+    return ssl_context(system_store=base == 'system', extra_pem=ca_pem)
+
+
+def connection_httpx_kwargs(
+    ca_pem: str = '',
+    *,
+    base: str = 'system',
+    pinned: bool = False,
+    verify: Optional[bool] = None,
+    proxy_type: Any = None,
+) -> Dict[str, Any]:
+    """
+    :func:`httpx_kwargs` for a connection's server, its trust built as :func:`connection_context` builds it.
+
+    Args:
+        ca_pem: As :func:`connection_context`.
+        base: As :func:`connection_context`.
+        pinned: As :func:`connection_context`.
+        verify: As :func:`httpx_kwargs`: False turns checking off (the connection's own switch), True a client
+            that always passed it.
+        proxy_type: As :func:`httpx_kwargs`.
+
+    Returns:
+        ``trust_env``, and ``proxy`` and ``verify`` when they are set.
+    """
+    kwargs = httpx_kwargs(system_store=base == 'system', extra_pem=ca_pem, verify=verify, proxy_type=proxy_type)
+    if pinned and ca_pem.strip() and kwargs.get('verify') is not False:
+        kwargs['verify'] = connection_context(ca_pem, base=base, pinned=True)
+    return kwargs
+
+
+def connection_aiohttp_kwargs(ca_pem: str = '', *, base: str = 'system', pinned: bool = False) -> Dict[str, Any]:
+    """
+    :func:`aiohttp_kwargs` for a connection's server, its ``ssl`` built as :func:`connection_context` builds it.
+
+    Args:
+        ca_pem: As :func:`connection_context`.
+        base: As :func:`connection_context`.
+        pinned: As :func:`connection_context`.
+
+    Returns:
+        ``ssl``, and ``proxy`` when the operator names one.
+    """
+    kwargs = aiohttp_kwargs(system_store=base == 'system', extra_pem=ca_pem)
+    kwargs['ssl'] = connection_context(ca_pem, base=base, pinned=pinned)
+    return kwargs
+
+
+def connection_roots_pem(ca_pem: str = '', *, base: str = 'certifi', pinned: bool = False) -> str:
+    """
+    The PEM text a file-only client trusts (libpq's ``sslrootcert``, gRPC's root certificates): the base's
+    roots, the operator's certificates and the connection's own CA, or, pinned with a CA given, the
+    connection's CA and the operator's alone.
+
+    Such a client trusts what the file holds INSTEAD of its own roots, so the base is in the text: certifi's
+    bundle, or the machine's store as PEM (read from OpenSSL's default file, or on Windows from the ROOT
+    store). The caller writes the text to a file of its own, as it removes it later.
+
+    Args:
+        ca_pem: As :func:`connection_context`.
+        base: As :func:`connection_context`.
+        pinned: As :func:`connection_context`.
+
+    Returns:
+        The text, each part from a line of its own.
+
+    Raises:
+        ValueError: An unknown base.
+    """
+    if base not in ('system', 'certifi'):
+        raise ValueError(f'a connection trust base is system or certifi, not {base!r}')
+    if pinned and ca_pem.strip():
+        return roots_pem(extra_pem=ca_pem, public=False)
+    if base == 'certifi':
+        return roots_pem(extra_pem=ca_pem)
+    own = roots_pem(extra_pem=ca_pem, public=False).strip()
+    return '\n'.join(part for part in (_system_roots_pem().strip(), own) if part) + '\n'
+
+
+@functools.lru_cache(maxsize=1)
+def _system_roots_pem() -> str:
+    """
+    The machine's trusted roots as PEM text, read once per process: OpenSSL's default file, or on Windows the
+    ROOT store (which is not a file). Empty when neither can be read.
+    """
+    if os.name == 'nt':
+        pems = [
+            ssl.DER_cert_to_PEM_cert(der)
+            for der, encoding, trust in ssl.enum_certificates('ROOT')  # type: ignore[attr-defined]
+            if encoding == 'x509_asn' and (trust is True or '1.3.6.1.5.5.7.3.1' in trust)
+        ]
+        return ''.join(pems)
+    paths = ssl.get_default_verify_paths()
+    for candidate in (paths.cafile, paths.openssl_cafile):
+        if candidate and os.path.isfile(candidate):
+            with open(candidate, 'r', encoding='ascii', errors='replace') as f:
+                return f.read()
+    return ''
 
 
 def _bundle_path() -> str:

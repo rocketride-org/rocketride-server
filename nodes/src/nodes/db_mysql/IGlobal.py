@@ -145,9 +145,9 @@ class IGlobal(DatabaseGlobalBase):
         """
         # Step 1: the system's trusted roots, as PyMySQL's own context has them, with the server's outbound CA
         # and the connection's root certificate beside them (deferred: an engine-path import)
-        from ai.common.utils.outbound import ssl_context
+        from ai.common.utils.outbound import connection_context
 
-        context = ssl_context(system_store=True, extra_pem=str(fields.get('sslrootcert') or ''))
+        context = connection_context(str(fields.get('sslrootcert') or ''), base='system')
         # MySQL's self-generated certificates fail Python 3.13's strict X.509 check; PyMySQL turns it off too
         context.verify_flags &= ~ssl.VERIFY_X509_STRICT
 
