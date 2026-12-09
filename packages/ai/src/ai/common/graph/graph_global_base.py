@@ -25,21 +25,35 @@
 
 """Abstract IGlobal layer shared by every graph database node.
 
-Graph engines differ in transport (Bolt, Redis protocol, HTTP) and in whether
-they can refuse writes server-side, but they share a lifecycle: open a driver,
-prove the connection works, reflect the schema, and hand a small query surface
-to the IInstance layer. That lifecycle lives here; the transport lives in the
+Graph engines differ in transport (Bolt, Redis protocol, HTTP, a door) and in
+whether they can refuse writes server-side, but they share a small query
+surface: run a read, run a raw statement, EXPLAIN a statement, reflect the
+schema. The query hooks below are that surface; the transport lives in the
 driver.
 
-The IGlobal keeps what is expensive and the same for every call of the control:
-the driver and the reflected schema (a cache). Everything a caller may set per
-call (the description, the gates, the row caps, the retry budget) is a
-parameter: the instance reads it from ``self.settings`` and hands that view to
-the query hooks below, so one control serves calls with different values
-without rebuilding anything (plan 4.1 rule 4).
+A node that supplies a session takes it on every hook that reaches the
+database: what the statement runs on, supplied per call by the instance
+(``GraphInstanceBase._graph_session``). A node whose IGlobal holds a
+connection hands its driver as the session (``driver_session``). A node served
+by a door (``rocketride_graph``, plan R7 §7.6) holds no connection on its
+IGlobal: its instance hands ``self.graph`` for the configured scope, which
+belongs to that binding and is never shared. A node that supplies no session
+(it overrides neither ``driver_session`` nor ``_graph_session``, as
+``graph_neo4j`` and ``graph_falkordb`` do not) keeps its driver on its IGlobal
+and its hooks take no ``session``: the base calls them without one
+(``uses_driver_session``, ``GraphInstanceBase._session_args``).
 
-A concrete node implements the abstract hooks below and nothing else. See
-``nodes/src/nodes/graph_falkordb/IGlobal.py`` for a worked example.
+The IGlobal keeps only what is the same for every call of the control: a
+driver's connection and its reflected schema (a cache), or, for a door node,
+its configuration alone. Everything a caller may set per call (the
+description, the gates, the row caps, the retry budget) is a parameter: the
+instance reads it from ``self.settings`` and hands that view to the query
+hooks below, so one control serves calls with different values without
+rebuilding anything (plan 4.1 rule 4).
+
+A driver node implements the driver lifecycle hooks and the query hooks. See
+``nodes/src/nodes/graph_falkordb/IGlobal.py`` for a worked example, and
+``nodes/src/nodes/rocketride_graph/IGlobal.py`` for a door node.
 """
 
 from __future__ import annotations
@@ -55,6 +69,9 @@ from ai.common.utils import config_int, parse_bool
 
 DEFAULT_MAX_EXECUTE_ROWS = 25000
 DEFAULT_MAX_VALIDATION_ATTEMPTS = 5
+# The highest schema maximum of a graph node's max_attempts (rocketride_graph and graph_neo4j: 20, as on develop;
+# graph_falkordb: 10). The resolver holds each node to its own maximum; this clamp never lowers a value it accepted.
+MAX_VALIDATION_ATTEMPTS = 20
 
 
 # =============================================================================
@@ -81,9 +98,11 @@ def max_validation_attempts(settings: Mapping) -> int:
         settings: The call's settings (``IInstance.settings``).
 
     Returns:
-        int: Between 1 and 10.
+        int: Between 1 and ``MAX_VALIDATION_ATTEMPTS``.
     """
-    return config_int(settings, 'max_attempts', DEFAULT_MAX_VALIDATION_ATTEMPTS, min_value=1, max_value=10)
+    return config_int(
+        settings, 'max_attempts', DEFAULT_MAX_VALIDATION_ATTEMPTS, min_value=1, max_value=MAX_VALIDATION_ATTEMPTS
+    )
 
 
 def allow_execute(settings: Mapping) -> bool:
@@ -142,8 +161,8 @@ class GraphGlobalBase(IGlobalBase, ABC):
     graph_schema: Dict[str, Any]
 
     # True when the control has ONE graph, fixed by its config, so beginGlobal
-    # reflects it once. A driver whose graph is a per-call parameter sets False
-    # and serves ``schema_for`` from its own bounded cache keyed by graph name.
+    # reflects it once. A node whose graph is a per-call parameter sets False
+    # and serves ``schema_for`` itself, per call.
     reflect_at_start: bool = True
     # True when _run_query_raw accepts a ``params`` keyword: the execute tool
     # then binds ``$name`` values instead of refusing them.
@@ -154,35 +173,80 @@ class GraphGlobalBase(IGlobalBase, ABC):
     _refresh_lock: Optional[threading.Lock] = None
 
     # ------------------------------------------------------------------
-    # Abstract interface — every graph driver must implement these
+    # Driver lifecycle: a node whose IGlobal holds a connection implements
+    # these. A node served by a door holds none, so the defaults do nothing
     # ------------------------------------------------------------------
 
-    @abstractmethod
     def _open_driver(self, config: Dict[str, Any]) -> None:
         """Open the client/driver and fail fast if the server is unreachable.
 
-        Must raise on bad host, credentials or database name, so a broken
-        connection surfaces at pipeline start rather than on the first query.
+        A driver node must raise on bad host, credentials or database name, so
+        a broken connection surfaces at pipeline start rather than on the
+        first query. The default opens nothing: a node served by a door holds
+        no connection on its IGlobal.
+
+        Args:
+            config: The control's resolved config.
         """
 
-    @abstractmethod
     def _close_driver(self) -> None:
-        """Close the client/driver. Called once at pipeline teardown."""
+        """Close the client/driver. Called once at pipeline teardown; the default has none to close."""
 
-    @abstractmethod
     def _probe_connection(self, config: Dict[str, Any]) -> None:
         """Save-time connectivity probe. Report problems with ``warning()``.
 
         Must not raise: this runs while the user is still editing the node, so
         a wrong password should produce a readable warning, not a stack trace.
+        The default probes nothing: a node served by a door has no connection
+        before a binding opens one.
+
+        Args:
+            config: The stored values, parameters included.
         """
 
+    def driver_session(self) -> Any:
+        """Return the session the query hooks run on when this IGlobal holds the connection.
+
+        A driver node returns its own driver or client: the instance hands it
+        to every hook (``GraphInstanceBase._graph_session``), and
+        ``beginGlobal`` hands it to the reflection it runs at start.
+
+        Returns:
+            Any: The driver or client the hooks use.
+
+        Raises:
+            NotImplementedError: This node holds no connection on its IGlobal;
+                its instance supplies the session (a door).
+        """
+        raise NotImplementedError(
+            f'{type(self).__name__} holds no connection on its IGlobal: its instance supplies the session'
+        )
+
+    def uses_driver_session(self) -> bool:
+        """Return True when this node overrides ``driver_session``, so its hooks take its driver as ``session``.
+
+        A node that does not override it supplies no session from its IGlobal:
+        ``beginGlobal`` then reflects with no ``session`` argument, as the
+        hooks of such a node take none.
+
+        Returns:
+            bool: True when ``driver_session`` is the node's own.
+        """
+        return type(self).driver_session is not GraphGlobalBase.driver_session
+
+    # ------------------------------------------------------------------
+    # Abstract interface: the query hooks every graph node implements. Each
+    # takes the session it runs on, supplied per call by the instance
+    # ------------------------------------------------------------------
+
     @abstractmethod
-    def _reflect_schema(self, graph: Optional[str] = None, *, strict: bool = False) -> Dict[str, Any]:
+    def _reflect_schema(self, graph: Optional[str] = None, *, session: Any, strict: bool = False) -> Dict[str, Any]:
         """Return the graph schema: node labels with properties, and relationships.
 
-        ``graph`` names the graph to reflect on a driver whose graph is a
+        ``graph`` names the graph to reflect on a node whose graph is a
         per-call parameter; it is None on a driver with one graph per control.
+        ``session`` is what the reflection runs on: ``driver_session()`` for a
+        driver node, the instance's door for a door node.
 
         Shape:
             {'nodes': {'Person': [('name', 'STRING'), ...]},
@@ -196,12 +260,19 @@ class GraphGlobalBase(IGlobalBase, ABC):
 
     @abstractmethod
     def _run_query(
-        self, query: str, params: Optional[Dict] = None, limit: Optional[int] = None, *, settings: Mapping
+        self,
+        query: str,
+        params: Optional[Dict] = None,
+        limit: Optional[int] = None,
+        *,
+        session: Any,
+        settings: Mapping,
     ) -> List[Dict]:
         """Execute a read-only query and return rows as plain JSON-safe dicts.
 
-        ``settings`` is the calling instance's ``self.settings``: the driver
-        reads its per-call values (row cap, timeout, graph) from it.
+        ``session`` is what the query runs on, supplied by the calling
+        instance. ``settings`` is the calling instance's ``self.settings``:
+        the driver reads its per-call values (row cap, timeout, graph) from it.
 
         Implementations MUST refuse writes. The base runs ``check_read_cypher``
         on every query it generates; also use the engine's own read-only
@@ -220,8 +291,11 @@ class GraphGlobalBase(IGlobalBase, ABC):
         """
 
     @abstractmethod
-    def _run_query_raw(self, query: str, *, settings: Mapping) -> Dict[str, Any]:
+    def _run_query_raw(self, query: str, *, session: Any, settings: Mapping) -> Dict[str, Any]:
         """Execute a raw statement with no safety gate (the EXECUTE path).
+
+        ``session`` is what the statement runs on, supplied by the calling
+        instance; ``settings`` is the calling instance's ``self.settings``.
 
         Returns ``{'rows': [...], 'affected_rows': N}``, mirroring the SQL side.
         Only reachable when the call's settings carry ``allow_execute``. The
@@ -245,10 +319,11 @@ class GraphGlobalBase(IGlobalBase, ABC):
         """
 
     @abstractmethod
-    def _validate_query(self, query: str, *, settings: Mapping) -> Tuple[bool, str]:
+    def _validate_query(self, query: str, *, session: Any, settings: Mapping) -> Tuple[bool, str]:
         """Check a generated query without executing it (EXPLAIN).
 
-        ``settings`` is the calling instance's ``self.settings``.
+        ``session`` is what the EXPLAIN runs on, supplied by the calling
+        instance; ``settings`` is the calling instance's ``self.settings``.
 
         Returns ``(True, '')`` when the engine accepts it, or ``(False, error)``.
         The error string is fed back to the LLM so it can repair its own query.
@@ -274,22 +349,25 @@ class GraphGlobalBase(IGlobalBase, ABC):
         """
         return max_execute_rows(settings)
 
-    def schema_for(self, settings: Mapping) -> Dict[str, Any]:
-        """Return the cached schema of the graph this call addresses.
+    def schema_for(self, settings: Mapping, *, session: Any = None) -> Dict[str, Any]:
+        """Return the schema of the graph this call addresses.
 
         The default serves the one graph the control's config names, reflected
-        in ``beginGlobal``. A driver whose graph is a parameter overrides this
-        with a bounded cache keyed by graph name.
+        in ``beginGlobal``, so it never reaches the database. A node whose
+        graph is a parameter overrides this and reads the graph the call names
+        through ``session``.
 
         Args:
             settings: The calling instance's ``self.settings``.
+            session: What a reflection runs on, supplied by the calling
+                instance; none is passed for a node that supplies no session.
 
         Returns:
             Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``.
         """
         return self.graph_schema
 
-    def refresh_schema(self, settings: Mapping) -> Dict[str, Any]:
+    def refresh_schema(self, settings: Mapping, *, session: Any = None) -> Dict[str, Any]:
         """Re-reflect the schema of the graph this call addresses, publish it, and return it.
 
         A failure raises and leaves the cache as it was. The default replaces
@@ -299,14 +377,18 @@ class GraphGlobalBase(IGlobalBase, ABC):
 
         Args:
             settings: The calling instance's ``self.settings``.
+            session: What the reflection runs on, supplied by the calling
+                instance as for ``schema_for``; none for a node that supplies
+                no session.
 
         Returns:
             Dict[str, Any]: ``{'nodes': {...}, 'relationships': [...]}``.
         """
         if self._refresh_lock is None:
             raise RuntimeError('_refresh_lock is created in beginGlobal; this global never ran it')
+        session_args = {} if session is None else {'session': session}
         with self._refresh_lock:
-            refreshed = self._reflect_schema(strict=True)
+            refreshed = self._reflect_schema(strict=True, **session_args)
             self.graph_schema = refreshed
         return refreshed
 
@@ -319,6 +401,10 @@ class GraphGlobalBase(IGlobalBase, ABC):
 
         Only the control's config is read here: every parameter (description,
         gates, caps, budgets) is per call and reaches the hooks as ``settings``.
+        The reflection at start runs on the driver's own session
+        (``driver_session``) when the node supplies one, and with no
+        ``session`` argument when it does not: a node with no connection on
+        its IGlobal sets ``reflect_at_start`` False or overrides this method.
         """
         self.graph_schema = {'nodes': {}, 'relationships': []}
         self._refresh_lock = threading.Lock()
@@ -334,7 +420,10 @@ class GraphGlobalBase(IGlobalBase, ABC):
         # Reflection is a convenience for the LLM prompt, not a prerequisite for a
         # working connection — a driver bug here must not take down a live node.
         try:
-            self.graph_schema = self._reflect_schema()
+            if self.uses_driver_session():
+                self.graph_schema = self._reflect_schema(session=self.driver_session())
+            else:
+                self.graph_schema = self._reflect_schema()
         except Exception as e:
             warning(f'{self.config.node.provider}: schema reflection failed, continuing without it: {e}')
             self.graph_schema = {'nodes': {}, 'relationships': []}

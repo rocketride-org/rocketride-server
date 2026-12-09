@@ -90,6 +90,12 @@ export interface IDeveloperGate {
 export interface IDeveloperGateInput {
 	/** Whether the realm's connection is up (ConnectionManager.isConnected()). */
 	connected: boolean;
+	/**
+	 * Whether the realm knows the connection's state yet (ConnectionManager.isStatusKnown()): false in a VS
+	 * Code webview until a status delivery carries a settled root state, when `connected` is false for a root
+	 * that may be about to connect. Absent counts as not known (the gate waits).
+	 */
+	statusKnown?: boolean;
 	/** The account as {@link currentAccountOf} reads it; undefined until one is delivered. */
 	account: IPlayAccount | null | undefined;
 	/**
@@ -210,6 +216,10 @@ export function isDeveloperRequiredRefusal(err: unknown): boolean {
  * What the developer-id gate shows for this connection and account, most
  * specific case last:
  *
+ * 0. The connection's state not known yet (a VS Code webview before a status
+ *    delivery carries a settled root state, or a caller that does not say):
+ *    loading. Read as offline it would pass, and the product would show for
+ *    a moment before a connected account with no developer id shut it (R486).
  * 1. Not connected: the product. Nothing can run offline, and editing must
  *    keep working (the VS Code sidebar keeps its sign-in footer).
  * 2. Connected, no account delivered yet: loading. Nothing of the product
@@ -231,12 +241,15 @@ export function isDeveloperRequiredRefusal(err: unknown): boolean {
  * @returns What to show, whether the viewer may register, and the organization it is for.
  */
 export function developerGateOf(input: IDeveloperGateInput): IDeveloperGate {
-	const { connected, account, statusAnswer } = input;
+	const { connected, statusKnown = false, account, statusAnswer } = input;
 	const organization = account?.organization;
 	const who = {
 		...(organization?.id ? { organizationId: organization.id } : {}),
 		...(organization?.name ? { organizationName: organization.name } : {}),
 	};
+
+	// Step 0: the connection not heard from yet is not offline
+	if (!statusKnown) return { state: 'loading', canRegister: undefined };
 
 	// Step 1: offline is the product
 	if (!connected) return { state: 'pass', canRegister: undefined };

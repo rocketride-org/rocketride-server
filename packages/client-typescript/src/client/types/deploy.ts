@@ -32,6 +32,7 @@
  */
 
 import type { PipelineConfig, PipelineTraceLevel } from './pipeline.js';
+import type { ValidationError } from './service.js';
 export type { PipelineConfig };
 
 // =============================================================================
@@ -186,6 +187,12 @@ export interface PublishResult {
 	artifact?: DeployArtifact;
 	/** Present only when `deployTo` was given (one-step add+deploy; pipes only). */
 	deployment?: Deployment;
+	/**
+	 * What the conversion said when the published pipeline was in an older
+	 * format: one notice per component, naming what changed, was dropped or
+	 * must be entered again. Absent when nothing was converted.
+	 */
+	conversion?: ValidationError[];
 }
 
 /** The standard list-API request arguments (page/search/filter/sort). */

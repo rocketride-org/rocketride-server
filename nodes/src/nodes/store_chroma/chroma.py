@@ -88,9 +88,9 @@ class Store(DocumentStoreBase):
             provider: The node's logical type.
             config: The call's settings (defaults applied, keys by their short name).
             bag: The endpoint's shared bag.
-            client: The control's Chroma client (``client.connect``), opened on
-                the node's connection at the egress proxy for the node's tenant
-                and database, and shared by every store the control opens.
+            client: The caller's Chroma client (``client.connect``), opened on
+                the caller's own connection for the node's tenant and
+                database, and shared by every store that caller opens.
         """
         # Init the base
         super().__init__(provider, config, bag)

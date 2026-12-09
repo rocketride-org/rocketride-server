@@ -30,13 +30,12 @@
 from __future__ import annotations
 
 import os
-from types import SimpleNamespace
 from typing import Callable, Mapping
 
 from rocketlib import IGlobalBase, debug
 
 from ai.common.config import check_credential_resolved
-from ai.egress.client import proxy_refusal
+from ai.common.utils.outbound import with_operator_roots
 
 from .backend import normalize_opensearch_host, resolve_backend
 from .constants import (
@@ -109,43 +108,6 @@ def _first_use_reason(e: BaseException) -> str | None:
     return None
 
 
-def _proxy_refusal(e: BaseException) -> str | None:
-    """
-    The egress proxy's own reason, when it (not the cluster) refused the first call; None otherwise.
-
-    elasticsearch-py raises an ``ApiError`` for any answer that is not 2xx,
-    holding the answer's headers (``meta.headers``) and its parsed body
-    (``body``): a refusal is the proxy's when it carries ``x-rr-proxy:
-    refused``, which the relay strips from every upstream answer. Read as
-    :func:`ai.egress.client.proxy_refusal` reads an httpx answer: the body's
-    sentence, else ``x-rr-proxy-error`` (a HEAD's answer has no body). The
-    sentence names the connection's type and what was refused, never a key,
-    a label or a value. The cause chain is read as ``_first_use_reason``
-    reads it.
-
-    Args:
-        e: What the client raised.
-
-    Returns:
-        The proxy's sentence, or None when no error in the chain is its refusal.
-    """
-    current, depth = e, 0
-    while current is not None and depth < 8:
-        meta = getattr(current, 'meta', None)
-        headers = getattr(meta, 'headers', None)
-        if headers is not None and hasattr(headers, 'get'):
-            body = getattr(current, 'body', None)
-            answer = SimpleNamespace(
-                headers=headers, status_code=getattr(meta, 'status', 0), json=lambda body=body: body
-            )
-            reason = proxy_refusal(answer)
-            if reason:
-                return reason
-        current = current.__cause__ or current.__context__
-        depth += 1
-    return None
-
-
 class IGlobal(IGlobalBase):
     """
     Global state for the index_search node.
@@ -195,18 +157,25 @@ class IGlobal(IGlobalBase):
         # connection (the service's credentials.when names the same two types); a
         # self-managed one at its own host and port, with no connection
         on_connection = config['profile'] in CONNECTION_PROFILES
-        credential = self.server.credential() if on_connection else None
-        self.store = Store(self.config.node.provider, config, bag, credential)
+        creds = self.server.credentials('elasticsearch') if on_connection else None
+        self.store = Store(self.config.node.provider, config, bag, creds)
 
-        # The save no longer probes (R418): the start names what fails every call
+        # A start that fails from here on closes the store's client before the failure goes up
+        try:
+            self._check_elasticsearch(config, on_connection)
+        except BaseException:
+            self._close_elasticsearch()
+            raise
+
+    def _check_elasticsearch(self, config: Mapping, on_connection: bool) -> None:
+        """Make the store's first call to the server, then load the search options."""
+        # The save no longer probes: the start names what fails every call
         if on_connection:
             field = 'Elasticsearch connection'
             unreachable = "Elasticsearch: could not reach Elasticsearch ({reason}): check the node's " + field
-            proxy_refused = "Elasticsearch: the egress proxy refused the request ({reason}): check the node's " + field
         else:
             field = 'Deployment Type'
             unreachable = "Elasticsearch: could not reach Elasticsearch ({reason}): check the node's Host and Port"
-            proxy_refused = None
         # elasticsearch-py's info() takes no timeout; options() returns a copy of
         # the client on the same transport with its own request timeout and
         # retry settings (elasticsearch 8.19 _sync/client/__init__.py:503,
@@ -224,7 +193,6 @@ class IGlobal(IGlobalBase):
             ).info(),
             "Elasticsearch: Elasticsearch refused the key: check the node's " + field,
             unreachable,
-            proxy_refused,
         )
 
         self.mode = config['mode']
@@ -249,46 +217,46 @@ class IGlobal(IGlobalBase):
         self.vector_dim = int(config['dim']) if 'dim' in config else 0
         self.score = float(config['score']) if 'score' in config else 0.0
         debug(f'OpenSearch client init host={self.host} collection={self.collection} auth={use_auth}')
-        self.client = OpenSearchClient(
-            host=self.host,
-            username=username,
-            password=password,
-            verify_certs=False,
-            ssl_show_warn=False,
-        )
+        # The server's certificate is always verified; nothing turns verification off. A cluster with a private
+        # or self-signed certificate needs its CA trusted by the server (its outbound CA setting), which the
+        # shared outbound helper adds beside the usual roots for an https host; until it is, the start check
+        # below fails as TLS refused
+        connect = {'host': self.host, 'username': username, 'password': password, 'verify_certs': True}
+        if self.host.lower().startswith('https://'):
+            trust = with_operator_roots(True)
+            if trust is not True:
+                # opensearch-py takes a context in place of verify_certs: it verifies the certificate and its name
+                connect = {'host': self.host, 'username': username, 'password': password, 'ssl_context': trust}
+        self.client = OpenSearchClient(**connect)
 
-        # The save no longer pings the server (R418): the start names what fails every call
-        field = 'Username and Password' if use_auth else 'Authentication'
-        # opensearch-py's query_params wrapper moves request_timeout into the
-        # call's params, which the transport reads as that request's timeout
-        # (opensearch-py 3.2 client/utils.py:166, transport.py:512). The timeout
-        # bounds one attempt, and the transport retries a connection error and
-        # 502, 503 and 504 up to max_retries (3) times; opensearch-py has no
-        # per-call retry setting (no options(), and perform_request reads the
-        # transport's own max_retries, transport.py:414), so the probe runs on
-        # a client of its own that makes one attempt, closed after it. The
-        # store's client keeps its retries
-        probe = OpenSearchClient(
-            host=self.host,
-            username=username,
-            password=password,
-            verify_certs=False,
-            ssl_show_warn=False,
-            max_retries=0,
-            retry_on_status=(),
-            retry_on_timeout=False,
-        )
+        # A start that fails from here on closes the client before the failure goes up
         try:
-            client = probe.client
-            self._check_reachable(
-                lambda: client.info(request_timeout=START_CHECK_TIMEOUT),
-                "OpenSearch: OpenSearch refused the sign-in: check the node's " + field,
-                "OpenSearch: could not reach OpenSearch ({reason}): check the node's Host",
-            )
-        finally:
-            probe.close()
+            # The save no longer pings the server: the start names what fails every call
+            field = 'Username and Password' if use_auth else 'Authentication'
+            # opensearch-py's query_params wrapper moves request_timeout into the
+            # call's params, which the transport reads as that request's timeout
+            # (opensearch-py 3.2 client/utils.py:166, transport.py:512). The timeout
+            # bounds one attempt, and the transport retries a connection error and
+            # 502, 503 and 504 up to max_retries (3) times; opensearch-py has no
+            # per-call retry setting (no options(), and perform_request reads the
+            # transport's own max_retries, transport.py:414), so the probe runs on
+            # a client of its own that makes one attempt, closed after it. The
+            # store's client keeps its retries
+            probe = OpenSearchClient(**connect, max_retries=0, retry_on_status=(), retry_on_timeout=False)
+            try:
+                client = probe.client
+                self._check_reachable(
+                    lambda: client.info(request_timeout=START_CHECK_TIMEOUT),
+                    "OpenSearch: OpenSearch refused the sign-in: check the node's " + field,
+                    "OpenSearch: could not reach OpenSearch ({reason}): check the node's Host",
+                )
+            finally:
+                probe.close()
 
-        self._load_search_flags(config)
+            self._load_search_flags(config)
+        except BaseException:
+            self._close_opensearch()
+            raise
         debug(f'OpenSearch beginGlobal host={self.host} collection={self.collection}')
 
     def _check_reachable(
@@ -296,7 +264,6 @@ class IGlobal(IGlobalBase):
         first_call: Callable[[], object],
         refused: str,
         unreachable: str,
-        proxy_refused: str | None = None,
     ) -> None:
         """
         Make the node's first call to the server and name what fails every call after it.
@@ -306,33 +273,22 @@ class IGlobal(IGlobalBase):
         10 seconds rather than the store client's 60; ``info()`` raises where a ping answers
         False. A refused credential, TLS, a timeout or no connection is raised
         as one fixed sentence that carries neither the host, the credential
-        nor the client's text (that stays chained, for the log). The egress
-        proxy's refusal (an Elastic Cloud deployment's calls go through it) is
-        raised with the proxy's own sentence: it is a 403, which from the
-        cluster would mean the cluster is there, but from the proxy means the
-        call never left. Any other answer (a 403 for a key scoped to an
-        index, a server that does not serve its root) means the server is
-        there: the start goes on and the calls meet what they meet, as
-        before the save stopped probing.
+        nor the client's text (that stays chained, for the log). Any other
+        answer (a 403 for a key scoped to an index, a server that does not
+        serve its root) means the server is there: the start goes on and the
+        calls meet what they meet, as before the save stopped probing.
 
         Args:
             first_call: Calls ``info()`` on the raw Elasticsearch or OpenSearch client, bounded.
             refused: The sentence for a refused credential.
             unreachable: The sentence for the other reasons, with a ``{reason}`` slot.
-            proxy_refused: The sentence for the egress proxy's refusal, with a
-                ``{reason}`` slot for the proxy's own; None for a client that
-                does not go through the proxy, whose 403 is the server's.
 
         Raises:
-            RuntimeError: The server refused the credential or could not be
-                reached, or the egress proxy refused the call.
+            RuntimeError: The server refused the credential or could not be reached.
         """
         try:
             first_call()
         except Exception as e:
-            refusal = _proxy_refusal(e) if proxy_refused is not None else None
-            if refusal is not None:
-                raise RuntimeError(proxy_refused.format(reason=refusal)) from e
             reason = _first_use_reason(e)
             if reason is None:
                 debug(f'Index search: the server answered the first call with {type(e).__name__}')
@@ -342,17 +298,32 @@ class IGlobal(IGlobalBase):
             raise RuntimeError(unreachable.format(reason=reason)) from e
 
     def endGlobal(self) -> None:
-        """Release the store or client and clear the references."""
+        """Close the store's client or the OpenSearch client and clear the references."""
         if self.backend == BACKEND_ELASTICSEARCH:
-            self.store = None
+            self._close_elasticsearch()
         elif self.backend == BACKEND_OPENSEARCH:
-            if self.client is not None:
-                try:
-                    self.client.close()
-                except Exception:
-                    pass
-            self.client = None
+            self._close_opensearch()
             debug('OpenSearch endGlobal cleaning up client')
+
+    def _close_elasticsearch(self) -> None:
+        """Close the Elasticsearch store's client and drop the store; a client that will not close is let go."""
+        store, self.store = self.store, None
+        if store is None:
+            return
+        try:
+            store.close()
+        except Exception as e:
+            debug(f'Error closing Elasticsearch client: {type(e).__name__}')
+
+    def _close_opensearch(self) -> None:
+        """Close the OpenSearch client and drop it; a client that will not close is let go."""
+        client, self.client = self.client, None
+        if client is None:
+            return
+        try:
+            client.close()
+        except Exception as e:
+            debug(f'Error closing OpenSearch client: {type(e).__name__}')
 
     def _ensure_dependencies(self) -> None:
         """Load the node dependencies once (shared by the Elasticsearch and OpenSearch backends)."""

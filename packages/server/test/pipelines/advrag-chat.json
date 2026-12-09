@@ -1,4 +1,5 @@
 {
+  "schema": 2,
   "source": "chat_1",
   "components": [
     {
@@ -132,10 +133,7 @@
       "id": "openai_1",
       "provider": "llm_openai",
       "config": {
-        "profile": "openai-5",
-        "openai-5": {
-          "apikey": ""
-        }
+        "model": "gpt-5"
       },
       "ui": {
         "position": {

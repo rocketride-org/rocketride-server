@@ -22,17 +22,15 @@
 # =============================================================================
 
 """
-The two Firecrawl v2 calls the node makes, through its connection at the egress proxy.
+The two Firecrawl v2 calls the node makes, on the control's HTTP client.
 
 The node used firecrawl-py 4.60.0's ``Firecrawl(api_key).scrape(url)`` and
-``.map(url)``, whose client sends with module-level ``requests.post`` and so
-cannot carry the proxy's hooks. These are the same two requests, sent on the
-control's httpx client (``ai.egress.client.http_client`` on the connection,
-whose base URL is the Firecrawl origin at the proxy): the same bodies (less
-the SDK's ``origin`` attribution), the same answer read the same way, the same
-errors, and the same transport retry and scrape resume the SDK did. Unlike the
-SDK, each request is bounded (``REQUEST_TIMEOUT``). No key is sent from here:
-the proxy writes the connection's key into each request.
+``.map(url)``. These are the same two requests, sent on the control's httpx
+client (its base URL Firecrawl's API, its authorization header the
+connection's key): the same bodies (less the SDK's ``origin`` attribution),
+the same answer read the same way, the same errors, and the same transport
+retry and scrape resume the SDK did. Unlike the SDK, each request is bounded
+(``REQUEST_TIMEOUT``).
 """
 
 from __future__ import annotations
@@ -44,8 +42,6 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Optional
 
 import httpx
-
-from ai.egress.client import proxy_refusal
 
 #: Each request's timeout: 300 s to read, 10 s to connect. firecrawl-py sent none at all
 #: (requests.post(timeout=None): the node built the client without one); this bounds it.
@@ -176,20 +172,9 @@ def _error(response: httpx.Response, action: str) -> FirecrawlError:
     Returns:
         The error, to raise.
     """
-    # Step 1: the egress proxy's own refusal, in its words, never worded as
-    # Firecrawl's (a 403 from the proxy read "Website Not Supported", R344 L2);
-    # its status stays, so a 502 or 504 from the proxy is retried as before
     status, code = response.status_code, None
-    refused = proxy_refusal(response)
-    if refused:
-        return FirecrawlError(
-            f'Firecrawl request refused by the egress proxy: {refused}',
-            status,
-            None,
-            _retry_after(response.headers.get('Retry-After')),
-        )
 
-    # Step 2: the message, the details and the code from the JSON body, or a note on a body that is not JSON
+    # Step 1: the message, the details and the code from the JSON body, or a note on a body that is not JSON
     try:
         body = response.json()
         message, details, code = body.get('error', _NO_ERROR), body.get('details', _NO_DETAILS), body.get('code')
@@ -200,7 +185,7 @@ def _error(response: httpx.Response, action: str) -> FirecrawlError:
         else:
             message, details = f'Server returned empty response with status {status}', 'No additional details available'
 
-    # Step 3: the wording for the code or the status
+    # Step 2: the wording for the code or the status
     if code in _TARGET_CODES:
         text = f'Failed to {action}. {message}' + (f' - {details}' if details != _NO_DETAILS else '')
     elif (status, code) in _PLAIN_CODES or status == 410:
@@ -219,8 +204,8 @@ def _post(client: httpx.Client, path: str, body: Dict[str, Any]) -> httpx.Respon
     This is the only retry a 502 gets: ``utils.firecrawl_wrapper`` raises a 502 at once (R331).
 
     Args:
-        client: The control's httpx client on the connection.
-        path: The v2 path under the connection's URL.
+        client: The control's httpx client.
+        path: The v2 path under Firecrawl's API.
         body: The request body.
 
     Returns:
@@ -293,7 +278,7 @@ def scrape(client: httpx.Client, url: str) -> Dict[str, Any]:
     Scrape one page (POST /v2/scrape with no options), as firecrawl-py's ``scrape(url)`` did.
 
     Args:
-        client: The control's httpx client on the connection.
+        client: The control's httpx client.
         url: The page to scrape.
 
     Returns:
@@ -339,7 +324,7 @@ def map_links(client: httpx.Client, url: str) -> List[str]:
     Map a site (POST /v2/map with no options), as firecrawl-py's ``map(url)`` did.
 
     Args:
-        client: The control's httpx client on the connection.
+        client: The control's httpx client.
         url: The site's root URL.
 
     Returns:

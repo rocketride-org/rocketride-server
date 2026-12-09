@@ -39,11 +39,15 @@ repository tree with the node lint's own JSONC reader (no engine):
    today, per services file and config path (so a listed folder gaining
    one, or a new services file with one, fails), and it only shrinks. Its
    folders are pinned a second time in a test of their own.
+3. No setting is named like a key (``password``, ``botToken``, ``apiKeyId``,
+   ``connection_string``) unless it is marked secret (rule 2's) or named in
+   ``NAME_EXCUSED`` with what it holds instead. Rule 2 reads the flag; this
+   one reads names, so a key kept in a setting whose ``"secret": true`` was
+   taken off still fails, and it holds once the engine ignores the flag.
 
 A node's settings are what its ``properties`` reach: a local
 ``propertyDefinitions`` entry, an inline property, or a shared definition
-(``core/services.common*.json``, ``core/services.credentials.json``: a file
-with no ``protocol``) the node names by a bare string or a ``{"base": ...}``
+(``core/services.common*.json``: a file with no ``protocol``) the node names by a bare string or a ``{"base": ...}``
 specifier, through groups, selector branches and array items. A shared
 secret is the referencing node's. A local definition the node never reaches
 still counts (it is declared), unless only the node's own credential type
@@ -58,6 +62,7 @@ identified by the config path the engine registers its secret under.
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 from typing import Collection
 
@@ -193,6 +198,24 @@ def _merge(target, overrides):
     return merged
 
 
+def _with_bases(names: set, local: dict, shared: dict) -> set:
+    """
+    ``names`` and every definition their ``base`` chains name, as the engine's lookup follows them.
+
+    A definition the credential type reaches only as another one's base (``held.alias`` with
+    ``"base": "held.apiToken"``) is used by that type, not an unreached setting. A cycle stops.
+    """
+    seen = set(names)
+    pending = list(names)
+    while pending:
+        definition, _ = _lookup(pending.pop(), local, shared)
+        base = definition.get('base') if isinstance(definition, dict) else None
+        if isinstance(base, str) and base not in seen:
+            seen.add(base)
+            pending.append(base)
+    return seen
+
+
 def _lookup(name: str, local: dict, shared: dict):
     """
     One definition by name as the engine's ``lookupField`` finds it: ``(definition, label)``.
@@ -250,21 +273,30 @@ def _resolve(specifier, local: dict, shared: dict):
     return field, label
 
 
-def _walk(specifiers, local: dict, shared: dict, found: list, used: set, prefix=(), branches=(), depth=0) -> None:
-    """
-    Collect the secret leaves ``specifiers`` reach into ``found`` and every name they use into ``used``.
+def _is_secret(field: dict, _name: str) -> bool:
+    """The leaves :func:`_walk` collects by default: those marked ``"secret": true``."""
+    return field.get('secret') is True
 
-    Each secret is ``(path, label, branches)``: the config path the engine registers it by (``prefix``
-    joined with its short name), its definition's label, and the ``(selector path, branch)`` pairs it sits
-    under, outermost first.
+
+def _walk(
+    specifiers, local: dict, shared: dict, found: list, used: set, prefix=(), branches=(), depth=0, keep=_is_secret
+) -> None:
+    """
+    Collect the leaves ``specifiers`` reach that ``keep`` takes into ``found``, and every name they use into ``used``.
+
+    ``keep(field, short name)`` takes a leaf: by default a secret one. Each is ``(path, label, branches)``:
+    the config path the engine registers it by (``prefix`` joined with its short name), its definition's
+    label, and the ``(selector path, branch)`` pairs it sits under, outermost first.
     """
     if depth > 32 or not isinstance(specifiers, list):
         return
     for specifier in specifiers:
-        _walk_one(specifier, local, shared, found, used, prefix, branches, depth)
+        _walk_one(specifier, local, shared, found, used, prefix, branches, depth, keep)
 
 
-def _walk_one(specifier, local: dict, shared: dict, found: list, used: set, prefix, branches, depth) -> None:
+def _walk_one(
+    specifier, local: dict, shared: dict, found: list, used: set, prefix, branches, depth, keep=_is_secret
+) -> None:
     """
     One specifier of :func:`_walk`: itself, then its group, its selector branches and its array item.
 
@@ -285,10 +317,10 @@ def _walk_one(specifier, local: dict, shared: dict, found: list, used: set, pref
     group = isinstance(field.get('properties'), list) and 'enum' not in field
     path = '.'.join((*prefix, name)) if name is not None and not group else None
     # The engine registers a secret by its path; one with no path is never registered
-    if path and field.get('secret') is True:
+    if path and keep(field, name):
         found.append((path, label, branches))
     if isinstance(field.get('properties'), list):
-        _walk(field['properties'], local, shared, found, used, (*prefix, name or ''), branches, depth + 1)
+        _walk(field['properties'], local, shared, found, used, (*prefix, name or ''), branches, depth + 1, keep)
     if isinstance(field.get('enum'), dict):
         listed = [
             branch['properties'] if isinstance(branch, dict) and isinstance(branch.get('properties'), list) else []
@@ -299,9 +331,9 @@ def _walk_one(specifier, local: dict, shared: dict, found: list, used: set, pref
             within = (*branches, (path or name, value))
             for spec in specifiers:
                 at = prefix if spec in hoisted else (*prefix, value)
-                _walk_one(spec, local, shared, found, used, at, within, depth + 1)
+                _walk_one(spec, local, shared, found, used, at, within, depth + 1, keep)
     if 'item' in field:
-        _walk_one(field['item'], local, shared, found, used, (f'{path or ""}[]',), branches, depth + 1)
+        _walk_one(field['item'], local, shared, found, used, (f'{path or ""}[]',), branches, depth + 1, keep)
 
 
 #: What an unreached local definition is keyed by: it has no config path (the engine never expands it).
@@ -328,8 +360,10 @@ def secrets_in_context(service: dict, shared: dict) -> list:
     credentials = service.get('credentials')
     connection_found, connection_used = [], set()
     if isinstance(credentials, dict):
-        # A credential type the node declares: its fields are the connection's, not settings
+        # A credential type the node declares: its fields are the connection's, not settings (and so are the
+        # definitions they name as their base)
         _walk(credentials.get('properties'), local, shared, connection_found, connection_used)
+        connection_used = _with_bases(connection_used, local, shared)
     for name in local:
         if name in used or name in connection_used:
             continue
@@ -471,6 +505,110 @@ def allow_list_problems(services: dict, shared: dict, allowed: Collection[str]) 
     return problems
 
 
+#: Words of a setting's name that say it holds a key. "token" is singular on purpose: an LLM's
+#: ``maxTokens`` counts tokens and holds none.
+CREDENTIAL_WORDS = frozenset({'password', 'passwd', 'passphrase', 'secret', 'token', 'bearer', 'apikey', 'credential'})
+
+#: Adjacent word pairs that say the same (``accessKey``, ``connection_string``).
+CREDENTIAL_PAIRS = frozenset(
+    {('api', 'key'), ('access', 'key'), ('private', 'key'), ('connection', 'string'), ('client', 'secret')}
+)
+
+#: Settings named like a key that hold none, each with what it holds instead (rule 3). Only shrinks.
+NAME_EXCUSED = {
+    'tool_github/services.json: (unreached) github.credentialRepository': (
+        "a credential map row's repository pattern (owner/repo, owner/* or *), never a key: the row's key is "
+        'github.credentialValue, marked secret'
+    ),
+    'tool_tenki/services.json: git_auth_secret': (
+        "the NAME of a Luxor secret (a placeholder's name), never its value: the node refuses a value that "
+        'looks like an issued token (IGlobal.py, _git_auth_settings), and Luxor adds the value outside the VM'
+    ),
+    'tool_tenki/services.json: secret_policies': (
+        'the names of Luxor request policies to attach, never a key: the policies and their secrets live in Luxor'
+    ),
+}
+
+
+def credential_named(name: str) -> bool:
+    """
+    Whether a setting's short name says it holds a key: a word of :data:`CREDENTIAL_WORDS` or a pair of
+    :data:`CREDENTIAL_PAIRS`, the name split into camelCase and snake_case words (``botToken``,
+    ``apiKeyId``, ``connection_string``; not ``maxTokens`` or ``tokenizer``).
+    """
+    words = [word.lower() for word in re.findall(r'[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])', name)]
+    return any(word in CREDENTIAL_WORDS for word in words) or any(
+        pair in CREDENTIAL_PAIRS for pair in zip(words, words[1:])
+    )
+
+
+def _named_not_secret(field: dict, name: str) -> bool:
+    """A leaf named like a key that is not marked secret (a secret one is rule 2's)."""
+    return field.get('secret') is not True and credential_named(name)
+
+
+def named_entries(services: dict, shared: dict) -> dict:
+    """
+    Every setting named like a key and not marked secret, one ``"<folder>/<file>: <path>"`` entry each, with its label.
+
+    As rule 2 counts them (:func:`secrets_in_context`): what the ``properties`` reach, by config path, and each
+    local definition they do not reach (keyed ``"(unreached) <name>"``: it is declared), unless only the node's
+    own credential type uses it (a connection field is not a setting).
+    """
+    entries = {}
+    for where, (folder, service) in services.items():
+        local = service.get('propertyDefinitions') or {}
+        found, used = [], set()
+        _walk(service.get('properties'), local, shared, found, used, keep=_named_not_secret)
+        connection_used: set = set()
+        credentials = service.get('credentials')
+        if isinstance(credentials, dict):
+            _walk(credentials.get('properties'), local, shared, [], connection_used, keep=_named_not_secret)
+            connection_used = _with_bases(connection_used, local, shared)
+        for path, label, _branches in found:
+            entries[f'{folder}/{Path(where).name}: {path}'] = label
+        for name in local:
+            if name in used or name in connection_used:
+                continue
+            field, label = _resolve(name, local, shared)
+            # The setting's short name is its resolved name (an explicit "name" wins over the key), as the
+            # walker reads it for a reached setting
+            short = field.get('name') if isinstance(field, dict) else None
+            if isinstance(short, str) and _named_not_secret(field, short.split('.')[-1]):
+                entries[f'{folder}/{Path(where).name}: {UNREACHED}{name}'] = label
+    return entries
+
+
+def name_problems(services: dict, shared: dict, excused: Collection[str]) -> list:
+    """
+    Rule 3: every setting named like a key that is not excused, and every excuse that names none.
+
+    Rule 2 pins the settings marked secret; this one closes the door beside it, a key kept in a setting whose
+    ``"secret": true`` was simply taken off. It reads names, not the flag, so it still holds once the engine
+    ignores the flag.
+
+    Args:
+        services: ``where -> (folder, service)``.
+        shared: The shared definitions.
+        excused: The ``"<folder>/<services file>: <path>"`` entries excused (:data:`NAME_EXCUSED`).
+
+    Returns:
+        One line per entry.
+    """
+    declared = named_entries(services, shared)
+    problems = [
+        f'{entry} ({declared[entry]}) is named like a key: a node takes its keys from an Agent Connection '
+        '(a "credentials" block), never from a setting of its own; if it holds no key, excuse it in NAME_EXCUSED '
+        'with what it holds'
+        for entry in sorted(set(declared) - set(excused))
+    ]
+    problems += [
+        f'{entry} is no longer a setting named like a key: remove it from NAME_EXCUSED in {Path(__file__).name}'
+        for entry in sorted(set(excused) - set(declared))
+    ]
+    return problems
+
+
 # ============================================================================
 # The tree as it stands
 # ============================================================================
@@ -555,6 +693,83 @@ def test_the_allow_list_names_exactly_these_folders():
         'tool_slack',
         'tool_tenki',
     }
+
+
+def test_no_setting_is_named_like_a_key_unless_excused_and_the_excuses_only_shrink():
+    """
+    Rule 3: no setting named like a key that is not marked secret, beyond NAME_EXCUSED.
+
+    It reads names, not the flag: a key left in a setting whose "secret": true was taken off still fails.
+    """
+    services, shared = _load_tree(REPO)
+    assert name_problems(services, shared, NAME_EXCUSED) == []
+
+
+def _config_paths(properties) -> set:
+    """Every field path a node's config panel names: its "properties" list, through groups and selector branches."""
+    found = set()
+    for entry in properties or ():
+        if isinstance(entry, str):
+            found.add(entry)
+        elif isinstance(entry, dict):
+            if isinstance(entry.get('base'), str):
+                found.add(entry['base'])
+            found |= _config_paths(entry.get('properties'))
+            branches = entry.get('enum')
+            if isinstance(branches, dict):
+                for branch in branches.values():
+                    if isinstance(branch, dict):
+                        found |= _config_paths(branch.get('properties'))
+    return found
+
+
+def form_clashes(services: dict) -> list:
+    """
+    Each connection field a node also puts in its own settings, where a pipe would save it.
+
+    A node's connection form is the paths its ``credentials.properties`` lists. A form field is the
+    connection's: it is never also in the node's config panel ("properties", groups and selector branches
+    included), and its field name is never a key of a test or fulltest block's "config", the pipe config a
+    test runs with. The legacy profiles are exempt: they describe old pipes, whose fields the conversion
+    moves into a connection.
+
+    Args:
+        services: As :func:`_load_tree` returns them.
+
+    Returns:
+        One line per clash, naming the file, the field and where it also appears.
+    """
+    problems = []
+    for where, (_folder, service) in sorted(services.items()):
+        block = service.get('credentials')
+        if not isinstance(block, dict):
+            continue
+        form = {entry if isinstance(entry, str) else entry.get('base') for entry in block.get('properties') or ()}
+        form.discard(None)
+        local = service.get('propertyDefinitions') or {}
+        for path in sorted(form & _config_paths(service.get('properties'))):
+            problems.append(f'{where}: {path} is in its connection form and in its own settings')
+        names = {(local.get(path) or {}).get('name') or path.rsplit('.', 1)[-1]: path for path in form}
+        for section in ('test', 'fulltest'):
+            block = service.get(section)
+            config = block.get('config') if isinstance(block, dict) else None
+            if isinstance(config, dict):
+                for key in sorted(set(config) & set(names)):
+                    problems.append(
+                        f'{where}: {names[key]} is in its connection form, and its {section} config sets {key}'
+                    )
+    return problems
+
+
+def test_no_node_puts_a_field_of_its_connection_form_in_its_own_settings():
+    """
+    A connection's field is the connection's: no node also puts it in its own settings, so no key lands in a pipe.
+
+    The form is what a node's credentials block lists; the same field in its config panel, or set by name in
+    a test's config, would put the connection's value (a key among them) into the pipe's config.
+    """
+    services, _shared = _load_tree(REPO)
+    assert form_clashes(services) == []
 
 
 # ============================================================================
@@ -772,3 +987,131 @@ def test_rule_two_catches_a_new_setting_in_a_new_folder_a_listed_folder_and_a_ne
     ]
     every = secret_entries(services, SHARED)
     assert allow_list_problems(services, SHARED, every) == []
+
+
+def test_a_name_reads_as_a_key_by_its_words_not_its_letters():
+    """Words split from camelCase and snake_case: a key word, or a key pair; never a count of LLM tokens."""
+    for name in (
+        'password',
+        'botToken',
+        'apiKeyId',
+        'api_key',
+        'accessKey',
+        'secretKey',
+        'connection_string',
+        'clientSecret',
+        'bearer',
+    ):
+        assert credential_named(name), name
+    for name in ('maxTokens', 'numberOfTokens', 'tokenizer', 'keyField', 'apiVersion', 'host', 'username'):
+        assert not credential_named(name), name
+
+
+def test_rule_three_catches_a_key_whose_secret_flag_was_taken_off_and_a_stale_excuse():
+    """A setting named like a key without the flag fails wherever it sits; an excuse that names nothing fails too."""
+    services = {
+        'nodes/src/nodes/plain/services.json': (
+            'plain',
+            _service(properties=['demo.host', {'name': 'password', 'type': 'string'}]),
+        ),
+        'nodes/src/nodes/nested/services.json': (
+            'nested',
+            _service(
+                properties=[{'name': 'auth', 'type': 'object', 'properties': [{'name': 'apiToken', 'type': 'string'}]}]
+            ),
+        ),
+        'nodes/src/nodes/flagged/services.json': ('flagged', _service(properties=['demo.apikey'])),
+    }
+    assert name_problems(services, SHARED, {'gone/services.json: secret_name'}) == [
+        'nested/services.json: auth.apiToken (inline) is named like a key: a node takes its keys from an Agent '
+        'Connection (a "credentials" block), never from a setting of its own; if it holds no key, excuse it in '
+        'NAME_EXCUSED with what it holds',
+        'plain/services.json: password (inline) is named like a key: a node takes its keys from an Agent '
+        'Connection (a "credentials" block), never from a setting of its own; if it holds no key, excuse it in '
+        'NAME_EXCUSED with what it holds',
+        f'gone/services.json: secret_name is no longer a setting named like a key: remove it from NAME_EXCUSED in '
+        f'{Path(__file__).name}',
+    ]
+    # The flagged one is rule 2's; excused, the other two pass
+    assert (
+        name_problems(services, SHARED, {'plain/services.json: password', 'nested/services.json: auth.apiToken'}) == []
+    )
+
+
+def test_rule_three_counts_a_local_definition_no_property_reaches_unless_only_the_connection_uses_it():
+    """A declared local definition named like a key counts though no property reaches it, as rule 2 counts one."""
+    services = {
+        'nodes/src/nodes/stray/services.json': (
+            'stray',
+            _service(propertyDefinitions={'stray.apiToken': {'type': 'string'}}, properties=['demo.host']),
+        ),
+        'nodes/src/nodes/held/services.json': (
+            'held',
+            _service(
+                propertyDefinitions={'held.apiToken': {'type': 'string'}},
+                properties=['demo.host'],
+                credentials={'type': 'held', 'properties': ['held.apiToken']},
+            ),
+        ),
+    }
+    assert named_entries(services, SHARED) == {'stray/services.json: (unreached) stray.apiToken': 'stray.apiToken'}
+
+
+def test_a_definition_the_connection_reaches_only_as_a_base_is_the_connections():
+    """credentials.properties names held.alias, whose base is held.apiToken: neither is an unreached setting."""
+    services = {
+        'nodes/src/nodes/held/services.json': (
+            'held',
+            _service(
+                propertyDefinitions={
+                    'held.alias': {'base': 'held.apiToken', 'title': 'Key'},
+                    'held.apiToken': {'type': 'string'},
+                    'held.unrelatedToken': {'type': 'string'},
+                },
+                properties=['demo.host'],
+                credentials={'type': 'held', 'properties': ['held.alias']},
+            ),
+        ),
+    }
+    # The unrelated definition is still reported; the base the connection reaches is not
+    assert named_entries(services, SHARED) == {
+        'held/services.json: (unreached) held.unrelatedToken': 'held.unrelatedToken'
+    }
+
+
+def test_a_form_field_in_the_nodes_own_settings_or_a_test_profile_is_named():
+    """The form lists demo.apikey: the same path in the config panel, or apikey in a test config, is a clash."""
+    local = {'demo.apikey': {'type': 'string', 'secret': True}, 'demo.host': {'type': 'string'}}
+    form = {'type': 'demo', 'properties': ['demo.host', 'demo.apikey']}
+    caught = {
+        'nodes/src/nodes/demo/services.json': (
+            'demo',
+            _service(
+                propertyDefinitions=local,
+                properties=[{'name': 'auth', 'properties': ['demo.apikey']}],
+                credentials=form,
+                test={'profiles': ['default'], 'config': {'apikey': '${ROCKETRIDE_APIKEY}'}},
+                legacy={'profiles': {'default': {'apikey': ''}}},
+            ),
+        )
+    }
+    assert form_clashes(caught) == [
+        'nodes/src/nodes/demo/services.json: demo.apikey is in its connection form and in its own settings',
+        'nodes/src/nodes/demo/services.json: demo.apikey is in its connection form, and its test config sets apikey',
+    ]
+    # The form alone, with the legacy profile naming the old field, is clean
+    clean = {'nodes/src/nodes/demo/services.json': ('demo', _service(propertyDefinitions=local, credentials=form))}
+    assert form_clashes(clean) == []
+
+
+def test_an_unreached_definition_is_judged_by_its_explicit_name():
+    """The engine takes an explicit "name" as the short name: demo.value named apiToken reads as a key."""
+    services = {
+        'nodes/src/nodes/odd/services.json': (
+            'odd',
+            _service(
+                propertyDefinitions={'odd.value': {'name': 'apiToken', 'type': 'string'}}, properties=['demo.host']
+            ),
+        ),
+    }
+    assert named_entries(services, SHARED) == {'odd/services.json: (unreached) odd.value': 'odd.value'}

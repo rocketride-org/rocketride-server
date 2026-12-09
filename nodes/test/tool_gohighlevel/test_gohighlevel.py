@@ -44,9 +44,11 @@ _TOOL_ARGS = (
     Path(__file__).resolve().parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'common' / 'utils' / 'tool_args.py'
 )
 
-#: GoHighLevel's API at the egress proxy, as the connection's URL names it: the node addresses
-#: every path under this, and never the provider's own host.
-PROXY_URL = 'http://127.0.0.1:7480/h/gohighlevel'
+#: GoHighLevel's API: the node addresses every path under this.
+GHL_API = 'https://services.leadconnectorhq.com'
+
+#: The Private Integration Token of the node's connection, as the stand-in server serves it
+TOKEN = 'pit-test-connection-token'  # gitleaks:allow
 
 #: Where every converted node's sentence sends a person: the connection, never a field of the node's.
 CONNECTION_FIX = 'check the connection chosen for this node in Agent Connections'
@@ -160,7 +162,7 @@ with _scoped_stubs():
     from tool_gohighlevel.tools import ALL_MIXINS
 
 #: The session's send: the class attribute, so every session the node holds (a plain one here,
-#: the egress session in production, a subclass) answers through the patch.
+#: a subclass) answers through the patch.
 _CLIENT = 'requests.Session.request'
 
 
@@ -193,19 +195,16 @@ def _instance(**overrides):
     """Build an IInstance without running the engine lifecycle, on a control whose session is a plain one."""
     inst = IInstance.__new__(IInstance)
     glob = Mock()
-    # A real session, so the class-level patch (_CLIENT) answers its sends; no token anywhere
+    # A real session, so the class-level patch (_CLIENT) answers its sends
     glob.session = requests.Session()
-    glob.base_url = PROXY_URL
+    glob.base_url = GHL_API
     glob.location_id = LOCATION_ID
     inst.IGlobal = glob
-    # The write gate and the tool surface are the call's settings
+    # The write gate and the tool surface are the control's, read once at its start
     options = {'read_only': False, 'tool_groups': DEFAULT_GROUPS, 'allow_raw_request': True}
-    for key, value in overrides.items():
-        if key in options:
-            options[key] = value
-        else:
-            setattr(glob, key, value)
-    inst._call_options = types.SimpleNamespace(**options)
+    options.update(overrides)
+    for key, value in options.items():
+        setattr(glob, key, value)
     return inst
 
 
@@ -484,14 +483,14 @@ class TestVersionHeader:
 
 
 # ---------------------------------------------------------------------------
-# The connection: no token in the node, and the failures that name it
+# The connection: the token on the session, and the failures that name it
 # ---------------------------------------------------------------------------
 
 
 class TestAuth:
     @patch(_CLIENT)
-    def test_get_sends_exactly_two_headers_and_no_authorization(self, mock_request):
-        """The egress proxy writes the connection's token into Authorization; the node sends none."""
+    def test_get_sends_exactly_two_headers_of_its_own(self, mock_request):
+        """The session carries the connection's token; each request adds only Accept and Version."""
         mock_request.return_value = _ok({'contacts': []})
         _instance().contact_list({})
 
@@ -524,13 +523,12 @@ class TestAuth:
         _instance().contact_list({'query': 'ada'})
 
         args, kwargs = _sent(mock_request)
-        assert args == ('GET', f'{PROXY_URL}/contacts/')
-        assert 'leadconnectorhq' not in args[1]
+        assert args == ('GET', f'{GHL_API}/contacts/')
         assert kwargs['timeout'] == 30
 
     @patch(_CLIENT)
     def test_a_credential_401_names_the_connection_and_not_gohighlevels_words(self, mock_request):
-        """The node cannot mask a token a body echoes (it never holds one), so those words are not shown."""
+        """A body may echo the token, so GoHighLevel's words are not shown for a credential 401."""
         mock_request.return_value = _resp(
             401,
             json_data={'message': 'Invalid token pit-echoed-back-by-the-api', 'statusCode': 401},
@@ -571,30 +569,6 @@ class TestAuth:
             _instance().contact_list({})
 
         assert str(exc.value) == f'GoHighLevel: could not reach GoHighLevel (TLS refused): {CONNECTION_FIX}'
-
-    @patch(_CLIENT)
-    def test_a_refusal_by_the_egress_proxy_names_the_proxys_reason(self, mock_request):
-        from ai.egress.sdk import ProxyRefused
-
-        mock_request.side_effect = ProxyRefused('The gohighlevel credential does not allow this request')
-        with pytest.raises(ValueError) as exc:
-            _instance().request({'method': 'GET', 'path': '/payments/orders'})
-
-        assert mock_request.call_count == 1
-        assert str(exc.value) == (
-            'GoHighLevel request refused by the egress proxy: The gohighlevel credential does not allow this request'
-        )
-
-    @patch(_CLIENT)
-    def test_a_redirect_off_the_proxy_names_no_origin(self, mock_request):
-        from ai.egress.sdk import OffProxyRequest
-
-        mock_request.side_effect = OffProxyRequest('A request to https://elsewhere.example:443 was not sent')
-        with pytest.raises(ValueError) as exc:
-            _instance().contact_list({})
-
-        assert 'elsewhere.example' not in str(exc.value)
-        assert 'redirected it away from the egress proxy' in str(exc.value)
 
     @patch(_CLIENT)
     def test_a_non_json_body_is_reported(self, mock_request):
@@ -719,7 +693,7 @@ class TestRawRequestPath:
         'path',
         [
             'https://evil.example/contacts/',  # a scheme
-            'http://127.0.0.1:7480/h/other/',  # another connection at the proxy
+            'http://127.0.0.1:7480/h/other/',  # another host
             '//evil.example/contacts/',  # a "//host" prefix
             '///evil.example/contacts/',
             'contacts/',  # no leading slash
@@ -766,7 +740,7 @@ class TestRawRequestPath:
     def test_a_path_on_the_api_is_sent_under_the_connections_url(self, mock_request, path):
         mock_request.return_value = _ok({'ok': True})
         assert _instance().request({'method': 'GET', 'path': path}) == {'ok': True}
-        assert mock_request.call_args[0][1] == PROXY_URL + path
+        assert mock_request.call_args[0][1] == GHL_API + path
 
     @patch(_CLIENT)
     def test_the_path_is_checked_before_the_write_gate(self, mock_request):
@@ -1500,7 +1474,7 @@ class TestGroupGating:
         inst.request({'method': 'POST', 'path': '/conversations/messages?x=%2f..%2fcontacts', 'body': {'type': 'SMS'}})
 
         args, _kwargs = _sent(mock_request)
-        assert args == ('POST', f'{PROXY_URL}/conversations/messages?x=%2f..%2fcontacts')
+        assert args == ('POST', f'{GHL_API}/conversations/messages?x=%2f..%2fcontacts')
 
     @patch(_CLIENT)
     def test_a_percent_encoded_path_is_sent_as_given(self, mock_request):
@@ -1510,7 +1484,7 @@ class TestGroupGating:
         inst.request({'method': 'POST', 'path': '/conversations/%6dessages', 'body': {'type': 'SMS'}})
 
         args, _kwargs = _sent(mock_request)
-        assert args == ('POST', f'{PROXY_URL}/conversations/%6dessages')
+        assert args == ('POST', f'{GHL_API}/conversations/%6dessages')
 
     @patch(_CLIENT)
     def test_dot_segments_elsewhere_are_still_allowed(self, mock_request):
@@ -1800,7 +1774,7 @@ class TestArgNormalisation:
         result = _instance().contact_get({'input': {'contactId': RECORD_ID}, 'security_context': {'user': 'x'}})
 
         assert result['id'] == RECORD_ID
-        assert mock_request.call_args[0][1] == f'{PROXY_URL}/contacts/{RECORD_ID}'
+        assert mock_request.call_args[0][1] == f'{GHL_API}/contacts/{RECORD_ID}'
 
     def test_a_top_level_key_beside_the_envelope_wins(self):
         assert real_normalize_tool_input({'input': {'a': 1}, 'a': 2}) == {'a': 2}
@@ -1965,13 +1939,13 @@ class TestToolNameLiterals:
 #
 # The runtime half of the group-typo story lives in IGlobal, not tool_groups: a
 # wholly unknown value has to stop startup. IGlobal also builds the control's
-# session on the node's connection at the egress proxy, and holds no token.
+# session on the token of the node's connection.
 # ---------------------------------------------------------------------------
 
 
 @contextmanager
-def _iglobal_harness(config: dict, *, connected: bool = True) -> Iterator:
-    """A begin-able IGlobal with the engine seams stubbed; ``connected``: ``self.server`` hands it a connection."""
+def _iglobal_harness(config: dict, *, connected: bool = True, server=None) -> Iterator:
+    """A begin-able IGlobal with the engine seams stubbed; ``connected``: ``self.server`` serves its connection."""
     # Through sys.modules: the package __init__ re-exports the IGlobal class under the
     # same name, so an ordinary "import tool_gohighlevel.IGlobal" hands back the class.
     # Under the same scoped stubs the module-level import block uses: test_tools.py
@@ -1983,10 +1957,11 @@ def _iglobal_harness(config: dict, *, connected: bool = True) -> Iterator:
 
     iglobal_mod = sys.modules['tool_gohighlevel.IGlobal']
 
-    # The connection at a stand-in proxy address, as self.server.credential() returns it
-    from test._egress import egress_credential
+    # The stand-in server: the node's connection with its token, or none (a refused fetch)
+    from rocketlib.testing.credentials import StandInServer
 
-    server = types.SimpleNamespace(credential=lambda: egress_credential(PROXY_URL))
+    if server is None:
+        server = StandInServer({'gohighlevel': {'apikey': TOKEN}} if connected else {})
 
     depends_mod = types.ModuleType('depends')
     depends_mod.load_depends = lambda _file: None
@@ -1996,11 +1971,8 @@ def _iglobal_harness(config: dict, *, connected: bool = True) -> Iterator:
         glob = iglobal_mod.IGlobal.__new__(iglobal_mod.IGlobal)
         # The stored config; self.config resolves it through the engine's schema.
         glob.glb = types.SimpleNamespace(logicalType='tool_gohighlevel', connConfig=dict(config))
-        if connected:
-            # ``server`` is a property of the engine's base class: the node's own class shadows it
-            with patch.object(iglobal_mod.IGlobal, 'server', server, create=True):
-                yield glob
-        else:
+        # ``server`` is a property of the engine's base class: the node's own class shadows it
+        with patch.object(iglobal_mod.IGlobal, 'server', server, create=True):
             yield glob
     finally:
         if original_depends is None:
@@ -2028,11 +2000,10 @@ class TestIGlobalGroups:
 
     @staticmethod
     def _call_groups(glob) -> frozenset:
-        """The tool groups one call publishes: a call with no params reads the stored value."""
+        """The tool groups one call publishes: the control's, read once at its start."""
         inst = IInstance.__new__(IInstance)
         inst.IGlobal = glob
-        inst.settings = glob._resolved()
-        return inst._options().tool_groups
+        return inst.IGlobal.tool_groups
 
     def test_a_clean_config_publishes_its_groups(self):
         with _iglobal_harness(self._config(toolGroups=['contacts'])) as glob:
@@ -2069,25 +2040,60 @@ class TestIGlobalGroups:
                 glob.beginGlobal()
 
     def test_the_session_is_built_on_the_connection_and_closed_at_the_end(self):
-        with _iglobal_harness(self._config()) as glob:
+        from rocketlib.testing.credentials import StandInServer
+
+        server = StandInServer({'gohighlevel': {'apikey': TOKEN}})
+        with _iglobal_harness(self._config(), server=server) as glob:
             glob.beginGlobal()
             session = glob.session
-            assert glob.base_url == PROXY_URL
+            assert server.fetches == [('gohighlevel', ())], 'one fetch, in beginGlobal'
+            assert glob.base_url == GHL_API
             assert glob.location_id == LOCATION_ID
             assert isinstance(session, requests.Session)
-            # No token of the node's anywhere on the session
-            assert 'Authorization' not in session.headers
+            prepared = session.prepare_request(requests.Request('GET', f'{GHL_API}/contacts/'))
+            assert prepared.headers['Authorization'] == f'Bearer {TOKEN}'
             glob.endGlobal()
 
         assert glob.session is None and glob.base_url == '' and glob.location_id == ''
 
-    def test_a_node_with_no_connection_is_refused(self):
-        from rocketlib import GatewayError
+    def test_a_netrc_entry_never_replaces_the_connections_token(self, tmp_path, monkeypatch):
+        """A .netrc entry, which requests reads for a session that trusts the environment, never replaces the token."""
+        netrc = tmp_path / 'netrc'
+        netrc.write_text('default login engine-user password engine-password\n', encoding='utf-8')
+        monkeypatch.setenv('NETRC', str(netrc))
+        with _iglobal_harness(self._config()) as glob:
+            glob.beginGlobal()
+            session = glob.session
+            try:
+                # The first request
+                prepared = session.prepare_request(requests.Request('GET', f'{GHL_API}/contacts/'))
+                assert prepared.headers['Authorization'] == f'Bearer {TOKEN}'
+
+                # A redirect on GoHighLevel keeps the token; one off it carries no credential at all
+                response = types.SimpleNamespace(request=prepared)
+                same = prepared.copy()
+                same.prepare_url(f'{GHL_API}/contacts/?page=2', None)
+                session.rebuild_auth(same, response)
+                assert same.headers['Authorization'] == f'Bearer {TOKEN}'
+                away = prepared.copy()
+                away.prepare_url('https://elsewhere.example/x', None)
+                session.rebuild_auth(away, response)
+                assert 'Authorization' not in away.headers
+            finally:
+                glob.endGlobal()
+
+    def test_a_refused_fetch_fails_begin_global(self):
+        from rocketlib.testing.credentials import CredentialRefused
 
         with _iglobal_harness(self._config(), connected=False) as glob:
-            with pytest.raises(GatewayError):
+            with pytest.raises(CredentialRefused):
                 glob.beginGlobal()
         assert glob.session is None
+
+    def test_the_node_imports_nothing_of_the_egress_proxy(self):
+        node = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_gohighlevel'
+        for path in node.rglob('*.py'):
+            assert 'ai.egress' not in path.read_text(encoding='utf-8'), path.name
 
 
 # ---------------------------------------------------------------------------
@@ -2107,18 +2113,193 @@ class TestEveryTimeFieldNamesItsZone:
         assert audit_time_fields(IInstance, self.ALLOWED) == []
 
 
-def test_one_control_publishes_each_calls_own_surface():
-    """The tool groups, the raw-request switch and the read-only gate are each call's settings."""
-    wide = _instance()
-    narrow = IInstance.__new__(IInstance)
-    narrow.IGlobal = wide.IGlobal
-    narrow.settings = types.SimpleNamespace(readOnly=True, toolGroups=['contacts'], allowRawRequest=False)
+# ---------------------------------------------------------------------------
+# The write gate, the tool groups and the raw-request switch are the node's settings
+#
+# A call of a published pipeline must not be able to turn writes, message sending
+# or the raw request tool back on with the builder's token, so all three are read
+# once from the control's config at its start and never from a call's settings.
+# ---------------------------------------------------------------------------
 
-    published_wide = set(wide._collect_tool_methods())
-    published_narrow = set(narrow._collect_tool_methods())
+#: The three settings that decide what a call may do with the connection's token.
+_SURFACE_KEYS = ('readOnly', 'toolGroups', 'allowRawRequest')
 
-    assert narrow._options().tool_groups == normalize_groups(['contacts'])
-    assert RAW_REQUEST_TOOL in published_wide and RAW_REQUEST_TOOL not in published_narrow
-    assert published_narrow < published_wide
-    with pytest.raises(ValueError, match='read-only mode'):
-        narrow._require_write()
+
+class _ConfigScope(dict):
+    """A stand-in for the control's resolved config serving exactly these values, by ``get`` and as attributes."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+@contextmanager
+def _iglobal_on_view(view) -> Iterator:
+    """A begin-able IGlobal whose ``self.config`` is ``view``, as a config the schema never filled would be."""
+    with _iglobal_harness({'locationId': LOCATION_ID}) as glob:
+        iglobal_mod = sys.modules['tool_gohighlevel.IGlobal']
+        with patch.object(iglobal_mod.IGlobal, 'config', property(lambda self: view)):
+            yield glob
+
+
+def _call_on(glob, **settings):
+    """One call of the control ``glob`` whose own settings say ``settings`` (the old parameters)."""
+    inst = IInstance.__new__(IInstance)
+    inst.IGlobal = glob
+    inst.settings = types.SimpleNamespace(**settings)
+    return inst
+
+
+class TestTheSurfaceIsTheNodesSetting:
+    def test_the_settings_come_from_the_configuration(self):
+        narrow = {'locationId': LOCATION_ID, 'readOnly': True, 'toolGroups': ['contacts'], 'allowRawRequest': False}
+        with _iglobal_harness(narrow) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.tool_groups, glob.allow_raw_request) == (
+                    True,
+                    frozenset({'contacts'}),
+                    False,
+                )
+            finally:
+                glob.endGlobal()
+
+        wide = {'locationId': LOCATION_ID, 'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
+        with _iglobal_harness(wide) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.tool_groups, glob.allow_raw_request) == (False, ALL_GROUPS, True)
+            finally:
+                glob.endGlobal()
+
+    @pytest.mark.parametrize(
+        ('stored', 'expected'),
+        [
+            # Absent and None take the schema's defaults: writes on, the raw tool published
+            ({}, (False, True)),
+            ({'readOnly': None, 'allowRawRequest': None}, (False, True)),
+            ({'readOnly': False, 'allowRawRequest': False}, (False, False)),
+            ({'readOnly': True, 'allowRawRequest': True}, (True, True)),
+        ],
+        ids=['absent', 'none', 'false', 'true'],
+    )
+    def test_each_switch_reads_through_the_resolved_view(self, stored, expected):
+        """``(read_only, allow_raw_request)`` as a control starts with them, from its stored config."""
+        with _iglobal_harness({'locationId': LOCATION_ID, **stored}) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.allow_raw_request) == expected
+            finally:
+                glob.endGlobal()
+
+    def test_a_stored_config_without_them_keeps_the_schemas_defaults(self):
+        """The schema fills an unset field: writes allowed, the default groups, the request tool published."""
+        with _iglobal_harness({'locationId': LOCATION_ID}) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.tool_groups, glob.allow_raw_request) == (False, DEFAULT_GROUPS, True)
+            finally:
+                glob.endGlobal()
+
+    def test_they_are_no_longer_parameters_a_call_may_send(self):
+        """The definition flags none of them as a parameter, so a call's params naming one are refused."""
+        from rocketlib.config import ConfigError
+        from test.framework.controls import resolved_config
+        from test.framework.discovery import _parse_service_json
+
+        definitions = _parse_service_json(str(_SERVICES_JSON))['propertyDefinitions']
+        sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
+        for key in _SURFACE_KEYS:
+            assert 'param' not in definitions[f'gohighlevel.{key}']
+            with pytest.raises(ConfigError):
+                resolved_config('tool_gohighlevel', {'locationId': LOCATION_ID}).overlay({key: sent[key]})
+
+    def test_the_server_refuses_a_call_that_sends_one_before_the_engine(self):
+        """
+        The server's own per-call filter refuses each of them by name, so no call carrying one reaches the node.
+
+        The node reads none of them from a call; this is where such a call stops (``resolve_call_params``, which
+        ``task_control.resolve_params`` runs for every submitted call).
+        """
+        from ai.common.parameters import resolve_call_params
+
+        pipeline = {
+            'components': [{'id': 'ghl_1', 'provider': 'tool_gohighlevel', 'config': {'locationId': LOCATION_ID}}]
+        }
+        sent = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
+        for key in _SURFACE_KEYS:
+            per_node, errors = resolve_call_params(pipeline, {'widen': f'ghl_1.{key}'}, {'widen': sent[key]})
+            assert per_node == {}, key
+            assert [error['name'] for error in errors] == ['widen'], key
+            assert 'is not a parameter of this node' in errors[0]['reason'], key
+
+    @patch(_CLIENT)
+    def test_a_call_that_sends_the_old_parameters_cannot_widen_the_surface(self, mock_request):
+        """The node reads none of them from a call: settings that carried them (the server refuses such a call first) change nothing."""
+        stored = {'locationId': LOCATION_ID, 'readOnly': True, 'toolGroups': ['contacts'], 'allowRawRequest': False}
+        with _iglobal_harness(stored) as glob:
+            glob.beginGlobal()
+            try:
+                call = _call_on(glob, readOnly=False, toolGroups=['all'], allowRawRequest=True)
+                published = set(call._collect_tool_methods())
+                assert 'contact_get' in published
+                assert RAW_REQUEST_TOOL not in published
+                assert 'business_list' not in published and 'message_send' not in published
+                assert 'contact_create' not in published
+                with pytest.raises(ValueError, match='read-only mode'):
+                    call._require_write()
+                with pytest.raises(ValueError, match='read-only mode'):
+                    call.request({'method': 'POST', 'path': '/contacts/', 'body': {}})
+            finally:
+                glob.endGlobal()
+        mock_request.assert_not_called()
+
+    @patch(_CLIENT)
+    def test_a_call_cannot_turn_message_sending_on(self, mock_request):
+        """A writing node without the message_sending group: a call naming every group still sends nothing."""
+        stored = {'locationId': LOCATION_ID, 'readOnly': False, 'toolGroups': ['messages'], 'allowRawRequest': True}
+        with _iglobal_harness(stored) as glob:
+            glob.beginGlobal()
+            try:
+                call = _call_on(glob, toolGroups=['all', 'message_sending'])
+                published = set(call._collect_tool_methods())
+                assert 'message_list' in published
+                assert not {'message_send', 'message_schedule_cancel', 'message_email_schedule_cancel'} & published
+                with pytest.raises(ValueError, match='message_sending'):
+                    call.request({'method': 'POST', 'path': '/conversations/messages', 'body': {'type': 'SMS'}})
+            finally:
+                glob.endGlobal()
+        mock_request.assert_not_called()
+
+    @pytest.mark.parametrize(
+        'view',
+        [
+            _ConfigScope(locationId=LOCATION_ID),
+            _ConfigScope(locationId=LOCATION_ID, readOnly=None, toolGroups=None, allowRawRequest=None),
+        ],
+        ids=['absent', 'none'],
+    )
+    def test_absent_or_none_keeps_the_narrower_choice(self, view):
+        """Only an explicit false allows writes and only an explicit true publishes the request tool."""
+        with _iglobal_on_view(view) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.tool_groups, glob.allow_raw_request) == (True, DEFAULT_GROUPS, False)
+                assert RAW_REQUEST_TOOL not in _call_on(glob)._collect_tool_methods()
+            finally:
+                glob.endGlobal()
+
+    @pytest.mark.parametrize(
+        'groups',
+        ['contacts', 42, {'contacts': True}, ['contacts', 7], ['contacts', 'nope'], ['nope'], [''], ['contacts', '  ']],
+        ids=['string', 'number', 'object', 'non-string-entry', 'one-unknown', 'all-unknown', 'blank', 'one-blank'],
+    )
+    def test_a_malformed_tool_groups_value_fails_the_start(self, groups):
+        """The start fails with a sentence naming the setting, never its value, before any session is built."""
+        with _iglobal_on_view(_ConfigScope(locationId=LOCATION_ID, toolGroups=groups)) as glob:
+            with pytest.raises(Exception, match='toolGroups must list tool groups') as raised:
+                glob.beginGlobal()
+        assert 'nope' not in str(raised.value)
+        assert glob.session is None

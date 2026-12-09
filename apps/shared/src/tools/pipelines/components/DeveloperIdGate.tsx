@@ -276,7 +276,7 @@ export function useDeveloperIdGate(): React.ReactElement | null {
 	// 'loading' here until the watch's lookup answers
 	const [gate, setGate] = useState<IDeveloperGate>(() => {
 		const cm = ConnectionManager.getInstance();
-		return developerGateOf({ connected: cm.isConnected(), account: currentAccountOf(cm) });
+		return developerGateOf({ connected: cm.isConnected(), statusKnown: cm.isStatusKnown(), account: currentAccountOf(cm) });
 	});
 	useEffect(() => {
 		const watch = watchDeveloperGate(ConnectionManager.getInstance(), setGate);

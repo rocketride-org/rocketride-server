@@ -170,11 +170,13 @@ A deploy packs the app folder plus any folders listed under
 `appManifest.include`, and nothing else. Every `include` entry must exist.
 
 A deploy never carries a `.env` file or a credentials file. If the app or an
-`include` folder holds one (`.env`, `.env.local`, `prod.env`, `.envrc`, or the
-credentials files `.dev.vars` and `.netrc`), the deploy is refused and names
-the file: remove it or add it to `.gitignore`. The templates `.env.example`,
-`.env.sample` and `.env.template` are fine, and so is an `.npmrc` that holds
-registry settings and no token. The server build does not read
+`include` folder holds one (`.env`, `.env.local`, `env.local`, `prod.env`,
+`x.env.json`, `.envrc`, or the credentials files `.dev.vars` and `.netrc`),
+the deploy is refused and names the file: remove it or add it to
+`.gitignore`. The templates `.env.example`, `.env.sample` and `.env.template`
+are fine, and so is an `.npmrc` that holds registry settings and no token; one
+holding an `_authToken`, `_auth` or `_password` line is refused too, unless the
+value is only an environment reference such as `${NPM_TOKEN}`. The server build does not read
 `.env` files either, so `PUBLIC_*` values in one never reach the bundle.
 Credentials live in Agent Connections; public build-time settings go in the
 app's own source, such as a config module.

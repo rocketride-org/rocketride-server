@@ -45,7 +45,7 @@ import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { SaveDroppedError, type EditorControl } from '../host';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import { SUMMARY_BUDGET } from '../wave/summary';
-import { hasRefusedPathChar, listPaths, numberArg, replaceSpans, type ChoiceFn } from './common';
+import { hasRefusedPathChar, listPaths, numberArg, type ChoiceFn } from './common';
 import { HIDDEN_NOTE_LINE, SecretMarkers } from './secretMarkers';
 import { UndoRecord } from './undo';
 
@@ -68,9 +68,13 @@ export const AGENT_ORIGIN = 'agent';
  */
 const agentMarks = new WeakMap<IWorkspaceFileSystem, Set<string>>();
 
-/** A workspace path spelled one way for the marks: `/` separators, no slash at either end. */
+/**
+ * A workspace path spelled one way for the marks: `/` separators, no slash at either end, in lower case. A
+ * case-insensitive store (a local Windows or macOS folder) opens `Apps/X` as `apps/x`, so a mark must match
+ * either spelling; on a case-sensitive store the fold only makes a look-alike path ask too, never run free (R448).
+ */
 function markPath(path: string): string {
-	return path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+	return path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
 }
 
 /**
@@ -96,6 +100,111 @@ export function agentMarkedUnder(vfs: IWorkspaceFileSystem, folder: string): boo
 	if (!root || !marks) return false;
 	for (const p of marks) if (p === root || p.startsWith(`${root}/`) || root.startsWith(`${p}/`)) return true;
 	return false;
+}
+
+/** One build write (markBuildWrite): the versions before and after it, and whether it made the file. */
+interface BuildWrite {
+	readonly from: number;
+	readonly to: number;
+	readonly created: boolean;
+}
+
+/**
+ * The writes an app build made itself right after its boot approval, as part of what was approved (a dev
+ * session saving the dependency versions it settled, rr-lock.json), by path spelled exactly as the view
+ * spells it (buildWritePath): the version the approved state held (`from`), the version the write made
+ * (`to`), and whether the write made the file. The approvals read it (approval.ts changedSince), so that
+ * write alone does not ask again; any later change of the path does.
+ */
+const buildWrites = new WeakMap<IWorkspaceFileSystem, Map<string, BuildWrite>>();
+
+/**
+ * A path as the workspace view keys it: `/` separators, no slash at either end, and the case kept. Unlike
+ * markPath it does not fold case: an exemption is a single exact write, so a look-alike path in other case
+ * (another folder on a case-sensitive store) must not share it; a miss only asks again.
+ */
+function buildWritePath(path: string): string {
+	return path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
+/**
+ * Records a write an app build made right after its boot approval, in the same synchronous block as the
+ * write call, so `to` is exactly that write's version.
+ *
+ * @param vfs - The workspace view written through.
+ * @param path - The workspace path written.
+ * @param write - The path's version in the approved state, which the write was made against (`from`); its
+ *   version once the write was counted (`to`); and whether the view listed no file there before (`created`).
+ */
+export function markBuildWrite(vfs: IWorkspaceFileSystem, path: string, write: BuildWrite): void {
+	const p = buildWritePath(path);
+	if (!p) return;
+	const writes = buildWrites.get(vfs) ?? new Map<string, BuildWrite>();
+	buildWrites.set(vfs, writes.set(p, write));
+}
+
+/**
+ * Every path a build wrote (markBuildWrite) under a folder, spelled as recorded, whether or not the view
+ * still lists it: an approval stamps and checks them too, so deleting such a file is seen as a change.
+ *
+ * @param folder - The app folder's workspace path (apps/<folder>).
+ */
+export function buildWritesUnder(vfs: IWorkspaceFileSystem, folder: string): string[] {
+	const root = buildWritePath(folder);
+	const writes = buildWrites.get(vfs);
+	return root && writes ? [...writes.keys()].filter((path) => path.startsWith(`${root}/`)) : [];
+}
+
+/**
+ * Whether a path's move from `stamped` to `now` is exactly the build write markBuildWrite recorded: the
+ * path, spelled exactly, is at that write's version, and the stamp held the version the write was made
+ * against. A stamp that did not list the path matches only a write that made the file. Any other version,
+ * earlier or later, is not.
+ *
+ * @param stamped - The path's version in an approval's stamp; undefined when the stamp did not list it.
+ * @param now - The path's version now.
+ */
+export function isBuildWrite(vfs: IWorkspaceFileSystem, path: string, stamped: number | undefined, now: number): boolean {
+	const write = buildWrites.get(vfs)?.get(buildWritePath(path));
+	if (write === undefined || now !== write.to) return false;
+	return stamped === undefined ? write.created : stamped === write.from;
+}
+
+/**
+ * What runs right before a boot card of an app folder shows, by folder spelled as the view spells it
+ * (onBootCard): a build waiting on that card resolves what it will read, so the card covers it. Nothing
+ * here runs when no card shows (the folder already approved, Auto or a grant, no chat to ask in).
+ */
+const bootCardHooks = new WeakMap<IWorkspaceFileSystem, Map<string, Set<() => Promise<void>>>>();
+
+/**
+ * Has `hook` run right before a boot card of `folder` shows (approval.ts runs beforeBootCard), until the
+ * returned function is called.
+ *
+ * @param folder - The app folder's workspace path (apps/<folder>).
+ * @returns Removes the hook.
+ */
+export function onBootCard(vfs: IWorkspaceFileSystem, folder: string, hook: () => Promise<void>): () => void {
+	const key = buildWritePath(folder);
+	const byFolder = bootCardHooks.get(vfs) ?? new Map<string, Set<() => Promise<void>>>();
+	bootCardHooks.set(vfs, byFolder);
+	const hooks = byFolder.get(key) ?? new Set<() => Promise<void>>();
+	byFolder.set(key, hooks.add(hook));
+	return () => {
+		hooks.delete(hook);
+		if (hooks.size === 0 && byFolder.get(key) === hooks) byFolder.delete(key);
+	};
+}
+
+/**
+ * Runs every hook onBootCard holds for `folder`, right before its boot card shows; waits for all of them,
+ * whether they succeed or fail.
+ *
+ * @param folder - The app folder's workspace path (apps/<folder>).
+ */
+export async function beforeBootCard(vfs: IWorkspaceFileSystem, folder: string): Promise<void> {
+	const hooks = [...(bootCardHooks.get(vfs)?.get(buildWritePath(folder)) ?? [])];
+	await Promise.allSettled(hooks.map((hook) => hook()));
 }
 
 /** Lists one folder as the store holds it, skipping nothing (AgentHost.listStored). */
@@ -129,13 +238,27 @@ export function envRefusal(path: string): string {
 	return envFileKind(path) === 'credentials' ? `${path} is a credentials file; credentials live in Agent Connections, and the agent does not read or write it.` : ENV_REFUSAL;
 }
 
-/** Folder checks before a move or delete: the most entries (files and folders) one walk lists. */
-const FOLDER_CHECK_MAX_ENTRIES = 5_000;
+/**
+ * Folder checks before a move or delete: the most entries (files and folders) one walk lists. Each costs a
+ * name test and its folder's listing, nothing is read, so a folder with a large node_modules, dist or .git
+ * still checks in full. What the key check reads has its own cap (SECRET_CHECK_MAX_FILES).
+ */
+const FOLDER_CHECK_MAX_ENTRIES = 100_000;
 /** Folder checks before a move or delete: the deepest folder level one walk enters below the folder named. */
 const FOLDER_CHECK_MAX_DEPTH = 32;
 /**
+ * Folder checks before a move or delete: the longest one walk lists, in milliseconds, so no listing holds a
+ * move or delete without end. Well inside the tool's own limit, which the key check's reads share.
+ */
+const FOLDER_CHECK_MAX_MS = 60_000;
+/** Folder checks before a move or delete: how many folders one walk lists at once, so the store's round trips overlap. */
+const FOLDER_CHECK_LISTS_AT_ONCE = 8;
+/** The key check before a move: the most text files it reads (those outside the build trees, see uncheckedOrSecret). */
+const SECRET_CHECK_MAX_FILES = 5_000;
+/**
  * The key check before a move: the longest text file, in characters, it reads. A longer one stops the
- * move, since it cannot be checked. Set to the write cap, so every file the agent could write passes,
+ * move, since it cannot be checked. Set to the write cap, so a file the agent could write passes (the cap
+ * counts markers, so values longer than their markers can take a file past it, and its move stops),
  * and so do lockfiles and generated sources (about 1 MiB at most in this repo's apps).
  */
 const SECRET_CHECK_MAX_CHARS = WRITE_MAX_BYTES;
@@ -603,19 +726,20 @@ export class FilesystemTools extends AgentToolkit {
 	 * `.env` file there is not seen and moves or goes with its folder.
 	 *
 	 * @returns Every file at or under the folder.
-	 * @throws RefusedError when a file is a `.env` file, the folder is too large or too deep to check, or a
-	 *   folder in it could not be listed.
+	 * @throws RefusedError when a file is a `.env` file, the folder is too large or too deep to check, its
+	 *   listing took longer than FOLDER_CHECK_MAX_MS, or a folder in it could not be listed.
 	 */
 	private async folderToCheck(op: 'rename' | 'delete_file', dir: string): Promise<string[]> {
 		const checks = op === 'rename' ? '.env files and keys' : '.env files';
 		const instead = op === 'rename' ? 'Move' : 'Delete';
-		let files: string[] | null;
+		let files: string[] | 'large' | 'slow';
 		try {
 			files = await this.folderFiles(dir);
 		} catch (err) {
 			throw new RefusedError(`${op} refused: ${dir} could not be listed in full to check for ${checks} (${err instanceof Error ? err.message : String(err)}). ${instead} its files individually instead.`);
 		}
-		if (files === null) throw new RefusedError(`${op} refused: ${dir} is too large to check for ${checks} (more than ${FOLDER_CHECK_MAX_ENTRIES} entries, or folders nested more than ${FOLDER_CHECK_MAX_DEPTH} deep). ${instead} its files individually instead.`);
+		if (files === 'large') throw new RefusedError(`${op} refused: ${dir} is too large to check for ${checks} (more than ${FOLDER_CHECK_MAX_ENTRIES} entries, or folders nested more than ${FOLDER_CHECK_MAX_DEPTH} deep). ${instead} its files individually instead.`);
+		if (files === 'slow') throw new RefusedError(`${op} refused: ${dir} took longer than ${FOLDER_CHECK_MAX_MS / 1000} s to list in full, so the check for ${checks} did not finish. ${instead} its subfolders individually, or ask the user to ${op === 'rename' ? 'move' : 'delete'} it.`);
 		this.refuseEnvHeld(op, dir, files);
 		return files;
 	}
@@ -648,28 +772,58 @@ export class FilesystemTools extends AgentToolkit {
 	 * Every file at or under a folder, with no folder skipped, within FOLDER_CHECK_MAX_ENTRIES entries and
 	 * FOLDER_CHECK_MAX_DEPTH levels. From a build tree (SKIP_DIRS) down, which the view lists as empty, it
 	 * lists the store (listStored) when the host gives that listing; without it those trees read as empty.
+	 * It lists a level at a time, FOLDER_CHECK_LISTS_AT_ONCE folders at once, and gives the files in
+	 * depth-first order, each folder's entries as listed. The whole walk has FOLDER_CHECK_MAX_MS: a listing
+	 * still out then is left to end on its own, unread.
 	 *
-	 * @returns The files' paths, or null when the folder is over either cap.
+	 * @returns The files' paths; 'large' when the folder is over either cap, 'slow' when the walk ran out of time.
 	 * @throws When the store could not list a folder inside a build tree.
 	 */
-	private async folderFiles(dir: string): Promise<string[] | null> {
-		const files: string[] = [];
-		let entries = 0;
+	private async folderFiles(dir: string): Promise<string[] | 'large' | 'slow'> {
+		type Listed = Array<{ name: string; type: 'file' | 'dir' }>;
 		const stored = this.listStored;
-		const list = (folder: string, inBuildTree: boolean): Promise<Array<{ name: string; type: 'file' | 'dir' }>> => (inBuildTree && stored ? stored(folder) : this.vfs.list(folder));
-		const walk = async (folder: string, depth: number, inBuildTree: boolean): Promise<boolean> => {
-			if (depth > FOLDER_CHECK_MAX_DEPTH) return false;
-			for (const entry of await list(folder, inBuildTree)) {
-				entries += 1;
-				if (entries > FOLDER_CHECK_MAX_ENTRIES) return false;
+		const list = (folder: string, inBuildTree: boolean): Promise<Listed> => (inBuildTree && stored ? stored(folder) : this.vfs.list(folder));
+		const listed = new Map<string, Listed>();
+		let entries = 0;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const expired = new Promise<'slow'>((resolve) => {
+			timer = setTimeout(() => resolve('slow'), FOLDER_CHECK_MAX_MS);
+		});
+		try {
+			// step: a folder named inside a build tree is not listed by the view either
+			let level = [{ folder: dir, depth: 0, inBuildTree: dir.split('/').some((segment) => SKIP_DIRS.has(segment)) }];
+			while (level.length > 0) {
+				const next: typeof level = [];
+				for (let i = 0; i < level.length; i += FOLDER_CHECK_LISTS_AT_ONCE) {
+					const batch = level.slice(i, i + FOLDER_CHECK_LISTS_AT_ONCE);
+					const lists = await Promise.race([Promise.all(batch.map(({ folder, inBuildTree }) => list(folder, inBuildTree))), expired]);
+					if (lists === 'slow') return 'slow';
+					for (const [k, { folder, depth, inBuildTree }] of batch.entries()) {
+						entries += lists[k].length;
+						if (entries > FOLDER_CHECK_MAX_ENTRIES) return 'large';
+						listed.set(folder, lists[k]);
+						for (const entry of lists[k]) {
+							if (entry.type !== 'dir') continue;
+							if (depth + 1 > FOLDER_CHECK_MAX_DEPTH) return 'large';
+							next.push({ folder: `${folder}/${entry.name}`, depth: depth + 1, inBuildTree: inBuildTree || SKIP_DIRS.has(entry.name) });
+						}
+					}
+				}
+				level = next;
+			}
+		} finally {
+			clearTimeout(timer);
+		}
+		const files: string[] = [];
+		const collect = (folder: string): void => {
+			for (const entry of listed.get(folder) ?? []) {
 				const path = `${folder}/${entry.name}`;
 				if (entry.type !== 'dir') files.push(path);
-				else if (!(await walk(path, depth + 1, inBuildTree || SKIP_DIRS.has(entry.name)))) return false;
+				else collect(path);
 			}
-			return true;
 		};
-		// step: a folder named inside a build tree is not listed by the view either
-		return (await walk(dir, 0, dir.split('/').some((segment) => SKIP_DIRS.has(segment)))) ? files : null;
+		collect(dir);
+		return files;
 	}
 
 	/**
@@ -687,6 +841,7 @@ export class FilesystemTools extends AgentToolkit {
 		const where = found.path === oldPath ? '' : ` (inside ${oldPath})`;
 		const holder = `${found.path}${where}`;
 		if (found.why === 'key') throw new RefusedError(`rename refused: ${holder} holds a key in plain text (a value hidden from you), and moving it would take the key to ${newPath}. Ask the user to move the key into Agent Connections and take it out of the file first.`);
+		if (found.why === 'many') throw new RefusedError(`rename refused: ${oldPath} holds more than ${SECRET_CHECK_MAX_FILES} text files outside node_modules, dist, build and .git, more than the check for keys reads. Move its subfolders individually, or ask the user to move it.`);
 		const why = found.why === 'unread' ? 'could not be read' : `is longer than ${SECRET_CHECK_MAX_CHARS} characters`;
 		throw new RefusedError(`rename refused: ${holder} ${why}, so it could not be checked for a key, and a key in it would move to ${newPath}. Move the other files individually, or ask the user to move this one.`);
 	}
@@ -694,12 +849,13 @@ export class FilesystemTools extends AgentToolkit {
 	/**
 	 * The first of a move's files whose text holds a hidden key, or that is text and cannot be checked.
 	 * Binary files (by extension, see isTextLike) are not read; neither is anything in a platform-owned
-	 * build tree below the folder moved, as search does. Reads go in batches of SEARCH_READ_BATCH.
+	 * build tree below the folder moved, as search does. Reads go in batches of SEARCH_READ_BATCH, and
+	 * more than SECRET_CHECK_MAX_FILES files to read stops the move before any is read.
 	 *
 	 * @param root - The path moved; build trees are looked for below it only.
-	 * @returns The file and why, or null when every file is clear.
+	 * @returns The file and why (`many`: the root, with too many files to read), or null when every file is clear.
 	 */
-	private async uncheckedOrSecret(root: string, files: string[]): Promise<{ path: string; why: 'key' | 'unread' | 'large' } | null> {
+	private async uncheckedOrSecret(root: string, files: string[]): Promise<{ path: string; why: 'key' | 'unread' | 'large' | 'many' } | null> {
 		const inBuildTree = (path: string) =>
 			path
 				.slice(root.length + 1)
@@ -707,6 +863,7 @@ export class FilesystemTools extends AgentToolkit {
 				.slice(0, -1)
 				.some((segment) => SKIP_DIRS.has(segment));
 		const toRead = files.filter((path) => isTextLike(path) && !inBuildTree(path));
+		if (toRead.length > SECRET_CHECK_MAX_FILES) return { path: root, why: 'many' };
 		for (let i = 0; i < toRead.length; i += SEARCH_READ_BATCH) {
 			const batch = toRead.slice(i, i + SEARCH_READ_BATCH);
 			const read = await this.vfs.readMany(batch);
@@ -878,14 +1035,16 @@ export class FilesystemTools extends AgentToolkit {
 			expect = current.version;
 			before = this.undoText(current.content);
 		}
+		// step: the cap and what the model is told count the content as it wrote it, markers in place. Counted after
+		// the values go back, a write padded to the cap's edge would give away each value's length
+		const written = new TextEncoder().encode(content).length;
+		if (written > WRITE_MAX_BYTES) {
+			throw new Error(`write_file caps at ${WRITE_MAX_BYTES} bytes per file (got ${written}).`);
+		}
 		// step: the model writes markers; the file gets the values they stand for
 		content = this.secrets.reveal(content, path, text, (why) => refusal(`write_file refused: ${why}`, saved));
-		const size = new TextEncoder().encode(content).length;
-		if (size > WRITE_MAX_BYTES) {
-			throw new Error(`write_file caps at ${WRITE_MAX_BYTES} bytes per file (got ${size}).`);
-		}
 		await this.writeAt(path, content, expect, before, 'write_file', existed, saved);
-		return `Wrote ${size} bytes to ${path}.${await this.noteAfterSave(path)}`;
+		return `Wrote ${written} bytes to ${path}.${await this.noteAfterSave(path)}`;
 	}
 
 	/**
@@ -913,8 +1072,8 @@ export class FilesystemTools extends AgentToolkit {
 		const text = String(content);
 		// step: refuse a marker this file does not hold; the replacement's markers become the values they stand for
 		const refuse = (why: string): Error => refusal(`edit_file refused: ${why}`, saved);
-		this.secrets.reveal(oldString, path, text, refuse);
-		const replacement = this.secrets.reveal(newString, path, text, refuse);
+		this.secrets.reveal(oldString, path, text, refuse, true);
+		this.secrets.reveal(newString, path, text, refuse, true);
 		const stale = seen.readVersion !== version || seen.readHash !== (await sha256Hex(text));
 
 		// step: match the anchor against the file as the model sees it, markers in place, so an anchor cannot test a guess at a hidden value
@@ -931,9 +1090,10 @@ export class FilesystemTools extends AgentToolkit {
 			throw new Error(`edit_file: oldString matches ${occurrences} places in ${path}. Extend the anchor to make it unique, or pass replaceAll: true.`);
 		}
 
-		// step: splice the replacement in as written, so '$&' and '$$' in newString stay literal
-		const updated = replaceSpans(text, replaceAll ? found : found.slice(0, 1), () => replacement);
-		const size = new TextEncoder().encode(updated).length;
+		// step: splice the replacement in as written, so '$&' and '$$' in newString stay literal; a value put back where a read of the new text would show it is refused
+		const updated = this.secrets.revealEdit(path, text, replaceAll ? found : found.slice(0, 1), newString, refuse);
+		// step: the cap counts the new text as a read would show it, markers in place, so an edit to the cap's edge cannot measure a value
+		const size = new TextEncoder().encode(this.shown(path, updated).text).length;
 		if (size > WRITE_MAX_BYTES) {
 			throw new Error(`edit_file result exceeds the ${WRITE_MAX_BYTES}-byte file cap.`);
 		}
