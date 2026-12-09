@@ -65,15 +65,24 @@ from .config import ConfigView
 from .config import NodeInfo
 from .config import resolveConfig
 from .doors import DoorError
+from .doors import DoorMemoryError
+from .doors import DoorQueryError
+from .doors import DoorRefused
+from .doors import DatabaseCursor
+from .doors import NodeDatabase
 from .doors import NodeFiles
+from .doors import NodeGraph
 from .doors import NodeState
+from .doors import NodeVector
 from .doors import setNodeChannel
 from .gateway import GatewayError, NoConnectionError
 from .gateway import NodeServer
 from .gateway import setNodeGateway
 from .credentials import BindingServer
+from .credentials import CREDENTIAL_GET
 from .credentials import Credential
 from .credentials import CredentialRefused
+from .credentials import CredentialUnavailable
 from .filters import BindingLogger
 from .filters import Caller
 from .filters import freeze_caller
@@ -123,12 +132,17 @@ __all__ = [
     'Caller',
     'ConfigError',
     'ConfigView',
+    'CREDENTIAL_GET',
     'Credential',
     'CredentialRefused',
+    'CredentialUnavailable',
     'configureLogger',
     'debug',
     'DEFAULT_MAX_COMPONENT',
     'DoorError',
+    'DoorMemoryError',
+    'DoorQueryError',
+    'DoorRefused',
     'Ec',
     'error',
     'Entry',
@@ -179,11 +193,15 @@ __all__ = [
     'monitorStatus',
     'monitorDependencyDownload',
     'NO_CALLER',
+    'DatabaseCursor',
+    'NodeDatabase',
     'NoConnectionError',
     'NodeFiles',
+    'NodeGraph',
     'NodeInfo',
     'NodeServer',
     'NodeState',
+    'NodeVector',
     'OPEN_MODE',
     'outputEndpointParameters',
     'outputEntry',

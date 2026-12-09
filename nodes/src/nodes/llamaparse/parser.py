@@ -376,7 +376,8 @@ class Parser:
         debug('LlamaParse Parser initialized with:')
         debug(f'    parse_mode:                     {self._parse_mode}')
         debug(f'    lvm_model:                      {self._lvm_model}')
-        debug(f'    system_prompt_append:           {self._system_prompt_append}')
+        # The call's own instructions: their size only, never their text
+        debug(f'    system_prompt_append:           {len(self._system_prompt_append or "")} characters')
         debug(f'    spreadsheet_extract_sub_tables: {self._spreadsheet_extract_sub_tables}')
 
     def read(self, file) -> str:
@@ -483,7 +484,7 @@ class Parser:
                 debug(f'First document type: {type(parsed_document[0])}')
                 debug(f'First document attributes: {dir(parsed_document[0])}')
                 if hasattr(parsed_document[0], 'metadata'):
-                    debug(f'First document metadata: {parsed_document[0].metadata}')
+                    debug(f'First document metadata keys: {sorted(parsed_document[0].metadata or {})}')
                 if hasattr(parsed_document[0], 'text'):
                     debug(f'First document text length: {len(parsed_document[0].text)}')
 
@@ -504,7 +505,6 @@ class Parser:
                     # Extract structured data if available
                     if hasattr(doc, 'metadata') and doc.metadata:
                         debug(f'Document metadata keys: {list(doc.metadata.keys())}')
-                        debug(f'Full document metadata: {doc.metadata}')
 
                         # Check if there's structured data in metadata
                         if 'structured_data' in doc.metadata:
@@ -572,7 +572,6 @@ class Parser:
 
                 # text_content = parsed_document[0].text
                 debug(f'Extracted text length: {len(text_content)} characters')
-                debug(f'Text preview: {text_content[:200]}{"..." if len(text_content) > 200 else ""}')
                 debug(f'Extracted {len(structured_data)} structured items')
                 debug(f'Parsed {page_count} pages')
                 if project_id:
@@ -580,7 +579,10 @@ class Parser:
                 if file_id:
                     debug(f'File ID: {file_id}')
 
-                debug(f'parsing_metadata: {parsing_metadata}, structured_data: {structured_data}')
+                # The document's own values are never logged: key names and counts only
+                debug(
+                    f'parsing_metadata keys: {sorted(parsing_metadata or {})}, structured_data: {len(structured_data)} items'
+                )
 
                 # Preserve financial scale headers. A caption like "(in millions)"
                 # sets the magnitude of every figure in the table below it; if a
@@ -610,7 +612,7 @@ class Parser:
                         f'{len(scale_warnings)} table annotation(s)'
                     )
                 except Exception as e:
-                    debug(f'Scale-header annotation skipped: {str(e)}')
+                    debug(f'Scale-header annotation skipped: {type(e).__name__}')
 
                 parsing_metadata['detected_scales'] = detected_scales
                 parsing_metadata['scale_warnings'] = scale_warnings
@@ -701,6 +703,9 @@ class Parser:
             """
             Run LlamaParse in complete isolation.
             """
+            # deferred: an engine-path import; a client one caller shares keeps no cookies
+            from ai.common.utils import no_cookies
+
             try:
                 debug('Running LlamaParse in isolated thread')
 
@@ -712,7 +717,10 @@ class Parser:
                 # This request's httpx client on the connection, watching for a refusal
                 watch = RefusalWatch()
                 http = httpx.AsyncClient(
-                    trust_env=False, timeout=REQUEST_TIMEOUT, event_hooks={'response': [watch.on_response]}
+                    trust_env=False,
+                    cookies=no_cookies(),
+                    timeout=REQUEST_TIMEOUT,
+                    event_hooks={'response': [watch.on_response]},
                 )
 
                 def load(client):

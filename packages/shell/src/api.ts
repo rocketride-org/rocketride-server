@@ -393,6 +393,7 @@ import { Button } from './components/button/Button';
 import { StatusBadge, StatusDot } from './components/status-badge/StatusBadge';
 import { EmptyState } from './components/empty-state/EmptyState';
 import { Banner } from './components/banner/Banner';
+import { ConnectionTestView } from './modules/agent-connections/ConnectionTestView';
 import { InputField } from './components/input-field/InputField';
 import { ToggleGroup } from './components/toggle-group/ToggleGroup';
 import { Chip, ChipAdd } from './components/chip/Chip';
@@ -520,6 +521,8 @@ export {
 	credentialsDeclOf, withoutCredentialFields,
 	PIPELINE_SCHEMA_VERSION, validationProblemFromResponse,
 	PUBLIC_NAME_PATTERN, publicNameProblem,
+	// A Test's result: a connection's Test (Agent Connections) and a door's probe (the canvas)
+	ConnectionTestView,
 };
 
 // Prop/config types for the kept components, plus platform data types —
@@ -536,6 +539,9 @@ export type { IConnectionCardProps, IConnectionCardAddProps } from './components
 export type { IConnectionManagerViewProps, IConnectionCardDisplay, IConnectionFormField } from './components/connection-manager/ConnectionManagerView';
 export type { IEmptyStateProps } from './components/empty-state/EmptyState';
 export type { IBannerProps, BannerVariant } from './components/banner/Banner';
+export type { IConnectionTestViewProps } from './modules/agent-connections/ConnectionTestView';
+export type { IConnectionTestResult, IConnectionTestRow } from './modules/agent-connections/api';
+export type { IServiceProbe } from './types/project';
 export type { IInputFieldProps } from './components/input-field/InputField';
 export type { IToggleGroupProps, IToggleGroupOption } from './components/toggle-group/ToggleGroup';
 export type { IChipProps, IChipAddProps } from './components/chip/Chip';
@@ -877,6 +883,8 @@ export const shellApi = {
 	get PUBLIC_NAME_PATTERN() { return PUBLIC_NAME_PATTERN; },
 	get publicNameProblem() { return publicNameProblem; },
 	get readmeImageAllowed() { return readmeImageAllowed; },
+	// A Test's result: a connection's Test (Agent Connections) and a door's probe (the canvas)
+	get ConnectionTestView() { return ConnectionTestView; },
 } as const;
 
 // =============================================================================

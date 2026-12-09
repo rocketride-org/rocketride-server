@@ -44,6 +44,11 @@ class IGlobal(StoreGlobalBase):
 
     def _build_client(self, creds: Any) -> Any:
         """Build the Qdrant client from the connection's URL, its key if it has one, and its CA if it names one."""
+        # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
+        # roots, the server's outbound CA and the connection's own CA
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import ssl_context
+
         from .qdrant import QdrantClient
 
         url = str(creds.fields['url'])
@@ -60,7 +65,11 @@ class IGlobal(StoreGlobalBase):
             api_key=key,
             prefer_grpc=False,
             timeout=REQUEST_TIMEOUT,
-            verify=_ca_context(ca) if ca else True,
+            verify=ssl_context(extra_pem=ca),
+            # qdrant_client passes what it does not take itself to httpx: no proxy and no trust
+            # roots from the engine's environment, as every other converted node builds its client
+            trust_env=False,
+            cookies=no_cookies(),
         )
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
@@ -99,21 +108,3 @@ def _in_clear(url: str) -> bool:
     except ValueError:
         # A name that is not an address, and not localhost: it resolves somewhere else
         return True
-
-
-def _ca_context(ca: str) -> Any:
-    """
-    The connection's own CA as httpx takes one in memory: an SSL context to check the server against.
-
-    The usual roots are loaded first and the connection's CA added beside
-    them, which is what the field promises: ``create_default_context(cadata=...)``
-    would load that CA INSTEAD of the roots, so a server with a public
-    certificate would stop verifying as soon as a private CA was saved.
-    """
-    import ssl
-
-    import certifi
-
-    context = ssl.create_default_context(cafile=certifi.where())
-    context.load_verify_locations(cadata=ca)
-    return context

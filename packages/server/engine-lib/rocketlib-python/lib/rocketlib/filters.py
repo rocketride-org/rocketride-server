@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Dict, Any, List, NamedTuple, Optional, TypedDi
 from .types import AVI_ACTION, OPEN_MODE, ENDPOINT_MODE, SERVICE_MODE, Entry, IControl, IInvoke, IJson
 from .error import APERR, Ec
 from .config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, resolveConfig
-from .doors import NodeFiles, NodeState
+from .doors import NodeDatabase, NodeFiles, NodeGraph, NodeState, NodeVector
 from .gateway import NodeServer, node_server
 from .credentials import BindingServer
 
@@ -238,19 +238,9 @@ class IEndpointBase:
     @property
     def server(self) -> NodeServer:
         """
-        Clients aimed at the egress proxy, for engine-level work such as a source's scan (plan §5).
+        The engine-level ``self.server``, for work such as a source's scan.
 
-        The same object as every node's ``self.server``: a client is built
-        from the credential's resolved value, which names its control, not
-        from anything about this endpoint::
-
-            # account: the credential's resolved value from the node's config
-            with self.server.http(account) as client:
-                listing = client.get('/v1/files').json()
-
-        A SELF-DRIVEN source (a scan, a listener) may ask for its credential
-        here: that is the control's own work, so the request names no
-        binding and the server answers it as engine-level work.
+        The same object every node without a credential of its own gets.
         """
         server = self.__dict__.get(_SERVER_KEY)
         if server is None:
@@ -606,22 +596,13 @@ class IGlobalBase:
     @property
     def server(self) -> NodeServer:
         """
-        Clients aimed at the egress proxy, and this caller's credential (plan §5).
+        This node's ``self.server``, bound to its credential when it has one.
 
-        ``beginGlobal`` is where a node builds its clients. A node whose
-        service declares ``credentials`` gets a server bound to its
-        credential's resolved value (``credential`` in its config, written by
-        the server), which names this IGlobal's control, so a client built
-        from it serves exactly that control::
-
-            def beginGlobal(self):
-                cred = self.server.credential()
-                self.client = OpenAI(
-                    base_url=cred.url, api_key='rr-egress', http_client=self.server.http(self.server.account)
-                )
-
-        The ``api_key`` is a placeholder: the proxy writes the real key in.
-        Any other node gets the shared, unbound ``node_server``.
+        A node whose service declares ``credentials`` gets a server bound to
+        its credential's resolved value (``credential`` in its config, written
+        by the server), which names this IGlobal's control; ``beginGlobal`` is
+        where it builds its clients and keeps them. Any other node gets the
+        shared, unbound ``node_server``.
         """
         # The server's value, read from the control's own config: the resolver
         # skips the key, so self.config never serves it
@@ -1448,6 +1429,35 @@ def freeze_caller(envelope: Any) -> Caller:
 _CALLER_KEY = '_rocketlib_caller'
 _STATE_KEY = '_rocketlib_state'
 _FILES_KEY = '_rocketlib_files'
+_DATABASE_KEY = '_rocketlib_database'
+_VECTOR_KEY = '_rocketlib_vector'
+_GRAPH_KEY = '_rocketlib_graph'
+
+#: The doors that hold a handle on the server, which ``endInstance`` closes (each for every scope word taken).
+_HANDLE_DOOR_KEYS = (_DATABASE_KEY, _VECTOR_KEY, _GRAPH_KEY)
+
+
+def _close_instance_doors(instance: Any) -> None:
+    """
+    Close every database, vector and graph door an instance built, for every scope word; never raises.
+
+    The doors an instance built are the ones under its door keys: each holds
+    the binding's door of its kind for every word taken through ``team``,
+    ``org``, ``at()`` or ``scope()``, so closing each of those closes them all.
+
+    Args:
+        instance: The node's IInstance.
+    """
+    doors = getattr(instance, '__dict__', None) or {}
+    for key in _HANDLE_DOOR_KEYS:
+        door = doors.get(key)
+        if door is None:
+            continue
+        try:
+            door._close_every_scope()
+        except Exception:  # noqa: BLE001 - a close failure never escapes endInstance; the server closes the handle at the binding's end
+            pass
+
 
 #: Where an instance keeps its server (``self.server``), built on first use
 #: and cached, on the same terms as the doors above
@@ -1657,7 +1667,11 @@ class IInstanceBase:
     # pipe (which serves the next binding after putPipe()). The server ends
     # that id with the binding, so an instance kept past it reaches nothing.
     # Whose scope each reaches the server decides from the binding; a node
-    # names a scope word at most (``self.state.at('@team')``).
+    # names a scope word at most (``self.state.at('@team')``,
+    # ``self.database.team``). The database, vector and graph doors hold a
+    # handle on the server, which the server closes when the binding ends
+    # (rolling back an open transaction); the base endInstance closes them
+    # sooner for a node that reaches it.
     # ------------------------------------------------------------------
 
     @property
@@ -1696,17 +1710,42 @@ class IInstanceBase:
         return door
 
     @property
+    def database(self) -> NodeDatabase:
+        """SQL on the database of the scope the server resolves for this binding (R7); closed at ``endInstance``."""
+        # One door per instance, built on first use, reading the binding at each
+        # request like the state door. Two threads building it at once keep one,
+        # so endInstance finds every handle it opened
+        door = self.__dict__.get(_DATABASE_KEY)
+        if door is None:
+            door = self.__dict__.setdefault(_DATABASE_KEY, NodeDatabase(self._bound_correlation_id))
+        return door
+
+    @property
+    def vector(self) -> NodeVector:
+        """The vector collections of the scope the server resolves for this binding (R7); closed at ``endInstance``."""
+        door = self.__dict__.get(_VECTOR_KEY)
+        if door is None:
+            door = self.__dict__.setdefault(_VECTOR_KEY, NodeVector(self._bound_correlation_id))
+        return door
+
+    @property
+    def graph(self) -> NodeGraph:
+        """The graphs of the scope the server resolves for this binding (R7); closed at ``endInstance``."""
+        door = self.__dict__.get(_GRAPH_KEY)
+        if door is None:
+            door = self.__dict__.setdefault(_GRAPH_KEY, NodeGraph(self._bound_correlation_id))
+        return door
+
+    @property
     def server(self) -> NodeServer:
         """
-        Clients aimed at the egress proxy (plan §5); build them in ``beginGlobal`` and keep them there.
+        The IGlobal's ``self.server``; build clients in ``beginGlobal`` and keep them there.
 
-        Everything the engine's own server offers answers through it, and
-        ``credentials(type)`` asks the server for this node's credential -
-        which a node calls in ``beginGlobal`` and keeps on the IGlobal. A
-        client made for one call is closed with it::
-
-            with self.server.http(self.server.account) as client:
-                answer = client.post('/v1/lookup', json={'q': text}).json()
+        Unlike the storage doors it names no binding: it is the IGlobal's,
+        bound to the node's credential when it has one, which names the
+        control. ``credentials(type)`` asks the server for this node's
+        credential, which a node calls in ``beginGlobal`` and keeps on the
+        IGlobal.
         """
         # The engine builds this object and only THEN binds its IGlobal
         # (python-instance.cpp), so a node that reads self.server in its own
@@ -1806,6 +1845,7 @@ class IInstanceBase:
         wrapper. Both names of the flush hook are wrapped, since the engine calls whichever one the node defines.
         A subclass that consumes a media lane is then given the per-object hooks it lacks (``_avi_default_hooks``),
         since the engine calls only the hooks a node defines.
+
         """
         super().__init_subclass__(**kwargs)
 
@@ -2377,8 +2417,18 @@ class IInstanceBase:
         pass
 
     def endInstance(self) -> None:
-        """End the instance lifecycle."""
-        pass
+        """
+        End the instance lifecycle.
+
+        Closes the database, vector and graph doors the instance built, for
+        every scope word, rolling back a transaction left open. A node that
+        overrides it calls ``super().endInstance()`` for that; whether or not
+        it does, the server closes the binding's handles when the binding
+        ends (R7, plan Appendix K §7.2), so nothing outlives the binding. The
+        engine calls ``endInstance`` only on a node that defines one, so
+        every node keeps its own lifecycle unchanged.
+        """
+        _close_instance_doors(self)
 
     def checkChanged(self, obj: Entry) -> None:
         """Check if the given object has changed."""

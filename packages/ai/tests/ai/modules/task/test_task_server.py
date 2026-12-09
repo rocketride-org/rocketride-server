@@ -35,6 +35,7 @@ from ai.modules.task import task_server as task_server_module
 from ai.modules.task.task_control import TaskControl
 from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
 from ai.modules.task.types import TaskError
+from tests.loop_sleep import break_after, patch_module_sleep
 from ai.modules.task.trace_owner import TraceOwners
 
 # A registry key: the control id start_task mints (=control/ and 32 hex characters).
@@ -64,7 +65,6 @@ def _make_server(*, config=None, web_server=None):
     ts._deployment_revoked = {}
     ts._engine_ids = itertools.count(1)
     ts._node_id = 1
-    ts._launched = {}
     ts._engine_restarts = {}
     ts._restart_tasks = set()
     ts._release_tasks = set()
@@ -123,7 +123,6 @@ def _make_control(*, key=KEY, user_id='user-1', team_id='team-1', task=None, ttl
         dormant=False,
         deployment=None,
         registered_at=0.0,
-        launch_owner=None,
         draining=[],
         task=task or MagicMock(),
     )
@@ -245,6 +244,37 @@ def test_assign_port_respects_configured_base_port(all_ports_bindable):
     """`_config['base_port']` overrides the default starting port."""
     ts = _make_server(config={'base_port': 30000})
     assert ts.assign_port() == 30000
+
+
+def test_assign_port_respects_configured_port_window(all_ports_bindable):
+    """`_config['port_window']` bounds how many ports are handed out from the base."""
+    ts = _make_server(config={'base_port': 30000, 'port_window': 3})
+    assert [ts.assign_port() for _ in range(3)] == [30000, 30001, 30002]
+    with pytest.raises(RuntimeError, match='No available ports in the range 30000-30002'):
+        ts.assign_port()
+
+
+def test_assign_port_default_window_is_10000(monkeypatch):
+    """Without a configured port_window, the window spans 10000 ports."""
+    probed = []
+
+    def _probe(port):
+        probed.append(port)
+        return errno.EADDRINUSE
+
+    _patch_probe(monkeypatch, _probe)
+    ts = _make_server(config={'base_port': 30000})
+    with pytest.raises(RuntimeError, match='No available ports in the range 30000-39999'):
+        ts.assign_port()
+    assert probed[0] == 30000 and probed[-1] == 39999 and len(probed) == 10000
+
+
+def test_assign_port_clamp_message_names_the_configured_window(monkeypatch):
+    """A clamped window is compared against the configured size, not the default."""
+    _patch_probe(monkeypatch, lambda port: errno.EADDRINUSE)
+    ts = _make_server(config={'base_port': 65500, 'port_window': 200})
+    with pytest.raises(RuntimeError, match='The window is 36 ports, not 200'):
+        ts.assign_port()
 
 
 def test_assign_port_returns_next_free_in_range(all_ports_bindable):
@@ -548,7 +578,7 @@ def test_verify_control_denies_without_membership(monkeypatch):
     account = SimpleNamespace(userId='u', devTeam='t', sysPermissions=[])
 
     with pytest.raises(PermissionError, match='no permissions for this task'):
-        TaskServer._verify_control(_make_control(), account, 'task.debug')
+        TaskServer._verify_control(_make_control(), account, 'task.data')
 
 
 def test_verify_control_enforces_permission(monkeypatch):
@@ -558,19 +588,19 @@ def test_verify_control_enforces_permission(monkeypatch):
     monkeypatch.setattr(ts_mod, 'resolve_run_permissions', lambda info, control: ['task.monitor'])
     account = SimpleNamespace(userId='u', devTeam='t', sysPermissions=[])
 
-    with pytest.raises(PermissionError, match="'task.debug' denied"):
-        TaskServer._verify_control(_make_control(), account, 'task.debug')
+    with pytest.raises(PermissionError, match="'task.data' denied"):
+        TaskServer._verify_control(_make_control(), account, 'task.data')
 
 
 def test_verify_control_passes_when_granted(monkeypatch):
     """A granted permission returns the control unmodified."""
     from ai.modules.task import task_server as ts_mod
 
-    monkeypatch.setattr(ts_mod, 'resolve_run_permissions', lambda info, control: ['task.debug'])
+    monkeypatch.setattr(ts_mod, 'resolve_run_permissions', lambda info, control: ['task.data'])
     control = _make_control()
     account = SimpleNamespace(userId='u', devTeam='t', sysPermissions=[])
 
-    assert TaskServer._verify_control(control, account, 'task.debug') is control
+    assert TaskServer._verify_control(control, account, 'task.data') is control
 
 
 def test_verify_control_sys_admin_bypasses():
@@ -581,7 +611,7 @@ def test_verify_control_sys_admin_bypasses():
     # No organization at all: only the resolver's sys.admin expansion grants.
     account = SimpleNamespace(userId='u', devTeam='t', sysPermissions=['sys.admin'], organization=None)
 
-    assert TaskServer._verify_control(control, account, 'task.debug') is control
+    assert TaskServer._verify_control(control, account, 'task.data') is control
 
 
 # ---------------------------------------------------------------------------
@@ -746,17 +776,14 @@ async def test_cleanup_tasks_removes_completed_expired_task(monkeypatch):
     """
     A completed task whose endTime is older than the grace window is removed.
 
-    The loop normally runs forever; we patch ``asyncio.sleep`` to raise
-    ``StopAsyncIteration`` after one cycle so the test terminates.
+    The loop normally runs forever, so the wait between its passes raises instead: the body runs
+    once and the raise ends it. The fake reaches this module alone (see ``tests.loop_sleep``),
+    not every coroutine in the process.
     """
     from ai.modules.task import task_server as ts_mod
 
-    # End the loop after one iteration.
-    async def _stop_after_one(_delay):
-        """Sleep stub that raises to break the otherwise-infinite loop."""
-        raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _stop_after_one)
+    # End the loop at its first wait: one pass of the body, then out
+    patch_module_sleep(monkeypatch, ts_mod, break_after(0, _LoopBreak))
     monkeypatch.setattr(ts_mod.time, 'time', lambda: 10_000.0)
     monkeypatch.setattr(ts_mod, 'CONST_CLEANUP_DELAY_TIME', 60.0)
 
@@ -782,11 +809,8 @@ async def test_cleanup_tasks_skips_running_task(monkeypatch):
     """A still-running (incomplete) task is NOT removed by the cleanup loop."""
     from ai.modules.task import task_server as ts_mod
 
-    async def _stop_after_one(_delay):
-        """Stop the loop after the first iteration."""
-        raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _stop_after_one)
+    # One pass of the body, then the wait raises; this module's sleep only
+    patch_module_sleep(monkeypatch, ts_mod, break_after(0, _LoopBreak))
 
     ts = _make_server()
     ts.remove_task = AsyncMock()
@@ -838,15 +862,9 @@ async def test_monitor_ttl_terminates_idle_task(monkeypatch):
     """A control whose OWN idle time reached its ttl is released by the TTL monitor."""
     from ai.modules.task import task_server as ts_mod
 
-    counter = {'n': 0}
-
-    async def _sleep_one_then_stop(_delay):
-        """Sleep once, then raise to break the loop on the next iteration."""
-        counter['n'] += 1
-        if counter['n'] > 1:
-            raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _sleep_one_then_stop)
+    # One completed wait, so the body runs twice and the second wait ends it. The count belongs to
+    # this fake, and the fake to this module: nothing else in the loop can spend the pass.
+    patch_module_sleep(monkeypatch, ts_mod, break_after(1, _LoopBreak))
     monkeypatch.setattr(ts_mod, 'CONST_TTL_CHECK', 60)
 
     ts = _make_server()
@@ -866,15 +884,8 @@ async def test_monitor_ttl_skips_task_with_zero_ttl(monkeypatch):
     """A control with ttl 0 has no timeout: it is never scheduled, never terminated."""
     from ai.modules.task import task_server as ts_mod
 
-    counter = {'n': 0}
-
-    async def _sleep_one_then_stop(_delay):
-        """Sleep once, then raise to break the loop."""
-        counter['n'] += 1
-        if counter['n'] > 1:
-            raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _sleep_one_then_stop)
+    # One completed wait, as above
+    patch_module_sleep(monkeypatch, ts_mod, break_after(1, _LoopBreak))
 
     ts = _make_server()
     ts.stop_task = AsyncMock()
@@ -1132,17 +1143,18 @@ async def test_push_org_update_notifies_every_connection_on_the_org(monkeypatch)
 
 
 async def _one_ttl_cycle(monkeypatch, ts, *, check=60):
-    """Drive exactly one iteration of ``_monitor_ttl`` and stop."""
+    """Drive exactly one iteration of ``_monitor_ttl`` and stop.
+
+    The fake wait is installed on ``task_server`` alone, through ``tests.loop_sleep``. It used to
+    be installed on the asyncio module itself, which made it the wait of every coroutine in the
+    process -- wider than the loop being driven, and a hazard shown in ``test_loop_sleep.py``.
+
+    This says nothing about why this file's ttl test has hung under load: that is unexplained, and
+    an earlier version of this comment claimed an explanation that does not hold.
+    """
     from ai.modules.task import task_server as ts_mod
 
-    counter = {'n': 0}
-
-    async def _sleep_one_then_stop(_delay):
-        counter['n'] += 1
-        if counter['n'] > 1:
-            raise _LoopBreak
-
-    monkeypatch.setattr(ts_mod.asyncio, 'sleep', _sleep_one_then_stop)
+    patch_module_sleep(monkeypatch, ts_mod, break_after(1, _LoopBreak))
     monkeypatch.setattr(ts_mod, 'CONST_TTL_CHECK', check)
 
     with pytest.raises(_LoopBreak):
@@ -1296,7 +1308,6 @@ def _seed_running_task(ts):
         address=LAUNCH_ADDRESS,
         deployment=None,
         registered_at=0.0,
-        launch_owner=None,
         developer_id='acme',
         project_id='project-1',
         source='src',
@@ -1305,9 +1316,7 @@ def _seed_running_task(ts):
         owner='=user/user-1',
         roots=(),
         pipeline=_launch_pipeline(),
-        # No database nodes: nothing was approved, as for the launch that reuses it,
-        # and the launch identity names no org
-        db_approved={},
+        # The launch identity names no org
         orgId=None,
         task=task,
         dormant=False,
@@ -1333,7 +1342,7 @@ async def test_start_task_a_second_launch_of_the_same_spec_answers_with_the_runn
     running = _seed_running_task(ts)
 
     result = await ts.start_task(
-        {'command': 'launch', 'arguments': {'pipeline': _launch_pipeline()}}, conn=MagicMock(), **LAUNCH_IDENTITY
+        {'command': 'execute', 'arguments': {'pipeline': _launch_pipeline()}}, conn=MagicMock(), **LAUNCH_IDENTITY
     )
 
     assert (result['token'], result['address'], result['reused'], result['converged']) == (
@@ -1343,6 +1352,20 @@ async def test_start_task_a_second_launch_of_the_same_spec_answers_with_the_runn
         'none',
     )
     assert ts._task_control == {LAUNCH_ID: running} and ts._engines == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command', [None, 'launch', 'attach'], ids=['no command', 'the retired launch', 'attach'])
+async def test_start_task_refuses_a_start_that_is_not_execute(command):
+    """Every start is execute (R7): a request naming no command, the retired launch, or attach starts nothing."""
+    ts = _make_server()
+    request = {'arguments': {'pipeline': _launch_pipeline()}}
+    if command is not None:
+        request['command'] = command
+
+    with pytest.raises(ValueError, match='Invalid launch type'):
+        await ts.start_task(request, conn=MagicMock(), **LAUNCH_IDENTITY)
+    assert ts._task_control == {} and ts._engines == {}
 
 
 @pytest.mark.asyncio
@@ -1357,7 +1380,7 @@ async def test_start_task_token_override_lands_on_the_address_it_names():
     pipeline = {**_launch_pipeline(), 'project_id': 'other'}
 
     result = await ts.start_task(
-        {'command': 'launch', 'arguments': {'token': 'project-1', 'pipeline': pipeline}},
+        {'command': 'execute', 'arguments': {'token': 'project-1', 'pipeline': pipeline}},
         conn=MagicMock(),
         **LAUNCH_IDENTITY,
     )
@@ -1377,7 +1400,7 @@ async def test_start_task_refuses_a_token_that_is_not_an_address_segment():
     for bad in ('acme.project-1', 'project/1'):
         with pytest.raises(TaskError) as excinfo:
             await ts.start_task(
-                {'command': 'launch', 'arguments': {'token': bad, 'pipeline': _launch_pipeline()}},
+                {'command': 'execute', 'arguments': {'token': bad, 'pipeline': _launch_pipeline()}},
                 conn=MagicMock(),
                 **LAUNCH_IDENTITY,
             )
@@ -1425,7 +1448,7 @@ async def test_start_task_without_a_pipeline_says_how_to_pass_one(arguments):
     ts = _make_server()
 
     with pytest.raises(RuntimeError) as excinfo:
-        await ts.start_task({'command': 'launch', 'arguments': arguments}, conn=MagicMock(), **LAUNCH_IDENTITY)
+        await ts.start_task({'command': 'execute', 'arguments': arguments}, conn=MagicMock(), **LAUNCH_IDENTITY)
 
     assert str(excinfo.value) == (
         'Pipeline configuration is missing or invalid. Pass the pipeline object itself; '
@@ -1444,7 +1467,7 @@ async def test_start_task_without_a_source_component_says_how_to_add_one():
 
     with pytest.raises(ValueError) as excinfo:
         await ts.start_task(
-            {'command': 'launch', 'arguments': {'pipeline': pipeline}}, conn=MagicMock(), **LAUNCH_IDENTITY
+            {'command': 'execute', 'arguments': {'pipeline': pipeline}}, conn=MagicMock(), **LAUNCH_IDENTITY
         )
 
     message = str(excinfo.value)
@@ -1461,7 +1484,7 @@ async def test_start_task_refuses_a_spec_without_a_project_id_naming_the_field()
 
     with pytest.raises(TaskError) as excinfo:
         await ts.start_task(
-            {'command': 'launch', 'arguments': {'pipeline': pipeline}}, conn=MagicMock(), **LAUNCH_IDENTITY
+            {'command': 'execute', 'arguments': {'pipeline': pipeline}}, conn=MagicMock(), **LAUNCH_IDENTITY
         )
 
     assert excinfo.value.code == TaskError.INVALID_ARGUMENT

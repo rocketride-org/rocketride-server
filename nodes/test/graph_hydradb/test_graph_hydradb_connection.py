@@ -51,6 +51,7 @@ from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 from ai.modules.task.task_convert import convert_pipeline
 
+from test._operator_ca import certifi_names, common_names, no_operator_ca, operator_ca, private_ca
 from test.framework.controls import control_config
 from test.framework.discovery import _parse_service_json
 
@@ -76,7 +77,10 @@ _global_mod = importlib.import_module('nodes.graph_hydradb.IGlobal')
 def test_the_service_declares_a_hydradb_credential_and_no_key_or_endpoint():
     service = _parse_service_json(str(NODE / 'services.json'))
 
-    assert service['credentials'] == {'type': 'hydradb'}
+    assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'hydradb',
+        'properties': ['hydradb.apikey', 'hydradb.customEndpoint', 'hydradb.caCertificate'],
+    }
     declared = json.dumps([service['properties'], service['propertyDefinitions']])
     assert 'api_key' not in declared and 'base_url' not in declared
     assert 'ROCKETRIDE_GRAPH_HYDRADB_APIKEY' not in declared
@@ -119,24 +123,18 @@ class _Client:
         self.closed = True
 
 
-class _Context:
-    """Stand-in for ``ssl.create_default_context()``: the CA it was given."""
-
-    def __init__(self) -> None:
-        self.cadata = None
-
-    def load_verify_locations(self, cadata: str) -> None:
-        self.cadata = cadata
-
-
-def _begun(monkeypatch, fields: Dict[str, str]):
+def _begun(monkeypatch, fields: Dict[str, str], operator: bool = False):
     """A control begun on the stand-in serving these ``hydradb`` fields, its httpx client a stand-in."""
     _Client.built = []
     server = StandInServer({'hydradb': fields})
     # ``server`` is a property of the engine's base class: the node's own class shadows it
     monkeypatch.setattr(_global_mod.IGlobal, 'server', server)
     monkeypatch.setattr(_global_mod, 'httpx', SimpleNamespace(Client=_Client))
-    monkeypatch.setattr(_global_mod, 'ssl', SimpleNamespace(create_default_context=_Context))
+    # The server's outbound CA, or none
+    if operator:
+        operator_ca(monkeypatch, 'HydraDB test operator CA')
+    else:
+        no_operator_ca(monkeypatch)
     iglobal = _global_mod.IGlobal()
     iglobal._config_restricted = control_config(PROVIDER, {'database': 'acme'})
     iglobal.beginGlobal()
@@ -148,11 +146,16 @@ def test_the_key_is_fetched_once_and_reaches_the_client_and_endglobal_closes_it(
 
     assert server.fetches == [('hydradb', ())], 'one fetch, in beginGlobal'
     (client,) = _Client.built
-    assert client.kwargs == {
+    kwargs = dict(client.kwargs)
+    # The shared cookie store every node client is given; what it keeps is proved in ai.common.utils
+    # The store the node is given keeps none: its policy admits no domain
+    assert kwargs.pop('cookies')._policy.allowed_domains() == ()
+    # With no CA anywhere, certifi's roots, as httpx's own default
+    assert common_names(kwargs.pop('verify')) == certifi_names()
+    assert kwargs == {
         'trust_env': False,
         'base_url': 'https://api.hydradb.com',
         'headers': {'Authorization': f'Bearer {CONNECTION_KEY}'},
-        'verify': True,
     }
     assert iglobal.client.http is client and iglobal.client.database == 'acme'
 
@@ -161,13 +164,18 @@ def test_the_key_is_fetched_once_and_reaches_the_client_and_endglobal_closes_it(
 
 
 def test_a_private_deployment_is_reached_at_its_custom_endpoint_with_its_ca(monkeypatch):
-    fields = {'apikey': CONNECTION_KEY, 'customEndpoint': 'https://gw.example.com/hydradb/', 'caCertificate': 'PEM'}
-    _begun(monkeypatch, fields)
+    import ssl
+
+    ca = private_ca('HydraDB test deployment CA')
+    fields = {'apikey': CONNECTION_KEY, 'customEndpoint': 'https://gw.example.com/hydradb/', 'caCertificate': ca}
+    _begun(monkeypatch, fields, operator=True)
 
     (client,) = _Client.built
     assert client.kwargs['base_url'] == 'https://gw.example.com/hydradb'
-    # The deployment's CA is trusted beside the usual roots: a default context with it added
-    assert isinstance(client.kwargs['verify'], _Context) and client.kwargs['verify'].cadata == 'PEM'
+    # The deployment's CA and the server's outbound CA beside the machine's usual roots, never instead of them
+    machine = common_names(ssl.create_default_context())
+    trusted = common_names(client.kwargs['verify'])
+    assert trusted == [*machine, 'HydraDB test operator CA', 'HydraDB test deployment CA']
 
 
 def test_a_refused_fetch_fails_the_start(monkeypatch):

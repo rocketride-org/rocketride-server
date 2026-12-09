@@ -12,7 +12,7 @@ Use this node when an agent must make and follow up on an AI-powered outbound ph
 
 ## As a tool
 
-The server name defaults to `bland`, registering the following functions as `bland.make_call`, `bland.get_call`, and `bland.analyze_call`.
+The node registers the following functions under its server name, which defaults to `bland`: `bland.make_call`, `bland.get_call`, and `bland.analyze_call`. Pipeline agents address them as `<node id>.<server name>.<function>`, where the node id is this node's id in the pipeline (for example `tool_bland_ai_1.bland.make_call` for a node with id `tool_bland_ai_1`).
 
 | Function | Description |
 |---|---|
@@ -38,7 +38,7 @@ Choose a Bland AI connection for the node (see Authentication), then set default
 
 ### Server name
 
-This hidden field controls the tool namespace and defaults to `bland`. Change it only when multiple Bland AI nodes share an agent and their names must differ.
+This hidden field is the middle part of each function's name (`<node id>.bland.make_call`) and defaults to `bland`. Several Bland AI nodes on one agent never collide, since each name starts with its node's id.
 
 ### Default Voice and Language
 

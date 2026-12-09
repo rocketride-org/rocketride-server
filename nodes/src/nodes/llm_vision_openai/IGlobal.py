@@ -48,5 +48,7 @@ class IGlobal(IGlobalBase):
         self._chat = Chat(self.config.node.provider, self.config, bag, creds.fields['apikey'], process=self.process)
 
     def endGlobal(self):
-        """Let the chat go: each attempt closed its own client when its request ended."""
-        self._chat = None
+        """Close the chat: the clients of its attempts still out are closed and their threads waited for."""
+        chat, self._chat = getattr(self, '_chat', None), None
+        if chat is not None:
+            chat.close()

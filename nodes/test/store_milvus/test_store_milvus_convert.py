@@ -32,7 +32,10 @@ def _registered():
     """The engine serves this tree's definition of the node."""
     definition = rocketlib.getServiceDefinition('milvus')
     assert definition is not None, 'milvus is not registered with the engine'
-    assert definition.get('credentials') == {'type': 'milvus'}, 'the engine reads another tree'
+    assert {k: v for k, v in definition.get('credentials').items() if k not in ('label', 'description')} == {
+        'type': 'milvus',
+        'properties': ['milvus.url', 'milvus.apikey', 'milvus.caCertificate'],
+    }, 'the engine reads another tree'
 
 
 def _convert(config):

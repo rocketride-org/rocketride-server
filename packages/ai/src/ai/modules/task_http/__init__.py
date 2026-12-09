@@ -31,8 +31,5 @@ def initModule(server: WebServer, config: Dict[str, Any]):
     server.add_route('/webhook', task_Data, methods=['POST'])
     server.add_route('/webhook/{address:path}', task_Data, methods=['POST'])
 
-    # Deprecated routes (PUT) - kept for backward compatibility
-    server.add_route('/task', task_Execute, methods=['PUT'], deprecated=True)
-
     # Register our status callback
     # server.registerStatusCallback(get_status)

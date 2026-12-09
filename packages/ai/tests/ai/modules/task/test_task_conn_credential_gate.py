@@ -271,7 +271,6 @@ async def test_an_empty_scope_is_still_a_scope():
         'rrext_deploy_pipe',
         'rrext_dashboard',
         'execute',
-        'launch',
         'terminate',
         'rrext_get_task_status',
     ],
@@ -437,7 +436,6 @@ async def _monitor_conn(identity):
     server._deployment_revoked = {}
     server._engine_ids = itertools.count(1)
     server._node_id = 1
-    server._launched = {}
     server._engine_restarts = {}
     server._restart_tasks = set()
     server._release_tasks = set()
@@ -620,7 +618,6 @@ def _session_conn(identity):
     server._deployment_revoked = {}
     server._engine_ids = itertools.count(1)
     server._node_id = 1
-    server._launched = {}
     server._engine_restarts = {}
     server._restart_tasks = set()
     server._release_tasks = set()

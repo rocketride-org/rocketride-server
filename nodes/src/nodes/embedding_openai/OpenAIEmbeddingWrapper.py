@@ -40,7 +40,10 @@ from rocketlib import debug
 from typing import List, Dict, Any
 
 from langchain_openai import OpenAIEmbeddings
+from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 from ai.common.schema import Doc, Question
+from ai.common.utils import close_async_client, no_cookies, openai_ignores_the_environment
+from ai.common.utils.outbound import httpx_kwargs
 
 #: The OpenAI API, named here so the engine's environment (OPENAI_BASE_URL, OPENAI_API_BASE) cannot send the key elsewhere
 OPENAI_API = 'https://api.openai.com/v1'
@@ -48,12 +51,15 @@ OPENAI_API = 'https://api.openai.com/v1'
 
 def _close(embedding: OpenAIEmbeddings) -> None:
     """
-    Close the OpenAI client one embedder sends through.
+    Close the HTTP clients one embedder sends through: its sync client's, and the async client it was given.
 
     Args:
         embedding: The embedder.
     """
-    embedding.client._client.close()
+    try:
+        embedding.client._client.close()
+    finally:
+        close_async_client(embedding.http_async_client)
 
 
 class OpenAIEmbeddingWrapper:
@@ -111,8 +117,20 @@ class OpenAIEmbeddingWrapper:
             with self._lock:
                 entry = self._models.get(model)
             if entry is None:
-                embedding = OpenAIEmbeddings(openai_api_key=self._apikey, base_url=OPENAI_API, model=model)
+                # Its own HTTP client, which reads no proxy, CA or .netrc from the environment, and no
+                # OPENAI_PROXY either (LangChain reads it when none is given), and its own async client the
+                # same way, for the SDK's async calls; _close closes both
+                embedding = OpenAIEmbeddings(
+                    openai_api_key=self._apikey,
+                    base_url=OPENAI_API,
+                    model=model,
+                    http_client=DefaultHttpxClient(**httpx_kwargs(), cookies=no_cookies()),
+                    http_async_client=DefaultAsyncHttpxClient(**httpx_kwargs(), cookies=no_cookies()),
+                    openai_proxy=None,
+                )
                 try:
+                    # No organization, project or extra header from the engine's environment rides on the key
+                    openai_ignores_the_environment(embedding)
                     entry = {
                         'embedding': embedding,
                         'vectorSize': len(embedding.embed_query('dummy')),
@@ -136,7 +154,7 @@ class OpenAIEmbeddingWrapper:
             return entry
 
     def close(self) -> None:
-        """Close the OpenAI client of every embedder the wrapper built."""
+        """Close the HTTP clients of every embedder the wrapper built."""
         with self._lock:
             entries = list(self._models.values())
         for entry in entries:

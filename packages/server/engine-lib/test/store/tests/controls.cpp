@@ -67,10 +67,12 @@ log = []              # ('begin' | 'end', glb.controlId, label), in order
 seen = []             # (IGlobal.label, self.caller.controlId, self.caller.userId)
 raise_on_end = set()  # labels whose endGlobal raises
 state = {'begin_delay': 0.0,  # seconds beginGlobal sleeps: widens the build window
-         'stash': False}      # stash glb.connConfig and self.config at MODULE scope
+         'stash': False,      # stash glb.connConfig and self.config at MODULE scope
+         'begin_raise': False}  # beginGlobal keeps self and then RAISES
 kept = {}             # what beginGlobal stashed: outlives the IGlobal
 asking = []           # (self._rr_node, self._rr_binding) as beginGlobal saw them
 after = []            # the same two once the build has returned
+owners = []           # (instance._rr_node, its IGlobal._rr_node) as the ENGINE wrote them
 
 
 class IGlobal(IGlobalBase):
@@ -88,6 +90,12 @@ class IGlobal(IGlobalBase):
         # carries: this node, and the binding whose request is building the
         # slot. Recorded rather than used, so the case can assert both
         asking.append((getattr(self, '_rr_node', None), getattr(self, '_rr_binding', None)))
+        if state['begin_raise']:
+            # A node that hands itself to something that outlives the build
+            # and THEN fails: the engine drops its own reference, this one
+            # stays, and what it is left holding is what the case reads
+            kept['global'] = self
+            raise RuntimeError('beginGlobal failed for ' + str(self.label))
         log.append(('begin', self.glb.controlId, self.label))
 
     def endGlobal(self):
@@ -103,6 +111,11 @@ class IInstance(IInstanceBase):
         # node still, the building binding no longer
         after.append((getattr(self.IGlobal, '_rr_node', None),
                       getattr(self.IGlobal, '_rr_binding', None)))
+        # And what the engine wrote on the INSTANCE itself, which is what a
+        # credential request from an instance has to name. Read off self,
+        # never off the IGlobal: the lookup does not reach through
+        owners.append((getattr(self, '_rr_node', None),
+                       getattr(self.IGlobal, '_rr_node', None)))
 
 
 def _module(name, **attrs):
@@ -114,7 +127,7 @@ def _module(name, **attrs):
 
 
 package = _module('ctltest', log=log, seen=seen, raise_on_end=raise_on_end, state=state, kept=kept,
-                  asking=asking, after=after)
+                  asking=asking, after=after, owners=owners)
 package.__path__ = []
 _module('ctltest.IGlobal', IGlobal=IGlobal)
 _module('ctltest.IInstance', IInstance=IInstance)
@@ -194,6 +207,13 @@ void setBeginDelay(double seconds) {
 void setStash(bool stash) {
     engine::python::LockPython lock;
     py::module_::import(kNodePackage).attr("state")["stash"] = stash;
+}
+
+// beginGlobal keeps self and then raises: a build that fails after handing
+// the object to something that outlives it
+void setBeginRaise(bool raising) {
+    engine::python::LockPython lock;
+    py::module_::import(kNodePackage).attr("state")["begin_raise"] = raising;
 }
 
 void raiseOnEnd(const char *label) {
@@ -1119,6 +1139,63 @@ TEST_CASE("store::controls") {
         REQUIRE(left[0].second.empty());
 
         REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+    }
+
+    SECTION("the engine tells the INSTANCE which node it is, not only the IGlobal") {
+        // A credential request from a node instance has to name the node
+        // asking, and the instance cannot read the IGlobal's copy: the
+        // attribute lookup does not reach through. Before the engine wrote
+        // it here, self.server.credentials() from an instance was refused
+        // before anything was sent, with no node to name
+        auto config = labelConfig("owner-cfg");
+        Binding a;
+        REQUIRE_NO_ERROR(openStamped(test, endpoint, a,
+                                     caller("control-1", "user-1"), &config,
+                                     "a.txt"));
+
+        auto owners = askedAs("owners");
+        REQUIRE(owners.size() == 1);
+        // The instance's own, written by the ENGINE and not by the test
+        REQUIRE(owners[0].first == kNodeType);
+        // The same node the IGlobal was told, so the two never disagree
+        REQUIRE(owners[0].second == kNodeType);
+
+        REQUIRE_NO_ERROR(closeUnder(endpoint, a));
+    }
+
+    SECTION("a beginGlobal that KEEPS self and then raises leaves no binding on it") {
+        // The build's binding is the one a credential request would name.
+        // A node that hands itself to a helper and then fails would
+        // otherwise leave that dead binding on an object which outlives the
+        // build, so the helper's next request would name a request that has
+        // ended - and be billed to it - instead of naming none
+        auto config = labelConfig("raise-cfg");
+        setBeginRaise(true);
+        util::Guard stopRaising{[] {}, [] { setBeginRaise(false); }};
+
+        Binding a;
+        const auto ccode = openStamped(test, endpoint, a,
+                                       caller("control-1", "user-1"), &config,
+                                       "a.txt");
+        // The build failed, which is the point: the open carries it out
+        REQUIRE(ccode);
+
+        // beginGlobal saw the binding, as it must
+        auto asked = askedAs("asking");
+        REQUIRE(asked.size() == 1);
+        REQUIRE(asked[0].second == "cid-user-1");
+
+        // And the object the node kept is left holding NONE of it
+        _block() {
+            engine::python::LockPython lock;
+            const py::object keptGlobal =
+                py::module_::import(kNodePackage).attr("kept")["global"];
+            const py::object binding = keptGlobal.attr("_rr_binding");
+            REQUIRE(binding.is_none());
+            // The node it is stays: only the binding is for one request
+            REQUIRE(py::cast<std::string>(keptGlobal.attr("_rr_node"))
+                    == std::string(kNodeType));
+        }
     }
 
     SECTION("a secret leaf stored encrypted reaches IGlobal.config decrypted on the build") {

@@ -27,6 +27,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from .._real_utils import real_utils
 from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_astra'
@@ -36,6 +37,26 @@ PACKAGE = '_store_astra_under_test'
 
 #: A connection as the server serves it, by short field names.
 FIELDS = {'url': 'https://db-region.apps.astra.datastax.com', 'applicationToken': 'AstraCS:the-token'}
+
+
+def _no_env_http():
+    """
+    The real helper that holds a driver's own HTTP clients to the node, loaded from its file.
+
+    ``ai`` is stood in here, so it cannot be imported by name; the module is
+    loaded with the utils module it imports, in a package of its own (``_real_utils``).
+
+    Returns:
+        The loaded ``ai.common.utils.no_env_http`` module.
+    """
+    return real_utils('no_env_http')
+
+
+def _ai_common_utils():
+    """``ai.common.utils`` as the node reads it: the one helper it imports, the real one."""
+    utils = types.ModuleType('ai.common.utils')
+    utils.clients_ignore_the_environment = _no_env_http().clients_ignore_the_environment
+    return utils
 
 
 def _service() -> dict:
@@ -90,6 +111,7 @@ def _load_iglobal(monkeypatch):
         'astrapy.utils.api_commander': commander,
         'ai': MagicMock(),
         'ai.common': MagicMock(),
+        'ai.common.utils': _ai_common_utils(),
         'ai.common.store': store_base,
         PACKAGE: package,
         f'{PACKAGE}.astra_db': driver,
@@ -141,6 +163,7 @@ def _begun_on_real_astrapy(monkeypatch):
         'ai': MagicMock(),
         'ai.common': MagicMock(),
         'ai.common.store': store_base,
+        'ai.common.utils': _ai_common_utils(),
         PACKAGE: package,
         f'{PACKAGE}.astra_db': driver,
     }.items():
@@ -163,7 +186,11 @@ def _begun_on_real_astrapy(monkeypatch):
 
 def test_the_service_declares_an_astra_credential_scoped_by_its_collection_per_call():
     """The collection is per call: the node is granted every collection its connection lists."""
-    assert _service()['credentials'] == {'type': 'astra', 'scopes': [{'field': 'collection', 'perCall': True}]}
+    assert {k: v for k, v in _service()['credentials'].items() if k not in ('label', 'description')} == {
+        'type': 'astra',
+        'properties': ['astra.url', 'astra.applicationToken', 'astra.scopes'],
+        'scopes': [{'field': 'collection', 'perCall': True}],
+    }
 
 
 def test_the_node_holds_no_endpoint_or_token_of_its_own():
@@ -229,9 +256,14 @@ def test_the_clients_astrapy_builds_are_held_to_the_connection_before_a_handle_i
         assert when_opened['httpx'] is not own_httpx, 'the handle was opened before its client was held to anything'
         held = astrapy.utils.api_commander.httpx
         held.Client(verify='the-context')
-        assert own_httpx.Client.call_args.kwargs == {'verify': 'the-context', 'trust_env': False}
+        sent = dict(own_httpx.Client.call_args.kwargs)
+        # The store a client the caller shares keeps none with; its policy admits no domain
+        assert sent.pop('cookies')._policy.allowed_domains() == ()
+        assert sent == {'verify': 'the-context', 'trust_env': False}
         held.AsyncClient()
-        assert own_httpx.AsyncClient.call_args.kwargs == {'trust_env': False}
+        asynchronous = dict(own_httpx.AsyncClient.call_args.kwargs)
+        assert asynchronous.pop('cookies')._policy.allowed_domains() == ()
+        assert asynchronous == {'trust_env': False}
         # Everything else about httpx is httpx's own
         assert held.URL is own_httpx.URL
 

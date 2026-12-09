@@ -69,6 +69,29 @@ with _scoped_stubs():
     from authoritative_overlay.IInstance import IInstance, _normalize_number
     from authoritative_overlay.connectors.sec import PERIOD_SCOPE_KEYS, query_sec, select_official_values
 
+#: The HTTP session the connector tests hand to query_sec; its requests are patched per test.
+_SESSION = requests.Session()
+
+
+def _redirect_helper():
+    """Load ``nodes/test/_redirect.py`` by path, since this folder is not a package.
+
+    Not by putting ``nodes/test`` on ``sys.path``: its node-named subdirectories would shadow the
+    real node packages under ``src/nodes`` for any later fresh import, which is what the comment in
+    ``nodes/test/conftest.py`` forbids. Loading the one file by location reaches it without
+    offering the directory to anything else.
+
+    It is loaded as a member of a private package whose path is ``nodes/test``, not as a lone
+    file: ``_redirect.py`` imports its sibling ``_real_utils`` relatively, which a file with no
+    package cannot do ("attempted relative import with no known parent package").
+    """
+    package = sys.modules.get('_overlay_test_helpers')
+    if package is None:
+        package = types.ModuleType('_overlay_test_helpers')
+        package.__path__ = [str(Path(__file__).resolve().parents[1])]
+        sys.modules['_overlay_test_helpers'] = package
+    return importlib.import_module('_overlay_test_helpers._redirect')
+
 
 def test_services_description_lists_every_supported_period_selector():
     """Keep the operator-facing selector list aligned with connector behavior."""
@@ -293,14 +316,14 @@ def test_select_explicit_filter_can_exclude_conflicting_filing():
 
 
 def test_query_sec_blank_cik_does_not_hit_network():
-    with patch('authoritative_overlay.connectors.sec.requests.get') as get:
-        assert query_sec('Revenues', '', {'form': '10-K', 'fy': 2025}) is None
+    with patch.object(requests.Session, 'get') as get:
+        assert query_sec('Revenues', '', {'form': '10-K', 'fy': 2025}, session=_SESSION) is None
         get.assert_not_called()
 
 
 def test_query_sec_unit_without_period_does_not_hit_network():
-    with patch('authoritative_overlay.connectors.sec.requests.get') as get:
-        assert query_sec('Revenues', '0000320193', {'unit': 'USD'}) == []
+    with patch.object(requests.Session, 'get') as get:
+        assert query_sec('Revenues', '0000320193', {'unit': 'USD'}, session=_SESSION) == []
         get.assert_not_called()
 
 
@@ -310,11 +333,12 @@ def test_query_sec_applies_filters_to_response():
     response.status_code = 200
     response.json.return_value = body
     response.raise_for_status.return_value = None
-    with patch('authoritative_overlay.connectors.sec.requests.get', return_value=response) as get:
+    with patch.object(requests.Session, 'get', return_value=response) as get:
         values = query_sec(
             'AccountsPayableCurrent',
             '0000320193',
             {'form': '10-K', 'fy': 2025, 'end': '2025-09-27'},
+            session=_SESSION,
         )
     assert values == [69860000000.0]
     assert 'User-Agent' in get.call_args.kwargs['headers']
@@ -363,14 +387,16 @@ def test_query_sec_uses_filing_report_date_to_exclude_comparative_fact():
         }
     }
 
-    with patch(
-        'authoritative_overlay.connectors.sec.requests.get',
+    with patch.object(
+        requests.Session,
+        'get',
         side_effect=[concept_response, submissions_response],
     ) as get:
         values = query_sec(
             'AccountsPayableCurrent',
             '0000320193',
             {'form': '10-K', 'fy': 2025, 'unit': 'USD'},
+            session=_SESSION,
         )
 
     assert values == [69860000000.0]
@@ -428,14 +454,16 @@ def test_query_sec_scopes_duration_facts_to_filing_report_date():
         }
     }
 
-    with patch(
-        'authoritative_overlay.connectors.sec.requests.get',
+    with patch.object(
+        requests.Session,
+        'get',
         side_effect=[concept_response, submissions_response],
     ):
         values = query_sec(
             'RevenueFromContractWithCustomerExcludingAssessedTax',
             '0000320194',
             {'form': '10-K', 'fy': 2025, 'fp': 'FY', 'unit': 'USD'},
+            session=_SESSION,
         )
 
     assert values == [416161000000.0]
@@ -532,11 +560,12 @@ def test_query_sec_abstains_when_filters_span_multiple_report_dates():
         }
     }
 
-    with patch(
-        'authoritative_overlay.connectors.sec.requests.get',
+    with patch.object(
+        requests.Session,
+        'get',
         side_effect=[concept_response, submissions_response],
     ):
-        values = query_sec('Revenue', '0000320195', {'form': '10-K', 'fy': 2025, 'unit': 'USD'})
+        values = query_sec('Revenue', '0000320195', {'form': '10-K', 'fy': 2025, 'unit': 'USD'}, session=_SESSION)
 
     assert values == []
 
@@ -546,8 +575,8 @@ def test_query_sec_fails_closed_when_matching_fact_has_no_accession():
     response.status_code = 200
     response.raise_for_status.return_value = None
     response.json.return_value = {'units': {'USD': [{'end': '2025-12-31', 'val': 2, 'fy': 2025, 'form': '10-K'}]}}
-    with patch('authoritative_overlay.connectors.sec.requests.get', return_value=response) as get:
-        values = query_sec('Revenue', '0000320196', {'form': '10-K', 'fy': 2025, 'unit': 'USD'})
+    with patch.object(requests.Session, 'get', return_value=response) as get:
+        values = query_sec('Revenue', '0000320196', {'form': '10-K', 'fy': 2025, 'unit': 'USD'}, session=_SESSION)
     assert values == []
     assert get.call_count == 1
 
@@ -559,8 +588,8 @@ def test_query_sec_no_matching_fact_does_not_fetch_submission_index():
     response.json.return_value = {
         'units': {'USD': [{'end': '2024-12-31', 'val': 1, 'accn': 'older', 'fy': 2024, 'form': '10-K'}]}
     }
-    with patch('authoritative_overlay.connectors.sec.requests.get', return_value=response) as get:
-        values = query_sec('Revenue', '0000320196', {'form': '10-K', 'fy': 2025, 'unit': 'USD'})
+    with patch.object(requests.Session, 'get', return_value=response) as get:
+        values = query_sec('Revenue', '0000320196', {'form': '10-K', 'fy': 2025, 'unit': 'USD'}, session=_SESSION)
     assert values == []
     assert get.call_count == 1
 
@@ -572,11 +601,12 @@ def test_query_sec_submission_failure_returns_none():
     concept_response.json.return_value = {
         'units': {'USD': [{'end': '2025-12-31', 'val': 2, 'accn': 'first', 'fy': 2025, 'form': '10-K'}]}
     }
-    with patch(
-        'authoritative_overlay.connectors.sec.requests.get',
+    with patch.object(
+        requests.Session,
+        'get',
         side_effect=[concept_response, requests.exceptions.Timeout('timed out')],
     ):
-        values = query_sec('Revenue', '0000320197', {'form': '10-K', 'fy': 2025, 'unit': 'USD'})
+        values = query_sec('Revenue', '0000320197', {'form': '10-K', 'fy': 2025, 'unit': 'USD'}, session=_SESSION)
     assert values is None
 
 
@@ -614,14 +644,16 @@ def test_query_sec_resolves_report_date_from_historical_submission_file():
         'reportDate': ['2010-09-25'],
     }
 
-    with patch(
-        'authoritative_overlay.connectors.sec.requests.get',
+    with patch.object(
+        requests.Session,
+        'get',
         side_effect=[concept_response, index_response, historical_response],
     ) as get:
         values = query_sec(
             'AccountsPayableCurrent',
             '0000320198',
             {'form': '10-K', 'fy': 2010, 'unit': 'USD'},
+            session=_SESSION,
         )
 
     assert values == [5520000000.0]
@@ -663,11 +695,12 @@ def test_query_sec_missing_accession_does_not_scan_unrelated_historical_files():
         }
     }
 
-    with patch(
-        'authoritative_overlay.connectors.sec.requests.get',
+    with patch.object(
+        requests.Session,
+        'get',
         side_effect=[concept_response, index_response],
     ) as get:
-        values = query_sec('Revenue', '0000320201', {'form': '10-K', 'fy': 2025, 'unit': 'USD'})
+        values = query_sec('Revenue', '0000320201', {'form': '10-K', 'fy': 2025, 'unit': 'USD'}, session=_SESSION)
 
     assert values == []
     assert get.call_count == 2
@@ -706,12 +739,13 @@ def test_query_sec_reuses_submission_metadata_within_one_task():
         }
     }
     cache = {}
-    with patch(
-        'authoritative_overlay.connectors.sec.requests.get',
+    with patch.object(
+        requests.Session,
+        'get',
         side_effect=[response(concept), response(index), response(concept)],
     ) as get:
-        first = query_sec('Revenue', '0000320202', {'form': '10-K', 'fy': 2025}, cache)
-        second = query_sec('Revenue', '0000320202', {'form': '10-K', 'fy': 2025}, cache)
+        first = query_sec('Revenue', '0000320202', {'form': '10-K', 'fy': 2025}, cache, session=_SESSION)
+        second = query_sec('Revenue', '0000320202', {'form': '10-K', 'fy': 2025}, cache, session=_SESSION)
 
     assert first == second == [2.0]
     assert get.call_count == 3
@@ -770,8 +804,9 @@ def test_query_sec_refreshes_submission_index_for_new_filing():
         }
     }
 
-    with patch(
-        'authoritative_overlay.connectors.sec.requests.get',
+    with patch.object(
+        requests.Session,
+        'get',
         side_effect=[
             response(old_concept),
             response(old_index),
@@ -779,8 +814,8 @@ def test_query_sec_refreshes_submission_index_for_new_filing():
             response(new_index),
         ],
     ) as get:
-        old_values = query_sec('Revenue', '0000320199', {'form': '10-K', 'fy': 2024})
-        new_values = query_sec('Revenue', '0000320199', {'form': '10-K', 'fy': 2025})
+        old_values = query_sec('Revenue', '0000320199', {'form': '10-K', 'fy': 2024}, session=_SESSION)
+        new_values = query_sec('Revenue', '0000320199', {'form': '10-K', 'fy': 2025}, session=_SESSION)
 
     assert old_values == [1.0]
     assert new_values == [2.0]
@@ -824,8 +859,9 @@ def test_query_sec_refreshes_same_historical_shard_for_rolled_filing():
         'reportDate': ['2025-12-31', '2024-12-31'],
     }
 
-    with patch(
-        'authoritative_overlay.connectors.sec.requests.get',
+    with patch.object(
+        requests.Session,
+        'get',
         side_effect=[
             response(concept('archived-a', 2024, 1)),
             response(index),
@@ -835,8 +871,8 @@ def test_query_sec_refreshes_same_historical_shard_for_rolled_filing():
             response(updated_shard),
         ],
     ) as get:
-        old_values = query_sec('Revenue', '0000320200', {'form': '10-K', 'fy': 2024})
-        new_values = query_sec('Revenue', '0000320200', {'form': '10-K', 'fy': 2025})
+        old_values = query_sec('Revenue', '0000320200', {'form': '10-K', 'fy': 2024}, session=_SESSION)
+        new_values = query_sec('Revenue', '0000320200', {'form': '10-K', 'fy': 2025}, session=_SESSION)
 
     assert old_values == [1.0]
     assert new_values == [2.0]
@@ -911,6 +947,7 @@ def test_write_answers_forwards_explicit_start_filter():
             'unit': 'USD',
         },
         submission_cache=inst.IGlobal.submission_cache_for('0000320193'),
+        session=inst.IGlobal.session,
     )
     inst.preventDefault.assert_not_called()
 
@@ -1003,6 +1040,27 @@ def test_numeric_cik_is_zero_padded():
     assert _queried_cik(' 320193 ') == '0000320193'
 
 
+def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
+    """The hop is the half a session's own policy never covered, and this reads the real hop.
+
+    ``requests`` prepares every request with a cookie store of its own under the DEFAULT policy,
+    so a 302's ``Set-Cookie`` was extracted into THAT store and sent on to the host the redirect
+    named, while the session's own store stayed empty. This node's session now holds every store
+    it makes to the refusing policy, so neither the hop nor a later call carries one.
+    """
+    redirect_server = _redirect_helper().redirect_server
+
+    iglobal = _iglobal_module.IGlobal()
+    iglobal.beginGlobal()
+    try:
+        with redirect_server() as (base, seen):
+            assert iglobal.session.get(base + '/login', timeout=5).status_code == 200
+        assert seen == [('/login', None), ('/home', None)]
+        assert len(iglobal.session.cookies) == 0
+    finally:
+        iglobal.endGlobal()
+
+
 def test_the_control_keeps_a_bounded_cache_per_company():
     iglobal = _iglobal_module.IGlobal()
     iglobal.beginGlobal()
@@ -1090,14 +1148,15 @@ def test_two_callers_on_one_global_leave_only_public_sec_data_on_it(clock):
 
     # Step 2: each verifies one answer; the SEC answers each concept query, then that company's index
     responses = [_concept('a-1'), _index('a-1'), _concept('b-1'), _index('b-1')]
-    with patch('authoritative_overlay.connectors.sec.requests.get', side_effect=[_sec_response(r) for r in responses]):
+    with patch.object(requests.Session, 'get', side_effect=[_sec_response(r) for r in responses]):
         alice.writeAnswers(_answer(_PAYLOAD_OF_TWO))
         bob.writeAnswers(_answer(_PAYLOAD_OF_TWO))
     alice.preventDefault.assert_not_called()
     bob.preventDefault.assert_not_called()
 
-    # Step 3: the IGlobal holds its lock and the cache and nothing else, and the cache is keyed by CIK alone
-    assert set(vars(iglobal)) == {'_lock', '_submissions'}
+    # Step 3: the IGlobal holds its HTTP session, its lock and the cache and nothing else, and the cache
+    # is keyed by CIK alone
+    assert set(vars(iglobal)) == {'session', '_lock', '_submissions'}
     assert list(iglobal._submissions) == ['0000320193', '0000789019']
 
     # Step 4: each company's entry is that company's SEC index under its SEC key; no caller identity,
@@ -1119,9 +1178,7 @@ def test_callers_share_a_companys_index_only_while_it_is_young(clock):
     # Step 2: the first call fetches concept and index; the second, inside the age, fetches only its
     # concept; the third, past the age, fetches concept and index again
     responses = [_concept('x-1'), _index('x-1'), _concept('x-1'), _concept('x-1'), _index('x-1')]
-    with patch(
-        'authoritative_overlay.connectors.sec.requests.get', side_effect=[_sec_response(r) for r in responses]
-    ) as get:
+    with patch.object(requests.Session, 'get', side_effect=[_sec_response(r) for r in responses]) as get:
         first.writeAnswers(_answer(_PAYLOAD_OF_TWO))
         clock.now += _iglobal_module.MAX_AGE_SECONDS - 1
         second.writeAnswers(_answer(_PAYLOAD_OF_TWO))
@@ -1153,3 +1210,31 @@ def test_an_expired_company_starts_empty_without_growing_the_bound(clock):
     assert len(iglobal._submissions) == 1
     assert iglobal.submission_cache_for('0000000001') is fresh
     iglobal.endGlobal()
+
+
+def test_sec_session_is_built_once_at_start_and_closed_at_end():
+    """Two callers' SEC requests go through the one session beginGlobal opened; endGlobal closes it."""
+    # Step 1: one IGlobal and its session, which ignores the engine's environment
+    iglobal = _iglobal_module.IGlobal()
+    iglobal.beginGlobal()
+    session = iglobal.session
+    assert isinstance(session, requests.Session)
+    assert session.trust_env is False
+    # It keeps no cookie: its jar's policy allows no domain, so nothing of one call reaches the next
+    assert session.cookies._policy.allowed_domains() == ()
+
+    # Step 2: two callers each verify an answer; every request goes through that session
+    first = _caller_instance(iglobal, '320193', 'user-1', 'org-1')
+    second = _caller_instance(iglobal, '789019', 'user-2', 'org-2')
+    responses = [_concept('a-1'), _index('a-1'), _concept('b-1'), _index('b-1')]
+    with patch.object(session, 'get', side_effect=[_sec_response(r) for r in responses]) as get:
+        first.writeAnswers(_answer(_PAYLOAD_OF_TWO))
+        second.writeAnswers(_answer(_PAYLOAD_OF_TWO))
+    assert get.call_count == 4
+    assert iglobal.session is session
+
+    # Step 3: endGlobal closes the session and drops it
+    with patch.object(session, 'close') as close:
+        iglobal.endGlobal()
+    close.assert_called_once_with()
+    assert iglobal.session is None

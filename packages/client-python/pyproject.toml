@@ -30,9 +30,7 @@ classifiers = [
 keywords = [
     "rocketride",
     "pipeline",
-    "dap", 
     "debug-adapter-protocol",
-    "data-processing",
     "client-sdk",
     "async",
     "websocket",
@@ -40,6 +38,9 @@ keywords = [
     "llm",
     "agents",
     "ai-agents",
+    "multi-agent",
+    "agent-harness",
+    "coding-agents",
     "meta-harness",
     "mcp",
     "rag",
@@ -96,7 +97,7 @@ otel = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/rocketride-org/rocketride-server"
+Homepage = "https://rocketride.ai"
 Documentation = "https://docs.rocketride.ai/"
 Repository = "https://github.com/rocketride-org/rocketride-server"
 "Bug Reports" = "https://github.com/rocketride-org/rocketride-server/issues"

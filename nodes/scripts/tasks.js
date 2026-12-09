@@ -86,7 +86,7 @@ const PACKAGES_DIR = path.join(DIST_ROOT, 'nodes');
 const REQUIREMENTS_DIR = path.join(DIST_DIR, 'node-requirements');
 
 // The index format the engine reads; bump it when that format changes
-const NODES_CONTRACT = 1;
+const NODES_CONTRACT = 2;
 
 // The node the engine itself needs stays in the server; so do the C++ ones
 const SERVER_NODES = new Set(['core']);
@@ -399,6 +399,8 @@ function makeRunPytestAction(options = {}) {
 				const bracket = ctx.brackets?.['node-test-server'];
 				if (!bracket?.serverUri) throw new Error('node-test-server bracket missing — server did not start');
 				testEnv.ROCKETRIDE_URI = bracket.serverUri;
+				// The live suites that deploy and write on a server run only when told it is a test server (this one)
+				testEnv.RR_TEST_LIVE_SERVER = '1';
 				// A test that checks what a run left on disk looks in the store this server uses
 				if (bracket.storeUrl) testEnv.RR_STORE_URL = bracket.storeUrl;
 			} else if (options.taskserver) {
@@ -493,6 +495,25 @@ function makeRunPytestAction(options = {}) {
 			await runPytest({
 				engine: ENGINE,
 				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_lint_node_code.py'),
+				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
+			});
+
+			// No name defined twice in one module or class body, private names
+			// included: ruff's F811 exempts every name starting with "_", and a
+			// merge once left a method doubled that way. Static.
+			await runPytest({
+				engine: ENGINE,
+				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_no_duplicate_definitions.py'),
+				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
+			});
+
+			// The connection-form lint: each rule's fixture, and every catalog form
+			// clean - including that every property name a service file names
+			// resolves without the central credentials file, which is what the
+			// removal of that file is gated on. Static, like the one above.
+			await runPytest({
+				engine: ENGINE,
+				testsDir: path.join(PROJECT_ROOT, 'tests', 'test_lint_node_forms.py'),
 				execOpts: { task, cwd: PROJECT_ROOT, env: testEnv },
 			});
 		},

@@ -62,7 +62,7 @@ Context manager: `async with RocketRideClient(...) as client:` — entering call
 | --- | --- | --- | --- |
 | `get_services` | `async def get_services(self, *, definitions: bool = False) -> SERVICES_RESPONSE` | `SERVICES_RESPONSE` | Lightweight **summaries** of every service, plus a deduplicated `icons` table and the server `version`. With `definitions=True`, every entry is the service's **full** definition (resolved `properties` and `params` included) and there is no `icons` table; each definition carries its own `icon`. One service's full definition comes from `get_service`. |
 | `get_service` | `async def get_service(self, service: str) -> dict` | `dict` | One service's full definition (config schema included). **Raises** `ValueError` (empty name) or `RuntimeError` (unknown service); never returns `None`. |
-| `validate` | `async def validate(self, pipeline: PipelineConfig = None, *, source: str = None, app: AppPipeRef = None) -> dict` | `dict` | Validates a pipeline configuration without starting it; returns errors and warnings. Exactly one of `pipeline` or `app` (an app's own pipe by reference, loaded as `use()` loads it). |
+| `validate` | `async def validate(self, pipeline: PipelineConfig = None, *, source: str = None, app: AppPipeRef = None) -> dict` | `dict` | Validates a pipeline configuration without starting it; returns errors and warnings. Exactly one of `pipeline` or `app` (an app's own pipe by reference, loaded as `use()` loads it). A by-reference validate answers its diagnostics only: no `pipeline`, `component` or `converted` (the pipe is the publisher's; its text is the app's own file, `pipe`, in the app's source). |
 | `convert` | `async def convert(self, pipeline: PipelineConfig, name_hint: Optional[str] = None) -> dict` | `dict` | Rewrites a pipeline from the old node-config format; returns the converted pipeline, warnings, errors and whether anything changed. `name_hint` names a nameless pipeline the conversion fills in (pass the file name; never a GUID). |
 | `ping` | `async def ping(self) -> None` | - | Liveness check; raises on failure. (A legacy `token` argument is accepted but not sent.) |
 
@@ -159,6 +159,25 @@ See [Deployments](/clients/python/deploy) for the model.
 | `deploy.artifact` | `async def artifact(self, project_id, version) -> PipelineConfig` | `PipelineConfig` |
 | `deploy.preview` | `async def preview(self, schedule, count=None) -> SchedulePreview` | `SchedulePreview` |
 
+The `PublishResult` from `add`/`add_pipe` carries `conversion`, the notices from converting a pipeline saved in an older format (for example a sealed block's settings the published version is frozen without); it is absent when nothing was converted. `rocketride deploy add --json` returns the same list under `conversion`.
+
+### Credentials (`client.credentials`)
+
+See [Connections](/clients/python/credentials) for the model. No method returns a secret.
+
+| Method | Signature | Returns |
+| --- | --- | --- |
+| `credentials.context` | `async def context(self) -> ConnectionsContext` | `{user, homeTeam, teamsAdministered, workspace, workspaceAdmin}` |
+| `credentials.types` | `async def types(self) -> list[CredentialTypeInfo]` | The credential types, by label |
+| `credentials.agents` | `async def agents(self) -> list[AgentConnections]` | The agents with a node that needs a connection |
+| `credentials.choose` | `async def choose(self, agent_key, node_id, changes) -> NodeChoices` | The node's choices now |
+| `credentials.allow` | `async def allow(self, credential_id, scopes) -> CredentialRecord` | The connection now |
+| `credentials.test` | `async def test(self, credential_id, scopes=None, node=None) -> CredentialTestResult` | The current server answers `available: False` for every type; `scopes` and `node` are for compatibility only |
+| `credentials.create` | `async def create(self, *, type, scope, name, secret_fields, fields=None, team_id=None) -> CredentialSummary` | The new connection's summary |
+| `credentials.list` | `async def list(self, *, type=None, scope=None, status=None) -> list[CredentialRecord]` | Every connection you can see |
+| `credentials.update` | `async def update(self, credential_id, *, name=None, fields=None, secret_fields=None, destination=None, status=None, scopes_loaded=None) -> CredentialRecord` | The connection now; `sendingTo` when it carried a key |
+| `credentials.delete` | `async def delete(self, credential_id) -> None` | `None` |
+
 ### App publish ladder
 
 See [Deployments](/clients/python/deploy#app-publish-ladder) for the model.
@@ -169,7 +188,7 @@ live on `client.deploy`; the unprefixed verbs are methods on the client itself
 | Method | Signature | Description |
 | ------ | --------- | ----------- |
 | `deploy.add` | `async def add(self, pipeline=None, *, kind='pipe', data=None, metadata=None, comment=None, deploy_to=None) -> PublishResult` | The ONE rail door (on the `client.deploy` namespace): deploy any kind of object as the next immutable registry version. `kind='pipe'` (default) takes a `pipeline` dict; `kind='app'` takes ONE `data` zip of the app's SOURCE (the server performs the build; client-produced binaries are never trusted), retained and unpacked at receipt, born deployment-state `private`. The app id must be inside your developer namespace. |
-| `deploy.add_app` | `async def add_app(self, app_root, *, workspace_root=None, comment=None, metadata=None, on_progress=None) -> PublishResult` | Pack an app folder's source and deploy it as the next registry version — the one call behind the App Builder's Deploy button and CI scripts. Packs by the App Builder rules (workspace-rooted zip, `appManifest.include`, hierarchical gitignore + the hard node_modules/dist/.git baseline, symlink containment, 50MB zipped / 512MB uncompressed caps); `on_progress` narrates one line per step. Deploying activates nothing — bind an audience with `publish_app` afterwards. The server refuses an `appManifest` whose entry fields (`name`, `description`, `icon`, `readme`, `categories`, `shells`, `mode`, `requiredPermissions`, `authenticated`, `public`, `configuration`) do not fit their declared types, naming each field (`appManifest.<field>: <why>`). |
+| `deploy.add_app` | `async def add_app(self, app_root, *, workspace_root=None, comment=None, metadata=None, on_progress=None) -> PublishResult` | Pack an app folder's source and deploy it as the next registry version — the one call behind the App Builder's Deploy button and CI scripts. Packs by the App Builder rules (workspace-rooted zip, `appManifest.include`, hierarchical gitignore + the hard node_modules/dist/.git baseline, symlink containment, 50MB zipped / 512MB uncompressed caps); `on_progress` narrates one line per step. A path that RESOLVES outside the workspace is not packed: a file or folder resolving outside is left out and named on `on_progress` (and in `verify_app`'s report) while the pack still succeeds, and an `appManifest.include` entry or app folder that leads outside is refused by name. Only paths the walk reaches are reported: a link inside a directory the ignore rules exclude is never visited, so it is neither packed nor named. A hard link is not a resolved path and is not detected either, so a hard link inside the workspace to a file outside it is packed. Deploying activates nothing — bind an audience with `publish_app` afterwards. The server refuses an `appManifest` whose entry fields (`name`, `description`, `icon`, `readme`, `categories`, `shells`, `mode`, `requiredPermissions`, `authenticated`, `public`, `configuration`) do not fit their declared types, naming each field (`appManifest.<field>: <why>`). |
 | `deploy.add_pipe` | `async def add_pipe(self, pipe_path, *, comment=None, deploy_to=None) -> PublishResult` | Pack one pipeline and deploy it as the next registry version — the call behind the DEPLOY card and `rocketride deploy add <pipe>`. The zip carries the `.pipe` plus what its root `store` block names: the declared `readme` and `icon` and every file the README references, laid out relative to the pipe. Every pipeline carries the block when it is deployed (a version stored by an earlier release can lack it): a pipe without one is packed with the default block added (`icon` is optional). A missing or out-of-tree declared/referenced file is refused by name. `deploy.add(pipeline)` stays the raw door for a pipeline dict. Without `deploy_to`, deploying activates nothing — publish a rung afterward; with it, the named team moves to the new version in the same call. |
 | `deploy.create_pipe` | `async def create_pipe(self, pipe_id, *, workspace_root=None, name=None, dir='pipelines') -> dict` | Scaffold a new pipeline — the programmatic twin of `rocketride pipe new`. Writes `<dir>/<pipe_id>/<pipe_id>.pipe` with the default `store` block, a `README.md` stub and an empty `assets/` directory; no icon file is written. Scaffolding only — `add_pipe` deploys it. Returns the TypeScript `CreatedPipe` keys (`folder`, `pipePath`, `files`). |
 | `deploy.create_app` | `async def create_app(self, slug, *, workspace_root=None, template='Blank', display_name=None, developer_id=None, sidebar=False, status_footer=True, doc_tabs=False, install=True, server_base_url=None, on_progress=None) -> dict` | Scaffold a new app in the workspace — the programmatic twin of the App Builder's New App wizard, rendering the identical templates. Writes `./apps/<slug>-ui`, vendors the connected server's shell + client packages, and runs the workspace install. The files carry the slug alone: the organization that deploys the app attaches its developer id, so the registry name becomes `<developerId>.<slug>` at deploy. `developer_id` is deprecated and ignored. Scaffolding only — the lifecycle (`verify_app` → `add_app` → `publish_app`) follows. Returns the TypeScript `CreatedApp` keys (`appId`, `folder`, `files`, `vendored`, `installed`). |
@@ -312,13 +331,14 @@ From `rocketride.schema`. Parses chat response content — see
 - **ConnectResult**: Identity payload returned by `connect()`/`login()` — `userToken`, `userId`, `displayName`, organizations, apps, teams (all optional). `endpoints` (`list[str] | None`) is the API key's task-address scope (`developerId.pipelineId.source` or `developerId.pipelineId.*` patterns the key may reach); `None` means an unscoped key.
 - **SERVICES_RESPONSE**: `{ 'services': dict, 'icons'?, 'version'? }` — the result of `get_services()`; each entry is a **SERVICE_SUMMARY**, or a **SERVICE_DEFINITION** with `definitions=True` (no `icons` table then).
 - **SERVICE_DEFINITION**: A `SERVICE_SUMMARY` plus the configuration: the resolved `properties` (every leaf with its dotted `path`) and `params` (the `param`-flagged properties, in schema order). The TypedDict does not declare these dynamic keys; read them with `definition.get('properties')` / `definition.get('params')`. The TypeScript SDK types them as `ServiceProperty` and `ServiceParamDescriptor`.
-- **PROTOCOL_CAPS**: `Flag` for `SERVICE_SUMMARY['capabilities']` (`GPU`, `INVOKE`, `NETWORK`, ...); `PROTOCOL_CAPS.MULTITENANT` (`1 << 17`) is retired: no node carries it and the server reads it nowhere. Engines on published rungs are shared by the pipeline's shape; `@spec` runs, pipelines whose entry source drives itself (a listener or poller), and pipelines with a RocketRide cloud database node get an engine per owner.
+- **PROTOCOL_CAPS**: `Flag` for `SERVICE_SUMMARY['capabilities']` (`GPU`, `INVOKE`, `NETWORK`, ...); `PROTOCOL_CAPS.MULTITENANT` (`1 << 17`) is retired: no node carries it and the server reads it nowhere. Engines on published rungs are shared by the pipeline's shape; `@spec` runs and pipelines whose entry source drives itself (a listener or poller) get an engine per owner. A pipeline with a RocketRide cloud database node takes the shared engine of its rung like any other.
 - **DAPMessage**: Dict with `type`, `seq`, and optional `command`, `arguments`, `body`, `success`, `message`, `event`, `token`, etc.
 - **PipelineConfig**: Pipeline definition with `name`, `description`, `version`, `components`, `source`, `project_id`.
 - **QuestionHistory**: `{ 'role': str, 'content': str }`.
 - **QuestionExample**: `{ 'given': str, 'result': str }`.
 - **QuestionType** / **QuestionText**: question kind enum and text wrapper from `rocketride.schema`.
 - **Deploy types**: `DeployArtifact`, `Deployment`, `DeploymentSchedule`, `DeployActor`, `DeployHistoryEntry`, `PublishResult`, `DeployListResult`, `DeployVersionsResult`, `DeployHistoryResult`, `SchedulePreview`, `AppVerifyReport`, `AppVerifyCheck` (from `rocketride.types`).
+- **Credential types**: `ConnectionsContext`, `ConnectionsTeam`, `CredentialTypeInfo`, `AgentConnections`, `AgentNode`, `NodeChoices`, `NodeChoiceChange`, `ConnectionLevel`, `CredentialSummary`, `CredentialRecord`, `CredentialScope`, `CredentialStatus`, `CredentialTestResult`, `CredentialTargetResult` (from `rocketride.types`); see [Connections](/clients/python/credentials).
 
 ### Additional client surface
 
@@ -350,7 +370,7 @@ For commands not covered by the typed surface.
 
 ```python
 # Two-step (build then request)
-req = client.build_request('rrext_monitor', token=token, arguments={'types': ['apaevt_status_upload']})
+req = client.build_request('rrext_monitor', token=token, arguments={'types': ['summary']})
 res = await client.request(req, timeout=5000)
 
 # One-step with dap_request
