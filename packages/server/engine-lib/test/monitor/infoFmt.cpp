@@ -94,7 +94,7 @@ TEST_CASE("monitor::a message that is not json is reported, not fatal") {
         //
         // Written with its own delimiter, because the text it must produce
         // ENDS in ")}"
-        mon.infoFmt(R"J({"name": "{}"})}J", "plain.txt");
+        mon.infoFmt(R"J({"name": "{}"})})J", "plain.txt");
         REQUIRE(mon.infos.size() == 1);
         REQUIRE(mon.infos[0]["name"].asString() == "plain.txt");
     }
