@@ -4289,6 +4289,35 @@ async def test_a_shared_engines_failure_is_recorded_for_the_team_that_publishes_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('first_holder', ['', 'gone-key'], ids=['no-first-holder', 'first-holder-gone'])
+async def test_a_shared_engines_failure_without_its_starter_is_recorded_with_no_starter(first_holder, monkeypatch):
+    """
+    An engine that failed before any control took a hold (its first holder is the empty one __init__ leaves), or
+    whose first holder's control is gone by its end, still writes the record, with no starter: deployment_failures
+    then leaves the engine's text out.
+    """
+    from ai.modules.task import deployment_failures
+
+    recorded = AsyncMock(return_value=1)
+    monkeypatch.setattr(deployment_failures, 'record_engine_end', recorded)
+    other = SimpleNamespace(name='other')
+    t = _ending_task(1)
+    t.shared = True
+    t._server.broadcast_server_event = AsyncMock()
+    t._server.control_by_key = {'other-key': other}.__getitem__
+    t._holds = {'other-key': False}
+    t._first_holder = first_holder
+    t._run_logs = {}
+
+    await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await TaskEngine._terminated(t)
+
+    recorded.assert_awaited_once()
+    _account, controls, got_kind, _sentence, _text, got_starter = recorded.await_args.args
+    assert controls == [other] and got_kind == 'stopped_unexpectedly' and got_starter is None
+
+
+@pytest.mark.asyncio
 async def test_a_private_engines_end_records_nothing(monkeypatch):
     """A private engine's holder reads its own text in its run log: no failure record is written for it."""
     from ai.modules.task import deployment_failures
