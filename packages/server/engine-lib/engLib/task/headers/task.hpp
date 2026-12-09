@@ -136,6 +136,9 @@ ROCKETRIDE_CORE_API Error refuseEnvMacroInText(TextView config) noexcept;
 ///	@returns
 ///		An error naming where the macro was found, never what it held
 //-------------------------------------------------------------------------
+ROCKETRIDE_CORE_API Error refuseEnvMacroInTree(
+    const json::Value &task, bool taskVarsBootstrapped) noexcept;
+
 //-------------------------------------------------------------------------
 /// @details
 ///		THE FIRST `$ENV[...]` THE EXPANSION COULD NOT READ, with the member
@@ -160,9 +163,6 @@ ROCKETRIDE_CORE_API Error refuseEnvMacroInText(TextView config) noexcept;
 //-------------------------------------------------------------------------
 ROCKETRIDE_CORE_API bool unexpandedEnvAt(const json::Value &task, Text &where,
                                          Text &key) noexcept;
-
-ROCKETRIDE_CORE_API Error refuseEnvMacroInTree(
-    const json::Value &task, bool taskVarsBootstrapped) noexcept;
 
 //-------------------------------------------------------------------------
 /// @details

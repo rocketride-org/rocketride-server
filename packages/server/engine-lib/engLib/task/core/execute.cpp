@@ -135,6 +135,11 @@ bool envMacroAt(const json::Value &task, Text &where) noexcept {
     return findEnvMacro(task, {}, where);
 }
 
+// Defined below, beside the failure that uses it, and declared here because
+// this exported entry point sits with its sibling envMacroAt
+static bool findUnexpandedEnv(const json::Value &value, const Text &at,
+                              Text &where, Text &key) noexcept;
+
 bool unexpandedEnvAt(const json::Value &task, Text &where, Text &key) noexcept {
     return findUnexpandedEnv(task, {}, where, key);
 }
