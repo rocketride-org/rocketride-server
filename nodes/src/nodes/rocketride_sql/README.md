@@ -328,7 +328,7 @@ one call may do. These differ from the node before the doors:
   from any pipe, by its session id, until it had been idle 300 seconds by
   default, and the undeclared `tx_idle_timeout` and `tx_max_sessions` keys
   changed that and the number of sessions; a pipeline that still sets them
-  loads with a warning naming each, and they are removed.
+  is refused at validate, start and publish, naming each: remove them.
 - **Statements the door refuses**, in words that name the rule: transaction
   control inside a call (`COMMIT`, `ROLLBACK`, `BEGIN` ...; use the begin,
   commit and rollback tools), `SET` or `RESET` of a setting that bounds the
