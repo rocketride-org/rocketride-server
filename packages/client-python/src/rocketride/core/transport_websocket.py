@@ -75,7 +75,7 @@ except ImportError:
     WebSocketDisconnect = None
 
 from .redaction import traced
-from .transport import MESSAGE_HANDLER_TRANSPORT, TransportBase
+from .transport import TransportBase
 
 
 def _headers_keyword() -> str:
@@ -234,12 +234,6 @@ class TransportWebSocket(TransportBase):
         Args:
             data: Raw message data from WebSocket
         """
-        # This coroutine IS the message task, so setting the variable here puts it in that task's
-        # own context -- and any task a handler starts from here inherits it. That is what lets
-        # wait_for_drain tell a delegated attach (`await asyncio.create_task(client.attach())`
-        # inside an event handler) from an independent caller: the child is not in _message_tasks,
-        # so without this it would wait for a drain that is waiting for its parent.
-        MESSAGE_HANDLER_TRANSPORT.set(self)
         try:
             if not self._connected:
                 return
@@ -561,18 +555,12 @@ class TransportWebSocket(TransportBase):
             await self._transport.disconnect()    # wait for completion (normal callers)
 
         Both forms are valid — asyncio.Task is awaitable.
-
-        Safe to call multiple times, and this is what makes that true: a second
-        call while the first drain is still running returns THAT task rather than
-        starting another, so two callers cannot tear the same socket down twice
-        and either of them can await the one drain that is happening.
+        Safe to call multiple times.
         """
         # Set draining synchronously before any event-loop switch so the
         # receive loop stops creating new tasks immediately.
         self._draining = True
-        if self._drain_task is None or self._drain_task.done():
-            self._drain_task = asyncio.create_task(self._do_disconnect())
-        return self._drain_task
+        return asyncio.create_task(self._do_disconnect())
 
     async def send(self, message: Dict[str, Any]) -> None:
         """

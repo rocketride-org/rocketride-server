@@ -46,9 +46,7 @@ Key Features:
 """
 
 import asyncio
-import inspect
 from abc import ABC, abstractmethod
-from contextvars import ContextVar
 from typing import Dict, Any, Callable, Awaitable, Optional
 
 from .redaction import traced
@@ -85,11 +83,6 @@ class TransportBase(ABC):
         self._on_caller_connected = None
         self._on_caller_disconnected = None
         self._on_caller_closing = None
-
-        #: The in-flight disconnect, while there is one. Kept so that a second disconnect returns
-        #: the same drain instead of starting another, and so anything that has to wait for the
-        #: socket to finish closing has something to await (see ``wait_for_drain``).
-        self._drain_task: Optional['asyncio.Task'] = None
 
         self._connected = False
 
@@ -228,20 +221,6 @@ class TransportBase(ABC):
         """
         return self._connected
 
-    def is_draining(self) -> bool:
-        """
-        Whether a disconnect has begun, so no NEW work should be started on this transport.
-
-        Distinct from ``is_connected()`` on purpose: a draining transport is still connected, and
-        has to be, so that in-flight handlers can finish sending their replies before the socket
-        closes. What it must not accept is a new request -- the receive loop discards what arrives
-        while draining, so a reply to one would never come back.
-
-        Returns:
-            bool: True once a disconnect has been initiated.
-        """
-        return getattr(self, '_draining', False)
-
     async def connect(self, timeout: Optional[float] = None) -> None:
         """
         Establish connection to remote endpoint (client-side).
@@ -337,113 +316,4 @@ class TransportBase(ABC):
                 # Send over transport
                 # Handle errors appropriately
         """
-        pass
-
-
-def transport_is_draining(transport: Any) -> bool:
-    """
-    Ask a transport whether it has begun closing, taking silence for no.
-
-    A transport here is any object with the transport protocol, not only the class above: this
-    repository drives the client with hand-written ones in its tests, and an embedder may pass its
-    own. Requiring a new method of all of them to ask a question with a safe answer would break
-    them, so it is asked and an object that cannot answer is treated as not draining. Every
-    transport this package ships does answer; a test holds TransportBase and TransportWebSocket
-    to that, so this cannot quietly become a check of nothing where it matters.
-
-    Args:
-        transport: The transport to ask, or None.
-
-    Returns:
-        bool: True only if the transport says it has begun closing.
-    """
-    draining = getattr(transport, 'is_draining', None)
-    return bool(draining()) if callable(draining) else False
-
-
-#: The transport whose message this task, or a task descended from it, is handling. Set once at the
-#: top of a message handler; a context variable rather than a task lookup because a handler is free
-#: to delegate -- ``await asyncio.create_task(client.attach())`` runs in a CHILD task, which inherits
-#: the handler's context and would otherwise look like an independent caller. The drain's own
-#: dependency check has the matching blind spot by a different route: it chooses the tasks it will
-#: gather once, so nothing created after that moment is in its list.
-MESSAGE_HANDLER_TRANSPORT: ContextVar[Any] = ContextVar('rocketride_message_handler_transport', default=None)
-
-
-def handling_a_message_of(transport: Any) -> bool:
-    """
-    Whether this task is a message handler of ``transport``, or was started by one.
-
-    Two questions, because neither covers the other: the context variable follows delegation to
-    child tasks, and the task-identity check covers a handler that reached here without the
-    variable being set (an older transport, or a double that keeps ``_message_tasks`` of its own).
-
-    Args:
-        transport: The transport being asked about.
-
-    Returns:
-        True when waiting for this transport's drain would be waiting for ourselves.
-    """
-    if transport is None:
-        return False
-    if MESSAGE_HANDLER_TRANSPORT.get() is transport:
-        return True
-    current = asyncio.current_task()
-    return current is not None and any(
-        current is pending for pending in getattr(transport, '_message_tasks', None) or ()
-    )
-
-
-async def wait_for_drain(transport: Any, pending: Any = None) -> None:
-    """
-    Wait for a transport's in-flight disconnect to finish, when there is one to wait for.
-
-    A drain is not instant: ``disconnect()`` returns at once and the socket closes later, and the
-    teardown clears the client's transport reference when it finishes. So anything that wants to
-    connect again has to let the drain finish first, or the teardown lands on the connection that
-    followed it.
-
-    Asked rather than required, like ``transport_is_draining``: a transport that keeps no drain
-    task, or none right now, is nothing to wait for and returns at once. A drain that fails is not
-    this caller's error -- it is reported through the disconnect handler -- so the exception is
-    swallowed here rather than raised at whoever was only waiting.
-
-    Two things this must NOT do, both of them ways of waiting that break the drain it waits for:
-
-    * **It must not take the drain down with the waiter.** The drain is shared: whoever waits here
-      is one caller among several, and the task closes the socket for all of them. Awaiting a task
-      directly makes the waiter its canceller -- asyncio cancels the future a cancelled coroutine
-      is parked on -- so an application cancelling its own ``attach()`` or ``login()`` would cancel
-      the drain mid-teardown, leaving the transport connected and draining for good. ``shield``
-      keeps the waiter cancellable while the drain runs on.
-    * **It must not wait when the drain is waiting for us.** A message handler is gathered by the
-      drain, and the gathered list is built once, before the gather starts
-      (``TransportWebSocket._drain_message_tasks``), so a handler that calls ``login()`` AFTER that
-      moment is not excluded from it. Waiting here would then be the handler waiting for a drain
-      that is waiting for the handler, with the login behind both. Such a caller returns at once
-      and connects on a new transport, which is what the drain's own teardown leaves it anyway.
-
-    Args:
-        transport: The transport to wait on, or None.
-        pending: What ``disconnect()`` has just handed back, when the caller has it.
-            ``TransportBase.disconnect`` declares a task return, and a transport may give
-            back its teardown without keeping it in ``_drain_task``, which makes the
-            caller's reference the only one there is: without it this would find nothing to
-            wait for and a detach would return before the close it asked for. Whatever it
-            is, it is made to RUN here, waited on or not -- a plain coroutine that is only
-            dropped never starts, and the socket it was going to close stays open. The
-            transport's own ``_drain_task`` still decides what to WAIT on, because that is
-            the shared teardown every other caller is parked on.
-    """
-    task = getattr(transport, '_drain_task', None)
-    if inspect.isawaitable(pending) and pending is not task:
-        started = asyncio.ensure_future(pending)
-        task = task if task is not None else started
-    if task is None or task.done():
-        return
-    if handling_a_message_of(transport):
-        return
-    try:
-        await asyncio.shield(task)
-    except Exception:  # noqa: BLE001 - the drain reports its own failure through on_disconnected
         pass

@@ -43,7 +43,6 @@ import asyncio
 from typing import Dict, Any, Optional, TYPE_CHECKING
 from .dap_base import DAPBase
 from .redaction import traced
-from .transport import transport_is_draining
 
 if TYPE_CHECKING:
     from ..types.client import ConnectResult
@@ -215,12 +214,6 @@ class DAPClient(DAPBase):
         # Verify connection
         if not self._transport.is_connected():
             self.raise_exception(RuntimeError('Server is not connected'))
-
-        # A transport that has begun closing discards what it receives, so a request sent into it
-        # would wait for a reply that cannot arrive. Refused by name instead. Asked through the
-        # shared helper, which takes silence for no -- see transport_is_draining.
-        if transport_is_draining(self._transport):
-            self.raise_exception(ConnectionError('Connection is closing; reconnect before sending'))
 
         # Get sequence number for correlation
         seq = message['seq']

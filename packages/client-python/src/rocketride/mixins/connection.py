@@ -53,7 +53,6 @@ Usage:
 import asyncio
 import os
 import urllib.parse
-from contextvars import ContextVar
 from typing import Any, Dict, Optional
 from ..core import (
     DAPClient,
@@ -63,7 +62,6 @@ from ..core import (
     CONST_DEFAULT_WEB_PROTOCOL,
 )
 from ..core.constants import WIRE_PROTOCOL
-from ..core.transport import transport_is_draining, wait_for_drain
 from ..core.exceptions import AuthenticationException
 from ..types.client import ConnectResult
 
@@ -74,25 +72,6 @@ _NO_AUTH_HINT = (
     'A local engine accepts any non-empty value unless RR_APIKEY is set on the engine. '
     'RocketRide Cloud needs a key: run `rocketride login`.'
 )
-
-#: The attach this task belongs to, as a MARK: one object per attach, never the client.
-#:
-#: A context variable because the attach awaits the application's own handlers inline -- a
-#: handshake that fails dispatches ``on_disconnected`` from inside
-#: ``TransportWebSocket.connect``, on this very task -- and such a handler is free to call
-#: ``attach()`` again, or to delegate it to a child task, which inherits this. Both run while
-#: the gate is held, so both have to be let THROUGH it; waiting would be waiting for
-#: themselves.
-#:
-#: A mark rather than the client, because inheritance has no end of its own. The attach
-#: creates the receive task (``TransportWebSocket.connect``), and the receive task creates
-#: every message task, so a value that said no more than "this client is attaching" was
-#: copied into the whole connection and left every handler holding a bypass for good: two
-#: handlers attaching during a LATER drain both walked past the gate, which is the case the
-#: gate exists for. Resetting the variable cannot reach those copies. The client keeps the
-#: mark of the attach that is inside its gate right now, so the permission dies with the
-#: attach that granted it, and an inherited mark matches nothing afterwards.
-ATTACH_IN_FLIGHT: ContextVar[Any] = ContextVar('rocketride_attach_in_flight', default=None)
 
 
 class ConnectionMixin(DAPClient):
@@ -110,16 +89,6 @@ class ConnectionMixin(DAPClient):
     - Automatic reconnection on disconnect (when persist=True)
     - Provides graceful connection cleanup
     """
-
-    #: One attach at a time; made on first use, inside the loop that will own it. Declared
-    #: here rather than in ``__init__`` so that a subclass which does not call it -- the test
-    #: doubles for this path, and any client that builds its own state -- reads None instead
-    #: of raising, and makes the gate when it first attaches.
-    _attach_gate: Optional[asyncio.Lock] = None
-
-    #: The mark of the attach that holds the gate right now, or None between attaches. What
-    #: makes an inherited ``ATTACH_IN_FLIGHT`` worthless once its attach has returned.
-    _attach_scope: Optional[Any] = None
 
     def __init__(self, persist: bool = False, max_retry_time: Optional[float] = None, **kwargs):
         """
@@ -149,22 +118,7 @@ class ConnectionMixin(DAPClient):
 
         Clears transport and auth state, chains to parent, then consults
         ``_desired_state`` to decide whether to reconnect.
-
-        An event from a transport this client no longer holds is ignored. The handler is a bound
-        method, so it cannot be told who fired it, but the state can: a transport that is connected
-        and not draining cannot be the one that just disconnected, so when that is what the client
-        holds, the event belongs to an older socket. It arrives when a message handler of a draining
-        transport attaches a replacement -- it does not wait for the drain, by design -- and the old
-        drain finishes afterwards. Clearing here would null a live transport and its authentication,
-        and with ``persist=False`` the client would lose the reference to a socket that is still
-        open. It is not reported to the caller's handler either: the client is not disconnected, and
-        saying so would be false.
         """
-        held = self._transport
-        if held is not None and held.is_connected() and not transport_is_draining(held):
-            self.debug_message('Ignoring a disconnect from a transport this client has already replaced')
-            return
-
         self._transport = None
         self._connect_result = None
         self._authenticated = False
@@ -188,89 +142,8 @@ class ConnectionMixin(DAPClient):
     # =========================================================================
 
     async def _internal_attach(self, timeout: Optional[float] = None) -> None:
-        """Create transport if needed and open the WebSocket. No auth.
-
-        A transport that has begun closing is never connected on again. It would look available --
-        it is still connected while it drains, by design, so that handlers in flight can finish
-        replying -- but the drain discards what arrives, and when it finishes its teardown clears
-        this client's transport, which would clear a connection made in the meantime. So the drain
-        is waited out and the next attach starts on a new transport. ``is_attached()`` answering
-        False for a draining transport is what brings a caller here instead of returning early,
-        which is why this is the place that has to be careful.
-        """
-        # One connection attempt per transport, and this is the place to ask -- BEFORE the drain
-        # wait and before a transport is made. A scheduled reconnect sleeps through whatever
-        # happens next, so by the time it wakes an explicit attach may already have opened a
-        # transport, and this method would connect over it: the transport is neither None nor
-        # draining, so the branch below leaves it alone. TransportWebSocket.connect() then replaces
-        # `_websocket` and `_receive_task` without closing the first, and when that orphaned
-        # receive task ends its teardown clears this client's transport -- taking down the
-        # connection that was working.
-        #
-        # Asked here rather than after the branch below, which is where it was first written and
-        # wrong: a transport made two lines above has nothing to say about whether we are attached,
-        # and the answer there comes from whatever the constructor left behind. A DRAINING
-        # transport answers False by design (is_attached), which is what brings a caller here at
-        # all, so this returns early only for a connection that is genuinely live.
-        if self.is_attached():
-            return
-        if transport_is_draining(self._transport):
-            await wait_for_drain(self._transport)
-        # One attempt at a time from here on, and the gate is taken HERE -- after the drain wait,
-        # never around it. Two independent callers that attach during one drain both get past the
-        # check above, because a draining transport is not attached, and both wake from the shared
-        # drain in the same pass of the loop. The first makes a transport and suspends in the
-        # handshake; the second then finds a transport that is neither None nor draining, leaves it
-        # alone and connects over it, and `TransportWebSocket.connect` replaces `_websocket` and
-        # `_receive_task` without closing the first -- leaving a socket and a receive task running
-        # that nothing holds. Asking `is_attached()` again cannot fix that by itself: a handshake
-        # still in flight answers False. The gate is what makes the second question meaningful.
-        #
-        # After the wait, because nothing may hold the gate while a drain runs: a message handler
-        # of the draining transport must not wait for that drain (``wait_for_drain``), and it would
-        # be waiting for it all the same if an independent caller held the gate across it.
-        # Inside the gate already? Then this is the attach's own inline callback, or a task
-        # that callback started, and it is let through rather than made to wait for itself.
-        # The mark is compared against the one this client is holding, so a task that merely
-        # INHERITED a mark from an attach that has since finished -- the receive task, and
-        # every message task it starts -- carries nothing that matches.
-        scope = self._attach_scope
-        if scope is not None and ATTACH_IN_FLIGHT.get() is scope:
-            await self._connect_a_transport(timeout)
-            return
-        if self._attach_gate is None:
-            self._attach_gate = asyncio.Lock()
-        async with self._attach_gate:
-            mark = object()
-            self._attach_scope = mark
-            token = ATTACH_IN_FLIGHT.set(mark)
-            try:
-                await self._connect_a_transport(timeout)
-            finally:
-                ATTACH_IN_FLIGHT.reset(token)
-                self._attach_scope = None
-
-    async def _connect_a_transport(self, timeout: Optional[float] = None) -> None:
-        """Open the socket, on a new transport when the one held is gone or closing.
-
-        Reached only through ``_internal_attach``, which owns the gate that keeps it to one caller
-        at a time. The attachment question is asked again here because the answer can have changed
-        while this caller waited -- first for a drain, then for the gate -- and what it waited for
-        is another caller doing exactly this.
-
-        Args:
-            timeout: Optional handshake timeout in milliseconds.
-        """
-        if self.is_attached():
-            return
-        if self._transport is None or transport_is_draining(self._transport):
-            # A new socket carries no authentication. Normally `on_disconnected` clears these when
-            # the old transport finishes, but a message handler of the DRAINING transport gets here
-            # first -- it does not wait, by design -- so the old socket's `_authenticated` would
-            # still be set and `login()` would return its cached `_connect_result` without sending
-            # `auth` on the new connection at all.
-            self._authenticated = False
-            self._connect_result = None
+        """Create transport if needed and open the WebSocket. No auth."""
+        if self._transport is None:
             self._transport = TransportWebSocket(uri=self._uri)
             self._bind_transport(self._transport)
         await DAPClient.connect(self, timeout)
@@ -348,79 +221,29 @@ class ConnectionMixin(DAPClient):
         self._authenticated = False
 
     async def _internal_disconnect(self) -> None:
-        """Close the transport, and wait for the close unless we are what it waits for.
-
-        ``disconnect()`` is safe to call twice, and that is what makes this careful: a second
-        call while the first drain runs returns THAT task rather than starting another. So a
-        message handler of the draining transport that calls ``detach()`` -- which it can,
-        because a transport stays connected while it drains so handlers in flight can finish
-        replying -- used to await the drain that is gathering it, with the drain waiting for the
-        handler. Both waited for good.
-
-        ``wait_for_drain`` is the one place that knows the two rules for waiting on a drain: a
-        handler of this transport does not wait, and every other caller waits behind a shield,
-        so cancelling a ``detach()`` cannot cancel the shared teardown mid-socket. A drain that
-        fails reports itself through the disconnect handler, there as here.
-        """
-        transport = self._transport
-        if transport is None:
+        """Close and clean up the transport."""
+        if self._transport is None:
             return
-        # What it hands back is kept: ``TransportBase.disconnect`` declares a task return,
-        # and a transport is free to give back its teardown without keeping it in
-        # ``_drain_task`` -- in which case this reference is the only one in existence.
-        # Dropped, the detach returned before the close it had just asked for, and a
-        # transport whose ``disconnect`` is a plain coroutine would never have closed at all.
-        pending = transport.disconnect()
-        await wait_for_drain(transport, pending)
+        await self._transport.disconnect()
 
     def _clear_reconnect_timer(self) -> None:
-        """
-        Cancel the reconnect task if active, unless it is the task asking.
-
-        ``_do_reconnect`` owns ``_reconnect_timer`` while it runs, and it awaits the caller's
-        ``on_connect_error`` handler inline. A handler that calls ``attach()`` or ``detach()`` would
-        therefore cancel the very task it is running in: the cancellation lands at the next
-        suspension inside the new connection attempt, and ``_schedule_reconnect`` at the end of that
-        except branch never runs, so nothing is left retrying. The running task is left alone -- it
-        manages this field itself, and its own ``_desired_state`` checks honour a detach -- while an
-        independent sleeping retry is still cancelled, which is the case this exists for.
-        """
-        timer = self._reconnect_timer
-        if timer and not timer.done() and timer is not asyncio.current_task():
-            timer.cancel()
+        """Cancel the reconnect task if active."""
+        if self._reconnect_timer and not self._reconnect_timer.done():
+            self._reconnect_timer.cancel()
             self._reconnect_timer = None
 
     def _schedule_reconnect(self) -> None:
-        """Schedule a reconnect attempt, unless the caller has asked to be detached.
-
-        Asked in the one place every caller passes through. The case that needs it is a recovery
-        callback that detaches: ``_do_reconnect`` awaits ``on_connect_error`` inline and then
-        schedules the next attempt, and since that callback no longer cancels the task running
-        it (``_clear_reconnect_timer``), a detach inside it used to be followed by a retry that
-        woke up and opened a socket nobody had asked for.
-        """
-        if self._desired_state == 'detached':
-            self._reconnect_timer = None
-            return
-        self.debug_message(f'Scheduling reconnect in {self._current_reconnect_delay}s')
+        """Schedule a reconnect attempt driven by ``_desired_state``."""
+        self._debug_message(f'Scheduling reconnect in {self._current_reconnect_delay}s')
         self._reconnect_timer = asyncio.create_task(self._do_reconnect())
 
     async def _do_reconnect(self) -> None:
         """Reconnect engine: sleep, re-attach, optionally re-login."""
         await asyncio.sleep(self._current_reconnect_delay)
-        # A detach that arrived while this attempt slept is honoured BEFORE a socket is opened.
-        # The check after the attach cannot stand in for this one: by then the socket exists,
-        # and the detach has already run and found nothing to close.
-        if self._desired_state == 'detached':
-            self._reconnect_timer = None
-            return
         try:
             await self._internal_attach()
             if self._desired_state == 'detached':
                 self._reconnect_timer = None
-                # A detach DURING the handshake found a transport that was not connected yet,
-                # so it closed nothing. This attempt opened the socket; this attempt closes it.
-                await self._internal_disconnect()
                 return
 
             if self._desired_state == 'authenticated':
@@ -429,19 +252,10 @@ class ConnectionMixin(DAPClient):
                     self._reconnect_timer = None
                     return
 
-            # Success is only success if the socket this attempt opened is still there. The attach
-            # and the login both await, and a drop during either one runs on_disconnected, which
-            # clears the transport -- so declaring success here without looking would reset the
-            # backoff and clear the timer for a connection that is already gone, leaving nothing
-            # retrying. That is the failure this whole path exists to prevent, so it is checked
-            # rather than assumed.
-            if not self.is_attached():
-                raise ConnectionError('the connection was lost again while reconnecting')
-
             # Success — reset backoff
             self._reconnect_timer = None
             self._current_reconnect_delay = 0.25
-            self.debug_message('Reconnect successful')
+            self._debug_message('Reconnect successful')
         except AuthenticationException as e:
             # Auth rejected — downgrade to attached, stop retrying auth
             if self._desired_state == 'detached':
@@ -457,9 +271,6 @@ class ConnectionMixin(DAPClient):
             # Transient failure — linear backoff, cap at 15s
             self._current_reconnect_delay = min(self._current_reconnect_delay + 0.25, 15.0)
             await self.on_connect_error(e)
-            # A handler that detached is honoured by _schedule_reconnect, which asks before it
-            # schedules: the handler no longer cancels the task it is running in, so this line
-            # is reached after a detach rather than skipped by its cancellation.
             self._schedule_reconnect()  # replaces timer
 
     # =========================================================================
@@ -484,10 +295,6 @@ class ConnectionMixin(DAPClient):
                 self._desired_state = 'attached'
             return
         self._desired_state = 'attached'
-        # An explicit attach supersedes a retry that is still sleeping: leaving the timer alone
-        # left a second attempt to wake up behind this one and connect over the transport this
-        # call opens. Cancelled before connecting, not after, so the window is this method's own.
-        self._clear_reconnect_timer()
         await self._internal_attach(timeout)
 
     async def detach(self) -> None:
@@ -501,16 +308,8 @@ class ConnectionMixin(DAPClient):
             await self._internal_disconnect()
 
     def is_attached(self) -> bool:
-        """True when the transport is connected and not closing (regardless of auth).
-
-        A transport whose disconnect has begun answers False here even though it is still
-        connected: it is no longer something to start work on, and answering True made attach()
-        return early after a dropped call, so the login that followed went into a socket that
-        discards what it receives.
-        """
-        if self._transport is None or not self._transport.is_connected():
-            return False
-        return not transport_is_draining(self._transport)
+        """True when the WebSocket transport is connected (regardless of auth)."""
+        return self._transport is not None and self._transport.is_connected()
 
     # =========================================================================
     # PUBLIC API — AUTH
@@ -585,18 +384,9 @@ class ConnectionMixin(DAPClient):
 
         Wraps ``attach()`` + ``login()``. Sends the credential as the first
         DAP message and returns the full ConnectResult on success.
-
-        A client built with ``public=True`` attaches and does NOT log in: it carries no credential
-        by construction, and only the ``rrext_public_*`` commands are open to it. That is what
-        ``get_server_info`` connects with, which is why it needs none.
         """
         self._current_reconnect_delay = 0.25
         await self.attach(timeout=timeout)
-        if getattr(self, '_public', False):
-            # Attached only. `_desired_state` stays 'attached', so a reconnect does not try to log
-            # in either -- a public connection that reconnected into a login would fail there
-            # instead of here.
-            return ConnectResult()
         return await self.login(credential, timeout=timeout)
 
     def get_account_info(self) -> Optional[ConnectResult]:
