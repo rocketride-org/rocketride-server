@@ -34,7 +34,7 @@ const ID_B = '22222222-2222-4222-8222-222222222222';
 
 /** A minimal pipeline file, with or without a project_id (an id-bearing one carries the store block a saved pipe has). */
 function pipe(projectId?: string): string {
-	return JSON.stringify(projectId === undefined ? { components: [] } : { components: [], project_id: projectId, store: defaultStoreBlock() }, null, 2);
+	return JSON.stringify(projectId === undefined ? { schema: 2, components: [] } : { schema: 2, components: [], project_id: projectId, store: defaultStoreBlock() }, null, 2);
 }
 
 function decide(text: string, event: PipeFileEvent = 'created', settled = false) {
@@ -71,7 +71,7 @@ test('a created file that filled in while settling is judged on its content', ()
 // --- missing id ----------------------------------------------------------------
 
 test('a pipeline with no usable project_id still gets one', () => {
-	const texts = [pipe(), JSON.stringify({ components: [], project_id: '' }), JSON.stringify({ components: [], project_id: '  ' }), JSON.stringify({ components: [], project_id: 42 })];
+	const texts = [pipe(), JSON.stringify({ schema: 2, components: [], project_id: '' }), JSON.stringify({ schema: 2, components: [], project_id: '  ' }), JSON.stringify({ schema: 2, components: [], project_id: 42 })];
 	for (const text of texts) {
 		assert.deepEqual(decide(text, 'created'), { kind: 'assign-id' });
 		assert.deepEqual(decide(text, 'changed'), { kind: 'assign-id' });
@@ -79,17 +79,17 @@ test('a pipeline with no usable project_id still gets one', () => {
 });
 
 test('the wrapped { pipeline: ... } shape is handled like the bare one', () => {
-	const wrapped = JSON.stringify({ pipeline: { components: [], project_id: ID_A, store: defaultStoreBlock() } });
+	const wrapped = JSON.stringify({ pipeline: { schema: 2, components: [], project_id: ID_A, store: defaultStoreBlock() } });
 	assert.deepEqual(decide(wrapped), { kind: 'leave', reason: 'id-ok' });
-	assert.deepEqual(decide(JSON.stringify({ pipeline: { components: [] } })), { kind: 'assign-id' });
+	assert.deepEqual(decide(JSON.stringify({ pipeline: { schema: 2, components: [] } })), { kind: 'assign-id' });
 });
 
 // --- missing store block -------------------------------------------------------
 
 test('a pipeline with an id but no store block gets the default one', () => {
-	const bare = JSON.stringify({ components: [], project_id: ID_A });
+	const bare = JSON.stringify({ schema: 2, components: [], project_id: ID_A });
 	assert.deepEqual(decide(bare, 'changed'), { kind: 'assign-store' });
-	assert.deepEqual(decide(JSON.stringify({ pipeline: { components: [], project_id: ID_A } })), { kind: 'assign-store' });
+	assert.deepEqual(decide(JSON.stringify({ pipeline: { schema: 2, components: [], project_id: ID_A } })), { kind: 'assign-store' });
 	const stamped = withStoreBlock(bare + '\n');
 	assert.ok(stamped?.endsWith('\n'));
 	assert.deepEqual(JSON.parse(stamped ?? '').store, defaultStoreBlock());
@@ -118,7 +118,7 @@ test('readPipeProjectId tells an id, no id, and not a pipeline apart', () => {
 // --- withProjectId: the write keeps the user's formatting ------------------
 
 test("replacing an existing id keeps the file's formatting", () => {
-	const compact = `{ "components": [ { "id": "chat_1" } ],\n  "project_id":   "${ID_A}", "version": 1 }\n`;
+	const compact = `{ "schema": 2, "components": [ { "id": "chat_1" } ],\n  "project_id":   "${ID_A}", "version": 1 }\n`;
 	const out = withProjectId(compact, ID_B);
 	assert.equal(out, compact.replace(ID_A, ID_B));
 	assert.equal(JSON.parse(out ?? '').project_id, ID_B);
@@ -126,7 +126,7 @@ test("replacing an existing id keeps the file's formatting", () => {
 
 test('adding a missing id re-serialises with the id present', () => {
 	const out = withProjectId(pipe(), ID_B);
-	assert.deepEqual(JSON.parse(out ?? ''), { components: [], project_id: ID_B });
+	assert.deepEqual(JSON.parse(out ?? ''), { schema: 2, components: [], project_id: ID_B });
 });
 
 test('a trailing newline survives a re-serialisation', () => {
@@ -135,7 +135,7 @@ test('a trailing newline survives a re-serialisation', () => {
 });
 
 test('a second project_id string in the file falls back to a full re-serialisation', () => {
-	const text = JSON.stringify({ components: [{ config: { project_id: 'x' } }], project_id: ID_A });
+	const text = JSON.stringify({ schema: 2, components: [{ config: { project_id: 'x' } }], project_id: ID_A });
 	const out = JSON.parse(withProjectId(text, ID_B) ?? '');
 	assert.equal(out.project_id, ID_B);
 	assert.equal(out.components[0].config.project_id, 'x');
@@ -145,7 +145,7 @@ test('a lone project_id string that is not the target falls back as well', () =>
 	// JSON allows the key to be escaped, so the parsed target id can exist
 	// without a literal "project_id" in the text. The only literal match
 	// here is the nested one; swapping it would change the wrong value.
-	const text = `{"components":[{"config":{"project_id":"x"}}],"project\\u005fid":"${ID_A}"}`;
+	const text = `{"schema": 2, "components":[{"config":{"project_id":"x"}}],"project\\u005fid":"${ID_A}"}`;
 	assert.equal(readPipeProjectId(text), ID_A);
 	const out = JSON.parse(withProjectId(text, ID_B) ?? '');
 	assert.equal(out.project_id, ID_B);
@@ -153,7 +153,7 @@ test('a lone project_id string that is not the target falls back as well', () =>
 });
 
 test('a nested id matching an escaped pipeline id is not replaced', () => {
-	const bare = `{"components":[{"config":{"project_id":"${ID_A}"}}],"project\\u005fid":"${ID_A}"}`;
+	const bare = `{"schema": 2, "components":[{"config":{"project_id":"${ID_A}"}}],"project\\u005fid":"${ID_A}"}`;
 	for (const text of [bare, `{"pipeline":${bare}}`]) {
 		const root = JSON.parse(withProjectId(text, ID_B) ?? '');
 		const pipeline = root.pipeline ?? root;
@@ -163,7 +163,7 @@ test('a nested id matching an escaped pipeline id is not replaced', () => {
 });
 
 test('the wrapped shape gets its id on the inner pipeline object', () => {
-	const out = JSON.parse(withProjectId(JSON.stringify({ pipeline: { components: [] } }), ID_B) ?? '');
+	const out = JSON.parse(withProjectId(JSON.stringify({ pipeline: { schema: 2, components: [] } }), ID_B) ?? '');
 	assert.equal(out.pipeline.project_id, ID_B);
 	assert.equal(out.project_id, undefined);
 });
@@ -183,9 +183,9 @@ test('the starter README is the file the default block names, titled by the pipe
 	assert.equal(unnamed?.relPath, 'README.md');
 	assert.equal(unnamed?.content, pipeReadmeStub('invoices'));
 	// A named pipeline is titled by its name, bare or wrapped in { pipeline: ... }
-	assert.equal(starterReadme('{"name":"Doc brain","components":[]}', 'docBrain')?.content, pipeReadmeStub('Doc brain'));
-	assert.equal(starterReadme('{"pipeline":{"name":"Doc brain","components":[]}}', 'docBrain')?.content, pipeReadmeStub('Doc brain'));
-	assert.equal(starterReadme('{"name":"  ","components":[]}', 'docBrain')?.content, pipeReadmeStub('docBrain'));
+	assert.equal(starterReadme('{"schema": 2, "name":"Doc brain","components":[]}', 'docBrain')?.content, pipeReadmeStub('Doc brain'));
+	assert.equal(starterReadme('{"pipeline":{"schema": 2, "name":"Doc brain","components":[]}}', 'docBrain')?.content, pipeReadmeStub('Doc brain'));
+	assert.equal(starterReadme('{"schema": 2, "name":"  ","components":[]}', 'docBrain')?.content, pipeReadmeStub('docBrain'));
 });
 
 test('no starter README for text that is not a pipeline', () => {
@@ -196,7 +196,7 @@ test('no starter README for text that is not a pipeline', () => {
 // --- Short ids: the file's name is the id; a dotted id is refused (plan §2.1, B5) ---
 
 test('a dotted project_id is an address, not a short id: refused, never rewritten', () => {
-	const decision = decidePipeFile({ event: 'changed', filePath: '/w/pipelines/docBrain/docBrain.pipe', text: '{"project_id":"acme.docBrain","components":[]}' });
+	const decision = decidePipeFile({ event: 'changed', filePath: '/w/pipelines/docBrain/docBrain.pipe', text: '{"schema": 2, "project_id":"acme.docBrain","components":[]}' });
 	assert.deepEqual(decision, { kind: 'refuse-dotted', projectId: 'acme.docBrain' });
 });
 

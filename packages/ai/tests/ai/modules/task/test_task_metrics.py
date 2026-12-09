@@ -4854,7 +4854,7 @@ def test_only_a_private_scan_engine_runs_its_own_source(monkeypatch, self_driven
     engine = TaskEngine.__new__(TaskEngine)
     engine.engine_id = 1  # every engine has its launch id (end_binding ends its door handles by it)
     engine.self_driven, engine.shared, engine.source = self_driven, shared, 'src'
-    engine._pipeline = {'components': [{'id': 'src', 'provider': 'p'}, {'id': 'other', 'provider': 'q'}]}
+    engine._pipeline = {'schema': 2, 'components': [{'id': 'src', 'provider': 'p'}, {'id': 'other', 'provider': 'q'}]}
     engine.debug_message = MagicMock()
     import rocketlib
 
@@ -4888,8 +4888,8 @@ def test_a_listener_named_through_a_variable_is_billed_as_the_literal_listener(m
     monkeypatch.setattr(
         task_engine.node_store, 'served', lambda provider: {'sourceKind': 'listener'} if provider == 'discord' else None
     )
-    literal = {'components': [{'id': 'src', 'provider': 'discord'}]}
-    named = {'components': [{'id': 'src', 'provider': '${ROCKETRIDE_SOURCE}'}]}
+    literal = {'schema': 2, 'components': [{'id': 'src', 'provider': 'discord'}]}
+    named = {'schema': 2, 'components': [{'id': 'src', 'provider': '${ROCKETRIDE_SOURCE}'}]}
     engine._pipeline = named  # the stored spec keeps the variable
 
     assert engine._runs_own_source(literal) is False

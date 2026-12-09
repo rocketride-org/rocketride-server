@@ -199,6 +199,7 @@ def _llm_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
     """
     # The one shape every variant shares; only the stored config differs
     return {
+        'schema': 2,
         'project_id': 'llmBrain',
         'name': 'LLM brain',
         'source': 'webhook_1',

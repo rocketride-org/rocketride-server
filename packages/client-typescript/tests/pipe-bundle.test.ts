@@ -57,7 +57,7 @@ function folderOf(folder: string, files: Record<string, string | Buffer>): strin
 
 /** A pipe JSON with the given store block (omitted when undefined). */
 function pipeJson(store?: Record<string, unknown>): string {
-	return JSON.stringify({ components: [], project_id: 'docBrain', name: 'Doc Brain', ...(store !== undefined ? { store } : {}) });
+	return JSON.stringify({ schema: 2, components: [], project_id: 'docBrain', name: 'Doc Brain', ...(store !== undefined ? { store } : {}) });
 }
 
 const STORE = { ...defaultStoreBlock(), tagline: 'Reads documents', icon: './icon.svg' };
@@ -186,7 +186,7 @@ describe('packPipe', () => {
 		// The zip carries the pipe's own bytes while the dict beside it is parsed from those
 		// bytes, so a rounded literal would make the two describe different pipelines.
 		const folder = folderOf('bigId', {
-			'bigId.pipe': '{"components": [], "name": "Big", "revision": 9007199254740993}',
+			'bigId.pipe': '{"schema": 2, "components": [], "name": "Big", "revision": 9007199254740993}',
 			'README.md': '# Big\n',
 			'icon.svg': '<svg/>',
 		});
@@ -197,14 +197,14 @@ describe('packPipe', () => {
 		// The controls: a value just inside the range still packs, and digits carried as a
 		// string are untouched.
 		const ok = folderOf('okId', {
-			'okId.pipe': '{"components": [], "name": "Ok", "revision": 9007199254740991, "ratio": 1.5e300}',
+			'okId.pipe': '{"schema": 2, "components": [], "name": "Ok", "revision": 9007199254740991, "ratio": 1.5e300}',
 			'README.md': '# Ok\n',
 			'icon.svg': '<svg/>',
 		});
 		expect(packPipe(path.join(ok, 'okId.pipe')).pipeline.revision).toBe(9007199254740991);
 
 		const carried = folderOf('stringId', {
-			'stringId.pipe': '{"components": [], "name": "Str", "revision": "9007199254740993"}',
+			'stringId.pipe': '{"schema": 2, "components": [], "name": "Str", "revision": "9007199254740993"}',
 			'README.md': '# Str\n',
 			'icon.svg': '<svg/>',
 		});
@@ -221,7 +221,7 @@ describe('packPipe', () => {
 			['underflow', '1e-400'],
 		] as const) {
 			const folder = folderOf(`num-${name.replace(/ /g, '-')}`, {
-				[`num-${name.replace(/ /g, '-')}.pipe`]: `{"components": [], "name": "N", "ratio": ${literal}}`,
+				[`num-${name.replace(/ /g, '-')}.pipe`]: `{"schema": 2, "components": [], "name": "N", "ratio": ${literal}}`,
 				'README.md': '# N\n',
 				'icon.svg': '<svg/>',
 			});
@@ -233,7 +233,7 @@ describe('packPipe', () => {
 		// The controls: the smallest normal double and a plain zero still pack, so this refuses
 		// what it cannot read rather than everything with an exponent.
 		const ok = folderOf('num-ok', {
-			'num-ok.pipe': '{"components": [], "name": "N", "tiny": 5e-324, "zero": 0e-9999, "ratio": 1.5e300}',
+			'num-ok.pipe': '{"schema": 2, "components": [], "name": "N", "tiny": 5e-324, "zero": 0e-9999, "ratio": 1.5e300}',
 			'README.md': '# N\n',
 			'icon.svg': '<svg/>',
 		});
@@ -266,7 +266,7 @@ describe('packPipe', () => {
 	});
 
 	it('adds the default block to a pipe without one, with the README that sits beside it', () => {
-		const source = JSON.stringify({ components: [], project_id: 'bare' });
+		const source = JSON.stringify({ schema: 2, components: [], project_id: 'bare' });
 		const folder = folderOf('bare', {
 			'bare.pipe': source,
 			'README.md': '# Bare\n![flow](assets/flow.png)\n',
@@ -281,7 +281,7 @@ describe('packPipe', () => {
 		expect(packed.warnings).toEqual([]);
 		// The zip's .pipe is the pipe plus the block as its last key: two-space JSON, a trailing newline
 		const entry = new AdmZip(Buffer.from(packed.data)).readAsText('bare.pipe');
-		expect(entry).toBe(`${JSON.stringify({ components: [], project_id: 'bare', store: block }, null, 2)}\n`);
+		expect(entry).toBe(`${JSON.stringify({ schema: 2, components: [], project_id: 'bare', store: block }, null, 2)}\n`);
 		// The dict sent beside the zip is that pipe; only the dict has its display name filled (from the stem)
 		expect(JSON.parse(entry).name).toBeUndefined();
 		expect(packed.pipeline).toEqual({ ...JSON.parse(entry), name: 'bare' });
@@ -291,24 +291,24 @@ describe('packPipe', () => {
 	});
 
 	it('adds the default block without a readme when no README.md sits beside the pipe', () => {
-		const folder = folderOf('lone', { 'lone.pipe': JSON.stringify({ components: [], name: 'Lone' }), 'icon.svg': '<svg/>' });
+		const folder = folderOf('lone', { 'lone.pipe': JSON.stringify({ schema: 2, components: [], name: 'Lone' }), 'icon.svg': '<svg/>' });
 		const packed = packPipe(path.join(folder, 'lone.pipe'));
 		const block = defaultBlockWithoutReadme();
 		expect(packed.store).toEqual(block);
 		expect(packed.files).toEqual(['lone.pipe']);
 		expect(packed.warnings).toEqual(['store.readme is not declared, so the listing has no page']);
 		const entry = JSON.parse(new AdmZip(Buffer.from(packed.data)).readAsText('lone.pipe'));
-		expect(entry).toEqual({ components: [], name: 'Lone', store: block });
+		expect(entry).toEqual({ schema: 2, components: [], name: 'Lone', store: block });
 		expect(Object.keys(entry).pop()).toBe('store');
 		expect(packed.pipeline).toEqual(entry);
 		// A folder named README.md is not the file the block would name
-		const dir = folderOf('dir', { 'dir.pipe': JSON.stringify({ components: [] }), 'README.md/notes.txt': 'x' });
+		const dir = folderOf('dir', { 'dir.pipe': JSON.stringify({ schema: 2, components: [] }), 'README.md/notes.txt': 'x' });
 		expect(packPipe(path.join(dir, 'dir.pipe')).store).toEqual(block);
 	});
 
 	it('packs a pipe that has a store block as its bytes on disk', () => {
 		// Compact, oddly spaced JSON: an authored pipe is never re-serialized
-		const source = '{"components":[],  "project_id":"docBrain","name":"Doc Brain","store":{"tagline":"As written"}}';
+		const source = '{"schema": 2, "components":[],  "project_id":"docBrain","name":"Doc Brain","store":{"tagline":"As written"}}';
 		const folder = folderOf('raw', { 'raw.pipe': source, 'README.md': 'not declared, not packed' });
 		const packed = packPipe(path.join(folder, 'raw.pipe'));
 		expect(new AdmZip(Buffer.from(packed.data)).readFile('raw.pipe')?.equals(Buffer.from(source))).toBe(true);

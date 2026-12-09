@@ -169,7 +169,7 @@ class MemoryWorkspace implements IWorkspaceFileSystem {
 const ALPHA = { 'apps/a-ui/package.json': JSON.stringify({ name: 'x', appManifest: { id: 'acme.a', name: 'Alpha' } }) };
 
 /** A workspace pipeline the agent runs with use({ filepath: 'pipelines/chat.pipe' }). */
-const CHAT_PIPE = { 'pipelines/chat.pipe': JSON.stringify({ components: [] }) };
+const CHAT_PIPE = { 'pipelines/chat.pipe': JSON.stringify({ schema: 2, components: [] }) };
 
 /** A control id as the server mints one (`=control/` and 32 lowercase hex): `hex`, padded with zeros. */
 const controlId = (hex: string): string => `=control/${hex.padEnd(32, '0')}`;
@@ -405,7 +405,7 @@ test('a run the user stops closes its open unsaved-changes question as Keep mine
 });
 
 test('a read is shown as whole lines under its line header: a .pipe as its text, a long file a page at a time that reading on walks without a gap, and a memory reference to the read copies the file exactly', async () => {
-	const pipe = JSON.stringify({ components: Array.from({ length: 6 }, (_, i) => ({ id: `extract_${i}`, provider: 'extract_data', config: { fields: [`field_${i}a`, `field_${i}b`], prompt: `Extract the fields of invoice section ${i}.` } })) }, null, 1);
+	const pipe = JSON.stringify({ schema: 2, components: Array.from({ length: 6 }, (_, i) => ({ id: `extract_${i}`, provider: 'extract_data', config: { fields: [`field_${i}a`, `field_${i}b`], prompt: `Extract the fields of invoice section ${i}.` } })) }, null, 1);
 	const lines = Array.from({ length: 300 }, (_, i) => `${i + 1}: ${'word '.repeat(i % 40)}`);
 	const ws = new MemoryWorkspace({ 'pipelines/extract.pipe': pipe, 'notes/long.md': lines.join('\n') });
 	const pages: string[] = [];
@@ -640,6 +640,7 @@ test('rocketride_client returns a large result whole, as JSON, and cuts only a r
 /** A pipeline whose model node holds an inline key beside a placeholder that only names one. */
 function inlineKeyPipe(key: string): string {
 	const pipeline = {
+		schema: 2,
 		components: [
 			{ id: 'chat_1', provider: 'chat', config: { mode: 'Source' } },
 			{ id: 'llm_1', provider: 'llm_openai', config: { apikey: key, fallback: '${ROCKETRIDE_OPENAI_KEY}' } },
@@ -1247,16 +1248,16 @@ test('a pipeline save validates each source when the file picks none, one at a t
 	const chatOnly: Entry = { id: 'llm_1', message: 'questions lane has no answer route' };
 	const unflagged = TWO_SOURCES.map((c) => ({ ...c, config: {} }));
 	const rows: Array<[name: string, file: JsonObject, found: Record<string, Entry[]>, sources: Array<string | null>, note: string, services?: Record<string, unknown>]> = [
-		['an error both find, and one only the second finds, twice', { components: TWO_SOURCES }, { webhook_1: [shared], chat_1: [shared, chatOnly, chatOnly] }, ['webhook_1', 'chat_1'], `\n\nvalidate: 2 errors:\n- llm_1: config is missing 'apikey' (sources webhook_1, chat_1)\n- llm_1: questions lane has no answer route (source chat_1)`],
-		['a picked source validates alone', { components: TWO_SOURCES, source: 'chat_1' }, { chat_1: [shared] }, [null], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'"],
-		['a picked source that is no component is reported, not replaced', { components: TWO_SOURCES, source: 'chat_2' }, { chat_2: [{ message: "'pipeline.source' references unknown component id: chat_2" }] }, [null], "\n\nvalidate: 1 error:\n- 'pipeline.source' references unknown component id: chat_2"],
-		['sources only the catalog names, where a clean first does not hide the second', { components: unflagged }, { chat_1: [chatOnly] }, ['webhook_1', 'chat_1'], '\n\nvalidate: 1 error:\n- llm_1: questions lane has no answer route (source chat_1)'],
-		['one flagged and one only the catalog names, in file order', { components: [unflagged[0], TWO_SOURCES[1], TWO_SOURCES[2]] }, {}, ['webhook_1', 'chat_1'], '\n\nvalidate: OK'],
-		['with no catalog, only the flag counts', { components: [unflagged[0], TWO_SOURCES[1], TWO_SOURCES[2]] }, { chat_1: [shared] }, ['chat_1'], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'", {}],
-		['one source is named, and its errors are not labelled', { components: TWO_SOURCES.slice(1) }, { chat_1: [shared] }, ['chat_1'], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'"],
-		['one source only the catalog names', { components: unflagged.slice(1) }, {}, ['chat_1'], '\n\nvalidate: OK'],
-		['no source validates as before', { components: TWO_SOURCES.slice(2) }, { none: [shared] }, [null], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'"],
-		['a wrapped file', { pipeline: { components: TWO_SOURCES }, version: 1 }, { webhook_1: [shared] }, ['webhook_1', 'chat_1'], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey' (source webhook_1)"],
+		['an error both find, and one only the second finds, twice', { schema: 2, components: TWO_SOURCES }, { webhook_1: [shared], chat_1: [shared, chatOnly, chatOnly] }, ['webhook_1', 'chat_1'], `\n\nvalidate: 2 errors:\n- llm_1: config is missing 'apikey' (sources webhook_1, chat_1)\n- llm_1: questions lane has no answer route (source chat_1)`],
+		['a picked source validates alone', { schema: 2, components: TWO_SOURCES, source: 'chat_1' }, { chat_1: [shared] }, [null], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'"],
+		['a picked source that is no component is reported, not replaced', { schema: 2, components: TWO_SOURCES, source: 'chat_2' }, { chat_2: [{ message: "'pipeline.source' references unknown component id: chat_2" }] }, [null], "\n\nvalidate: 1 error:\n- 'pipeline.source' references unknown component id: chat_2"],
+		['sources only the catalog names, where a clean first does not hide the second', { schema: 2, components: unflagged }, { chat_1: [chatOnly] }, ['webhook_1', 'chat_1'], '\n\nvalidate: 1 error:\n- llm_1: questions lane has no answer route (source chat_1)'],
+		['one flagged and one only the catalog names, in file order', { schema: 2, components: [unflagged[0], TWO_SOURCES[1], TWO_SOURCES[2]] }, {}, ['webhook_1', 'chat_1'], '\n\nvalidate: OK'],
+		['with no catalog, only the flag counts', { schema: 2, components: [unflagged[0], TWO_SOURCES[1], TWO_SOURCES[2]] }, { chat_1: [shared] }, ['chat_1'], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'", {}],
+		['one source is named, and its errors are not labelled', { schema: 2, components: TWO_SOURCES.slice(1) }, { chat_1: [shared] }, ['chat_1'], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'"],
+		['one source only the catalog names', { schema: 2, components: unflagged.slice(1) }, {}, ['chat_1'], '\n\nvalidate: OK'],
+		['no source validates as before', { schema: 2, components: TWO_SOURCES.slice(2) }, { none: [shared] }, [null], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey'"],
+		['a wrapped file', { pipeline: { schema: 2, components: TWO_SOURCES }, version: 1 }, { webhook_1: [shared] }, ['webhook_1', 'chat_1'], "\n\nvalidate: 1 error:\n- llm_1: config is missing 'apikey' (source webhook_1)"],
 	];
 	for (const [name, file, found, sources, note, services] of rows) {
 		const { client, calls } = engineClient((source) => ({ errors: found[source ?? 'none'] ?? [], warnings: [{ message: 'a warning is not an error' }] }), services);
@@ -1283,7 +1284,7 @@ test('a save validate fails on a node with no usable connection, naming it and A
 			],
 		},
 	});
-	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ components: TWO_SOURCES.slice(1) }) });
+	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ schema: 2, components: TWO_SOURCES.slice(1) }) });
 	const validation = await validateSaved(() => client, ws, 'pipelines/p.pipe');
 	assert.deepEqual(validation, {
 		errors: ['llm_1: questions lane has no answer route', 'llm_1 (llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections', 'search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
@@ -1314,7 +1315,7 @@ test('a save validate leaves out the engine error for a node with no usable conn
 			],
 		},
 	});
-	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ components: TWO_SOURCES.slice(1) }) });
+	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ schema: 2, components: TWO_SOURCES.slice(1) }) });
 	assert.deepEqual(await validateSaved(() => client, ws, 'pipelines/p.pipe'), {
 		errors: ['llm_1: questions lane has no answer route', 'llm_1 (llm_openai): no connection it may use; choose a connection in Agent Connections', 'search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
 		notes: [],
@@ -1345,7 +1346,7 @@ test('a pipeline save that could not validate every source says which one, and n
 		['the catalog cannot be read', scriptedClient({ getServices: () => Promise.reject(new Error('services unavailable')), validate: { errors: [], warnings: [] } }), [], '\n\nvalidate: could not run (services unavailable)'],
 	];
 	for (const [name, { client, calls }, sources, note] of rows) {
-		assert.equal(await saveNote({ components: TWO_SOURCES }, client, calls), note, name);
+		assert.equal(await saveNote({ schema: 2, components: TWO_SOURCES }, client, calls), note, name);
 		assert.deepEqual(validateSources(calls), sources, `${name}: the sources validated`);
 	}
 });
@@ -1357,7 +1358,7 @@ test('write_file and edit_file of a two-source pipeline return the validate of e
 		const llm = (pipeline.components as JsonObject[]).find((c) => c.id === 'llm_1');
 		return { errors: (llm?.config as JsonObject).apikey ? [] : [{ id: 'llm_1', message: "config is missing 'apikey'" }] };
 	});
-	const model = scriptedModel([plan(['write_file', { path: 'pipelines/two.pipe', content: JSON.stringify({ components: TWO_SOURCES }, null, 1) }]), plan(['edit_file', { path: 'pipelines/two.pipe', oldString: '"config": {},', newString: '"config": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },' }]), done('Built the pipeline.')]);
+	const model = scriptedModel([plan(['write_file', { path: 'pipelines/two.pipe', content: JSON.stringify({ schema: 2, components: TWO_SOURCES }, null, 1) }]), plan(['edit_file', { path: 'pipelines/two.pipe', oldString: '"config": {},', newString: '"config": { "apikey": "${ROCKETRIDE_OPENAI_KEY}" },' }]), done('Built the pipeline.')]);
 	await agentTurn(ws, model, { client });
 	const [, afterWrite, afterEdit] = model.asked.map((request) => JSON.stringify(request));
 	// the tool results reach the question as text inside JSON, so each line is matched on its own
@@ -1787,7 +1788,7 @@ test("use and submit run a workspace file or a deployed app's pipe by its whole 
 	assert.deepEqual(
 		calls.map(([method, params]) => [method, params[0]]),
 		[
-			['use', { pipeline: { components: [] } }],
+			['use', { pipeline: { schema: 2, components: [] } }],
 			['use', { app }],
 			['submit', { app, data: 'hi' }],
 		],
@@ -1796,8 +1797,8 @@ test("use and submit run a workspace file or a deployed app's pipe by its whole 
 
 	const shape = '{"app": {"appId": "<developerId>.<slug>", "pipe": "pipelines/<name>.pipe", "version": <n>}}';
 	const refusals: Array<[method: string, options: Record<string, unknown>, message: string]> = [
-		['use', { pipeline: { components: [] } }, 'use runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "pipeline".'],
-		['restart', { token, projectId: 'p1', source: 'chat_1', pipeline: { components: [] } }, 'restart runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "pipeline".'],
+		['use', { pipeline: { schema: 2, components: [] } }, 'use runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "pipeline".'],
+		['restart', { token, projectId: 'p1', source: 'chat_1', pipeline: { schema: 2, components: [] } }, 'restart runs only a pipeline saved in the workspace. Write it to pipelines/<name>.pipe with write_file, then pass {"filepath": "pipelines/<name>.pipe"} in place of "pipeline".'],
 		['restart', { token, projectId: 'p1', source: 'chat_1', app }, 'restart can\'t take an app\'s pipe: terminate the run and use {"app": ...} again.'],
 		['use', { app: 'dev7.support' }, `Pass an app's pipe as ${shape}.`],
 		['use', { app: { pipe: 'chat' } }, `app.appId must be the app's registry id, <developerId>.<slug>; developerStatus gives the developer id. Pass ${shape}.`],
@@ -1841,7 +1842,7 @@ test("an app's pipe by reference asks; the appUse grant lets it run free only fo
 	assert.deepEqual([granted.cards.length, calls.length], [0, 2]);
 
 	// step: the agent writes into Alpha's folder and deploys Beta (deploy_app's act, let through by its grant), so neither is covered now
-	await ws.write('apps/a-ui/pipelines/chat.pipe', JSON.stringify({ components: [] }), AGENT_ORIGIN);
+	await ws.write('apps/a-ui/pipelines/chat.pipe', JSON.stringify({ schema: 2, components: [] }), AGENT_ORIGIN);
 	await (await approvals.approve({ name: 'deploy_app', params: ['acme.b', 'apps/b-ui'] }, async () => 'deployed'))();
 	assert.equal(granted.cards.length, 0, 'the deploy itself went through on its grant');
 	for (const appId of ['dev7.a', 'dev7.b']) await assert.rejects(tool.execute(byRef(appId)), /The user declined: Run pipelines\/chat\.pipe from /, appId);
@@ -1893,8 +1894,8 @@ test('submit runs a workspace file like use and refuses an inline pipeline; a su
 	await inAsk.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
 
 	await inAsk.execute({ method: 'submit', params: [{ filepath: 'pipelines/chat.pipe', data: 'hello' }] });
-	assert.deepEqual(calls.find(([method]) => method === 'submit')?.[1], [{ pipeline: { components: [] }, data: 'hello' }], 'the saved file is what runs');
-	await assert.rejects(inAsk.execute({ method: 'submit', params: [{ pipeline: { components: [] }, data: 'hello' }] }), /"filepath"/);
+	assert.deepEqual(calls.find(([method]) => method === 'submit')?.[1], [{ pipeline: { schema: 2, components: [] }, data: 'hello' }], 'the saved file is what runs');
+	await assert.rejects(inAsk.execute({ method: 'submit', params: [{ pipeline: { schema: 2, components: [] }, data: 'hello' }] }), /"filepath"/);
 	assert.equal(asked.cards.length, 0, 'a workspace file runs with no card');
 
 	const foreign = [
@@ -1917,7 +1918,7 @@ test("a submit of a workspace file is free when it starts a run or lands on the 
 	const live = new Map<string, RunStatus>();
 	const { calls, asked, toolIn } = ownRunFixture({
 		runs: live,
-		vfs: new MemoryWorkspace({ 'pipelines/chat.pipe': JSON.stringify({ project_id: 'p1', source: 'chat_1', components: [] }) }),
+		vfs: new MemoryWorkspace({ 'pipelines/chat.pipe': JSON.stringify({ schema: 2, project_id: 'p1', source: 'chat_1', components: [] }) }),
 		script: {
 			submit: () => {
 				const [landed] = live.keys();
@@ -1949,7 +1950,7 @@ test("a submit of a workspace file is free when it starts a run or lands on the 
 test("a submit of a file the agent wrote that lands on a live run the conversation didn't start keeps the code ask: the send card also says the file's code may run", async () => {
 	const USERS = controlId('05e70004');
 	const vfs = new MemoryWorkspace({ 'pipelines/chat.pipe': '{}' });
-	await vfs.write('pipelines/chat.pipe', JSON.stringify({ project_id: 'p1', source: 'chat_1', components: [] }), AGENT_ORIGIN);
+	await vfs.write('pipelines/chat.pipe', JSON.stringify({ schema: 2, project_id: 'p1', source: 'chat_1', components: [] }), AGENT_ORIGIN);
 	const live = new Map<string, RunStatus>([[USERS, { project_id: 'p1', source: 'chat_1', startTime: 7, name: 'Support bot' }]]);
 	const { calls, asked, toolIn } = ownRunFixture({
 		runs: live,
@@ -2090,7 +2091,7 @@ test('a superseded run is never one the current turn started, and in Ask mode wi
 test('a run of a file the agent wrote last asks whatever the method: submit asks, and restart asks even with runRestarts on for its own run', async () => {
 	// step: submit of the agent's file asks; declined, it never reaches the client
 	const ws = new MemoryWorkspace(CHAT_PIPE);
-	await ws.write('pipelines/chat.pipe', JSON.stringify({ components: [] }), AGENT_ORIGIN);
+	await ws.write('pipelines/chat.pipe', JSON.stringify({ schema: 2, components: [] }), AGENT_ORIGIN);
 	const { client, calls } = scriptedClient({ submit: { answers: ['ok'] } });
 	const asked = fakeAsk(['deny']);
 	const approvals = new Approvals({ client: () => client, vfs: ws, ask: asked.ask, settings: fakeSettings('ask'), signal: new AbortController().signal });
@@ -2110,7 +2111,7 @@ test('a run of a file the agent wrote last asks whatever the method: submit asks
 	const restart = { method: 'restart', params: [{ token: MINE, projectId: 'p1', source: 'chat_1', filepath: 'pipelines/chat.pipe' }] };
 	await tool.execute(restart);
 	assert.equal(runAsked.cards.length, 0, "the grant covers a restart of its own run with the user's file");
-	await vfs.write('pipelines/chat.pipe', JSON.stringify({ components: [] }), AGENT_ORIGIN);
+	await vfs.write('pipelines/chat.pipe', JSON.stringify({ schema: 2, components: [] }), AGENT_ORIGIN);
 	await assert.rejects(tool.execute(restart), /The user declined: Restart the pipeline run chat_1 \(=control\/5e1f0002…\)\./);
 	assert.deepEqual(
 		runAsked.cards.map(({ title, detail, alwaysLabel }) => ({ title, detail, alwaysLabel })),
@@ -2136,14 +2137,14 @@ test('use asks before it runs a pipeline file the agent wrote or edited, still a
 	await useIn(asked.ask);
 	assert.equal(asked.cards.length, 0, 'a file nobody wrote this session runs free');
 	// step: the user's own save of a file the agent never wrote or edited still runs free
-	await ws.write('pipelines/chat.pipe', JSON.stringify({ components: [] }), 'editor');
+	await ws.write('pipelines/chat.pipe', JSON.stringify({ schema: 2, components: [] }), 'editor');
 	await useIn(asked.ask);
 	assert.deepEqual([asked.cards.length, calls.length], [0, 2], 'a file only the user wrote runs free');
 
 	// step: the agent writes it through write_file, which marks the path for good (markAgentPath)
 	const files = new FilesystemTools(ws);
 	await toolOf(files, 'read_file').execute({ path: 'pipelines/chat.pipe' });
-	await toolOf(files, 'write_file').execute({ path: 'pipelines/chat.pipe', content: JSON.stringify({ components: [] }) });
+	await toolOf(files, 'write_file').execute({ path: 'pipelines/chat.pipe', content: JSON.stringify({ schema: 2, components: [] }) });
 	await assert.rejects(useIn(asked.ask), /The user declined: Run the pipeline pipelines\/chat\.pipe\./);
 	assert.equal(calls.length, 2, 'the declined use never reached the client');
 	await useIn(asked.ask);
@@ -2156,7 +2157,7 @@ test('use asks before it runs a pipeline file the agent wrote or edited, still a
 	assert.deepEqual([auto.cards.length, calls.length], [0, 4], 'Auto shows no card');
 
 	// step: the user saves it from the editor: the agent is no longer the last writer, but its change is still in the file
-	await ws.write('pipelines/chat.pipe', JSON.stringify({ components: [] }), 'editor');
+	await ws.write('pipelines/chat.pipe', JSON.stringify({ schema: 2, components: [] }), 'editor');
 	assert.equal(ws.lastWriter('pipelines/chat.pipe'), 'editor');
 	await assert.rejects(useIn(asked.ask), /The user declined: Run the pipeline pipelines\/chat\.pipe\./);
 	assert.deepEqual([asked.cards.length, calls.length], [3, 4], "a pipe the agent wrote still asks after the user saves over it, and the declined use never reached the client");

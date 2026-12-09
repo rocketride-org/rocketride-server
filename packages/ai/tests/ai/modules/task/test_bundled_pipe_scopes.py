@@ -154,6 +154,7 @@ def test_every_credentialed_node_of_a_shipped_pipeline_reads_its_scopes_from_lit
 def _qdrant_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
     """A webhook -> Qdrant pipeline, the store configured with ``config``."""
     return {
+        'schema': 2,
         'project_id': 'scopeGuard',
         'source': 'hook',
         'components': [
@@ -166,6 +167,7 @@ def _qdrant_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
 def _postgres_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
     """A webhook -> PostgreSQL pipeline, the database node configured with ``config``."""
     return {
+        'schema': 2,
         'project_id': 'scopeGuard',
         'source': 'hook',
         'components': [

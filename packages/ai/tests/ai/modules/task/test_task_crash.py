@@ -41,6 +41,7 @@ def _pipeline(provider: str) -> dict:
     starting the run the test is about.
     """
     return {
+        'schema': 2,
         'components': [
             {
                 'id': 'webhook_1',

@@ -152,7 +152,7 @@ def _control(row_id, *, caller_id='user-a', provider='store_qdrant', type_name='
     return SimpleNamespace(
         key='=control/' + uuid.uuid4().hex,
         control_id='control-1',
-        pipeline={'components': [{'id': 'store_1', 'provider': provider}]},
+        pipeline={'schema': 2, 'components': [{'id': 'store_1', 'provider': provider}]},
         config=[{}],
         index_map=_Order(),
         credentials={
