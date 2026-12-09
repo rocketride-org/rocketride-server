@@ -410,6 +410,19 @@ class BaseStoreTest:
 # ============================================================================
 
 
+#: A file name with a character outside the Basic Multilingual Plane (also TestFilesystemStore._ASTRAL_NAME)
+_ASTRAL_FILE_NAME = 'report-\U0001f600.txt'
+
+
+def _fs_represents(name: str) -> bool:
+    """Whether this interpreter's file-system encoding can spell a name (UTF-8 can; ASCII cannot spell an emoji)."""
+    try:
+        os.fsencode(name)
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 class TestFilesystemStore(BaseStoreTest):
     """Test filesystem storage with real file operations."""
 
@@ -1202,6 +1215,68 @@ class TestFilesystemStore(BaseStoreTest):
         assert len(copies) == 1, 'written in place once the retries ran out'
         assert await store.read_bytes(path) == b'the new content'
         assert sorted(os.listdir(Path(temp_dir) / 'doc')) == [self._ASTRAL_NAME]
+
+    # ---- A name the file-system encoding cannot represent ---------------------
+
+    #: What the store says of a name its file system cannot spell (after the name it quotes)
+    _UNREPRESENTABLE = "the name has characters this server's file system cannot represent"
+
+    @staticmethod
+    def _ascii_resolve(monkeypatch):
+        """Make Path.resolve() raise for a non-ASCII path exactly as an ASCII file-system encoding does there."""
+        real_resolve = Path.resolve
+
+        def ascii_resolve(self, *args, **kwargs):
+            text = str(self)
+            for index, char in enumerate(text):
+                if ord(char) > 127:
+                    raise UnicodeEncodeError('ascii', text, index, index + 1, 'ordinal not in range(128)')
+            return real_resolve(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, 'resolve', ascii_resolve)
+
+    @pytest.mark.parametrize('how', ['write_object', 'write_file', 'read_bytes'])
+    @pytest.mark.asyncio
+    async def test_a_name_the_file_system_encoding_cannot_represent_is_said_so_not_called_path_traversal(
+        self, store, monkeypatch, how
+    ):
+        """
+        Under an ASCII file-system encoding (imitated at resolve(), the call that meets it first), a non-ASCII
+        name is refused for what it is, and a traversal is still a traversal, each quoting its path as often.
+        """
+        self._ascii_resolve(monkeypatch)
+
+        async def attempt(path):
+            with pytest.raises(StorageError) as refused:
+                if how == 'write_object':
+                    await store.write_object(path, b'x')
+                elif how == 'write_file':
+                    await store.write_file(path, 'x')
+                else:
+                    await store.read_bytes(path)
+            return str(refused.value)
+
+        unrepresentable = await attempt('doc/caf\u00e9.txt')
+        assert f'Cannot use doc/caf\u00e9.txt: {self._UNREPRESENTABLE}' in unrepresentable
+        assert 'traversal' not in unrepresentable
+
+        traversal = await attempt('../outside.txt')
+        assert 'Path traversal detected: ../outside.txt' in traversal
+        assert self._UNREPRESENTABLE not in traversal
+
+        # Neither says the name more often than the other: the store's own wrapper, then the sentence
+        assert unrepresentable.count('doc/caf\u00e9.txt') == traversal.count('../outside.txt')
+
+    @pytest.mark.skipif(
+        _fs_represents(_ASTRAL_FILE_NAME), reason="this interpreter's file-system encoding represents the name"
+    )
+    @pytest.mark.asyncio
+    async def test_where_the_file_system_encoding_cannot_represent_a_name_the_store_says_so(self, store):
+        """Run for real where the interpreter's own file-system encoding cannot spell the name (an ASCII one)."""
+        with pytest.raises(StorageError) as refused:
+            await store.write_object(f'doc/{_ASTRAL_FILE_NAME}', b'x')
+        assert self._UNREPRESENTABLE in str(refused.value)
+        assert 'traversal' not in str(refused.value)
 
 
 # ============================================================================
