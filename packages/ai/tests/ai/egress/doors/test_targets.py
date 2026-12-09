@@ -266,6 +266,27 @@ class _HeldProvisioner(FakeProvisioner):
         return dsn
 
 
+def test_a_409_also_refuses_an_earlier_answer_for_the_same_target_still_in_flight():
+    # Failing first: two opens of one target; the first got its DSN and waited to cache it, the second met the
+    # provisioner's 409. The 409 dropped only the cached DSN, so the first answer then cached the retired one for
+    # DSN_TTL, and later opens reached the retired database without asking
+    async def run():
+        resolver = TargetResolver(environ=BROKER, clock=Clock())
+        held = _HeldProvisioner()
+        retired = FakeProvisioner(RuntimeError('retired (HTTP 409: dropping)'))
+        first = asyncio.ensure_future(resolver.target_for(held, DoorScope('org-1', '=team/t1')))
+        await held.answered.wait()
+        with pytest.raises(TargetRetired):
+            await resolver.target_for(retired, DoorScope('org-1', '=team/t1'))
+        held.release.set()
+        with pytest.raises(TargetRetired):
+            await first
+        return resolver
+
+    resolver = asyncio.run(run())
+    assert 'team:t1' not in resolver._dsns and resolver._retired == {}
+
+
 def test_a_retirement_while_the_provisioner_answers_is_neither_cached_nor_used():
     # Failing first: an answer the provisioner gave before the account retired the target, but not yet cached when
     # the retirement came, was cached for DSN_TTL, so opens reached the retired database until it expired

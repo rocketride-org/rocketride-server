@@ -2478,6 +2478,11 @@ class DoorsService:
                 f'the {handle.door} door, {handle.scope}: this scope names another database now, so this operation '
                 f'did not run; the next one runs on that database{rolled}'
             )
+        # A decision that came back yes can still have been overtaken: an end (its database retired, its binding or
+        # engine ended) that ran while it awaited took the handle out of the registry, and its close is pending.
+        # Nothing more runs on it, so a COMMIT cannot slip in before the close rolls the transaction back
+        if self._handles.get(handle.id) is not handle:
+            raise HandleGone(HANDLE_REFUSED)
         handle.decided = self._clock()
 
     async def _timed_out(

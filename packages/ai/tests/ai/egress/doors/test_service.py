@@ -2200,6 +2200,34 @@ def test_a_retirement_while_a_door_opens_on_the_database_refuses_that_open_as_re
     assert 'handle' in body and not rig.made[-1].closed
 
 
+def test_a_handle_ended_while_its_decision_again_was_awaited_runs_nothing_more(tmp_path):
+    # Failing first: the decision again came back yes, but its database was retired while it was awaited; the
+    # handle was out of the registry with its close pending, and the COMMIT still ran before the close could roll
+    # the transaction back
+    async def run():
+        rig = Rig(tmp_path, environ=BROKER)
+        h1 = await rig.open(cid='c1', scope='=team/team-dev')
+        await rig.ask('e1', 'gw.db.begin', {'correlationId': 'c1', 'handle': h1})
+        backend = rig.made[-1]
+        original = rig.service._decide
+
+        async def decide(*args):
+            decided = await original(*args)
+            rig.service.end_target_now('team:team-dev')
+            return decided
+
+        rig.service._decide = decide
+        rig.clock.now += service_module.REDECIDE_SECONDS + 1
+        seen = len(backend.calls)
+        body, _ = await rig.ask('e1', 'gw.db.commit', {'correlationId': 'c1', 'handle': h1})
+        await rig.settle()
+        assert _error(body)['kind'] == KIND_HANDLE_GONE
+        # Nothing more reached the backend: no commit; its close rolled the transaction back
+        assert [op for op, _, _ in backend.calls[seen:]] == [] and backend.closed
+
+    asyncio.run(run())
+
+
 def test_the_handle_whose_own_decision_meets_the_retirement_names_it_as_its_neighbours_do(tmp_path):
     # Failing first: the busy handle whose decision again met the 409 was remembered as "decided again and
     # refused", while the other handles on the same database were told it was retired

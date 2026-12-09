@@ -489,7 +489,9 @@ class TargetResolver:
                 dsn = await account.resolve_db_dsn(org_id, scope, owner)
             except RuntimeError as error:
                 if 'HTTP 409' in str(error):
-                    self.forget(key)
+                    # The provisioner says it is retired: as the account's own retirement does, the cached DSN goes
+                    # and so does every answer for it still in flight (an earlier one, asked before, would cache it)
+                    self.retire(key)
                     raise TargetRetired(key, kind) from None
                 raise
             except (ValueError, NotImplementedError) as error:
