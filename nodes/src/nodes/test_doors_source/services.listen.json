@@ -91,13 +91,5 @@
 			"title": "Script",
 			"properties": ["test_doors_source.script"]
 		}
-	],
-	"legacy": {
-		"selector": "profile",
-		"default": "default",
-		"profiles": {
-			"default": {}
-		},
-		"dropped": []
-	}
+	]
 }

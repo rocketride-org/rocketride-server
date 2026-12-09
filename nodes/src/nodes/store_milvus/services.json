@@ -181,46 +181,5 @@
 		"label": "Milvus",
 		"description": "A Milvus or Zilliz Cloud cluster, over gRPC: its URL with the port it answers on (https://<cluster>.zillizcloud.com, or http://<host>:19530 for your own Milvus on a private network) and its key, if it takes one. The connection reaches every collection its key can.",
 		"properties": ["milvus.url", "milvus.apikey", "milvus.caCertificate"]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "cloud",
-		"profiles": {
-			"local": {
-				"mode": "local",
-				"title": "Your own Milvus server",
-				"host": "localhost",
-				"port": 19530,
-				"collection": "ROCKETRIDE",
-				"serverName": "milvus"
-			},
-			"cloud": {
-				"mode": "cloud",
-				"title": "Milvus cloud server",
-				"host": "",
-				"port": 443,
-				"apikey": "",
-				"collection": "ROCKETRIDE",
-				"serverName": "milvus"
-			}
-		},
-		// The server and its key are the connection's now. The key goes without a
-		// word; where the pipe connected is named, so the connection is made for it:
-		// the host type too, since a local pipe that kept the defaults stored no host
-		"dropped": ["mode", "provider", "host", "port", "apikey"],
-		"warn": [
-			{
-				"key": "profile",
-				"message": "this pipe used the Milvus host type {value} (local: your own server, at localhost:19530 unless it named another; cloud: a Zilliz Cloud cluster): choose a Milvus connection to that server in Settings > Agent Connections"
-			},
-			{
-				"key": "host",
-				"message": "this pipe connected to the Milvus server {value}: choose a Milvus connection to that server in Settings > Agent Connections"
-			},
-			{
-				"key": "port",
-				"message": "this pipe connected to Milvus on port {value}: the Milvus connection's URL names that port"
-			}
-		]
 	}
 }
