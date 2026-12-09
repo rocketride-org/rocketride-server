@@ -63,4 +63,6 @@ export interface GraphPath {
 export interface IEntities {
 	nodes: ReadonlyMap<GraphId, GraphNode>;
 	relationships: ReadonlyMap<GraphId, GraphRelationship>;
+	/** Nodes the answer did not list, added id-only as relationship ends; their labels are unknown. */
+	stubs?: ReadonlySet<GraphId>;
 }

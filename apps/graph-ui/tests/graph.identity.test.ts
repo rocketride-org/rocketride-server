@@ -26,7 +26,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { conflictText, identityConflicts } from '../src/graph/identity';
-import { modelFromResult } from '../src/graph/model';
+import { expandNode, modelFromResult } from '../src/graph/model';
+import { resultEntities } from '../src/graph/results';
 import { entitiesOf, node, rel } from './support/generate';
 
 const model = modelFromResult(entitiesOf([node('1', ['Person', 'Employee']), node('2', [])], [rel('r', 'KNOWS', '1', '2')]));
@@ -56,6 +57,15 @@ describe('identityConflicts', () => {
 
 	it('keeps node and relationship ids in separate namespaces', () => {
 		assert.deepEqual(identityConflicts(model, [node('r', ['Whatever'])], [rel('1', 'T', 'a', 'b')]), []);
+	});
+
+	it('does not take an id-only end node for a drawn identity, until a real copy replaces it', () => {
+		// RETURN r lists r but not its ends, so nodes 1 and 2 are drawn without labels.
+		const stubbed = modelFromResult(resultEntities({ nodes: [], relationships: [{ id: '10', type: 'KNOWS', start: '1', end: '2', properties: {} }] }));
+		assert.deepEqual(identityConflicts(stubbed, [node('1', ['Person'], { name: 'Ada' }), node('3', ['Person'])], [rel('10', 'KNOWS', '1', '2'), rel('20', 'KNOWS', '1', '3')]), []);
+		assert.equal(identityConflicts(model, [node('2', ['Thing'])], []).length, 1, 'a real label-less node is still guarded');
+		const real = expandNode(stubbed, '1', entitiesOf([node('1', ['Person'])], [rel('10', 'KNOWS', '1', '2')])).model;
+		assert.deepEqual(identityConflicts(real, [node('1', ['Company'])], []).map((c) => c.drawn), ['label Person']);
 	});
 
 	it('names the first conflict, the count, and what to do', () => {

@@ -40,6 +40,8 @@
 // Anything else is a different element that happens to share an id, and merging it
 // would paint an unrelated entity over a drawn one and keep the old relationships
 // attached to it. Properties are allowed to differ (a refresh is meant to show them).
+// A node drawn as an id-only relationship end (the result's `stubs`) has unknown
+// labels, so any labels may replace it until a real copy is drawn.
 // This is a guard, not a proof: a recreated element with the same labels (or the
 // same type and ends) cannot be told apart from here.
 // =============================================================================
@@ -95,11 +97,13 @@ function relWords(rel: GraphRelationship): string {
  * @param relationships - Relationships the database returned.
  * @returns The conflicts (none means the answer may be merged).
  */
-export function identityConflicts(model: Pick<IGraphModel, 'nodes' | 'relationships'>, nodes: Iterable<GraphNode>, relationships: Iterable<GraphRelationship>): IIdentityConflict[] {
+export function identityConflicts(model: Pick<IGraphModel, 'nodes' | 'relationships' | 'result'>, nodes: Iterable<GraphNode>, relationships: Iterable<GraphRelationship>): IIdentityConflict[] {
 	const out: IIdentityConflict[] = [];
 	for (const returned of nodes) {
 		const drawn = model.nodes.get(returned.id);
-		if (drawn && labelKey(drawn) !== labelKey(returned)) out.push({ id: returned.id, kind: 'node', drawn: labelWords(drawn), returned: labelWords(returned) });
+		// Still the result's own id-only copy: nothing is known to differ.
+		const stub = model.result.stubs?.has(returned.id) === true && model.result.nodes.get(returned.id) === drawn;
+		if (drawn && !stub && labelKey(drawn) !== labelKey(returned)) out.push({ id: returned.id, kind: 'node', drawn: labelWords(drawn), returned: labelWords(returned) });
 	}
 	for (const returned of relationships) {
 		const drawn = model.relationships.get(returned.id);
