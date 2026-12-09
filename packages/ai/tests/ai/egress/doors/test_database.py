@@ -3789,6 +3789,10 @@ def test_uuid_arrays_are_answered_where_the_reply_fits(kib, monkeypatch):
     # reply is the text and two quotes a uuid: 128, 512 and 960 KiB of text are answered within a 1 MiB cap. The
     # bounds are ratios, so this cap shows what the 64 MiB one would (minutes to trace under coverage); from 128 KiB
     # the one slice of pieces held besides the output (_PIECES) is well inside them
+    # What the 64 MiB cap answers is arithmetic, checked against the real cap before it is lowered: 60 MiB of uuid
+    # text and its two quotes a uuid fit it
+    biggest = 60 * 1048576
+    assert biggest + 2 * (biggest // 37) + 2 <= database.MAX_RESULT_BYTES
     monkeypatch.setattr(database, 'MAX_RESULT_BYTES', 1024 * 1024)
     size = kib * 1024
     count = size // 37
