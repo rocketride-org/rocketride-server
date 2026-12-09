@@ -73,6 +73,11 @@ enum class EnvRead {
 ///		environment block with no length limit of its own, so nothing there
 ///		was ever truncated or lost and there is nothing to fix. It is
 ///		wrapped by this function and no condition is added to it.
+///
+///		AND THE TWO PLATFORMS AGREE ABOUT AN EMPTY VALUE: both call it Set
+///		with an empty value, because a variable set to "" exists. What a
+///		CALLER does with that is the caller's rule - the `$ENV[...]`
+///		expansion counts an empty value as missing, as it always has.
 ///	@param[in]	key
 ///		The variable's name
 ///	@param[out]	value
@@ -88,22 +93,64 @@ inline EnvRead envValue(const Text &key, Text &value) noexcept {
     // Step 1: the size. With a null buffer the call answers with the
     // characters it needs INCLUDING the terminator, and with 0 when there
     // is no such variable
+    ::SetLastError(ERROR_SUCCESS);
     const auto needed = ::GetEnvironmentVariableW(wide.c_str(), nullptr, 0);
     if (!needed) return EnvRead::NotSet;
 
     // Step 2: the value, into a buffer of exactly that size. The second
-    // call answers with the characters written, EXCLUDING the terminator
-    std::vector<Utf16Chr> buffer(needed);
-    const auto got = ::GetEnvironmentVariableW(wide.c_str(), buffer.data(),
-                                               needed);
+    // call answers with the characters written, EXCLUDING the terminator.
+    //
+    // RETRIED, A BOUNDED NUMBER OF TIMES, because the value can grow
+    // between the two calls: the read then writes nothing and answers the
+    // size it now needs, which is not a failure and must not be reported
+    // as one. Returning NotSet there called a variable that is set unset,
+    // and the expansion went on to say "has no value set" about it. The
+    // bound is what keeps a variable rewritten in a loop by another thread
+    // from holding this one for ever; after it, the honest answer is that
+    // the value could not be read, and nothing is ever truncated
+    static constexpr int Attempts = 4;
+    auto size = needed;
+    for (int attempt = 0; attempt < Attempts; ++attempt) {
+        std::vector<Utf16Chr> buffer(size);
 
-    // A value set to something longer between the two calls answers with a
-    // new size instead of writing: nothing is returned rather than a
-    // truncation, which is the one thing this function must never hand back
-    if (!got || got >= needed) return EnvRead::NotSet;
+        // Cleared immediately before THIS call, because the test below
+        // reads the error it leaves: a code from any earlier call would
+        // otherwise be read as this one's answer
+        ::SetLastError(ERROR_SUCCESS);
+        const auto got =
+            ::GetEnvironmentVariableW(wide.c_str(), buffer.data(), size);
 
-    value = Text{buffer.data(), got};
-    return EnvRead::Set;
+        // It grew: the answer is then the size it NEEDS, terminator
+        // included, so that is exactly the next buffer. A value that
+        // fits answers the characters written, which excludes the
+        // terminator and so is always less than the buffer - which is
+        // what makes this test unambiguous
+        if (got >= size) {
+            size = got;
+            continue;
+        }
+
+        // AN EMPTY VALUE IS SET, NOT MISSING. The sizing call answers 1
+        // for a variable whose value is empty - the terminator alone - and
+        // the read then writes 0 characters and answers 0. Reading that 0
+        // as a failure made `E=""` NotSet on Windows while POSIX called
+        // it Set with an empty value, so the one platform disagreed with
+        // the other about a variable that plainly exists. A 0 is only a
+        // failure when the variable is also gone, which the last error
+        // code is what distinguishes
+        if (!got) {
+            if (::GetLastError() == ERROR_ENVVAR_NOT_FOUND)
+                return EnvRead::NotSet;
+            value.clear();
+            return EnvRead::Set;
+        }
+
+        value = Text{buffer.data(), got};
+        return EnvRead::Set;
+    }
+
+    // Rewritten under us every time: not read, and never a truncation
+    return EnvRead::NotSet;
 #else
     // POSIX, exactly as it read before: a pointer into the environment
     // block, with no length limit of its own, so nothing here was ever

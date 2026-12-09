@@ -86,6 +86,28 @@ TEST_CASE("plat::envValue reads a value of any length") {
         REQUIRE(read == written);
     }
 
+    SECTION("a variable set to NOTHING is Set with an empty value") {
+        // THE TWO PLATFORMS HAVE TO AGREE ABOUT THIS, and they did not.
+        // A variable set to "" exists, so the read says Set; what a
+        // CALLER does with an empty value is the caller's rule.
+        //
+        // On Windows the sizing call answers 1 for such a variable - the
+        // terminator alone - and the read then writes 0 characters and
+        // answers 0. Reading that 0 as a failure made it NotSet here
+        // while POSIX called it Set, so the same environment gave two
+        // answers depending on the machine. The last error code is what
+        // tells an empty value from a missing one
+        plat::setEnv(key, "");
+
+        Text read = "untouched";
+        REQUIRE(plat::envValue(key, read) == plat::EnvRead::Set);
+        REQUIRE(read.empty());
+
+        // And the plain reader cannot tell it from unset, which is why
+        // the one caller that must tell them apart asks envValue
+        REQUIRE_FALSE(plat::env(key));
+    }
+
     SECTION("a name nothing has set is NotSet, and leaves the value alone") {
         Text read = "untouched";
         REQUIRE(plat::envValue(_ts("APLIB_ENV_NONE_", Uuid::create()), read)

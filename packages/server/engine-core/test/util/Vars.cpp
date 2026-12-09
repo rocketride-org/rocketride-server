@@ -227,6 +227,40 @@ TEST_CASE("util::Vars") {
                 == _ts(first, second));
     }
 
+    SECTION("a key set to NOTHING is missing, in a multi-key form") {
+        // THE EXACT INPUT A REVIEWER FOUND, and the platforms used to
+        // disagree about it. The per-key test was `!plat::env(key)`,
+        // which is false for an empty value everywhere; reading the
+        // answer of the newer envValue alone made a variable set to ""
+        // count as PRESENT on POSIX, where getenv hands back an empty
+        // string rather than nothing - so `$ENV[A,B]` with A="" and
+        // B="x" expanded to "x" on Linux and was still refused on
+        // Windows, from one pipeline on two machines.
+        //
+        // One rule for both, and the rule it always had: a key with
+        // nothing in it cannot contribute to a concatenation, so the
+        // whole form is left exactly as written
+        util::Vars vars;
+        vars.add("anything", "1");
+
+        plat::setEnv("RR_TEST_EMPTY_A", "");
+        plat::setEnv("RR_TEST_SET_B", "x");
+
+        const Text both{"$ENV[RR_TEST_EMPTY_A,RR_TEST_SET_B]"};
+        REQUIRE(vars.expand(both) == both);
+
+        // The other order too, so it is the key's emptiness that
+        // decides and not where it sits in the list
+        const Text reversed{"$ENV[RR_TEST_SET_B,RR_TEST_EMPTY_A]"};
+        REQUIRE(vars.expand(reversed) == reversed);
+
+        // And a single empty key is left as written as well, which the
+        // empty-result test already covered - asserted here so the two
+        // forms are seen to agree
+        const Text alone{"$ENV[RR_TEST_EMPTY_A]"};
+        REQUIRE(vars.expand(alone) == alone);
+    }
+
     SECTION("the trailing items of the list survive a refusal") {
         // `$ENV[KEY]tail` keeps its tail when the expansion proceeds, so a
         // refusal must not eat it either
