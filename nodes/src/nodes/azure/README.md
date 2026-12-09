@@ -77,7 +77,9 @@ act on is a certificate the engine does not trust, that error names the
 connection's field that settles it: **CA certificate (optional)**, for an
 account behind a private CA or a self-signed one (a self-signed certificate is
 its own CA). The account's certificate is always verified: there is no switch
-to turn the check off.
+to turn the check off, and the error ends "Certificate verification can no
+longer be turned off". A CA field holding no certificate that can be read fails
+the start, naming the field.
 
 A connection that names **no** CA is verified against whatever its SDK's
 transport trusts by default - the platform's own roots - and the engine's
