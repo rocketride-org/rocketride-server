@@ -170,6 +170,35 @@ WHEN_EXCUSED = {
         'reads it only to refuse a token set beside the connection at the start, so the connection never serves a '
         'call that uses it (authMode is a root setting, the token sits in the transport branch a "when" cannot name)'
     ),
+    'nodes/src/nodes/tool_n8n/services.json: apiKey': (
+        'the API key of the settings mode; with Sign in with a connection (authMode: [connection]) the global '
+        'reads it only to refuse a key set beside the connection at the start, so the connection never serves a '
+        'call that uses it'
+    ),
+    'nodes/src/nodes/tool_n8n/services.json: basic.webhookPassword': (
+        'the webhook password of the settings mode; with Sign in with a connection (authMode: [connection]) the '
+        'global reads it only to refuse one set beside the connection at the start, so the connection never '
+        'serves a call that uses it (authMode is a root setting, the password sits in the webhook auth basic '
+        'branch a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_n8n/services.json: bearer.webhookToken': (
+        'the webhook token of the settings mode; with Sign in with a connection (authMode: [connection]) the '
+        'global reads it only to refuse one set beside the connection at the start, so the connection never '
+        'serves a call that uses it (authMode is a root setting, the token sits in the webhook auth bearer branch'
+        ' a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_n8n/services.json: header.webhookHeaderValue': (
+        'the webhook header value of the settings mode; with Sign in with a connection (authMode: [connection]) '
+        'the global reads it only to refuse one set beside the connection at the start, so the connection never '
+        'serves a call that uses it (authMode is a root setting, the value sits in the webhook auth header branch'
+        ' a "when" cannot name)'
+    ),
+    'nodes/src/nodes/tool_n8n/services.json: jwt.webhookToken': (
+        'the webhook token of the settings mode; with Sign in with a connection (authMode: [connection]) the '
+        'global reads it only to refuse one set beside the connection at the start, so the connection never '
+        'serves a call that uses it (authMode is a root setting, the token sits in the webhook auth jwt branch a '
+        '"when" cannot name)'
+    ),
 }
 
 
