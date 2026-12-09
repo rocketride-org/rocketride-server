@@ -83,6 +83,10 @@ class _Subject(ConnectionMixin):
         # looks like. A successful attach leaves a connected one, so `is_attached()` -- which the
         # reconnect now consults before calling the attempt a success -- can be asked honestly.
         self._transport = None
+        # What DAPClient.__init__ provides and this double skips: the disconnect handler
+        # fails every pending request through it, so a case that reaches on_disconnected
+        # needs it. Given here rather than per case, so the next path to read it is covered.
+        self._pending_requests: dict = {}
         self.attaches = 0
         self.logins = 0
         self.errors: List[BaseException] = []
@@ -774,9 +778,12 @@ async def test_an_attach_that_waited_out_a_drain_honours_a_detach_that_arrived_m
             subject._desired_state = 'attached'
             attaching = asyncio.ensure_future(ConnectionMixin._internal_attach(subject))
             await asyncio.sleep(0)
-            # The caller changes its mind while the attach waits for the drain
-            subject._desired_state = 'detached'
+            # The caller changes its mind while the attach waits for the drain -- through
+            # `detach()` itself, since that is the act being honoured, and its own wait for
+            # the same drain is why it runs as a task of its own
+            detaching = asyncio.ensure_future(ConnectionMixin.detach(subject))
             await asyncio.wait_for(attaching, timeout=5)
+            await asyncio.wait_for(detaching, timeout=5)
 
     assert drained.is_set()
     assert made == [], 'the attach opened a socket after the caller had detached'
@@ -785,7 +792,6 @@ async def test_an_attach_that_waited_out_a_drain_honours_a_detach_that_arrived_m
     # A LATER attach still connects: the state is what the newest caller asked for
     with patch('rocketride.core.dap_client.DAPClient.connect', _connect):
         with patch('rocketride.mixins.connection.TransportWebSocket', _make):
-            subject._desired_state = 'attached'
             await asyncio.wait_for(ConnectionMixin._internal_attach(subject), timeout=5)
 
     assert len(made) == 1, 'an attach after the detach did not connect'
@@ -828,3 +834,52 @@ async def test_a_recovery_callback_that_delegates_its_attach_does_not_cancel_the
     assert subject._reconnect_timer is not None and subject._reconnect_timer is not timer
     subject._reconnect_timer.cancel()
     await asyncio.gather(subject._reconnect_timer, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_drop_during_an_attach_s_wait_is_not_a_detach_on_a_non_persistent_client():
+    """The state cannot tell a caller's detach from what a drop does to `persist=False`.
+
+    `on_disconnected` sets `_desired_state` to `detached` for every client built without persist, so
+    an ordinary drop while an attach waited out a drain read exactly like the caller cancelling:
+    the attach gave up, returned holding nothing, and a `login()` behind it went on into `request()`
+    with no transport. Only `detach()` is a detach, so only `detach()` is counted.
+    """
+    drained = asyncio.Event()
+
+    class _Draining(_Transport):
+        def __init__(self) -> None:
+            super().__init__(uri=None, connected=True, draining=True)
+            self._drain_task = asyncio.get_running_loop().create_task(self._drain())
+
+        async def _drain(self) -> None:
+            await asyncio.sleep(0.01)
+            self._connected = False
+            drained.set()
+
+    subject = _Subject()
+    subject._persist = False
+    subject._transport = _Draining()
+    made: List[Any] = []
+
+    def _make(uri: Any = None) -> Any:
+        transport = _Transport(uri=uri, connected=False)
+        made.append(transport)
+        return transport
+
+    async def _connect(client: Any, timeout: Any = None) -> None:
+        client._transport._connected = True
+
+    with patch('rocketride.core.dap_client.DAPClient.connect', _connect):
+        with patch('rocketride.mixins.connection.TransportWebSocket', _make):
+            attaching = asyncio.ensure_future(ConnectionMixin._internal_attach(subject))
+            await asyncio.sleep(0)
+            # The drop lands while the attach waits: no detach was asked for, and the state goes to
+            # `detached` all the same, because this client does not persist
+            await ConnectionMixin.on_disconnected(subject, 'the socket dropped')
+            assert subject._desired_state == 'detached', 'the premise: persist=False sets it'
+            await asyncio.wait_for(attaching, timeout=5)
+
+    assert drained.is_set()
+    assert len(made) == 1, 'the attach gave up on a connection nobody had cancelled'
+    assert subject.is_attached() is True

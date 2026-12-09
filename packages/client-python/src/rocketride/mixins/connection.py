@@ -131,6 +131,16 @@ class ConnectionMixin(DAPClient):
     #: makes an inherited ``ATTACH_IN_FLIGHT`` worthless once its attach has returned.
     _attach_scope: Optional[Any] = None
 
+    #: How many times ``detach()`` has been ASKED for. An attach that waits -- for a drain,
+    #: then for the gate -- compares this across the wait, because the desired state cannot
+    #: answer the question: ``on_disconnected`` sets it to ``detached`` for any client built
+    #: with ``persist=False``, so an ordinary drop during the wait looked exactly like the
+    #: caller asking to be detached, and the attach abandoned a connection nobody had
+    #: cancelled -- returning with no transport, with a ``login()`` behind it going on into
+    #: ``request()``. Only ``detach()`` moves this, so only a detach stops an attach.
+    #: Declared on the class so a subclass that does not call ``__init__`` reads 0.
+    _detach_requests: int = 0
+
     def __init__(self, persist: bool = False, max_retry_time: Optional[float] = None, **kwargs):
         """
         Initialize connection management.
@@ -270,18 +280,19 @@ class ConnectionMixin(DAPClient):
         # and the answer there comes from whatever the constructor left behind. A DRAINING
         # transport answers False by design (is_attached), which is what brings a caller here at
         # all, so this returns early only for a connection that is genuinely live.
-        # What the caller asked for when this attach began. `attach()` sets the state before it
-        # calls, so a 'detached' found LATER means a detach arrived while this attach waited --
-        # and a detach that arrived later wins, or an attach would open a socket nobody holds
-        # (`is_attached()` then answers True after `detach()` has returned, and nothing closes
-        # it until the next detach or a server-side drop). A detach BEFORE this call is not that
-        # case: a first `login()` runs with the state still 'detached' and must connect.
-        wanted = self._desired_state
+        # How many detaches had been asked for when this attach began. A detach that arrives
+        # LATER wins, or the attach would open a socket nobody holds -- `is_attached()` then
+        # answers True after `detach()` has returned, and nothing closes it until the next
+        # detach or a server-side drop. Counted rather than read off `_desired_state`, which
+        # cannot tell the two apart: `on_disconnected` sets that to `detached` for every
+        # client built with `persist=False`, so an ordinary drop during the wait read as a
+        # cancellation and the attach gave up on a connection nobody had cancelled.
+        detaches = self._detach_requests
         if self.is_attached():
             return
         if transport_is_draining(self._transport):
             await wait_for_drain(self._transport)
-        if self._detached_since(wanted):
+        if self._detach_requested_since(detaches):
             return
         # One attempt at a time from here on, and the gate is taken HERE -- after the drain wait,
         # never around it. Two independent callers that attach during one drain both get past the
@@ -309,7 +320,7 @@ class ConnectionMixin(DAPClient):
             self._attach_gate = asyncio.Lock()
         async with self._attach_gate:
             # Asked again: the gate can be held for as long as another caller's handshake
-            if self._detached_since(wanted):
+            if self._detach_requested_since(detaches):
                 return
             mark = object()
             self._attach_scope = mark
@@ -320,17 +331,17 @@ class ConnectionMixin(DAPClient):
                 ATTACH_IN_FLIGHT.reset(token)
                 self._attach_scope = None
 
-    def _detached_since(self, wanted: str) -> bool:
+    def _detach_requested_since(self, detaches: int) -> bool:
         """
-        Whether a detach arrived after an attach that began with ``wanted``.
+        Whether ``detach()`` has been asked for since an attach began.
 
         Args:
-            wanted: The desired state when that attach began.
+            detaches: ``_detach_requests`` as it stood when that attach began.
 
         Returns:
             True when the caller has asked to be detached since.
         """
-        return self._desired_state == 'detached' and wanted != 'detached'
+        return self._detach_requests != detaches
 
     async def _connect_a_transport(self, timeout: Optional[float] = None) -> None:
         """Open the socket, on a new transport when the one held is gone or closing.
@@ -595,7 +606,12 @@ class ConnectionMixin(DAPClient):
         await self._internal_attach(timeout)
 
     async def detach(self) -> None:
-        """Detach from the server (close WebSocket, cancel reconnection)."""
+        """Detach from the server (close WebSocket, cancel reconnection).
+
+        Counted, because an attach that is waiting has to tell a detach the caller ASKED for
+        from the same desired state reached by a drop on a ``persist=False`` client.
+        """
+        self._detach_requests += 1
         self._desired_state = 'detached'
         self._clear_reconnect_timer()
         self._monitor_session_ends()
