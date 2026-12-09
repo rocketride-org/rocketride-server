@@ -239,3 +239,80 @@ async def test_a_second_disconnect_returns_the_drain_already_running():
     third = transport.disconnect()
     assert third is not first
     await asyncio.gather(third, return_exceptions=True)
+
+
+# ---------------------------------------------------------------------------
+# WAITING FOR THE DRAIN MUST NOT BREAK IT
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_waiter_does_not_cancel_the_shared_drain():
+    """The drain closes the socket for everyone, so the caller that happens to wait is not its owner.
+
+    `await task` makes the waiter the canceller: asyncio cancels the future a cancelled coroutine is
+    parked on. So an application cancelling its own `attach()` used to cancel the drain in the
+    middle of its teardown, and the transport stayed connected and draining with nothing left to
+    finish it. The waiter must still be cancellable; the drain must survive it.
+    """
+    from rocketride.core.transport import wait_for_drain
+
+    finished = asyncio.Event()
+
+    async def drain() -> None:
+        try:
+            await asyncio.sleep(0.05)
+        finally:
+            finished.set()
+
+    class _Draining:
+        def __init__(self, task: asyncio.Task) -> None:
+            self._drain_task = task
+
+    task = asyncio.ensure_future(drain())
+    waiter = asyncio.ensure_future(wait_for_drain(_Draining(task)))
+    await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+
+    # The drain ran to its end on its own
+    await asyncio.wait_for(finished.wait(), timeout=1)
+    assert task.cancelled() is False, 'the waiter cancelled the drain it was only waiting for'
+
+
+@pytest.mark.asyncio
+async def test_a_handler_the_drain_is_waiting_for_does_not_wait_for_the_drain():
+    """Otherwise the handler waits for the drain, the drain waits for the handler, and both stop.
+
+    `_drain_message_tasks` picks the tasks it will gather ONCE, before it gathers them, so a
+    message handler that calls `login()` after that moment is in the gather and not excluded from
+    it. Waiting there would deadlock the pair with the login behind them. Such a caller returns at
+    once; an independent caller still waits, which the case above relies on.
+    """
+    from rocketride.core.transport import wait_for_drain
+
+    class _Draining:
+        def __init__(self) -> None:
+            self._drain_task = None
+            self._message_tasks: list = []
+
+    transport = _Draining()
+    reached = asyncio.Event()
+
+    async def handler() -> None:
+        # The drain is "waiting" for this task, and this task asks to wait for the drain
+        await wait_for_drain(transport)
+        reached.set()
+
+    async def never() -> None:
+        await asyncio.sleep(30)
+
+    transport._drain_task = asyncio.ensure_future(never())
+    task = asyncio.ensure_future(handler())
+    transport._message_tasks.append(task)
+
+    await asyncio.wait_for(reached.wait(), timeout=1)
+
+    transport._drain_task.cancel()
+    await asyncio.gather(transport._drain_task, return_exceptions=True)
