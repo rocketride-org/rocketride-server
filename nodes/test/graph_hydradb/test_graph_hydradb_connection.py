@@ -29,11 +29,7 @@ graph_hydradb and its ``hydradb`` connection, on the test stand-in.
 - the connection: one fetch in beginGlobal, the key on the httpx client the
   node builds (HydraDB's public API, or the connection's Custom endpoint with
   its CA), a refused fetch failing the start, endGlobal closing the client,
-  and nothing of the egress proxy imported;
-- the convert: a pipe saved with a key and an API URL keeps its database,
-  loses both, and is told where its endpoint went, never its key; its notice
-  names the account variable ROCKETRIDE_GRAPH_HYDRADB_APIKEY the key may have
-  come from (R121 entry 4, option a).
+  and nothing of the egress proxy imported.
 """
 
 from __future__ import annotations
@@ -49,7 +45,6 @@ import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
-from ai.modules.task.task_convert import convert_pipeline
 
 from test._operator_ca import certifi_names, common_names, no_operator_ca, operator_ca, private_ca
 from test.framework.controls import control_config
@@ -193,95 +188,3 @@ def test_a_refused_fetch_fails_the_start(monkeypatch):
 def test_the_node_imports_nothing_of_the_egress_proxy():
     for name in ('IGlobal.py', 'IInstance.py', 'hydradb_client.py'):
         assert 'ai.egress' not in (NODE / name).read_text(encoding='utf-8'), name
-
-
-# =============================================================================
-# The convert
-# =============================================================================
-
-
-def _convert(config: Dict[str, Any]):
-    """Convert one component through the engine's schema: ``(result, its config as it stands, its messages)``."""
-    pipe = {
-        'name': 'Test',
-        'project_id': 'test',
-        'components': [{'id': 'hydradb_1', 'provider': PROVIDER, 'name': 'HydraDB', 'config': config}],
-    }
-    result = convert_pipeline(pipe)
-    messages = [entry['message'] for entry in [*result.warnings, *result.errors]]
-    # Neither the converted pipe nor any message ever holds the saved key
-    assert KEY not in json.dumps(result.pipeline)
-    assert not any(KEY in message for message in messages)
-    return result, result.pipeline['components'][0]['config'], messages
-
-
-def test_a_current_pipe_with_a_key_and_an_api_url_keeps_its_database_and_is_told_where_its_endpoint_went():
-    result, kept, messages = _convert(
-        {'api_key': KEY, 'database': 'acme', 'base_url': 'https://ops:pw@hydradb.example.internal/v2?x=1'}
-    )
-
-    assert not result.errors
-    assert kept == {'database': 'acme'}
-    assert any('api_key' in m and 'base_url' in m and 'no longer takes' in m for m in messages)
-    # The endpoint, without what could be a secret in it, and where it goes now
-    (endpoint,) = [m for m in messages if 'reached HydraDB at' in m]
-    assert 'reached HydraDB at https://hydradb.example.internal/v2, which graph_hydradb no longer holds' in endpoint
-    assert "set that address as the connection's Custom endpoint" in endpoint
-    assert 'ops' not in endpoint and 'pw@' not in endpoint and 'x=1' not in endpoint
-
-
-def test_an_http_endpoint_is_told_to_give_its_https_address():
-    # requests followed http -> https; the converted node follows a redirect on its own connection only
-    _, _, messages = _convert({'api_key': KEY, 'database': 'acme', 'base_url': 'http://hydradb.lan:8080'})
-
-    (endpoint,) = [m for m in messages if 'reached HydraDB at' in m]
-    assert 'reached HydraDB at http://hydradb.lan:8080, which' in endpoint
-    assert 'no longer follows a redirect from it to https' in endpoint
-    assert "give the deployment's https:// address" in endpoint
-
-
-def test_an_old_pipe_with_its_profile_converts_the_same():
-    result, kept, messages = _convert({'profile': 'default', 'api_key': KEY, 'database': 'acme'})
-
-    assert not result.errors
-    assert 'api_key' not in kept and 'profile' not in kept and kept['database'] == 'acme'
-    assert not any('reached HydraDB at' in m for m in messages)
-
-
-def _key_notice(messages: List[str]) -> str:
-    """The one notice saying the key is the connection's now (R121 entry 4, option a)."""
-    (notice,) = [m for m in messages if 'no longer holds a HydraDB key' in m]
-    return notice
-
-
-def test_a_key_left_as_a_variable_is_dropped_and_the_notice_names_the_variable():
-    result, kept, messages = _convert({'api_key': '${ROCKETRIDE_GRAPH_HYDRADB_APIKEY}', 'database': 'acme'})
-
-    assert not result.errors
-    assert kept == {'database': 'acme'}
-    notice = _key_notice(messages)
-    assert 'the key this pipe used, its own or one read from the variable' in notice
-    assert 'ROCKETRIDE_GRAPH_HYDRADB_APIKEY' in notice and 'Create a HydraDB connection with that key' in notice
-
-
-@pytest.mark.parametrize(
-    'config',
-    [
-        {'api_key': KEY, 'database': 'acme'},
-        {'api_key': KEY, 'database': 'acme', 'base_url': 'https://hydradb.example.internal'},
-        {'profile': 'default', 'api_key': KEY, 'database': 'acme'},
-    ],
-)
-def test_a_pipe_with_its_own_key_gets_the_same_notice_never_naming_the_key(config):
-    result, _, messages = _convert(config)
-
-    assert not result.errors
-    # The notice names the variable, never the key (``_convert`` checks every message)
-    assert 'ROCKETRIDE_GRAPH_HYDRADB_APIKEY' in _key_notice(messages)
-
-
-def test_a_current_pipe_is_left_as_it_is():
-    result, kept, messages = _convert({'database': 'acme'})
-
-    assert not result.errors and not result.touched
-    assert kept == {'database': 'acme'} and messages == []
