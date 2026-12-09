@@ -86,6 +86,9 @@ const DIR_MARKER = '.dirmarker';
  */
 const DEFAULT_WRITE_ORIGIN = 'workspace';
 
+/** The longest a scope switch waits to learn whether a kept workspace's staged state is still current (R450). */
+export const STAGING_CHECK_TIMEOUT_MS = 10_000;
+
 // =============================================================================
 // SCOPE — whose store tree the workspace is rooted in
 // =============================================================================
@@ -571,9 +574,11 @@ const builtByScope = new Map<string, { ws: Workspace; staging: StagingStore }>()
  * translate against the tree they belong to.
  *
  * @param outgoing - The workspace being torn down.
+ * @returns What could not be kept (F62): the dirty paths neither saved nor staged, and whether parking itself failed; null when everything was kept.
  */
-async function stashForScopeSwitch(outgoing: Workspace): Promise<void> {
+async function stashForScopeSwitch(outgoing: Workspace): Promise<ScopeSwitchLoss | null> {
 	const view = outgoing.view;
+	const lost: string[] = [];
 	try {
 		void view.setWriteThrough(false);
 		for (const path of view.dirtyPaths()) {
@@ -587,14 +592,99 @@ async function stashForScopeSwitch(outgoing: Workspace): Promise<void> {
 				const content = await view.read(path);
 				await view.write(path, content, 'scope-switch');
 			} catch (err) {
-				// A single unstageable buffer must not strand the switch —
-				// but losing an edit has to be LOUD.
+				// A single unstageable buffer must not strand the switch; the
+				// person is told which file was lost (F62, the host's notice)
 				console.log(`[workspace] scope switch: failed to stage dirty buffer '${path}' — its unsaved content is lost:`, err);
+				lost.push(path);
 			}
 		}
 	} catch (err) {
 		console.log('[workspace] scope switch: failed to park the outgoing workspace:', err);
+		return { paths: lost, parkFailed: true };
 	}
+	return lost.length > 0 ? { paths: lost, parkFailed: false } : null;
+}
+
+/** What a scope switch could not keep of the outgoing workspace's unsaved buffers (F62). */
+export interface ScopeSwitchLoss {
+	/** The dirty paths that could be neither saved nor staged, in the order they were tried. */
+	paths: string[];
+	/** True when parking the outgoing workspace failed outright, so unsaved buffers beyond `paths` may be lost too. */
+	parkFailed: boolean;
+}
+
+/**
+ * What the scope switches lost and the person has not dismissed yet (F62). It lives here, outside any
+ * component, until the notice is dismissed: a host that cannot show it yet (the developer-id gate in
+ * front of the workspace) or unmounts before it is dismissed (a shell app switch) finds it again.
+ */
+let pendingScopeSwitchLoss: ScopeSwitchLoss | null = null;
+
+/**
+ * Adds a switch's loss to one not dismissed yet, so two switches in quick succession never drop a
+ * notice: the paths of both (each once, in order), `parkFailed` if either failed outright; a clean
+ * switch (null) leaves the pending loss as it is.
+ *
+ * @param pending - The loss not dismissed yet, or null.
+ * @param next - What the latest switch could not keep, or null.
+ * @returns The loss to hold, or null when neither lost anything.
+ */
+export function mergeScopeSwitchLoss(pending: ScopeSwitchLoss | null, next: ScopeSwitchLoss | null): ScopeSwitchLoss | null {
+	if (!pending) return next;
+	if (!next) return pending;
+	return { paths: [...new Set([...pending.paths, ...next.paths])], parkFailed: pending.parkFailed || next.parkFailed };
+}
+
+/**
+ * What the scope switches lost and the person has not dismissed yet, for the host to show (F62). Reading
+ * it changes nothing: it stays until dismissScopeSwitchLoss.
+ *
+ * @returns The loss, or null when nothing is pending.
+ */
+export function peekScopeSwitchLoss(): ScopeSwitchLoss | null {
+	return pendingScopeSwitchLoss;
+}
+
+/**
+ * The person dismissed the notice showing `shown`: what it showed is done with. A loss reported after
+ * it was shown stays pending, so the next notice shows it.
+ *
+ * @param shown - The loss the dismissed notice showed.
+ */
+export function dismissScopeSwitchLoss(shown: ScopeSwitchLoss): void {
+	pendingScopeSwitchLoss = lossAfterDismiss(pendingScopeSwitchLoss, shown);
+}
+
+/**
+ * What stays pending once the notice showing `shown` is dismissed: the paths it did not show, and a park
+ * failure it did not report.
+ *
+ * @param pending - The loss pending now.
+ * @param shown - The loss the dismissed notice showed.
+ * @returns The loss still to show, or null.
+ */
+export function lossAfterDismiss(pending: ScopeSwitchLoss | null, shown: ScopeSwitchLoss): ScopeSwitchLoss | null {
+	if (!pending) return null;
+	const seen = new Set(shown.paths);
+	const paths = pending.paths.filter((path) => !seen.has(path));
+	const parkFailed = pending.parkFailed && !shown.parkFailed;
+	return paths.length > 0 || parkFailed ? { paths, parkFailed } : null;
+}
+
+/**
+ * The sentence that tells the person what a scope switch lost, naming the files.
+ *
+ * @param loss - What the switch could not keep.
+ * @returns The sentence.
+ */
+export function scopeSwitchLossMessage(loss: ScopeSwitchLoss): string {
+	const shown = loss.paths.slice(0, 5);
+	const more = loss.paths.length - shown.length;
+	const names = shown.join(', ') + (more > 0 ? ` and ${more} more` : '');
+	if (loss.paths.length === 0) return 'Unsaved changes may have been lost when the workspace switched: they could not be kept.';
+	const files = loss.paths.length === 1 ? '1 unsaved file' : `${loss.paths.length} unsaved files`;
+	const tail = loss.parkFailed ? ' Other unsaved changes may have been lost too.' : '';
+	return `${files} could not be kept when the workspace switched and ${loss.paths.length === 1 ? 'its' : 'their'} changes are lost: ${names}.${tail}`;
 }
 
 /**
@@ -605,13 +695,26 @@ async function stashForScopeSwitch(outgoing: Workspace): Promise<void> {
  * @param kept - The scope's workspace from before.
  * @returns The workspace service, ready for its first read.
  */
-async function reopenWorkspace(kept: Workspace, autoCommit: boolean): Promise<Workspace> {
+async function reopenWorkspace(kept: Workspace, autoCommit: boolean, walkLimitMs?: number): Promise<Workspace> {
 	const view = kept.view;
-	view.invalidate();
-	try {
-		await view.refresh();
-	} catch (err) {
+	const failed = (err: unknown): void => {
 		console.log('[workspace] scope switch: re-walking the tree failed:', err);
+	};
+	if (walkLimitMs === undefined) {
+		view.invalidate();
+		await view.refresh().catch(failed);
+	} else {
+		// step: the server was not answering (R450): the switch waits for the re-walk only up to the
+		// limit. Until a fresh listing lands, the tree is the one this workspace had (refresh swaps it
+		// in whole) and cached contents are kept, not cleared. When the walk completes it adopts the
+		// fresh tree and the kept contents are cleared, so the next read of each file takes the
+		// server's copy instead of one cached before the switch
+		const walked = view.refresh().then(() => view.invalidate(), failed);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const limit = new Promise<void>((resolve) => {
+			timer = setTimeout(resolve, walkLimitMs);
+		});
+		await Promise.race([walked, limit]).finally(() => clearTimeout(timer));
 	}
 	const pendingBlocksAuto = autoCommit && view.hasPendingChanges();
 	const effectiveAuto = autoCommit && !pendingBlocksAuto;
@@ -653,7 +756,9 @@ export function createWorkspace(options: { hostAppId: string; autoCommit: boolea
 	const build = (async () => {
 		if (outgoing) {
 			const old = await outgoing.catch(() => null);
-			if (old) await stashForScopeSwitch(old);
+			// step: what could not be kept is held for the host to show (F62), added to what an earlier
+			// switch lost and the host has not taken yet
+			if (old) pendingScopeSwitchLoss = mergeScopeSwitchLoss(pendingScopeSwitchLoss, await stashForScopeSwitch(old));
 		}
 		// step: the scope roots EVERY path translation — set only after the
 		// outgoing workspace is parked, before the first read fires. The
@@ -663,11 +768,19 @@ export function createWorkspace(options: { hostAppId: string; autoCommit: boolea
 		workspace = null;
 		activeScope = scope;
 		// step: not when another tab changed the scope's staged state
-		// meanwhile; the kept layers would erase it
+		// meanwhile (proven); the kept layers would erase it. When it cannot
+		// be told in time (the server not answering), the kept workspace is
+		// reopened with all its layers, its store unverified, so its next
+		// save writes only over the manifest it last saw (R450): a rebuild
+		// would need the same unanswered server
 		const kept = builtByScope.get(scopeKey);
-		if (kept && (await kept.staging.isCurrent())) {
-			workspace = await reopenWorkspace(kept.ws, options.autoCommit);
-			return workspace;
+		if (kept) {
+			const current = await kept.staging.checkCurrent(STAGING_CHECK_TIMEOUT_MS);
+			if (current !== 'changed') {
+				if (current === 'unknown') kept.staging.markUnverified();
+				workspace = await reopenWorkspace(kept.ws, options.autoCommit, current === 'unknown' ? STAGING_CHECK_TIMEOUT_MS : undefined);
+				return workspace;
+			}
 		}
 		const base = new CachedVfs(createWorkspaceBackend(scope), { skipDirs: SKIP_DIRS });
 		// step: staged until rehydration settles — write-through cannot be

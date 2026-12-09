@@ -23,7 +23,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback, CSSProperties } from 'react';
 import { ConnectionManager, SettingsPage, buildSettingsRegistry, registerSettings, getSettingsContributions, onSettingsContributionsChanged, AccountProvider, CheckoutFlow, createMirroredPrefsStore, useGridConfigAnswering } from 'shell';
 import type { SettingsRichSection, ISettingsRichContext, AppManifestEntry } from 'shell';
-import { SHELL_PARTITION } from 'shell/src/workspace/workspaceStore';
+import { SHELL_PARTITION } from 'shell';
 import { CheckoutUnavailableNotice } from '../components/CheckoutUnavailableNotice';
 import type { StripeKeyReason } from 'shared/ops/hostOps';
 import type { ConnectResult } from 'rocketride';

@@ -26,13 +26,11 @@
 Reads config and builds a REST client: what this configuration determines,
 shared by every caller whose resolved configuration is the same.
 
-The node holds no key: its service declares a ``hotdata`` credential, so the
-server resolves the connection the caller's levels chose, and the client
-reaches Hotdata through the egress proxy, which writes the connection's key
-and workspace into each request and sends it to the connection's origin
+The node holds no key: its service declares a ``hotdata`` credential, which
+the node fetches when the pipeline starts. The client sends the connection's
+key and workspace with each request to its Hotdata API
 (``https://api.hotdata.dev``, or its Custom endpoint). The bytes of an upload
-go to the storage host Hotdata names through the proxy's open-egress
-listener, labelled with this control, so the org's open-egress policy applies.
+go straight to the storage host Hotdata names, with no key.
 
 The global keeps the client (no network at construction) and the
 shape of the database a caller gets: an existing one the configuration names
@@ -41,10 +39,11 @@ of the configured lifetime (``ttl``). A scratch database is the caller's
 working area and never lives here: the instance keeps its id in the caller's
 node state, finds it again on the caller's next request, and creates it on the
 first tool call that needs one (creating one costs money and a pipeline may
-never invoke the node). Everything a call decides - the table, the
-description, the gates, the caps and the time budgets - is a parameter the
-instance reads from its settings, and the record of appends already loaded is
-the caller's node state too.
+never invoke the node). The two gates - raw SQL and destructive loads - are
+the node's settings too, held here so a call cannot turn them on. Everything
+else a call decides - the table, the description, the caps and the time
+budgets - is a parameter the instance reads from its settings, and the record
+of appends already loaded is the caller's node state too.
 
 Every scratch database carries a TTL, and the TTL is what deletes it: nothing
 tells the node a caller has left. Hotdata documents expiry as best-effort - the
@@ -58,12 +57,10 @@ import json
 import uuid
 from typing import Any, Dict, Optional
 
+import httpx
 from rocketlib import IGlobalBase, debug
 
-from ai.egress.client import http_client
-from ai.egress.label import parse_label
-
-from .hotdata_client import HotdataClient
+from .hotdata_client import DEFAULT_BASE_URL, HotdataClient
 
 #: Seconds each ``ttl`` choice keeps a scratch database alive after its creation
 TTL_SECONDS = {'1h': 3600, '24h': 24 * 3600, '7d': 7 * 24 * 3600}
@@ -82,15 +79,23 @@ class IGlobal(IGlobalBase):
     # same connection and lifetime share one database and different ones never do
     area: str = ''
 
+    #: Whether the execute tool may run raw SQL (the node's setting)
+    allow_execute: bool = False
+    #: Whether load_data may use replace, update or delete (the node's setting)
+    allow_destructive_load: bool = False
+
     def beginGlobal(self) -> None:
-        """Build the REST client on the node's connection at the egress proxy; no database is created here.
+        """Fetch the node's Hotdata connection and build the REST client from it; no database is created here.
 
-        Only what builds the client and the database is read here: every
-        other setting is a per-call parameter.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
+        What builds the client and the database is read here, and the two
+        gates, which are the node's settings: every other setting is a
+        per-call parameter.
         """
+        # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
+        # roots, the server's outbound CA and the connection's own CA
+        from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
+
         cfg = self.config
 
         # Step 1: the database: an existing one to attach to, or the lifetime
@@ -99,31 +104,45 @@ class IGlobal(IGlobalBase):
         self.attached = bool(self.database_id)
         self.ttl = cfg.ttl
 
-        # Step 2: the connection's URL and label at the proxy; no key and no
-        # workspace are in either
-        credential = self.server.credential()
+        # The gates are the node's settings, not params: a call cannot turn them on. Fail safe:
+        # only an explicit true turns one on; an absent or None value (a config the schema's
+        # default did not fill) keeps it off
+        self.allow_execute = getattr(cfg, 'allow_execute', None) is True
+        self.allow_destructive_load = getattr(cfg, 'allow_destructive_load', None) is True
 
-        # Step 3: the clients. The API client's base URL is the Hotdata API at
-        # the proxy, and its hook adds the label and the engine's token to each
-        # request. The upload client reaches the storage host an upload names
-        # through the open-egress listener, under this control's label, so the
-        # org's open-egress policy applies (with no label only the platform
-        # hosts are reached). The retry budget stays the client's default
-        # here; a call's own budget (its job_timeout_secs) rides a per-call view
+        # Step 2: the node's Hotdata connection: its key and workspace, and for
+        # one of Hotdata's alternate environments its address and private CA
+        creds = self.server.credentials('hotdata')
+        fields = creds.fields
+        # No environment, the operator's outbound proxy, and the usual roots (certifi's, which httpx otherwise
+        # uses) with the server's outbound CA and the connection's own CA beside them, never instead of them
+        ca = str(fields.get('caCertificate') or '')
+
+        # Step 3: the clients. The API client sends the key and workspace to
+        # the connection's Hotdata API; the upload client PUTs to the storage
+        # URL an upload names, which carries its own auth, so it sends no key.
+        # The retry budget stays the client's default here; a call's own
+        # budget (its job_timeout_secs) rides a per-call view
         self.client = HotdataClient(
-            http=http_client(credential),
-            uploads=self.server.http(None, label=parse_label(credential.key)),
+            http=httpx.Client(
+                **httpx_kwargs(extra_pem=ca),
+                cookies=no_cookies(),
+                base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
+                headers={
+                    'Authorization': f'Bearer {fields["apikey"].strip()}',
+                    'X-Workspace-Id': fields['workspace'].strip(),
+                },
+            ),
+            # The storage URL an upload names goes out the same way: the operator's proxy and roots
+            uploads=httpx.Client(**httpx_kwargs(), cookies=no_cookies()),
         )
 
         # Step 4: the name a caller's scratch database of this configuration is
-        # kept under: a digest of the connection, by its stable id (R377: the
-        # same across its edits and key rotations, another for another
-        # connection, no secret), and the lifetime, as the key and workspace
-        # kept it apart before. A server that names no connection gives '':
-        # then exactly the lifetime-only key, and a saved database Hotdata says
-        # is gone is replaced on use (IInstance._on_database)
-        connection = credential.connection
-        shape = ['hotdata', connection, self.ttl] if connection else ['hotdata', self.ttl]
+        # kept under: the key, the workspace, the API and the lifetime, hashed
+        # so no key appears in the caller's state. A saved database Hotdata
+        # says is gone is replaced on use (IInstance._on_database)
+        api_url = (fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/')
+        shape = [fields['apikey'].strip(), fields['workspace'].strip(), api_url, self.ttl]
         self.area = hashlib.sha256(json.dumps(shape).encode('utf-8')).hexdigest()[:16]
 
     def attached_database(self) -> Dict[str, Any]:

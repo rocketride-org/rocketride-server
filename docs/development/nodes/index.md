@@ -382,6 +382,10 @@ standalone catalog nodes.
      tables: a node names its files and folders after its provider
      (`tool_gcs/...`, `memory_persistent/redis-namespace.json`). People see it
      in the file browser as `.node-storage`.
+   - `self.database`, `self.vector` and `self.graph` (IInstance): the scope's
+     managed database, through arbitrary SQL, collection operations and Cypher.
+     The server holds the connection and runs every operation; see "The
+     database, vector and graph doors" below.
 
    **Whose data a door reaches.** The node never names an identity; the server
    resolves the scope of every request from its own records, never across an
@@ -400,14 +404,218 @@ standalone catalog nodes.
      has them; `@me` only on a person's; a team name never (there is no caller
      whose membership could resolve it).
 
-   A node picks another scope with `at()`, the same on both doors:
-   `self.state.at('@team').get('provider.key')`,
-   `self.files.at('@org').read('provider/report.txt')`. A files path may begin
+   A node picks another scope the same way on all five doors: `.team` for
+   `@team`, `.org` for `@org`, and `.scope(word)` for any word, `@me` and
+   `@<team name>` included (`.scope('')` is the door itself). Each returns a
+   door of the same class bound to the same request, one per word:
+   `self.state.team.get('provider.key')`,
+   `self.files.org.read('provider/report.txt')`,
+   `self.database.scope('@Development').read(...)`. On `state` and `files`,
+   `at(word)` is the same call as `scope(word)`:
+   `self.state.at('@team').get('provider.key')`. A word is `@me`, `@team`,
+   `@org` or `@<team name>` in any case, or a team by its id, `=team/<tid>`.
+   Every word but the caller's own (`@team`, `@org`, `@<team name>`,
+   `=team/<tid>`) is decided by the account live, as the database door
+   decides every word, on every `state` request and every `files` open: for
+   a named team, a member of the team or an organization admin on a
+   credential that is not narrowed (a delegated token or a scoped key reaches
+   only its own teams); for `@team` and `@org`, the caller still a live
+   member of the organization, its team still in it. The default door and
+   `@me` ask nothing more. Every denial is audited; a named team's allow is
+   audited once a minute per binding and team, however many requests reach
+   it. The account's own decision writes the access log first and refuses
+   when that write fails; the door's second record (the one naming the door
+   and the binding) is written best-effort for a denial, which is refused
+   either way, and a named team's allow whose second record cannot be written
+   is refused (`audit_unavailable`). A file handle (`fs_open`) belongs to the call (binding) that opened
+   it: no other call can read, write or close it, and it closes when that
+   call ends. A write handle still open then is discarded: the file keeps its
+   old content, so a node commits a write with `close_write` before its call
+   ends. Its reads and writes
+   ride the open's decision, so the next call opens the file again, which is
+   decided again. A membership change takes effect at the next request, the
+   next open, or the end of the call holding a handle, whichever comes first.
+   A `get_url` link is a bearer link to one file of the asking call's scope:
+   it lives up to an hour and is not withdrawn by a later membership change.
+   Any other identity (`=user/...`, `=org/...`) or a path is refused with
+   `DoorError` before anything is sent; `@spec`, `@public`, and a scope the
+   request does not have, are refused by the server with `DoorRefused`. A files path may begin
    with the word instead (`self.files.read('@team/provider/x.txt')`), as client
-   paths begin with their root; a door bound with `at()` refuses a path that
+   paths begin with their root; a door bound to a word refuses a path that
    names a second scope. Choose the narrowest scope that does the job: a
    conversation, a rate limit or a download is the caller's (the default); a
    history a whole team watches is `@team`.
+
+   **What keeps two calls on one engine apart.** One engine can serve many
+   calls at once, of different people and, for a public publication, of
+   different organizations. Every door request carries the call's request id
+   (`correlationId`), and that id is all the server has to tell the calls
+   apart: the engine's token proves which engine is asking, never which of
+   its calls. The server mints the id (a random UUID), records it before the
+   call's first frame reaches the engine, and forgets it when the call ends,
+   so an id that was never minted or whose call has ended reaches nothing.
+   The trust boundary is therefore the engine process: the engine and the
+   pipeline's node code that runs in it are trusted to present each call's
+   id for that call only, and the server does not, and cannot, check it.
+   Node code that learned another live call's id on the same engine (a log
+   line, a module-level variable, shared memory) could act as that call on
+   every door. Never log, store or hand on a request id, and never keep one
+   call's state where another call's code can read it.
+
+   **The database, vector and graph doors.** Three doors reach the managed
+   database RocketRide keeps for each organization, team and person: one
+   physical database per scope backs all three. A door names only its scope
+   word; the server resolves it exactly as above, checks that the request may
+   still reach that database (an enabled member of the organization; for a
+   team name, a member of the team; a database not retired), creates the
+   database on its first use, and runs the operation. No connection string,
+   database name or password reaches the engine: it holds only a token for
+   the server's doors, issued when it starts, good only for its own requests
+   while they are open. `rocketride_sql`, `rocketride_vector` and
+   `rocketride_graph` use these doors. A node that connects to a customer's
+   own server from its configuration (`db_postgres`, `store_qdrant`,
+   `graph_neo4j` and the like) does not.
+
+   - **Instance only.** The three doors exist on the IInstance, never on the
+     IGlobal: an IGlobal holds only what its configuration determines, and
+     several IGlobals already use `self.database` as the name of their own
+     driver. A listener's or scan's work reaches them through the instances of
+     its pipes.
+   - **One connection per door and scope.** Each (instance, door, scope) gets
+     its own connection on the server, opened by its first operation. Two
+     nodes of one pipeline never share a transaction. `endInstance` closes
+     every database, vector and graph door the instance opened, rolling back a
+     transaction left open; `close()` does the same for one door and may be
+     called again. The server also closes a door after 600 seconds with no
+     operation; one with no transaction open reopens on its next operation,
+     and one whose transaction was open is refused, naming what was rolled
+     back.
+   - **Shared, like files.** Everything that reaches a scope shares its
+     database: `self.database` sees every table, including the tables
+     `self.vector` keeps its collections in, and graphs are Apache AGE graphs
+     in the same database. Name tables, collections and graphs after what owns
+     them.
+   - **Access is checked when a door opens,** against current membership, and
+     again before an operation once a minute of use has passed since the last
+     check, for a door on `@team`, `@org`, a team name or a team id (the
+     caller's own door is not checked again). A member removed from a team
+     loses a busy door on it within that minute: the next operation is
+     refused, and a transaction open on it is rolled back. A request already
+     running keeps its door until it ends.
+
+   The door itself, with no word, is the caller's own database, as on every
+   door. The three managed database nodes never use the bare door: they pass
+   the scope their configuration names, `@org` unless it says otherwise, and
+   an empty or missing `scope` in their configuration is read as `@org` (the
+   pipe conversion rewrites it), not as the caller's own.
+
+   `self.database` takes arbitrary SQL. Nothing parses it for safety: the
+   restriction sits at the database, which only its own database role may
+   reach, and read-only work runs in a READ ONLY transaction.
+
+   | Method | Returns | Behaviour |
+   |---|---|---|
+   | `dialect()` | `'postgresql'` or `'sqlite'` | The dialect the node builds its SQL for |
+   | `execute(sql, params=None, *, row_mode='object', max_rows=25000, timeout=300)` | `{columns, rows, affected_rows}` | Runs in the open transaction, or as a unit of its own: committed on success, rolled back on failure |
+   | `read(sql, params=None, *, max_rows=250, timeout=30, generated=False)` | the same | A READ ONLY transaction with a statement timeout of `timeout` seconds (at most 300). Inside an open transaction it runs in a savepoint and sees the transaction's writes |
+   | `explain(sql, *, generated=False)` | `{valid, error}` | `EXPLAIN` in a savepoint, or in a transaction of its own that is rolled back; a failed validation never aborts the caller's transaction |
+   | `schema(tables=None, *, refresh=False)` | `{tables: {name: [{name, type, nullable}]}}` | The named tables, or all. The server keeps it for 60 seconds; `refresh=True`, and an `execute` that starts with `CREATE`, `ALTER` or `DROP`, drop that copy |
+   | `begin()`, `commit()`, `rollback()` | `None` | One transaction per door. A commit of a transaction the database already aborted is rolled back and raises |
+   | `in_transaction` | bool (property) | The door's own record of `begin` |
+   | `close()` | `None` | Rolls back an open transaction; idempotent |
+
+   - **Placeholders** are `$1..$n` on both dialects. **`row_mode`** `'object'`
+     gives each row as `{column: value}`, `'array'` as a list.
+   - **Values** are JSON plus `bytes`, `Decimal`, `datetime`, `date` and
+     `time`, converted both ways.
+   - **Generated SQL.** A node that sends SQL an LLM wrote passes
+     `generated=True` to `read` and `explain`; while the door's transaction is
+     open the server refuses it (`DoorQueryError`, kind
+     `generated_in_transaction`). Refuse it in the node too, before asking the
+     LLM.
+   - **Limits.** `max_rows` above 25,000, or a result over 64 MiB, fails the
+     call and rolls back its unit. A server process allows 3 open transactions
+     per database at once; a `begin` past that raises `DoorRefused`, naming
+     the limit. On RocketRide Cloud the pooler runs in transaction mode, so
+     outside a transaction two statements may run on different server
+     connections and session state (a plain `SET`, a temporary table, a
+     session advisory lock) does not carry between them; and an open
+     transaction holds one of the database's few server connections until it
+     ends.
+
+   `self.vector` takes collection operations, the primitives
+   `DocumentStoreBase` asks of a backend; a node's search and document tools
+   sit on top of them. A collection is a table of the scope's database.
+
+   | Method | Returns |
+   |---|---|
+   | `ensure(collection, *, dims, metric='cosine', model='', index=None)` | `{created, dims, metric, model}`. Creates the table and its index when absent (`index` = `{m, ef_construction}`); refuses an existing collection whose dims or model differ |
+   | `info(collection, *, count=False)` | `{exists, dims, model, metric, setupRows}`, plus `count` (every row, by a scan) only when `count=True` |
+   | `upsert(collection, chunks, *, model=None)` | `{written}`. An object whose chunk 0 is in the batch is replaced whole: its old chunks are deleted first. Chunks of an object whose chunk 0 is not in the batch are added beside the ones it has, so send chunk 0 with any rewrite of an object, or the old chunks stay. With `model`, refused when the collection holds another model |
+   | `search(collection, embedding, *, limit=10, filter=None, min_score=None, ef_search=None)` | chunks, each with `score` |
+   | `keyword(collection, text, *, limit=10, filter=None)` | chunks |
+   | `get(collection, *, filter=None, limit=100, offset=0)` | chunks |
+   | `delete(collection, object_ids)` | `{deleted}` |
+   | `set_deleted(collection, object_ids, deleted)` | `{updated}` |
+   | `list(collection, *, parent=None, deleted=False, offset=0, limit=100)` | `{items: [{objectId, parent, chunks}], total}` |
+   | `paths(collection, *, parent=None, offset=0, limit=1000)` | `{parent: objectId}` |
+   | `render(collection, object_id)` | the chunks' content in chunk order |
+   | `drop(collection)` | `None` |
+   | `close()` | `None`; idempotent |
+
+   A chunk is `{objectId, chunkId, content, embedding, parent, nodeId,
+   permissionId, isTable, tableId}`; `filter` is a `DocFilter` as its
+   `to_dict` gives it; an embedding is a list of floats (or a numpy array on
+   the way in).
+
+   `self.graph` takes Cypher. Each `query` is one transaction; the graph door
+   has no `begin`, `commit` or `rollback`.
+
+   | Method | Returns |
+   |---|---|
+   | `graphs()` | the graph names |
+   | `ensure(graph)` | `{created}` |
+   | `query(cypher, params=None, *, graph='rocketride', read_only=True, max_rows=1000, timeout=30)` | `{columns, rows, more}`. A read is cut at `max_rows` and answers `more: true`, so check `more` before treating the rows as complete; a write over `max_rows` fails before its commit. `read_only` makes it a READ ONLY transaction; `read_only=False` allows the write clauses (CREATE, MERGE, SET, DELETE, REMOVE) and nothing more: on both, a query calls only the Cypher functions, and `CALL` or a Postgres function (schema-qualified or not) is refused before anything is sent; `timeout` is at most 600 seconds |
+   | `explain(cypher, *, graph='rocketride')` | `{valid, error}` |
+   | `schema(graph='rocketride', *, refresh=False)` | `{nodes, edges}` with property types |
+   | `info()` | `{engine: 'age', version}` |
+   | `close()` | `None`; idempotent |
+
+   ```python
+   from rocketlib import DoorQueryError, DoorRefused
+
+   db = self.database.team
+   db.begin()
+   try:
+       db.execute('INSERT INTO my_provider_log (at, note) VALUES ($1, $2)', [now, note])
+       db.commit()
+   except DoorQueryError:
+       # A failed commit has already ended the transaction; a rollback then would raise over this error
+       if db.in_transaction:
+           db.rollback()
+       raise
+
+   hits = self.vector.search('my_provider_docs', embedding, limit=5, min_score=0.5)
+   rows = self.graph.query('MATCH (n:Item) RETURN n.name AS name LIMIT 10')['rows']
+   ```
+
+   The errors, all importable from `rocketlib`:
+
+   | Error | Raised when |
+   |---|---|
+   | `DoorError` | The word is not a single `@` word or `=team/<team id>` (another identity, a path, a malformed team id); this engine has no doors (outside a task); the transport failed. The base of the ones below |
+   | `DoorRefused` | The server refused: a scope this request does not have (no default team, a team the caller is not a member of, `@me` on a team deployment's run with no caller), a retired database, a limit. Its message is a sentence for the user |
+   | `DoorQueryError` | The database refused the statement. Its message is the database's own, without the statement or the bound values; its `kind` says which case: `query`, `aborted`, `aborted_commit`, `not_committed`, `lost`, `no_transaction`, `generated_in_transaction`, `overflow` or `timeout` |
+   | `DoorMemoryError` | A `DoorQueryError`: the server's memory for door results held the statement back, so it is temporary and the same request may be asked again. Its `kind` says where that leaves the node: `busy` (nothing changed), `timeout` (its unit was rolled back; after a commit was sent, the message says whether it was applied is not known), `aborted` (inside your transaction: roll back, then begin again) or `cursor_gone` (open the cursor again; it reads from the first row). The message names what held it: the server's memory, this pipeline's share, your organization's share or your own share. A result whose unread pages the server could not hold is `DoorRefused` instead: the operation itself ran |
+
+   On a self-hosted server without a database broker, each scope's database
+   is a SQLite file under `<store root>/.node-db/<org>/`, outside every file
+   space; `dialect()` returns `'sqlite'`. The vector door ranks there with no
+   index and refuses to search a collection above 200,000 chunks (writes are
+   not held to that number, so a collection can grow past it). The graph door is
+   refused: "the graph door needs Postgres with Apache AGE; set
+   RR_DB_BROKER_URL and RR_DB_BROKER_TOKEN". With those two set, the server
+   provisions PostgreSQL as RocketRide Cloud does.
 
    **Where a node's messages go.** An engine can serve many callers, so a
    node's output takes one of two paths, and they reach different people:
@@ -495,6 +703,21 @@ standalone catalog nodes.
    tool function starts ends inside the call or in `endInstance`: a tool call
    on a borrowed pipe opens no object, so it never reaches `close`.
 
+   **`beginInstance` must not wait for work that uses its own node.** While
+   your `beginInstance` runs, the node is being built, and any other thread
+   that touches it (through `self.instance`, or by writing into it) waits
+   until the build is done. If `beginInstance` starts a worker that uses the
+   node and then waits for that worker (a `join`, an event, a future's
+   result), the two wait for each other for ever: the engine cannot tell your
+   worker from another caller that must wait. Start such work in
+   `beginInstance` and wait for it later, in the call that needs it, or do it
+   directly in `beginInstance`, with no worker. When a thread that is
+   building nothing itself has waited longer than the bind wait for a node to
+   be built, the engine logs one line naming the node, then goes on waiting.
+   A thread that is itself building another node waits only for the bind wait,
+   then gets a timeout error instead. Time spent building the node's
+   `IGlobal` counts toward neither wait.
+
    Long-lived processes serving many requests (a pool of workers) live in a
    pool: `self.process.iglobal.define_pool(name, create, max_items)` in
    `beginGlobal` for items built from this IGlobal's configuration (IGlobals
@@ -564,14 +787,17 @@ standalone catalog nodes.
 A node written for a 1.x server does not load on 4.0 until it follows the
 contract above. In order:
 
-1. **Definition.** Run `rocketride node convert nodes/<node>/services*.json`
-   (no connection needed). It rewrites `preconfig` / `fields` / `shape` into
-   `propertyDefinitions` / `properties` and adds the node's `legacy` block,
-   from which the server converts pipelines saved against the old definition.
-   It prints a warning for everything it cannot carry over.
+1. **Definition.** Rewrite `preconfig` / `fields` / `shape` as
+   `propertyDefinitions` / `properties` by hand, following
+   [the services schema](services-schema.md). Nothing converts a node
+   definition: the `rocketride node convert` command is removed. Rewrite the
+   configurations already saved against the old definition by hand as well:
+   nothing converts a saved pipeline either, and a config that does not fit the
+   new definition is refused at validate, start and publish, naming each
+   setting it does not declare.
 2. **Layout.** Move each class into its own file (`IGlobal.py`,
    `IInstance.py`, `IEndpoint.py`, `IValidator.py`) and leave `__init__.py`
-   with the license header only. The converter does not touch Python files.
+   with the license header only.
 3. **Configuration.** Replace `Config.getNodeConfig(...)` and
    `getMultiProviderConfig(...)` (both deleted) with `self.config` in
    `IGlobal` and `self.settings` in `IInstance`. A `param`-flagged key is read

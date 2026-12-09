@@ -228,6 +228,39 @@ class IStore(ABC):
         """
 
     @abstractmethod
+    async def write_object_if_version(self, filename: str, data: bytes, expected_version: str) -> str:
+        """
+        Replace the object at ``filename`` with ``data`` only while it is still at ``expected_version``, atomically.
+
+        The conditional twin of :meth:`write_object`: the bytes are stored
+        exactly as given, whole or not at all, and only when an object is at
+        ``filename`` AND its version is ``expected_version`` (the version
+        :meth:`read_file_with_metadata` answered). Each backend decides with
+        its own primitive (a conditional put on an object store, a check and a
+        replace under the file's lock on a filesystem), never a read followed
+        by an unguarded write, so of two writers holding the same version
+        exactly one succeeds.
+
+        Stricter than :meth:`write_file_atomic`, which recreates a file that is
+        gone: here an ABSENT file is a mismatch too, so a writer holding the
+        version of a document another writer deleted cannot bring it back.
+
+        A version is an opaque string: callers compare it for equality only.
+
+        Args:
+            filename: Relative path to the file.
+            data: The object's whole new content.
+            expected_version: The version the caller last read.
+
+        Returns:
+            The new version, in the form :meth:`read_file_with_metadata` answers it.
+
+        Raises:
+            VersionMismatchError: If no object is at ``filename`` or it is at another version; nothing was written.
+            StorageError: If the write fails for any other reason.
+        """
+
+    @abstractmethod
     async def delete_file(self, filename: str, expected_version: Optional[str] = None) -> None:  # noqa: D102
         """
         Delete file with optional version check.

@@ -12,23 +12,23 @@ Use this node when agents need durable semantic memory that outlives a single to
 
 ## As a tool
 
-The registered prefix is `cognee`, so the agent sees `cognee.remember`, `cognee.recall`, and `cognee.memory_status`.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_cognee_1.remember` for a node with id `tool_cognee_1`).
 
 | Function | Description |
 |---|---|
-| `cognee.remember` | Stores plain text in a dataset and starts semantic-memory processing. |
-| `cognee.recall` | Retrieves memory results for a natural-language query, always requesting references. |
-| `cognee.memory_status` | Reports whether the configured dataset's processing is pending, running, completed, or failed. |
+| `remember` | Stores plain text in a dataset and starts semantic-memory processing. |
+| `recall` | Retrieves memory results for a natural-language query, always requesting references. |
+| `memory_status` | Reports whether the configured dataset's processing is pending, running, completed, or failed. |
 
-### `cognee.remember`
+### `remember`
 
 `text` is required and must be non-empty plain text. Optional `dataset` must be the configured dataset unless dataset override is enabled; optional boolean `run_in_background` returns after queuing processing when true. The server response must contain a non-empty `status` and may include dataset and pipeline-run identifiers. Invalid input raises an error; failed requests raise redacted Cognee errors, and this non-idempotent request is not retried.
 
-### `cognee.recall`
+### `recall`
 
 `query` is required and non-empty. Optional `dataset` follows the same scope rule; optional `search_type` must be one of the configured supported strategies, and optional `top_k` must be an integer. The result is `results` plus `count`; references are always requested from the server. Invalid input or server failures raise errors rather than returning an empty recall result.
 
-### `cognee.memory_status`
+### `memory_status`
 
 `dataset` is optional and defaults to the configured dataset, subject to the same override rule. Before requesting status, the node lists datasets and resolves the name by exact match. It returns the dataset name and ID plus one of `pending`, `running`, `completed`, or `failed`. An unresolved dataset or an invalid server response raises an error.
 
@@ -38,7 +38,7 @@ Choose a Cognee connection for the node (see Authentication), then set the datas
 
 ### Dataset and Allow dataset override
 
-**Dataset** defaults to `main` and is the scope used whenever a call omits `dataset`; a blank value prevents startup rather than widening the scope. Keep **Allow dataset override** disabled to stop agents from selecting a different dataset; it is enabled only by the boolean value `true`. Enable it only when the agent is intentionally allowed to work across separate memory scopes.
+**Dataset** defaults to `main` and is the scope used whenever a call omits `dataset`; a blank value prevents startup rather than widening the scope. Keep **Allow dataset override** disabled to stop agents from selecting a different dataset; it is enabled only by the boolean value `true`. Enable it only when the agent is intentionally allowed to work across separate memory scopes. Both are the node's settings, not per-call parameters: a call cannot change the configured dataset or turn the override on. With the override on, a call may name another dataset in its `dataset` argument; with it off, a call that names a different dataset is refused.
 
 ### Default recall strategy and Recall results (top_k)
 
@@ -56,74 +56,34 @@ Cognee type: add one in Settings → Agent Connections with the server's URL (a
 self-hosted Cognee such as `http://localhost:8000`, or your Cognee Cloud instance's URL
 from [platform.cognee.ai](https://platform.cognee.ai)) and its API key, if it takes one,
 then choose it for the node (for yourself, your team or the workspace). The node
-reaches the server through the egress proxy, which sends each request to the
-connection's URL and writes the connection's key into the `X-Api-Key` header; a
-connection with no key sends no `X-Api-Key` at all, for a self-hosted server with
-access control off. A server behind a private CA or with a self-signed certificate takes
-that CA's certificate on the connection. The node's requests carry no key, and
-`ROCKETRIDE_COGNEE_APIKEY` is not read. A pipeline started with no connection chosen
+fetches its URL and key when the pipeline starts; a connection with no key sends no
+`X-Api-Key` at all, for a self-hosted server with access control off. A server behind a
+private CA or with a self-signed certificate takes that CA's certificate on the
+connection. `ROCKETRIDE_COGNEE_APIKEY` is not read. A pipeline started with no connection chosen
 for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection
 chosen"). A pipe saved before connections existed still opens: the `api_key` it stored
 is dropped when it is converted, and the server URL it stored (`base_url`) is named in a
 warning so the connection chosen is one for that server.
 
-The proxy reaches the server under the RocketRide server's network rules: a loopback or
-private address (`localhost`, `10.x`, `192.168.x`) only where the server's
-`egress.allow_private` setting allows it (on by default on a server of your own, off on
-the hosted one), plain `http://` only to such an address, and `https://` to any other.
-`localhost` is the RocketRide server's own machine, where the proxy runs.
-
-The node no longer honours `HTTPS_PROXY` or `NO_PROXY` in the engine's environment (its
-old `requests` calls did): its requests go to the egress proxy only. An operator's
-outbound proxy is the egress proxy's setting now, read from the RocketRide server's own
-environment.
-
-### What the node can no longer reach
-
-Two servers the node reached before its connection are out of its reach now, and a third
-will be when engines run in containers:
-
-- **A Cognee on a public address over plain `http://`.** The egress proxy sends the
-  Cognee key across a public network over TLS only, whether or not the connection holds a
-  key. Put TLS (`https://`) in front of the Cognee server, or, on a RocketRide server of
-  your own, reach it at its private address with `egress.allow_private` on.
-- **A Cognee at a loopback or private address where `egress.allow_private` is off** (the
-  hosted server, or a server of your own with the setting off): the proxy reaches no
-  `localhost`, `10.x` or `192.168.x` address there, where the old client reached it
-  directly. Every engine runs today as a subprocess of the RocketRide server, on its
-  machine, so `localhost` still means the machine it meant before; the private-address
-  rule applies to it all the same.
-- **A Cognee beside the engine, when engines run in containers** (a runtime not built
-  yet; today every engine is a subprocess of the server). `localhost` and `127.0.0.1` in
-  the connection's URL will then mean the RocketRide server host, where the proxy runs,
-  not the engine's container, so a Cognee running as a sidecar in that container will not
-  be reachable at `localhost`: give the connection an address the RocketRide server can
-  reach.
-
-These are accepted as stated losses (Rod, 2026-12-05); a per-connection switch to reach
-them is plan row R481.
-
 ## Notes
 
 ### Request behavior
 
-`remember` and `recall` use one POST attempt. Dataset listing and status checks use the shared retrying GET helper (timeouts, connection errors, 429 and 5xx responses are retried, four attempts in all). Dataset listing and status checks follow a redirect only on the node's own connection (the same scheme, host and port, under the connection's path at the proxy), up to ten in a row; a redirect anywhere else is not followed and fails the call with its status. `remember` and `recall` follow no redirect: a 3xx answer fails the call. For background storage, call `memory_status` and wait for `completed` before relying on a recall result.
+`remember` and `recall` use one POST attempt. Dataset listing and status checks use the shared retrying GET helper (timeouts, connection errors, 429 and 5xx responses are retried, four attempts in all). Dataset listing and status checks follow a redirect only on the node's own connection (the same scheme, host and port, under the connection's path), up to ten in a row; a redirect anywhere else is not followed and fails the call with its status. `remember` and `recall` follow no redirect: a 3xx answer fails the call. For background storage, call `memory_status` and wait for `completed` before relying on a recall result.
 
 ### Errors
 
 Failures raise one sentence that names what is wrong and where to fix it, never the key, a host or Cognee's own text:
 
 - a key Cognee refuses (401): `Cognee: Cognee refused the key: check the connection chosen for this node in Agent Connections`;
-- the egress proxy out of reach: `Cognee: could not reach Cognee (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`;
-- a connection URL in plain `http://` to a public address: `Cognee: the egress proxy will not send the Cognee key over plain http to a public address: put TLS (https) in front of the Cognee server, or, on a RocketRide server of your own, use its private address with egress.allow_private on`; where the RocketRide server allows no private address (the hosted one, or `egress.allow_private` off), plain `http://` to any address: the same sentence with `over plain http here` (the node tells the two apart by the refusal's reason code, `plain_http_public` or `plain_http`, never by the proxy's words);
-- any other request the egress proxy refuses itself (no connection, a request its rules do not allow, the server out of its reach): `Cognee request refused by the egress proxy: <reason>`, the proxy's own sentence;
+- the server out of reach: `Cognee: could not reach Cognee (unreachable | timed out | TLS refused): check the connection chosen for this node in Agent Connections`;
 - an exhausted budget (402) and any other status keep their own messages, naming the status only.
 
 ### Shared memory across agents
 
-A RocketRide component may carry multiple tool/control entries, so one `tool_cognee` node can serve several agents at once. Prefer that to duplicating the node per agent: one component keeps the server, credentials, dataset, and retrieval settings from drifting apart. Shared recall requires every participant to use the same Cognee server, an authenticated identity with permission to the shared memory, and the same dataset — keep **Allow dataset override** disabled so no agent can select a different dataset. Memory never moves implicitly: an agent must call `cognee.remember` to store, and another must call `cognee.recall` to retrieve; each agent still needs its own run-scoped working memory.
+A RocketRide component may carry multiple tool/control entries, so one `tool_cognee` node can serve several agents at once. Prefer that to duplicating the node per agent: one component keeps the server, credentials, dataset, and retrieval settings from drifting apart. Shared recall requires every participant to use the same Cognee server, an authenticated identity with permission to the shared memory, and the same dataset — keep **Allow dataset override** disabled so no agent can select a different dataset. Memory never moves implicitly: an agent must call `remember` to store, and another must call `recall` to retrieve; each agent still needs its own run-scoped working memory.
 
-Simultaneous writes may overlap. The node provides no transaction, serialization, or ordering guarantee across tool calls, and recall is eventually consistent with processing. Prefer a sequential handoff: let the storing agent finish, wait for `cognee.memory_status` to report `completed`, and only then have the receiving agent recall. See the copyable [`cognee-shared-memory-agents.pipe`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/cognee-shared-memory-agents.pipe) example.
+Simultaneous writes may overlap. The node provides no transaction, serialization, or ordering guarantee across tool calls, and recall is eventually consistent with processing. Prefer a sequential handoff: let the storing agent finish, wait for `memory_status` to report `completed`, and only then have the receiving agent recall. See the copyable [`cognee-shared-memory-agents.pipe`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/cognee-shared-memory-agents.pipe) example.
 
 ## Upstream docs
 

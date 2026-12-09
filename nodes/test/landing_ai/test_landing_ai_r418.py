@@ -9,8 +9,8 @@
 and the checks that need no provider (Extract's uploaded schema must decode) and
 calls nothing: no ADE client, no dependency install, no socket. The key and the
 region are the node's ``landing_ai`` connection's, so a node with no connection
-is refused when the pipeline starts, before anything is installed; the egress
-proxy's refusal, a key ADE refuses, a Landing.ai it cannot reach, or any other
+is refused when the pipeline starts, before anything is installed; a key ADE
+refuses, a Landing.ai it cannot reach, or any other
 ADE answer is one fixed sentence from the first parse or extract (a refused key
 or an unreachable Landing.ai names the connection; a 403 or another 4xx adds
 ADE's own words, sanitized), with the SDK's error kept as the cause, the error
@@ -30,8 +30,8 @@ from pathlib import Path
 
 import httpx
 import pytest
-from rocketlib import GatewayError
 from rocketlib.config import ConfigError
+from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 from ai.common.egress_chat import sanitize_provider_message
 
@@ -161,14 +161,11 @@ def test_extract_still_warns_of_a_schema_that_is_not_an_object(offline, monkeypa
 def test_a_node_with_no_connection_is_refused_before_anything_is_installed(
     offline, monkeypatch, module, logical_type, extra, built
 ):
-    def no_connection():
-        raise GatewayError('no connection is chosen for this node')
-
     # ``server`` is a property of the engine's base class: the node's own class shadows it
-    monkeypatch.setattr(module.IGlobal, 'server', types.SimpleNamespace(credential=no_connection))
+    monkeypatch.setattr(module.IGlobal, 'server', StandInServer({}))
     monkeypatch.setattr(module, 'ensure_dependencies', _refuse('the dependency install'))
     node = _node(module, logical_type, extra, cls='IGlobal')
-    with pytest.raises(GatewayError):
+    with pytest.raises(CredentialRefused):
         node.beginGlobal()
     assert getattr(node, built) is None and node._http_client is None
 
@@ -267,20 +264,20 @@ class _Failing:
         raise self._failure
 
 
-_CONNECTION = types.SimpleNamespace(url='http://127.0.0.1:7480/h/landing_ai')
+_CONNECTION = ('landing-ai-test-key', 'https://api.va.landing.ai')
 
 
 def _parser(monkeypatch, failure):
     monkeypatch.setattr(_parse_mod, 'build_client', lambda *a, **k: _Failing(failure))
     parser = _parse_mod.Parser.__new__(_parse_mod.Parser)
-    parser._credential, parser._http_client = _CONNECTION, None
+    parser._apikey, parser._base_url, parser._http_client = *_CONNECTION, None
     return lambda: parser.parse(b'%PDF-1.4', 'dpt-2-latest', 'invoice.pdf')
 
 
 def _extractor(monkeypatch, failure):
     monkeypatch.setattr(_extract_mod, 'build_client', lambda *a, **k: _Failing(failure))
     extractor = _extract_mod.Extractor.__new__(_extract_mod.Extractor)
-    extractor._credential, extractor._http_client = _CONNECTION, None
+    extractor._apikey, extractor._base_url, extractor._http_client = *_CONNECTION, None
     extractor._schema, extractor._schema_error = {'type': 'object'}, None
     return lambda: extractor.extract('# Invoice', False)
 
@@ -307,18 +304,6 @@ def _logs(monkeypatch, module):
         (_APITimeoutError(_RAW), f'could not reach Landing.ai (timed out): {_FIX}'),
         (_APIConnectionError(_RAW), f'could not reach Landing.ai (unreachable): {_FIX}'),
         (_tls_failure(), f'could not reach Landing.ai (TLS refused): {_FIX}'),
-        # The proxy's own refusal is said in the proxy's words, never as a refused key
-        (
-            _PermissionDeniedError(
-                _RAW,
-                response=_answer(
-                    403,
-                    {'x-rr-proxy': 'refused'},
-                    {'error': 'not_allowed', 'message': 'the landing_ai connection does not allow this call'},
-                ),
-            ),
-            'the landing_ai connection does not allow this call',
-        ),
     ],
 )
 def test_the_first_call_names_the_problem_and_logs_the_sdk_text(

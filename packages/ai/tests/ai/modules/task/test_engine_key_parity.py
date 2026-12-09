@@ -137,7 +137,7 @@ def test_avoid_mocks_is_part_of_the_content_identity():
         """A one-line catalog stand-in: every component resolves to its stored config, a request source."""
         return stored, 'request'
 
-    spec = {'components': [{'id': 'a', 'provider': 'webhook', 'config': {}}], 'source': 'a'}
+    spec = {'schema': 2, 'components': [{'id': 'a', 'provider': 'webhook', 'config': {}}], 'source': 'a'}
     plain = engine_content(spec, 'a', facts)
     mocked = engine_content({**spec, 'avoidMocks': True}, 'a', facts)
     assert (plain.avoid_mocks, mocked.avoid_mocks) == (False, True)
@@ -153,16 +153,20 @@ def test_configuration_is_out_of_the_engine_key_and_kept_for_the_control():
         return {'provider': provider, **stored}, 'request'
 
     spec = {
+        'schema': 2,
         'source': 'a',
         'components': [
             {'id': 'a', 'provider': 'webhook', 'config': {}},
-            {'id': 'b', 'provider': 'prompt', 'config': {'tone': 'dry'}, 'input': [{'lane': 'x', 'from': 'a'}]},
+            {'id': 'b', 'provider': 'prompt', 'config': {'instructions': 'dry'}, 'input': [{'lane': 'x', 'from': 'a'}]},
         ],
     }
-    other = {**spec, 'components': [spec['components'][0], {**spec['components'][1], 'config': {'tone': 'wet'}}]}
+    other = {
+        **spec,
+        'components': [spec['components'][0], {**spec['components'][1], 'config': {'instructions': 'wet'}}],
+    }
     dry, wet = engine_content(spec, 'a', facts), engine_content(other, 'a', facts)
     assert dry.content_hash == wet.content_hash
-    assert dry.config_by_index == [{'provider': 'webhook'}, {'provider': 'prompt', 'tone': 'dry'}]
-    assert dry.stored_by_index == [{}, {'tone': 'dry'}]
-    assert wet.config_by_index[1]['tone'] == 'wet'
+    assert dry.config_by_index == [{'provider': 'webhook'}, {'provider': 'prompt', 'instructions': 'dry'}]
+    assert dry.stored_by_index == [{}, {'instructions': 'dry'}]
+    assert wet.config_by_index[1]['instructions'] == 'wet'
     assert dry.resolved_config['b'] is dry.config_by_index[1]

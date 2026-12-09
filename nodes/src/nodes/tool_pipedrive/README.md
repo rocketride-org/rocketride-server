@@ -12,7 +12,7 @@ The node has no data lanes and publishes Pipedrive REST API functions as agent t
 
 ## As a tool
 
-Tools are published as `pipedrive.<tool>`.
+Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_pipedrive_1.request` for a node with id `tool_pipedrive_1`).
 
 #### `activities` — 13 tools
 
@@ -409,9 +409,11 @@ Only the selected Tool groups are registered. All functions return the Pipedrive
 
 Begin with the default group selection: deals, persons, organizations, activities, pipelines, stages, notes, and search. It publishes the normal CRM surface without asking an LLM to reason across the whole API.
 
+Tool groups, Read-only mode and Allow raw API requests are the node's configuration, read once when the pipeline starts. They are not parameters of a call, so no call can turn writes or the raw request function back on, or publish a group the node did not. A setting the stored configuration leaves unset takes its default: read-only mode is off (writes allowed), every tool group is published, and so is the raw request function. Set read-only mode, narrow the groups, or turn the raw request function off to narrow them.
+
 ### Tool groups
 
-The node has 255 typed functions across its groups. Select only the groups an agent needs; a function in an unselected group is not registered and cannot be invoked. Add specialized groups as the agent's responsibility grows, or select `all` only for a deliberate full-surface integration. The node warns when the selected groups publish more than 120 tools, but still runs; this warning is a signal to narrow the set when the agent begins choosing the wrong function.
+The node has 255 typed functions across its groups. Select only the groups an agent needs; a function in an unselected group is not registered and cannot be invoked. Add specialized groups as the agent's responsibility grows, or select `all` only for a deliberate full-surface integration. A value that is not a list of groups this node implements stops the pipeline at startup, with a message that names the field but not its value. The node warns when the pipeline starts if the selected groups publish more than 120 tools, but still runs; this warning is a signal to narrow the set when the agent begins choosing the wrong function.
 
 ### Read-only mode
 
@@ -419,7 +421,7 @@ Read-only is off by default. Turn it on for an inspection, reporting, or retriev
 
 ### Allow raw API requests
 
-The raw request switch is on by default and publishes `pipedrive.request`. Disable it when typed functions are the complete intended contract; leave it enabled when a controlled agent needs a Pipedrive v1 endpoint that is not modeled by a typed function. Raw requests use the same authentication, rate-limit handling, and read-only checks.
+The raw request switch is on by default and publishes `request`. Disable it when typed functions are the complete intended contract; leave it enabled when a controlled agent needs a Pipedrive v1 endpoint that is not modeled by a typed function. Raw requests use the same authentication, rate-limit handling, and read-only checks.
 
 ### Company Domain
 

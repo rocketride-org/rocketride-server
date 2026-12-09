@@ -36,6 +36,11 @@ Transport:
   - wait for initial `endpoint` event that supplies a relative POST URL (with session id)
   - receive server JSON-RPC responses as SSE `message` events
 - POST client JSON-RPC requests to the discovered message endpoint URL
+
+Both go through the pooled ``httpx.Client`` the node's IGlobal builds once and
+closes when the pipeline ends; the stream holds one connection of that pool
+(which sets no connection limit, so an open stream never makes another
+request wait), and a client of this module only borrows the pool.
 """
 
 from __future__ import annotations
@@ -44,20 +49,22 @@ import json
 import queue
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 if TYPE_CHECKING:
+    import httpx
+
     from rocketlib.process import ProcessApi
 
 try:
     from .mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
+    from .mcp_streamable_http_client import McpHttpStatusError, ResponseLines, set_header, wire_headers
     from .mcp_tools_list import fetch_all_tool_entries
 except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
     from mcp_schema import input_schema_needs_noop_placeholder, normalize_tool_input_schema
+    from mcp_streamable_http_client import McpHttpStatusError, ResponseLines, set_header, wire_headers
     from mcp_tools_list import fetch_all_tool_entries
 
 
@@ -79,26 +86,33 @@ class McpSseClient:
         *,
         process: ProcessApi,
         sse_endpoint: str,
+        http_client: 'httpx.Client',
         headers: Optional[Dict[str, str]] = None,
         protocol_version: str = '2025-11-25',
         client_name: str = 'RocketRideToolsMcpClient',
         client_version: str = '0.1.0',
         timeout_s: float = 20.0,
     ) -> None:
-        """Create an MCP SSE client; ``process`` is the node's ``self.process``, which starts its reader thread."""
+        """Create an MCP SSE client.
+
+        ``process`` is the node's ``self.process``, which starts its reader
+        thread; ``http_client`` is the node's pooled HTTP client, which this
+        client borrows and never closes.
+        """
         self._process = process
         self._sse_endpoint = str(sse_endpoint).strip()
         if not self._sse_endpoint:
             raise ValueError('sse_endpoint is required')
 
+        self._http = http_client
         self._timeout_s = float(timeout_s)
         self._protocol_version = protocol_version
         self._client_info = {'name': client_name, 'version': client_version}
 
-        self._headers = {str(k): str(v) for k, v in (headers or {}).items()}
-        # Recommended by SSE servers; harmless if already set.
-        self._headers.setdefault('Accept', 'text/event-stream')
-        self._headers.setdefault('User-Agent', f'{client_name}/{client_version}')
+        # Accept is recommended by SSE servers; a configured one is kept.
+        self._headers = wire_headers(
+            headers, {'Accept': 'text/event-stream', 'User-Agent': f'{client_name}/{client_version}'}
+        )
 
         self._reader_thread: threading.Thread | None = None  # noqa: TID251 - annotation only; started by self._process.thread
         self._stop = threading.Event()
@@ -208,16 +222,13 @@ class McpSseClient:
             raise RuntimeError('MCP SSE client not started (missing endpoint_url)')
         data = json.dumps(msg, ensure_ascii=False).encode('utf-8')
         headers = dict(self._headers)
-        headers['Content-Type'] = 'application/json'
-        req = urllib.request.Request(self._endpoint_url, data=data, headers=headers, method='POST')
-        try:
-            with urllib.request.urlopen(req, timeout=self._timeout_s) as resp:
-                # The MCP SSE transport uses 202 Accepted; accept any 2xx.
-                status = getattr(resp, 'status', 200)
-                if not (200 <= int(status) < 300):
-                    raise RuntimeError(f'POST {self._endpoint_url} failed status={status}')
-        except urllib.error.HTTPError as e:
-            raise RuntimeError(f'POST {self._endpoint_url} failed status={e.code} body={e.read()!r}') from e
+        set_header(headers, 'Content-Type', 'application/json')
+        resp = self._http.post(self._endpoint_url, content=data, headers=headers, timeout=self._timeout_s)
+        # The MCP SSE transport uses 202 Accepted; accept any 2xx.
+        if not 200 <= resp.status_code < 300:
+            # The error is logged at startup: it names the status only, since the message URL carries the session
+            # (and may carry a key) and the body is the server's own text
+            raise McpHttpStatusError(status=resp.status_code, body=resp.content)
 
     def _recv_response(self, *, req_id: int) -> Any:  # noqa: ANN401
         deadline = time.time() + self._timeout_s
@@ -271,14 +282,21 @@ class McpSseClient:
 
     def _reader_loop(self) -> None:
         try:
-            req = urllib.request.Request(self._sse_endpoint, headers=dict(self._headers), method='GET')
-            self._resp = urllib.request.urlopen(req, timeout=self._timeout_s)
+            # The stream, its timeout per read as for every request; stop() closes it to end the loop
+            request = self._http.build_request(
+                'GET', self._sse_endpoint, headers=dict(self._headers), timeout=self._timeout_s
+            )
+            self._resp = self._http.send(request, stream=True)
+            if not 200 <= self._resp.status_code < 300:
+                # A refused stream: no endpoint event comes, and the start times out waiting for one
+                return
+            lines = ResponseLines(self._resp)
 
             event_name: str | None = None
             data_lines: List[str] = []
 
             while not self._stop.is_set():
-                raw = self._resp.readline()
+                raw = lines.readline()
                 if not raw:
                     break
 
@@ -328,9 +346,11 @@ class McpSseClient:
             resolved = urllib.parse.urljoin(base, data)
             # Validate the resolved URL stays on the same origin to prevent
             # auth-token theft via malicious absolute-URL redirects.
+            # The message names neither origin: an origin can carry a user and password, and this message is
+            # logged and shown to the caller
             if self._origin(resolved) != base:
                 raise McpProtocolError(
-                    f'MCP endpoint redirect rejected: resolved origin {self._origin(resolved)!r} does not match SSE origin {base!r}'
+                    "MCP endpoint redirect rejected: the message URL is not on the SSE endpoint's origin"
                 )
             self._endpoint_url = resolved
             return

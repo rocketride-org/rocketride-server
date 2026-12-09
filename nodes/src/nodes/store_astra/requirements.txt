@@ -1,5 +1,4 @@
-# Pinned (R380): astrapy builds the Data API paths the astra connection's allow rules
-# name (/api/json/v1/<keyspace>[/<collection>]), and store_astra, reaching Astra through
-# the egress proxy, puts its own httpx client in each handle's _api_commander, an
-# internal of this version. A newer astrapy is taken on purpose, with those checked.
+# Pinned: store_astra closes the httpx client inside each handle's _api_commander, an
+# internal of this version (its Database and Collection handles have no close()). A newer
+# astrapy is taken on purpose, with that checked.
 astrapy==2.3.2

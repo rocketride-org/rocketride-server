@@ -47,16 +47,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": [
-		"A component that connects to Moonshot AI's Kimi large language models for ",
-		"advanced natural language processing. It enables text generation, long-context ",
-		"reasoning, summarization, and tool use. The Kimi K2 family offers a 256K context ",
-		"window with thinking and non-thinking modes and strong agentic performance, while ",
-		"the classic Moonshot v1 models provide cost-effective options across 8K, 32K, and ",
-		"128K context sizes. The component is suitable for integrating intelligent ",
-		"reasoning and content generation into pipelines where long context and accuracy ",
-		"are key."
-	],
+	"description": ["A component that connects to Moonshot AI's Kimi large language models for ", "advanced natural language processing. It enables text generation, long-context ", "reasoning, summarization, and tool use. The Kimi K2 family offers a 256K context ", "window with thinking and non-thinking modes and strong agentic performance, while ", "the classic Moonshot v1 models provide cost-effective options across 8K, 32K, and ", "128K context sizes. The component is suitable for integrating intelligent ", "reasoning and content generation into pipelines where long context and accuracy ", "are key."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node
@@ -86,6 +77,23 @@
 	//		connection's (see "credentials"), not the node's.
 	//
 	"propertyDefinitions": {
+		"llm_kimi.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
+		"llm_kimi.region": {
+			"type": "string",
+			"title": "Region",
+			"description": "Which Moonshot AI API the key belongs to: International (api.moonshot.ai), China mainland (api.moonshot.cn) or Kimi Code (api.kimi.com).",
+			"enum": [
+				["global", "International"],
+				["china", "China (mainland)"],
+				["kimi_code", "Kimi Code"]
+			],
+			"default": "global"
+		},
 		"llm_kimi.customModel": {
 			"param": true,
 			"tool": false,
@@ -219,15 +227,18 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Moonshot AI with: a keyring
-	//		connection of the shared "moonshot" type (core/services.credentials.json),
-	//		which holds the API key and its region (International, api.moonshot.ai,
-	//		or China, api.moonshot.cn). The node's config names none and holds no
-	//		key: each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its key into each request
-	//		it sends to that region.
+	//		The fields of this node's Moonshot AI connection: its API key and
+	//		the region whose API the key belongs to. They are this node's own
+	//		fields, defined above; the API key is written on the shared LLM API
+	//		key definition. The node reads them with
+	//		self.server.credentials('moonshot') when the pipeline starts.
 	//
-	"credentials": { "type": "moonshot" },
+	"credentials": {
+		"type": "moonshot",
+		"label": "Moonshot AI",
+		"description": "The Moonshot AI (Kimi) API, with an API key.",
+		"properties": ["llm_kimi.apikey", "llm_kimi.region"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists
@@ -363,14 +374,7 @@
 				}
 			}
 		},
-		"dropped": [
-			"apikey",
-			"capabilities",
-			"deprecated",
-			"migration",
-			"modelSource",
-			"serverbase"
-		],
+		"dropped": ["apikey", "capabilities", "deprecated", "migration", "modelSource", "serverbase"],
 		//
 		// The node reaches only the Moonshot AI API (its "moonshot" connection).
 		// A pipe saved on a server of its own (a server URL other than the
@@ -385,29 +389,7 @@
 				// Kimi Code's OpenAI-compatible API (api.kimi.com/coding/v1) is Moonshot's own too: its
 				// "kimi_code" region reaches it, so it converts with the warning, never refused. Its host
 				// is Moonshot's at any path, so the bare origin converts too, as each other host's does
-				"notIn": [
-					"https://api.kimi.com",
-					"https://api.kimi.com:443",
-					"http://api.kimi.com",
-					"https://api.kimi.com/coding",
-					"https://api.kimi.com:443/coding",
-					"http://api.kimi.com/coding",
-					"https://api.kimi.com/coding/v1",
-					"https://api.kimi.com:443/coding/v1",
-					"http://api.kimi.com/coding/v1",
-					"https://api.moonshot.ai",
-					"https://api.moonshot.ai/v1",
-					"https://api.moonshot.ai:443",
-					"https://api.moonshot.ai:443/v1",
-					"http://api.moonshot.ai",
-					"http://api.moonshot.ai/v1",
-					"https://api.moonshot.cn",
-					"https://api.moonshot.cn/v1",
-					"https://api.moonshot.cn:443",
-					"https://api.moonshot.cn:443/v1",
-					"http://api.moonshot.cn",
-					"http://api.moonshot.cn/v1"
-				],
+				"notIn": ["https://api.kimi.com", "https://api.kimi.com:443", "http://api.kimi.com", "https://api.kimi.com/coding", "https://api.kimi.com:443/coding", "http://api.kimi.com/coding", "https://api.kimi.com/coding/v1", "https://api.kimi.com:443/coding/v1", "http://api.kimi.com/coding/v1", "https://api.moonshot.ai", "https://api.moonshot.ai/v1", "https://api.moonshot.ai:443", "https://api.moonshot.ai:443/v1", "http://api.moonshot.ai", "http://api.moonshot.ai/v1", "https://api.moonshot.cn", "https://api.moonshot.cn/v1", "https://api.moonshot.cn:443", "https://api.moonshot.cn:443/v1", "http://api.moonshot.cn", "http://api.moonshot.cn/v1"],
 				"message": "this node now reaches only Moonshot AI's API: remove the serverbase to use Moonshot AI's API, or for your own server use the OpenAI-compatible node with an OpenAI-compatible connection"
 			}
 		],

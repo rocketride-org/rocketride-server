@@ -50,12 +50,34 @@ from depends import depends as _depends
 # requirements.txt before importing anything else from this module.
 _depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
+import ipaddress
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from rocketlib import debug
 
 from ..base import ENV_MASK, AccountBase, InventoryUnavailableError, env_changes
+
+# The web server's bind address when none is configured (ai.constants
+# CONST_DEFAULT_WEB_HOST); kept literal so this module imports nothing more
+_DEFAULT_BIND_HOST = 'localhost'
+
+
+def _is_loopback(host: str) -> bool:
+    """
+    Whether a bind address only accepts connections from this machine.
+
+    ``localhost`` and loopback IPs (127.0.0.0/8, ::1) do. Anything else,
+    including an empty host, 0.0.0.0, :: and other hostnames, is treated as
+    reachable from the network.
+    """
+    host = (host or '').strip().strip('[]')
+    if host.lower() == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _env_line(name: str, value: str) -> str:
@@ -143,6 +165,26 @@ def _merged_env(changes: Dict[str, Optional[str]], fold_case: bool) -> Tuple[Dic
 # The ONE developer id (address namespace) of a standalone server: every
 # task address and every published artifact on this install lives under it.
 CONST_DEVELOPER_ID = 'rocketride'
+
+# The ONE org of a standalone server, the synthetic org every sign-in belongs to.
+LOCAL_ORG_ID = 'local'
+
+# The permissions the standalone org's one team grants: all of them.
+_LOCAL_TEAM_PERMISSIONS = ('team.admin', 'task.control', 'task.data', 'task.monitor', 'task.debug', 'task.store')
+
+
+def _local_teams() -> List[Dict[str, Any]]:
+    """
+    The teams of the standalone org, a fresh copy each call: its one team, ``local``.
+
+    The sign-in's session and ``Account.person_teams`` both list these, so the
+    teams a session names and the teams a callerless run may name are one list.
+
+    Returns:
+        ``[{'id', 'name', 'permissions'}]``.
+    """
+    return [{'id': 'local', 'name': 'Development', 'permissions': list(_LOCAL_TEAM_PERMISSIONS)}]
+
 
 # A server with the client's key name and not its own: configured for a key,
 # so it neither starts nor accepts a login until the operator names the key.
@@ -233,7 +275,7 @@ class Account(AccountBase):
             # Single synthetic organisation with org.admin so that
             # resolve_team_permissions expands to the full permission set.
             organization={
-                'id': 'local',
+                'id': LOCAL_ORG_ID,
                 'name': 'Local',
                 # Standalone publishes under the shared platform namespace:
                 # anyone running the OSS server can deploy modified
@@ -245,23 +287,7 @@ class Account(AccountBase):
                 # to this install, so the namespace grant never leaves it.
                 'developerId': CONST_DEVELOPER_ID,
                 'permissions': ['org.admin'],
-                'teams': [
-                    {
-                        'id': 'local',
-                        'name': 'Development',
-                        'permissions': [
-                            'team.admin',
-                            'read',
-                            'write',
-                            'execute',
-                            'task.control',
-                            'task.data',
-                            'task.monitor',
-                            'task.debug',
-                            'task.store',
-                        ],
-                    }
-                ],
+                'teams': _local_teams(),
             },
             # OSS: full manifest entries, free, with the user's real desktop
             # membership (seeded with the whole inventory on the first
@@ -332,7 +358,14 @@ class Account(AccountBase):
 
     async def init_account(self, server) -> None:
         """
-        OSS startup: refuse a server configured with only the client's key name, then seed the built-in apps.
+        OSS startup: refuse a keyless start that is not safe, then seed the built-in apps.
+
+        Without ``RR_APIKEY``, ``authenticate`` accepts any credential as the
+        full-admin local developer. That is only safe when nothing but this
+        machine can connect, so an engine bound to any other address
+        (``--host=0.0.0.0``, as the Docker image does) refuses to start until
+        a key is set. The SaaS account refuses to start without Zitadel in the
+        same way.
 
         Single process, so seeding rides the init sequence directly (SaaS
         runs the shared seeder from its pod-deploy tool instead — many pods
@@ -340,18 +373,30 @@ class Account(AccountBase):
         engine is useful without the app rail.
 
         Args:
-            server: ``WebServer`` instance (unused by OSS).
+            server: ``WebServer`` instance; its ``config['host']`` is the bind address.
 
         Raises:
-            SystemExit: ``ROCKETRIDE_APIKEY`` is set and ``RR_APIKEY`` is not;
-                the server would otherwise accept every credential.
+            SystemExit: ``ROCKETRIDE_APIKEY`` is set and ``RR_APIKEY`` is not,
+                or the bind address is not loopback and ``RR_APIKEY`` is unset;
+                either way the server would accept every credential. Like the
+                other startup refusals in eaas.py, it exits with code 1 and the
+                message, without a traceback.
         """
         # Step 1: a key configured under the client's name is the one start
         # this server refuses; serving would accept everyone
         if not os.environ.get('RR_APIKEY') and os.environ.get('ROCKETRIDE_APIKEY'):
             raise SystemExit(_CLIENT_KEY_ONLY)
 
-        # Step 2: the built-in apps
+        # Step 2: no key is the local developer mode, for loopback only
+        # the same default as WebServer.run; an empty host binds every interface
+        host = (getattr(server, 'config', None) or {}).get('host', _DEFAULT_BIND_HOST)
+        if not os.environ.get('RR_APIKEY') and not _is_loopback(host):
+            raise SystemExit(
+                f'Refusing to listen on {host!r} without RR_APIKEY: without a key the engine '
+                'accepts any credential as an admin. Set RR_APIKEY, or bind to 127.0.0.1.'
+            )
+
+        # Step 3: the built-in apps
         try:
             await self._seed_builtin_apps()
         except Exception as exc:
@@ -436,6 +481,30 @@ class Account(AccountBase):
                 debug(f'[oss] seed failed for {app_id}: {exc}')
         if seeded:
             debug(f'[oss] seeded/updated {seeded} built-in app(s)')
+
+    # =========================================================================
+    # DOORS — a person's teams for a run with no caller
+    # =========================================================================
+
+    async def person_teams(self, org_id: str, user_id: str) -> List[Dict[str, Any]]:
+        """
+        A person's teams in an org, as their session lists them: the standalone org's one team.
+
+        Overrides ``AccountBase.person_teams`` (which raises ``NoAccountCheck``).
+        A standalone server has one person, an org admin of its one org, so a
+        person's run with no caller may name that org's team, the same list
+        a sign-in's session carries (``_local_teams``).
+
+        Args:
+            org_id: The org of the run; only the standalone org has teams.
+            user_id: The person whose run it is (unused: there is one).
+
+        Returns:
+            The standalone org's teams for its own org id, ``[]`` for any other.
+        """
+        if org_id != LOCAL_ORG_ID:
+            return []
+        return _local_teams()
 
     # =========================================================================
     # ACCOUNT MANAGEMENT  (not available in OSS)

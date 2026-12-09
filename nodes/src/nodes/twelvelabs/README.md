@@ -43,10 +43,7 @@ The node has no `apikey` field and holds no key. Its service declares a
 `twelvelabs` credential, so the key is the one held by an **Agent Connections**
 connection of the TwelveLabs type: add one in Settings → Agent Connections with
 your TwelveLabs API key, then choose it for the node (for yourself, your team or
-the workspace). The node's TwelveLabs client, built once when the pipeline
-starts and shared by its instances, reaches TwelveLabs through the egress proxy,
-which writes the connection's key into each request; the client carries only a
-placeholder key. A pipeline started with no connection chosen for the node is
+the workspace). The node fetches its key when the pipeline starts. A pipeline started with no connection chosen for the node is
 refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A
 pipe saved before connections existed still opens: the `apikey` it stored is
 dropped when it is converted.
@@ -55,12 +52,10 @@ dropped when it is converted.
 **Custom endpoint** of the node's TwelveLabs connection. The node builds the
 SDK's base client, which reads no environment, so the variable changes nothing
 the node sends (the SDK's `TwelveLabs` wrapper would have sent the requests to
-that address, around the proxy). With the server's pre-launch check (shipping
+that address). With the server's pre-launch check (shipping
 separately), a pipe holding the node is refused while the variable is set in
 the engine's environment. Each request, the video upload included, keeps the
-SDK's own 600-second timeout. The egress proxy, though, waits at most 300 seconds
-for TwelveLabs to start answering, so for now an analysis or an upload's answer
-that takes longer fails, until the proxy takes a longer wait for TwelveLabs.
+SDK's own 600-second timeout.
 
 ## Notes
 
@@ -93,8 +88,7 @@ message naming the video, its size and the limit: shorten or compress it. The
 node stops writing a stream to its temporary file once it passes 200 MB (it
 only counts the rest), and refuses it when the stream ends.
 TwelveLabs takes larger files only as a multipart upload to presigned URLs on
-another host, which would bypass the node's connection and the egress proxy, so
-the node never uses that path. TwelveLabs' own analysis limits apply as well
+another host, and the node never uses that path. TwelveLabs' own analysis limits apply as well
 (for example a video of 1 second to 1 hour).
 
 The node does not retry. One failed request while it waits for the asset to be
