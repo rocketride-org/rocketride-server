@@ -9,7 +9,7 @@
 	"prefix": "http",
 	"icon": "http.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_http_request",
-	"description": ["Makes HTTP requests to public API endpoints, like curl for agents.", "The agent provides the request (method, URL, headers, body); credentials come per call or from the node config, where ${ROCKETRIDE_*} placeholders resolve on the engine.", "The node blocks non-public network destinations, returns 3xx responses without following them automatically, and enforces URL patterns and enabled HTTP methods."],
+	"description": ["Makes HTTP requests to public API endpoints, like curl for agents.", "The agent provides the request (method, URL, headers, body); credentials come per call, from the node config, or from its HTTP API connection.", "The node blocks non-public network destinations, returns 3xx responses without following them automatically, and enforces URL patterns and enabled HTTP methods."],
 	"tile": ["Tool: ${parameters.http_request.serverName}.http_request"],
 	"lanes": {},
 	//
@@ -108,7 +108,7 @@
 		"http_request.authToken": {
 			"type": "string",
 			"title": "Bearer token",
-			"description": "Sent as \"Authorization: Bearer <token>\". Use a placeholder such as ${ROCKETRIDE_GITHUB_TOKEN} so the secret never leaves the engine.",
+			"description": "Sent as \"Authorization: Bearer <token>\". Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings.",
 			"secret": true,
 			"required": true
 		},
@@ -120,7 +120,7 @@
 		"http_request.authPassword": {
 			"type": "string",
 			"title": "Basic auth password",
-			"description": "A ${ROCKETRIDE_*} placeholder keeps it on the engine. May be empty.",
+			"description": "Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings. May be empty.",
 			"secret": true,
 			"optional": true
 		},
@@ -133,7 +133,7 @@
 		"http_request.authHeaderValue": {
 			"type": "string",
 			"title": "API key value",
-			"description": "Value sent in the API key header. A ${ROCKETRIDE_*} placeholder keeps it on the engine.",
+			"description": "Value sent in the API key header. Written here, or held in an HTTP API connection (Authentication: HTTP API connection) to keep it out of the node's settings.",
 			"secret": true,
 			"required": true
 		},
@@ -244,7 +244,7 @@
 			"name": "authType",
 			"type": "string",
 			"title": "Authentication",
-			"description": "Credential applied to every request this node sends. Set it here with a ${ROCKETRIDE_*} placeholder (resolved on the engine from the org, team, and user environment) instead of passing tokens per call. When set, the URL whitelist must be non-empty and every pattern must pin one exact https host, and per-call auth is rejected. With an HTTP API connection the credential is the connection's (Settings > Agent Connections) and goes only to the connection's https server and port, under its path, checked on every call; the whitelist is optional there and only narrows it, and per-call auth is rejected.",
+			"description": "Credential applied to every request this node sends, instead of passing tokens per call: written in this node's settings, or held in an HTTP API connection. When set in the node's settings, the URL whitelist must be non-empty and every pattern must pin one exact https host, and per-call auth is rejected. With an HTTP API connection the credential is the connection's (Settings > Agent Connections) and goes only to the connection's https server and port, under its path, checked on every call; the whitelist is optional there and only narrows it, and per-call auth is rejected.",
 			"default": "none",
 			"enum": {
 				"none": {
