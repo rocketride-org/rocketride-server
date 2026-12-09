@@ -17,9 +17,9 @@ config. Outputs are cleaned shapes (`updatedRange`, `updatedRows`,
 
 | Field | Notes |
 |-------|-------|
-| `google.authType` | `service` (service account) or `user` (OAuth). |
+| `sheets.authType` (stored as `authType`) | `service` (service account, default), `user` (OAuth), or `connection` (a Google Sheets connection). |
 | `google.serviceKey` / `google.adminEmail` | Service account JSON key; `adminEmail` enables domain-wide delegation (impersonate that user). |
-| `google.oAuthButton` / `google.userToken` | User OAuth: sign in to populate the access token. |
+| `google.userAuth` | User OAuth: "Login with Google" to populate the access token. |
 | `sheets.access` | `readonly` or `write` (default). Resolved by the shared `SHEETS` spec in `core/google_access.py`; scopes are never hand-entered. |
 
 ### Access tiers → scopes
@@ -55,10 +55,32 @@ deletion is a Drive operation and lives in `tool_drive`.
 
 ## Setup
 
-Authenticate with either a Google **service account** (`google.serviceKey` JSON,
-optionally `google.adminEmail` for domain-wide delegation) or **user OAuth**
-(click sign-in to populate `google.userToken`). The Sheets API must be enabled
-on the Google Cloud project backing the credential.
+Authenticate in one of three ways:
+
+- a Google **service account** of the node's own (`google.serviceKey` JSON,
+  optionally `google.adminEmail` for domain-wide delegation);
+- **user OAuth** (click "Login with Google" to populate `google.userAuth`);
+- a **Google Sheets connection** (`authType` `connection`): the node holds no
+  credential, and uses a connection chosen for it in Settings > Agent
+  Connections. The connection holds a service account's JSON key, as Google
+  downloads it; the node fetches it when the pipeline starts and signs in as
+  that service account, which reaches the spreadsheets shared with its email
+  (no domain-wide delegation: the node names no user for it to act as). The
+  signed token request goes only to the key's `token_uri` (Google's endpoint
+  when the key names none), and the token only to the Sheets API.
+
+Which to choose: "Login with Google" signs the node in as the person who
+clicked it, with their own Google account, and suits a pipeline that person
+runs for themselves. A pipeline other people call, or one that runs on a
+schedule with nobody signed in, should use a Google Sheets connection (or a
+service account of the node's own): it acts as a service account, not as
+whoever set the node up.
+
+The service account and user modes keep their own credential and never ask for
+a connection: a stored pipeline in either mode, or with no `authType`, runs as
+before. On every service account path the key's `token_uri` must be `https://`
+(plain `http://` only to this machine), or the node refuses to start. The Sheets
+API must be enabled on the Google Cloud project backing the credential.
 
 ## Limits
 
