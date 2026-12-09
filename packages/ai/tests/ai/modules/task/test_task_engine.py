@@ -4893,3 +4893,72 @@ async def test_the_next_launch_drops_the_last_runs_shares(monkeypatch):
     # The stubbed run started a status loop and wrote a task file: end both
     await t._status_update_task
     await t._launch.cleanup()
+
+
+# ---------------------------------------------------------------------------
+# A stop does not wait for ever
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_stop_returns_on_its_bound_when_the_teardown_never_finishes(monkeypatch):
+    """A stop whose teardown never ends comes back and says so, rather than never returning.
+
+    The tail of ``stop_task`` used to poll ``_status.state`` for a terminal value with no timeout.
+    That value is written part-way through ``_teardown``, so a teardown that stops before it --
+    which is what a stuck close does -- left the poll spinning for good, and with it the whole
+    chain above: ``TaskServer.stop_task``, ``on_terminate``, and a caller's ``terminate()`` that
+    never answered. A run with no launch at all is the simplest shape of the same thing: nothing
+    will ever set the teardown's event here.
+
+    On the old code this hangs, so the case carries its own bound and fails there by timing out.
+    """
+    import ai.modules.task.task_engine as engine_module
+
+    # raising=False so this case still RUNS on the code before the change, which does not import
+    # the constant: there the name is created and ignored, the stop never returns, and the bound
+    # below is what reports it. Patching strictly made the case fail on the attribute instead,
+    # which says nothing about the behaviour it is here to pin.
+    monkeypatch.setattr(engine_module, 'CONST_TEARDOWN_WAIT_TIMEOUT', 0.2, raising=False)
+
+    task = TaskEngine(
+        server=MagicMock(),
+        id='t-1',
+        project_id='p-1',
+        source='s-1',
+        engine_key='enginehash:u-1',
+        address='acme.p-1.s-1',
+        pipeline={},
+    )
+
+    # Nothing launched and no teardown coming: _teardown_done is never set
+    assert not task._teardown_done.is_set()
+
+    await asyncio.wait_for(task.stop_task('user'), timeout=5)
+
+    # It returned WITHOUT pretending the run ended: the state is untouched, so the layer above
+    # still reports the stop as unfinished and the cleanup pass still owns the control
+    assert task._status.state not in (TASK_STATE.COMPLETED.value, TASK_STATE.CANCELLED.value)
+    assert not task._teardown_done.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_returns_as_soon_as_the_teardown_signals():
+    """And it does not sit out its bound when the teardown DID finish: the event is what it waits on.
+
+    This fails on the code before the change as well, and for the reason that is the whole point: the
+    old tail did not look at the teardown's event at all. It polled ``_status.state``, which a run
+    that never reached a terminal state never satisfies, so a finished teardown did not release it.
+    """
+    task = TaskEngine(
+        server=MagicMock(),
+        id='t-2',
+        project_id='p-1',
+        source='s-1',
+        engine_key='enginehash:u-1',
+        address='acme.p-1.s-1',
+        pipeline={},
+    )
+    task._teardown_done.set()
+
+    await asyncio.wait_for(task.stop_task('user'), timeout=5)

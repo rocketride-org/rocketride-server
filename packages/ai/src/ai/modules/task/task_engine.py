@@ -88,6 +88,7 @@ from ai.constants import (
     CONST_MAX_READY_TIME,
     CONST_READY_POLL_INTERVAL,
     CONST_STATUS_UPDATE_CANCEL_TIMEOUT,
+    CONST_TEARDOWN_WAIT_TIMEOUT,
     CONST_STATUS_HISTORY_LIMIT,
     CONST_ANALYTICS_SLOWEST_DOCS,
     CONST_TASK_DATA_PATH,
@@ -6307,9 +6308,36 @@ class TaskEngine(DAPBase):
                     except Exception as e:
                         self.debug_message(f'Error during subprocess termination: {e}')
 
-                # Wait for completion
-                while self._status.state not in [TASK_STATE.COMPLETED.value, TASK_STATE.CANCELLED.value]:
-                    await asyncio.sleep(0.1)
+                # Wait for the teardown's own end, with a bound.
+                #
+                # This polled ``_status.state`` for a terminal value every 0.1 s and had no timeout
+                # at all. The terminal state is written PART-WAY through ``_teardown``, so a teardown
+                # that stops before that point never writes it -- and this loop then spun for good,
+                # taking ``TaskServer.stop_task``, ``on_terminate`` and the caller's ``terminate()``
+                # with it: the request simply never answered, leaving a worker idle and an engine
+                # that would not shut down.
+                #
+                # What is waited on changes with it. ``_teardown_done`` is set in ``_terminated``'s
+                # ``finally``, whatever a teardown step raised, so it is reached on every path and is
+                # later than the terminal state -- which is what a stop actually wants to know. The
+                # bound is the one the layer above already applies to this same teardown
+                # (``TaskServer.stop_task``), so one teardown is not governed by two numbers.
+                #
+                # On the bound this RETURNS rather than raising. Nothing reads this method's return
+                # (its two callers are ``TaskServer._stop_engine_now`` and ``TaskServer.stop_task``),
+                # and the caller above goes on to ``wait_terminated()``, which is bounded in its turn
+                # and already leaves the control marked stopping for the cleanup pass on a timeout --
+                # which is how ``on_terminate`` comes to report the named failure its docstring
+                # promises instead of never coming back. An engine that never launched waits the
+                # bound once here, where it used to spin for ever.
+                teardown_done = self._teardown_done
+                try:
+                    await asyncio.wait_for(teardown_done.wait(), timeout=CONST_TEARDOWN_WAIT_TIMEOUT)
+                except asyncio.TimeoutError:
+                    self.debug_message(
+                        f'Task teardown did not finish within {CONST_TEARDOWN_WAIT_TIMEOUT:g}s of the '
+                        'stop; the run is left to the cleanup pass'
+                    )
 
         except Exception as e:
             self.debug_message(f'Unexpected error during task termination: {e}')
