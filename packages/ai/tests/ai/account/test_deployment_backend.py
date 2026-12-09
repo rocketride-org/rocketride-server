@@ -216,6 +216,37 @@ class TestPublish:
         assert str(refused.value) == FORMAT_MARKER_MISSING
         assert await backend.versions('org-1', 'acme.proj-1') == []
 
+    @pytest.mark.asyncio
+    async def test_a_component_with_no_config_is_published_as_a_start_takes_it(self, backend):
+        """A start gives a component with no config an empty one, so publish takes it too, and stores it as sent."""
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            'components': [{'id': 'chat_1', 'provider': 'chat'}],
+        }
+
+        entry = await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        artifact = await backend.artifact('org-1', 'acme.proj-1', entry['version'])
+        assert artifact['components'] == [{'id': 'chat_1', 'provider': 'chat'}]
+
+    @pytest.mark.asyncio
+    async def test_a_config_its_node_refuses_is_refused_at_publish_by_the_check_a_start_makes(self, backend):
+        """Publish runs the start's component check on real nodes: a setting the node does not declare is refused."""
+        pipe = {
+            'schema': 2,
+            'project_id': 'proj-1',
+            'name': 'n',
+            'components': [{'id': 'chat_1', 'provider': 'chat', 'config': {'notASetting': 1}}],
+        }
+
+        with pytest.raises(ValueError) as refused:
+            await backend.publish('org-1', 'acme.proj-1', pipe, ACTOR)
+
+        assert str(refused.value).startswith('chat: ') and 'unknown config key "notASetting"' in str(refused.value)
+        assert await backend.versions('org-1', 'acme.proj-1') == []
+
 
 # ============================================================================
 # Publishes — audience pointers (user | team | public)

@@ -48,9 +48,10 @@ def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]
 
     Args:
         components: The pipeline's ``components`` list, or ``[component]`` for the single-component form.
-        structural: Also name a component that is not an object, names no provider or no node serves, or has
-            no config object, in the engine's own words. Validate leaves these to the engine, which names them
-            on the same errors list; publish runs no engine, so it asks for them.
+        structural: Also name a component that is not an object, names no provider or names one no node
+            serves, in the engine's own words. Validate leaves these to the engine, which names them on the same
+            errors list; publish runs no engine, so it asks for them. A component with no config is read as an
+            empty one in both forms, as a start reads it: its task file writes every component an empty config.
 
     Returns:
         The entries: an id that is not one dot-free segment (the start's words), the structural problems when
@@ -88,11 +89,9 @@ def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]
                     }
                 )
             continue
+        # No config is an empty one, as a start reads it (the task file writes every component one)
         config = component.get('config')
         if config is None:
-            if structural:
-                problems.append({'id': component_id, 'message': f"Component {component_id} missing 'config' object"})
-                continue
             config = {}
         if not isinstance(config, dict):
             problems.append({'id': component_id or provider, 'message': f'{provider}: config must be an object'})

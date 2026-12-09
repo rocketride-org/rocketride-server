@@ -57,7 +57,6 @@ def _engine_errors(component):
         pytest.param({'id': 'node_1', 'provider': 'remote', 'config': {}}, id='a removed provider'),
         pytest.param({'id': 'node_1', 'provider': 'no_such_node', 'config': {}}, id='an unknown provider'),
         pytest.param('not a component', id='a component that is not an object'),
-        pytest.param({'id': 'node_1', 'provider': 'webhook'}, id='no config object'),
     ],
 )
 def test_publish_refuses_a_structural_problem_in_the_engines_own_words(component):
@@ -71,6 +70,19 @@ def test_publish_refuses_a_structural_problem_in_the_engines_own_words(component
     assert len(published) == 1
     assert any(published[0] in message for message in _engine_errors(component)), (published, _engine_errors(component))
     # Validate leaves it to the engine, so it is never named twice there
+    assert component_problems([component], structural=False) == []
+
+
+def test_a_component_with_no_config_is_read_as_an_empty_one_as_a_start_reads_it():
+    """
+    A start writes every component an empty config when it has none, so neither check refuses a missing one.
+
+    The engine itself refuses a component without a config object, but a start never hands it one: the task file
+    gives each component ``{}``. Publish refusing it would refuse a pipeline every start accepts.
+    """
+    component = {'id': 'node_1', 'provider': 'webhook'}
+
+    assert component_problems([component], structural=True) == []
     assert component_problems([component], structural=False) == []
 
 
