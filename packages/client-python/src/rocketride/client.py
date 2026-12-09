@@ -465,16 +465,22 @@ class RocketRideClient(
     # TASK METHODS
     # =========================================================================
 
-    async def get_task_token(self, project_id: str, source: str, *, team_id: str = '') -> 'str | None':
+    async def get_task_token(self, project_id: str, source: str, *, team_id: str = '') -> str:
         """
-        Resolve a running task's token from its project ID and source component.
+        Resolve a running task's control id from its project ID and source component.
 
-        The token is required for operations like terminate, restart, and
-        get_task_pipeline. Returns None if no task is currently running for
-        the given project/source pair.
+        The control id is what terminate, restart, send and the status verbs
+        take. Use it to find a control another session started (the id a
+        ``use()`` or ``submit()`` returned stays valid across a restart).
 
         The scope IS the kind: pass ``team_id`` to resolve the team's
         DEPLOYED run; omit it to resolve your own dev run.
+
+        RAISES when there is no such run, and when there is one the caller may
+        not see: the server resolves the run and checks ``task.monitor``
+        through one path, so a missing run and a refused one both come back as
+        an error rather than as a value. There is no "not found" return to
+        read -- a successful answer always carries the control id.
 
         Args:
             project_id: The project identifier.
@@ -482,13 +488,18 @@ class RocketRideClient(
             team_id: Address the team's deploy run; empty for your own dev run.
 
         Returns:
-            Task token string, or None if no matching task is running.
+            The control id.
+
+        Raises:
+            Exception: No such run, or one this caller may not monitor.
         """
         args = {'projectId': project_id, 'source': source}
         if team_id:
             args['teamId'] = team_id
         body = await self.call('rrext_get_token', **args)
-        return body.get('token')
+        # A successful answer always carries it: the server returns the control id in the token
+        # slot, and a run it cannot resolve raises instead of answering without one.
+        return body['token']
 
     async def get_task_pipeline(self, token: str) -> 'dict | None':
         """
@@ -499,13 +510,19 @@ class RocketRideClient(
         are included in the response.
 
         Args:
-            token: Task token returned by :meth:`get_task_token`.
+            token: The control id returned by :meth:`get_task_token`.
 
         A run of another organization's published pipeline is refused: only
         the publisher's organization reads a published pipeline's source.
 
+        RAISES when there is no such task, and when there is one the caller may
+        not see: the server resolves the control and checks ``task.monitor``
+        through one path, so a missing task and a refused one both come back as
+        an error.
+
         Returns:
-            The unresolved pipeline dict, or None if the task is not found.
+            The unresolved pipeline dict, or None when the control carries no
+            pipeline -- which is a control's state, not a lookup failure.
         """
         body = await self.call('rrext_get_pipeline', token=token)
         return body.get('pipeline')

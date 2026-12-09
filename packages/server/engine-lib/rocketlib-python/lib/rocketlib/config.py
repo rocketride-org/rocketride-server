@@ -269,10 +269,16 @@ def _index_schema(schema: Dict[str, Any]) -> _Schema:
     """Flatten a resolved schema into leaves, selectors and the prefixes that lead to them."""
     indexed = _Schema()
     _walk(schema.get('properties'), '', indexed)
-    for path in indexed.leaves:
-        parts = path.split('.')
-        for depth in range(1, len(parts)):
-            indexed.prefixes.add('.'.join(parts[:depth]))
+    # Each ancestor of a leaf, split the way the stored tree is (:func:`_segments`): a declared name holding a dot
+    # ("gpt-5.2") is one key, so the text before its dot is no prefix. Each level also knows every key it holds,
+    # the levels a leaf's path implies included, so the stored walk can refuse a key its level does not hold even
+    # where the dot-joined path happens to spell a declared one ("gpt-5" > "2" beside a branch "gpt-5.2")
+    for path in list(indexed.leaves):
+        parts = _segments(path, indexed)
+        for depth in range(1, len(parts) + 1):
+            indexed.children.setdefault('.'.join(parts[: depth - 1]), set()).add(parts[depth - 1])
+            if depth < len(parts):
+                indexed.prefixes.add('.'.join(parts[:depth]))
     return indexed
 
 
@@ -1027,6 +1033,15 @@ def _flatten_conn_config(
             # That walk is gone; the rule stays, because the resolver below is
             # addressed by path in exactly the same way.
             problems.append(f'config key "{path}" must be written nested, not as one dotted key')
+            continue
+        if (
+            prefix
+            and key not in indexed.children.get(prefix.rstrip('.'), ())
+            and (path in indexed.leaves or path in indexed.prefixes)
+        ):
+            # The dot-joined path spells a declared one, but this level holds no such key: the tree is split at a
+            # dot inside a declared name ("gpt-5" > "2" for the branch "gpt-5.2"), which no reader by key finds
+            problems.append(f'unknown config key "{path}"')
             continue
         if path in indexed.leaves:
             out[path] = value

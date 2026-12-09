@@ -2379,22 +2379,31 @@ export class RocketRideClient extends DAPClient {
 	 * The control id is what terminate, restart, send and the status verbs
 	 * take. Use it to find a control another session started (the id a
 	 * `use()` or `submit()` returned stays valid across a restart).
-	 * Returns undefined if no task is currently running for the given project/source.
 	 *
 	 * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;
 	 * omit it to resolve your own dev run.
 	 *
+	 * THROWS when there is no such run, and when there is one the caller may
+	 * not see: the server resolves the run and checks `task.monitor` through
+	 * one path, so a missing run and a refused one both come back as an error
+	 * rather than as a value. There is no "not found" return to read -- a
+	 * successful answer always carries the control id.
+	 *
 	 * @param options.projectId - The project identifier.
 	 * @param options.source - The source component identifier.
 	 * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+	 * @returns The control id.
+	 * @throws CommandException - No such run, or one this caller may not monitor.
 	 */
-	async getTaskToken(options: { projectId: string; source: string; teamId?: string }): Promise<string | undefined> {
+	async getTaskToken(options: { projectId: string; source: string; teamId?: string }): Promise<string> {
 		const body = await this.call('rrext_get_token', {
 			projectId: options.projectId,
 			source: options.source,
 			...(options.teamId ? { teamId: options.teamId } : {}),
 		});
-		return body?.token as string | undefined;
+		// A successful answer always carries it: the server's handler returns the control id in the
+		// token slot, and a run it cannot resolve raises instead of answering without one.
+		return body.token as string;
 	}
 
 	/**
@@ -2407,7 +2416,12 @@ export class RocketRideClient extends DAPClient {
 	 * A run of another organization's published pipeline is refused: only the
 	 * publisher's organization reads a published pipeline's source.
 	 *
-	 * @returns The unresolved pipeline dict, or undefined if the task is not found.
+	 * THROWS when there is no such task, and when there is one the caller may not
+	 * see: the server resolves the control and checks `task.monitor` through one
+	 * path, so a missing task and a refused one both come back as an error.
+	 *
+	 * @returns The unresolved pipeline dict, or undefined when the control carries
+	 * no pipeline -- which is a control's state, not a lookup failure.
 	 */
 	async getTaskPipeline(token: string): Promise<Record<string, unknown> | undefined> {
 		const body = await this.call('rrext_get_pipeline', undefined, { token });
