@@ -5,9 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] — since 2026-11-24
+## [Unreleased] — since 2026-12-09
 
-## [3.7.0] - 2026-11-24
+## [3.7.0] - 2026-12-09
 
 ### Added
 - **builder**: `--cmake-config=Sanitize` (Linux only) builds the engine, its C++ test programs and the C++ nodes with ASan and UBSan in one build (#3338)
@@ -51,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **ai**: a run's cloud databases are authorized with the credential of the connection that started it, or of the one that restarted it: `TaskServer.start_task` and `restart_task` pass `AccountInfo.auth` down as a call argument to `AccountBase.authorize_db_target(identity, target, *, credential=None)`, so an account implementation can limit what a restricted key may reach. The credential is not stored on the task, written to the task file, logged, or added to the identity, and the default account ignores it. An account implementation without the keyword is still called as before, with a warning. Reusing a running task (`useExisting`) now authorizes the requesting connection's credential for the databases the run holds, waiting for a run that is still starting to report them, and is refused if any is denied, so on that path a restricted key cannot attach to a wider run of the same owner
 
 ### Fixed
+- **web**: every HTTP request and WebSocket upgrade answered 500 once opentelemetry-api 1.46 met fastapi 0.165.1 (fastapi's telemetry middleware calls `get_logger` with arguments 1.46 no longer takes); opentelemetry-api is now kept below 1.46 (stage #3732)
+- **shell**: pricing plan features wrap instead of being clipped, also on older Safari, and the homepage preloads its responsive hero image, the main mobile speed fix (#2951, #3468, #3448, stage #3617)
 - **shell**: billing links (Stripe portal and checkout) open on the cloud shell: `host.openExternal` is registered there (#3460, stage #3466)
 - **shell**: Profile shows a "Verify email" link next to an unverified email that opens Zitadel's verify page, so an email and password user can verify and their pending invites activate at the next sign-in (#3529, stage #3528)
 - **server**: factory lookups (monitors, endpoints, filters, tasks) called each object's constructor through a function pointer of another type (a derived interface's constructor called as the root interface's), which UBSan reports as `function-type-mismatch` in every engine process. Every interface that shares a factory registry now names its root (`FactoryRoot`), and stored constructors and lookups both use the root's type (#3369)
