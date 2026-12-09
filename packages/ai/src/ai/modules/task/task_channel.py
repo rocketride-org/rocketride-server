@@ -21,7 +21,7 @@ import os
 import time
 import uuid
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Dict, Optional, Set, Tuple, Union
 
 from rocketlib import debug
@@ -54,14 +54,21 @@ class ChannelRefused(Exception):
 class ChannelReply:
     """What a handler returns.
 
+    Its repr names the body's members and never their values: a reply may carry a credential (``credential.get``).
+
     Attributes:
         body: The response body.
         data: Binary payload — bytes, a file path, or an async iterator of
             bytes; ``None`` for none.
     """
 
-    body: Optional[Dict[str, Any]] = None
-    data: Source = None
+    body: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    data: Source = field(default=None, repr=False)
+
+    def __repr__(self) -> str:
+        """The body's member names and the payload's kind, never a value."""
+        members = sorted(self.body) if isinstance(self.body, dict) else None
+        return f'ChannelReply(body_members={members!r}, data={type(self.data).__name__})'
 
 
 Handler = Callable[['TaskEngine', Dict[str, Any], Optional[bytes]], Awaitable[ChannelReply]]

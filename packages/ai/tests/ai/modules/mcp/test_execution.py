@@ -17,7 +17,7 @@ from .conftest import FAKE_ADDRESS
 
 # Minimal inline pipeline used everywhere a definition is required — the
 # tools are inline-only (no server-side filepath reads by design).
-PIPE = {'source': 'a', 'components': []}
+PIPE = {'schema': 2, 'source': 'a', 'components': []}
 MCP_ORIGIN = 'http://mcp.test:5565'
 
 
@@ -92,7 +92,7 @@ async def test_run_pipeline_with_inline_pipeline_registers_inline_ref(fake_engin
     registry = ToolRegistry()
     execution.register(registry)
     tasks = TaskRegistry()
-    pipeline = {'source': 'x', 'components': []}
+    pipeline = {'schema': 2, 'source': 'x', 'components': []}
 
     result = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': pipeline})
 
@@ -578,7 +578,7 @@ async def test_run_pipeline_initial_send_timeout_keeps_token_registered(fake_eng
     monkeypatch.setattr(execution, 'DEFAULT_TIMEOUT_SECONDS', 0.01)
 
     result = await registry.handler('run_pipeline')(
-        fake_engine, tasks, {'pipeline': {'components': []}, 'inputs': 'hello'}
+        fake_engine, tasks, {'pipeline': {'schema': 2, 'components': []}, 'inputs': 'hello'}
     )
 
     assert result['ok'] is False
@@ -602,7 +602,7 @@ async def test_run_pipeline_use_timeout_registers_no_token(fake_engine, monkeypa
     monkeypatch.setattr(fake_engine, 'use', _hang)
     monkeypatch.setattr(execution, 'DEFAULT_TIMEOUT_SECONDS', 0.01)
 
-    result = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': {'components': []}})
+    result = await registry.handler('run_pipeline')(fake_engine, tasks, {'pipeline': {'schema': 2, 'components': []}})
 
     assert result['ok'] is False
     assert result['error_type'] == 'Timeout'

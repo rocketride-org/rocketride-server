@@ -138,7 +138,7 @@ export default function Footer(): React.ReactNode {
 			<div className="rr-footer__inner">
 				<div className="rr-footer__brand">
 					<Link className="rr-footer__logo" to="/">
-						<ThemedImage alt={siteConfig.title} height={26} sources={{ light: logoLight, dark: logoDark }} />
+						<ThemedImage alt={siteConfig.title} width={156} height={26} sources={{ light: logoLight, dark: logoDark }} />
 					</Link>
 					<p className="rr-footer__tagline">{siteConfig.tagline}</p>
 					<div className="rr-footer__socials">

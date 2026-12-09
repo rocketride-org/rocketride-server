@@ -33,7 +33,7 @@ from rocketlib.config import ConfigError, resolveConfig
 
 from test.framework.discovery import _parse_service_json
 from test.framework.pipeline import SchemaPaths
-from test._egress import egress_credential
+
 
 _NODES = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
 while str(_NODES) in sys.path:
@@ -153,8 +153,8 @@ def _sent(monkeypatch, conn_config: dict) -> tuple:
     schema = rocketlib.getServiceSchema('llm_openai')
     assert schema is not None, 'llm_openai is not registered with the engine'
     view = resolveConfig(schema, conn_config)
-    credential = egress_credential('http://127.0.0.1:7480/h/openai/v1')
-    chat = openai_client.Chat('llm_openai', view.restricted(refuse_params=True), {}, credential)
+
+    chat = openai_client.Chat('llm_openai', view.restricted(refuse_params=True), {}, 'sk-test-connection-key')
     with chat.calling(chat.resolve_call(view)):
         kwargs = chat.call_kwargs()
     return kwargs['model'], kwargs.get('max_tokens') or kwargs.get('max_completion_tokens')

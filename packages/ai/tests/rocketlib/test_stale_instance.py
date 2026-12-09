@@ -123,10 +123,15 @@ loader.endLoad()
         'stale-write',
         'stale-method',
         'stale-next',
-        'stale-set',
         'stale-parent',
     ):
         assert _case(lines, name) == 'refused RuntimeError', name
+
+    # The caller is read-only on the instance API: there is no setter on a live
+    # handle either, so the write is refused by the API's shape before the
+    # handle's staleness is even asked about. AttributeError is what pybind
+    # raises for a member with no setter, and so what node code catches
+    assert _case(lines, 'stale-set') == 'refused AttributeError'
 
     # Nothing of the kept instance reached any tree: the SSEs are the call's own and the logger's, both the first
     # caller's; no trace line carries the kept instance's note
@@ -174,6 +179,7 @@ print(f'REPR {stale!r}', flush=True)
 
 CHAIN = {
     'pipeline': {
+        'schema': 2,
         'source': 'prompt_1',
         'components': [
             {'id': 'prompt_1', 'provider': 'prompt', 'config': {}},

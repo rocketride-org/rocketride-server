@@ -86,6 +86,17 @@ def _turn_output(answer: Answer) -> str:
     return '\n'.join(parts)
 
 
+def _violation_line(violation: dict, checked: int) -> str:
+    """Describe one violation for the engine log: its rule, severity, the size checked and any counts.
+
+    The check's ``details`` is not used: the log is read by people who may not see
+    the caller's text, so the line says which rule fired and how much was checked,
+    never what the text said.
+    """
+    counts = ''.join(f', {name} {count}' for name, count in (violation.get('counts') or {}).items())
+    return f'{violation["rule"]} ({violation["severity"]}), checked {checked:,} chars{counts}'
+
+
 class IInstance(IInstanceBase):
     """Check questions and answers against this call's policy; the control holds nothing (no IGlobal)."""
 
@@ -148,13 +159,13 @@ class IInstance(IInstanceBase):
 
         if result['action'] == 'block':
             for violation in result['violations']:
-                warning(f'Guardrails input blocked: {violation["rule"]} \u2014 {violation["details"]}')
+                warning(f'Guardrails input blocked: {_violation_line(violation, len(full_text))}')
             self.preventDefault()
             return
 
         if result['action'] == 'warn':
             for violation in result['violations']:
-                warning(f'Guardrails input warning: {violation["rule"]} \u2014 {violation["details"]}')
+                warning(f'Guardrails input warning: {_violation_line(violation, len(full_text))}')
 
         # Forward the question downstream
         self._forward_question(question)
@@ -188,27 +199,29 @@ class IInstance(IInstanceBase):
             self._forward_answer(answer)
             return
 
+        # Each result keeps the size of the text it checked, which is what its log lines report
         results = []
         text = answer.getText() if answer else ''
         if text.strip():
-            results.append(engine.evaluate(text, mode='output', context={'source_documents': self.source_documents}))
+            context = {'source_documents': self.source_documents}
+            results.append((len(text), engine.evaluate(text, mode='output', context=context)))
         calls = _turn_output(answer)
         if calls:
-            results.append(engine.evaluate(calls, mode='tool_call'))
+            results.append((len(calls), engine.evaluate(calls, mode='tool_call')))
 
         # With nothing to check, both are empty and the answer goes on as-is
-        violations = [violation for result in results for violation in result['violations']]
-        actions = {result['action'] for result in results}
+        violations = [(checked, violation) for checked, result in results for violation in result['violations']]
+        actions = {result['action'] for _, result in results}
 
         if 'block' in actions:
-            for violation in violations:
-                warning(f'Guardrails output blocked: {violation["rule"]} \u2014 {violation["details"]}')
+            for checked, violation in violations:
+                warning(f'Guardrails output blocked: {_violation_line(violation, checked)}')
             self.preventDefault()
             return
 
         if 'warn' in actions:
-            for violation in violations:
-                warning(f'Guardrails output warning: {violation["rule"]} \u2014 {violation["details"]}')
+            for checked, violation in violations:
+                warning(f'Guardrails output warning: {_violation_line(violation, checked)}')
 
         # Forward the answer downstream
         self._forward_answer(answer)
