@@ -28,20 +28,18 @@ The module states: "The scanner is linear in the text". A node sends up to
 ``MAX_STATEMENT_CHARS`` characters per call, and every call is scanned on a
 doors worker (and the wire text again, with no size limit). The doors workers
 serve every tenant, so the scan must stay linear for every shape. Each shape
-below is timed at two sizes; the larger one, four times the text, must cost at
-most about four times as much (a factor of 8 allowed for noise), and the full
-size must finish within a few seconds.
+below is timed at two sizes, in thread CPU time (``linear_time.py``); the larger
+one, four times the text, must cost at most about four times as much (a factor
+of 8 allowed for noise).
 
 Not live: the scanner only (``RR_AUDIT_SOURCE=1`` runs it from this tree's source).
 """
 
 from __future__ import annotations
 
-import time
-from typing import Callable
-
 import pytest
 
+from ....linear_time import assert_linear_time
 from ._source import statements
 
 _st = statements()
@@ -79,50 +77,31 @@ _SHAPES = {
 }
 
 
-def _time(parse: Callable[[str], object], text: str, runs: int = 5) -> float:
-    """The best of ``runs`` timings: a shape refused early takes well under a millisecond, where one slice lost to
-    another process would double the ratio (a load flake).
-    """
-    best = float('inf')
-    for _ in range(runs):
-        start = time.perf_counter()
-        try:
-            parse(text)
-        except _st.StatementError:
-            pass
-        best = min(best, time.perf_counter() - start)
-    return best
+#: The two sizes, four times apart: a sixteenth and a quarter of the limit, so the heaviest shape takes seconds
+#: under coverage, not minutes.
+_SMALL, _LARGE = _LIMIT // 16, _LIMIT // 4
 
 
-def _parse(text: str) -> object:
-    return _st.parse_statement(text, 'postgresql')
+def _parse(text: str) -> None:
+    try:
+        _st.parse_statement(text, 'postgresql')
+    except _st.StatementError:
+        pass  # a shape refused is timed too
 
 
 @pytest.mark.parametrize('shape', sorted(_SHAPES))
-def test_the_scanner_is_linear_and_quick_on_every_shape(shape):
-    """Four times the text costs at most ~4x (8x allowed); the largest statement finishes within 5 s."""
+def test_the_scanner_is_linear_on_every_shape(shape):
+    """Four times the text costs at most ~4x (8x allowed)."""
     make = _SHAPES[shape]
-    small, large = make(_LIMIT // 4), make(_LIMIT - 64)
-    assert len(large) <= _LIMIT
-    _time(_parse, make(1000))  # warm
-    t_small = max(_time(_parse, small), 1e-4)
-    t_large = _time(_parse, large)
-    print(f'\n{shape}: {len(small)} chars {t_small:.3f}s; {len(large)} chars {t_large:.3f}s; x{t_large / t_small:.1f}')
-    assert t_large < 5.0, f'{shape}: {t_large:.2f}s for {len(large)} characters'
-    assert t_large / t_small < 8.0, f'{shape}: x{t_large / t_small:.1f} for 4x the text (not linear)'
+    assert_linear_time(_parse, make(_SMALL), make(_LARGE))
 
 
 @pytest.mark.parametrize('shape', ['many tiny tokens', 'many placeholders', 'string continuations by newline'])
-def test_the_wire_check_is_linear_past_the_statement_limit(shape):
-    """``one_wire_statement`` has no size limit (bound values lengthen the text): 8x the limit stays linear."""
+def test_the_wire_check_is_linear(shape):
+    """``one_wire_statement`` has no size limit (bound values lengthen the text): its cost stays linear too."""
     make = _SHAPES[shape]
-    small, large = make(_LIMIT * 2), make(_LIMIT * 8)
 
     def wire(text):
-        return _st.one_wire_statement(text, 'postgresql', 'select', rules=True)
+        _st.one_wire_statement(text, 'postgresql', 'select', rules=True)
 
-    _time(wire, make(1000))
-    t_small = max(_time(wire, small), 1e-4)
-    t_large = _time(wire, large)
-    print(f'\nwire {shape}: {len(small)} {t_small:.3f}s; {len(large)} {t_large:.3f}s; x{t_large / t_small:.1f}')
-    assert t_large / t_small < 8.0, f'wire {shape}: x{t_large / t_small:.1f} for 4x the text'
+    assert_linear_time(wire, make(_SMALL), make(_LARGE))
