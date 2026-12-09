@@ -7,9 +7,10 @@
 xTrace Memory node - global (per-pipe) state.
 
 Holds the control's HTTP client on the node's xTrace connection, and the
-memory scope every call uses: the user id and the shared group ids are the
-node's settings, read here; a call does not set them. The ingest/recall
-options are each call's settings (``IInstance._call_options``).
+shared part of the memory scope: the group ids and the agent and app ids are
+the node's settings, read here; a call does not set them. Whose memory a call
+stores and recalls is the call's caller, never a setting, and the ingest and
+recall options are each call's settings (both in ``IInstance._call_options``).
 
 The node fetches its key, org id and endpoint when the pipeline starts.
 """
@@ -39,11 +40,9 @@ def split_group_ids(raw: object) -> List[str]:
 
 
 class IGlobal(IGlobalBase):
-    """Global state for xtrace_memory: the connection's HTTP client and the memory scope every call uses."""
+    """Global state for xtrace_memory: the connection's HTTP client and the node's shared memory scope."""
 
     client: Optional[httpx.Client] = None
-    #: Whose memory every call stores and recalls: the node's setting ('' when none is configured)
-    user_id: str = ''
     #: The shared groups every call stores into and recalls from: the node's setting
     group_ids: tuple = ()
     #: The agent scope stamped on what is stored and narrowing every recall: the node's setting
@@ -53,7 +52,7 @@ class IGlobal(IGlobalBase):
 
     def beginGlobal(self) -> None:
         """
-        Read the memory scope, fetch the node's xTrace connection and build the HTTP client from its fields.
+        Read the node's memory scope, fetch its xTrace connection and build the HTTP client from its fields.
 
         Raises:
             ConfigError: The stored config does not fit the schema (an ingest
@@ -67,9 +66,8 @@ class IGlobal(IGlobalBase):
         # node at start, as it did before the connection
         config = self.config
 
-        # The memory scope is the node's setting, not a param: a call does not set it.
-        # An absent or None value is no scope on that axis
-        self.user_id = str(config.get('user_id') or '').strip()
+        # The groups and the agent and app ids are the node's setting, not a param: a call does not set them.
+        # The user is not among them: it is each call's caller. An absent or None value is no scope on that axis
         self.group_ids = tuple(split_group_ids(config.get('group_ids')))
         self.agent_id = str(config.get('agent_id') or '').strip()
         self.app_id = str(config.get('app_id') or '').strip()

@@ -88,6 +88,22 @@ TLS_FILE_REFUSED = {
     )
     for name in ('tlsCertificateKeyFile', 'tlsCAFile', 'tlsCRLFile')
 }
+# The TLS options that turn the check of the server's certificate, or of its name, off (pymongo/common.py:
+# tlsInsecure implies the other two). With either check off, anyone on the path may pose as the cluster and take the
+# password the string signs in with, so each is refused, as the options that read the engine's disk are. A value of
+# false keeps the check and passes; any other value, pymongo's spellings of true included, is refused.
+TLS_CHECK_OFF_REFUSED = {
+    name.lower(): (
+        f"MongoDB Atlas: the connection string's {name} turns off the check of the cluster's certificate, so anyone "
+        'on the path could pose as the cluster and take its password: remove it'
+    )
+    for name in ('tlsInsecure', 'tlsAllowInvalidCertificates', 'tlsAllowInvalidHostnames')
+}
+# tls=false (or its older name ssl=false) turns TLS off whole: the password would cross the network unencrypted
+TLS_OFF_REFUSED = (
+    "MongoDB Atlas: the connection string's tls option is false, so its password would cross the network "
+    'unencrypted: remove it'
+)
 SECOND_QUESTION_MARK_REFUSED = (
     "MongoDB Atlas: the connection string's options hold a second '?', which pymongo's parsers have not all "
     'read the same way: write it as %3F'
@@ -138,10 +154,13 @@ def auth_refusal(uri: str) -> Optional[str]:
     password in the string (pymongo would fetch the engine's AWS
     credentials); and an ``authMechanismProperties`` naming ENVIRONMENT or a
     token file; a TLS option pymongo reads from the engine's disk
-    (``tlsCertificateKeyFile``, ``tlsCAFile``, ``tlsCRLFile``); and an option
-    part holding a second ``?``, which a parser that splits elsewhere could
-    read as hiding an option from this check. SCRAM and no authentication
-    pass. ``tlsInsecure`` is not judged here.
+    (``tlsCertificateKeyFile``, ``tlsCAFile``, ``tlsCRLFile``); a TLS option
+    that turns the check of the cluster's certificate or name off
+    (``tlsInsecure``, ``tlsAllowInvalidCertificates``,
+    ``tlsAllowInvalidHostnames``, any value but false); ``tls`` (or ``ssl``)
+    set to false; and an option part holding a second ``?``, which a parser
+    that splits elsewhere could read as hiding an option from this check.
+    SCRAM and no authentication pass.
 
     Args:
         uri: The node's connection string, stripped.
@@ -154,6 +173,10 @@ def auth_refusal(uri: str) -> Optional[str]:
     for name, value in _uri_options(uri):
         if name in TLS_FILE_REFUSED:
             return TLS_FILE_REFUSED[name]
+        if name in TLS_CHECK_OFF_REFUSED and unquote_plus(value).strip().lower() != 'false':
+            return TLS_CHECK_OFF_REFUSED[name]
+        if name in ('tls', 'ssl') and unquote_plus(value).strip().lower() == 'false':
+            return TLS_OFF_REFUSED
         if name == 'authmechanism':
             mechanism = unquote_plus(value).strip().upper()
             if mechanism not in SIGN_IN_MECHANISMS:

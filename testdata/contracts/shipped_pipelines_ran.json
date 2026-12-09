@@ -2036,11 +2036,11 @@
 				"search_limit": 10,
 				"search_mode": "compose",
 				"type": "tool_xtrace_memory",
-				"user_id": "demo-user",
 				"wait": true
 			},
 			"notASettingNow": [
-				"show_advanced"
+				"show_advanced",
+				"user_id"
 			]
 		},
 		{

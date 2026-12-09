@@ -15,9 +15,11 @@ Exposes two agent tools backed by the xTrace Memory Manager HTTP API:
              'compose' mode the server returns a ready-to-inject markdown
              ``context`` block; in 'retrieve' mode it returns ranked rows.
 
-Unlike the run-scoped ``memory_internal`` node, this store is persistent and
-shared: every agent/run pointing at the same org (and groups) reads and writes
-the same memory. The store is therefore never cleared on open.
+Unlike the run-scoped ``memory_internal`` node, this store is persistent:
+each person's memory is stored and recalled under their own user id, the
+call's caller set by the server, and every agent/run pointing at the same org
+and groups shares the groups' memory. The store is therefore never cleared on
+open.
 
 Every request goes through the control's client (``IGlobal.client``), which
 carries the connection's key and org id.
@@ -55,22 +57,27 @@ KEY_REFUSED = f'{NODE_TITLE}: xTrace refused the key: {CONNECTION_FIX}'
 # Every request's headers; the key and org id are the client's.
 _HEADERS: Dict[str, str] = {'accept': 'application/json', 'content-type': 'application/json'}
 
-#: The memory scope is the node's setting: a tool call that names either is refused
+#: The memory scope is the caller's and the node's, never a tool argument: a tool call that names either is refused
 _SCOPE_ARGS = ('user_id', 'group_ids')
 
 #: The answer to a tool call that names the scope
 _SCOPE_REFUSED = (
-    'user_id and group_ids are set on the node, not by a call: leave them out; '
-    'the node stores and recalls in its configured scope'
+    'user_id and group_ids are not set by a call: leave them out; '
+    'the user is the caller of this call and the group ids are set on the node'
+)
+
+#: The answer to a remember on a call with no caller: memory is stored only under the caller's user id
+_NO_USER = 'a user id is required to store memory: this call has no caller (a run started by no person)'
+
+#: The answer to a recall with neither a caller's user id nor the node's group ids
+_NO_RECALL_SCOPE = (
+    'recall needs a scope: this call has no caller (a run started by no person) and the node sets no Group ids; '
+    'an Agent id or App id narrows a scope and is not one by itself'
 )
 
 
-#: The answer to a recall on a node with neither a user id nor group ids
-_NO_RECALL_SCOPE = "set the node's User id or Group ids; an Agent id or App id narrows a scope and is not one by itself"
-
-
 def _names_the_scope(args: Dict[str, Any]) -> bool:
-    """Whether a tool call's arguments name the memory scope, which only the node's settings set."""
+    """Whether a tool call's arguments name the memory scope, which only the caller and the node's settings set."""
     return any(key in args for key in _SCOPE_ARGS)
 
 
@@ -87,9 +94,11 @@ class IInstance(IInstanceBase):
         """
         This call's memory scope and its ingest and recall options.
 
-        The memory scope (user id, group ids, agent and app ids) is the node's setting
-        (``IGlobal``); the ingest and recall options (wait, ingest timeout, artifact
-        extraction, search mode and limit) are the call's settings.
+        The user id is the call's caller (``self.caller``, bound by the engine; '' when the
+        call has none): each person stores and recalls their own memory, and neither the
+        node, a call nor the agent can name another user. The group ids and the agent and
+        app ids are the node's settings (``IGlobal``); the ingest and recall options (wait,
+        ingest timeout, artifact extraction, search mode and limit) are the call's settings.
 
         Returns:
             The options, read once per call.
@@ -97,7 +106,7 @@ class IInstance(IInstanceBase):
         if self._call is None:
             settings = self.settings
             self._call = SimpleNamespace(
-                user_id=self.IGlobal.user_id,
+                user_id=self.caller.userId,
                 agent_id=self.IGlobal.agent_id,
                 app_id=self.IGlobal.app_id,
                 group_ids=list(self.IGlobal.group_ids),
@@ -149,7 +158,7 @@ class IInstance(IInstanceBase):
                     'description': 'Conversation anchor. Defaults to a per-session id.',
                 },
             },
-            # The memory scope (user, groups) is the node's setting, never an argument
+            # The memory scope (the caller's user, the node's groups) is never an argument
             'additionalProperties': False,
         },
         output_schema={
@@ -170,7 +179,7 @@ class IInstance(IInstanceBase):
         cfg = self.IGlobal
         call = self._call_options()
 
-        # The scope is the node's: a call that names it is refused, not followed
+        # The scope is the caller's and the node's: a call that names it is refused, not followed
         if _names_the_scope(args):
             return {'success': False, 'status': 'failed', 'error': _SCOPE_REFUSED}
 
@@ -182,13 +191,10 @@ class IInstance(IInstanceBase):
                 'error': 'provide "messages" (array of {role, content}) or "content"',
             }
 
+        # Memory is stored only under the caller's user id: a call with no caller stores nothing
         user_id = call.user_id
         if not user_id:
-            return {
-                'success': False,
-                'status': 'failed',
-                'error': "a user id is required to store memory: set the node's User id",
-            }
+            return {'success': False, 'status': 'failed', 'error': _NO_USER}
 
         conv_id = str(args.get('conv_id') or self._conv_id or '').strip()
         if not conv_id:
@@ -251,7 +257,7 @@ class IInstance(IInstanceBase):
                     'description': 'Max rows to retrieve. Defaults to the node config value.',
                 },
             },
-            # The memory scope (user, groups) is the node's setting, never an argument
+            # The memory scope (the caller's user, the node's groups) is never an argument
             'additionalProperties': False,
         },
         output_schema={
@@ -272,7 +278,7 @@ class IInstance(IInstanceBase):
         cfg = self.IGlobal
         call = self._call_options()
 
-        # The scope is the node's: a call that names it is refused, not followed
+        # The scope is the caller's and the node's: a call that names it is refused, not followed
         if _names_the_scope(args):
             return {'success': False, 'context': '', 'results': [], 'count': 0, 'error': _SCOPE_REFUSED}
 
@@ -289,8 +295,8 @@ class IInstance(IInstanceBase):
         user_id = call.user_id
         group_ids = call.group_ids
 
-        # A user id or group ids are the scope; an agent or app id only narrows it, never
-        # a whole scope by itself
+        # The caller's user id or the node's group ids are the scope (group ids alone serve a call
+        # with no caller); an agent or app id only narrows it, never a whole scope by itself
         if not user_id and not group_ids:
             return {
                 'success': False,

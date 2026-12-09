@@ -38,7 +38,7 @@ def _control(monkeypatch, endpoint):
     # ``server`` is a property of the engine's base class: the node's own class shadows it
     monkeypatch.setattr(IGlobal, 'server', server)
     glb = IGlobal()
-    glb.glb = types.SimpleNamespace(logicalType=_LOGICAL_TYPE, connConfig={'user_id': 'alice'})
+    glb.glb = types.SimpleNamespace(logicalType=_LOGICAL_TYPE, connConfig={})
     return glb
 
 
