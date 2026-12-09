@@ -50,7 +50,11 @@ Configure the endpoint, database, credentials, and an accurate database descript
 
 ## Authentication
 
-The default `userpass` method uses `user` and `password`; a blank user falls back to `root`. The `token` method passes the configured bearer/JWT token to the ArangoDB client. With a password or token set, an `http://` endpoint is accepted only for a server on this machine (`localhost`, `127.0.0.1` or `::1`, as in the default `http://localhost:8529`); use `https://` for any other server. Startup verifies the configured database and performs a `RETURN 1` probe, so connection and permission failures surface before processing questions.
+The default `userpass` method uses `user` and `password`; a blank user falls back to `root`. The `token` method passes the configured bearer/JWT token to the ArangoDB client.
+
+The `connection` method signs in with an ArangoDB connection, chosen in Settings > Agent Connections. The connection holds the server's endpoint (several hosts of one cluster separated by commas), a user (empty is `root`), and exactly one of a password or a bearer/JWT token. The node fetches it once when it starts and sends the login only to the connection's endpoint; the node's own `endpoint` is not used, and its `database` still is. Only this method asks for a connection: a node on `userpass` (an empty password included, a login ArangoDB accepts) or `token` uses its own settings and runs as before.
+
+With a password or token set, whether the node's own or its connection's, an `http://` endpoint is accepted only for a server on this machine (`localhost`, `127.0.0.1` or `::1`, as in the default `http://localhost:8529`); use `https://` for any other server. Startup verifies the configured database and performs a `RETURN 1` probe, so connection and permission failures surface before processing questions.
 
 The client sends on an HTTP session of the node's own. It reads no proxy setting (`HTTPS_PROXY`, `HTTP_PROXY`), certificate bundle (`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`) or `.netrc` login from the engine's environment, and keeps no cookie. TLS is verified against the certificate roots the HTTP library ships with.
 

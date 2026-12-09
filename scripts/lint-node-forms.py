@@ -124,8 +124,9 @@ CENTRAL = 'core/services.credentials.json'
 #: Every member a node's own ``credentials`` block may carry. ``type`` names the credential type,
 #: ``label`` and ``description`` name it for a person, ``properties`` are the form's fields, and
 #: ``scopes``, ``when``, ``needs`` and ``matches`` are read by the engine and by the server when it
-#: decides which connection a control is served and what it may reach.
-BLOCK_MEMBERS = ('type', 'label', 'description', 'properties', 'scopes', 'when', 'needs', 'matches')
+#: decides which connection a control is served and what it may reach. ``oneOf`` names the field
+#: groups of which a connection holds exactly one (a password or a token, a host or a URL).
+BLOCK_MEMBERS = ('type', 'label', 'description', 'properties', 'scopes', 'when', 'needs', 'matches', 'oneOf')
 
 #: Members the egress proxy read: where a request went, what it was signed with, what it was allowed
 #: to reach and how it was metered. The proxy is gone, and a node's form carries none of them.
@@ -782,11 +783,14 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
     form = {
         'label': block.get('label'),
         'description': block.get('description'),
+        'oneOf': block.get('oneOf'),
         'fields': (after, resolve_form(listed, own, context.whole)),
     }
     first, earlier = forms.setdefault(kind, (name, form))
     if earlier is not form:
         differs = [member for member in ('label', 'description') if earlier[member] != form[member]]
+        if earlier['oneOf'] != form['oneOf']:
+            differs.append('its oneOf groups')
         if set(earlier['fields'][0]) != set(after):
             differs.append('the fields it offers')
         elif list(earlier['fields'][0]) != list(after):
