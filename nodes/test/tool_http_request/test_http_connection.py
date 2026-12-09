@@ -220,7 +220,7 @@ def test_a_path_parameter_cannot_climb_out_of_the_connections_path(node_modules,
     sent = _capture_transport(monkeypatch, http_client)
     control, _asked = _connected(monkeypatch, iglobal)
     with pytest.raises(ValueError):
-        _call(iinstance, control, 'https://api.example.com/v2/{part}', path_params={'part': '../admin'})
+        _call(iinstance, control, 'https://api.example.com/v2/:part', path_params={'part': '../admin'})
     assert sent == {}
 
 
