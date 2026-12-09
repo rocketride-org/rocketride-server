@@ -59,5 +59,7 @@ class IGlobal(IGlobalBase):
         )
 
     def endGlobal(self) -> None:
-        """Release the HTTP client."""
+        """Close and release the HTTP client."""
+        if self.client is not None:
+            self.client.close()
         self.client = None

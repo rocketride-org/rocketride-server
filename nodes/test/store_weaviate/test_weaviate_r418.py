@@ -10,8 +10,8 @@ Saving a Weaviate node checks its shape and the collection name, and calls nothi
 schema check (a config that does not fit is a hard ``ConfigError``) and the
 local collection-name check with its words, and no longer calls ``/v1/meta``,
 lists the collections or opens a gRPC channel. A refused key, an unreachable
-host or a closed gRPC port is named when the store opens its client
-(``weaviate.Store.__init__``), in one fixed sentence that carries neither the
+host or a closed gRPC port is named when the IGlobal opens the caller's client
+(``weaviate.open_client``), in one fixed sentence that carries neither the
 host, the key nor the client's text. A 403 is not a refused key: it is named
 with its status and Weaviate's own words, sanitized (no host, URL or key).
 """
@@ -160,15 +160,15 @@ def _raising(error):
 
 
 def _open(monkeypatch, connect, profile='local', logged=None):
-    """Open a store whose client connect is ``connect``; return what it raised (its debug lines into ``logged``)."""
-    store_class = _load_store_class()
+    """Open the client whose connect is ``connect``; return what it raised (its debug lines into ``logged``)."""
+    driver = _load_store_class().__init__.__globals__
     monkeypatch.setitem(
-        store_class.__init__.__globals__,
+        driver,
         'weaviate',
         types.SimpleNamespace(connect_to_local=connect, connect_to_weaviate_cloud=connect),
     )
     if logged is not None:
-        monkeypatch.setitem(store_class.__init__.__globals__, 'debug', logged.append)
+        monkeypatch.setitem(driver, 'debug', logged.append)
     config = {
         'collection': 'ROCKETRIDE',
         'host': _HOST,
@@ -179,7 +179,7 @@ def _open(monkeypatch, connect, profile='local', logged=None):
         'profile': profile,
     }
     with pytest.raises(RuntimeError) as raised:
-        store_class(_LOGICAL_TYPE, config, {})
+        driver['open_client'](config)
     return raised.value
 
 
@@ -308,13 +308,13 @@ def test_a_403_s_own_error_reaches_the_engine_log_sanitized(monkeypatch):
 
 
 def test_a_failure_that_is_not_about_reaching_weaviate_is_left_as_it_is(monkeypatch):
-    store_class = _load_store_class()
+    driver = _load_store_class().__init__.__globals__
     monkeypatch.setitem(
-        store_class.__init__.__globals__,
+        driver,
         'weaviate',
         types.SimpleNamespace(connect_to_local=_raising(KeyError('host'))),
     )
     config = {'collection': 'ROCKETRIDE', 'host': 'h', 'port': 1, 'grpc_port': 2, 'score': 0.5, 'profile': 'local'}
 
     with pytest.raises(KeyError):
-        store_class(_LOGICAL_TYPE, config, {})
+        driver['open_client'](config)

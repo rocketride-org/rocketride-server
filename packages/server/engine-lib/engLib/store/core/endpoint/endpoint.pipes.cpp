@@ -464,11 +464,6 @@ int IServiceEndpoint::getPipeCount() noexcept {
 //-------------------------------------------------------------------------
 ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
                                                uint64_t traceId) noexcept {
-    // If we are not open, stop
-    if (config.openMode == OPEN_MODE::NONE)
-        return APERR(Ec::InvalidCommand,
-                     "The endpoint is not open during call to getPipe");
-
     // Counted in until it returns, or refused once the endpoint's teardown
     // has begun (R351 item 2): the teardown waits for every getPipe() in
     // progress before it ends a stack or a global, so a pipe is never built
@@ -476,6 +471,15 @@ ErrorOr<ServicePipe> IServiceEndpoint::getPipe(PIPELINE_TRACE_LEVEL traceLevel,
     // stamped (closing cleared) after the teardown marked it closing
     if (auto ccode = admitPipeOp(false)) return ccode;
     util::Guard pipeOp{[] {}, [&] { m_pipeOps.fetch_sub(1); }};
+
+    // Read AFTER the call is admitted, not before. The teardown writes
+    // config.openMode after endPipeCalls and outside m_stackLock, so a read
+    // ahead of the admission races it: this call could see the endpoint open,
+    // then be admitted into a teardown that had already closed it. Once
+    // admitted, the teardown waits for this call before it writes
+    if (config.openMode == OPEN_MODE::NONE)
+        return APERR(Ec::InvalidCommand,
+                     "The endpoint is not open during call to getPipe");
 
     // The pipe gate may refuse the pipe
     if (pipeGate)
@@ -632,6 +636,14 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
     if (auto ccode = admitPipeOp(true)) return ccode;
     util::Guard pipeOp{[] {}, [&] { m_pipeOps.fetch_sub(1); }};
 
+    // This thread ends the binding from here until the put returns: its
+    // close of an object still open, its endInstance pass and what that pass
+    // writes on into the next node are the end's own calls (a Python put has
+    // already claimed the binding, which refuses every other driver). Only
+    // while the put runs: once it returns, a handle of this binding is
+    // refused on this thread as on any other (EndingScope)
+    EndingScope endingScope{pipe.get(), pipe->generation.load()};
+
     // If the caller forgot to close the entry, do so now
     if (pipe->currentEntry) {
         // Hold the object itself, not the member: close clears the member,
@@ -730,11 +742,14 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
         }
     }
 
-    // The caller context dies with the binding
+    // The caller context dies with the binding - and with it the key that
+    // says which IGlobal its nodes run on, through the one door that moves
+    // the two together. A pooled pipe taken again for work with NO caller
+    // would otherwise keep this caller's key and bind their IGlobal
     _block() {
         engine::python::LockPython lock;
 
-        pipe->caller = {};
+        pipe->clearCaller();
     }
 
     // And its binding (R396): a call a node's handle still makes from

@@ -28,7 +28,7 @@ import type { TypescriptSetupHandle } from 'shared/components/monaco';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import type { Workspace } from '../../workspace/vfs/workspace';
 import { createAtaEngine } from './ata';
-import { isExactVersion, isValidPackageName, prepareDependencies, relinkDependencies } from './deps';
+import { isExactVersion, isValidPackageName, linkResolvedDependencies, relinkDependencies, resolveDependencies } from './deps';
 import { packAppSource } from './pack';
 
 /** Type files in the fake `heavy` package, more than one session may fetch. */
@@ -88,6 +88,64 @@ test('downloads types only for packages the platform does not provide', { timeou
 
 	assert.deepEqual([...new Set(requests.map(packageOf))], ['left-pad']);
 	assert.ok(libs.includes('file:///node_modules/left-pad/index.d.ts'), 'a third-party import still gets its types');
+});
+
+test('cancel drops a queued file before its pass runs, and stops a pass already fetching: nothing more is requested or registered for it, and the same file enqueued after is acquired in full', { timeout: 20_000 }, async (t) => {
+	// step: jsDelivr stands in, and the file tree of `slow` is held back until the test lets it go
+	const requests: string[] = [];
+	let letGo: () => void = () => undefined;
+	const held = new Promise<void>((resolve) => {
+		letGo = resolve;
+	});
+	t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+		const url = String(input);
+		requests.push(url);
+		if (url.includes('/resolve/npm/')) return Response.json({ version: '1.0.0' });
+		if (url.endsWith('/flat')) {
+			if (packageOf(url) === 'slow') await held;
+			return Response.json({ default: '/index.js', files: [{ name: '/index.d.ts' }] });
+		}
+		return new Response(url.endsWith('/package.json') ? '{}' : 'export declare const value: number;\n');
+	});
+	const libs: string[] = [];
+	const handle: TypescriptSetupHandle = {
+		addExtraLib: (_content, path) => {
+			libs.push(path);
+			return { dispose: () => {} };
+		},
+		dispose: () => {},
+	};
+	const engine = createAtaEngine(handle, () => undefined);
+	const settle = async (): Promise<void> => {
+		for (let seen = -1; requests.length !== seen; ) {
+			seen = requests.length;
+			await delay(300);
+		}
+	};
+
+	// step: queued and cancelled before the debounced pass: it never runs
+	engine.enqueue('queued.tsx', () => "import a from 'left-pad';");
+	engine.cancel();
+	await delay(1_500);
+	assert.equal(requests.length, 0, 'nothing was requested');
+
+	// step: a pass that is fetching when cancel comes requests nothing after it and registers nothing it receives
+	engine.enqueue('app.tsx', () => "import s from 'slow';");
+	while (!requests.some((url) => url.endsWith('/flat'))) await delay(50);
+	engine.cancel();
+	const atCancel = requests.length;
+	letGo();
+	await settle();
+	assert.equal(requests.length, atCancel, 'nothing was requested after the cancel');
+	assert.equal(libs.length, 0, 'nothing was registered');
+
+	// step: enqueued after the cancel, the same file is acquired in full, the package the cancelled pass started included
+	engine.enqueue('app.tsx', () => "import s from 'slow';");
+	await delay(1_200);
+	await settle();
+	assert.ok(requests.length > atCancel, 'the new pass requested');
+	assert.ok(libs.includes('file:///node_modules/slow/index.d.ts'), "the package's types were fetched and registered");
+	engine.dispose();
 });
 
 test('stops a heavy package at 1,000 requests and reports it once', { timeout: 20_000 }, async (t) => {
@@ -172,25 +230,31 @@ function fakeEsm(t: TestContext, version = '1.3.0'): string[] {
 	return requests;
 }
 
-/** A view holding one app's lock map; each lock file written is recorded. */
-function lockView(lock: Record<string, string>): { view: IWorkspaceFileSystem; written: string[] } {
-	const written: string[] = [];
-	const view = { read: async () => JSON.stringify(lock), write: async (_path: string, text: string) => void written.push(text) };
-	return { view: view as unknown as IWorkspaceFileSystem, written };
+/** A view holding one app's lock map; resolving reads it and writes nothing, so a write fails the test. */
+function lockView(lock: Record<string, string>): { view: IWorkspaceFileSystem } {
+	const view = {
+		read: async () => JSON.stringify(lock),
+		write: async () => assert.fail('resolving the dependencies writes nothing'),
+	};
+	return { view: view as unknown as IWorkspaceFileSystem };
 }
 
 test('a lock-map version that is not an exact semver version never reaches a URL: it is ignored with a log, the range resolves again, and the build records the entry URL it linked', async (t) => {
 	const requests = fakeEsm(t);
 	const logs = t.mock.method(console, 'log', () => undefined);
-	const { view, written } = lockView({ 'left-pad': '1.0.0/../../evil.js?x=', 'left-pad#range': '^1' });
+	const { view } = lockView({ 'left-pad': '1.0.0/../../evil.js?x=', 'left-pad#range': '^1' });
 
-	const deps = await prepareDependencies('x-ui', 'x#1', { dependencies: { 'left-pad': '^1' } }, {}, view);
+	const resolution = await resolveDependencies('x-ui', { dependencies: { 'left-pad': '^1' } }, view);
+	const deps = await linkResolvedDependencies(resolution, 'x#1', {});
 	assert.deepEqual(deps.problems, []);
 	assert.deepEqual(requests, ['https://esm.sh/left-pad@%5E1/package.json', leftPadAt('1.3.0')], 'resolved again; the bad version was never fetched');
 	assert.deepEqual([...deps.entries], [['left-pad', leftPadAt('1.3.0')]]);
 	assert.ok(deps.resolve('left-pad')?.startsWith('blob:'), 'linked');
-	assert.ok(logs.mock.calls.some((call) => String(call.arguments[0]).includes('not an exact version')), 'the ignored value is logged');
-	assert.equal((JSON.parse(written[0] ?? '{}') as Record<string, string>)['left-pad'], '1.3.0', 'the lock map holds the resolved version again');
+	assert.ok(
+		logs.mock.calls.some((call) => String(call.arguments[0]).includes('not an exact version')),
+		'the ignored value is logged'
+	);
+	assert.equal((JSON.parse(resolution.lockText ?? '{}') as Record<string, string>)['left-pad'], '1.3.0', 'the new lock map holds the resolved version again');
 
 	// step: exact and inexact versions, valid and invalid package names
 	assert.deepEqual(['1.2.3', '1.2.3-beta.1+build.5', '0.0.0-x'].map(isExactVersion), [true, true, true]);
@@ -201,13 +265,24 @@ test('a lock-map version that is not an exact semver version never reaches a URL
 
 test('a dependency whose name breaks npm naming rules is not resolved: a problem, and no request', async (t) => {
 	const requests = fakeEsm(t);
-	const deps = await prepareDependencies('x-ui', 'x#1', { dependencies: { '../evil': '1.0.0', 'Left-Pad': '1' } }, {}, lockView({}).view);
+	const deps = await resolveDependencies('x-ui', { dependencies: { '../evil': '1.0.0', 'Left-Pad': '1' } }, lockView({}).view);
 	assert.deepEqual(deps.problems, ['../evil: not a valid npm package name, so it is not resolved.', 'Left-Pad: not a valid npm package name, so it is not resolved.']);
 	assert.deepEqual(requests, []);
 	assert.equal(deps.entries.size, 0);
 });
 
-test("a relinked approved build uses exactly the entry URLs it recorded, never the live lock map: a lock changed since changes nothing it fetches", async (t) => {
+test('a dependency whose declared range is longer than 256 characters is not resolved: a problem that says so, and no request; one of 256 resolves', async (t) => {
+	const requests = fakeEsm(t);
+	const long = `^1.0.0 ${'|| ^1.0.0 '.repeat(30)}`.slice(0, 257);
+	const resolution = await resolveDependencies('x-ui', { dependencies: { 'left-pad': long } }, lockView({}).view);
+	assert.deepEqual(resolution.problems, ['left-pad: its version range is longer than 256 characters, so it is not resolved. Declare a shorter range in package.json.']);
+	assert.deepEqual(requests, [], 'nothing reached the registry');
+	assert.equal(resolution.entries.size, 0);
+	const fits = await resolveDependencies('x-ui', { dependencies: { 'left-pad': long.slice(0, 256) } }, lockView({}).view);
+	assert.deepEqual([fits.problems, [...fits.entries.keys()], requests.length], [[], ['left-pad'], 1]);
+});
+
+test('a relinked approved build uses exactly the entry URLs it recorded, never the live lock map: a lock changed since changes nothing it fetches', async (t) => {
 	const requests = fakeEsm(t, '2.0.0');
 	// step: the approved build linked left-pad 1.3.0; the lock file has moved on to 2.0.0 since
 	const recorded = new Map([['left-pad', leftPadAt('1.3.0')]]);

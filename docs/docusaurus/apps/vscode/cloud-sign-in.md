@@ -1,5 +1,6 @@
 ---
 title: Cloud Sign-In
+description: "How signing in to RocketRide Cloud from the VS Code extension works: an OIDC authorization code flow with PKCE against Zitadel and a deep link back."
 sidebar_position: 5
 ---
 

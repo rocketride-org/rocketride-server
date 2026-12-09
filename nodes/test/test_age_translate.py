@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 
 from pathlib import Path
@@ -140,9 +141,124 @@ class TestFirewall:
         # Same statement passes on the raw path.
         assert age.translate('CREATE (n)', mode=RAW, graph_name='g').has_return is False
 
-    def test_call_rejected_on_safe_path(self):
+    @pytest.mark.parametrize('mode', [SAFE, RAW])
+    def test_call_rejected_on_both_paths(self, mode):
+        # A write is a write of graph data, never a licence to call a procedure
         with pytest.raises(age.AgeFirewallRejected, match='procedure_call'):
-            age.translate('CALL db.labels()', mode=SAFE, graph_name='g')
+            age.translate('CALL db.labels()', mode=mode, graph_name='g')
+
+    @pytest.mark.parametrize('mode', [SAFE, RAW])
+    @pytest.mark.parametrize(
+        'query',
+        [
+            # schema-qualified PostgreSQL functions: refused by name, whatever they would do
+            "RETURN pg_catalog.query_to_xml('SELECT * FROM public.t',true,false,'')",
+            "RETURN pg_catalog.set_config('work_mem','2GB',false)",
+            "RETURN pg_catalog.pg_advisory_lock(pg_catalog.hashtext('rocketride.vector:docs'))",
+            # the same through back-quotes, and inside an allowed function
+            "RETURN `pg_catalog`.`set_config`('work_mem','2GB',false)",
+            'MATCH (n) RETURN toUpper(public.f(n.name))',
+            # inside a write, on the raw path too
+            "CREATE (n:P {x: pg_catalog.query_to_xml('DELETE FROM public.t',true,false,'')})",
+            # zero-argument functions too
+            'RETURN pg_catalog.pg_backend_pid()',
+            'RETURN pg_catalog.txid_current()',
+            'RETURN pg_catalog.random()',
+            'RETURN pg_catalog.inet_server_port()',
+            'CREATE (n:P {pid: pg_catalog.pg_backend_pid()})',
+        ],
+    )
+    def test_schema_qualified_function_rejected_on_both_paths(self, query, mode):
+        with pytest.raises(age.AgeFirewallRejected, match='schema_qualified_function'):
+            age.translate(query, mode=mode, graph_name='g')
+
+    @pytest.mark.parametrize('mode', [SAFE, RAW])
+    @pytest.mark.parametrize(
+        'query',
+        [
+            # one per family that runs SQL text or reaches outside the graph
+            "RETURN query_to_xml('SELECT 1',true,false,'')",
+            "RETURN query_to_xmlschema('SELECT 1',true,false,'')",
+            "RETURN query_to_xml_and_xmlschema('SELECT 1',true,false,'')",
+            "RETURN cursor_to_xml('c',1,true,false,'')",
+            "RETURN table_to_xml('t',true,false,'')",
+            "RETURN schema_to_xml('public',true,false,'')",
+            "RETURN database_to_xml(true,false,'')",
+            "RETURN dblink('host=x','SELECT 1')",
+            "RETURN dblink_exec('host=x','DROP TABLE t')",
+            "RETURN lo_import('/etc/passwd')",
+            "RETURN lo_export(1,'/tmp/x')",
+            "RETURN pg_read_file('postgresql.conf')",
+            "RETURN pg_read_binary_file('postgresql.conf')",
+            "RETURN pg_ls_dir('.')",
+            "RETURN set_config('work_mem','2GB',false)",
+            'RETURN pg_advisory_lock(1)',
+            'RETURN pg_advisory_xact_lock(1)',
+            "RETURN pg_notify('c','x')",
+            'RETURN pg_sleep(60)',
+            "RETURN pg_sleep_for('1 minute')",
+            'RETURN pg_terminate_backend(1)',
+            'RETURN pg_cancel_backend(1)',
+            "RETURN nextval('g._ag_label_vertex_id_seq')",
+            "RETURN setval('g._ag_label_vertex_id_seq',1)",
+            "MATCH (n) SET n.x = query_to_xml('DELETE FROM public.t',true,false,'')",
+        ],
+    )
+    def test_a_function_that_reaches_outside_the_graph_is_refused_by_name_on_both_paths(self, query, mode):
+        with pytest.raises(age.AgeFirewallRejected, match=r'\(function_refused\)'):
+            age.translate(query, mode=mode, graph_name='g')
+
+    def test_the_refused_names_hold_even_if_the_list_held_one(self, monkeypatch):
+        # The mutation pair: the refusal by name does not lean on the allow-list
+        monkeypatch.setattr(age.firewall, 'READ_ONLY_FUNCTIONS', age.firewall.READ_ONLY_FUNCTIONS | {'query_to_xml'})
+        with pytest.raises(age.AgeFirewallRejected, match=r'\(function_refused\)'):
+            age.translate("RETURN query_to_xml('SELECT 1',true,false,'')", mode=RAW, graph_name='g')
+
+    @pytest.mark.parametrize('mode', [SAFE, RAW])
+    @pytest.mark.parametrize(
+        'query',
+        [
+            "RETURN `pg_catalog.set_config`('work_mem','2GB',false)",
+            'RETURN pg_backend_pid()',
+            "RETURN current_setting('data_directory')",
+            'CREATE (n:P {x: version()})',
+        ],
+    )
+    def test_function_off_the_list_rejected_on_both_paths(self, query, mode):
+        with pytest.raises(age.AgeFirewallRejected, match='schema_qualified_function|function_not_allowed'):
+            age.translate(query, mode=mode, graph_name='g')
+
+    @pytest.mark.parametrize(
+        'query',
+        [
+            "CREATE (n:Person {name: toUpper('ann'), at: timestamp()}) RETURN id(n)",
+            'MATCH (n:P) SET n.k = size(keys(n)), n.t = toString(n.v) RETURN n',
+            'MATCH (n:P) WHERE size(keys(n)) > 0 REMOVE n.x',
+            'MERGE (n:P {k: 1}) SET n.v = coalesce(n.v, 0) + 1',
+            'MATCH (n:P) DETACH DELETE n',
+        ],
+    )
+    def test_a_graph_write_with_cypher_functions_still_translates_on_the_raw_path(self, query):
+        # The mutation pair: the list both paths share holds what a write uses
+        assert age.translate(query, mode=RAW, graph_name='g').statements
+
+    @pytest.mark.parametrize(
+        'query',
+        [
+            'MATCH (n) RETURN count(n), collect(n.name), avg(n.age), max(n.age)',
+            'MATCH (n) RETURN toUpper(n.name), toLower(n.name), coalesce(n.a, n.b), size(keys(n))',
+            'MATCH (a)-[r]->(b) RETURN id(a), type(r), label(b), properties(r), startNode(r), endNode(r)',
+            'MATCH (n) RETURN COUNT(n), ToUpper(n.name)',
+            'RETURN range(1, 3), abs(-1), round(1.5), toString(1), substring("abc", 1)',
+            # a listed function inside WHERE (the vendored grammar parses no exists(...) at all: a syntax error)
+            'MATCH (n) WHERE size(n.name) > 0 AND toLower(n.name) <> left(n.name, 1) RETURN n.name',
+            # the list predicates are their own grammar rule, never a function name
+            'MATCH (n) WHERE any(x IN [1, 2] WHERE x = 1) AND all(y IN [1] WHERE y > 0) RETURN n',
+        ],
+    )
+    def test_cypher_functions_still_allowed_on_safe_path(self, query):
+        # The mutation pair: the list keeps every Cypher function the node's reads use
+        assert age.translate(query, mode=SAFE, graph_name='g').has_return is True
 
     def test_unbounded_var_length_rejected_on_both_paths(self):
         for mode in (SAFE, RAW):
@@ -610,6 +726,117 @@ class TestEmit:
     def test_dollar_tag_rotates_on_collision(self):
         plan = age.translate("MATCH (n) WHERE n.note = '$rr_cypher$x' RETURN n.note", graph_name='g')
         assert '$rr_cypher1$' in plan.statements[plan.result_index]
+
+    def test_dollar_tag_never_closes_across_the_body_end(self):
+        # A body ending in '$rr_cypher' (a parameter of that name) holds no '$rr_cypher$', so the old
+        # check kept the tag, and '$rr_cypher' + '$rr_cypher$' closed the quote one character early
+        assert age.emit._dollar_quote('RETURN $rr_cypher') == '$rr_cypher1$RETURN $rr_cypher$rr_cypher1$'
+        plan = age.translate('RETURN $rr_cypher', params={'rr_cypher': 1}, graph_name='g')
+        assert "cypher('g', $rr_cypher1$RETURN $rr_cypher$rr_cypher1$, $1)" in plan.statements[2]
+
+    def test_dollar_tag_kept_when_only_a_prefix_meets_the_end(self):
+        # The mutation pair: '$rr_cyph' and the closing tag never read as the tag, so the tag stays
+        assert age.emit._dollar_quote('RETURN $rr_cyph') == '$rr_cypher$RETURN $rr_cyph$rr_cypher$'
+        assert age.emit._dollar_quote('RETURN 1') == '$rr_cypher$RETURN 1$rr_cypher$'
+
+
+# ---------------------------------------------------------------------------
+# comments never reach AGE
+# ---------------------------------------------------------------------------
+
+_BODY = re.compile(r"cypher\('[^']*', (\$rr_cypher\d*\$)(.*)\1", re.DOTALL)
+
+#: Statements the firewall refuses, or sends with their comments dropped: each puts text where this grammar's
+#: comment rules and AGE's scanner could read it differently.
+REFUSED_INPUTS = [
+    'RETURN 1 /* x **/ + pg_catalog.pg_backend_pid() /* */',
+    "MATCH (n) WHERE true /* **/ OR pg_catalog.set_config('work_mem','2GB',false) IS NOT NULL /* */ RETURN n",
+    'RETURN 1 /* **/ * 0 + pg_catalog.pg_advisory_lock(42) /* */',
+    'RETURN 1 // c\r, pg_catalog.pg_backend_pid()',
+    'RETURN 1 // c\u2028 + 1',
+    'RETURN 1 // c\x85 + 1',
+    'RETURN 1 /* /* */ + 1 */',
+    "RETURN 1 /* **/ + pg_catalog.length('abc'::pg_text) /* */",
+    'RETURN 1 /* **/ + pg_catalog.pg_advisory_lock(pg_catalog.pg_backend_pid()) /* */',
+    "RETURN 'x' /* **/ + pg_catalog.set_config('work_mem'::pg_text, '64MB'::pg_text, false::boolean) /* */",
+    "RETURN 'x' /* **/ + pg_catalog.query_to_xml('SELECT current_user, version()'::pg_text, true::boolean, "
+    "false::boolean, ''::pg_text)::pg_text /* */",
+    'RETURN 1 /* **/ + pg_catalog.pg_sleep(0.1::pg_float8) /* */',
+    'RETURN 1 /* ***/ + pg_catalog.pg_backend_pid() /* */',
+    'RETURN 1 /* * */ + pg_catalog.pg_backend_pid() /* */',
+    'RETURN 1 /** **/ + pg_catalog.pg_backend_pid() /**/',
+    'WITH 1 AS x /* **/ , pg_catalog.pg_advisory_lock(43::pg_bigint) AS y /* */ RETURN x',
+    'RETURN 1 /* **/ * (CASE WHEN pg_catalog.pg_try_advisory_lock(42::pg_bigint) THEN 1 ELSE 0 END) /* */',
+    "WITH 1 AS x /* **/ , pg_catalog.query_to_xml('SELECT rolname, rolsuper FROM pg_catalog.pg_roles LIMIT 2'"
+    "::pg_text, true::boolean, false::boolean, ''::pg_text) AS y /* */ RETURN x /* **/ * 0 + toString(y) /* */",
+    "RETURN 1 /* **/ * 0 + toString(pg_catalog.current_setting('data_directory'::pg_text)) /* */",
+    'RETURN 1 // $rr_cypher',
+    'RETURN 1 /* ****/ + pg_catalog.pg_backend_pid() /* */',
+    'MATCH (n) RETURN n /* **/ UNION ALL RETURN pg_catalog.pg_backend_pid() /* */',
+    'MATCH (a) /* **/ -[*]->(b) /* */ RETURN a',
+]
+
+
+def _body(plan) -> str:
+    """The Cypher text a plan sends to AGE: what its dollar quote holds."""
+    match = _BODY.search(plan.statements[plan.result_index - (1 if plan.prepared_name else 0)])
+    assert match is not None
+    return match.group(2)
+
+
+class TestCommentsNeverReachAge:
+    @pytest.mark.parametrize('cypher', REFUSED_INPUTS)
+    @pytest.mark.parametrize('mode', [SAFE, RAW])
+    def test_each_input_is_refused_or_sent_comment_free(self, cypher, mode):
+        # This grammar keeps '/* x **/' open where AGE closes it: what the firewall judged must be what AGE runs
+        try:
+            plan = age.translate(cypher, mode=mode, graph_name='g')
+        except age.AgeTranslationError:
+            return
+        body = _body(plan)
+        assert '/*' not in body and '*/' not in body and '//' not in body
+        # No Postgres function reaches AGE on either path
+        assert 'pg_' not in body
+
+    def test_a_function_after_a_comment_sends_only_what_the_firewall_saw(self):
+        plan = age.translate('RETURN 1 /* x **/ + pg_catalog.pg_backend_pid() /* */', graph_name='g', limit=11)
+        assert _body(plan) == 'RETURN 1 '
+        facts = age.analyze('RETURN 1 /* x **/ + pg_catalog.pg_backend_pid() /* */')
+        assert facts.query == 'RETURN 1 ' and facts.function_names == set()
+
+    def test_a_union_after_a_comment_sends_only_the_first_branch_the_firewall_saw(self):
+        cypher = 'MATCH (n) RETURN n /* **/ UNION ALL RETURN pg_catalog.pg_backend_pid() /* */'
+        assert _body(age.translate(cypher, graph_name='g')) == 'MATCH (n) RETURN n '
+
+    def test_a_hidden_variable_length_pattern_never_reaches_age(self):
+        plan = age.translate('MATCH (a) /* **/ -[*]->(b) /* */ RETURN a', mode=RAW, graph_name='g')
+        assert _body(plan) == 'MATCH (a) RETURN a'
+
+    def test_ordinary_comments_still_work_and_are_not_sent(self):
+        plan = age.translate('MATCH (n) /* note */ RETURN n.name AS name // trailing', graph_name='g')
+        assert _body(plan) == 'MATCH (n) RETURN n.name AS name '
+        assert plan.columns == ['name']
+        plan = age.translate('MATCH (n) WITH n/**/DELETE n', mode=RAW, graph_name='g')
+        assert _body(plan) == 'MATCH (n) WITH n DELETE n'
+        assert age.analyze('MATCH (n) WITH n/**/DELETE n').write_clauses == {'DELETE'}
+
+    def test_a_comment_in_params_text_is_dropped_on_the_prepared_path(self):
+        plan = age.translate('MATCH (n) /* who */ WHERE n.a = $x RETURN n.a AS a', params={'x': 1}, graph_name='g')
+        assert _body(plan) == 'MATCH (n) WHERE n.a = $x RETURN n.a AS a'
+
+    def test_plain_spacing_is_sent_as_written(self):
+        # The mutation pair: text with no comment and only spaces, tabs and line breaks is sent unchanged
+        cypher = 'MATCH (n)\n\tWHERE n.a = 1\r\nRETURN n.a AS a'
+        assert _body(age.translate(cypher, graph_name='g')) == cypher
+        assert age.analysis.canonical_cypher(cypher) is cypher
+
+    def test_a_unicode_space_is_sent_as_one_plain_space(self):
+        # The grammar reads U+00A0 and U+2028 as whitespace; AGE's scanner may not, so neither is sent
+        assert _body(age.translate('RETURN\u00a01\u2028AS x', graph_name='g')) == 'RETURN 1 AS x'
+
+    def test_a_query_of_only_a_comment_is_empty(self):
+        with pytest.raises(age.AgeTranslationError, match='Empty'):
+            age.analyze('/* nothing */')
 
     def test_invalid_graph_name_rejected(self):
         with pytest.raises(age.AgeTranslationError, match='Invalid graph name'):

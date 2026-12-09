@@ -696,6 +696,42 @@ def _safe_segments(rest: List[str]) -> None:
             raise HTTPException(status_code=404, detail='Not found')
 
 
+async def read_store_object(path: str) -> bytes:
+    """One store object's bytes exactly as they were stored, through the store's handle API.
+
+    ``read_bytes`` is the store's text pair: a backend that keeps text as
+    UTF-8 (Azure) gives back whole only what ``write_bytes`` wrote. An
+    object written raw (``write_object``, the file store's ``write``) is
+    read here byte for byte, on every backend.
+
+    Args:
+        path: The store path.
+
+    Returns:
+        The bytes.
+    """
+    from ai.account.store import Store
+
+    store = Store.instance()._store
+    opened = await store.open_read(path)
+    context = opened.get('context')
+    # Every backend's open_read answers the size: stop there instead of asking past the end
+    # (S3 and Azure answer that request with a range error they turn into an empty chunk)
+    size = opened.get('size')
+    try:
+        chunks: List[bytes] = []
+        offset = 0
+        while size is None or offset < size:
+            chunk = await store.read_chunk(path, context, offset)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            offset += len(chunk)
+        return b''.join(chunks)
+    finally:
+        await store.close_read(path, context)
+
+
 async def _serve_versioned(request: Request, kind: str, artifact_id: str, version: int, rest: List[str]) -> Response:
     """Stream one immutable file of a version's serving tree, for either kind.
 
@@ -717,8 +753,11 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
 
     from ai.account.store import Store
 
+    # Each serving tree is read the way its one writer wrote it: a pipe's store/ files raw
+    # (the file store's write), an app's dist/ through write_bytes, so through read_bytes
+    where = f'{serving_dir}/{"/".join(rest)}'
     try:
-        data = await Store.instance()._store.read_bytes(f'{serving_dir}/{"/".join(rest)}')
+        data = await (read_store_object(where) if kind == 'pipe' else Store.instance()._store.read_bytes(where))
     except Exception:
         raise HTTPException(status_code=404, detail='Not found')
     media_type = mimetypes.guess_type(rest[-1])[0] or 'application/octet-stream'
@@ -733,11 +772,11 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
 async def artifacts_session(request: Request):
     """Mint the artifact-serving cookie from the caller's Authorization header.
 
-    The token is VALIDATED before any cookie is set: an unauthenticated
-    cross-site POST could otherwise plant an attacker's token as the victim's
-    cookie (SameSite=Lax restricts when a cookie is SENT, not whether a
-    Set-Cookie response is accepted), and later same-site fetches would
-    authorize as the attacker. artifact_static re-validates on every serve —
+    The token is VALIDATED before any cookie is set, so a cookie only ever
+    carries a token that authenticated (SameSite=Lax restricts when a cookie
+    is SENT, not whether a Set-Cookie response is accepted, so an
+    unauthenticated cross-site POST never sets the session that later
+    same-site fetches use). artifact_static re-validates on every serve —
     this is defense in depth, not the only gate. Called by the shell right
     after a successful connect, so a valid session always mints cleanly. The
     cookie's path is '/': it rides /apps/* and /pipelines/* alike.
