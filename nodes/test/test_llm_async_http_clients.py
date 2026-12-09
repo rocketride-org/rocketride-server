@@ -325,9 +325,14 @@ def _proxied(client: Any) -> bool:
     return any(transport is not None for transport in client._mounts.values())
 
 
+def _sending(client: Any) -> Any:
+    """The transport that sends a provider's request: the proxy's mounted one when a proxy is set."""
+    return client._transport_for_url(type(client._base_url)('https://provider.example/v1'))
+
+
 def _shape(client: Any) -> Tuple[Any, Any, Any]:
-    """What the SDK decided for a client besides its trust: its timeout and its pool's connection limits."""
-    pool = client._transport._pool
+    """What the SDK decided for a client besides its trust: its timeout and its sending pool's connection limits."""
+    pool = _sending(client)._pool
     return client.timeout, pool._max_connections, pool._max_keepalive_connections
 
 
@@ -356,7 +361,8 @@ def test_with_an_outbound_proxy_and_ca_every_sdk_client_uses_both_and_keeps_its_
     try:
         for client in clients:
             assert _proxied(client), 'the client sends through the operator proxy'
-            assert 'SDK test operator CA' in common_names(client._transport._pool._ssl_context)
+            # The transport that sends a provider's request (the proxy's) verifies the provider with the CA
+            assert 'SDK test operator CA' in common_names(_sending(client)._pool._ssl_context)
         assert [_shape(client) for client in clients] == before, 'the same timeout and limits as without a setting'
         if case.clients is _gemini:
             # google-genai's async calls go through its aiohttp session when aiohttp is installed: the request

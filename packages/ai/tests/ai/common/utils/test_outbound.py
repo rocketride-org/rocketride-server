@@ -333,3 +333,24 @@ def test_aiohttp_takes_the_same_settings_as_a_context_and_a_proxy_string(ca):
     kwargs = aiohttp_kwargs()
     assert kwargs['proxy'] == 'http://ops:pw@proxy.corp.example:3128'
     assert len(kwargs['ssl'].get_ca_certs()) == usual + 1
+
+
+def test_a_system_default_clients_https_proxy_hop_is_checked_on_the_system_store(ca, monkeypatch):
+    _cert, _key, pem = ca
+    from ai.common.utils import outbound
+
+    asked = []
+    real = outbound.ssl_context
+    monkeypatch.setattr(outbound, 'ssl_context', lambda **kw: asked.append(kw) or real(**kw))
+
+    class ForkProxy:
+        def __init__(self, url, ssl_context=None):
+            self.url, self.ssl_context = url, ssl_context
+
+    set_current(Outbound(proxy='https://proxy.corp.example:8443', ca_pem=pem))
+    httpx_kwargs(system_default=True, proxy_type=ForkProxy)
+    # The proxy's context first, then the client's: both on the system store
+    assert [kw['system_store'] for kw in asked] == [True, True]
+    asked.clear()
+    httpx_kwargs()
+    assert [kw['system_store'] for kw in asked] == [False, False]

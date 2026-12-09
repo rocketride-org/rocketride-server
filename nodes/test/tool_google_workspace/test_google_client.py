@@ -657,7 +657,9 @@ def test_the_api_transport_takes_the_operators_http_proxy_and_ca_and_says_an_htt
     assert pem.strip() in Path(http.ca_certs).read_text(encoding='ascii')
 
     warned = []
-    monkeypatch.setattr(sys.modules['rocketlib'], 'warning', warned.append, raising=False)
+    rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
+    monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib)
+    monkeypatch.setattr(rocketlib, 'warning', warned.append, raising=False)
     google_client._warn_once.cache_clear()
     _outbound_setting(monkeypatch, proxy='https://proxy.corp.example:8443')
     assert google_client._new_http(5).proxy_info is None
@@ -671,3 +673,32 @@ def test_the_api_transport_takes_the_operators_http_proxy_and_ca_and_says_an_htt
     _outbound_setting(monkeypatch, proxy='http://proxy.corp.example:3128')
     assert google_client._new_http(5).proxy_info is None
     assert 'PySocks' in warned[-1]
+
+
+def test_the_broker_refresh_keeps_the_operators_proxy_whatever_no_proxy_says(monkeypatch):
+    import urllib.request
+
+    # urllib's own handler would skip the proxy for a host NO_PROXY names; the node reads nothing from it
+    monkeypatch.setenv('NO_PROXY', '*')
+    monkeypatch.setenv('no_proxy', '*')
+    _outbound_setting(monkeypatch, proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw')
+    opener = google_client._broker_opener()
+    [handler] = [h for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)]
+    request = urllib.request.Request('https://oauth2.rocketride.ai/refresh')
+    handler.proxy_open(request, 'http://ops:pw@proxy.corp.example:3128', 'https')
+    assert request.host == 'proxy.corp.example:3128' or request._tunnel_host == 'oauth2.rocketride.ai'
+    assert request.headers.get('Proxy-authorization', '').startswith('Basic ')
+
+
+def test_the_broker_refresh_never_sends_an_https_proxys_credentials_in_clear(monkeypatch):
+    import urllib.request
+
+    warned = []
+    rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
+    monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib)
+    monkeypatch.setattr(rocketlib, 'warning', warned.append, raising=False)
+    google_client._warn_once.cache_clear()
+    _outbound_setting(monkeypatch, proxy='https://proxy.corp.example:8443', proxy_auth='ops:pw')
+    opener = google_client._broker_opener()
+    assert [h for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)] == []
+    assert len(warned) == 1 and 'clear' in warned[0]

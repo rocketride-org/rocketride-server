@@ -343,7 +343,7 @@ def httpx_kwargs(
     kwargs: Dict[str, Any] = {'trust_env': False}
     outbound = current()
     if outbound is not None and outbound.proxy:
-        kwargs['proxy'] = _httpx_proxy(outbound, proxy_type)
+        kwargs['proxy'] = _httpx_proxy(outbound, proxy_type, system_store=system_store or system_default)
     if verify is False:
         kwargs['verify'] = False
     elif system_store or extra_pem or (outbound is not None and outbound.ca_pem):
@@ -353,7 +353,7 @@ def httpx_kwargs(
     return kwargs
 
 
-def _httpx_proxy(outbound: Outbound, proxy_type: Any = None) -> Any:
+def _httpx_proxy(outbound: Outbound, proxy_type: Any = None, system_store: bool = False) -> Any:
     """
     The proxy an httpx client is given: its URL, or, for an https proxy with the operator's CA, an httpx.Proxy.
 
@@ -369,7 +369,9 @@ def _httpx_proxy(outbound: Outbound, proxy_type: Any = None) -> Any:
         import httpx
 
         proxy_type = httpx.Proxy
-    return proxy_type(url, ssl_context=ssl_context())
+    # The proxy's own certificate is checked on the same roots as the client's (the system store for a client
+    # whose default is it), with the operator's CA beside them
+    return proxy_type(url, ssl_context=ssl_context(system_store=system_store))
 
 
 def aiohttp_kwargs(*, system_store: bool = False, extra_pem: str = '') -> Dict[str, Any]:

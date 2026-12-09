@@ -39,6 +39,23 @@ class _SystemTrustAdapter(HTTPAdapter):
         pool_kwargs['ssl_context'] = ssl_context(system_store=True)
         super().init_poolmanager(connections, maxsize, block, **pool_kwargs)
 
+    def proxy_manager_for(self, proxy: str, **proxy_kwargs: Any) -> Any:
+        """
+        The proxy's pools on the same trust (requests builds them apart from the direct ones).
+
+        The connections through the operator's outbound proxy verify the Mem0 server with the system's
+        store and the operator's CA, as the direct pools do; an https:// proxy's own certificate is
+        checked with the same context.
+        """
+        # deferred: an engine-path import (a test may stand in for ai while the node loads)
+        from ai.common.utils.outbound import ssl_context
+
+        context = ssl_context(system_store=True)
+        proxy_kwargs.setdefault('ssl_context', context)
+        if proxy.lower().startswith('https://'):
+            proxy_kwargs.setdefault('proxy_ssl_context', context)
+        return super().proxy_manager_for(proxy, **proxy_kwargs)
+
     def cert_verify(self, conn: Any, url: str, verify: Any, cert: Any) -> None:
         """Keep requests' checks, but load no CA bundle into the system context."""
         super().cert_verify(conn, url, verify, cert)

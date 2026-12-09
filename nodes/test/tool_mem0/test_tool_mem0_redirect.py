@@ -115,3 +115,19 @@ def test_the_pools_context_trusts_the_operators_ca_beside_the_system_store(monke
         assert 'Mem0 test operator CA' in common_names(adapter.poolmanager.connection_pool_kw['ssl_context'])
     finally:
         adapter.close()
+
+
+def test_the_proxy_pools_take_the_same_trust_as_the_direct_ones(monkeypatch):
+    """Through the operator's proxy the Mem0 server is verified as directly; an https proxy's hop too."""
+    from .._operator_ca import common_names, operator_ca
+
+    module = _real_iglobal()
+    operator_ca(monkeypatch, 'Mem0 test operator CA')
+    adapter = module._SystemTrustAdapter()
+    try:
+        plain = adapter.proxy_manager_for('http://proxy.corp.example:3128')
+        assert 'Mem0 test operator CA' in common_names(plain.connection_pool_kw['ssl_context'])
+        secure = adapter.proxy_manager_for('https://proxy.corp.example:8443')
+        assert 'Mem0 test operator CA' in common_names(secure.proxy_ssl_context)
+    finally:
+        adapter.close()
