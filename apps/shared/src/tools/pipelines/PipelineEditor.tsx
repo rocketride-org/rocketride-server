@@ -28,10 +28,8 @@ import type { EndpointKeyMinter } from './components/pipeline-actions/endpointKe
 import type { OpenToolHandler } from './components/pipeline-actions/PipelineActions';
 import { NewPipelineForm } from './components/NewPipelineForm';
 import type { NewPipelineIdentity } from './components/NewPipelineForm';
-import { INITIAL_CONVERT_STATE, applyConvertResult, currentBanner, documentSig, gearMessages, markAttempted, shouldConvert } from './convertOnOpen';
-import type { IConvertOnOpenState, IConversionBanner } from './convertOnOpen';
 import { catalogGate } from './catalogGate';
-import type { IPublishOutcome } from '../../ops/pipelineOps';
+import { validateOnClient } from './validationRefusal';
 import type { CataloguePayload } from '../../utils/catalogueDiagnostic';
 
 import type { IProject } from 'shell';
@@ -92,11 +90,6 @@ export interface IPipelineEditorHost {
 	/** Document display name for the page header (shell hosts; VS Code omits
 	 *  it — its editor tab already names the document). */
 	documentTitle?: string;
-	/** The document's file name without its `.pipe` extension (`docBrain` for
-	 *  `pipelines/docBrain/docBrain.pipe`): convert-on-open names a nameless
-	 *  pipeline after it (plan §5.6.8). A display stem, never an id; omitted
-	 *  where the document is no file (the live-task viewer). */
-	fileStem?: string;
 	/** Whether the document has unsaved changes. */
 	isDirty: boolean;
 	/** Whether the document has never been saved. */
@@ -122,9 +115,8 @@ export interface IPipelineEditorHost {
 	 *  waited its turn rejects with SaveDroppedError: the publish stops, and
 	 *  the panel shows no failure for it. */
 	saveDocument(): Promise<void>;
-	/** Publishes the SAVED document to the registry; may answer the server's
-	 *  conversion notices for the deploy panel to show. */
-	publish(comment: string, deployTo?: string): Promise<IPublishOutcome | void>;
+	/** Publishes the SAVED document to the registry. */
+	publish(comment: string, deployTo?: string): Promise<void>;
 	/** Launches/stops a run — the host resolves settings (trace level, TTL,
 	 *  task args) and its own dirty-save choreography. A `run` resolves whether
 	 *  a run was started: false when a prompt was declined, a save was
@@ -519,17 +511,11 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 
 	// --- Engine calls on the realm client --------------------------------------
 
-	const handleValidate = useCallback(async (pipeline: any): Promise<any> => {
-		// CONTRACT: resolves with an EMPTY result on failure — the canvas has
-		// never seen a rejection here.
-		try {
-			const client = ConnectionManager.getInstance().getClient();
-			if (!client) return { errors: [], warnings: [] };
-			return await client.validate({ pipeline });
-		} catch {
-			return { errors: [], warnings: [] };
-		}
-	}, []);
+	// CONTRACT: always resolves -- the canvas never sees a rejection here. A
+	// refusal (a pipeline saved without its format marker, say) answers its
+	// sentence as a pipeline-level error, shown where validation errors are.
+	// The only validate path rocket-ui and the extension have: both host this editor.
+	const handleValidate = useCallback((pipeline: any): Promise<any> => validateOnClient(ConnectionManager.getInstance().getClient(), pipeline), []);
 
 	/** On-demand full service definition (the bulk payload is summary-only).
 	 *  Rejects on error so the canvas treats the request as retryable. */
@@ -538,87 +524,6 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 		if (!client) throw new Error('Not connected to server');
 		return (await client.getService(provider)) as Record<string, any> | undefined;
 	}, []);
-
-	// --- Convert-on-open (plan §5.6.8, B20) -------------------------------------
-	// The canvas reports the nodes whose stored config carries keys their schema
-	// does not declare — the pre-format-switch shape. When any does and a client
-	// can reach the server, the converter runs ONCE for this document text and
-	// the converted pipeline is written through the document (the API Params
-	// page's path: a docRevision bump the canvas reloads instead of serializing
-	// its stale tree over it). The next save writes the new shape. The decision
-	// is the pure module's; this frame only holds the memory and makes the call.
-	const [unknownKeyNodes, setUnknownKeyNodes] = useState<string[]>([]);
-	const [conversion, setConversion] = useState<IConversionBanner | null>(null);
-	const [conversionErrors, setConversionErrors] = useState<Record<string, string>>({});
-	const convertStateRef = useRef<IConvertOnOpenState>(INITIAL_CONVERT_STATE);
-	const projectRef = useRef(project);
-	projectRef.current = project;
-	// A reply that lands after this frame is gone must not write through a
-	// host that no longer has the document. Mount-scoped on purpose: a
-	// dependency-driven re-run of the convert effect leaves pending replies
-	// alone (their own signature check decides).
-	const mountedRef = useRef(true);
-	useEffect(() => {
-		mountedRef.current = true;
-		return () => {
-			mountedRef.current = false;
-		};
-	}, []);
-	const docSig = useMemo(() => documentSig(project), [project]);
-	const handleUnknownConfigKeys = useCallback((nodeIds: string[]) => setUnknownKeyNodes(nodeIds), []);
-	// Another document in this frame starts with a clean memory.
-	useEffect(() => {
-		convertStateRef.current = INITIAL_CONVERT_STATE;
-		setConversion(null);
-		setConversionErrors({});
-	}, [projectId]);
-	useEffect(() => {
-		if (host.isReadonly) return;
-		const current = projectRef.current;
-		if (!current || typeof current !== 'object') return;
-		if (!shouldConvert(convertStateRef.current, docSig, unknownKeyNodes.length, isConnected)) return;
-		const client = ConnectionManager.getInstance().getClient();
-		if (!client) return;
-		// Held before the call so a re-render during the round trip never sends
-		// the same text twice; a failed call is not retried until the text changes.
-		convertStateRef.current = markAttempted(convertStateRef.current, docSig);
-		const sent = current as Record<string, unknown>;
-		// A nameless pipeline is named after its file, never after a GUID id; an
-		// untitled document has no file name of its own yet.
-		const nameHint = host.isNew ? undefined : host.fileStem;
-		void client
-			.convert({ pipeline: sent, ...(nameHint ? { nameHint } : {}) })
-			.then((result) => {
-				// The frame unmounted: nobody holds the document any more.
-				if (!mountedRef.current) return;
-				// The author edited meanwhile (a node, the name, the parameters
-				// map): this reply describes a text that is gone, and the new
-				// text triggers its own call.
-				if (documentSig(projectRef.current) !== docSig) return;
-				const applied = applyConvertResult(convertStateRef.current, sent, result);
-				convertStateRef.current = applied.state;
-				setConversion(applied.banner);
-				setConversionErrors(applied.nodeErrors);
-				if (applied.nextProject) host.onContentChanged(applied.nextProject);
-			})
-			.catch(() => {
-				// The converter could not be reached or refused the request: the
-				// red gears stay, the next text change asks again.
-			});
-		// `unknownKeyNodes` only changes identity when the canvas reports a new
-		// list and `host` is the host's memoized seam; a re-run for any other
-		// reason is a no-op under shouldConvert's memory.
-	}, [docSig, unknownKeyNodes, isConnected, host]);
-	// "Save to keep it": the save the banner asks for retires it. A refusal
-	// banner is keyed to the text it answered and retires with the author's
-	// next edit (currentBanner), repaired by hand or re-converted alike.
-	const wasDirtyRef = useRef(host.isDirty);
-	useEffect(() => {
-		if (wasDirtyRef.current && !host.isDirty) setConversion((shown) => (shown?.variant === 'warning' ? null : shown));
-		wasDirtyRef.current = host.isDirty;
-	}, [host.isDirty]);
-	const shownBanner = useMemo(() => currentBanner(conversion, docSig), [conversion, docSig]);
-	const configMessages = useMemo(() => gearMessages(unknownKeyNodes, isConnected, conversionErrors), [unknownKeyNodes, isConnected, conversionErrors]);
 
 	// --- Run-log DVR (the brokered session family — identical in every realm) --
 
@@ -921,9 +826,6 @@ export const PipelineEditor: React.FC<IPipelineEditorProps> = ({ project, host }
 				onValidate={handleValidate}
 				getNodeSchema={handleGetNodeSchema}
 				{...(developerId ? { developerId } : {})}
-				onUnknownConfigKeys={handleUnknownConfigKeys}
-				configMessages={configMessages}
-				conversion={shownBanner}
 				onPipelineAction={host.runAction}
 				{...(host.onViewStateChange ? { onViewStateChange: host.onViewStateChange } : {})}
 				onOpenLink={host.openLink} onOpenTool={host.openTool} onCreateEndpointKey={host.createEndpointKey}
