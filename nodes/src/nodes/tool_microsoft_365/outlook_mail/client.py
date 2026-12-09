@@ -49,10 +49,11 @@ MAX_INLINE_ATTACHMENT_BYTES = 3 * 1024 * 1024
 # (e.g. "isRead eq false" or "startswith(subject,'Invoice')"); anything else is
 # a $search term. Any mix of leading "(" and "not" is skipped; a comparison needs a
 # property, an operator and a literal then the end, ")" or and/or ("facture le 3 mars" is a search).
+# A function or any/all takes its "(" with no space, as OData writes it ("contains (budget)" is a search).
 _ODATA_FILTER_RE = _re.compile(
     r"""^\s*(?:\(\s*|not\b\s*)*(?:
-        (?:startswith|endswith|contains)\s*\(
-      | [A-Za-z_]\w*(?:/\w+)*/(?:any|all)\s*\(
+        (?:startswith|endswith|contains)\(
+      | [A-Za-z_]\w*(?:/\w+)*/(?:any|all)\(
       | [A-Za-z_]\w*(?:/\w+)*\s+(?:eq|ne|gt|lt|ge|le)\s+
         (?:'(?:[^']|'')*'|true|false|null|-?\d[\w:.+-]*)
         \s*(?:$|\)|(?:and|or)\s)
