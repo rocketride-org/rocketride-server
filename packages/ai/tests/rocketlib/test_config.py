@@ -388,6 +388,54 @@ class TestHardErrors:
             resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {'apikey.key': 'abcd'}})
         assert resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {'apikey': {'key': 'abcd'}}}).key == 'abcd'
 
+    def test_a_branch_with_a_dotted_name_split_into_nesting_is_refused(self):
+        # A branch named "gpt-5.2" is ONE key of the stored tree, as the node form writes it. Split at its dot
+        # ("gpt-5" > "2") the tree is an unknown key, never read as the branch's settings
+        from tests.rocketlib.schemas import _leaf
+
+        schema = {
+            'properties': [
+                {
+                    'name': 'model',
+                    'path': 'model',
+                    'type': 'string',
+                    'default': 'gpt-5.2',
+                    'enum': {'gpt-5.2': {'properties': [_leaf('tokens', 'gpt-5.2.tokens', type='integer', default=1)]}},
+                },
+            ],
+            'params': [],
+            'capabilities': 0,
+        }
+        assert resolveConfig(schema, {'model': 'gpt-5.2', 'gpt-5.2': {'tokens': 3}}).tokens == 3
+        with pytest.raises(ConfigError, match='unknown config key "gpt-5"'):
+            resolveConfig(schema, {'model': 'gpt-5.2', 'gpt-5': {'2': {'tokens': 3}}})
+
+    def test_a_split_name_whose_head_is_another_declared_branch_is_refused(self):
+        # Both "gpt-5" and "gpt-5.2" are branches: "gpt-5" > "2" walks into the real "gpt-5" block, whose level
+        # holds no key "2", even though the dot-joined path spells the branch "gpt-5.2"
+        from tests.rocketlib.schemas import _leaf
+
+        schema = {
+            'properties': [
+                {
+                    'name': 'model',
+                    'path': 'model',
+                    'type': 'string',
+                    'default': 'gpt-5.2',
+                    'enum': {
+                        'gpt-5': {'properties': [_leaf('tokens', 'gpt-5.tokens', type='integer', default=1)]},
+                        'gpt-5.2': {'properties': [_leaf('tokens', 'gpt-5.2.tokens', type='integer', default=1)]},
+                    },
+                },
+            ],
+            'params': [],
+            'capabilities': 0,
+        }
+        assert resolveConfig(schema, {'model': 'gpt-5.2', 'gpt-5.2': {'tokens': 3}}).tokens == 3
+        assert resolveConfig(schema, {'model': 'gpt-5', 'gpt-5': {'tokens': 4}}).tokens == 4
+        with pytest.raises(ConfigError, match='unknown config key "gpt-5.2"'):
+            resolveConfig(schema, {'model': 'gpt-5.2', 'gpt-5': {'2': {'tokens': 3}}})
+
     def test_array_items_validated(self):
         with pytest.raises(ConfigError, match=r'"tuning.tags\[1\]" expects string'):
             resolveConfig(DEPTH_ESTIMATE, {'tuning': {'tags': ['ok', 2]}})
@@ -769,3 +817,51 @@ class TestNodeGroup:
             resolveConfig(schema, {})
         with pytest.raises(ConfigError, match=r'reserved'):
             resolveConfig(schema, {'node': 'x'}, node=self.NODE)
+
+
+# ==== Dotted names across the shipped nodes ==================================
+
+
+def _dotted_names(indexed):
+    """Every declared name holding a dot, with the level it is declared at: ``(level, name)``."""
+    return sorted((level, name) for level, names in indexed.children.items() for name in names if '.' in name)
+
+
+def test_every_shipped_nodes_dotted_names_refuse_the_split_form():
+    """
+    For every name a shipped node declares that holds a dot, the stored tree split at that dot is refused.
+
+    The resolver and the node form store such a name as one key ("rerank-english-v3.0"); read as a path, the
+    split tree ("rerank-english-v3" > "0") would spell the same dotted path and pass as that setting.
+    """
+    from rocketlib import IJson, getServiceDefinitions
+    from rocketlib.config import _index_schema, _segments
+
+    from ai.common.node_config import node_schema
+
+    listed = IJson.toDict(getServiceDefinitions([], True))
+    services = listed.get('services', listed)
+    checked, passed_split = 0, []
+    for provider in sorted(services):
+        schema = node_schema(provider)
+        if schema is None:
+            continue
+        indexed = _index_schema(schema)
+        for level, name in _dotted_names(indexed):
+            head, tail = name.split('.', 1)
+            stored: dict = {}
+            node = stored
+            for segment in _segments(level, indexed) if level else []:
+                node = node.setdefault(segment, {})
+            node[head] = {tail: {}}
+            split_path = f'{level}.{head}' if level else head
+            try:
+                resolveConfig(schema, stored)
+            except ConfigError as error:
+                # The split head, or, where the head is itself a declared name ("gpt-5"), the key inside it
+                if f'unknown config key "{split_path}' in str(error):
+                    checked += 1
+                    continue
+            passed_split.append(f'{provider}: {split_path} > {tail}')
+    assert passed_split == []
+    assert checked > 0
