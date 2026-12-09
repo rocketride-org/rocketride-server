@@ -64,7 +64,7 @@ from ai.account.app_deploy import _developer_id_of
 from ai.account.roots import KIND_ME, KIND_ORG, KIND_SPEC, KIND_TEAM, format_root
 from ai.modules.task.address import ENDPOINT_ANY_SOURCE, build_address
 from ai.modules.task.task_control import RESOLVE_ATTACH
-from ai.modules.task.types import SessionChanged, TaskError, require_session
+from ai.modules.task.types import SessionChanged, TaskError, TaskPermissionDenied, require_session
 
 #: The refusal of a monitor change whose session was replaced while it awaited (R314)
 MONITOR_SESSION_CHANGED = 'The session changed while the monitor was set: set it again'
@@ -501,7 +501,10 @@ class MonitorCommands(DAPConn):
                             event='apaevt_status_update',
                             id=control.id,
                             body=control.project_status(
-                                control.task.get_status().model_dump(), control.task.shared, control.own_tokens()
+                                control.task.get_status().model_dump(),
+                                control.task.shared,
+                                control.own_tokens(),
+                                control.own_advisory(),
                             ),
                         )
                 elif project_id is not None and source is not None:
@@ -914,6 +917,10 @@ class MonitorCommands(DAPConn):
         5. Return confirmation response to client
 
         Raises:
+            TaskPermissionDenied: The caller may not watch what it names: the
+                code ``TASK_PERMISSION_DENIED`` rides the error packet, so a
+                client stops asking instead of retrying (F67). A session that
+                changed meanwhile keeps its own refusal (``SessionChanged``).
             Exception: If subscription setup or status update fails
         """
 
@@ -997,18 +1004,29 @@ class MonitorCommands(DAPConn):
         # Create EVENT_TYPE enum from the bitmask
         event_type = EVENT_TYPE(bitmask_value)
 
-        # Update the subscription registry
-        await self.set_monitor(
-            token=token,
-            project_id=project_id,
-            source=source,
-            pipe_id=pipe_id,
-            type=event_type,
-            team_id=team_id,
-            run_kind=run_kind,
-            org_id=org_id,
-            version=version,
-        )
+        # Update the subscription registry. A refusal for want of permission
+        # (the OPS and DASHBOARD bits, a team or the org the caller may not
+        # watch, and every permission refusal of the resolver: no such
+        # control, not the caller's, a missing task.monitor, outside a scoped
+        # key's endpoints) carries TASK_PERMISSION_DENIED (F67). A session
+        # that changed while the handler awaited keeps its own refusal: that
+        # one is passing, and the client's next login asks again
+        try:
+            await self.set_monitor(
+                token=token,
+                project_id=project_id,
+                source=source,
+                pipe_id=pipe_id,
+                type=event_type,
+                team_id=team_id,
+                run_kind=run_kind,
+                org_id=org_id,
+                version=version,
+            )
+        except PermissionError as exc:
+            if isinstance(exc, (SessionChanged, TaskError)):
+                raise
+            raise TaskPermissionDenied(str(exc)) from exc
 
         # Acknowledge successful subscription setup
         return self.build_response(request)

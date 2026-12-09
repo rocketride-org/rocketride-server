@@ -50,7 +50,8 @@
  * - A pack root the user NAMED wins over rules that would exclude it.
  *
  * A `.env` file that survives the filtering ({@link isEnvFile}) refuses the
- * whole pack, naming the file: an upload never carries one (R456).
+ * whole pack, naming the file: an upload never carries one (R456). So does an
+ * `.npmrc` holding a registry credential ({@link npmrcHoldsToken}).
  *
  * This module statically imports Node built-ins and adm-zip/ignore — it is
  * exported ONLY on the `rocketride/app-pack` subpath so browser bundles of
@@ -71,9 +72,9 @@ import { appIconDataUri, findApp, findAppMarkers, MAX_ICON_BYTES, MAX_README_IMA
 import { defaultStoreBlock, normalizeBillingPlan, normalizePosixPath, PIPE_ICON_SVG, pipeReadmeStub, pipeStoreFiles, scanReadmeReferences, STORE_KEYS, STORE_MODES, validateStoreBlock } from '../client/pipe-store.js';
 import { MAX_PIPE_README_BYTES, packPipe, scaffoldPipe } from './pipe-bundle.js';
 import { ensureDependencyWiring, ensureWorkspaceFile, ensureWorkspaceGitignore, extractInstallCause, isTransientLockError, runRootInstall, vendorPlatformPackages } from './vendor.js';
-import { envFileRefusal, isEnvFile } from './env-files.js';
+import { envFileRefusal, isEnvFile, isNpmrcFile, npmrcHoldsToken, npmrcTokenRefusal } from './env-files.js';
 
-export { envFileRefusal, isEnvFile } from './env-files.js';
+export { envFileRefusal, isEnvFile, isNpmrcFile, npmrcHoldsToken, npmrcTokenRefusal } from './env-files.js';
 export { ensureAppTrigger, ensureProjectId, markerPathOf, readAppListing, readProjectId, saveAppListing } from './marker.js';
 export type { AppListing, AppListingPatch } from './marker.js';
 export { appIconDataUri, findApp, findAppMarkers, MAX_ICON_BYTES, MAX_README_IMAGE_BYTES, probeAppFolder, scanAppMarkers } from './scan.js';
@@ -277,6 +278,48 @@ function isWithin(root: string, target: string): boolean {
 }
 
 /**
+ * SECURITY: true when the path really is inside containRoot, links resolved.
+ *
+ * Asked of the REAL path, so a link, a junction or any other reparse point that leaves
+ * the workspace answers false whatever its name looks like. walkDir used to ask this only
+ * of an entry it had itself recognised as a link, which left two ways out: an include root
+ * that is a link (nothing resolved it), and a reparse point the platform does not report as
+ * a symlink. Asking it of every path that becomes a packed file, and of every root a walk
+ * starts at, closes both without enumerating the kinds of link there are.
+ *
+ * @param containRoot - Absolute, realpath-canonicalized workspace root.
+ * @param absPath - The path about to be walked or packed.
+ * @returns True when its real path is inside the workspace.
+ */
+function contained(containRoot: string, absPath: string): boolean {
+	try {
+		return isWithin(containRoot, fs.realpathSync(absPath));
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * The workspace root as the filesystem reports it, for comparing real paths against.
+ *
+ * Canonicalized once per caller so that a workspace reached through a link, a junction or a
+ * different letter case still matches its own descendants. A root that cannot be resolved falls
+ * back to its resolved-but-not-canonicalized form rather than throwing: an unreadable root is the
+ * pack's problem to report, not this helper's, and `contained` refuses anything it cannot resolve
+ * anyway.
+ *
+ * @param workspaceRoot - Absolute path of the workspace folder.
+ * @returns The canonical root, or its resolved form when the filesystem cannot answer.
+ */
+function realRoot(workspaceRoot: string): string {
+	try {
+		return fs.realpathSync(workspaceRoot);
+	} catch {
+		return path.resolve(workspaceRoot);
+	}
+}
+
+/**
  * Recursively collects the surviving files under one directory.
  *
  * @param absDir - Absolute directory being walked.
@@ -287,7 +330,7 @@ function isWithin(root: string, target: string): boolean {
  * @param visited - Real paths of directories already walked (cycle guard).
  * @param out - Collected files, keyed by zipPath for cross-root dedup.
  */
-function walkDir(absDir: string, relDir: string, containRoot: string, matchers: ScopedMatcher[], visited: Set<string>, out: Map<string, PackedFile>): void {
+function walkDir(absDir: string, relDir: string, containRoot: string, matchers: ScopedMatcher[], visited: Set<string>, out: Map<string, PackedFile>, leftOut: string[]): void {
 	// step: cycle guard — a symlink loop must not walk forever
 	let real: string;
 	try {
@@ -330,7 +373,10 @@ function walkDir(absDir: string, relDir: string, containRoot: string, matchers: 
 			} catch {
 				continue; // broken link — skip, as git does
 			}
-			if (!isWithin(containRoot, realTarget)) continue;
+			if (!isWithin(containRoot, realTarget)) {
+				leftOut.push(rel);
+				continue;
+			}
 			try {
 				const stat = fs.statSync(abs);
 				isDir = stat.isDirectory();
@@ -342,10 +388,17 @@ function walkDir(absDir: string, relDir: string, containRoot: string, matchers: 
 
 		if (isDir) {
 			if (isIgnored(rel, true, active)) continue;
-			walkDir(abs, rel, containRoot, active, visited, out);
+			walkDir(abs, rel, containRoot, active, visited, out, leftOut);
 		} else if (isFile) {
 			// step: .rrapp markers are deploy provenance — always packed
 			if (!entry.name.endsWith('.rrapp') && isIgnored(rel, false, active)) continue;
+			// step: containment (SECURITY) — of every file about to be packed, and of its real
+			// path, so nothing whose bytes live outside the workspace is carried however
+			// it was reached
+			if (!contained(containRoot, abs)) {
+				leftOut.push(rel);
+				continue;
+			}
 			if (!out.has(rel)) out.set(rel, { zipPath: rel, absPath: abs });
 		}
 	}
@@ -367,19 +420,14 @@ function walkDir(absDir: string, relDir: string, containRoot: string, matchers: 
  * @returns The selected files, sorted by zipPath for deterministic zips.
  * @throws Error when a pack root does not exist.
  */
-export function collectPackedFiles(workspaceRoot: string, packRoots: string[]): PackedFile[] {
+export function collectPackedFiles(workspaceRoot: string, packRoots: string[], leftOut: string[] = []): PackedFile[] {
 	const out = new Map<string, PackedFile>();
 	const baseline: ScopedMatcher = { baseRel: '', matcher: ignore().add(BASELINE_PATTERNS), hard: true };
 
 	// Canonicalize the workspace root once so symlink containment compares
 	// real paths (a symlinked, junctioned, or differently-cased root still
 	// matches its own descendants).
-	let containRoot: string;
-	try {
-		containRoot = fs.realpathSync(workspaceRoot);
-	} catch {
-		containRoot = path.resolve(workspaceRoot);
-	}
+	const containRoot = realRoot(workspaceRoot);
 
 	for (const rootRel of packRoots) {
 		const abs = rootRel === '' ? workspaceRoot : path.join(workspaceRoot, rootRel);
@@ -390,6 +438,18 @@ export function collectPackedFiles(workspaceRoot: string, packRoots: string[]): 
 			stat = fs.statSync(abs);
 		} catch {
 			throw new Error(`Pack path "${rootRel}" does not exist in the workspace.`);
+		}
+
+		// step: containment (SECURITY) — the named root itself. Only links found INSIDE a walk
+		// were resolved, so a root that is a link elsewhere was walked from there and everything
+		// under it packed, with app verify reporting the app ready to deploy.
+		//
+		// Refused by name, not skipped. Skipping it packs nothing and the caller then reads
+		// `Nothing to pack under "apps/clock" — is the folder empty or fully ignored?`, which
+		// sends whoever hit it looking for an ignore rule when the real answer is that the folder
+		// leads out of the workspace. A refusal should say what it refused and why.
+		if (!contained(containRoot, abs)) {
+			throw new Error(`Pack path "${rootRel}" leads outside the workspace.`);
 		}
 
 		if (stat.isDirectory()) {
@@ -417,11 +477,17 @@ export function collectPackedFiles(workspaceRoot: string, packRoots: string[]): 
 			// path via `out`, not by real path — so each top-level root gets a
 			// fresh visited set.
 			const visited = new Set<string>();
-			walkDir(abs, rootRel, containRoot, active, visited, out);
+			walkDir(abs, rootRel, containRoot, active, visited, out, leftOut);
 		} else if (stat.isFile()) {
 			if (!out.has(rootRel)) out.set(rootRel, { zipPath: rootRel, absPath: abs });
 		}
 	}
+
+	// A path reachable from two roots — an `include` under the app folder, say — is skipped by each
+	// walk that reaches it, so without this it is named twice: two progress lines for one path, and
+	// a count of two in verify's note. Order is kept. Each root keeps its OWN `visited` set, which
+	// is a different job.
+	leftOut.splice(0, leftOut.length, ...new Set(leftOut));
 
 	// Code-unit comparison (NOT localeCompare, which follows the host ICU
 	// locale) so the entry order — and therefore the zip bytes of an
@@ -432,6 +498,34 @@ export function collectPackedFiles(workspaceRoot: string, packRoots: string[]): 
 // =============================================================================
 // INCLUDE VALIDATION
 // =============================================================================
+
+/**
+ * One `appManifest.include` entry as the packer reads it, and what is wrong with it.
+ *
+ * Normalization and validation travel together on purpose. They were split once -- preflight
+ * repeated the normalization and left the validation behind -- and the result ACCEPTED an entry
+ * the pack refuses: an entry of a single backslash normalizes to nothing, so both of preflight's
+ * checks then asked about the workspace root itself and passed. A preflight that approves what the
+ * deploy will reject is worse than one that is merely strict.
+ *
+ * @param item - The entry exactly as the manifest spells it.
+ * @returns The normalized entry, and `problem` naming why it is unusable, or null when it is fine.
+ */
+function readIncludeEntry(item: string): { entry: string; problem: string | null } {
+	const entry = item.replace(/[\\]/g, '/').replace(/[/]+$/, '');
+	if (!entry) {
+		return { entry, problem: 'appManifest.include contains an empty entry.' };
+	}
+	// workspace-relative means RELATIVE — no absolute paths, no drive letters, and no `..` escapes
+	const parts = entry.split('/');
+	if (entry.startsWith('/') || entry.includes(':') || parts.includes('..') || parts.includes('.')) {
+		return {
+			entry,
+			problem: `appManifest.include entry "${item}" must be a plain workspace-relative path (no absolute paths, drive letters, "." or "..").`,
+		};
+	}
+	return { entry, problem: null };
+}
 
 /**
  * Reads and validates the app's `appManifest.include` list.
@@ -465,20 +559,28 @@ export function readIncludeEntries(appFolder: string, workspaceRoot: string, onP
 
 	const entries: string[] = [];
 	for (const item of raw as string[]) {
-		// step: normalize separators, strip a trailing slash
-		const entry = item.replace(/\\/g, '/').replace(/\/+$/, '');
-		if (!entry) {
-			throw new Error('appManifest.include contains an empty entry.');
-		}
-		// step: workspace-relative means RELATIVE — no absolute paths, no
-		// drive letters, and no `..` escapes
-		if (entry.startsWith('/') || entry.includes(':') || entry.split('/').includes('..') || entry.split('/').includes('.')) {
-			throw new Error(`appManifest.include entry "${item}" must be a plain workspace-relative path (no absolute paths, drive letters, "." or "..").`);
+		// step: normalized and validated by the one reader preflight uses too
+		const { entry, problem } = readIncludeEntry(item);
+		if (problem !== null) {
+			throw new Error(problem);
 		}
 		const abs = path.join(workspaceRoot, entry);
 		if (!fs.existsSync(abs)) {
 			onProgress?.(`check include "${entry}" — FAILED: does not exist in the workspace`);
 			throw new Error(`appManifest.include entry "${entry}" does not exist in the workspace.`);
+		}
+		// step: containment (SECURITY) — the entry TEXT says nothing about where it LEADS. It has
+		// already been checked for absolute paths, drive letters and `..`, and a plain relative
+		// path that passes all three can still be a link, or sit under one, whose real
+		// destination is outside the workspace. An include is packed from its named root instead
+		// of being walked into from inside the app, so the walk's own containment check is never
+		// asked about it. Refused loudly rather than skipped, so `verify` reports an app that is
+		// not ready to deploy instead of quietly packing less than the manifest asked for. The
+		// Python client refuses the same entry with the same words.
+		if (!contained(realRoot(workspaceRoot), abs)) {
+			onProgress?.(`check include "${entry}" — FAILED: leads outside the workspace`);
+			// Word for word what the Python client raises: one file, two clients, one answer
+			throw new Error(`appManifest.include entry "${entry}" leads outside the workspace. An include may only carry files that live in the workspace, and this one resolves elsewhere.`);
 		}
 		onProgress?.(`check include "${entry}" — OK (${fs.statSync(abs).isDirectory() ? 'directory' : 'file'})`);
 		entries.push(entry);
@@ -489,6 +591,17 @@ export function readIncludeEntries(appFolder: string, workspaceRoot: string, onP
 // =============================================================================
 // PACK
 // =============================================================================
+
+/**
+ * The first packed `.npmrc` holding a registry credential; only the
+ * `.npmrc` files are read.
+ *
+ * @param files - The selected files.
+ * @returns The file, or undefined when no `.npmrc` holds one.
+ */
+function findTokenNpmrc(files: PackedFile[]): PackedFile | undefined {
+	return files.find((file) => isNpmrcFile(file.zipPath) && npmrcHoldsToken(fs.readFileSync(file.absPath)));
+}
 
 /**
  * Packs an app's source into the deploy zip, exactly as the App Builder
@@ -503,14 +616,23 @@ export function readIncludeEntries(appFolder: string, workspaceRoot: string, onP
  *   adds, totals) for hosts that surface pack progress.
  * @returns The zip bytes plus the metadata and a pack report.
  * @throws Error on a missing folder, an invalid include entry, a `.env`
- *   file in the packed tree, or a breached size cap.
+ *   file or a credential-bearing `.npmrc` in the packed tree, or a breached
+ *   size cap.
  */
 export function packAppSource(workspaceRoot: string, appRoot: string, onProgress?: PackProgress): PackedApp {
 	const { wsAbs, appAbs, appRootRel } = resolveAppRoot(workspaceRoot, appRoot);
 
 	// step: select the files — the app folder plus its declared includes
 	const includes = readIncludeEntries(appAbs, wsAbs, onProgress);
-	const files = collectPackedFiles(wsAbs, [appRootRel, ...includes]);
+	const leftOut: string[] = [];
+	const files = collectPackedFiles(wsAbs, [appRootRel, ...includes], leftOut);
+	// A path that resolves outside the workspace is not packed, and the pack still succeeds -- so
+	// it is SAID, once per path. Silence here means an app that used to carry a linked folder now
+	// ships without it, verify says ready, and the first sign is a server build failing on files
+	// nobody mentioned. The same words as the Python client's progress line.
+	for (const rel of leftOut) {
+		onProgress?.(`left out "${rel}" - it resolves outside the workspace`);
+	}
 	if (files.length === 0) {
 		throw new Error(`Nothing to pack under "${appRootRel}" — is the folder empty or fully ignored?`);
 	}
@@ -521,6 +643,13 @@ export function packAppSource(workspaceRoot: string, appRoot: string, onProgress
 	if (envFile) {
 		onProgress?.(`pack ABORTED — ${envFile.zipPath} is a .env file`);
 		throw new Error(envFileRefusal(envFile.zipPath));
+	}
+	// step: refuse an .npmrc holding a registry credential: only the
+	// .npmrc files are read here, and the server reads the same bytes again
+	const tokenFile = findTokenNpmrc(files);
+	if (tokenFile) {
+		onProgress?.(`pack ABORTED — ${tokenFile.zipPath} holds a registry credential`);
+		throw new Error(npmrcTokenRefusal(tokenFile.zipPath));
 	}
 	onProgress?.(`packing ${files.length} files (appRoot=${appRootRel || '.'}${includes.length ? `, include=${includes.join(',')}` : ''})`);
 
@@ -658,14 +787,24 @@ export function verifyAppSource(workspaceRoot: string, appRoot: string): AppVeri
 	let fileCount = 0;
 	let uncompressedBytes = 0;
 	try {
-		const files = collectPackedFiles(wsAbs, [appRootRel, ...includes]);
+		const leftOut: string[] = [];
+		const files = collectPackedFiles(wsAbs, [appRootRel, ...includes], leftOut);
+		// Reported, and NOT a failure: the app is still deployable, it just carries less than the
+		// folder suggests. A verify check is pass-or-fail in both SDKs, so a passing check carries
+		// the note -- failing it would refuse an app that deploys. Same words as the Python client.
+		if (leftOut.length > 0) {
+			add('left-out', true, `${leftOut.length} path(s) left out because they resolve outside the workspace: ${leftOut.join(', ')}`);
+		}
 		fileCount = files.length;
 		for (const file of files) {
 			uncompressedBytes += fs.statSync(file.absPath).size;
 		}
 		const envFile = files.find((file) => isEnvFile(file.zipPath));
+		const tokenFile = envFile ? undefined : findTokenNpmrc(files);
 		if (envFile) {
 			add('env-files', false, envFileRefusal(envFile.zipPath));
+		} else if (tokenFile) {
+			add('env-files', false, npmrcTokenRefusal(tokenFile.zipPath));
 		}
 		if (fileCount === 0) {
 			add('pack', false, `nothing to pack under "${appRootRel || '.'}" — empty or fully ignored`);
@@ -741,8 +880,27 @@ export async function preflightApp(appFolder: string, workspaceRoot?: string): P
 	// pack, so it fails here first, by name.
 	const includeEntries = listing.include ?? [];
 	if (includeEntries.length > 0) {
-		const missing = includeEntries.filter((entry) => !workspaceRoot || !fs.existsSync(path.join(workspaceRoot, ...entry.split('/'))));
-		checks.push(missing.length === 0 ? { id: 'include', state: 'pass', label: 'Include paths', note: `${includeEntries.length} path${includeEntries.length === 1 ? '' : 's'} resolve`, tier: 'package' } : { id: 'include', state: 'fail', label: 'Include paths', note: `Missing in the workspace: ${missing.join(', ')}`, tier: 'package' });
+		// Read by the SAME function the pack reads them with, so the two cannot drift: it
+		// normalizes separators and validates in one step. Checking only existence here had the App
+		// Builder report "2 paths resolve" for an entry that verify and pack both refuse, and
+		// repeating only the normalization made it pass an entry they reject as unusable. Confident
+		// and wrong in the direction of go-ahead is the worst shape a preflight can take.
+		const containRoot = workspaceRoot ? realRoot(workspaceRoot) : null;
+		const read = includeEntries.map((item) => ({ item, ...readIncludeEntry(item) }));
+		const unusable = read.filter((r) => r.problem !== null);
+		const missing = read
+			.filter((r) => r.problem === null)
+			.filter((r) => !workspaceRoot || !fs.existsSync(path.join(workspaceRoot, ...r.entry.split('/'))))
+			.map((r) => r.item);
+		const outside =
+			containRoot === null
+				? []
+				: read
+						.filter((r) => r.problem === null && !missing.includes(r.item))
+						.filter((r) => !contained(containRoot, path.join(workspaceRoot as string, ...r.entry.split('/'))))
+						.map((r) => r.item);
+		const note = unusable.length > 0 ? (unusable[0].problem as string) : missing.length > 0 ? `Missing in the workspace: ${missing.join(', ')}` : `Leads outside the workspace: ${outside.join(', ')}`;
+		checks.push(unusable.length === 0 && missing.length === 0 && outside.length === 0 ? { id: 'include', state: 'pass', label: 'Include paths', note: `${includeEntries.length} path${includeEntries.length === 1 ? '' : 's'} resolve`, tier: 'package' } : { id: 'include', state: 'fail', label: 'Include paths', note, tier: 'package' });
 	}
 	// The typecheck waiver is always VISIBLE, never silent — a deploy that
 	// skips verification should read as a choice.
@@ -852,17 +1010,21 @@ export async function createAppWorkspace(workspaceRoot: string, slug: string, op
 	for (const ch of slug) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
 	const port = 3700 + (hash % 300);
 	const base = options.serverBaseUrl?.replace(/\/+$/, '') || 'http://localhost:5565';
-	const files = renderTemplate(template, {
-		appId,
-		appName: displayName,
-		moduleId: appId.replace(/[.-]/g, '_'),
-		port,
-		previewUrl: `${base}/?appid=${encodeURIComponent(appId)}&rrdev=1`,
-	}, {
-		sidebar: options.sidebar ?? false,
-		statusFooter: options.statusFooter ?? true,
-		docTabs: options.docTabs ?? false,
-	});
+	const files = renderTemplate(
+		template,
+		{
+			appId,
+			appName: displayName,
+			moduleId: appId.replace(/[.-]/g, '_'),
+			port,
+			previewUrl: `${base}/?appid=${encodeURIComponent(appId)}&rrdev=1`,
+		},
+		{
+			sidebar: options.sidebar ?? false,
+			statusFooter: options.statusFooter ?? true,
+			docTabs: options.docTabs ?? false,
+		}
+	);
 	for (const file of files) {
 		const abs = path.join(folderAbs, ...file.path.split('/'));
 		fs.mkdirSync(path.dirname(abs), { recursive: true });
@@ -926,9 +1088,7 @@ export async function createAppWorkspace(workspaceRoot: string, slug: string, op
 			await runRootInstall(wsAbs);
 			installed = true;
 		} catch (err) {
-			progress((err as NodeJS.ErrnoException).code === 'ENOENT'
-				? 'pnpm not found — install pnpm (npm install -g pnpm) and run pnpm install at the workspace root'
-				: `${err instanceof Error ? err.message : String(err)} — run pnpm install manually at the workspace root`);
+			progress((err as NodeJS.ErrnoException).code === 'ENOENT' ? 'pnpm not found — install pnpm (npm install -g pnpm) and run pnpm install at the workspace root' : `${err instanceof Error ? err.message : String(err)} — run pnpm install manually at the workspace root`);
 		}
 	}
 
@@ -987,6 +1147,9 @@ registerAppPack({
 	collectPackedFiles,
 	isEnvFile,
 	envFileRefusal,
+	isNpmrcFile,
+	npmrcHoldsToken,
+	npmrcTokenRefusal,
 	readIncludeEntries,
 	packAppSource,
 	verifyAppSource,

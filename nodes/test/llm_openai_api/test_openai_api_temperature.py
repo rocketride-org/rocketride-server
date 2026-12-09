@@ -43,7 +43,6 @@ openai = pytest.importorskip('openai')
 from ai.common.llm_native_stream import STOP_SEQUENCES_VAR  # noqa: E402
 from ai.common.llm_tools import model_origin  # noqa: E402
 
-from test._egress import egress_credential  # noqa: E402
 
 NODES_SRC = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
 while str(NODES_SRC) in sys.path:
@@ -426,8 +425,10 @@ def node(monkeypatch, endpoint):
         assert schema is not None, f'{logical_type} is not registered with the engine'
         view = resolveConfig(schema, stored)
         # The IGlobal's view refuses the per-call leaves; the call's settings serve them.
-        # The node's connection at the proxy is the local endpoint, which answers as the server
-        chat = openai_client.Chat(logical_type, view.restricted(refuse_params=True), {}, egress_credential(base_url))
+        # The node's connection is the local endpoint, which answers as the server
+        chat = openai_client.Chat(
+            logical_type, view.restricted(refuse_params=True), {}, 'sk-test-connection-key', base_url
+        )
         # Counting real tokens would download a tokenizer; the tests do not depend on the count.
         monkeypatch.setattr(chat, 'getTokens', lambda value: len(value) // 4)
         return _Node(chat, view)

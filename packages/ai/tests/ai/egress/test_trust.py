@@ -51,8 +51,6 @@ from ai.egress.trust import (
     OPERATOR_BUNDLE,
     OperatorBundleError,
     OperatorRoots,
-    grpc_context,
-    http_context,
     operator_roots,
     verified_context,
 )
@@ -218,22 +216,6 @@ def test_ssl_cert_dir_lists_directories_as_openssl_reads_it_and_each_is_trusted(
     assert operator_roots({'SSL_CERT_FILE': value}) == OperatorRoots()
 
 
-def test_a_bundle_rotated_or_removed_after_the_start_changes_nothing(pki, tmp_path):
-    """Review item 9: read once at the start; a context built after the file is gone still trusts its CA, no error."""
-    ca, leaf = pki
-    copy = tmp_path / 'rotated.pem'
-    copy.write_bytes(ca.read_bytes())
-    folder = tmp_path / 'dir'
-    folder.mkdir()
-    (folder / 'a.pem').write_bytes(ca.read_bytes())
-    for roots in (operator_roots({OPERATOR_BUNDLE: str(copy)}), operator_roots({OPERATOR_BUNDLE: str(folder)})):
-        copy.unlink(missing_ok=True)
-        (folder / 'a.pem').unlink(missing_ok=True)
-        assert _verifies(http_context(roots), leaf), 'HTTP relay'
-        assert _verifies(grpc_context(roots), leaf), 'gRPC relay'
-        assert _verifies(verified_context(roots), leaf), 'login lane'
-
-
 def test_the_bundle_checked_at_the_start_is_the_bundle_trusted(pki, monkeypatch):
     """
     CodeRabbit #3741 round 2 (4808979207): the bundle was checked on one read and trusted from a second.
@@ -285,37 +267,21 @@ def test_a_directory_with_no_certificate_is_refused_as_a_file_is(tmp_path, caplo
 # ==== What each relay trusts ==========================================================
 
 
-@pytest.mark.parametrize('name', EVERY_NAME)
-def test_each_name_is_trusted_by_both_relays_beside_their_roots(pki, name):
-    ca, leaf = pki
-    roots = operator_roots({name: str(ca)})
-    assert _verifies(http_context(roots), leaf), 'HTTP relay'
-    assert _verifies(grpc_context(roots), leaf), 'gRPC relay'
-    assert _verifies(verified_context(roots), leaf), 'login lane'
-
-
-def test_without_a_bundle_neither_relay_trusts_a_private_ca(pki):
+def test_without_a_bundle_the_verified_context_trusts_no_private_ca(pki):
     _, leaf = pki
-    assert not _verifies(http_context(OperatorRoots()), leaf)
-    assert not _verifies(grpc_context(OperatorRoots()), leaf)
     assert not _verifies(verified_context(OperatorRoots()), leaf)
 
 
 @pytest.mark.parametrize('name', EVERY_NAME)
-def test_a_bundle_never_removes_a_root(pki, tmp_path, name):
+def test_a_bundle_never_removes_a_root(pki, name):
     # Every root trusted without the variable is trusted with it: the bundle is only added
     # by each certificate's DER, never its subject: two CAs may share one, and a lost one would hide behind
-    # the other (CodeRabbit #3741 round 2, 4808983905)
+    # the other
     ca, _ = pki
     roots = operator_roots({name: str(ca)})
-    for build in (http_context, grpc_context, verified_context):
-        before = _ders(build(OperatorRoots()))
-        after = _ders(build(roots))
-        assert before <= after and after - before == {_der(ca)}, build.__name__
-    # ... and a server another CA signed, trusted through a connection's own CA, still verifies beside it
-    other_ca, other_leaf = _pki(tmp_path, 'connection')
-    assert _verifies(http_context(roots, ca_pem=other_ca.read_text()), other_leaf)
-    assert _verifies(grpc_context(roots, ca_pem=other_ca.read_text()), other_leaf)
+    before = _ders(verified_context(OperatorRoots()))
+    after = _ders(verified_context(roots))
+    assert before <= after and after - before == {_der(ca)}
 
 
 def _subject_hash(pem_path: Path) -> str:
@@ -335,7 +301,7 @@ def _subject_hash(pem_path: Path) -> str:
 
 def test_a_bundle_never_removes_a_system_root_held_only_in_a_capath(pki, tmp_path, monkeypatch):
     """
-    CodeRabbit #3741 round 3 (4812701723): a root in the system's CA directory is not listed until a handshake uses it.
+    A root in the system's CA directory is not listed until a handshake uses it.
 
     So the DER sets above cannot see one go missing. Here the system's
     ``capath`` holds a root under its subject hash alone, and a leaf it signed
@@ -353,18 +319,17 @@ def test_a_bundle_never_removes_a_system_root_held_only_in_a_capath(pki, tmp_pat
     # the premise: a capath root is not listed before it is used
     assert _der(system_ca) not in _ders(verified_context(OperatorRoots()))
     roots = operator_roots({OPERATOR_BUNDLE: str(ca)})
-    for build in (grpc_context, verified_context):
-        assert _verifies(build(OperatorRoots()), system_leaf), f'{build.__name__}, no bundle'
-        assert _verifies(build(roots), system_leaf), f'{build.__name__}, the operator bundle beside it'
+    assert _verifies(verified_context(OperatorRoots()), system_leaf), 'no bundle'
+    assert _verifies(verified_context(roots), system_leaf), 'the operator bundle beside it'
 
 
 def test_the_system_contexts_verify_with_the_runtimes_default_flags(monkeypatch):
     """
-    CodeRabbit #3741 round 3 (4812701647): the base context was a bare SSLContext, without the default's flags.
+    A context built from a bare SSLContext would miss the default's flags.
 
     Python 3.13's ssl.create_default_context sets VERIFY_X509_STRICT and
-    VERIFY_X509_PARTIAL_CHAIN, which the gRPC relay's and the login lane's
-    contexts lost. They now take whatever flags the factory gives; a factory
+    VERIFY_X509_PARTIAL_CHAIN, which a bare context lacks. The verified
+    context (the doors' and the login lane's) takes whatever flags the factory gives; a factory
     setting VERIFY_X509_STRICT here stands in for 3.13 on any version.
     """
     from ai.egress import trust
@@ -379,8 +344,7 @@ def test_the_system_contexts_verify_with_the_runtimes_default_flags(monkeypatch)
     trust.default_verify_flags.cache_clear()
     monkeypatch.setattr(trust.ssl, 'create_default_context', strict_factory)
     try:
-        for build in (grpc_context, verified_context):
-            assert build(OperatorRoots()).verify_flags & ssl.VERIFY_X509_STRICT, build.__name__
+        assert verified_context(OperatorRoots()).verify_flags & ssl.VERIFY_X509_STRICT
     finally:
         trust.default_verify_flags.cache_clear()
     # and on the Python running this, exactly the default's flags
@@ -408,9 +372,3 @@ def test_the_environment_never_replaces_the_system_roots(pki, monkeypatch):
     # read as the operator's bundle (R365's legacy name), it is added beside them, and it alone
     added = _ders(verified_context(operator_roots({'SSL_CERT_FILE': str(ca)})))
     assert before < added and added - before == {_der(ca)}
-
-
-def test_a_connection_with_the_check_off_trusts_nothing_and_checks_nothing(pki):
-    _, leaf = pki
-    context = http_context(OperatorRoots(), verify=False)
-    assert context.verify_mode == ssl.CERT_NONE and _verifies(context, leaf)

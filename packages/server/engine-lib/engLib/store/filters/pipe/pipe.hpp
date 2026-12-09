@@ -49,6 +49,32 @@ _const auto Level = Lvl::ServicePipe;
 
 //-------------------------------------------------------------------------
 /// @details
+///		The fields of a binding's caller that decide which IGlobal its
+///		nodes run on, as the engine read them when it set the caller:
+///		the control it came through, the caller's org and user, and the
+///		fingerprint of the configuration its frame carried.
+///
+///		Held here, on the pipe, rather than read from the caller dict at
+///		each node's first touch: that dict is the object node code reads
+///		as self.caller, so a node that changed a field in it would change
+///		which slot the nodes below it in the pipe bind to, and under
+///		per-caller IGlobals that is another caller's slot
+//-------------------------------------------------------------------------
+struct CallerKey {
+    Text controlId;
+    Text orgId;
+    Text userId;
+    Text fingerprint;
+
+    /// The configuration list the frame carried, captured with the key so a
+    /// slot keyed by a fingerprint is built from the configuration that
+    /// fingerprint names. A handle, not a copy: null when the frame carried
+    /// none
+    py::object config;
+};
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Define the common class for this filter
 //-------------------------------------------------------------------------
 class IFilterGlobal : public IServiceFilterGlobal {
@@ -326,13 +352,62 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		The binding's caller context (plan 5.3): set by the opener
-    ///		right after getPipe(), copied into each Python instance of
-    ///		the chain when the binder constructs it, cleared by
-    ///		putPipe(). A null handle means no caller (C++-driven work).
-    ///		Never keyed, never indexed: a node reaches only its own
+    ///		The binding's caller context (plan 5.3): set by the engine
+    ///		inside getPipe() - from the parent's pipe for a sub-pipe,
+    ///		from the opener's caller= for a new tree - copied into each
+    ///		Python instance of the chain when the binder constructs it,
+    ///		cleared by putPipe(). A null handle means no caller
+    ///		(C++-driven work). The instance API exposes it read-only, so
+    ///		node code cannot replace it.
+    ///		Never keyed, never indexed: a node reaches only its own.
+    ///
+    ///		PRIVATE, with setCaller and clearCaller the only ways to move
+    ///		it, because the key it implies (callerKey) must move with it:
+    ///		a pooled pipe whose caller was cleared while its key stayed
+    ///		would bind the PREVIOUS caller's IGlobal
     //-----------------------------------------------------------------
-    py::object caller;
+    const py::object &caller() const noexcept { return m_caller; }
+
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Take a PARENT's caller context and the key the engine captured
+    ///		for it, together: a sub-pipe runs on its parent's binding, so
+    ///		it must run on the same IGlobal, and re-reading the parent's
+    ///		dict here would let a node that changed a field in it send the
+    ///		sub-pipe elsewhere. C++ only, called in getPipe. Call it
+    ///		holding the GIL
+    ///	@param[in]	value
+    ///		The parent's caller context
+    ///	@param[in]	key
+    ///		The parent's captured key
+    ///	@param[in]	binding
+    ///		The parent's binding, carried rather than re-read from the
+    ///		caller: re-reading would take it from the dict node code
+    ///		holds, so a node could change which request its sub-pipe's
+    ///		egress is attributed to, and would find nothing at all on a
+    ///		caller that is not a dict (a frozen one), which would attribute
+    ///		the child to engine-level work instead of its parent's request
+    //-----------------------------------------------------------------
+    void adoptCaller(py::object value, CallerKey key, Text binding) {
+        m_caller = _mv(value);
+        m_callerKey = _mv(key);
+        setBinding(_mv(binding));
+    }
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Clear the caller context and the key it implies, TOGETHER: a
+    ///		pipe whose caller was cleared while its key stayed would bind
+    ///		the previous caller's IGlobal. putPipe and the instance's
+    ///		destructor call this as the binding ends, so the next binding
+    ///		of a pooled pipe starts with none of the last one's identity.
+    ///		Call it holding the GIL
+    //-----------------------------------------------------------------
+    void clearCaller() {
+        m_caller = {};
+        m_callerKey = {};
+    }
 
     //-----------------------------------------------------------------
     /// @details
@@ -363,33 +438,101 @@ public:
 
     //-----------------------------------------------------------------
     /// @details
-    ///		Set the binding's caller context (the instance API's `caller`
-    ///		setter), and its binding from the context's correlationId:
-    ///		a dict's key, or a frozen Caller's attribute
-    ///		(rocketlib.filters.Caller). None, or no text there, is no
-    ///		binding. Call it holding the GIL
+    ///		Set the binding's caller context, and its binding from the
+    ///		context's correlationId: a dict's key, or a frozen Caller's
+    ///		attribute (rocketlib.filters.Caller). None, or no text there,
+    ///		is no binding. Call it holding the GIL.
+    ///
+    ///		C++ only, and called in one place: getPipe(), as it hands the
+    ///		pipe out. There is no Python door to it
     ///	@param[in]	value
     ///		The caller context, or None
     //-----------------------------------------------------------------
     void setCaller(py::object value) {
         Text binding;
         py::object id;
+        CallerKey captured;
         if (py::isinstance<py::dict>(value)) {
             auto context = value.cast<py::dict>();
             if (context.contains("correlationId"))
                 id = context["correlationId"];
+
+            // The fields that decide WHICH IGLOBAL this binding's nodes run
+            // on, read ONCE, here, where the engine itself sets the caller.
+            // The dict is the same object node code reads as self.caller, so
+            // a node could otherwise change which slot the nodes BELOW it in
+            // the pipe bind to - and under per-caller IGlobals that would be
+            // another caller's. Read from the engine's copy from here on
+            // A field that is PRESENT but not a string fails the bind. It
+            // must not read as empty: empty is the slot every caller with
+            // no user of that control shares, so a bad value would quietly
+            // join a caller to it instead of refusing
+            const auto field = [&context](const char *name) -> Text {
+                if (!context.contains(name)) return {};
+                const py::object member = context[name];
+                if (member.is_none()) return {};
+                if (!py::isinstance<py::str>(member))
+                    throw APERR(Ec::InvalidParam,
+                                "The caller's", name,
+                                "is not text, so which IGlobal this binding "
+                                "runs on cannot be read");
+                return Text{member.cast<std::string>()};
+            };
+            captured.controlId = field("controlId");
+            captured.orgId = field("orgId");
+            captured.userId = field("userId");
+            captured.fingerprint = field("globalKey");
+
+            // A control named with NO fingerprint is not refused: it keys a
+            // slot with the fingerprint part empty. The server stamps one on
+            // every frame, so that slot belongs to callers the server did
+            // not stamp - C++-driven work, and a test - which carry no
+            // server configuration either.
+            //
+            // Two such callers of one control and org therefore SHARE that
+            // slot whatever configuration each was built from, since an
+            // empty fingerprint tells two unstamped configurations apart
+            // from nothing. That is the price of not refusing them, and it
+            // reaches no server-stamped request: a stamped frame always has
+            // a fingerprint, so it can never land on this slot
+            // The CONFIGURATION this frame carried, captured with the key:
+            // the slot is keyed by the fingerprint, and it must be built
+            // from the configuration that fingerprint names, so the build
+            // reads this handle rather than looking the key up in the dict
+            // again. What remains possible, and is not worth a deep copy on
+            // every binding: a node mutating the list's CONTENTS before its
+            // own node is first touched, which can only change its own
+            // caller's slot
+            if (context.contains("config")) captured.config = context["config"];
         } else if (!value.is_none() && py::hasattr(value, "correlationId")) {
             id = value.attr("correlationId");
         }
         if (id && py::isinstance<py::str>(id))
             binding = id.cast<std::string>();
-        caller = value.is_none() ? py::object{} : _mv(value);
+        m_caller = value.is_none() ? py::object{} : _mv(value);
+        m_callerKey = _mv(captured);
         setBinding(_mv(binding));
     }
+
+    //-----------------------------------------------------------------
+    /// @details
+    ///		Which IGlobal this binding's nodes run on, as the ENGINE read
+    ///		it when it set the caller: the control, the caller's org and
+    ///		user, and the fingerprint of the configuration the frame
+    ///		carried. Captured rather than re-read per node, because the
+    ///		caller dict is the one node code holds
+    //-----------------------------------------------------------------
+    const CallerKey &callerKey() const noexcept { return m_callerKey; }
 
 private:
     // Only through std::atomic_load_explicit / std::atomic_store_explicit
     std::shared_ptr<const Text> m_binding;
+
+    /// The key fields, read once in setCaller
+    CallerKey m_callerKey;
+
+    /// The caller context, moved only by setCaller and clearCaller
+    py::object m_caller;
 
 public:
 
