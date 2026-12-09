@@ -95,8 +95,8 @@
 		"aparavi.url": {
 			"type": "string",
 			"title": "Aparavi Server URL",
-			"description": "Base URL of the Aparavi server, e.g. https://aparavi.example.com",
-			"required": true
+			"description": "Base URL of the Aparavi server, e.g. https://aparavi.example.com. Leave it and the password empty to use an Aparavi connection (Settings > Agent Connections) instead.",
+			"optional": true
 		},
 		"aparavi.user": {
 			"type": "string",
@@ -110,6 +110,24 @@
 			"description": "Aparavi login password",
 			"secret": true,
 			"env": "ROCKETRIDE_APARAVI_PASSWORD"
+		},
+		"aparavi_connection.url": {
+			"type": "string",
+			"title": "Aparavi Server URL",
+			"description": "Base URL of the Aparavi server, e.g. https://aparavi.example.com. The node sends the login only to this server.",
+			"format": "url",
+			"required": true
+		},
+		"aparavi_connection.user": {
+			"type": "string",
+			"title": "Username",
+			"description": "Aparavi login username"
+		},
+		"aparavi_connection.password": {
+			"type": "string",
+			"title": "Password",
+			"description": "Aparavi login password",
+			"secret": true
 		}
 	},
 	//
@@ -126,5 +144,22 @@
 			}
 		},
 		"dropped": []
+	},
+	//
+	// Optional:
+	//		The connection mode (no server URL and no password in the node): an
+	//		Aparavi connection the server holds, its server URL and login. The node
+	//		fetches it when it starts, with self.server.credentials('aparavi'), and
+	//		sends the login only to the connection's server. A node with its own
+	//		URL or password asks for no connection and runs as before. "when":
+	//		only a node whose URL and password are both absent, or empty once
+	//		resolved (null), asks.
+	//
+	"credentials": {
+		"type": "aparavi",
+		"label": "Aparavi",
+		"description": "An Aparavi server's REST API, with a username and password (HTTP Basic). The node sends the login only to the connection's server.",
+		"properties": ["aparavi_connection.url", "aparavi_connection.user", "aparavi_connection.password"],
+		"when": { "url": [null], "password": [null] }
 	}
 }
