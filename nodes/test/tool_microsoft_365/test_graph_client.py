@@ -445,3 +445,37 @@ class TestRequest:
             with pytest.raises(ValueError, match='non-Graph URL'):
                 gc.request(SVC, self._auth(), 'GET', link)
             u.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# The operator's outbound setting: proxy and CA on every Graph request
+# ---------------------------------------------------------------------------
+
+
+def test_a_graph_request_goes_through_the_operators_proxy_and_trusts_its_ca(monkeypatch):
+    # Failing first: the client sent through an opener built at import with no proxy and urllib's own roots, so behind
+    # an operator's proxy it went direct (or failed) and never trusted the operator's CA
+    from .._operator_ca import common_names, opened_connections, operator_setting, private_ca
+
+    pem = private_ca('Graph test operator CA')
+    operator_setting(monkeypatch, proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem)
+    opened = opened_connections(monkeypatch)
+    with pytest.raises(urllib.error.URLError):
+        gc._urlopen(urllib.request.Request('https://graph.microsoft.com/v1.0/me'), timeout=5)
+    [connection] = opened
+    assert (connection['host'], connection['port']) == ('proxy.corp.example', 3128)
+    assert connection['tunnel'] == 'graph.microsoft.com'
+    assert 'Graph test operator CA' in common_names(connection['context'])
+
+
+def test_with_the_operators_proxy_set_a_non_graph_url_still_never_receives_the_bearer(monkeypatch):
+    # The host check is request()'s, before any opener: a proxy changes the route, never which hosts are allowed
+    from .._operator_ca import opened_connections, operator_setting
+
+    operator_setting(monkeypatch, proxy='http://proxy.corp.example:3128')
+    opened = opened_connections(monkeypatch)
+    auth = mock.MagicMock()
+    auth.token.return_value = 'TOK'
+    with pytest.raises(ValueError, match='non-Graph URL'):
+        gc.request(SVC, auth, 'GET', 'https://evil.example/v1.0/me')
+    assert opened == []

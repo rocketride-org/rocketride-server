@@ -38,7 +38,7 @@ from __future__ import annotations
 import datetime
 import ssl
 import sys
-from typing import Any, List
+from typing import Any, Dict, List
 
 import pytest
 
@@ -132,6 +132,52 @@ def common_names(context: ssl.SSLContext) -> List[str]:
         Each loaded CA's common name ('' for one without).
     """
     return [dict(part[0] for part in cert['subject']).get('commonName', '') for cert in context.get_ca_certs()]
+
+
+def operator_setting(monkeypatch: Any, **setting: str) -> Any:
+    """Set the server's whole outbound setting (proxy, its credentials, CA) for this test, where a node's import finds it.
+
+    Args:
+        monkeypatch: The test's monkeypatch, which puts everything back after it.
+        **setting: ``Outbound``'s fields: ``proxy``, ``proxy_auth``, ``ca_pem``.
+
+    Returns:
+        The real outbound module the node will import.
+    """
+    outbound = real_utils('outbound')
+    monkeypatch.setitem(sys.modules, 'ai.common.utils.outbound', outbound)
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(**setting))
+    return outbound
+
+
+def opened_connections(monkeypatch: Any) -> List[Dict[str, Any]]:
+    """Record where every HTTP(S) connection in this test would open, and open none: each one fails as it connects.
+
+    Args:
+        monkeypatch: The test's monkeypatch, which puts http.client back after it.
+
+    Returns:
+        The list each attempt is appended to: its ``host`` and ``port`` (a proxy's, when one is used), the ``tunnel``
+        host a proxy was asked to reach (None without one), and the TLS ``context`` (None for plain HTTP).
+    """
+    import http.client
+
+    opened: List[Dict[str, Any]] = []
+
+    def connect(self: Any) -> None:
+        opened.append(
+            {
+                'host': self.host,
+                'port': self.port,
+                'tunnel': getattr(self, '_tunnel_host', None),
+                'context': getattr(self, '_context', None),
+            }
+        )
+        raise OSError('no connection is opened in a test')
+
+    monkeypatch.setattr(http.client.HTTPConnection, 'connect', connect)
+    monkeypatch.setattr(http.client.HTTPSConnection, 'connect', connect)
+    return opened
 
 
 def certifi_names() -> List[str]:

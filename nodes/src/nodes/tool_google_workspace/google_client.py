@@ -58,7 +58,6 @@ import functools
 import json
 import threading
 import time as _time
-import urllib.request
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -405,53 +404,19 @@ def _broker_opener() -> Any:
     credentials; urllib keeps no connection open between requests, so there
     is nothing to close.
     """
-    import urllib.request as _req
+    from ai.common.utils.outbound import urllib_opener
 
-    from ai.common.utils.outbound import requests_kwargs, ssl_context
-
-    # The system's store, as before, with the operator's outbound CA beside it. ProxyHandler({}) keeps the
-    # environment's proxies out; the operator's outbound proxy, when the install names one, is the only one added
-    context = ssl_context(system_store=True)
-    opener = _req.build_opener(_req.ProxyHandler({}), _req.HTTPSHandler(context=context))
-    proxies = requests_kwargs().get('proxies')
-    if not proxies:
-        return opener
-    if any(url.lower().startswith('https://') for url in proxies.values()):
-        # urllib opens no TLS to a proxy: it would send the CONNECT, and the proxy's credentials, in clear
-        # to a proxy that expects TLS. The refresh goes direct instead, and says so once
-        _warn_once(
-            'tool_google_workspace: the outbound proxy is an https:// proxy, which the token refresh (urllib) '
-            'cannot reach without sending its credentials in clear; the refresh goes direct'
-        )
-        return opener
-    opener.add_handler(_OperatorProxyHandler(proxies))
-    return opener
+    # The system's store, as before, with the operator's outbound CA beside it; the environment's proxies kept out,
+    # and the operator's outbound proxy, when the install names one, the only one added (urllib_opener). An https://
+    # operator proxy is not used: the refresh goes direct, and this node says so once in its own words
+    return urllib_opener(https_proxy_warning=_HTTPS_PROXY_REFRESH_WARNING, warn=_warn_once)
 
 
-class _OperatorProxyHandler(urllib.request.ProxyHandler):
-    """
-    The operator's outbound proxy for every request, whatever the environment's NO_PROXY names.
-
-    urllib's own handler skips the proxy for a host its environment lists in NO_PROXY (``proxy_bypass``);
-    a node reads nothing from the environment, so this one never does. Otherwise it is urllib's.
-    """
-
-    def proxy_open(self, req: Any, proxy: str, type: str) -> Any:  # noqa: A002 (urllib's own name)
-        """Send through the proxy, as urllib does, with no NO_PROXY check."""
-        import base64
-        from urllib.parse import unquote
-
-        orig_type = req.type
-        proxy_type, user, password, hostport = urllib.request._parse_proxy(proxy)
-        if proxy_type is None:
-            proxy_type = orig_type
-        if user and password:
-            creds = base64.b64encode(f'{unquote(user)}:{unquote(password)}'.encode()).decode('ascii')
-            req.add_header('Proxy-authorization', 'Basic ' + creds)
-        req.set_proxy(unquote(hostport), proxy_type)
-        if orig_type == proxy_type or orig_type == 'https':
-            return None
-        return self.parent.open(req, timeout=req.timeout)
+#: What the token refresh says, once, when the operator's proxy is an https:// one urllib cannot reach safely
+_HTTPS_PROXY_REFRESH_WARNING = (
+    'tool_google_workspace: the outbound proxy is an https:// proxy, which the token refresh (urllib) '
+    'cannot reach without sending its credentials in clear; the refresh goes direct'
+)
 
 
 def build_service(svc: GoogleService, auth_type: str, cfg: dict, scopes: list[str]) -> Any:
