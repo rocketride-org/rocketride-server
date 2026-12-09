@@ -336,6 +336,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **llm_vision_mistral**: the node no longer reads a local file named in its image input. It accepted any existing path of up to 10 MB, read the file and uploaded it to Mistral; only an http(s) URL and a `data:` URI are accepted now, and anything else, a local path or a `file://` URL included, is refused before any file-system call (R277)
 - **engine**: a question or answer that the `full` trace cannot write as JSON, such as an integer outside the signed 64-bit range in a tool's `inputSchema`, no longer ends the engine process. The trace line's `data` is `{"error": ...}` in place of the payload, and the value still goes on to the next node. Before, the engine aborted (`std::terminate`) with every request it was running (#3714)
 
+### Security
+- **server**: an engine without `RR_APIKEY` now refuses to start unless it listens on loopback (`127.0.0.1` or `localhost`); before, it accepted any credential as the admin on every address it listened on. Breaking: the Docker image listens on `0.0.0.0`, so `docker run` and `docker compose` need `RR_APIKEY`; docker compose publishes the engine on 127.0.0.1 by default (`ENGINE_BIND` widens it), the Helm chart requires `engine.secrets.RR_APIKEY` (or the key in `engine.existingSecret`), and the VS Code extension starts its Docker engine with a key. Clients still send the key as `ROCKETRIDE_APIKEY`. Update the extension before pulling the new image into its Docker engine (port of #3534)
+
 ## [3.6.0] - 2026-11-04
 
 ### Added
