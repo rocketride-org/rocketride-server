@@ -3349,9 +3349,10 @@ class TaskServer(DAPBase):
         # Step 2: tell the engine, in the background, keeping the task until
         # it is done so it is never collected mid-send. The IGlobals' teardown
         # may print the control's credentials, which keep masking that
-        # engine's text until its output ends (TaskEngine._end_output): the
-        # answer comes on the data channel, ahead of teardown lines still
-        # unread on stdout, so it ends nothing
+        # engine's text until the engine marks the teardown's end in its
+        # output, or its output ends (TaskEngine._take_release_mark,
+        # _end_output): the answer comes on the data channel, ahead of
+        # teardown lines still unread on stdout, so it ends nothing
         task = asyncio.ensure_future(engine.release_globals(control.key, global_key))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)

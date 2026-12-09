@@ -2592,6 +2592,224 @@ async def test_release_without_a_control_is_refused_and_ends_nothing(monkeypatch
     assert calls == []
 
 
+# ---------------------------------------------------------------------------
+# release marks — the end of a release's teardown, marked in the engine's own output
+# ---------------------------------------------------------------------------
+
+_MARKED = '=control/' + 'c' * 32
+_RELEASE_ID = 'ab' * 16
+_MARK_LINE = f'rr-release-mark {_RELEASE_ID}\n'.encode('ascii')
+
+
+class _HeldStream:
+    """A stream with a buffer above its descriptor: its text reaches the descriptor only when flushed."""
+
+    def __init__(self, fd, events, held=''):
+        self.fd, self.events, self.held = fd, events, held
+
+    def flush(self):
+        if self.held:
+            data_conn.os.write(self.fd, self.held.encode('utf-8'))
+            self.held = ''
+
+
+def _descriptors(monkeypatch, held_stdout=''):
+    """
+    Record, in order, the engine call, every descriptor write and the C runtime flush; no real descriptor is written.
+
+    Only data_conn's own names are replaced (its ``os``, ``sys``, ``ctypes``), with a fresh pipe count per control.
+    """
+    events = []
+
+    def write(fd, data):
+        events.append(('write', fd, bytes(data)))
+        return len(data)
+
+    stdout = _HeldStream(1, events, held_stdout)
+    monkeypatch.setattr(data_conn, '_CONTROL_PIPES', data_conn._ControlPipes())
+    monkeypatch.setattr(data_conn, 'os', SimpleNamespace(write=write))
+    monkeypatch.setattr(
+        data_conn,
+        'sys',
+        SimpleNamespace(
+            stdout=stdout, stderr=_HeldStream(2, events), __stdout__=None, __stderr__=None, platform='linux'
+        ),
+    )
+    monkeypatch.setattr(data_conn, '_flush_c_stdio', lambda: events.append(('fflush', None)))
+    monkeypatch.setattr(data_conn, 'releaseGlobals', lambda key, global_key: events.append(('release', key)))
+    return events, stdout
+
+
+class _CFunction:
+    """A C function as ctypes hands it out: callable, with settable argument and result types."""
+
+    def __init__(self, fn):
+        self.fn, self.argtypes, self.restype = fn, None, None
+
+    def __call__(self, *args):
+        return self.fn(*args)
+
+
+@pytest.mark.parametrize(
+    ('platform', 'expected'),
+    [('linux', [0x10, 0x20]), ('darwin', [0x30, 0x40]), ('win32', [0x11, 0x22])],
+)
+def test_the_c_runtime_flush_names_stdout_and_stderr_and_never_every_stream(monkeypatch, platform, expected):
+    """fflush(NULL) would take every open stream's lock, stdin's too: only the two output streams are flushed."""
+    flushed = []
+    symbols = {'stdout': 0x10, 'stderr': 0x20, '__stdoutp': 0x30, '__stderrp': 0x40}
+    lib = SimpleNamespace(
+        fflush=_CFunction(flushed.append), **{'__acrt_iob_func': _CFunction(lambda fd: {1: 0x11, 2: 0x22}[fd])}
+    )
+    monkeypatch.setattr(data_conn, 'sys', SimpleNamespace(platform=platform))
+    monkeypatch.setattr(
+        data_conn,
+        'ctypes',
+        SimpleNamespace(
+            CDLL=lambda name: lib,
+            c_uint=int,
+            c_void_p=SimpleNamespace(in_dll=lambda library, name: SimpleNamespace(value=symbols[name])),
+        ),
+    )
+
+    data_conn._flush_c_stdio()
+
+    assert flushed == expected
+    assert None not in flushed
+
+
+async def _release_marked(token):
+    """Send a release of ``_MARKED`` carrying ``token`` (None: no token at all), and return its answer."""
+    conn = _make_conn()
+    conn.build_response = MagicMock(side_effect=lambda request, body=None: body)
+    arguments = {'subcommand': 'release', 'controlId': _MARKED}
+    if token is not None:
+        arguments['releaseMark'] = token
+    return await conn.on_rrext_process({'command': 'rrext_process', 'arguments': arguments})
+
+
+@pytest.mark.asyncio
+async def test_a_release_with_a_token_marks_both_streams_after_what_is_held_above_them_before_it_answers(monkeypatch):
+    """No pipe of the control is out: the mark goes on fd 1 and fd 2 at once, after the flushes, before the answer."""
+    events, _ = _descriptors(monkeypatch)
+
+    body = await _release_marked(_RELEASE_ID)
+
+    assert body == {'controlId': _MARKED, 'released': True}
+    assert events == [('release', _MARKED), ('fflush', None), ('write', 1, _MARK_LINE), ('write', 2, _MARK_LINE)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'token',
+    [
+        None,  # a server that sends none (an older one, a scoped release)
+        '',
+        _RELEASE_ID.upper(),
+        _RELEASE_ID[:-1],
+        _RELEASE_ID + '0',
+        _RELEASE_ID + '\n',  # no second line rides a token
+        'g' * 32,
+        [_RELEASE_ID],
+    ],
+)
+async def test_a_release_with_no_token_or_a_malformed_one_writes_nothing(monkeypatch, token):
+    """The engine writes a mark only for 32 lowercase hex digits; anything else is a release as before, unmarked."""
+    events, _ = _descriptors(monkeypatch)
+
+    body = await _release_marked(token)
+
+    assert body == {'controlId': _MARKED, 'released': True}
+    assert events == [('release', _MARKED)]
+
+
+@pytest.mark.asyncio
+async def test_a_mark_waits_for_the_controls_last_pipe_and_follows_the_teardown_text_still_buffered_then(monkeypatch):
+    """
+    A slot a binding holds ends at the binding's putPipe, and its endGlobal may print the key then, into a buffer
+    above the descriptor: the mark waits for the control's last pipe and goes after that text on fd 1. Another
+    control's pipe holds nothing back.
+    """
+    events, stdout = _descriptors(monkeypatch)
+    pipes = data_conn._CONTROL_PIPES
+    caller = {'controlId': _MARKED, 'userId': 'u1'}
+    pipes.taking(caller)
+    pipes.taking(caller)
+    pipes.taking({'controlId': '=control/' + 'd' * 32})
+
+    await _release_marked(_RELEASE_ID)
+    assert events == [('release', _MARKED)], 'two of its pipes are out: no mark yet'
+
+    pipes.returned(caller)
+    assert events == [('release', _MARKED)], 'one of its pipes is still out'
+
+    # The last binding's putPipe ran the slot's endGlobal, which left its line in the stream's buffer
+    stdout.held = 'endGlobal closed session placeholder-KEY\n'
+    pipes.returned(caller)
+
+    assert events[1:] == [
+        ('write', 1, b'endGlobal closed session placeholder-KEY\n'),
+        ('fflush', None),
+        ('write', 1, _MARK_LINE),
+        ('write', 2, _MARK_LINE),
+    ]
+    pipes.returned(caller)  # a return with nothing out writes nothing more
+    assert len(events) == 5
+
+
+def test_a_closed_pipe_counts_back_after_its_put_back_and_before_its_hold_is_booked(monkeypatch):
+    """The close's cleanup: putPipe (which ends the binding's slot) first, then the control's count, then billing."""
+    monkeypatch.setattr(data_conn, 'monitorCompleted', lambda size: None)
+    monkeypatch.setattr(data_conn, 'monitorFailed', lambda size: None)
+    events = []
+    monkeypatch.setattr(
+        data_conn,
+        '_CONTROL_PIPES',
+        SimpleNamespace(returned=lambda caller: events.append(('returned', caller['controlId']))),
+    )
+    conn = _make_conn()
+    conn._target.putPipe.side_effect = lambda pipe: events.append('put')
+    conn._record_hold = lambda started, bytes_in, trace_id=None: events.append('hold')
+
+    conn._cleanup_pipe(
+        DataConnPipe(pipe_id=4, pipe=MagicMock(), trace_id=7, hold_started=1.0, caller={'controlId': _MARKED})
+    )
+
+    assert events == ['put', ('returned', _MARKED), 'hold']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('get_fails', [False, True])
+async def test_a_borrowed_pipe_is_counted_for_its_control_until_it_is_back(fresh_metrics, monkeypatch, get_fails):
+    """A standalone tool call's pipe counts for its caller's control from before getPipe to after putPipe."""
+    events = []
+    monkeypatch.setattr(
+        data_conn,
+        '_CONTROL_PIPES',
+        SimpleNamespace(
+            taking=lambda caller: events.append(('taking', caller['controlId'])),
+            returned=lambda caller: events.append(('returned', caller['controlId'])),
+        ),
+    )
+    conn, _ = _tool_conn(events, lambda param: setattr(param, 'output', 'done'))
+    if get_fails:
+        conn._server._target.getPipe.side_effect = RuntimeError('no pipe')
+
+    call = conn._tool(
+        {'command': 'rrext_process', 'seq': 2, 'arguments': {}},
+        {'tool': 'ask', 'nodeId': 'tool_1', 'input': {}, '_caller': {'userId': 'u1', 'controlId': _MARKED}},
+    )
+    if get_fails:
+        with pytest.raises(RuntimeError, match='no pipe'):
+            await call
+        assert events == [('taking', _MARKED), ('returned', _MARKED)]
+        return
+    await call
+
+    assert events[0] == ('taking', _MARKED)
+    assert events[-3:] == ['put', ('returned', _MARKED), ('hold', 21)]
+
+
 def test_a_tool_label_outside_the_trace_set_still_traces_with_its_own_text_in_the_payload():
     """A tool named with a space or a non-ASCII letter keeps its BEGIN / END lines: the component is mapped, the name rides the payload (R299)."""
     sent = []
