@@ -599,6 +599,37 @@ async def test_add_records_the_versions_pipes_and_a_client_sent_list_never_stand
 
 
 @pytest.mark.asyncio
+async def test_add_refuses_a_version_whose_pipe_carries_no_format_marker(registry, content_store):
+    """Its first run would refuse it: the deploy refuses the version in the run's words, naming the file."""
+    from ai.modules.task.pipeline import FORMAT_MARKER_MISSING
+
+    unmarked = json.dumps({'pipeline': {'project_id': 'summarize', 'source': 'chat_1', 'components': []}})
+    data = _app_zip(files={'pipelines/summarize.pipe': _SUMMARIZE_PIPE, 'pipelines/old.pipe': unmarked})
+    result = await handle_app_add(_FakeConn(), _add_request(data=data))
+
+    assert result['success'] is False
+    assert result['message'] == f'pipelines/old.pipe: {FORMAT_MARKER_MISSING}'
+    assert registry.publish_calls == [] and _written(content_store) == {}
+
+
+@pytest.mark.parametrize(
+    'raw',
+    [
+        pytest.param(json.dumps([{'schema': 2, 'project_id': 'listed', 'components': []}]), id='a list at the root'),
+        pytest.param('// a comment\n{"schema": 2, "project_id": "commented", "components": []}', id='not strict JSON'),
+    ],
+)
+@pytest.mark.asyncio
+async def test_add_never_lists_a_pipe_that_is_no_json_object_so_its_marker_is_never_read(registry, content_store, raw):
+    """No pipeline object, no runnable pipe: the deploy leaves the file out of the version's pipes and raises nothing."""
+    data = _app_zip(files={'pipelines/summarize.pipe': _SUMMARIZE_PIPE, 'pipelines/odd.pipe': raw})
+    result = await handle_app_add(_FakeConn(), _add_request(data=data))
+
+    assert result['success'] is True
+    assert [pipe['path'] for pipe in registry.publish_calls[0]['metadata']['pipes']] == ['pipelines/summarize.pipe']
+
+
+@pytest.mark.asyncio
 async def test_add_ticks_uploaded_on_the_card(registry, content_store):
     """A successful receipt broadcasts the org-scoped 'uploaded' card tick —
     the first server-side word of the build status ticker (the client's own

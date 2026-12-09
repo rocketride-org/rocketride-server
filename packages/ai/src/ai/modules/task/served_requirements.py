@@ -36,8 +36,8 @@ the SERVED versions, recomputed WHOLE:
   but served nowhere, pending review, withdrawn, failed or not yet built is
   never read, so nothing unserved is shown to the org.
 - **The rows** merge each served version's needs, read from its own stored
-  bytes as a run reads them (converted, then
-  :func:`~ai.modules.task.task_credentials.pipeline_requirements`; rule 6
+  bytes as a run reads them
+  (:func:`~ai.modules.task.task_credentials.pipeline_requirements`; rule 6
   holds). A node two served versions give different types takes the row of
   the version served to the most audiences, the newer on a tie: a pending
   version never takes a live version's row.
@@ -69,7 +69,6 @@ from rocketlib import warning
 
 from ai.egress.keyring import keyring_backend
 
-from .task_convert import convert_pipeline
 from .task_credentials import APP_KEY_PREFIX, app_key_for, is_dev_key, pipeline_requirements
 
 # ==== Constants ===================================================================
@@ -215,11 +214,11 @@ async def _served(
 
 
 def _needs(pipeline: Any) -> List[Dict[str, Any]]:
-    """A stored pipeline's requirements, read as a run reads it (converted first)."""
+    """A stored pipeline's requirements, read as a run reads it."""
     if not isinstance(pipeline, Mapping):
         return []
     flat = pipeline.get('pipeline') if isinstance(pipeline.get('pipeline'), Mapping) else pipeline
-    return pipeline_requirements(convert_pipeline(flat).pipeline)
+    return pipeline_requirements(dict(flat))
 
 
 def _needs_or_none(read: Any, what: str) -> Optional[List[Dict[str, Any]]]:

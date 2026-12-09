@@ -499,7 +499,7 @@ Validate a pipeline configuration server-side without starting it. It checks wha
 result = await client.validate(pipeline, source='webhook_1')
 ```
 
-When the pipeline is in the OLD node-config format (a `profile` key, a profile-named block, flat keys), the server converts it before validating and the result carries `converted` (the rewritten pipeline) and `conversion` (what changed, per component). A component the converter cannot map is one of the result's `errors`, naming the key.
+A whole pipeline without its format marker (`"schema": 2` at its root) is refused: the call fails with `This pipeline was saved without its format marker: add "schema": 2 to the pipeline`. Nothing converts a pipeline saved in the old node-config format any more; the single-component form carries no marker.
 
 ### `async convert(pipeline: PipelineConfig, name_hint: Optional[str] = None) -> CONVERT_RESULT`
 

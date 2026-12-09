@@ -840,6 +840,13 @@ def _bad_parameters() -> Dict[str, Any]:
     return _pipeline(parameters={'tone': 'no_such_node.instructions'})
 
 
+def _unmarked() -> Dict[str, Any]:
+    """The pipeline without its format marker."""
+    pipeline = _pipeline()
+    pipeline.pop('schema', None)
+    return pipeline
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'broken, refused, says',
@@ -848,6 +855,7 @@ def _bad_parameters() -> Dict[str, Any]:
         (_dotted_id, TaskError, 'prompt.1'),
         (_renamed_project, ValueError, "project_id is part of the task's identity"),
         (_bad_parameters, TaskError, 'no_such_node'),
+        (_unmarked, TaskError, 'add "schema": 2 to the pipeline'),
     ],
 )
 async def test_a_restart_that_fails_a_check_leaves_the_control_as_it_was(catalog, engines, broken, refused, says):
