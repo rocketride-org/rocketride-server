@@ -129,6 +129,7 @@ from ai.egress.login.lane import LOGIN_TIER_REFUSAL, LOGIN_TIERS
 
 from .address import SEGMENT_PATTERN
 from .pipeline import PLACEHOLDER
+from .state_key import PIN_REFUSED, pin_store, store_holds, store_pattern
 from .types import TaskError
 
 if TYPE_CHECKING:
@@ -2463,12 +2464,12 @@ class NodeCredential:
     value: Dict[str, Any] = field(hash=False)
 
 
-#: A connection-field placeholder of a pinned endpoint key (``task_convert.STATE_KEY_FIELD``).
+#: A connection-field placeholder of a pinned endpoint key (``state_key.STATE_KEY_FIELD``).
 _STATE_FIELD = re.compile(r'\{=([^{}|]+)\}')
 
-#: The connection fields a pinned endpoint key may hold: the S3 access key ID, which the old key held and every
-#: object URL showed. A pin naming any other field gives no key: the pin is in the node's config, which a pipe's
-#: author can write, so it is held to the rule the conversion writes it by (``legacy.stateKey``)
+#: The connection fields a pinned endpoint key may hold: the S3 access key ID, which the key held and every object
+#: URL showed. A pin naming any other field gives no key: the pin is in the node's config, which a pipe's author can
+#: write, so it is held to the node's own rule (its services file's ``stateKeyRule``)
 _STATE_FIELDS = frozenset({'accessKeyId'})
 
 
@@ -2503,61 +2504,61 @@ def _plain_field(type_name: str, name: str) -> bool:
     return bool(found) and not any(prop.get('secret') is True for prop in found)
 
 
-#: The connection field a converted store node's connection keeps its store's address in.
+#: The connection field a store node's connection keeps its store's address in.
 _STORE_FIELD = 'endpoint'
 
 
 def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     """
-    The old endpoint key a converted store node runs with, from its pin and its run's connection (O14/A9).
+    The endpoint key a store node runs with, from its pin and its run's connection.
 
-    The conversion pinned the node's OLD endpoint key (``task_convert``
-    ``_Component.state_key``), which named the node's delta state and the
-    authority of every object URL it produced. The pin holds while the run's
-    connection is for the store the key belongs to: the host (and a port
-    other than 80 or 443, and a base path: ``task_convert.store_pattern``,
-    the one normalisation both sides use) of the connection's store (its
-    ``endpoint`` field, else its saved origin) matches one of the pin's
-    ``store`` patterns, exactly or as a ``.suffix``; on AWS's own domains a
-    suffix holds only for an S3 service endpoint (``task_convert.store_holds``).
-    A connection for another store gets no key, so the node keys by its
-    connection and scans in full once, as a change of the old url did.
+    A store node that keeps an endpoint key from before it keyed by its
+    connection holds it as a pin (``state_key``): the key named the node's
+    delta state and the authority of every object URL it produced, so with it
+    the node neither scans in full again nor makes new URLs. The pin holds
+    while the run's connection is for the store the key belongs to: the host
+    (and a port other than 80 or 443, and a base path:
+    ``state_key.store_pattern``, the one normalisation both sides use) of the
+    connection's store (its ``endpoint`` field, else its saved origin) matches
+    one of the pin's ``store`` patterns, exactly or as a ``.suffix``; on AWS's
+    own domains a suffix holds only for an S3 service endpoint
+    (``state_key.store_holds``). A connection for another store gets no key,
+    so the node keys by its connection and scans in full once.
 
     A ``{=field}`` placeholder is filled from the connection's fields. THE
     ONE EXCEPTION to "the engine never sees the connection": the S3 key held
     the pipe's access key ID, so the key the engine gets holds the
     connection's accessKeyId, a PLAIN field of the type, exactly what the
-    engine held and what every object URL showed before the conversion.
-    Nothing else of the connection goes with it: a placeholder naming any
-    other field (:data:`_STATE_FIELDS`), or a field the type declares
-    ``"secret": true``, is never filled, and the pin then gives no key.
+    engine held and what every object URL showed. Nothing else of the
+    connection goes with it: a placeholder naming any other field
+    (:data:`_STATE_FIELDS`), or a field the type declares ``"secret": true``,
+    is never filled, and the pin then gives no key.
 
-    The pin itself must be one the conversion makes (:func:`~.task_convert.converter_pin`
-    against the node's own ``legacy.stateKey`` rule): it sits in the node's
+    The pin itself must be one the node's rule makes (``state_key.pin_store``
+    against the services file's ``stateKeyRule``): it sits in the node's
     config, which a pipe's author can write, and the key it fills is the
     endpoint's subkey: the authority of every object URL the node makes and
-    the service's ``key`` (``IServiceEndpoint::getConfig``). The converted
-    store nodes (objstore, azure) declare no ``sync`` capability, so the
+    the service's ``key`` (``IServiceEndpoint::getConfig``). The store nodes
+    with a rule (objstore, azure) declare no ``sync`` capability, so the
     engine never opens its key store under that subkey (endpoint.cpp, only
     for SYNC endpoints): a key reaches no state another caller holds. A pin
     of the author's own making (another store's key, store patterns wider
     than the key's own store) still gives no key, and a log line says so.
 
-    A pin with no ``store`` was kept from a ``${ROCKETRIDE_*}`` variable
-    (``task_convert._Component.state_key_deferred``). It arrives filled by
-    the run's own substitution, as every node's config is, and its store is
-    the one the rule makes from that key (``task_convert.pin_store``): while
-    the variable holds the value the old node ran with, the key is the old
-    one; an unset variable gives no key.
+    A pin with no ``store`` holds a key set from a ``${ROCKETRIDE_*}``
+    variable. It arrives filled by the run's own substitution, as every
+    node's config is, and its store is the one the rule makes from that key
+    (``state_key.pin_store``): while the variable holds the value it had, the
+    key is the same; an unset variable gives no key.
 
     Args:
         pin: The node's pin as the run filled it: ``{"key": template, "store": [patterns]}``,
-            or ``{"key": template}`` for one kept from a variable.
+            or ``{"key": template}`` for one set from a variable.
         account: The keyring row the node runs on (its non-secret fields only).
-        rule: The node's ``legacy.stateKey`` rule (``task_convert.state_key_rule``).
+        rule: The node's ``stateKeyRule`` (``state_key.state_key_rule``).
 
     Returns:
-        The key, or None when the pin is malformed or not one the conversion
+        The key, or None when the pin is malformed or not one the rule
         makes, the connection is for another store, or a placeholder names a field that is not the access
         key ID, or is secret, unknown or empty.
     """
@@ -2571,17 +2572,13 @@ def fill_state_key(pin: Any, account: AccountRef, rule: Any) -> Optional[str]:
     if '${' in template:
         warning('A stored endpoint key pin names a variable this run does not set; the node keys by its connection')
         return None
-    from .task_convert import PIN_NOT_CONVERTERS, pin_store
-
     patterns = pin_store(rule, pin)
     if patterns is None:
-        warning(PIN_NOT_CONVERTERS)
+        warning(PIN_REFUSED)
         return None
 
-    # Step 1: the store the key belongs to: the connection's endpoint field (both converted
-    # store types, s3 and azure_blob, keep their address there), else its saved origin
-    from .task_convert import store_holds, store_pattern
-
+    # Step 1: the store the key belongs to: the connection's endpoint field (both store
+    # types with a rule, s3 and azure_blob, keep their address there), else its saved origin
     endpoint = (account.fields or {}).get(_STORE_FIELD)
     address = endpoint.strip() if isinstance(endpoint, str) and endpoint.strip() else (account.origin or '')
     store = store_pattern(address)

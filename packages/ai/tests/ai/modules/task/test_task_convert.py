@@ -41,7 +41,7 @@ import pytest
 import rocketlib
 from rocketlib import resolveConfig
 
-from ai.modules.task import task_convert
+from ai.modules.task import state_key, task_convert
 from ai.modules.task.task_convert import PROFILE_METADATA, convert_pipeline
 
 # ============================================================================
@@ -1408,69 +1408,6 @@ def _strip_jsonc():
 WARN_RULE_MEMBERS = {'key', 'message', 'secret'}
 
 
-def _state_key_rule_problems(where: str, legacy: dict, service: dict) -> list:
-    """
-    Every malformed ``legacy.stateKey`` rule of one services file (O14/A9).
-
-    The converter skips a malformed rule, which would bring back the full
-    rescan it exists to prevent, so CI names it: the known members only; a
-    ``key`` template; a ``store`` template; a ``storeWhenEmpty`` list of
-    ``.suffix`` patterns; ``requires`` a list of paths; and every ``{=field}``
-    a PLAIN field of the node's credential type, the only connection value
-    the server ever folds into a key the engine sees.
-
-    Args:
-        where: The file, as the problems name it.
-        legacy: Its ``legacy`` block.
-        service: The whole definition (its ``credentials`` block names the type).
-
-    Returns:
-        One line per problem.
-    """
-    if 'stateKey' not in legacy:
-        return []
-    rule = legacy['stateKey']
-    at = f'{where} legacy.stateKey'
-    if not isinstance(rule, dict):
-        return [f'{at}: not an object']
-    problems = []
-    # The pin carries a caller-typed accessKeyId into the endpoint subkey, which is
-    # harmless only because no pinned node opens the shared key store
-    # (kvsfile://data/keystore.json): the engine opens it for "sync" endpoints
-    # alone (endpoint.cpp, PROTOCOL_CAPS::SYNC). A pinned node that gains "sync"
-    # would let one caller read or reset another's delta state: that needs its
-    # own design first (prove the caller, then a namespaced key), never this rule
-    if 'sync' in (service.get('capabilities') or []):
-        problems.append(
-            f'{at}: the node declares "sync", so its pinned key would name an entry of the key store '
-            'every caller shares; a pin on a sync node needs its own design first (see '
-            '_state_key_rule_problems in test_task_convert.py)'
-        )
-    if set(rule) - task_convert.STATE_KEY_RULE_MEMBERS:
-        problems.append(f'{at}: unknown members {sorted(set(rule) - task_convert.STATE_KEY_RULE_MEMBERS)}')
-    for member in ('key', 'store'):
-        if not isinstance(rule.get(member), str) or not rule[member]:
-            problems.append(f'{at}: no {member} template')
-    fallback = rule.get('storeWhenEmpty', [])
-    if not isinstance(fallback, list) or not all(
-        isinstance(entry, str) and entry.startswith('.') for entry in fallback
-    ):
-        problems.append(f'{at}: storeWhenEmpty is not a list of .suffix patterns')
-    required = rule.get('requires', [])
-    if not isinstance(required, list) or not all(isinstance(path, str) and path for path in required):
-        problems.append(f'{at}: requires is not a list of paths')
-    fields = task_convert._STATE_PLACEHOLDER.findall(rule.get('key') or '')
-    ctype = (service.get('credentials') or {}).get('type')
-    for connection, name, _default in fields:
-        if not connection:
-            continue
-        from ai.modules.task.task_credentials import _plain_field
-
-        if not isinstance(ctype, str) or not _plain_field(ctype, name):
-            problems.append(f'{at}: {{={name}}} is no plain field of the {ctype!r} credential type')
-    return problems
-
-
 def _warn_rule_problems(where: str, legacy: dict) -> list:
     """
     Every malformed ``legacy.warn`` rule of one services file: a key and a message naming ``{value}``, nothing else.
@@ -1832,7 +1769,6 @@ def _refuse_rule_problems(root: Path, schema_of=_engine_schema) -> list:
             continue
         where = path.relative_to(root).as_posix()
         problems.extend(_warn_rule_problems(where, legacy))
-        problems.extend(_state_key_rule_problems(where, legacy, service))
         problems.extend(_scope_rule_problems(where, legacy, service, schema_of))
         problems.extend(_dotted_key_problems(where, legacy, service, schema_of))
         problems.extend(_door_scope_rule_problems(where, legacy, service, schema_of))
@@ -1906,35 +1842,6 @@ def test_every_shipped_refuse_rule_is_well_formed():
     """
     problems = _refuse_rule_problems(REPO)
     assert not problems, '\n'.join(problems)
-
-
-def test_a_trailing_dot_names_the_same_store():
-    """A fully qualified host keeps its store: s3.us-east-1.amazonaws.com. is s3.us-east-1.amazonaws.com."""
-    assert task_convert.store_pattern('https://s3.us-east-1.amazonaws.com./') == 's3.us-east-1.amazonaws.com'
-    assert task_convert.store_pattern('minio.example.com.:9000') == 'minio.example.com:9000'
-    assert task_convert.store_pattern('.') == ''
-
-
-def test_a_sync_node_has_no_state_key_rule_at_run_time(monkeypatch):
-    """A deployed node outside the shipped files that declares sync gets no rule, so its pin fills nothing."""
-    rule = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}'}
-    raw = {'capabilities': ['internal', 'network', 'sync'], 'legacy': {'stateKey': rule}}
-    monkeypatch.setattr(task_convert, 'default_schema_lookup', lambda provider: ({}, raw))
-    assert task_convert.state_key_rule('custom_store') is None
-    raw['capabilities'] = ['internal', 'network']
-    assert task_convert.state_key_rule('custom_store') == rule
-
-
-def test_a_pinned_node_that_declares_sync_is_refused():
-    """A stateKey pin is safe only while no pinned node opens the shared key store ("sync"): CI says so."""
-    rule = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}'}
-    service = {'capabilities': ['internal', 'network', 'sync'], 'credentials': {'type': 's3'}}
-    problems = _state_key_rule_problems('objstore/services.aws.json', {'stateKey': rule}, service)
-    assert any('declares "sync"' in problem for problem in problems), problems
-    # Without sync, the same rule raises nothing of the kind
-    service['capabilities'] = ['internal', 'network']
-    problems = _state_key_rule_problems('objstore/services.aws.json', {'stateKey': rule}, service)
-    assert not any('sync' in problem for problem in problems), problems
 
 
 def test_the_well_formed_check_catches_each_kind_of_typo(tmp_path):
@@ -2548,7 +2455,7 @@ def test_a_scope_rule_that_names_no_root_array_refuses_and_never_writes():
 
 
 # =============================================================================
-# legacy.stateKey: the old endpoint key a converted store node keeps (O14/A9)
+# The endpoint key a converted store node keeps (the rule itself: test_state_key.py)
 # =============================================================================
 
 S3_RULE = {'key': '{parameters.url}/{=accessKeyId}', 'store': '{parameters.url}', 'storeWhenEmpty': ['.amazonaws.com']}
@@ -2559,90 +2466,6 @@ AZURE_RULE = {
 }
 
 
-def _pin(rule, config):
-    """What a node with ``rule`` pins for its stored ``config``."""
-    return task_convert._Component('n', 'n', {}, {'stateKey': rule}).state_key(config)
-
-
-def test_a_slash_suffixed_azure_pin_reads_back_as_the_values_it_was_made_from():
-    # The old schema took any endpointSuffix: one ending in a slash puts a slash inside the key's second value too
-    config = {'parameters': {'accountName': 'acme', 'endpointSuffix': 'blob.core.windows.net/'}}
-    pin = _pin(AZURE_RULE, config)
-    assert pin is not None and pin['key'] == 'acme/blob.core.windows.net/'
-    assert task_convert.pin_store(AZURE_RULE, pin) == pin['store']
-    # The variable form has no store to choose between the readings, and two of them make this key with
-    # different stores (acme + blob.core.windows.net/, acme/blob.core.windows.net + an empty suffix): refused
-    assert task_convert.pin_store(AZURE_RULE, {'key': pin['key']}) is None
-    # A slash-free suffix reads one way only, and the variable form takes its store
-    plain = _pin(AZURE_RULE, {'parameters': {'accountName': 'acme', 'endpointSuffix': 'blob.core.windows.net'}})
-    assert task_convert.pin_store(AZURE_RULE, {'key': plain['key']}) == plain['store']
-
-
-def test_a_crafted_pin_key_is_refused_quickly():
-    import time
-
-    started = time.perf_counter()
-    for key in ('a' + '/' * 2000 + '{', 'a' + '/' * 2000 + 'x}', '/' * 2040, 'a/' * 5000):
-        assert task_convert.pin_store(AZURE_RULE, {'key': key, 'store': ['a.b']}) is None
-        assert task_convert.pin_store(S3_RULE, {'key': key, 'store': ['a.b']}) is None
-    assert time.perf_counter() - started < 2.0
-
-
-def test_a_pin_key_longer_than_any_real_key_is_never_read():
-    long_name = 'a' * (task_convert._PIN_KEY_MAX + 1)
-    pin = _pin(AZURE_RULE, {'parameters': {'accountName': long_name}})
-    assert pin is not None
-    assert task_convert.pin_store(AZURE_RULE, pin) is None
-
-
-def test_a_one_capture_pin_longer_than_the_bound_still_reads_back():
-    # CodeRabbit T13 on #3745: an S3 url's base path has no length limit, and its one capture reads in one place,
-    # so the bound on a search between captures never drops the key the conversion made from it
-    pin = _pin(S3_RULE, {'parameters': {'url': 'https://minio.example.com/' + 'p' * 2100}})
-    assert pin is not None and len(pin['key']) > task_convert._PIN_KEY_MAX
-    assert task_convert.pin_store(S3_RULE, pin) == ['minio.example.com/' + 'p' * 2100]
-
-
-def test_a_key_only_pin_whose_readings_reach_the_cap_takes_no_store():
-    # CodeRabbit T22 on #3745: the walk stops at _PIN_DECODINGS_MAX readings, and the 65th of this key names
-    # another store; a key-only pin resolves only when every reading was read
-    rule = {'key': '{parameters.prefix}/{parameters.endpoint}', 'store': '{parameters.endpoint}'}
-    key = 'v/' + 'east.example/' * 64 + 'west.example'
-    assert len(key) <= task_convert._PIN_KEY_MAX
-    assert task_convert.pin_store(rule, {'key': key}) is None
-    # Fewer readings than the cap, all of one store: taken
-    assert task_convert.pin_store(rule, {'key': 'v/east.example'}) == ['east.example']
-
-
-def test_a_store_names_its_base_path_so_two_paths_on_one_host_are_two_stores():
-    # CodeRabbit T24 on #3745: an S3 store off AWS may sit at a path; the pattern keeps it (trailing slashes and a
-    # root path dropped, the host lower case), so /archive's pin never holds for /live
-    assert task_convert.store_pattern('https://MinIO.example:9000/archive/') == 'minio.example:9000/archive'
-    assert task_convert.store_pattern('https://minio.example:9000/') == 'minio.example:9000'
-    assert task_convert.store_pattern('https://s3.us-east-1.amazonaws.com') == 's3.us-east-1.amazonaws.com'
-    archive = _pin(S3_RULE, {'parameters': {'url': 'https://minio.example:9000/archive'}})
-    assert archive is not None and archive['store'] == ['minio.example:9000/archive']
-    assert task_convert.pin_store(S3_RULE, archive) == ['minio.example:9000/archive']
-    assert not task_convert.store_holds('minio.example:9000/live', 'minio.example:9000/archive')
-    assert task_convert.store_holds('minio.example:9000/archive', 'minio.example:9000/archive')
-
-
-def test_a_saved_pin_with_a_trailing_dot_host_reads_back_as_the_same_store():
-    # CodeRabbit T23 on #3745: a pin converted before store_pattern dropped a trailing dot saved the host with it;
-    # it reads back as the host without, a port kept, and a .suffix entry is never widened
-    for url, saved, now in (
-        ('https://minio.example.com./', 'minio.example.com.', ['minio.example.com']),
-        ('https://minio.example.com.:9000/', 'minio.example.com.:9000', ['minio.example.com:9000']),
-    ):
-        pin = _pin(S3_RULE, {'parameters': {'url': url}})
-        assert pin is not None and pin['store'] == now
-        assert task_convert.pin_store(S3_RULE, {'key': pin['key'], 'store': [saved]}) == now
-    aws = _pin(S3_RULE, {'parameters': {}})
-    assert aws is not None and aws['store'] == ['.amazonaws.com']
-    assert task_convert.pin_store(S3_RULE, aws) == aws['store']
-    assert task_convert.pin_store(S3_RULE, {'key': aws['key'], 'store': ['.amazonaws.com.']}) is None
-
-
 @pytest.mark.parametrize('requires', [[1], [None], ['parameters.accountName', 2]])
 def test_a_rule_whose_required_paths_are_not_text_makes_no_pin_and_raises_nothing(requires):
     rule = {**AZURE_RULE, 'requires': requires}
@@ -2651,62 +2474,6 @@ def test_a_rule_whose_required_paths_are_not_text_makes_no_pin_and_raises_nothin
     assert component.state_key(config) is None
     assert component.state_key_deferred(config) is None
     assert component.state_key_unread(config) is None
-
-
-@pytest.mark.parametrize(
-    ('address', 'pattern'),
-    [
-        ('https://S3.us-east-1.amazonaws.com/', 's3.us-east-1.amazonaws.com'),
-        ('http://127.0.0.1:9000', '127.0.0.1:9000'),
-        ('https://minio.lan:443', 'minio.lan'),
-        # A base path is part of the store (CodeRabbit T24 on #3745): the relay sends every request under it
-        ('http://minio.lan:80/bucket/', 'minio.lan/bucket'),
-        ('minio.internal:9000', 'minio.internal:9000'),
-        ('acct.blob.core.windows.net', 'acct.blob.core.windows.net'),
-        ('', ''),
-        ('http://', ''),
-        ('http://host:notaport', ''),
-        ('https://[broken', ''),
-        ('[broken', ''),
-    ],
-)
-def test_a_store_address_is_compared_by_its_host_and_an_explicit_port(address, pattern):
-    assert task_convert.store_pattern(address) == pattern
-
-
-def test_the_pin_reads_the_old_values_as_written_and_leaves_the_connection_field_for_the_server():
-    assert _pin(S3_RULE, {'parameters': {'url': 'https://minio.example.com/', 'accessKey': 'x'}}) == {
-        'key': 'https://minio.example.com//{=accessKeyId}',
-        'store': ['minio.example.com'],
-    }
-    # No url: the old node's default store, AWS
-    assert _pin(S3_RULE, {'parameters': {'accessKey': 'x'}}) == {'key': '/{=accessKeyId}', 'store': ['.amazonaws.com']}
-    # A default fills an absent value only; one written empty stays empty, as the old node read it
-    assert _pin(AZURE_RULE, {'parameters': {'accountName': 'acct'}})['key'] == 'acct/blob.core.windows.net'
-    assert _pin(AZURE_RULE, {'parameters': {'accountName': 'acct', 'endpointSuffix': 'x.cn'}})['key'] == 'acct/x.cn'
-
-
-@pytest.mark.parametrize(
-    ('rule', 'config'),
-    [
-        # A value the server could read as a placeholder (or an env reference) makes no key
-        (S3_RULE, {'parameters': {'url': 'https://{=secretAccessKey}'}}),
-        (S3_RULE, {'parameters': {'url': '${ROCKETRIDE_S3_URL}'}}),
-        # A value that is no string
-        (S3_RULE, {'parameters': {'url': 9000}}),
-        # The old node refused to run without its account name, so it never ran
-        (AZURE_RULE, {'parameters': {'accountKey': 'k'}}),
-        (AZURE_RULE, {'parameters': {'accountName': ''}}),
-        # Malformed rules
-        ({**S3_RULE, 'extra': 1}, {'parameters': {}}),
-        ({'key': '', 'store': ''}, {'parameters': {}}),
-        ({'key': '/{=accessKeyId}', 'store': '{parameters.url}'}, {'parameters': {}}),
-        ({**AZURE_RULE, 'requires': 'parameters.accountName'}, {'parameters': {'accountName': 'acct'}}),
-        ('not a rule', {'parameters': {}}),
-    ],
-)
-def test_no_pin_is_made_from_what_the_old_node_could_not_have_keyed_by(rule, config):
-    assert _pin(rule, config) is None
 
 
 def test_a_pin_the_old_values_cannot_make_is_noted_never_dropped_silently():
@@ -2727,7 +2494,7 @@ def test_a_pin_the_old_values_cannot_make_is_noted_never_dropped_silently():
 
 
 def test_a_converted_pipeline_says_which_node_lost_its_endpoint_key():
-    raw = {**RAW, 'legacy': {**LEGACY, 'stateKey': S3_RULE}}
+    raw = {**RAW, 'stateKeyRule': S3_RULE, 'legacy': LEGACY}
 
     def with_rule(provider):
         return (SCHEMA, raw) if provider == 'chunker' else lookup(provider)
@@ -2745,7 +2512,7 @@ def test_a_sealed_block_notice_and_a_pin_note_both_come_through_the_pin_note_las
     The sealed block goes first, unopened, with its one notice, and the pin's note follows the conversion's
     own messages (#3745), as on every conversion path.
     """
-    raw = {**RAW, 'legacy': {**LEGACY, 'stateKey': S3_RULE}}
+    raw = {**RAW, 'stateKeyRule': S3_RULE, 'legacy': LEGACY}
 
     def with_rule(provider):
         return (SCHEMA, raw) if provider == 'chunker' else lookup(provider)
@@ -3037,7 +2804,7 @@ def test_an_old_url_set_from_a_variable_keeps_its_key_for_a_run_to_derive():
     assert 'parameters.accountName' in notes[0]
 
     # Through the whole conversion
-    raw = {**RAW, 'legacy': {**LEGACY, 'stateKey': S3_RULE}}
+    raw = {**RAW, 'stateKeyRule': S3_RULE, 'legacy': LEGACY}
 
     def with_rule(provider):
         return (SCHEMA, raw) if provider == 'chunker' else lookup(provider)
@@ -3068,27 +2835,12 @@ def test_a_kept_azure_suffix_from_a_variable_says_a_slash_in_it_is_refused_at_ru
 
     # A slash-free suffix reads back one way: no refusal
     plain = {'key': converted['stateKey']['key'].replace('${ROCKETRIDE_AZURE_SUFFIX}', 'blob.core.windows.net')}
-    assert task_convert.pin_store(AZURE_RULE, plain) == ['acme.blob.core.windows.net']
+    assert state_key.pin_store(AZURE_RULE, plain) == ['acme.blob.core.windows.net']
 
     # One capture (S3's url) reads one way whatever it holds: its notice is as before
     worker = task_convert._Component('store_1', 'objstore', {}, {'stateKey': S3_RULE})
     _, notes = task_convert._pinned({}, worker, {'parameters': {'url': '${ROCKETRIDE_S3_URL}'}})
     assert "no '/'" not in notes[0]
-
-
-def test_the_well_formed_check_names_a_bad_state_key_rule():
-    service = {'credentials': {'type': 's3'}}
-    problems = _state_key_rule_problems(
-        'x.json',
-        {'stateKey': {'key': '{=secretAccessKey}', 'storeWhenEmpty': ['amazonaws.com'], 'requires': 'p', 'other': 1}},
-        service,
-    )
-    assert any('unknown members' in problem for problem in problems)
-    assert any('no store template' in problem for problem in problems)
-    assert any('.suffix patterns' in problem for problem in problems)
-    assert any('requires is not a list' in problem for problem in problems)
-    assert any('{=secretAccessKey} is no plain field' in problem for problem in problems)
-    assert _state_key_rule_problems('x.json', {'stateKey': S3_RULE}, service) == []
 
 
 # ============================================================================

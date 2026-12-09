@@ -1419,7 +1419,7 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
     from types import SimpleNamespace
 
     from ai.egress.keyring import AccountRef
-    from ai.modules.task import task_convert, task_credentials
+    from ai.modules.task import state_key, task_credentials
     from ai.modules.task.task_control import TaskControl
 
     monkeypatch.setattr(
@@ -1435,9 +1435,7 @@ def test_a_pinned_endpoint_key_reaches_the_engine_only_as_its_connection_fills_i
         },
     )
     # The pin is checked against the node's own rule, looked up by its provider
-    monkeypatch.setattr(
-        task_convert, 'state_key_rule', lambda provider: S3_STATE_RULE if provider == 'objstore' else None
-    )
+    monkeypatch.setattr(state_key, 'state_key_rule', lambda provider: S3_STATE_RULE if provider == 'objstore' else None)
     pin = {'key': 'http://127.0.0.1:9000/{=accessKeyId}', 'store': ['127.0.0.1:9000']}
 
     def connection(origin):
@@ -1511,7 +1509,7 @@ def test_a_pin_follows_the_endpoint_the_proxy_routes_to_and_fills_the_access_key
     # The same pin under a rule that names {=region} itself: the rule makes it, so only the access-key-only
     # allowlist stands between a plain region and the key (CodeRabbit #3745, T25)
     region_rule = {**S3_STATE_RULE, 'key': '{parameters.url}/{=region}'}
-    from ai.modules.task.task_convert import pin_store
+    from ai.modules.task.state_key import pin_store
 
     assert pin_store(region_rule, other) == ['127.0.0.1:9000']
     assert (
