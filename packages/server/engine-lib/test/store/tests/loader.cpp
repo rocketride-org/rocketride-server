@@ -1003,20 +1003,25 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
     }
 
     SECTION("THE ARRAY IS DENSE AFTERWARDS, which is what the holes broke") {
-        // An appended index can be deleted again. On a sparse array this
-        // was the silent failure: the bounds check passed, removeIndex
-        // found no stored entry and removed nothing, and the delete
-        // reported success
+        // Every position the size counts is STORED, which is the property
+        // the gap fill broke: a hole read as null, was created by being
+        // read, and could not be removed. Proven by reading each position
+        // back rather than by deleting one - a delete through this binding
+        // is another change's business, and this section must say something
+        // on its own branch
         py::object live = py::cast(engine::python::IJson(&value));
         REQUIRE(raises(live, 2, "two").empty());
         REQUIRE(value.size() == 3u);
 
-        live.attr("__delitem__")(2);
-        REQUIRE(value.size() == 2u);
-        REQUIRE(value[1u].asString() == "one");
+        for (json::ArrayIndex at = 0; at < value.size(); ++at) {
+            INFO("index " << at);
+            REQUIRE(value.isValidIndex(at));
+            REQUIRE_FALSE(value[at].isNull());
+        }
 
-        // And every position is readable without creating it: the size
-        // after a full walk is the size before it
+        // And a full walk creates nothing: the size after it is the size
+        // before it. On a sparse array, reading the holes materialised them
+        const auto before = value.size();
         py::object iterator = live.attr("__iter__")();
         for (int step = 0; step < 8; ++step) {
             try {
@@ -1025,7 +1030,7 @@ TEST_CASE("store::ILoader::assigning by index writes and leaves the array dense"
                 break;
             }
         }
-        REQUIRE(value.size() == 2u);
+        REQUIRE(value.size() == before);
     }
 
     SECTION("a NULL value with an integer key becomes an array of one") {
