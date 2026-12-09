@@ -1657,8 +1657,10 @@ class FileKeyringBackend:
             secret: New secret fields replacing the held ones whole, as one
                 JSON object's text like ``create``'s: an update that moves
                 where the key goes. Never with ``secret_edit``.
-            secret_edit: Some secret fields, each replacing the one held and
-                every other held field kept (keyring.SecretEdit), applied
+            secret_edit: Some secret fields, each replacing the one held, and
+                the ones its ``clear`` names removed, every other held field
+                kept (keyring.SecretEdit); a name both given and removed is
+                refused (``field`` ``clearSecretFields``). Applied
                 under the file's lock to the secret the file holds then and
                 sealed under a fresh nonce. The held secret must open and be
                 fields. With ``key_guard``, refused as ``KeyNotCarried`` when
@@ -1724,8 +1726,13 @@ class FileKeyringBackend:
         if secret_edit is not None:
             if secret is not None:
                 raise CredentialsInvalid('secret', 'An update gives new secret fields whole or as an edit, not both')
-            if not isinstance(secret_edit, SecretEdit) or not secret_edit.fields:
-                raise CredentialsInvalid('secretFields', 'A secret edit gives at least one secret field')
+            if not isinstance(secret_edit, SecretEdit) or not (secret_edit.fields or secret_edit.clear):
+                raise CredentialsInvalid('secretFields', 'A secret edit gives or removes at least one secret field')
+            both = sorted(set(dict(secret_edit.fields)) & set(secret_edit.clear))
+            if both:
+                raise CredentialsInvalid(
+                    'clearSecretFields', f'{", ".join(both)} cannot be both given and removed in one update'
+                )
             _check_secret(json.dumps(dict(secret_edit.fields)))
         # An edit's names checked as given scopes are, before the lock
         edit = _check_scope_edit(scope_edit, scopes)

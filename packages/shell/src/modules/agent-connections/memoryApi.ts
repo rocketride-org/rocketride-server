@@ -123,6 +123,12 @@ const DEFAULT_CONTEXT: IAgentConnectionsContext = {
 /** How many trailing characters of a secret the hint keeps. */
 const HINT_LENGTH = 4;
 
+/** The server's answer for a connection the caller cannot see, or no connection: one answer for both. */
+const NOT_YOURS = 'No credential with that id is yours to use';
+
+/** Why the server's `get` does not say which secret fields a connection holds that is not active. */
+const HELD_NOT_ACTIVE = 'A connection that is not active opens no secret: enable it to see which secret fields it holds';
+
 /** The server's refusal of secretFields {} in an update: a secret field left out is kept, so it would change nothing. */
 const NO_EMPTY_SECRET_FIELDS = "secretFields names at least one secret field: a secret field left out of an update is kept. To remove a connection's secret, delete the connection";
 
@@ -196,6 +202,26 @@ function editedScopes(held: string[], loaded: string[], saved: string[]): string
 function secretsProblem(secrets: Record<string, unknown>): string | null {
 	const values = Object.values(secrets);
 	if (!values.every((value) => typeof value === 'string' && value.length > 0)) return "secretFields is an object of the credential's secret fields, each non-empty text";
+	return null;
+}
+
+/**
+ * What is wrong with the secret fields an update removes, by the server's rule
+ * (`_check_cleared`): each is a secret field the type declares, and none is required.
+ *
+ * @param type - The type, or undefined when the server serves none of that name.
+ * @param kind - The type's name.
+ * @param cleared - The names removed.
+ * @returns The refusal, or null.
+ */
+function clearedProblem(type: IConnectionType | undefined, kind: string, cleared: readonly string[]): string | null {
+	if (!type?.fields) return `${kind} is no credential type this server serves`;
+	const sealed = new Map<string, boolean>();
+	for (const entry of flattenLeaves(type.fields)) if (isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2') sealed.set(entry.path, isFlagged(entry.property, 'required'));
+	const unknown = cleared.filter((name) => !sealed.has(name)).sort();
+	if (unknown.length > 0) return `clearSecretFields names ${unknown.join(', ')}: no secret field of a ${kind} connection, which takes ${[...sealed.keys()].join(', ') || 'none'}`;
+	const required = cleared.filter((name) => sealed.get(name)).sort();
+	if (required.length > 0) return `A ${kind} connection requires ${required.join(', ')}: a required secret field can be replaced, never removed`;
 	return null;
 }
 
@@ -401,7 +427,7 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 		async updateConnection(connectionId: string, changes: IUpdateConnectionInput) {
 			// Step 1: the arguments, as the server checks them first: something to change, a name the
 			// keyring accepts, and new secret fields sealed as a create seals them
-			if (changes.name === undefined && changes.fields === undefined && changes.secretFields === undefined) throw new Error('update changes at least one of name, fields, secretFields');
+			if (changes.name === undefined && changes.fields === undefined && changes.secretFields === undefined && changes.clearSecretFields === undefined) throw new Error('update changes at least one of name, fields, secretFields, clearSecretFields');
 			if (changes.name !== undefined) {
 				const problem = credentialNameProblem(changes.name);
 				if (problem) throw new Error(`The connection name ${problem}`);
@@ -410,15 +436,23 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 			if (changes.secretFields !== undefined && Object.keys(changes.secretFields).length === 0) throw new Error(NO_EMPTY_SECRET_FIELDS);
 			const sealedProblem = changes.secretFields !== undefined ? secretsProblem(changes.secretFields) : null;
 			if (sealedProblem) throw new Error(sealedProblem);
+			// The held optional secret fields removed: a list of names, at least one, none of them also given
+			const cleared = changes.clearSecretFields;
+			if (cleared !== undefined && (!Array.isArray(cleared) || cleared.length === 0 || !cleared.every((name) => typeof name === 'string' && name.length > 0))) throw new Error('clearSecretFields is a list of the secret fields to remove, at least one, each by name');
+			const both = (cleared ?? []).filter((name) => changes.secretFields !== undefined && name in changes.secretFields).sort();
+			if (both.length > 0) throw new Error(`${both.join(', ')} cannot be both given in secretFields and removed`);
 
 			// Step 2: only a connection the caller may change; each kind of field sent is the type's, the fields
 			// holding every required one, and no field is both secret and not as the connection will be
 			const row = writable(connectionId);
-			const secretsAfter = changes.secretFields !== undefined ? { ...row.secrets, ...changes.secretFields } : row.secrets;
+			const clearRefusal = cleared !== undefined ? clearedProblem(typeOf(row.connection.type), row.connection.type, cleared) : null;
+			if (clearRefusal) throw new Error(clearRefusal);
+			const kept = Object.fromEntries(Object.entries(row.secrets).filter(([name]) => !(cleared ?? []).includes(name)));
+			const secretsAfter = changes.secretFields !== undefined || cleared !== undefined ? { ...kept, ...(changes.secretFields ?? {}) } : row.secrets;
 			const refusal = declaredProblem(typeOf(row.connection.type), row.connection.type, changes.fields, changes.secretFields, false) ?? apartProblem(changes.fields ?? row.connection.fields, secretsAfter);
 			if (refusal) throw new Error(refusal);
 
-			// Step 3: the name; fields replace; each secret field sent replaces its own, the others held kept
+			// Step 3: the name; fields replace; each secret field sent replaces its own, those removed go, the others held kept
 			if (changes.name !== undefined) row.connection.name = changes.name.trim();
 			if (changes.fields !== undefined) {
 				// Scopes among the fields replace what it allows; none named keeps it, in the field too (as the server answers it)
@@ -432,13 +466,25 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 				else if (scopesField(row.connection.fields) !== undefined) fields[SCOPES_FIELD] = [...(row.connection.grants ?? [])];
 				row.connection.fields = fields;
 			}
-			if (changes.secretFields !== undefined) {
+			if (changes.secretFields !== undefined || cleared !== undefined) {
 				row.secrets = secretsAfter;
 				row.connection.secretsSet = Object.keys(row.secrets);
+				// A removed key leaves no hint of what it held
 				const hint = hintOf(row.secrets);
 				if (hint !== undefined) row.connection.secretHint = hint;
+				else delete row.connection.secretHint;
 			}
 			return view(row);
+		},
+
+		async getConnection(connectionId: string) {
+			// One the caller can see, as the list shows it; one they cannot is answered as an unknown id
+			const row = rows.get(connectionId);
+			if (!row || !visible(row.connection.level)) throw new Error(NOT_YOURS);
+			const shown = view(row);
+			// Which secret fields it holds, by name, only for an active one: else not known, and said why
+			if (row.connection.status !== 'active') return { ...shown, heldUnknown: true as const, heldUnknownReason: HELD_NOT_ACTIVE };
+			return { ...shown, secretFieldsHeld: Object.keys(row.secrets).filter((name) => row.secrets[name].trim().length > 0).sort() };
 		},
 
 		async deleteConnection(connectionId: string) {
