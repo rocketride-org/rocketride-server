@@ -51,7 +51,9 @@ def _client():
 def test_google_search_returns_parsed_results():
     bd = _client()
     url = bd.build_search_url('google', 'pizza', num=5, country='us', language='en')
-    resp = bd.request(api_key=API_KEY, zone=SERP_ZONE, url=url, country='us')
+    resp = bd.request(
+        api_key=API_KEY, zone=SERP_ZONE, url=url, response_format='json', data_format='parsed', country='us'
+    )
     results = bd.map_results(bd.parse_search_body(resp.text), 5)
     assert results, 'no parsed results came back'
     assert all(r['url'].startswith('http') and r['title'] for r in results)

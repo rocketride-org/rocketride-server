@@ -127,7 +127,14 @@ class IInstance(IInstanceBase):
 
         def op():
             url = bd.build_search_url(engine, query, num=num, country=country, language=language)
-            resp = bd.request(api_key=cfg.apikey, zone=cfg.serp_zone, url=url, country=country or None)
+            resp = bd.request(
+                api_key=cfg.apikey,
+                zone=cfg.serp_zone,
+                url=url,
+                response_format='json',
+                data_format='parsed',
+                country=country or None,
+            )
             results = bd.map_results(bd.parse_search_body(resp.text), num)
             return {'query': query, 'engine': engine, 'num_results': len(results), 'results': results}
 

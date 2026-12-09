@@ -405,6 +405,11 @@ class TestRequest:
         assert call.kwargs['json'] == {'zone': 'z', 'url': 'https://example.com/', 'format': 'raw'}
         assert call.kwargs['timeout'] == 60
 
+    def test_the_response_format_can_be_json(self, mock_requests):
+        mock_requests.post.return_value = _resp(200, text='{}')
+        _bd.request(api_key='k', zone='z', url='u', response_format='json', data_format='parsed')
+        assert (_body(mock_requests)['format'], _body(mock_requests)['data_format']) == ('json', 'parsed')
+
     def test_optional_fields_are_sent_only_when_set(self, mock_requests):
         mock_requests.post.return_value = _resp(200, text='page')
         _bd.request(api_key='k', zone='z', url='u', data_format='markdown', country='us', render=True)
@@ -634,6 +639,7 @@ class TestSearchTool:
         _instance().brightdata_search({'query': 'pizza', 'country': 'US', 'language': 'en', 'num': 5})
         body = _body(mock_requests)
         assert body['zone'] == 'serp_zone'
+        assert (body['format'], body['data_format']) == ('json', 'parsed')
         assert body['country'] == 'us'
         query = parse_qs(urlsplit(body['url']).query)
         assert query['q'] == ['pizza'] and query['brd_json'] == ['1'] and query['num'] == ['5']

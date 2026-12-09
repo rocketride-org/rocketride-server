@@ -31,9 +31,9 @@ SURFACE: Web Unlocker and the SERP API share one endpoint,
 ``POST https://api.brightdata.com/request`` with ``Authorization: Bearer <key>``
 and a body of ``zone``, ``url`` and ``format`` (``raw`` or ``json``), plus the
 optional ``country``, ``data_format`` and ``render``. The engine is chosen by the
-search URL; ``brd_json=1`` on that URL asks for parsed JSON. Bright Data's pages
-do not say whether ``brd_json=1`` belongs in the target URL or the body, so it is
-sent in the URL; a live run decides (see the README).
+search URL; ``brd_json=1`` on that URL, with ``format: json`` and
+``data_format: parsed``, asks for parsed JSON. That is the request Bright Data's
+own playground generates for a SERP zone.
 
 Every request costs a credit, so a request that returned a page is never sent
 again. The one retry is for a 5xx or a timeout, which Bright Data does not bill.
@@ -89,20 +89,22 @@ def request(
     zone: str,
     url: str,
     data_format: Optional[str] = None,
+    response_format: str = 'raw',
     country: Optional[str] = None,
     render: bool = False,
     timeout: float = DEFAULT_TIMEOUT,
 ):
     """POST one request to Bright Data and return the ``requests`` response.
 
-    ``format`` is always ``raw``: the response body is the page (or, for a SERP
-    URL carrying ``brd_json=1``, the parsed JSON). A 5xx or a timeout is retried
+    ``response_format`` is ``raw`` for a page (the response body is the page) and
+    ``json`` with ``data_format='parsed'`` for a SERP URL carrying ``brd_json=1``,
+    as Bright Data's own playground sends it. A 5xx or a timeout is retried
     once; a response that is a page, successful or not, never is. Every failure
     raises ``BrightDataAPIError`` so callers catch one type.
     """
     import requests  # lazy
 
-    body: Dict[str, Any] = {'zone': zone, 'url': url, 'format': 'raw'}
+    body: Dict[str, Any] = {'zone': zone, 'url': url, 'format': response_format}
     if data_format:
         body['data_format'] = data_format
     if country:
