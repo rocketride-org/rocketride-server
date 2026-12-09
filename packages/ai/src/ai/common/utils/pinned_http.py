@@ -45,7 +45,6 @@ No engine imports: safe to load standalone in node unit tests.
 from __future__ import annotations
 
 import ipaddress
-import os
 import socket
 import sys
 import threading
@@ -434,7 +433,11 @@ class PinnedSession(requests.Session):
     def __init__(self, adapter: PinnedAddressAdapter):
         super().__init__()
         self.trust_env = False
-        self.verify = os.environ.get('REQUESTS_CA_BUNDLE') or os.environ.get('CURL_CA_BUNDLE') or True
+        # certifi's roots with the operator's CA (RR_OUTBOUND_CA_FILE) beside them; no CA variable is read.
+        # Deferred and absolute: this module is also loaded on its own, outside its package
+        from ai.common.utils.outbound import requests_kwargs
+
+        self.verify = requests_kwargs().get('verify', True)
         self._pinned_adapter = adapter
         self.mount('http://', adapter)
         self.mount('https://', adapter)
@@ -458,8 +461,8 @@ class PinnedSession(requests.Session):
 def pinned_session(addresses: Tuple[ResolvedAddress, ...]) -> PinnedSession:
     """A session that connects only to ``addresses`` (from :func:`resolve_public_addresses`).
 
-    Environment proxies and ``.netrc`` credentials are ignored; a custom CA
-    bundle from ``REQUESTS_CA_BUNDLE`` / ``CURL_CA_BUNDLE`` is honored. Use one
+    Environment proxies, ``.netrc`` credentials and CA variables are ignored;
+    the operator's CA (``RR_OUTBOUND_CA_FILE``) is trusted beside certifi's roots. Use one
     session per validated URL and close it after the response is read.
     ``session.abort()`` from another thread ends a request in flight, so a
     caller can enforce a deadline that a per-read socket timeout cannot.
