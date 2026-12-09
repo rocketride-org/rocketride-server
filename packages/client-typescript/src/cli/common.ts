@@ -38,6 +38,7 @@ import { Command } from 'commander';
 import { RocketRideClient } from '../client/client';
 import { DAPMessage, PipelineConfig, RocketRideClientConfig } from '../client/types';
 import { CONST_DEFAULT_WEB_LOCAL } from '../client/constants';
+import { refuseUnsafeIntegers } from '../client/json-integers';
 import { Output, JsonOption } from './output';
 import { ENV_DEV_URI, ENV_DEV_APIKEY, ENV_DEPLOY_URI, ENV_DEPLOY_APIKEY, NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE } from './env';
 
@@ -238,8 +239,10 @@ export function loadPipelineConfig(pipelineFile: string): PipelineConfig {
 	let parsed: PipelineConfig & { pipeline?: PipelineConfig };
 	try {
 		parsed = JSON.parse(content);
+		// A number JSON.parse cannot read back as written is refused, as in validate (loadPipelineFile)
+		refuseUnsafeIntegers(content, 'the file');
 	} catch (error) {
-		throw new Error(`Invalid JSON format in ${pipelineFile}: ${error}`);
+		throw new Error(`Invalid JSON format in ${pipelineFile}: ${error instanceof Error ? error.message : error}`);
 	}
 	// .pipe files wrap the config in { "pipeline": { ... } } — unwrap it so
 	// callers hand the server flat pipeline fields, exactly as

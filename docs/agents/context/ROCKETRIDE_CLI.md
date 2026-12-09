@@ -98,6 +98,13 @@ when every file passes; failures name the file and the problem. Run it
 after every edit to a `.pipe` file — it is the fastest health check there
 is.
 
+A file holding a number the CLI cannot read back as written is reported
+invalid by both CLIs before the pipeline is sent (in `validate`, and for
+the `--pipeline` file of `start` and `upload`): `NaN`, `Infinity`, a literal
+that overflows (`1e400`) or a nonzero one that underflows to zero. The
+TypeScript CLI also refuses an integer beyond 2^53 - 1, which it would
+round; the Python CLI keeps those digits exactly.
+
 ## Task commands
 
 ```bash
