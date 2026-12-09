@@ -55,10 +55,7 @@
       "id": "sheets_1",
       "provider": "tool_sheets",
       "config": {
-        "authType": "user",
-        "user": {
-          "userAuth": "${ROCKETRIDE_GOOGLE_SHEETS_USER_TOKEN}"
-        },
+        "authType": "connection",
         "access": "write"
       },
       "control": [
