@@ -159,23 +159,5 @@
 				}
 			}
 		]
-	},
-	"legacy": {
-		"selector": "profile",
-		"default": "custom",
-		"profiles": {
-			"custom": {
-				"model": "",
-				"modelTotalTokens": 32768
-			}
-		},
-		"dropped": ["apikey", "base_url"],
-		// The server a pipe used is the connection's now: it is named, so the connection is made for it
-		"warn": [
-			{
-				"key": "base_url",
-				"message": "this pipe used the server {value}: choose an OpenAI-compatible connection to that server in Settings > Agent Connections"
-			}
-		]
 	}
 }
