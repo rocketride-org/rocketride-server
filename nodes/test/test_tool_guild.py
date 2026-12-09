@@ -247,7 +247,10 @@ def test_services_properties_list_only_declared_definitions():
     for prop in svc['properties']:
         if prop != 'type':
             assert prop in declared, f'{prop} in properties but not in propertyDefinitions'
-    assert declared <= set(svc['properties']), 'every definition is shown'
+    # The Guild connection's own fields are its form's (the credentials block), never the node's settings
+    connection = set(svc['credentials']['properties'])
+    assert connection.isdisjoint(svc['properties']), 'a connection field is not a node setting'
+    assert declared - connection <= set(svc['properties']), 'every node definition is shown'
 
 
 # ---------------------------------------------------------------------------

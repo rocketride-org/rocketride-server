@@ -124,16 +124,6 @@
 		},
 		"dropped": []
 	},
-	//
-	// Optional:
-	//		The connection mode (no API token in the node): a Pipedrive
-	//		connection the server holds, its token and company domain. The node
-	//		fetches it when it starts, with self.server.credentials('pipedrive'),
-	//		and sends the token only to Pipedrive's own API: the company's
-	//		domain on pipedrive.com, or api.pipedrive.com. A node with its own
-	//		token asks for no connection and runs as before. "when": only a node
-	//		whose token is absent, or empty once resolved (null), asks.
-	//
 	"credentials": {
 		"type": "pipedrive",
 		"label": "Pipedrive",

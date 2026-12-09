@@ -143,6 +143,11 @@ WHEN_EXCUSED = {
         "a credential map row's own credential, read only when the map has rows, which the when (credentialMap: "
         '[null]) leaves out'
     ),
+    'nodes/src/nodes/telegram/services.json: parameters.botToken': (
+        'the bot token of the settings mode; with Sign in with a connection (authMode: [connection]) the endpoint '
+        'reads it only to refuse a token set beside the connection at the start, so the connection never serves a '
+        'call that uses it (authMode is a root setting, the token sits in the bot group a "when" cannot name)'
+    ),
 }
 
 
