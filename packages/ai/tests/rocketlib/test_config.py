@@ -33,6 +33,7 @@ from rocketlib.config import CREDENTIAL_KEY, ConfigError, ConfigView, NodeInfo, 
 
 from tests.rocketlib.schemas import (
     CAP_GPU,
+    EXCLUSIVE,
     DEPTH_ESTIMATE,
     DETECTOR,
     GOOGLE_WORKSPACE,
@@ -263,6 +264,51 @@ class TestHardErrors:
         with pytest.raises(ConfigError, match='"score" must be >= 0') as raised:
             resolveConfig(QDRANT, {'score': -0.1})
         assert '-0.1' not in str(raised.value)
+
+    def test_an_exclusive_bound_is_enforced(self):
+        """A value ON an exclusive bound is refused; one just inside it resolves.
+
+        That is the case an inclusive bound accepts and an exclusive one must not, so a fix that
+        merely re-read `minimum` would pass every other case here.
+        """
+        # The bound is named, never the rejected value
+        with pytest.raises(ConfigError, match='"timeout" must be > 0') as raised:
+            resolveConfig(EXCLUSIVE, {'timeout': 0})
+        assert '0.0' not in str(raised.value)
+        with pytest.raises(ConfigError, match='"tries" must be > 0'):
+            resolveConfig(EXCLUSIVE, {'tries': 0})
+        with pytest.raises(ConfigError, match='"ratio" must be < 1'):
+            resolveConfig(EXCLUSIVE, {'ratio': 1})
+
+        # Just inside each bound still resolves, or "refuses 0" would be indistinguishable from
+        # a validator that refuses every number
+        view = resolveConfig(EXCLUSIVE, {'timeout': 0.001, 'ratio': 0.999, 'tries': 1})
+        assert view.timeout == 0.001
+        assert view.ratio == 0.999
+        assert view.tries == 1
+
+    def test_a_number_that_is_not_finite_is_refused_before_any_bound(self):
+        """A number that is not finite is refused before any bound is asked.
+
+        Every comparison with NaN is False, so it would otherwise satisfy all of them at once.
+        """
+        for bad in (float('nan'), float('inf'), float('-inf')):
+            with pytest.raises(ConfigError, match='"timeout" must be a finite number'):
+                resolveConfig(EXCLUSIVE, {'timeout': bad})
+
+        # The control: an ordinary float in range is untouched by the new check
+        assert resolveConfig(EXCLUSIVE, {'timeout': 1.5}).timeout == 1.5
+
+    def test_a_bool_is_refused_as_a_type_and_never_reaches_a_bound(self):
+        """``isinstance(True, int)`` is True in Python, so a bool could have satisfied a bound.
+
+        It cannot: the type check excludes bool for both numeric kinds and the value returns on a
+        type mismatch, so ``True`` is reported as the wrong type rather than compared with 0.
+        """
+        with pytest.raises(ConfigError, match='"timeout" expects number, got bool'):
+            resolveConfig(EXCLUSIVE, {'timeout': True})
+        with pytest.raises(ConfigError, match='"tries" expects integer, got bool'):
+            resolveConfig(EXCLUSIVE, {'tries': True})
 
     def test_type_mismatch(self):
         with pytest.raises(ConfigError, match='"maxEdge" expects integer, got str'):
