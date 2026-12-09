@@ -584,6 +584,17 @@ CONST_SUBPROCESS_ENV_HOSTED_NEVER = CONST_SUBPROCESS_ENV_HF_TOKENS | {
     'UV_CONFIG_FILE',
 }
 
+# Vendor tracing and telemetry switches. Each makes a library a node uses send what passes through it to a host the
+# environment names: LangSmith's and LangChain's tracing (every LangChain node's prompts, tool calls and answers),
+# the OpenTelemetry exporters' endpoint and headers, Mistral's telemetry (its exporter sends the caller's key as a
+# bearer to MISTRAL_OTLP_TRACES_ENDPOINT) and google-cloud-storage's trace switch (Google GenAI's record and replay
+# switches are GOOGLE_* names, already in CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES). None passes by default (no
+# default prefix spans them); a self-hosted operator may still opt one in. On a hosted or shared-host engine none
+# passes, and an opt-in that names one, or a prefix spanning or inside one, refuses the start in words
+# (_tracing_opt_ins), as a wide opt-in does.
+CONST_SUBPROCESS_ENV_TRACING_PREFIXES = ('LANGSMITH_', 'LANGCHAIN_', 'OTEL_', 'MISTRAL_OTLP_')
+CONST_SUBPROCESS_ENV_TRACING_NAMES = frozenset({'MISTRAL_SDK_TELEMETRY', 'ENABLE_GCS_PYTHON_CLIENT_OTEL_TRACES'})
+
 # On a hosted or shared-host engine a name admitted only by a prefix (a
 # default one, or an operator's opt-in prefix), never by
 # its exact name, does not pass when it looks like a secret
@@ -700,6 +711,48 @@ def _wide_opt_ins(opt_prefixes: Tuple[str, ...]) -> List[str]:
     return refusals
 
 
+def _is_tracing_name(name: str) -> bool:
+    """Whether an upper-cased variable name is a vendor tracing or telemetry switch (CONST_SUBPROCESS_ENV_TRACING_*)."""
+    return name in CONST_SUBPROCESS_ENV_TRACING_NAMES or name.startswith(CONST_SUBPROCESS_ENV_TRACING_PREFIXES)
+
+
+def _tracing_opt_ins(environ: Mapping[str, str]) -> List[str]:
+    """
+    The refusals for an opt-in that would hand a hosted or shared-host task a vendor tracing or telemetry switch.
+
+    An exact name that is one, and a prefix that spans one or lies inside one (``'LANGSMITH_*'``, ``'OTEL*'``,
+    ``'MISTRAL_*'``), each refused in words, in the opt-in's order. A prefix :func:`_wide_opt_ins` refuses already
+    (a bare ``*``, ``'A*'``) is not named twice.
+
+    Args:
+        environ: The engine process's environment.
+
+    Returns:
+        One sentence per such entry.
+    """
+    refusals = []
+    for item in environ.get(CONST_SUBPROCESS_ENV_OPT_IN, '').replace(',', ' ').split():
+        entry = item.upper()
+        if entry.endswith('*'):
+            prefix = entry[:-1]
+            if _wide_opt_ins((prefix,)):
+                continue
+            spans = any(
+                family.startswith(prefix) or prefix.startswith(family)
+                for family in CONST_SUBPROCESS_ENV_TRACING_PREFIXES
+            ) or any(name.startswith(prefix) for name in CONST_SUBPROCESS_ENV_TRACING_NAMES)
+            if not spans:
+                continue
+        elif not _is_tracing_name(entry):
+            continue
+        refusals.append(
+            f"{CONST_SUBPROCESS_ENV_OPT_IN} names '{entry}', a vendor tracing or telemetry switch, which on a hosted "
+            "engine, and for a task on the engine's host, no task may get: it sends what a node's library handles "
+            "(callers' prompts, answers or keys) to a host the environment names. Remove it from the list."
+        )
+    return refusals
+
+
 #: The database names a task's environment never inherits: the filter passes no ROCKETRIDE_* name
 #: (``CONST_SUBPROCESS_ENV_CLIENT_PREFIX``), and ``TaskEngine._build_subprocess_env`` removes each by name too, as a
 #: second fence; no connection string reaches an engine (the database doors). An inherited value is no task's, so
@@ -755,7 +808,12 @@ def subprocess_env_refusals(environ: Mapping[str, str]) -> List[str]:
         The refusals; empty when a task may start.
     """
     _, opt_prefixes = _subprocess_env_opt_in(environ)
-    return _wide_opt_ins(opt_prefixes) + _credentialed_urls(environ) + _trusted_model_code_refusal(environ)
+    return (
+        _wide_opt_ins(opt_prefixes)
+        + _tracing_opt_ins(environ)
+        + _credentialed_urls(environ)
+        + _trusted_model_code_refusal(environ)
+    )
 
 
 def _trusted_model_code_refusal(environ: Mapping[str, str]) -> List[str]:
@@ -868,6 +926,9 @@ def _passing_subprocess_env(
         if key in never or key.startswith(CONST_SUBPROCESS_ENV_CLIENT_PREFIX):
             continue
         if hosted_or_shared_host and key.startswith(CONST_SUBPROCESS_ENV_HOSTED_NEVER_PREFIXES):
+            continue
+        # A vendor tracing or telemetry switch, never on a hosted or shared-host engine, whatever the opt-in
+        if hosted_or_shared_host and _is_tracing_name(key):
             continue
         # The operator's home, by name or opt-in, never: the launch's own takes its place
         if hosted_or_shared_host and (key in CONST_TASK_HOME_NAMES or key.startswith(CONST_TASK_HOME_PREFIXES)):

@@ -62,7 +62,7 @@ class IGlobal(IGlobalBase):
                 timeout or recall limit out of range, a recall mode not listed).
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
-        from ai.common.utils import no_cookies
+        from ai.common.utils import no_cookies, refuse_key_in_clear
         from ai.common.utils.outbound import connection_httpx_kwargs
 
         # The resolved config, read first: a stored value off the schema stops the
@@ -84,6 +84,12 @@ class IGlobal(IGlobalBase):
         base_url = custom or XTRACE_REGIONS[fields.get('region') or 'production']
         # A custom endpoint's own CA; xTrace's regions hold public certificates, so with none it is not used
         ca = str(fields.get('caCertificate') or '').strip() if custom else ''
+        if fields['apikey']:
+            # The key crossing a network unencrypted is refused before a client holds it; an xTrace on this machine
+            # (an emulator in development) is excepted: the rule every node keeps. Only a custom endpoint can be http://
+            refuse_key_in_clear(
+                base_url, sender='This xTrace connection', secret='its API key', field='custom endpoint'
+            )
         self.client = httpx.Client(
             # certifi's roots, which httpx verified with before, with the server's outbound CA and the connection's
             # own beside them

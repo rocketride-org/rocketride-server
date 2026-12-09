@@ -71,6 +71,8 @@ fire-and-forget. `search` returns ranked rows (handled whether the API returns a
 
 Get an API key (`m0-…`) from [app.mem0.ai](https://app.mem0.ai) → API Keys. Never commit keys:
 write the key in the API Key field, a secure setting of the node.
+The key is sent with every request, so an `http://` Base URL is accepted only for a Mem0 server on this machine
+(`localhost`, `127.0.0.1` or `::1`); use `https://` for any other server.
 
 ## Upstream docs
 

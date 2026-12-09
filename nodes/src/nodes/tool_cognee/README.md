@@ -57,7 +57,10 @@ self-hosted Cognee such as `http://localhost:8000`, or your Cognee Cloud instanc
 from [platform.cognee.ai](https://platform.cognee.ai)) and its API key, if it takes one,
 then choose it for the node (for yourself, your team or the workspace). The node
 fetches its URL and key when the pipeline starts; a connection with no key sends no
-`X-Api-Key` at all, for a self-hosted server with access control off. A server behind a
+`X-Api-Key` at all, for a self-hosted server with access control off. When the
+connection has a key, an `http://` URL is accepted only for a Cognee on this machine
+(`localhost`, `127.0.0.1` or `::1`) and `https://` is needed anywhere else: the node
+refuses to start, in words, rather than send the key unencrypted. A server behind a
 private CA or with a self-signed certificate takes that CA's certificate on the
 connection. `ROCKETRIDE_COGNEE_APIKEY` is not read. A pipeline started with no connection chosen
 for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection

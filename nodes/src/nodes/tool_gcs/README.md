@@ -128,11 +128,16 @@ Create a Google Cloud Storage connection with a service account key instead.
 **An emulator or a private endpoint** is the connection's **Custom endpoint**,
 which may carry a base path. `STORAGE_EMULATOR_HOST` and `API_ENDPOINT_OVERRIDE`
 do not reroute the node: the client is always built with an endpoint, Cloud
-Storage's or the connection's. An endpoint behind a private CA, or with a
-self-signed certificate, takes that CA's PEM certificate in the connection's
-**CA certificate**: the bucket calls and the token refresh trust it beside the
-usual roots and the server's outbound CA, never instead of them. It is used only
-with a Custom endpoint.
+Storage's or the connection's. Because the connection always holds a service
+account key, an `http://` custom endpoint is accepted only for a server on this
+machine (`localhost`, `127.0.0.1` or `::1`, such as a local emulator) and
+`https://` is needed anywhere else; the key file's `token_uri`, where the token
+refresh sends a request signed with the key, is held to the same rule. The node
+refuses to start, in words, before anything is sent. An endpoint behind a
+private CA, or with a self-signed certificate, takes that CA's PEM certificate in
+the connection's **CA certificate**: the bucket calls and the token refresh trust
+it beside the usual roots and the server's outbound CA, never instead of them. It
+is used only with a Custom endpoint.
 
 **Project ID** is optional and kept: it is passed to the storage client as
 before. None of the node's calls sends it, since a bucket's name is global.

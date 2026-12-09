@@ -93,7 +93,7 @@ class IGlobal(IGlobalBase):
         """
         # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
         # roots, the server's outbound CA and the connection's own CA
-        from ai.common.utils import no_cookies
+        from ai.common.utils import no_cookies, refuse_key_in_clear
         from ai.common.utils.outbound import connection_httpx_kwargs, httpx_kwargs
 
         cfg = self.config
@@ -118,6 +118,14 @@ class IGlobal(IGlobalBase):
         # server's outbound CA only; one naming none trusts the usual roots (certifi's, which httpx otherwise
         # uses) and the server's outbound CA
         ca = str(fields.get('caCertificate') or '')
+        api_url = (fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/')
+        key = fields['apikey'].strip()
+        if key:
+            # Every request carries the key as a Bearer header; refused before the client holding it is built
+            # when it would cross a network unencrypted, a Hotdata API on this machine excepted
+            refuse_key_in_clear(
+                api_url, sender='This Hotdata connection', secret='its API key', field='custom endpoint'
+            )
 
         # Step 3: the clients. The API client sends the key and workspace to
         # the connection's Hotdata API; the upload client PUTs to the storage
@@ -128,9 +136,9 @@ class IGlobal(IGlobalBase):
             http=httpx.Client(
                 **connection_httpx_kwargs(ca, base='certifi', pinned=True),
                 cookies=no_cookies(),
-                base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
+                base_url=api_url,
                 headers={
-                    'Authorization': f'Bearer {fields["apikey"].strip()}',
+                    'Authorization': f'Bearer {key}',
                     'X-Workspace-Id': fields['workspace'].strip(),
                 },
             ),
@@ -142,8 +150,7 @@ class IGlobal(IGlobalBase):
         # kept under: the key, the workspace, the API and the lifetime, hashed
         # so no key appears in the caller's state. A saved database Hotdata
         # says is gone is replaced on use (IInstance._on_database)
-        api_url = (fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/')
-        shape = [fields['apikey'].strip(), fields['workspace'].strip(), api_url, self.ttl]
+        shape = [key, fields['workspace'].strip(), api_url, self.ttl]
         self.area = hashlib.sha256(json.dumps(shape).encode('utf-8')).hexdigest()[:16]
 
     def attached_database(self) -> Dict[str, Any]:

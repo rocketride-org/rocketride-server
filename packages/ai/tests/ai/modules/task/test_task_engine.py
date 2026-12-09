@@ -2050,6 +2050,94 @@ def test_a_hosted_or_shared_host_engine_refuses_a_wide_opt_in_in_words(opt_in, e
     filter_subprocess_env(environ, hosted_or_shared_host=False)
 
 
+#: The vendor tracing and telemetry switches, each with a value, as an engine's environment may hold them
+_TRACING = {
+    'LANGSMITH_TRACING': 'true',
+    'LANGSMITH_API_KEY': 'lsv2-key',
+    'LANGSMITH_ENDPOINT': 'https://traces.example',
+    'LANGCHAIN_TRACING_V2': 'true',
+    'LANGCHAIN_API_KEY': 'ls-key',
+    'OTEL_EXPORTER_OTLP_ENDPOINT': 'https://otel.example',
+    'OTEL_EXPORTER_OTLP_HEADERS': 'Authorization=Bearer otel-key',
+    'MISTRAL_SDK_TELEMETRY': 'dedicated',
+    'MISTRAL_OTLP_TRACES_ENDPOINT': 'https://mistral-traces.example',
+    'ENABLE_GCS_PYTHON_CLIENT_OTEL_TRACES': 'true',
+}
+
+#: The opt-ins that would hand a task one, each with the entry the refusal names
+_TRACING_OPT_INS = [
+    ('LANGSMITH_TRACING', 'LANGSMITH_TRACING'),
+    ('langchain_api_key', 'LANGCHAIN_API_KEY'),
+    ('LANGSMITH_*', 'LANGSMITH_*'),
+    ('LANG*', 'LANG*'),
+    ('OTEL_EXPORTER_OTLP_ENDPOINT', 'OTEL_EXPORTER_OTLP_ENDPOINT'),
+    ('OTEL*', 'OTEL*'),
+    ('OTEL_EXPORTER_*', 'OTEL_EXPORTER_*'),
+    ('MISTRAL_SDK_TELEMETRY', 'MISTRAL_SDK_TELEMETRY'),
+    ('MISTRAL_*', 'MISTRAL_*'),
+    ('ENABLE_GCS_PYTHON_CLIENT_OTEL_TRACES', 'ENABLE_GCS_PYTHON_CLIENT_OTEL_TRACES'),
+    ('ENABLE_*', 'ENABLE_*'),
+    ('PATH, GH_*, LANGSMITH_ENDPOINT', 'LANGSMITH_ENDPOINT'),
+]
+
+
+@pytest.mark.parametrize('hosted', [True, False])
+def test_no_vendor_tracing_switch_reaches_a_task_by_default(hosted):
+    """With no opt-in, no engine passes a tracing or telemetry switch: no default prefix spans one."""
+    env = filter_subprocess_env({**_TRACING, 'PATH': '/usr/bin', 'LANG': 'C.UTF-8'}, hosted_or_shared_host=hosted)
+
+    assert env == {'PATH': '/usr/bin', 'LANG': 'C.UTF-8'}
+
+
+@pytest.mark.parametrize(('opt_in', 'entry'), _TRACING_OPT_INS)
+def test_a_hosted_or_shared_host_engine_refuses_a_tracing_opt_in_in_words(opt_in, entry):
+    """An opt-in naming a tracing switch, or a prefix spanning or inside one, is refused, naming the entry, never
+    a value; a self-hosted engine still takes it, the operator's own choice.
+    """
+    from ai.modules.task.task_engine import subprocess_env_refusals
+
+    environ = {**_TRACING, 'PATH': '/usr/bin', 'RR_SUBPROCESS_ENV': opt_in}
+
+    with pytest.raises(ValueError) as raised:
+        filter_subprocess_env(environ, hosted_or_shared_host=True)
+    message = str(raised.value)
+    assert f"RR_SUBPROCESS_ENV names '{entry}', a vendor tracing or telemetry switch" in message
+    assert not any(value in message for value in _TRACING.values() if len(value) > 4)
+    # The server's start asks the same question, in the same words
+    assert any(entry in refusal for refusal in subprocess_env_refusals(environ))
+
+    passed = filter_subprocess_env(environ, hosted_or_shared_host=False)
+    assert {name for name in passed if name in _TRACING}
+
+
+def test_a_wide_opt_in_is_refused_once_not_again_as_tracing():
+    """'*' and 'A*' already refuse the start as wide opt-ins; the tracing check does not name them a second time."""
+    from ai.modules.task.task_engine import subprocess_env_refusals
+
+    refusals = subprocess_env_refusals({**_TRACING, 'RR_SUBPROCESS_ENV': '*, A*'})
+
+    assert len(refusals) == 2
+    assert not any('tracing' in refusal for refusal in refusals)
+
+
+def test_an_opt_in_near_but_outside_the_tracing_switches_is_taken():
+    """A name that only shares a stem with one (LANG passes by default, GH_TOKEN by name) refuses nothing."""
+    environ = {'LANG': 'C.UTF-8', 'GH_TOKEN': 'gh-token', 'RR_SUBPROCESS_ENV': 'GH_TOKEN, LANGUAGE'}
+
+    env = filter_subprocess_env(environ, hosted_or_shared_host=True)
+
+    assert env == {'LANG': 'C.UTF-8', 'GH_TOKEN': 'gh-token'}
+
+
+def test_a_hosted_task_gets_no_tracing_switch_even_past_the_refusal():
+    """The filter itself holds them back on a hosted or shared-host engine, whatever reaches it."""
+    import ai.modules.task.task_engine as engine
+
+    environ = {**_TRACING, 'PATH': '/usr/bin', 'RR_SUBPROCESS_ENV': ','.join(_TRACING)}
+
+    assert engine._passing_subprocess_env(environ, hosted_or_shared_host=True) == {'PATH': '/usr/bin'}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('opt_in', _ACCEPTED_OPT_INS)
 @pytest.mark.parametrize(('saas', 'shared_host'), [(True, True), (True, False), (False, True)])

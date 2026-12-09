@@ -53,9 +53,10 @@ def _no_env_http():
 
 
 def _ai_common_utils():
-    """``ai.common.utils`` as the node reads it: the one helper it imports, the real one."""
+    """``ai.common.utils`` as the node reads it: the two helpers it imports, the real ones."""
     utils = types.ModuleType('ai.common.utils')
     utils.clients_ignore_the_environment = _no_env_http().clients_ignore_the_environment
+    utils.refuse_key_in_clear = real_utils('cleartext').refuse_key_in_clear
     return utils
 
 
@@ -225,6 +226,56 @@ def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
             _begun(monkeypatch, refuse=('connection_not_chosen', 'No Astra DB connection is chosen'))
 
     assert refusal.value.code == 'connection_not_chosen'
+
+
+# =============================================================================
+# The token goes over plain http:// only to a Data API server on this machine
+# =============================================================================
+
+#: A Data API server that is not this machine
+REMOTE_HOST = 'data-api.example.net'
+
+
+def test_a_token_over_http_to_another_machine_is_refused_before_a_handle_is_opened():
+    """The node refuses in words, naming the setting and neither the address nor the token, before astrapy is called."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        from rocketlib.testing.credentials import StandInServer
+
+        IGlobal, astrapy, _driver = _load_iglobal(monkeypatch)
+        iglobal = object.__new__(IGlobal)
+        iglobal.server = StandInServer({'astra': {**FIELDS, 'url': f'http://{REMOTE_HOST}:8181'}})
+
+        with pytest.raises(ValueError) as refused:
+            iglobal.beginGlobal()
+
+        message = str(refused.value)
+        assert 'clear text' in message
+        assert 'URL' in message, 'the sentence names the setting'
+        assert FIELDS['applicationToken'] not in message, 'the sentence never carries the token'
+        assert REMOTE_HOST not in message, 'the sentence never carries the address'
+        astrapy.DataAPIClient.assert_not_called()
+
+
+@pytest.mark.parametrize('url', ['http://localhost:8181', 'http://127.0.0.1:8181'])
+def test_a_token_over_http_to_this_machine_reaches_astrapy(url):
+    """A Data API server run on this machine, as in development, is sent the token over http://."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _iglobal, astrapy, _driver, _server = _begun(monkeypatch, fields={**FIELDS, 'url': url})
+
+        got_database = astrapy.DataAPIClient.return_value.get_database
+        assert got_database.call_args.args[0] == url
+        assert got_database.call_args.kwargs['token'] == FIELDS['applicationToken']
+
+
+def test_a_token_over_https_to_another_machine_reaches_astrapy():
+    """An https:// endpoint anywhere is sent the token."""
+    url = f'https://{REMOTE_HOST}'
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _iglobal, astrapy, _driver, _server = _begun(monkeypatch, fields={**FIELDS, 'url': url})
+
+        got_database = astrapy.DataAPIClient.return_value.get_database
+        assert got_database.call_args.args[0] == url
+        assert got_database.call_args.kwargs['token'] == FIELDS['applicationToken']
 
 
 # =============================================================================

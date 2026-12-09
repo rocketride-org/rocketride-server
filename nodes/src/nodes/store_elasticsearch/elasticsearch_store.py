@@ -38,6 +38,7 @@ from elasticsearch.helpers import bulk, scan, BulkIndexError
 
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
+from ai.common.utils import refuse_key_in_clear
 from ai.common.utils.outbound import connection_context, with_operator_roots
 
 from .constants import (
@@ -80,8 +81,17 @@ def connection_client(creds: Any) -> Elasticsearch:
 
     Returns:
         The client, which makes no request until it is used.
+
+    Raises:
+        CleartextCredentialError: The URL is http:// to a server that is not this machine, so the key would cross
+            the network unencrypted.
     """
-    parts = urlsplit(str(creds.fields['url']))
+    url = str(creds.fields['url'])
+    if str(creds.fields['apikey'] or '').strip():
+        # Every request carries the key in a header: over plain http:// it is readable in transit, so only a
+        # cluster on this machine (how the node is run in development) may take it unencrypted
+        refuse_key_in_clear(url, sender='This Elasticsearch connection', secret='its API key')
+    parts = urlsplit(url)
     https = parts.scheme == 'https'
     host = {
         'scheme': parts.scheme,
