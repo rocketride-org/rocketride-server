@@ -83,7 +83,7 @@ export function refuseUnsafeIntegers(text: string, subject: string): void {
 		const match = /^-?\d+(?![\d.eE])/.exec(text.slice(i, i + 400));
 		if (match && (i === 0 || !/[\w.]/.test(text[i - 1]))) {
 			if (!Number.isSafeInteger(Number(match[0]))) {
-				throw new Error(`the integer ${match[0]} in ${subject} is larger than this client can read exactly; use the Python client (pip install rocketride), which keeps it`);
+				throw new Error(`the integer ${match[0]} in ${subject} is outside the range this client can read exactly; use the Python client (pip install rocketride), which keeps it`);
 			}
 			i += match[0].length;
 			continue;

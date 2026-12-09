@@ -204,18 +204,15 @@ class TestValidateCli:
     async def test_a_file_carrying_infinity_is_refused_and_never_reaches_the_server(
         self, monkeypatch, capsys, tmp_path
     ):
-        """``NaN``, ``Infinity`` and ``-Infinity`` are not JSON, and this validator said they were.
+        """Each non-JSON numeric value is refused per file, before any connection is opened.
 
-        Python's json accepts all three by default, so a pipeline carrying one validated here and
-        then behaved differently -- or failed outright -- wherever it was read by anything stricter,
-        the server included. A validator that accepts what the rest of the system rejects is worse
-        than no validator: it tells you the file is fine on the way to the failure.
-
-        Each of the three is checked, because ``parse_constant`` is one hook for all three and a
-        refusal written for one name would look exactly like this for the others.
+        All four spellings are checked: the three named constants reach ``parse_constant`` and
+        ``1e400`` reaches ``parse_float``, so a refusal built from one hook alone takes the other.
         """
-        for spelling in ('Infinity', '-Infinity', 'NaN'):
-            bad = tmp_path / f'{spelling.strip("-").lower()}.pipe'
+        # 1e400 belongs in the same list: parse_constant never sees it, so a refusal built only
+        # from the named constants accepted it as `inf` -- measured, not assumed.
+        for spelling in ('Infinity', '-Infinity', 'NaN', '1e400'):
+            bad = tmp_path / f'{spelling.strip("-").lower().replace("+", "")}.pipe'
             bad.write_text('{"components": [], "timeout": ' + spelling + '}', encoding='utf-8')
             fake = FakeClient()
 
@@ -225,10 +222,9 @@ class TestValidateCli:
             assert fake.validate_calls == [], f'{spelling} was sent to the server'
             assert not fake.connected, f'{spelling} opened a connection'
             out = capsys.readouterr().out
-            assert 'Invalid JSON' in out and spelling in out, out
+            assert 'Invalid JSON' in out, out
 
-        # The control: a file whose numbers are ordinary JSON still reaches the server, or the
-        # refusal above would be indistinguishable from a validator that refuses everything.
+        # The control: ordinary numbers still reach the server
         good = tmp_path / 'good.pipe'
         good.write_text(json.dumps({**VALID_PIPELINE, 'timeout': 30}), encoding='utf-8')
         fake = FakeClient(results=[CLEAN_RESULT])

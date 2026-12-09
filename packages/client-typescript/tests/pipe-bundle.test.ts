@@ -112,7 +112,19 @@ describe('validateStoreBlock', () => {
 
 describe('scanReadmeReferences', () => {
 	it('finds markdown images, links and HTML img in order, skipping URLs, anchors and code', () => {
-		const md = ['# Doc Brain', '![flow](assets/flow.png "The flow")', 'See [the guide](docs/guide.md#setup) and [the site](https://example.com/x.png).', '<img src="assets/shot%201.png?v=2" alt="shot"> <IMG SRC=\'assets/b.gif\'>', '<img alt="see src=\'x.png\'" src="y.png"> <img width=40 src=bare.png>', '[mail](mailto:a@b.c) [data](data:image/png;base64,AAAA) [proto](//cdn/x.png) [anchor](#top)', '![again](assets/flow.png)', '`![code](assets/nope.png)`', '```', '[fenced](assets/nope2.png)', '```'].join('\n');
+		const md = [
+			'# Doc Brain',
+			'![flow](assets/flow.png "The flow")',
+			'See [the guide](docs/guide.md#setup) and [the site](https://example.com/x.png).',
+			'<img src="assets/shot%201.png?v=2" alt="shot"> <IMG SRC=\'assets/b.gif\'>',
+			'<img alt="see src=\'x.png\'" src="y.png"> <img width=40 src=bare.png>',
+			'[mail](mailto:a@b.c) [data](data:image/png;base64,AAAA) [proto](//cdn/x.png) [anchor](#top)',
+			'![again](assets/flow.png)',
+			'`![code](assets/nope.png)`',
+			'```',
+			'[fenced](assets/nope2.png)',
+			'```',
+		].join('\n');
 		expect(scanReadmeReferences(md)).toEqual(['assets/flow.png', 'docs/guide.md', 'assets/shot 1.png', 'assets/b.gif', 'y.png', 'bare.png']);
 	});
 
@@ -124,7 +136,18 @@ describe('scanReadmeReferences', () => {
 	});
 
 	it('takes reference definitions, angle-delimited destinations with spaces and balanced parentheses, and skips tilde fences', () => {
-		const md = ['![Diagram][figure] and [the paper][ref]', '', '[figure]: assets/diagram.png', '[ref]: <https://example.com/paper.pdf> "Paper"', '[shot]: <assets/diagram one.png>', '![Two](<assets/plot two.png> "Two")', '![Plot](assets/plot(1).png)', '~~~markdown', '[Example](example.png)', '~~~'].join('\n');
+		const md = [
+			'![Diagram][figure] and [the paper][ref]',
+			'',
+			'[figure]: assets/diagram.png',
+			'[ref]: <https://example.com/paper.pdf> "Paper"',
+			'[shot]: <assets/diagram one.png>',
+			'![Two](<assets/plot two.png> "Two")',
+			'![Plot](assets/plot(1).png)',
+			'~~~markdown',
+			'[Example](example.png)',
+			'~~~',
+		].join('\n');
 		expect(scanReadmeReferences(md)).toEqual(['assets/diagram.png', 'assets/diagram one.png', 'assets/plot two.png', 'assets/plot(1).png']);
 	});
 
@@ -160,10 +183,8 @@ describe('packPipe', () => {
 	});
 
 	it('refuses an integer it cannot read back exactly, rather than packing a rounded one', () => {
-		// The zip carries the pipe's OWN bytes; the dict goes beside it, parsed from those bytes.
-		// JSON.parse has no integer type, so a literal past 2^53 - 1 is rounded on the way into
-		// the dict while the zip keeps the digits -- and the zip is what the server snapshots. The
-		// two would describe different pipelines, with nothing saying so.
+		// The zip carries the pipe's own bytes while the dict beside it is parsed from those
+		// bytes, so a rounded literal would make the two describe different pipelines.
 		const folder = folderOf('bigId', {
 			'bigId.pipe': '{"components": [], "name": "Big", "revision": 9007199254740993}',
 			'README.md': '# Big\n',
@@ -173,9 +194,8 @@ describe('packPipe', () => {
 		expect(() => packPipe(path.join(folder, 'bigId.pipe'))).toThrow(/9007199254740993/);
 		expect(() => packPipe(path.join(folder, 'bigId.pipe'))).toThrow(/bigId\.pipe/);
 
-		// The control, in three parts. Without them this case passes for a packPipe that refuses
-		// everything, for one that rounds the value silently, and for a guard that fires on any
-		// long run of digits wherever it appears.
+		// The controls: a value just inside the range still packs, and digits carried as a
+		// string are untouched.
 		const ok = folderOf('okId', {
 			'okId.pipe': '{"components": [], "name": "Ok", "revision": 9007199254740991, "ratio": 1.5e300}',
 			'README.md': '# Ok\n',

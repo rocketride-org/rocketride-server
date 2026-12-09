@@ -345,17 +345,10 @@ def test_command_keeps_going_after_a_destination_error(tmp_path, capsys, monkeyp
 
 
 def test_one_definition_the_converter_cannot_read_does_not_end_the_batch(tmp_path, capsys, monkeypatch):
-    """A refusal the converter was not expected to make still belongs to ITS file, not to the run.
+    """Any refusal the converter makes belongs to its own file: the batch carries on past it.
 
-    The read step caught ``(OSError, ValueError)``, which assumed every refusal a converter can
-    make is one of those two. A definition that made it raise anything else -- a KeyError for a
-    member it expected, a TypeError on a value of the wrong shape -- escaped the loop, so the batch
-    stopped at that file and every file after it was left unconverted AND unreported. The one
-    malformed definition in a folder of forty decided the fate of the other thirty-nine.
-
-    The case asserts the SHAPE of the outcome, not merely the exit code: the middle file is
-    reported with its message, and the third is converted. An exit code of 1 alone would also be
-    what a run that stopped at the second file returns.
+    The shape is asserted, not just the exit code -- the middle file reported with its message and
+    the third still converted -- since a run that stopped at the second file also exits 1.
     """
     first, second, third = _stage(tmp_path, ['tool_gcs', 'tool_gcs', 'tool_gcs'])
     real = node_command.convert_definition

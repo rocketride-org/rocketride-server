@@ -57,9 +57,10 @@ Exceptions:
 from __future__ import annotations
 
 import json
-import math
 from collections.abc import Iterator
 from typing import Any
+
+from .._json_numbers import parse_finite_float, reject_json_constant
 
 __all__ = [
     'PipeDiffError',
@@ -108,23 +109,11 @@ def parse_pipe_json(text: str, source: str) -> dict:
     return validate_pipe(obj, source)
 
 
-def _parse_finite_float(literal: str) -> float:
-    """Keep supported float rounding while rejecting overflow/zero-underflow."""
-    number = float(literal)
-    if not math.isfinite(number):
-        raise ValueError(f'numeric literal {literal!r} is outside the supported finite float range')
-    # Check the coefficient rather than the exponent: 0e-9999 and -0e9999 are
-    # legitimate zero values, while a nonzero coefficient that becomes 0.0 has
-    # underflowed. No Decimal object or alternate numeric type reaches reporters.
-    coefficient = literal.lower().split('e', 1)[0]
-    if number == 0.0 and any(digit in '123456789' for digit in coefficient):
-        raise ValueError(f'numeric literal {literal!r} underflows the supported finite float range')
-    return number
-
-
-def _reject_json_constant(literal: str) -> None:
-    """Reject Python's permissive NaN/Infinity extensions to JSON syntax."""
-    raise ValueError(f'non-JSON numeric constant {literal!r}')
+#: The numeric policy lives in `rocketride._json_numbers`, so the `validate` command reads a
+#: `.pipe` by the same rules this does. Kept under the old names: this module's callers and its
+#: tests name them, and a policy with two spellings is how two readers come to disagree.
+_parse_finite_float = parse_finite_float
+_reject_json_constant = reject_json_constant
 
 
 def validate_pipe(obj: Any, source: str) -> dict:

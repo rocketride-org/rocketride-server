@@ -142,12 +142,8 @@ async def run_node(args) -> int:
                 with open(path, encoding='utf-8') as handle:
                     old = load_json(handle.read())
                 conversion = convert_definition(old)
-            # Broad on purpose: this is a batch, and ONE file must not end it. The narrow pair
-            # (OSError, ValueError) assumed every refusal a converter can make is one of those,
-            # so a definition that made it raise anything else -- a KeyError for a member it
-            # expected, a TypeError on a value of the wrong shape -- stopped the whole run at
-            # that file and left the rest unconverted and unreported. The failure is still
-            # reported per file, with its message, and counted.
+            # Broad on purpose: this is a batch, and one file's failure is reported with its
+            # message and counted while the run goes on.
             except Exception as err:  # noqa: BLE001 - one file's failure, not the batch's
                 failed += 1
                 out.warn(f'{path}: {err}')

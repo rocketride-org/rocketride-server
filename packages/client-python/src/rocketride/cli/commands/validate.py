@@ -42,20 +42,9 @@ import os
 import sys
 from typing import Any, Dict, List, Optional
 
+from ..._json_numbers import parse_finite_float, reject_json_constant
 from ..utils.common import connect_client, run_cli_command
 from ..utils.output import Output
-
-
-def _not_json(word: str) -> None:
-    """Refuse NaN, Infinity and -Infinity, which Python's json accepts and JSON does not have.
-
-    Args:
-        word: The constant the parser met.
-
-    Raises:
-        ValueError: Always; the caller turns it into the file's refusal.
-    """
-    raise ValueError(f'{word} is not a JSON value')
 
 
 def _expand_files(patterns: List[str]) -> List[str]:
@@ -118,16 +107,16 @@ def _load_pipeline(file_path: str) -> Dict[str, Any]:
 
     try:
         with open(file_path, 'r', encoding='utf-8') as handle:
-            # parse_constant refuses NaN, Infinity and -Infinity. Python's json accepts all three
-            # by default, and none of them is JSON: a file carrying one validated here and then
-            # failed, or behaved differently, wherever it was read by anything stricter. A
-            # validator that accepts what the rest of the system rejects is worse than none.
-            parsed = json.load(handle, parse_constant=_not_json)
+            # One numeric policy, shared with the `.pipe` reader in `pipediff`: the named
+            # constants AND the literals that overflow to them. `JSON.parse` in the TypeScript
+            # client raises on `Infinity`, so a file this accepted was a syntax error to the other
+            # client; and `1e400`, which parse_constant never sees, arrives as `inf` just the same.
+            parsed = json.load(handle, parse_float=parse_finite_float, parse_constant=reject_json_constant)
     except json.JSONDecodeError as err:
         raise ValueError(f'Invalid JSON in {file_path}: {err}') from err
     except ValueError as err:
-        # What parse_constant raises. JSONDecodeError is itself a ValueError, so this comes
-        # second; without it the refusal would escape bare and name no file.
+        # What the numeric policy raises. JSONDecodeError is itself a ValueError, so this clause
+        # comes second; without it the refusal would escape bare and name no file.
         raise ValueError(f'Invalid JSON in {file_path}: {err}') from err
     except OSError as err:
         raise ValueError(f'Cannot read {file_path}: {err}') from err

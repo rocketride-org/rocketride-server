@@ -56,6 +56,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import unquote
 
 from ._app_scaffold import PLACEHOLDER_ICON_SVG
+from ._json_numbers import parse_finite_float, reject_json_constant
 from .types.pipeline import BillingPlan, PipeStoreBlock
 
 # ==== Limits ==================================================================
@@ -585,7 +586,13 @@ def pack_pipe(pipe_path: str) -> PackedPipe:
     with open(pipe_path, 'rb') as handle:
         pipe_bytes = handle.read()
     try:
-        pipe = json.loads(pipe_bytes.decode('utf-8'))
+        # The same numeric policy the `validate` command and the `.pipe` reader behind
+        # `rocketride diff` use: a value JSON cannot express is refused rather than packed. The
+        # TypeScript packer's JSON.parse refuses the named constants outright, so without this the
+        # two clients disagreed about whether the same file could be deployed.
+        pipe = json.loads(
+            pipe_bytes.decode('utf-8'), parse_float=parse_finite_float, parse_constant=reject_json_constant
+        )
     except (ValueError, UnicodeDecodeError) as exc:
         raise ValueError(f'{base} is not valid JSON: {exc}') from exc
     if not isinstance(pipe, dict):
