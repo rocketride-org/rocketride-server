@@ -909,13 +909,6 @@ def test_the_scope_pattern_refuses_old_values_and_what_the_resolver_refuses(word
     assert not re.search(pattern, word)
 
 
-def test_old_pipes_are_converted_by_the_door_scope_rule():
-    """The task_convert rule reads the node's own old keys: scope and target."""
-    legacy = _services()['legacy']
-    assert legacy['doorScope'] == {'scope': 'scope', 'target': 'target'}
-    assert 'target' not in legacy['dropped'] and 'scope' not in legacy['dropped']
-
-
 def test_the_graph_is_a_per_call_parameter_defaulting_to_rocketride():
     graph = _services()['propertyDefinitions']['rocketridegraph.graph']
     assert graph['param'] is True and graph['default'] == 'rocketride'

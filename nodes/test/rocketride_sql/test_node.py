@@ -650,12 +650,17 @@ def test_the_scope_setting_takes_only_the_resolvers_words():
     assert scope['pattern'] == door_scope_words.SCOPE_PATTERN
 
 
-def test_target_is_gone_and_the_legacy_block_rewrites_old_scopes():
-    """No target setting; the doorScope rule names both keys for task_convert."""
+def test_target_is_gone():
+    """The node has no target setting: the scope names the database on its own.
+
+    The legacy `doorScope` assertion that was here went with the pipeline conversion, which is
+    removed: nothing rewrites a stored value, so what the rule named is no longer a thing to hold
+    the schema to. What the node itself promises -- that there is no target setting, in either the
+    definitions or the properties -- is still checked.
+    """
     services = _services()
     assert 'rocketridesql.target' not in services['propertyDefinitions']
     assert 'rocketridesql.target' not in services['properties']
-    assert services['legacy']['doorScope'] == {'scope': 'scope', 'target': 'target'}
 
 
 def test_the_resolver_defaults_the_scope_and_refuses_a_target():
