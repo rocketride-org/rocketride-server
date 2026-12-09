@@ -1701,14 +1701,15 @@ def test_the_team_name_length_rule_runs_for_this_node_too():
     only thing that can refuse it.
     """
     glb = object.__new__(IGlobal)
-    glb._config_restricted = {'scope': '@' + 'a' * 65}
+    glb._config_restricted = {'scope': '@' + 'a' * 65, 'collection': 'docs'}
 
     with pytest.raises(ValueError, match='at most 64 characters'):
         glb.beginGlobal()
 
-    # And the longest name a team that exists can have is taken, so the rule is a limit and not a ban
+    # And the longest name a team that exists can have is taken, so the rule is a limit and not a ban (the start
+    # also reads the table, which is the node's setting: a valid one, so only the scope is under test)
     glb = object.__new__(IGlobal)
-    glb._config_restricted = {'scope': '@' + 'a' * 64}
+    glb._config_restricted = {'scope': '@' + 'a' * 64, 'collection': 'docs'}
     glb.beginGlobal()
 
 
