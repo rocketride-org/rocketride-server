@@ -125,7 +125,11 @@ def _diagnostics_only(data: Dict[str, Any], credential_errors: List[Dict[str, An
 
 
 # Added when no source resolves, the case where start refuses the pipeline
-_NO_SOURCE_WARNING = 'Pipeline has no source component: add "source": "<component id>" at the top level, or pass a source when starting; without one it will not start.'
+#: With no source, validate also checks no node rule (they are checked from a source), and says so in the same warning
+_NO_SOURCE_WARNING = (
+    'Pipeline has no source component: add "source": "<component id>" at the top level, or pass a source when '
+    f'starting; without one it will not start. {NO_SOURCE_NODE_RULES}'
+)
 
 
 def _submitted_ids(resolved: Any, submitted: Any) -> Dict[str, Any]:
@@ -631,8 +635,6 @@ class MiscCommands(DAPConn):
                 # while editing, and a source can still be passed when starting.
                 if no_source:
                     data['warnings'] = [*(data.get('warnings') or []), {'message': _NO_SOURCE_WARNING}]
-                    # A node rule is checked from a source: with none, none is checked, and the caller is told
-                    data['warnings'].append({'message': NO_SOURCE_NODE_RULES})
 
             # What a start refuses in each component (an id its address cannot
             # hold, a config its node's schema refuses), by the check publish runs
