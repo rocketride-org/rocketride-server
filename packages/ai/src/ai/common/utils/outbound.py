@@ -518,14 +518,15 @@ PINNED_REFUSAL = (
     'uses a public certificate, clear the CA field'
 )
 
-#: OpenSSL's verify results for a chain that reaches no trusted authority. An expired certificate (10) or one
-#: naming another host (62) is signed by the right authority and keeps its own error
-_UNTRUSTED_CHAIN = frozenset({2, 19, 20, 21})
+#: OpenSSL's verify results for a chain that reaches no trusted authority: a server certificate that is its own
+#: issuer (18) among them. An expired certificate (10) or one naming another host (62) is signed by the right
+#: authority and keeps its own error
+_UNTRUSTED_CHAIN = frozenset({2, 18, 19, 20, 21})
 _UNTRUSTED_TEXT = (
     'unable to get local issuer certificate',
     'unable to get issuer certificate',
-    'self-signed certificate in certificate chain',
-    'self signed certificate in certificate chain',
+    'self-signed certificate',
+    'self signed certificate',
     'unable to verify the first certificate',
 )
 
