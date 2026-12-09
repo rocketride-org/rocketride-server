@@ -14,6 +14,7 @@ What the SDK raises, when, and how to catch it.
 | --- | --- |
 | Bad API key / credentials during connect or login | `AuthenticationException` |
 | Connection and transport failures | builtin `ConnectionError` (timeouts: `asyncio.TimeoutError`) |
+| A request before connect or after a disconnect | `RuntimeError('Server is not connected')` |
 | Data-pipe errors (open / write / close) | `PipeException` |
 | `use()` argument problems (neither `filepath` nor `pipeline`; both; bad types) | `ValueError` |
 | `use()` with a missing pipeline file | `FileNotFoundError` |

@@ -322,7 +322,6 @@ class EventMixin(DAPClient):
                 await self._caller_on_connected(connection_info)
             except Exception as e:
                 self.debug_message(f'Error {e} in user connected event handler')
-                raise
 
         await super().on_connected(connection_info)
 
@@ -356,7 +355,6 @@ class EventMixin(DAPClient):
                 await self._caller_on_disconnected(reason, has_error)
             except Exception as e:
                 self.debug_message(f'Error {e} in user disconnected event handler')
-                raise
 
         await super().on_disconnected(reason, has_error)
 
@@ -382,7 +380,6 @@ class EventMixin(DAPClient):
                 await self._caller_on_connect_error(str(error))
             except Exception as e:
                 self.debug_message(f'Error {e} in user on_connect_error handler')
-                raise
 
         await super().on_connect_error(error)
 
