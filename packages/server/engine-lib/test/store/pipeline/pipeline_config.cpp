@@ -400,13 +400,19 @@ TEST_CASE("PipelineConfig::a pipeline must carry schema 2") {
         return root;
     };
 
-    SECTION("the marker, and the sentence says what to add") {
+    SECTION("the marker, in the server's own words") {
         PipelineConfig config(pipelineWith(""));
         auto ccode = config.validate(false);
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "schema");
-        // The sentence tells the person what to write, not merely that
-        // something is wrong
-        REQUIRE(ccode.message().find("2") != Text::npos);
+
+        // THE WHOLE SENTENCE, and the server's, so the two halves of the
+        // product cannot drift into two refusals for one fault. It is
+        // ai.modules.task.pipeline.FORMAT_MARKER_MISSING, and a change to
+        // either side fails here rather than reaching a person as two
+        // different messages for the same mistake
+        REQUIRE(ccode.message().find(
+                    "This pipeline was saved without its format marker: add \"schema\": 2 to the pipeline")
+                != Text::npos);
     }
 
     SECTION("exactly 2, as an integer") {

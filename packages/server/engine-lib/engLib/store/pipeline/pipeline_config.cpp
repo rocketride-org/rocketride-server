@@ -66,7 +66,7 @@ void PipelineConfig::setRoot(json::Value root) noexcept {
  *      engine::store::Binder::MethodNames.
  *  13. "pipeline.schema" must be the integer 2. The engine reads one
  *      pipeline shape and nothing converts an older one, so a pipeline
- *      that does not say which shape it is in is refused rather than run
+ *      saved without the marker is refused rather than run on a guess
  *      on a guess. A task carries no marker of its own: in a task file
  *      this member is at config.pipeline.schema.
  *
@@ -124,10 +124,17 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
     const bool two =
         (marker.type() == json::intValue && marker.asLargestInt() == 2)
         || (marker.type() == json::uintValue && marker.asLargestUInt() == 2);
+    // THE SERVER'S OWN WORDS, copied from its source rather than written
+    // again here: ai.modules.task.pipeline.FORMAT_MARKER_MISSING. The
+    // server checks this first on every path it owns - both doors of
+    // validate, a start, a restart, a publish, an app deploy, and the task
+    // file it stamps - so this sentence is what an author meets only on the
+    // paths the engine owns alone (a loader's beginLoad, a hand-made task
+    // file). Two wordings for one refusal would have been a difference
+    // without a distinction, read by the same person
     if (!two)
         return APERR(Ec::InvalidParam,
-                     "this pipeline does not say which shape it is in: add "
-                     "\"schema\": 2 to the pipeline, beside its components");
+                     "This pipeline was saved without its format marker: add \"schema\": 2 to the pipeline");
 
     // `pipeline.version` IS NO LONGER READ. It said which of several shapes
     // a pipeline was in, and the engine converted the older ones; nothing
