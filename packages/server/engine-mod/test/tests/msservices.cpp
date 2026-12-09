@@ -437,7 +437,12 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
         INFO(endpoint.ccode().message());
         REQUIRE(endpoint.ccode().message().find("another-tenant")
                 != Text::npos);
-        REQUIRE(endpoint.ccode().message().find(Tenant) != Text::npos);
+        // AS A VIEW, explicitly: Tenant is a Text, which converts both to a
+        // string view and to a const char *, so find() had two overloads to
+        // choose from and the call was ambiguous. The line above it compiles
+        // because a literal is already a const char *
+        REQUIRE(endpoint.ccode().message().find(_cast<TextView>(Tenant))
+                != Text::npos);
 
         // And nothing signed in with it
         REQUIRE(bodies->get().empty());
