@@ -25,6 +25,34 @@
 
 namespace ap::util {
 
+//-----------------------------------------------------------------------------
+/// @details
+///		WHETHER AN ENVIRONMENT READ MAY NOT PROCEED, and the one place that
+///		question is asked. True means the text must be left exactly as
+///		written and nothing read.
+///
+///		DECLARED HERE AND DEFINED IN util/api.cpp, deliberately. The two
+///		things it needs - the hosted engine's seal (application) and the log
+///		- are declared AFTER this header in apLib's include order, so
+///		several translation units reach Vars.hpp before either exists
+///		(json/jsonCpp.cpp, compress/FastPFor.cpp and both unity builds).
+///		Including them here is how the next include cycle starts, so this
+///		header stays ignorant of both, and the latch, the bound on what may
+///		be printed and the rate limit live together in one place.
+///
+///		Takes raw characters rather than a string type, because it is
+///		called from a template instantiated over several string traits and a
+///		pointer and a length convert from all of them.
+///	@param[in]	text
+///		The `$ENV[...]` text, as it sits
+///	@param[in]	length
+///		Its length in characters
+///	@returns
+///		True when the expansion must not proceed
+//-----------------------------------------------------------------------------
+ROCKETRIDE_CORE_API bool refuseEnvRead(const char *text,
+                                       size_t length) noexcept;
+
 // Vars is a contextual macro expansion utility to expand
 // custom keys enclosed by %'s
 class Vars final {
@@ -38,8 +66,15 @@ public:
     // This now works as expected:
     //      If a %% is found, it will be replaced with a single %
     //      If the %key% is found, it will be replaced by the value
+    //      THE %name% SUBSTITUTION ALONE, without the environment expansion
+    //      that follows it. Split out because a hosted engine's refusal of
+    //      $ENV[...] has to see exactly what the engine will see AFTER
+    //      substitution and BEFORE it reads the environment: checking the
+    //      text as written misses "$E%trace%NV[SECRET]", which substitutes
+    //      to the macro and expands, and a second copy of this loop in the
+    //      check would be one more place to disagree with this one
     template <typename ChrT, typename TraitsT, typename AllocT>
-    decltype(auto) expandInplace(
+    decltype(auto) expandVarsInplace(
         string::Str<ChrT, TraitsT, AllocT> &str) const noexcept {
         if (!str || m_vars.empty()) return str;
 
@@ -78,6 +113,24 @@ public:
             }
         }
 
+        return str;
+    }
+
+    //      Both steps, in the order the engine has always done them: the
+    //      %name% substitution, then the environment expansion of a result
+    //      that starts with $ENV[...]
+    //      The guard is this function's own, and it is NOT redundant with the
+    //      one inside expandVarsInplace: an empty var set has always meant
+    //      that NOTHING is expanded here, the environment included. Letting
+    //      expandEnvInplace run in that case would expand $ENV[...] where it
+    //      never did, which is a widening of exactly the behaviour a hosted
+    //      engine refuses
+    template <typename ChrT, typename TraitsT, typename AllocT>
+    decltype(auto) expandInplace(
+        string::Str<ChrT, TraitsT, AllocT> &str) const noexcept {
+        if (!str || m_vars.empty()) return str;
+
+        expandVarsInplace(str);
         return expandEnvInplace(str);
     }
 
@@ -114,6 +167,22 @@ private:
         string::Str<ChrT, TraitsT, AllocT> &val) const noexcept {
         // Allow $ENV[key1,key2] to expand to the system env value
         if (val.startsWith("$ENV[") && val.contains("]")) {
+            // THE ONE PLACE THE ENVIRONMENT IS READ, AND THE ONE PLACE THE
+            // GUARANTEE LIVES. Checking the callers cannot be shown
+            // complete: there are eleven of them, two on threads a task
+            // cannot promise to reach (a node's own path expansion, and
+            // `engLib.expand`, which is bound into every node's Python). So
+            // a sealed environment is refused HERE, whoever asked.
+            //
+            // The text is left exactly as written. Not emptied: a value
+            // written expecting a secret and silently given nothing is a
+            // pipeline that runs on nothing, which is worse than one that
+            // visibly carries `$ENV[NAME]` where a value belongs. Nothing
+            // is thrown either - this is noexcept and its callers are
+            // everywhere - so the record is the log line and the refusal
+            // belongs to whoever can fail the task
+            if (refuseEnvRead(val.data(), val.size())) return val;
+
             string::Str<ChrT, TraitsT, AllocT> res(val.get_allocator());
 
             // Extract the env keys from what may be trailing items in the list

@@ -117,4 +117,43 @@ TEST_CASE("util::Vars") {
         REQUIRE(vars.expand("%foo%bar%var%cat%dog%mouse%") ==
                 "rock bar%var stone dog%mouse%");
     }
+
+    // NOTE FOR ANYONE ADDING TO THE TWO SECTIONS BELOW: do not call the full
+    // expansion (expand / expandInplace) on a `$ENV[...]` naming a key that
+    // is not set in this process. expandEnvInplace asserts on an unset key
+    // with the always-on ASSERTD_MSG, which aborts the test binary rather
+    // than failing a case. Both sections below are written to stay clear of
+    // that: one never reaches the environment step, and the other is stopped
+    // before it by the empty-table guard
+    SECTION("the %name% step alone does not read the environment") {
+        // expandVarsInplace is the substitution without the environment
+        // expansion that normally follows it in the same call. A caller that
+        // has to see what a substitution WOULD produce - the hosted engine's
+        // refusal of $ENV[...] - needs the text one step before it is read,
+        // and this is that step.
+        //
+        // So the macro is FORMED here and deliberately not expanded: the
+        // result is the macro as text, not the value of SOME_KEY, and that
+        // is true whether or not SOME_KEY exists
+        util::Vars vars;
+        vars.add("part", "ENV");
+
+        Text text{"$%part%[SOME_KEY]"};
+        vars.expandVarsInplace(text);
+        REQUIRE(text == "$ENV[SOME_KEY]");
+    }
+
+    SECTION("an empty table expands nothing, the environment included") {
+        // The guard inside expandInplace, which is NOT redundant with the one
+        // inside expandVarsInplace: an empty var set has always meant that
+        // nothing at all is expanded here. Were the full call to run its
+        // environment step on an empty table, it would read $ENV[...] where
+        // it never has - a widening of exactly the behaviour a hosted engine
+        // refuses, and reachable by any config that carries no vars block
+        util::Vars none;
+        REQUIRE_FALSE(bool(none));
+
+        REQUIRE(none.expand("$ENV[SOME_KEY]") == "$ENV[SOME_KEY]");
+        REQUIRE(none.expand("%anything%") == "%anything%");
+    }
 }
