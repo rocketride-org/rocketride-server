@@ -27,24 +27,12 @@ from ai.common.chat import ChatBase
 
 
 class IGlobal(IGlobalBase):
-    """
-    The control's Mistral Vision chat.
-
-    The node holds no key: its service declares a ``mistral`` credential, so
-    the server resolves the connection its caller's levels chose, and the chat
-    reaches Mistral AI through the egress proxy, which writes the connection's
-    key into each request.
-    """
+    """The Mistral Vision chat of one caller, built from the key of the node's ``mistral`` connection."""
 
     chat: ChatBase | None = None
 
     def beginGlobal(self):
-        """
-        Build the control's chat on the node's connection at the egress proxy.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
+        """Fetch the node's Mistral connection and build the chat from its key."""
         from depends import depends  # type: ignore
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -53,15 +41,15 @@ class IGlobal(IGlobalBase):
 
         # Shared runtime state
         bag = self.IEndpoint.endpoint.bag
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The node's connection: the key comes from its fields
+        creds = self.server.credentials('mistral')
         # Get this node's config
         config = self.config
         # Get a chat to interface
-        self._chat = Chat(self.config.node.provider, config, bag, credential)
+        self._chat = Chat(self.config.node.provider, config, bag, creds.fields['apikey'])
 
     def endGlobal(self):
-        """Close the chat's clients and clear the chat."""
+        """Close the chat's client and clear the chat."""
         chat, self._chat = getattr(self, '_chat', None), None
         if chat is not None:
             chat.close()

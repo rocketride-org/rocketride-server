@@ -27,7 +27,7 @@
 Firecrawl tool node instance.
 
 Exposes ``scrape_url`` and ``map_url`` tools for web scraping via Firecrawl,
-through the control's connection at the egress proxy.
+on the control's HTTP client.
 """
 
 from __future__ import annotations

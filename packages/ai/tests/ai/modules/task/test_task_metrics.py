@@ -2594,57 +2594,24 @@ def test_a_dip_in_the_engine_blocks_children_total_is_never_counted_twice_and_bi
     assert [body['engineCpuMs'] for _, body in lines] == [2000.0]  # 2000, then 0, then 200: one line over the floor
 
 
-def test_usage_added_for_a_control_is_posted_at_the_next_report(fake_psutil, no_gpu, monkeypatch):
-    """add_control_usage: converted at the rates, posted under the control with requests=0; an unknown control's is dropped."""
-    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
-    _window(tm, 0.0, 0.0, t1=(0.0, 0.0, 0.0, False))
-    assert tm.add_control_usage('a', timers={'gpu_compute': 100.0}) is True
-    assert tm.add_control_usage('nobody', timers={'gpu_compute': 100.0}) is False  # dropped, and says so
-    _report(tm, monkeypatch)
-
-    assert ('a', {'tokens': 0.5}, 0) in posts  # 100 ms at 0.005 tokens/ms
-    assert all(key != 'nobody' for key, _, _ in posts)
-    posts.clear()
-    _report(tm, monkeypatch)
-    assert [p for p in posts if p[2] == 0] == []  # posted once
-
-
-def test_usage_for_a_control_with_no_request_yet_is_booked_to_the_controls_attribution(
-    fake_psutil, no_gpu, monkeypatch
-):
-    """R90: a listener's own-loop provider calls have no request on the engine; they are booked, not dropped."""
-    tm, _, posts = _engine_metrics(fake_psutil, {}, shared=False)
-    asked = []
-    tm._attribute_control = lambda key: asked.append(key) or (_owned_by(key) if key == 'listener' else None)
-
-    assert tm.add_control_usage('listener', timers={'gpu_compute': 100.0}) is True
-    assert tm.add_control_usage('listener', timers={'gpu_compute': 100.0}) is True  # known from now on
-    assert tm.add_control_usage('nobody', timers={'gpu_compute': 100.0}) is False  # not a control
-    _report(tm, monkeypatch)
-
-    assert asked == ['listener', 'nobody']
-    assert posts == [('listener', {'tokens': 1.0}, 0)]  # 200 ms at 0.005 tokens/ms, under its own row
-
-
 def test_a_shared_engines_status_shows_the_viewers_own_share(fake_psutil, no_gpu, monkeypatch):
     """R107: each control's status shows what it was charged (its GPU, its CPU share), not the sum.
 
     Converted: A's tree's 200 ms of GPU, booked on A's own request's
     context, used to charge nothing on a shared engine; it charges A now,
-    with the 200 ms added for A, and shows on A alone.
+    and shows on A alone.
     """
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
     _busy_cpu(tm, 1000.0)
     snapshot = _snapshot(1000.0, 0.0, t1=(200.0, 0.0, 0.0, True), t2=(800.0, 0.0, 0.0, False))
     snapshot['traces']['1']['timers']['gpu_compute'] = 200.0  # its own request's GPU: charged to A
     tm.merge_subprocess_metrics(_ended(tm, snapshot))
-    tm.add_control_usage('a', timers={'gpu_compute': 200.0})
     _report(tm, monkeypatch)
 
     assert ('a', {'tokens': 1.0}, 0) in posts  # the closed tree's GPU, counting no request
     a, b = tm.control_tokens('a'), tm.control_tokens('b')
-    assert a['cpu_utilization'] == pytest.approx(0.2) and a['gpu_inference'] == pytest.approx(2.0)
-    assert a['total'] == pytest.approx(2.2)
+    assert a['cpu_utilization'] == pytest.approx(0.2) and a['gpu_inference'] == pytest.approx(1.0)
+    assert a['total'] == pytest.approx(1.2)
     assert b['cpu_utilization'] == pytest.approx(0.8) and b['gpu_inference'] == 0.0 and b['total'] == pytest.approx(0.8)
     assert status.tokens.cpu_utilization == pytest.approx(1.0)  # the engine's own view: the sum
     assert tm.control_tokens('nobody') is None
@@ -2672,12 +2639,10 @@ def test_a_control_that_released_the_engine_is_forgotten_once_its_usage_is_poste
     _window(tm, 1000.0, 0.0, t1=(500.0, 0.0, 0.0, False), t2=(500.0, 0.0, 0.0, True))
     tm.release_control('a')  # its tree 1 is still open
     tm.release_control('b')  # its tree closed; its last window is not split yet
-    tm.add_control_usage('b', timers={'gpu_compute': 100.0})
     _report(tm, monkeypatch)
 
-    assert set(tm._controls) == {'a'}  # B's share and added usage are posted, then B goes; A's tree is open
+    assert set(tm._controls) == {'a'}  # B's share is posted, then B goes; A's tree is open
     assert _cpu_shares(posts) == pytest.approx({'a': 0.5, 'b': 0.5})
-    assert ('b', {'tokens': 0.5}, 0) in posts  # its added usage
     _window(tm, 1500.0, 0.0, t1=(700.0, 0.0, 0.0, True))
     _report(tm, monkeypatch)
     assert tm._controls == {}
@@ -3440,14 +3405,13 @@ def _with_llm_rate(monkeypatch):
 
 
 @pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
-def test_an_engine_prices_only_gpu_and_never_the_egress_proxys_llm_count(fake_psutil, no_gpu, monkeypatch, shared):
-    """A request's own hold and egress-named figure post nothing and show nowhere; its GPU posts under 'tokens'.
+def test_an_engine_prices_only_a_trees_gpu_and_nothing_books_usage_beside_it(fake_psutil, no_gpu, monkeypatch, shared):
+    """A request's own hold and LLM count post nothing and show nowhere; its GPU posts under 'tokens'.
 
-    The egress proxy's LLM count for its control (``add_control_usage``) is
-    advisory (Rod, 2026-12-05, item 18): even with a rate row it posts
-    nothing and shows nothing under ``custom``; a hold added there is off
-    the allow-list too. Before: the proxy's count posted under its own name
-    at its rate and showed under ``custom``.
+    An LLM count is advisory: even with a rate row it posts nothing and
+    shows nothing under ``custom``. Nothing books usage on a control from
+    outside its request trees any more (the removed proxy's usage feed was
+    the only thing that did), so a later report posts nothing more.
     """
     _with_llm_rate(monkeypatch)
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=shared)
@@ -3468,7 +3432,7 @@ def test_an_engine_prices_only_gpu_and_never_the_egress_proxys_llm_count(fake_ps
     assert (a['gpu_inference'], a['custom'], a['total']) == (1.0, {}, 1.0)
     assert (status.tokens.gpu_inference, status.tokens.custom, status.tokens.total) == (1.0, {}, 1.0)
 
-    tm.add_control_usage('a', timers={'hold_time': 1500.0}, counters={_LLM_INPUT: 1500})
+    assert not hasattr(tm, 'add_control_usage')
     _report(tm, monkeypatch)
     assert posts == [('a', {'tokens': 1.0}, 0)]
     a = tm.control_tokens('a')
@@ -3486,9 +3450,8 @@ def test_llm_egress_and_cpu_memory_post_nothing_while_cpu_time_gpu_time_and_gpu_
     """Confirmed by Rod, 2026-12-06: LLM and egress usage is advisory, CPU memory is monitoring; CPU time, GPU time and GPU memory are billed.
 
     One report holds every kind of figure, each with a rate row: the
-    request's tree carries CPU time, GPU time, GPU memory, CPU memory and the
-    egress proxy's LLM and egress counts, and the proxy adds the same counts
-    for its control. Only CPU time, GPU time and GPU memory become tokens;
+    request's tree carries CPU time, GPU time, GPU memory, CPU memory and LLM
+    and egress counts. Only CPU time, GPU time and GPU memory become tokens;
     the LLM, egress and CPU-memory figures post nothing, debit nothing, and
     stay recorded as the snapshot carried them (shown, never priced).
     """
@@ -3508,7 +3471,6 @@ def test_llm_egress_and_cpu_memory_post_nothing_while_cpu_time_gpu_time_and_gpu_
         }
     }
     tm.merge_subprocess_metrics(_ended(tm, snapshot))
-    tm.add_control_usage('a', timers={'cpu_memory': 3.0}, counters=dict(advisory))
     debit = _report(tm, monkeypatch)
 
     # Every post is tokens, and the tokens are the GPU's 2.0 (and on a shared engine the CPU share's 1.0)
@@ -3524,14 +3486,513 @@ def test_llm_egress_and_cpu_memory_post_nothing_while_cpu_time_gpu_time_and_gpu_
     assert status.tokens.custom == {} and tm.control_tokens('a')['custom'] == {}
 
 
+# ---------------------------------------------------------------------------
+# R520: the LLM tokens a request's tree reports, kept for its control's own status and never priced
+# ---------------------------------------------------------------------------
+
+_LLM_OUTPUT = 'llm.output:openai:gpt-4o'
+
+
+def _tree_copy(trace_id, counters, closed=True, gpu_ms=0.0):
+    """A snapshot carrying one tree's copy with these counters (and GPU), marked closed or not."""
+    snapshot = _snapshot(0.0, 0.0)
+    timers = {'gpu_compute': gpu_ms} if gpu_ms else {}
+    snapshot['traces'] = {str(trace_id): {'timers': timers, 'counters': dict(counters), 'closed': closed}}
+    return snapshot
+
+
+def _known_controls(tm, *keys):
+    """Controls the engine can name though none of their trees reached a snapshot (a listener's own loop, R90)."""
+    tm._attribute_control = lambda key: _owned_by(key) if key in keys else None
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared', 'private'])
+def test_a_trees_own_llm_counts_show_on_its_control_and_a_rate_row_on_them_still_posts_nothing(
+    fake_psutil, no_gpu, monkeypatch, shared
+):
+    """R520 (Status's conditions): the counts come from the tree's own report, with no proxy involved, and are never priced.
+
+    Each count name has a rate row. Two of A's trees end: the control's
+    counts hold both trees' llm.* figures, summed, and nothing else the
+    trees carried (the plain llm_*_tokens totals, a node's own counter).
+    Only the GPU is posted; no owner line or token field names a count.
+    """
+    rates = {**_TEST_BILLING_RATES, _LLM_INPUT: 0.001, _LLM_OUTPUT: 0.001}
+    monkeypatch.setattr(sys.modules['ai.account'].account.get_billing_rates, 'return_value', rates)
+    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'a'}, shared=shared)
+
+    first = {_LLM_INPUT: 1500, _LLM_OUTPUT: 200, 'llm_input_tokens': 1500, 'pages': 3}
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, first, gpu_ms=200.0)))
+    assert tm.control_advisory('a') == {_LLM_INPUT: 1500, _LLM_OUTPUT: 200}
+
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(2, {_LLM_INPUT: 500})))
+    debit = _report(tm, monkeypatch)
+    assert tm.control_advisory('a') == {_LLM_INPUT: 2000, _LLM_OUTPUT: 200}
+
+    # 200 ms of GPU at 0.005 tokens/ms is the one post that carries anything (a tree with nothing priced posts {})
+    assert [post for post in posts if post[1]] == [('a', {'tokens': 1.0}, 0)]
+    lines = {call.kwargs['description'] for call in debit.await_args_list}
+    assert not lines & {_LLM_INPUT, _LLM_OUTPUT}, lines
+    assert status.tokens.custom == {} and tm.control_tokens('a')['custom'] == {}
+
+
+def test_a_late_copy_adds_what_it_carries_beyond_the_count_shown_once(fake_psutil, no_gpu, monkeypatch):
+    """A tree final at 600 input tokens; the engine's last copy says 800: the control shows 800, once, and an older copy adds nothing."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 600}))
+    tm.end_tree(1)
+    assert tm.control_advisory('a') == {_LLM_INPUT: 600}
+
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 800}))
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 800}))
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 700}, closed=False))
+    assert tm.control_advisory('a') == {_LLM_INPUT: 800}
+    assert [post for post in posts if post[1]] == []
+
+
+def test_each_control_reads_only_its_own_trees_counts_and_a_copy_of_them(fake_psutil, no_gpu, monkeypatch):
+    """Nothing crosses a control (so nothing crosses an org): a holder's counts are its own trees', handed out as copies."""
+    tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, {_LLM_INPUT: 7})))
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(2, {_LLM_OUTPUT: 9})))
+
+    assert tm.control_advisory('a') == {_LLM_INPUT: 7}
+    assert tm.control_advisory('b') == {_LLM_OUTPUT: 9}
+    assert tm.control_advisory('nobody') is None
+    tm.control_advisory('a')[_LLM_INPUT] = 1000
+    tm.all_control_advisory()['b'][_LLM_OUTPUT] = 1000
+    assert tm.all_control_advisory() == {'a': {_LLM_INPUT: 7}, 'b': {_LLM_OUTPUT: 9}}
+
+
+def test_a_count_that_is_not_positive_adds_nothing_to_what_only_grows(fake_psutil, no_gpu, monkeypatch):
+    tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, {_LLM_INPUT: 10, _LLM_OUTPUT: 0})))
+    assert tm.control_advisory('a') == {_LLM_INPUT: 10}
+
+
+def test_a_controls_counts_hold_a_bounded_number_of_models_the_rest_under_the_providers_overflow(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """R520: trees naming 100 models leave 64 per-model names on the control and the rest summed under ...:other."""
+    from ai.llm_usage import CONST_LLM_MODEL_NAMES_MAX
+
+    tm, _, _posts = _engine_metrics(fake_psutil, {trace: 'a' for trace in range(1, 101)})
+    for trace in range(1, 101):
+        tm.merge_subprocess_metrics(_ended(tm, _tree_copy(trace, {f'llm.input:openai:model-{trace}': 3})))
+
+    shown = tm.control_advisory('a')
+    per_model = [name for name in shown if not name.endswith(':other')]
+    assert len(per_model) == CONST_LLM_MODEL_NAMES_MAX
+    assert shown['llm.input:openai:other'] == (100 - CONST_LLM_MODEL_NAMES_MAX) * 3
+    assert sum(shown.values()) == 300
+
+
+def test_a_late_copy_with_a_count_that_is_not_a_number_still_books_its_gpu(fake_psutil, no_gpu, monkeypatch):
+    """R520 (m6): the counts shown come after the billable top-up and skip a figure they cannot read; GPU is still posted."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 600}, gpu_ms=600.0))
+    tm.end_tree(1)
+    assert [post for post in posts if post[1]] == [('a', {'tokens': 3.0}, 0)]
+
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: float('nan'), _LLM_OUTPUT: 50}, gpu_ms=800.0))
+    assert [post for post in posts if post[1]] == [('a', {'tokens': 3.0}, 0), ('a', {'tokens': 1.0}, 0)]
+    assert tm.control_advisory('a') == {_LLM_INPUT: 600, _LLM_OUTPUT: 50}
+
+
+def test_a_counter_that_is_not_a_finite_number_is_left_out_and_stops_nothing_else_in_the_snapshot(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """R530: a copy's NaN, infinite, text or null counter is left out; the same snapshot's other trees are still booked.
+
+    Before, int() raised on the first such counter, so the rest of the
+    snapshot (another tree's final copy with it) was never taken.
+    """
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'})
+    snapshot = _snapshot(0.0, 0.0)
+    bad = {'pages': float('nan'), 'rows': float('inf'), _LLM_INPUT: 'many', _LLM_OUTPUT: None, 'calls': 3}
+    snapshot['traces'] = {
+        '1': {'timers': {'gpu_compute': 200.0}, 'counters': bad, 'closed': True},
+        '2': {'timers': {'gpu_compute': 400.0}, 'counters': {_LLM_INPUT: 70}, 'closed': True},
+    }
+
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
+
+    # Both trees' GPU is posted (200 ms and 400 ms at 0.005 tokens/ms), each to its own caller
+    assert sorted(post for post in posts if post[1]) == [('a', {'tokens': 1.0}, 0), ('b', {'tokens': 2.0}, 0)]
+    assert tm._final_usage[1].counters == {'calls': 3}
+    assert tm.control_advisory('b') == {_LLM_INPUT: 70}
+
+
+def _good_tree(trace_id, gpu_ms):
+    """One closed tree copy with only a GPU figure."""
+    return {str(trace_id): {'timers': {'gpu_compute': gpu_ms}, 'counters': {}, 'closed': True}}
+
+
+def _taken(posts):
+    """The posts that carry an amount, sorted."""
+    return sorted(post for post in posts if post[1])
+
+
+def test_engine_wide_figures_that_are_not_numbers_are_left_out_and_the_trees_are_taken(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """R530: the snapshot's own timers and counters: text and null are left out, never raised; its trees are taken."""
+    tm, _, posts = _engine_metrics(fake_psutil, {2: 'b'})
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['timers'] = {'gpu_compute': 'text', 'hold_time': 5.0}
+    snapshot['counters'] = {'pages': None, 'rows': float('nan'), 'calls': 2}
+    snapshot['traces'] = _good_tree(2, 400.0)
+
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
+
+    assert tm._subprocess_timers == {'hold_time': 5.0}
+    assert tm._subprocess_counters == {'calls': 2.0}
+    assert _taken(posts) == [('b', {'tokens': 2.0}, 0)]
+
+
+def test_an_engine_block_figure_that_is_not_a_number_is_left_out_and_the_trees_are_taken(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """R530: the engine block feeds the health lines only; a figure in it that is not a finite number is left out."""
+    tm, _, posts = _engine_metrics(fake_psutil, {2: 'b'})
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['engine'] = {'busy_cpu_ms': 'text', 'children_cpu_ms': float('nan'), 'unheld_busy_ms': 3.0}
+    snapshot['traces'] = _good_tree(2, 400.0)
+
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
+
+    # The figures that are not numbers are left out: the block keeps what the start snapshot set
+    assert tm._engine_block == {'busy_cpu_ms': 0.0, 'children_cpu_ms': 0.0, 'unheld_busy_ms': 3.0}
+    assert _taken(posts) == [('b', {'tokens': 2.0}, 0)]
+
+
+def test_an_unclaimed_open_trees_figure_that_is_not_a_number_is_left_out_and_later_trees_are_taken(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """R530: a tree nobody has claimed yet keeps its split figures at their highest; one that is text is left out."""
+    tm, _, posts = _engine_metrics(fake_psutil, {2: 'b'})
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['traces'] = {
+        '9': {'timers': {'cpu_thread': 4.0, 'cpu_child': 'text'}, 'counters': {}, 'closed': False},
+        **_good_tree(2, 400.0),
+    }
+
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
+
+    assert tm._unclaimed[9] == {'cpu_thread': 4.0, 'cpu_child': 0.0}
+    assert _taken(posts) == [('b', {'tokens': 2.0}, 0)]
+
+
+def test_an_orphaned_trees_figure_that_is_not_a_number_is_read_as_nothing(fake_psutil, no_gpu, monkeypatch):
+    """R530: a closed copy that waits for its claim is read for the CPU split; a figure that is text counts as 0."""
+    tm, _, _posts = _engine_metrics(fake_psutil, {})
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['traces'] = {'9': {'timers': {'cpu_thread': 4.0, 'cpu_child': 'text'}, 'counters': {}, 'closed': True}}
+
+    tm.merge_subprocess_metrics(snapshot)
+
+    assert tm._unclaimed_trees()[9] == {'cpu_thread': 4.0, 'cpu_child': 0.0}
+
+
+def test_a_trees_gpu_figure_that_is_not_finite_is_left_out(fake_psutil, no_gpu, monkeypatch):
+    """R530: a tree copy's timers: an infinite or text figure is left out; the tree's other figures are taken."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['traces'] = {
+        '1': {
+            'timers': {'gpu_compute': float('inf'), 'gpu_memory': 'text', 'hold_time': 9.0},
+            'counters': {},
+            'closed': True,
+        }
+    }
+
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
+
+    assert _taken(posts) == []
+    assert tm._final_usage[1].timers == {'hold_time': 9.0}
+
+
+def test_a_late_copys_gpu_figure_that_is_not_finite_adds_nothing(fake_psutil, no_gpu, monkeypatch):
+    """R530: a late copy of a final tree: an infinite figure is left out, so it adds nothing to what was taken."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_gpu_copy(1, 600.0, closed=True))
+    tm.end_tree(1)
+    assert _taken(posts) == [('a', {'tokens': 3.0}, 0)]
+
+    tm.merge_subprocess_metrics(_gpu_copy(1, float('inf'), closed=True))
+
+    assert _taken(posts) == [('a', {'tokens': 3.0}, 0)]
+
+
+def test_a_snapshot_with_one_bad_tree_bills_the_other_trees_exactly_as_without_it(fake_psutil, no_gpu, monkeypatch):
+    """R530: the good trees of a snapshot are billed the same whether or not it also carries a tree whose figures are bad."""
+
+    def billed(with_bad_tree):
+        tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b', 3: 'c'})
+        snapshot = _snapshot(0.0, 0.0)
+        traces = {}
+        if with_bad_tree:
+            traces['3'] = {
+                'timers': {'gpu_compute': float('inf'), 'gpu_memory': float('nan'), 'cpu_child': 'text'},
+                'counters': {'pages': float('nan'), 'rows': 'text'},
+                'closed': True,
+            }
+        traces.update(_good_tree(1, 200.0))
+        traces.update(_good_tree(2, 400.0))
+        snapshot['traces'] = traces
+        tm.merge_subprocess_metrics(_ended(tm, snapshot))
+        return [post for post in _taken(posts) if post[0] in ('a', 'b')], [
+            post for post in _taken(posts) if post[0] == 'c'
+        ]
+
+    good_without, _ = billed(False)
+    good_with, bad = billed(True)
+    assert good_with == good_without == [('a', {'tokens': 1.0}, 0), ('b', {'tokens': 2.0}, 0)]
+    assert bad == []
+
+
+def test_a_negative_figure_is_left_out_like_any_other_that_is_not_a_figure(fake_psutil, no_gpu, monkeypatch):
+    """R530: the engine writes no negative timer or count, so a negative one is left out, in a tree copy and the engine block."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['engine'] = {'busy_cpu_ms': -50.0, 'children_cpu_ms': 0.0}
+    snapshot['traces'] = {
+        '1': {
+            'timers': {'gpu_compute': 200.0, 'cpu_child': -7.0},
+            'counters': {_LLM_INPUT: -5, 'calls': 2},
+            'closed': True,
+        }
+    }
+
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
+
+    assert tm._engine_block['busy_cpu_ms'] == 0.0  # the start snapshot's value stands
+    assert 'cpu_child' not in tm._final_usage[1].timers
+    assert tm._final_usage[1].counters == {'calls': 2}
+    assert _taken(posts) == [('a', {'tokens': 1.0}, 0)]
+
+
+def _owner_gpu_line(fake_psutil, monkeypatch, snapshots):
+    """A private engine's owner GPU line as the ledger holds it after each report (None: a report with no snapshot first)."""
+    held = {}
+
+    async def apply_debit(**row):
+        # Each line is a cumulative total under one key per run: a write replaces the row
+        held[row['description']] = row['amount']
+        return True
+
+    monkeypatch.setattr(sys.modules['ai.account'].account, 'apply_debit', apply_debit)
+    tm, _ = _make_metrics(fake_psutil)
+    tm.org_id, tm.user_id, tm.team_id, tm.billing_run_id = 'org-1', 'user-a', 'team-1', 'run-1'
+    lines = []
+    for snapshot in snapshots:
+        if snapshot is not None:
+            tm.merge_subprocess_metrics(snapshot)
+        asyncio.run(tm._report_to_billing_system())
+        lines.append(round(held.get('gpu_inference', 0.0), 6))
+    return lines
+
+
+def test_a_gpu_timer_that_turns_invalid_leaves_the_owner_charged_its_last_valid_figure(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """CodeRabbit (#3795, Acem1): an invalid figure leaves the last valid one in place; the charge is the valid sequence's.
+
+    600 ms of GPU at 0.005 tokens/ms is a 3-token owner line, then a snapshot
+    whose GPU timer is text, then 700 ms. On the tip the text raised while
+    the snapshot was converted, so nothing of that snapshot was taken (its
+    other figures and trees with it) and the line stayed at 3. On this PR's
+    earlier head the timer was dropped: the next report replaced the line
+    with 0 until a valid figure came back, and a run whose last snapshot was
+    the invalid one was charged nothing for its GPU. Now the line is what the
+    valid snapshots alone make, report for report.
+    """
+    valid, invalid, again = ({'timers': {'gpu_compute': ms}} for ms in (600.0, 'text', 700.0))
+
+    with_invalid = _owner_gpu_line(fake_psutil, monkeypatch, [valid, invalid, again])
+    valid_alone = _owner_gpu_line(fake_psutil, monkeypatch, [valid, None, again])
+
+    assert with_invalid == valid_alone == [3.0, 3.0, 3.5]
+    # A run whose last snapshot is the invalid one keeps the line its last valid figure made
+    assert _owner_gpu_line(fake_psutil, monkeypatch, [valid, invalid]) == [3.0, 3.0]
+
+
+def test_an_invalid_engine_wide_figure_leaves_the_last_valid_one_and_a_valid_one_replaces_it(fake_psutil, no_gpu):
+    """R530: the engine-wide timers and counters; a valid figure replaces (never adds), a name no longer carried goes."""
+    tm, _ = _make_metrics(fake_psutil)
+    tm.merge_subprocess_metrics({'timers': {'gpu_compute': 600.0, 'hold_time': 5.0}, 'counters': {'calls': 2}})
+
+    tm.merge_subprocess_metrics(
+        {'timers': {'gpu_compute': float('nan'), 'hold_time': 'text'}, 'counters': {'calls': None}}
+    )
+    assert tm._subprocess_timers == {'gpu_compute': 600.0, 'hold_time': 5.0}
+    assert tm._subprocess_counters == {'calls': 2.0}
+
+    # A figure map that is not a map takes nothing back either
+    tm.merge_subprocess_metrics({'timers': None, 'counters': 'text'})
+    assert tm._subprocess_timers == {'gpu_compute': 600.0, 'hold_time': 5.0}
+    assert tm._subprocess_counters == {'calls': 2.0}
+
+    # The snapshot is absolute: a valid figure replaces the one kept, and a name it does not carry is no longer kept
+    tm.merge_subprocess_metrics({'timers': {'gpu_compute': 100.0}, 'counters': {}})
+    assert tm._subprocess_timers == {'gpu_compute': 100.0}
+    assert tm._subprocess_counters == {}
+
+
+def test_an_orphaned_trees_invalid_figure_leaves_its_last_valid_one_in_place(fake_psutil, no_gpu, monkeypatch):
+    """R530: a closed copy waiting for its claim keeps the tree's last valid figure: its open one held, else an earlier closed copy's."""
+    tm, _, _posts = _engine_metrics(fake_psutil, {})
+
+    def copy(cpu_thread, cpu_child, closed):
+        snapshot = _snapshot(0.0, 0.0)
+        snapshot['traces'] = {
+            '9': {'timers': {'cpu_thread': cpu_thread, 'cpu_child': cpu_child}, 'counters': {}, 'closed': closed}
+        }
+        return snapshot
+
+    tm.merge_subprocess_metrics(copy(4.0, 6.0, closed=False))
+    tm.merge_subprocess_metrics(copy(5.0, 'text', closed=True))
+    assert tm._unclaimed_trees()[9] == {'cpu_thread': 5.0, 'cpu_child': 6.0}
+
+    tm.merge_subprocess_metrics(copy(float('inf'), 7.0, closed=True))
+    assert tm._unclaimed_trees()[9] == {'cpu_thread': 5.0, 'cpu_child': 7.0}
+
+
+def test_numeric_text_is_not_a_figure(fake_psutil, no_gpu, monkeypatch):
+    """CodeRabbit (#3795, Acem0): only a JSON number is a figure; text that reads as a number ("7e2") is left out, never 700."""
+    assert [task_metrics._finite(value) for value in ('7e2', '600', 'nan', True)] == [None] * 4
+    assert [task_metrics._finite(value) for value in (7e2, 3, 0)] == [700.0, 3.0, 0.0]
+
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    counters = {_LLM_INPUT: '7e2', 'calls': '3', 'rows': 4}
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, counters, gpu_ms=200.0)))
+
+    assert tm._final_usage[1].counters == {'rows': 4}
+    assert not tm.control_advisory('a')
+    assert _taken(posts) == [('a', {'tokens': 1.0}, 0)]
+
+
+def test_a_tree_whose_pricing_fails_still_shows_its_llm_counts(fake_psutil, no_gpu, monkeypatch):
+    """CodeRabbit (#3781, AaL6E): the rates cannot be read when the tree is final; its LLM counts are shown all the same."""
+    errors = []
+    monkeypatch.setattr(task_metrics, 'error', errors.append)
+    tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 700}, gpu_ms=600.0))
+    monkeypatch.setattr(
+        sys.modules['ai.account'].account, 'get_billing_rates', MagicMock(side_effect=RuntimeError('rates unreachable'))
+    )
+
+    tm.end_tree(1)
+
+    assert len(errors) == 1 and 'rates unreachable' in errors[0]
+    assert tm.control_advisory('a') == {_LLM_INPUT: 700}
+
+
+def _fail_rates_then_restore(monkeypatch):
+    """The rates fail to read until the returned callable restores them."""
+    account = sys.modules['ai.account'].account
+    good = account.get_billing_rates.return_value
+    monkeypatch.setattr(account, 'get_billing_rates', MagicMock(side_effect=RuntimeError('rates unreachable')))
+    return lambda: monkeypatch.setattr(account, 'get_billing_rates', MagicMock(return_value=good))
+
+
+def test_a_pricing_failure_then_a_late_copy_bills_what_it_billed_before_this_change(fake_psutil, no_gpu, monkeypatch):
+    """Pins the billed amounts of that path as they are without R520 (the same test passes on the base's code).
+
+    Pricing fails when the tree is made final (600 ms of GPU): nothing is
+    billed and the tree is not remembered. Its late copy (800 ms) is claimed
+    as a new tree and, made final, bills its whole figure once: 4 tokens.
+    """
+    monkeypatch.setattr(task_metrics, 'error', lambda *a, **k: None)
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_gpu_copy(1, 600.0, closed=True))
+    restore = _fail_rates_then_restore(monkeypatch)
+    tm.end_tree(1)
+    assert [post for post in posts if post[1]] == []
+
+    restore()
+    tm.merge_subprocess_metrics(_gpu_copy(1, 800.0, closed=True))
+    tm.end_tree(1)
+    assert [post for post in posts if post[1]] == [('a', {'tokens': 4.0}, 0)]
+
+
+def test_a_pricing_failure_then_a_late_copy_shows_the_llm_counts_once(fake_psutil, no_gpu, monkeypatch):
+    """CodeRabbit (#3781, Aa9Ie): the late copy, claimed as a new tree, shows only what it adds to the counts already shown."""
+    monkeypatch.setattr(task_metrics, 'error', lambda *a, **k: None)
+    tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a'})
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 700}, gpu_ms=600.0))
+    restore = _fail_rates_then_restore(monkeypatch)
+    tm.end_tree(1)
+    assert tm.control_advisory('a') == {_LLM_INPUT: 700}
+
+    restore()
+    tm.merge_subprocess_metrics(_tree_copy(1, {_LLM_INPUT: 800, _LLM_OUTPUT: 20}, gpu_ms=800.0))
+    tm.end_tree(1)
+    assert tm.control_advisory('a') == {_LLM_INPUT: 800, _LLM_OUTPUT: 20}
+
+
+@pytest.mark.parametrize('report_between', [False, True], ids=['re-held-before-a-report', 'pruned-by-a-report'])
+def test_a_released_control_held_again_shows_figures_that_never_go_down(
+    fake_psutil, no_gpu, monkeypatch, report_between
+):
+    """F75: a control releases the engine and holds it again; what it is shown continues, whether or not a report ran.
+
+    Held again before the next billing report, its entry is kept. If a report
+    ran in between, it pruned the released entry, and the figures it showed
+    (its usage not charged and its "so far" tokens) are carried to the entry
+    made again, so across the release and the re-hold nothing it sees goes
+    down.
+    """
+    tm, _, _posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'a'})
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(1, {_LLM_INPUT: 700}, gpu_ms=200.0)))
+    assert tm.control_advisory('a') == {_LLM_INPUT: 700}
+    tokens_before = tm.control_tokens('a')['total']
+
+    tm.release_control('a')
+    if report_between:
+        _report(tm, monkeypatch)
+        assert tm.control_advisory('a') is None  # pruned: no entry on this engine until it comes back
+    tm.hold_control('a')
+    tm.merge_subprocess_metrics(_ended(tm, _tree_copy(2, {_LLM_INPUT: 50}, gpu_ms=200.0)))
+
+    assert tm.control_advisory('a') == {_LLM_INPUT: 750}
+    # The carried figures plus the new tree's own (200 ms of GPU: 1.0 token), never the old tree's again
+    assert tokens_before == 1.0
+    assert tm.control_tokens('a')['total'] == tokens_before + 1.0
+
+
+def test_the_figures_carried_for_pruned_controls_are_bounded(fake_psutil, no_gpu, monkeypatch):
+    """F75: only the most recent CONST_CARRIED_CONTROLS_MAX pruned controls' figures are kept aside."""
+    monkeypatch.setattr(task_metrics, 'CONST_CARRIED_CONTROLS_MAX', 2)
+    owners = {1: 'a', 2: 'b', 3: 'c'}
+    tm, _, _posts = _engine_metrics(fake_psutil, owners)
+    for trace_id, key in owners.items():
+        tm.merge_subprocess_metrics(_ended(tm, _tree_copy(trace_id, {_LLM_INPUT: trace_id})))
+        tm.release_control(key)
+    _report(tm, monkeypatch)
+    assert list(tm._carried_shown) == ['b', 'c']
+
+
+def test_a_release_a_prune_and_a_re_hold_bill_what_they_billed_before_this_change(fake_psutil, no_gpu, monkeypatch):
+    """F75 changes the display only: the billed amounts of a release, a report's prune and a re-hold are unchanged (passes on the base)."""
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'a'})
+    tm.merge_subprocess_metrics(_ended(tm, _gpu_copy(1, 200.0, closed=True)))
+    tm.release_control('a')
+    _report(tm, monkeypatch)
+    tm.hold_control('a')
+    tm.merge_subprocess_metrics(_ended(tm, _gpu_copy(2, 400.0, closed=True)))
+    _report(tm, monkeypatch)
+
+    assert [post for post in posts if post[1]] == [('a', {'tokens': 1.0}, 0), ('a', {'tokens': 2.0}, 0)]
+
+
 def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake_psutil, no_gpu, monkeypatch):
     """CodeRabbit (#3750, APKhc): 0.05 tokens of GPU posted to a caller leave the owner's GPU line at zero.
 
     On the code before, the owner's lines were built from the status's
     figures, rounded to 0.1: 0.1 less the caller's exact 0.05 rounded up
     again, so the ledger took 0.1 from the owner for usage the caller's row
-    already carried. The egress proxy's LLM count beside it is advisory
-    (confirmed by Rod, 2026-12-06): it posts nothing and makes no line.
+    already carried.
     """
     _with_llm_rate(monkeypatch)
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'}, shared=False)
@@ -3539,13 +4000,12 @@ def test_a_private_owner_is_never_debited_the_rounding_of_its_callers_usage(fake
     snapshot['timers'] = {'gpu_compute': 10.0}
     snapshot['traces'] = {'1': {'timers': {'gpu_compute': 10.0}, 'counters': {}, 'closed': True}}
     tm.merge_subprocess_metrics(_ended(tm, snapshot))
-    tm.add_control_usage('a', counters={_LLM_INPUT: 50})
     debit = _report(tm, monkeypatch)
 
-    # 10 ms at 0.005 tokens/ms on the caller's row; the LLM count posts nothing
+    # 10 ms at 0.005 tokens/ms on the caller's row
     assert posts == [('a', {'tokens': 0.05}, 0)]
     lines = {call.kwargs['description']: call.kwargs['amount'] for call in debit.await_args_list}
-    assert lines.get('gpu_inference', 0.0) == 0.0 and _LLM_INPUT not in lines
+    assert lines.get('gpu_inference', 0.0) == 0.0
     assert status.tokens.custom == {}
 
 
@@ -3557,10 +4017,13 @@ def test_a_new_monitoring_session_starts_with_no_posted_totals(fake_psutil, no_g
 
     _with_llm_rate(monkeypatch)
     tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'})
-    _window(tm, 0.0, 0.0, t1=(0.0, 0.0, 0.0, False))
-    tm.add_control_usage('a', timers={'gpu_compute': 200.0}, counters={_LLM_INPUT: 1500})
+    snapshot = _snapshot(0.0, 0.0)
+    snapshot['timers'] = {'gpu_compute': 200.0}
+    snapshot['counters'] = {_LLM_INPUT: 1500}
+    snapshot['traces'] = {'1': {'timers': {'gpu_compute': 200.0}, 'counters': {_LLM_INPUT: 1500}, 'closed': True}}
+    tm.merge_subprocess_metrics(_ended(tm, snapshot))
     _report(tm, monkeypatch)
-    # The GPU is priced; the proxy's LLM count is advisory (item 18), so nothing custom is posted
+    # The tree's GPU is priced; its LLM count is advisory, so nothing custom is posted
     assert tm._posted_fields == {'gpu_inference': 1.0} and tm._posted_custom == {}
     tm._posted_custom['custom_metric'] = 1.0  # a custom posting, as an older rule made, to see the reset clear it
 
@@ -3577,21 +4040,6 @@ def test_a_new_monitoring_session_starts_with_no_posted_totals(fake_psutil, no_g
             await tm._monitoring_task
 
     asyncio.run(body())
-
-
-def test_usage_added_for_a_control_shows_what_was_posted(fake_psutil, no_gpu, monkeypatch):
-    """add_control_usage takes the same conversion: 0.008 ms of GPU posts nothing and shows nothing; 100 ms posts 0.5."""
-    tm, status, posts = _engine_metrics(fake_psutil, {1: 'a'})
-    _window(tm, 0.0, 0.0, t1=(0.0, 0.0, 0.0, False))
-    tm.add_control_usage('a', timers={'gpu_compute': 0.008})
-    _report(tm, monkeypatch)
-    assert _posted_tokens(posts) == 0.0 and tm.control_tokens('a')['gpu_inference'] == 0.0
-
-    tm.add_control_usage('a', timers={'gpu_compute': 100.0})
-    _report(tm, monkeypatch)
-    assert ('a', {'tokens': 0.5}, 0) in posts
-    assert tm.control_tokens('a')['gpu_inference'] == pytest.approx(0.5)
-    assert status.tokens.gpu_inference == pytest.approx(0.5)
 
 
 def test_a_private_engine_shows_the_gpu_its_owner_is_debited(fake_psutil, no_gpu, monkeypatch):
@@ -4296,6 +4744,7 @@ def test_the_task_engine_counts_a_request_per_binding_it_admits_and_its_end_tell
     from ai.modules.task.task_engine import TaskEngine
 
     engine = TaskEngine.__new__(TaskEngine)
+    engine.engine_id = 1  # every engine has its launch id (end_binding ends its door handles by it)
     engine._bindings = {}
     engine._task_metrics = MagicMock()
     who = _owned_by('c-a')
@@ -4314,6 +4763,7 @@ def test_a_request_in_flight_is_bracketed_on_the_metrics_it_began_on():
     from ai.modules.task.task_engine import TaskEngine
 
     engine = TaskEngine.__new__(TaskEngine)
+    engine.engine_id = 1  # every engine has its launch id (end_binding ends its door handles by it)
     first, second = MagicMock(name='first'), MagicMock(name='second')
     engine._task_metrics = first
     with pytest.raises(RuntimeError):
@@ -4338,6 +4788,7 @@ def test_a_released_controls_bindings_end_with_its_hold():
     from ai.modules.task.task_engine import TaskEngine
 
     engine = TaskEngine.__new__(TaskEngine)
+    engine.engine_id = 1  # every engine has its launch id (end_binding ends its door handles by it)
     engine._bindings = {}
     engine._holds = {'c-a': True, 'c-b': True}
     engine._server = MagicMock()
@@ -4361,7 +4812,8 @@ def test_a_bindings_tree_is_final_when_the_server_ends_the_binding():
     from ai.modules.task.task_engine import TaskEngine
 
     engine = TaskEngine.__new__(TaskEngine)
-    engine._server = SimpleNamespace(node_id='n1', egress_forget_control=lambda key: None)
+    engine.engine_id = 1  # every engine has its launch id (end_binding ends its door handles by it)
+    engine._server = SimpleNamespace(node_id='n1')
     engine.engine_id = 3
     engine._bindings = {}
     engine._holds = {'c-a': True}
@@ -4400,8 +4852,9 @@ def test_only_a_private_scan_engine_runs_its_own_source(monkeypatch, self_driven
     from ai.modules.task.task_engine import TaskEngine
 
     engine = TaskEngine.__new__(TaskEngine)
+    engine.engine_id = 1  # every engine has its launch id (end_binding ends its door handles by it)
     engine.self_driven, engine.shared, engine.source = self_driven, shared, 'src'
-    engine._pipeline = {'components': [{'id': 'src', 'provider': 'p'}, {'id': 'other', 'provider': 'q'}]}
+    engine._pipeline = {'schema': 2, 'components': [{'id': 'src', 'provider': 'p'}, {'id': 'other', 'provider': 'q'}]}
     engine.debug_message = MagicMock()
     import rocketlib
 
@@ -4435,8 +4888,8 @@ def test_a_listener_named_through_a_variable_is_billed_as_the_literal_listener(m
     monkeypatch.setattr(
         task_engine.node_store, 'served', lambda provider: {'sourceKind': 'listener'} if provider == 'discord' else None
     )
-    literal = {'components': [{'id': 'src', 'provider': 'discord'}]}
-    named = {'components': [{'id': 'src', 'provider': '${ROCKETRIDE_SOURCE}'}]}
+    literal = {'schema': 2, 'components': [{'id': 'src', 'provider': 'discord'}]}
+    named = {'schema': 2, 'components': [{'id': 'src', 'provider': '${ROCKETRIDE_SOURCE}'}]}
     engine._pipeline = named  # the stored spec keeps the variable
 
     assert engine._runs_own_source(literal) is False

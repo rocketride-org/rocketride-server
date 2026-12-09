@@ -23,7 +23,7 @@
  * as its pressed-state buttons; useLatest as the shell's latest-value ref;
  * DetailPanel in place while open with its title, subtitle, body and footer;
  * Card, ContentHeader and EmptyState as their text; DropZone as an empty
- * region),
+ * region; MiniContainer, MiniCard, Section and LabelValue as their text),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
  * serves and no copy can drift) and its README image rule the same way,
@@ -39,8 +39,11 @@
  * 'shell', so inside the form the real Button, InputField, Modal, Chip and
  * commonStyles draw, while a screen around it keeps the stand-ins above;
  * React is set as a global for those sources, which compile outside this
- * package's tsconfig and so under the classic JSX transform), and leaves
- * every other export undefined, matching what the tests already tolerate.
+ * package's tsconfig and so under the classic JSX transform), and stands in
+ * every other value this package imports from 'shell' with one that names
+ * itself when used (see `unserved`): a module that subclasses it still loads,
+ * and a test that reaches it fails with a sentence saying which value the
+ * stub does not serve.
  * Loaded via `--require` before tsx starts resolving test files.
  *
  * 'rocketride' is NOT stubbed: it is a workspace dependency (the SDK's own
@@ -48,6 +51,7 @@
  * helpers) call its pure functions for real.
  */
 
+const fs = require('fs');
 const Module = require('module');
 const path = require('path');
 
@@ -193,6 +197,19 @@ const stub = {
 		),
 	// A drop target: an empty region (the smoke tests never drop).
 	DropZone: () => React.createElement('div', { 'data-dropzone': 'true' }),
+	// The figure cards and labelled rows a pane draws, as their text.
+	MiniContainer: ({ children }) => React.createElement('div', null, children),
+	MiniCard: ({ value, label }) =>
+		React.createElement(
+			'div',
+			null,
+			React.createElement('span', null, value),
+			React.createElement('span', null, label),
+		),
+	Section: ({ label, children }) =>
+		React.createElement('section', null, React.createElement('h3', null, label), children),
+	LabelValue: ({ label, children }) =>
+		React.createElement('div', null, React.createElement('span', null, label), children),
 	// A glyph: an empty span.
 	BxGridAlt: () => React.createElement('span', { 'data-icon': 'grid' }),
 	/**
@@ -249,13 +266,25 @@ const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
 /**
  * Pure shell modules the barrel re-exports, served real so a test exercises the
  * shell's behaviour, not a stand-in: source (relative to packages/shell/src),
- * then the members the barrel names. The Agent tab's turn controller and the
- * workspace's cached view and dev-tool pin list are among them.
+ * then the members the barrel names. The Agent tab's turn controller, the
+ * workspace's cached view, its dev-tool pin list, its staged file system's
+ * write conflict and glob matcher, and its partition names are among them: this
+ * package's modules take each through the barrel, and a value left undefined
+ * (a base class above all) fails the module that uses it as it loads.
  */
 const SHELL_PURE = {
 	'components/chat/turns/turnController.ts': ['TurnController'],
 	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
-	'workspace/devToolPins.ts': ['BUILTIN_PIN_PREFIX', 'DEV_TOOL_PINS_KEY', 'hasDevToolPins', 'readDevToolPins'],
+	'workspace/devToolPins.ts': [
+		'BUILTIN_PIN_PREFIX',
+		'DEV_TOOL_PINS_KEY',
+		'hasDevToolPins',
+		'readDevToolPins',
+		'isStoreToolPin',
+		'pinIdOf',
+	],
+	'workspace/workspaceFs.ts': ['StaleWriteError', 'globToRegExp'],
+	'workspace/workspaceStore.ts': ['appPartition'],
 };
 
 /**
@@ -294,6 +323,70 @@ for (const [source, members] of Object.entries(SHELL_PURE)) {
 			get: () => require(path.join(SHELL_SRC, source))[member],
 		});
 	}
+}
+
+/** This package's sources, scanned for the runtime names they import from 'shell'. */
+const SHARED_SRC = path.join(__dirname, '../src');
+
+/**
+ * Every runtime name this package's sources import from 'shell' (type-only imports and members left out).
+ *
+ * Read from the sources, not listed by hand, so a module that starts importing a new name through
+ * the barrel is covered the day it does.
+ *
+ * @returns {Set<string>} The names.
+ */
+function importedShellNames() {
+	const names = new Set();
+	const pattern = /import\s+(type\s+)?\{([^}]*)\}\s*from\s*['"]shell['"]/g;
+	for (const entry of fs.readdirSync(SHARED_SRC, { recursive: true })) {
+		if (!/\.tsx?$/.test(entry)) continue;
+		const text = fs.readFileSync(path.join(SHARED_SRC, entry), 'utf8');
+		for (const match of text.matchAll(pattern)) {
+			if (match[1]) continue;
+			for (const part of match[2].split(',')) {
+				const name = part.trim().split(/\s+as\s+/)[0].trim();
+				if (name && !name.startsWith('type ')) names.add(name);
+			}
+		}
+	}
+	return names;
+}
+
+/**
+ * A stand-in for a shell value this stub does not serve: extending it works, so a module that
+ * subclasses it still loads, but calling it, constructing it or reading a member of it throws a
+ * sentence naming the value, rather than leaving it undefined to fail somewhere else.
+ *
+ * @param {string} name - The value's name in the shell's barrel.
+ * @returns {Function} The stand-in.
+ */
+function unserved(name) {
+	const sentence =
+		`the shell test stub does not serve '${name}': give it a stand-in in apps/shared/scripts/stub-shell.cjs, ` +
+		'or serve its real source through SHELL_PURE';
+	const fail = () => {
+		throw new Error(sentence);
+	};
+	const target = function () {
+		fail();
+	};
+	return new Proxy(target, {
+		apply: fail,
+		construct: fail,
+		get(own, member) {
+			// What a class reads to extend it, and what a test runner or formatter asks of any value
+			if (member === 'prototype' || member === 'name' || member === 'length' || typeof member === 'symbol') {
+				return own[member];
+			}
+			return fail();
+		},
+	});
+}
+
+// step: a named stand-in for every runtime value this package imports from 'shell' that the stub does not serve
+for (const name of importedShellNames()) {
+	if (!(name in stub)) stub[name] = unserved(name);
 }
 
 // step: intercept CJS loads of the shell specifier before tsx resolves it

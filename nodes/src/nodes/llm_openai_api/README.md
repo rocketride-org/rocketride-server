@@ -18,7 +18,7 @@ Built on **langchain-openai** (`ChatOpenAI`) over the official **openai** SDK. T
 client sends `temperature: 0` for deterministic output unless the node sets another value
 (see Temperature under Configuration), and `max_tokens` is set
 from the shared LLM base's output-token budget (default 4096, minimum 1024). Requests go
-through the egress proxy to the URL of the node's connection (see Authentication).
+to the URL of the node's connection (see Authentication).
 
 When the node configuration is saved, it checks it against its schema (and a context limit
 above 0); it no longer test-calls the server: a connection's key is tested in Agent
@@ -92,12 +92,8 @@ The node has no `apikey` or `base_url` field and holds no key. Its service decla
 Settings → Agent Connections with the server's OpenAI API base as its URL (for example
 `https://api.featherless.ai/v1`, or `http://localhost:11434/v1` for a local Ollama) and
 the key the server expects, then choose it for the node (for yourself, your team or the
-workspace). The node reaches the server through the egress proxy, which sends each
-request to the connection's URL and writes the connection's key into it; the node's
-client carries only a placeholder key. The proxy reaches a public server over TLS; a
-server on loopback or a private address (a local Ollama) is reached only where the
-RocketRide server allows private addresses. A server that takes no key still needs one in
-the connection for now: any placeholder text does.
+workspace). The node fetches its key when the pipeline starts. A server that takes no key
+needs none in the connection.
 
 A pipe saved with a `base_url` converts with a warning that names it ("this pipe used the
 server …"), so the connection can be made for that server.
@@ -133,7 +129,7 @@ the shared LLM base's default retry and mapping logic.
 `RR_MOCK` must point to `nodes/test/mocks`.
 
 `nodes/test/llm_openai_api/test_openai_api_temperature.py` runs the real driver and the
-real `langchain-openai` client, on a connection whose proxy URL is a local HTTP server
+real `langchain-openai` client, on a connection whose URL is a local HTTP server
 that refuses a temperature the way OpenAI, Anthropic and LiteLLM do, and checks the
 request bodies. It needs no key.
 

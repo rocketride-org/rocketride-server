@@ -47,8 +47,8 @@ export const CALLERS: Record<'admin' | 'teamAdmin' | 'member', IAgentConnections
 };
 
 /**
- * The services, with their credential fields. Qdrant and OpenAI are the
- * server's own (`nodes/src/nodes/core/services.credentials.json`): one secret
+ * The services, with their credential fields. Qdrant and OpenAI are forms the
+ * server's nodes declare: one secret
  * field, the key, required. Google and PostgreSQL stand for a type with a
  * sign-in branch and one with several plain fields.
  */

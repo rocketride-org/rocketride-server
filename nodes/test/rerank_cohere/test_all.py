@@ -42,12 +42,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from ai.egress.client import PLACEHOLDER_KEY
+from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
-from test._egress import egress_credential
-
-#: The node's connection at the egress proxy, as ``self.server.credential()`` returns it.
-_CREDENTIAL = egress_credential('http://127.0.0.1:7480/h/cohere')
+#: The key of the node's Cohere connection, as ``self.server.credentials('cohere')`` serves it.
+_KEY = 'cohere-test-key'
 
 # ---------------------------------------------------------------------------
 # Module loading helpers
@@ -69,19 +67,24 @@ def _cohere_mock_on_path() -> Iterator[None]:
     to avoid cross-test pollution.
     """
     saved_path = list(sys.path)
-    saved_modules = {name: sys.modules.get(name) for name in ('cohere', 'cohere.errors')}
-    for name in ('cohere', 'cohere.errors'):
+    saved_modules = {name: mod for name, mod in sys.modules.items() if _is_cohere(name)}
+    for name in saved_modules:
         sys.modules.pop(name, None)
     sys.path.insert(0, str(_MOCKS_DIR))
     try:
         yield
     finally:
         sys.path[:] = saved_path
-        for name, mod in saved_modules.items():
-            if mod is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = mod
+        # Every cohere module the window imported (the mock's) goes, and what was there before is put back:
+        # a later test file then imports the SDK it expects, whatever ran before it
+        for name in [name for name in sys.modules if _is_cohere(name)]:
+            sys.modules.pop(name, None)
+        sys.modules.update(saved_modules)
+
+
+def _is_cohere(name: str) -> bool:
+    """Whether a sys.modules name is the cohere SDK's (or its mock's)."""
+    return name == 'cohere' or name.startswith('cohere.')
 
 
 def _load_rerank_module(module_filename: str, fq_name: str) -> types.ModuleType:
@@ -174,7 +177,7 @@ class TestRerankClient:
         )
         mock_cohere_client = _make_cohere_client_mock(response)
         with patch.object(_rerank_client_mod, 'CohereClient', return_value=mock_cohere_client):
-            client = RerankClient('rerank_cohere', {}, _CREDENTIAL)
+            client = RerankClient('rerank_cohere', {}, _KEY)
         client._client = mock_cohere_client
         return client
 
@@ -302,16 +305,14 @@ class TestRerankClient:
         )
         assert len(results) == 0
 
-    def test_the_sdk_is_built_on_the_connection_with_a_placeholder_key(self):
-        """No key of the node's: the SDK gets the connection's URL, the placeholder and the proxy's client."""
+    def test_the_sdk_is_built_from_the_connections_key(self):
+        """The SDK gets the connection's key and an httpx client with Cohere's own timeout."""
         with patch.object(_rerank_client_mod, 'CohereClient') as mock_client_cls:
-            client = RerankClient('rerank_cohere', {}, _CREDENTIAL)
+            client = RerankClient('rerank_cohere', {}, _KEY)
         mock_client_cls.assert_called_once_with(
-            api_key=PLACEHOLDER_KEY,
-            base_url=_CREDENTIAL.url,
-            httpx_client=client._http_client,
-            timeout=_rerank_client_mod.REQUEST_TIMEOUT,
+            api_key=_KEY, base_url='https://api.cohere.com', httpx_client=client._http_client
         )
+        assert client._http_client.timeout.read == _rerank_client_mod.REQUEST_TIMEOUT
         client.close()
         assert client._http_client.is_closed
 
@@ -385,6 +386,11 @@ def _load_rerank_package():
 def rerank_pkg():
     try:
         with _cohere_mock_on_path():
+            # The mock SDK is imported here, inside the window, so it is this fixture's for all its tests (a test
+            # importing it first would replace what the fixture found) and goes with the window
+            import cohere  # noqa: F401
+            import cohere.errors  # noqa: F401
+
             yield _load_rerank_package()
     finally:
         for cached in [m for m in sys.modules if m.startswith('_rerank_cohere_test.pkg')]:
@@ -393,10 +399,12 @@ def rerank_pkg():
 
 @pytest.fixture
 def connected(rerank_pkg, monkeypatch):
-    """The node's ``self.server`` hands its IGlobal the connection at the proxy (the harness runs no proxy)."""
+    """The node's ``self.server`` serves its IGlobal the Cohere connection's key."""
     iglobal_mod, _ = rerank_pkg
+    server = StandInServer({'cohere': {'apikey': _KEY}})
     # ``server`` is a property of the engine's base class: the node's own class shadows it
-    monkeypatch.setattr(iglobal_mod.IGlobal, 'server', types.SimpleNamespace(credential=lambda: _CREDENTIAL))
+    monkeypatch.setattr(iglobal_mod.IGlobal, 'server', server)
+    return server
 
 
 class TestIGlobal:
@@ -432,18 +440,35 @@ class TestIGlobal:
         # One client, on the connection: the model and the numbers are each call's
         assert iglobal._reranker is not None
         assert iglobal._reranker._client is not None
-        assert iglobal._reranker._client.api_key == PLACEHOLDER_KEY
+        assert iglobal._reranker._client.api_key == _KEY
         assert not hasattr(iglobal._reranker, '_model')
 
-    def test_a_node_with_no_connection_is_refused(self, rerank_pkg):
-        """No credential in the node's config: ``self.server`` has nothing to build the client from."""
-        from rocketlib import GatewayError
+    # ==== The connection ========================================================
 
+    def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(self, rerank_pkg, connected):
         iglobal_mod, _ = rerank_pkg
         iglobal = self._make_iglobal(iglobal_mod)
-        with pytest.raises(GatewayError):
+
+        iglobal.beginGlobal()
+        reranker = iglobal._reranker
+        iglobal.endGlobal()
+
+        assert connected.fetches == [('cohere', ())], 'one fetch, in beginGlobal'
+        assert reranker._client.api_key == _KEY, "the connection's key reached the SDK"
+        assert reranker._http_client.is_closed, 'endGlobal closed the client'
+
+    def test_a_refused_fetch_fails_the_start(self, rerank_pkg, connected):
+        iglobal_mod, _ = rerank_pkg
+        iglobal = self._make_iglobal(iglobal_mod)
+        connected.refuse('cohere', 'not_chosen', 'No connection is chosen for this node')
+        with pytest.raises(CredentialRefused, match='No connection is chosen'):
             iglobal.beginGlobal()
         assert iglobal._reranker is None
+
+    def test_the_node_imports_nothing_of_the_egress_proxy(self):
+        for name in ('IGlobal.py', 'IInstance.py', 'rerank_client.py'):
+            source = (_RERANK_DIR / name).read_text(encoding='utf-8')
+            assert 'ai.egress' not in source and 'egress_chat' not in source, name
 
     @pytest.mark.parametrize(
         'stored, expected',
@@ -734,7 +759,7 @@ class TestRerankExceptions:
     def test_exception_preserves_original_cause(self):
         mock_cohere_client = _make_cohere_client_mock(_make_mock_rerank_response([]))
         with patch.object(_rerank_client_mod, 'CohereClient', return_value=mock_cohere_client):
-            client = RerankClient('rerank_cohere', {}, _CREDENTIAL)
+            client = RerankClient('rerank_cohere', {}, _KEY)
 
         original = _rerank_client_mod.UnauthorizedError('original error')
         client._client.rerank.side_effect = original
