@@ -55,6 +55,53 @@ ROCKETRIDE_CORE_API bool envMacroAt(const json::Value &task,
 
 //-------------------------------------------------------------------------
 /// @details
+///		THE ONE REFUSAL OF `$ENV[...]` IN A TASK'S TEXT, on a hosted engine.
+///		Every entry point that turns text into a task calls this BEFORE it
+///		parses, because the parse is itself a substitution-and-expansion
+///		pass: by the time a parsed tree exists, a macro in it has already
+///		been read from the environment.
+///
+///		It checks the text three times with ONE matcher: as written, after
+///		the task's own `vars` block is substituted, and after this engine's
+///		command-line vars are substituted - the two passes the engine makes.
+///		A macro that exists only once two pieces are joined is therefore
+///		refused by a later pass, instead of being guessed at by a matcher
+///		that tries to see through a substitution.
+///
+///		`envMacroAt` above stays in use inside `executeTask`: a task can
+///		reach it as a tree that never came from any of these entry points
+///		(the python debug connection builds one), so the tree check is not
+///		redundant with this one and neither replaces the other
+///	@param[in]	config
+///		The task's text, exactly as the engine received it
+///	@returns
+///		An error naming where the macro was found, never what it held; no
+///		error on a self-hosted engine, where the environment is the
+///		operator's own
+//-------------------------------------------------------------------------
+ROCKETRIDE_CORE_API Error refuseHostedEnvMacro(TextView config) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
+///		THE RULE ITSELF, without the question of whether this engine is
+///		hosted. `refuseHostedEnvMacro` is that question plus this; this is
+///		the half a case can drive, which is the same split `envMacroAt` has
+///		and for the same reason: the command line a test binary runs under
+///		is not a case's to change, and the three passes are the part worth
+///		pinning.
+///
+///		Not for a caller to use in place of `refuseHostedEnvMacro`: a
+///		self-hosted engine expands these macros as it always has, and this
+///		one refuses them whoever asks
+///	@param[in]	config
+///		The task's text, exactly as the engine received it
+///	@returns
+///		An error naming where the macro was found, never what it held
+//-------------------------------------------------------------------------
+ROCKETRIDE_CORE_API Error refuseEnvMacroInText(TextView config) noexcept;
+
+//-------------------------------------------------------------------------
+/// @details
 ///		Forward declare so that python dbgconn can see it
 //-------------------------------------------------------------------------
 extern Error executeArguments(std::vector<Text> args) noexcept;

@@ -156,3 +156,85 @@ TEST_CASE("task::envMacroAt finds the macro wherever a task could carry it") {
         REQUIRE(where == "a");
     }
 }
+
+//-----------------------------------------------------------------------------
+// AND THE SAME RULE OVER A TASK'S TEXT, PASS BY PASS
+//
+// envMacroAt above reads a tree, which is already one substitution too late:
+// the engine substitutes %name% and expands $ENV[...] in the SAME call, so a
+// macro that only exists once a %name% is substituted has been read from the
+// environment before any tree exists to walk. refuseEnvMacroInText runs the
+// one matcher again after each pass the engine makes, which is what these
+// cases pin - whether this engine is hosted is its command line's business
+// and not a case's, so they drive the rule and not refuseHostedEnvMacro
+//-----------------------------------------------------------------------------
+TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
+    // The engine's own vars are process-wide: taken by value and put back, so
+    // a case that needs one does not leak it into the next
+    const util::Vars engineVars = ::engine::config::vars();
+
+    SECTION("as written, naming the member - including under vars itself") {
+        // THE BYPASS THIS CASE EXISTS FOR: a $ENV[...] in a vars VALUE is
+        // read by Vars::add during json::parse's bootstrap, so by the time
+        // executeTask walks the tree the literal is gone and there is
+        // nothing left to refuse. Caught here because this runs first
+        auto ccode = task::refuseEnvMacroInText(
+            R"({"vars": {"k": "$ENV[SECRET]"}, "config": {"key": "%k%"}})");
+        REQUIRE(ccode);
+        REQUIRE(ccode.code() == Ec::InvalidParam);
+        REQUIRE(ccode.message().contains("vars.k"));
+        // And never what it held
+        REQUIRE_FALSE(ccode.message().contains("SECRET]"));
+    }
+
+    SECTION("once the task's OWN vars block is substituted") {
+        // Two spellings of the same trick: the macro is split at a different
+        // place each time, and neither text contains "$env[" as written
+        SECTION("split inside the word") {
+            REQUIRE(task::refuseEnvMacroInText(
+                R"({"vars": {"t": ""}, "config": {"k": "$E%t%NV[SECRET]"}})"));
+        }
+        SECTION("the whole head supplied by the var") {
+            REQUIRE(task::refuseEnvMacroInText(
+                R"({"vars": {"t": "$ENV"}, "config": {"k": "%t%[SECRET]"}})"));
+        }
+    }
+
+    SECTION("once THIS ENGINE's vars are substituted") {
+        // The other bypass: the task names no var of its own, and leans on
+        // one of the engine's - %trace% is in every engine's table
+        ::engine::config::vars().add("trace", "");
+        auto ccode = task::refuseEnvMacroInText(
+            R"({"config": {"k": "$E%trace%NV[SECRET]"}})");
+        ::engine::config::vars() = engineVars;
+        REQUIRE(ccode);
+        REQUIRE(ccode.code() == Ec::InvalidParam);
+    }
+
+    SECTION("split across a vars value and the body") {
+        // Neither half is the macro and neither half is in the same string:
+        // the tree walk cannot see this one at all, and the text pass does
+        REQUIRE(task::refuseEnvMacroInText(
+            R"({"vars": {"head": "$EN"}, "config": {"k": "%head%V[SECRET]"}})"));
+    }
+
+    SECTION("a task that no pass can turn into the macro is let through") {
+        REQUIRE_NO_ERROR(task::refuseEnvMacroInText(
+            R"({"vars": {"n": "7"}, "config": {"k": "%n% plain"}})"));
+        // A %name% the task never defines stays as written, and "$ENV"
+        // without a bracket is not the macro however it was assembled
+        REQUIRE_NO_ERROR(task::refuseEnvMacroInText(
+            R"({"config": {"k": "%undefined% $ENV"}})"));
+    }
+
+    SECTION("text that is not JSON is left to the caller's own parse") {
+        // Refusing it here would give it this sentence instead of the parse
+        // error it has earned, and it carries no macro either way
+        REQUIRE_NO_ERROR(task::refuseEnvMacroInText("not json at all"));
+    }
+
+    // Put the engine's table back whichever section ran: only one section
+    // adds to it, and it restores it itself before its REQUIREs so a failing
+    // assertion cannot leave the table changed for the next case
+    ::engine::config::vars() = engineVars;
+}

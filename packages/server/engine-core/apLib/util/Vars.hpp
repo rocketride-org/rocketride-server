@@ -38,8 +38,15 @@ public:
     // This now works as expected:
     //      If a %% is found, it will be replaced with a single %
     //      If the %key% is found, it will be replaced by the value
+    //      THE %name% SUBSTITUTION ALONE, without the environment expansion
+    //      that follows it. Split out because a hosted engine's refusal of
+    //      $ENV[...] has to see exactly what the engine will see AFTER
+    //      substitution and BEFORE it reads the environment: checking the
+    //      text as written misses "$E%trace%NV[SECRET]", which substitutes
+    //      to the macro and expands, and a second copy of this loop in the
+    //      check would be one more place to disagree with this one
     template <typename ChrT, typename TraitsT, typename AllocT>
-    decltype(auto) expandInplace(
+    decltype(auto) expandVarsInplace(
         string::Str<ChrT, TraitsT, AllocT> &str) const noexcept {
         if (!str || m_vars.empty()) return str;
 
@@ -78,6 +85,24 @@ public:
             }
         }
 
+        return str;
+    }
+
+    //      Both steps, in the order the engine has always done them: the
+    //      %name% substitution, then the environment expansion of a result
+    //      that starts with $ENV[...]
+    //      The guard is this function's own, and it is NOT redundant with the
+    //      one inside expandVarsInplace: an empty var set has always meant
+    //      that NOTHING is expanded here, the environment included. Letting
+    //      expandEnvInplace run in that case would expand $ENV[...] where it
+    //      never did, which is a widening of exactly the behaviour a hosted
+    //      engine refuses
+    template <typename ChrT, typename TraitsT, typename AllocT>
+    decltype(auto) expandInplace(
+        string::Str<ChrT, TraitsT, AllocT> &str) const noexcept {
+        if (!str || m_vars.empty()) return str;
+
+        expandVarsInplace(str);
         return expandEnvInplace(str);
     }
 

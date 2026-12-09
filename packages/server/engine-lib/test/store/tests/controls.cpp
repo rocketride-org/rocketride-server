@@ -68,11 +68,30 @@ seen = []             # (IGlobal.label, self.caller.controlId, self.caller.userI
 raise_on_end = set()  # labels whose endGlobal raises
 state = {'begin_delay': 0.0,  # seconds beginGlobal sleeps: widens the build window
          'stash': False,      # stash glb.connConfig and self.config at MODULE scope
-         'begin_raise': False}  # beginGlobal keeps self and then RAISES
+         'begin_raise': False,  # beginGlobal keeps self and then RAISES
+         'forge_in': ''}      # the hook whose node code names a caller
 kept = {}             # what beginGlobal stashed: outlives the IGlobal
 asking = []           # (self._rr_node, self._rr_binding) as beginGlobal saw them
 after = []            # the same two once the build has returned
 owners = []           # (instance._rr_node, its IGlobal._rr_node) as the ENGINE wrote them
+handles = {}          # 'endpoint': the endpoint object, put here by the case
+forged = []           # (hook, what came back) for each hook that named a caller
+
+
+def _name_a_caller(hook):
+    # THE HOOK ITSELF NAMES A CALLER, which is the thing node code may not do.
+    # Driven from inside a real hook the engine called, rather than from a
+    # forged lifecycle scope, so what this records is whether the engine
+    # actually marks the hook it is calling - not whether the mark works
+    if state['forge_in'] != hook:
+        return
+    try:
+        handles['endpoint'].getPipe(caller={'controlId': 'control-1',
+                                           'orgId': 'org-1',
+                                           'userId': 'user-2'})
+        forged.append((hook, 'ALLOWED'))
+    except Exception as exc:
+        forged.append((hook, str(exc)))
 
 
 class IGlobal(IGlobalBase):
@@ -100,6 +119,7 @@ class IGlobal(IGlobalBase):
 
     def endGlobal(self):
         log.append(('end', self.glb.controlId, self.label))
+        _name_a_caller('endGlobal')
         if self.label in raise_on_end:
             raise RuntimeError('endGlobal failed for ' + self.label)
 
@@ -116,6 +136,7 @@ class IInstance(IInstanceBase):
         # never off the IGlobal: the lookup does not reach through
         owners.append((getattr(self, '_rr_node', None),
                        getattr(self.IGlobal, '_rr_node', None)))
+        _name_a_caller('beginInstance')
 
 
 def _module(name, **attrs):
@@ -127,7 +148,7 @@ def _module(name, **attrs):
 
 
 package = _module('ctltest', log=log, seen=seen, raise_on_end=raise_on_end, state=state, kept=kept,
-                  asking=asking, after=after, owners=owners)
+                  asking=asking, after=after, owners=owners, handles=handles, forged=forged)
 package.__path__ = []
 _module('ctltest.IGlobal', IGlobal=IGlobal)
 _module('ctltest.IInstance', IInstance=IInstance)
@@ -219,6 +240,29 @@ void setBeginRaise(bool raising) {
 void raiseOnEnd(const char *label) {
     engine::python::LockPython lock;
     py::module_::import(kNodePackage).attr("raise_on_end").attr("add")(label);
+}
+
+// ARM A REAL HOOK TO NAME A CALLER: the named hook's node code calls
+// getPipe(caller=...) the next time the engine calls it, and records what came
+// back. The endpoint handle is put where the hook can reach it, because a node
+// is given no endpoint of its own - where the hook got the handle is not what
+// the case is about, and a node that holds one is the case the refusal exists
+// for
+template <typename Endpoint>
+void forgeCallerIn(const char *hook, Endpoint &endpoint) {
+    engine::python::LockPython lock;
+    auto package = py::module_::import(kNodePackage);
+    package.attr("state")["forge_in"] = hook;
+    package.attr("handles")["endpoint"] =
+        py::cast(endpoint.get(), py::return_value_policy::reference);
+}
+
+void forgeNowhere() {
+    engine::python::LockPython lock;
+    auto package = py::module_::import(kNodePackage);
+    package.attr("state")["forge_in"] = "";
+    package.attr("handles").attr("clear")();
+    package.attr("forged").attr("clear")();
 }
 
 // A binding under test: the pipe and the entry it has open
@@ -678,6 +722,40 @@ TEST_CASE("store::controls") {
         REQUIRE(entries("begin").size() == 1);
         REQUIRE(global->globalKeys().size() == 1);
         REQUIRE_NO_ERROR(closeUnder(endpoint, mine));
+    }
+
+    SECTION("a REAL node hook that names a caller is refused, global and instance") {
+        // The two sections above drive the refusal from C++, with the mark
+        // put there by the case. This one proves the engine marks the hooks
+        // it actually calls: the node's own code inside the hook names a
+        // caller, and what it is told is read back out of the node.
+        //
+        // One global hook and one instance hook, because the engine calls
+        // them from different places: endGlobal runs while the slot is torn
+        // down, beginInstance while a binding's instance is built
+        const char *hook = nullptr;
+        SECTION("endGlobal") { hook = "endGlobal"; }
+        SECTION("beginInstance") { hook = "beginInstance"; }
+
+        Binding mine;
+        forgeCallerIn(hook, endpoint);
+
+        REQUIRE_NO_ERROR(openUnder(test, endpoint, mine,
+                                   caller("control-a", "user-a"), "a-cfg"));
+        REQUIRE_NO_ERROR(closeUnder(endpoint, mine));
+        // The sweep is what tears the slot down, and so what runs endGlobal:
+        // the close only returns the binding
+        sweepNow();
+
+        auto attempts = askedAs("forged");
+        REQUIRE(attempts.size() == 1);
+        REQUIRE(attempts[0].first == hook);
+        REQUIRE(attempts[0].second.find("the server's to set")
+                != std::string::npos);
+
+        // And the caller it named got no IGlobal of its own out of it
+        REQUIRE(entries("begin").size() == 1);
+        forgeNowhere();
     }
 
     SECTION("the lifecycle mark nests, and clears when the outermost ends") {

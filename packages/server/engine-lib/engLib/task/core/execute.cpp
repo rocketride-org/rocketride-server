@@ -64,27 +64,39 @@ static application::Opt OutputArgs{"--args"};
 ///	@returns
 ///		True when the macro could be spelled somewhere under `value`
 //-------------------------------------------------------------------------
+/// "$env[" in any case, anywhere in the text. Written out rather than through
+/// a case-insensitive compare helper, because the needle is ASCII and the
+/// haystack is UTF-8 of unknown origin: lowering only A-Z cannot mangle a
+/// multi-byte sequence.
+///
+/// DELIBERATELY NOT A MATCHER THAT SEES THROUGH `%name%`. A matcher that tries
+/// to anticipate a substitution loses to the next form of it. This one is the
+/// ONLY matcher, and it is run again after each substitution the engine makes
+/// (refuseHostedEnvMacro below), so a macro that exists only once two pieces
+/// are joined is caught by a later pass rather than guessed at by this one.
+///
+/// A template so the one matcher reads both a parsed node's `std::string` and
+/// a task's text without a conversion in between
+template <typename StrT>
+static bool spellsEnvMacro(const StrT &text) noexcept {
+    static const char needle[] = "$env[";
+    const size_t length = sizeof(needle) - 1;
+    if (text.size() < length) return false;
+    const auto lower = [](char chr) -> char {
+        return (chr >= 'A' && chr <= 'Z') ? char(chr - 'A' + 'a') : chr;
+    };
+    for (size_t start = 0; start + length <= text.size(); ++start) {
+        size_t same = 0;
+        while (same < length && lower(char(text[start + same])) == needle[same])
+            ++same;
+        if (same == length) return true;
+    }
+    return false;
+}
+
 static bool findEnvMacro(const json::Value &value, const Text &at,
                          Text &where) noexcept {
-    // "$env[" in any case, anywhere in the text. Written out rather than
-    // through a case-insensitive compare helper, because the needle is
-    // ASCII and the haystack is UTF-8 of unknown origin: lowering only
-    // A-Z cannot mangle a multi-byte sequence
-    const auto spells = [](const std::string &text) {
-        static const char needle[] = "$env[";
-        const size_t length = sizeof(needle) - 1;
-        if (text.size() < length) return false;
-        const auto lower = [](char chr) -> char {
-            return (chr >= 'A' && chr <= 'Z') ? char(chr - 'A' + 'a') : chr;
-        };
-        for (size_t start = 0; start + length <= text.size(); ++start) {
-            size_t same = 0;
-            while (same < length && lower(text[start + same]) == needle[same])
-                ++same;
-            if (same == length) return true;
-        }
-        return false;
-    };
+    const auto spells = [](const auto &text) { return spellsEnvMacro(text); };
 
     const auto path = [&at](TextView part) -> Text {
         return at.empty() ? Text{part} : _ts(at, ".", part);
@@ -123,6 +135,75 @@ bool envMacroAt(const json::Value &task, Text &where) noexcept {
     return findEnvMacro(task, {}, where);
 }
 
+Error refuseHostedEnvMacro(TextView config) noexcept {
+    // Whether this engine is hosted is read from its command line and is not
+    // a case's to change, so the RULE is the exported half and this is the
+    // one line that is not driven by a case - the same split envMacroAt has
+    if (!application::hosted()) return {};
+    return refuseEnvMacroInText(config);
+}
+
+Error refuseEnvMacroInText(TextView config) noexcept {
+    // AS WRITTEN, on the tree parsed as plain DATA (parseData bootstraps no
+    // vars, so nothing is substituted and nothing is expanded before this
+    // reads it). The tree, not the text, so the sentence can name the member
+    // the macro sits at.
+    //
+    // A text that does not parse is left alone: the caller's own parse is
+    // about to refuse it, with its own sentence
+    auto written = json::parseData<json::Value>(config);
+    if (written) {
+        Text where;
+        if (envMacroAt(*written, where))
+            return APERRL(Job, Ec::InvalidParam,
+                          "This engine serves hosted accounts and does not "
+                          "read its environment for a task: remove the "
+                          "$ENV[...] macro at",
+                          where);
+    }
+
+    // AND AGAIN AFTER EACH SUBSTITUTION PASS THE ENGINE WILL MAKE, in the
+    // order it makes them: json::parse substitutes the task's own `vars`
+    // block, then executeTask substitutes the engine's command-line vars,
+    // and each of those passes expands `$ENV[...]` in the same call. So the
+    // text as written is not the only text that matters: "$E%trace%NV[X]" is
+    // not the macro when it is read here and is the macro by the time the
+    // same pass that substituted `%trace%` looks for it.
+    //
+    // Checked on the TEXT, not a tree, because a substitution joins pieces
+    // across boundaries a tree walk would keep apart - a `vars` value and
+    // the body, a member's name and the next member - and the text is what
+    // the engine substitutes over. The matcher is the one above: this adds
+    // passes, never a second idea of what the macro looks like
+    // AND IN THAT ORDER, NOT THE OTHER WAY ROUND: building a Vars from the
+    // `vars` block expands each value that STARTS with the macro as it is
+    // added (Vars::add -> expandEnvInplace), so the lookup below is itself a
+    // read of the environment. The pass above has already refused every
+    // literal spelling, which is the only spelling add can expand - it makes
+    // no %name% substitution of its own - so by here there is nothing left
+    // for it to read
+    Text substituted{config};
+    if (written && written->isObject()) {
+        if (auto taskVars = written->lookup<util::Vars>("vars"))
+            taskVars.expandVarsInplace(substituted);
+        if (spellsEnvMacro(substituted))
+            return APERRL(Job, Ec::InvalidParam,
+                          "This engine serves hosted accounts and does not "
+                          "read its environment for a task: the task's own "
+                          "vars spell the $ENV[...] macro once substituted");
+    }
+
+    config::vars().expandVarsInplace(substituted);
+    if (spellsEnvMacro(substituted))
+        return APERRL(Job, Ec::InvalidParam,
+                      "This engine serves hosted accounts and does not read "
+                      "its environment for a task: the task spells the "
+                      "$ENV[...] macro once this engine's vars are "
+                      "substituted");
+
+    return {};
+}
+
 //-------------------------------------------------------------------------
 /// @details
 ///		Given a json job configuration, execute it
@@ -144,6 +225,12 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
     // never what it held, rather than quietly not expanded: a task that
     // carried one was written expecting a value, and silently giving it an
     // empty one is a pipeline that runs on nothing.
+    //
+    // NOT REDUNDANT with refuseHostedEnvMacro at the entry points, which is
+    // the check that runs before any expansion. This one catches a task that
+    // arrives as a TREE rather than as text - the python debug connection
+    // builds one - and so is reached by no entry point. A task that came from
+    // text has been refused already and reaches here holding nothing to find.
     //
     // ONLY a task's JSON, and only hosted. An operator's own config files go
     // through the same json::parse() expansion on every engine and are left
@@ -273,6 +360,9 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
 Error executeTaskString(TextView config) noexcept {
     const file::Path path;
 
+    // Before the parse, because the parse is itself an expansion pass
+    if (auto ccode = refuseHostedEnvMacro(config)) return ccode;
+
     auto taskObject = json::parse(config);
     // Not the text itself: it may hold the engine's token (egress.token)
     if (!taskObject)
@@ -294,6 +384,9 @@ Error executeTaskManifestFile(const file::Path &path) noexcept {
     auto contents = file::fetchString(path);
     if (!contents)
         return APERRL(Job, contents.ccode(), "Failed to load job file", path);
+
+    // Before the parse, because the parse is itself an expansion pass
+    if (auto ccode = refuseHostedEnvMacro(*contents)) return ccode;
 
     // Parse it into json
     auto manifestObject = json::parse(*contents);
@@ -352,6 +445,9 @@ Error executeTaskConfigFile(const file::Path &path) noexcept {
     auto contents = file::fetchString(path);
     if (!contents)
         return APERRL(Job, contents.ccode(), "Failed to load job file", path);
+
+    // Before the parse, because the parse is itself an expansion pass
+    if (auto ccode = refuseHostedEnvMacro(*contents)) return ccode;
 
     // Parse it into json
     auto taskObject = json::parse(*contents);
