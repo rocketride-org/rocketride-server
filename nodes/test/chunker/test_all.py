@@ -358,6 +358,8 @@ class TestTokenChunker:
     def test_real_tokenizer_chunks_text_quoting_special_tokens(self):
         """A document quoting '<|endoftext|>' is chunked as plain text, not refused (#3879)."""
         tiktoken = pytest.importorskip('tiktoken')
+        if getattr(tiktoken, '__file__', None) is None:  # the context_optimizer suite's stand-in, not the library
+            pytest.skip('tiktoken is a test stand-in')
         try:
             encoder = tiktoken.get_encoding('cl100k_base')
         except OSError as exc:  # requests' errors are OSErrors: the BPE file could not be fetched
