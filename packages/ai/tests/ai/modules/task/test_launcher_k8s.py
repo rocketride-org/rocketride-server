@@ -568,9 +568,11 @@ def test_the_watch_prints_one_line_of_seven_fields_per_event():
         '{.object.metadata.labels.job-name}',
         '{.object.status.phase}',
         '{.object.status.podIPs[*].ip}',
-        '{.object.status.containerStatuses[0].state.terminated.exitCode}',
-        '{.object.status.containerStatuses[0].state.waiting.reason}',
+        '{.object.status.containerStatuses[?(@.name=="task")].state.terminated.exitCode}',
+        '{.object.status.containerStatuses[?(@.name=="task")].state.waiting.reason}',
     ]
+    # The look before a kill reads the same exit code; a sidecar listed first is not the task
+    assert k8.EXIT_CODE_PATH == '.status.containerStatuses[?(@.name=="task")].state.terminated.exitCode'
 
 
 async def test_prepare_runs_once_however_many_tasks_start():

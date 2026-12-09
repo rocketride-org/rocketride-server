@@ -132,8 +132,10 @@ ANNOTATION_TASK = 'rocketride.task-id'
 ANNOTATION_EAS = 'rocketride.eas-instance'
 
 # One line per watch event: its type, then the pod's name, Job, phase, IPs, exit code and waiting reason
+# The task container's status, by name: a sidecar a mesh injects can be listed before it
+TASK_STATUS_PATH = f'.status.containerStatuses[?(@.name=="{CONST_CONTAINER_NAME}")]'
 # Where a pod shows its task's exit code: the watch reads it, and so does the look before a kill
-EXIT_CODE_PATH = '.status.containerStatuses[0].state.terminated.exitCode'
+EXIT_CODE_PATH = f'{TASK_STATUS_PATH}.state.terminated.exitCode'
 
 # Seconds the look before a kill may take; the engine waits five for the task's end after it
 CONST_LOOK_TIMEOUT = 3.0
@@ -142,7 +144,7 @@ WATCH_FORMAT = (
     '{.type}|{.object.metadata.name}|{.object.metadata.labels.job-name}'
     '|{.object.status.phase}|{.object.status.podIPs[*].ip}'
     f'|{{.object{EXIT_CODE_PATH}}}'
-    '|{.object.status.containerStatuses[0].state.waiting.reason}{"\\n"}'
+    f'|{{.object{TASK_STATUS_PATH}.state.waiting.reason}}{{"\\n"}}'
 )
 WATCH_EVENTS = frozenset({'ADDED', 'MODIFIED', 'DELETED'})
 
