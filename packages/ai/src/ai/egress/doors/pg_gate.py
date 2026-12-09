@@ -2208,6 +2208,9 @@ class Gate:
         except Exception as error:  # noqa: BLE001 - every failure is a fixed sentence to libpq
             sqlstate, words = _login_words(error)
             _log.info('A doors gate could not log in to its database (%s): %s', sqlstate, words)
+            # Dead before libpq can read the refusal: the send lets another thread run, and a caller woken by the
+            # error must find the gate gone, not still alive until _end below runs
+            self.alive = False
             try:
                 writer.write(_error_response(sqlstate, words))
             except (ConnectionError, OSError, RuntimeError):

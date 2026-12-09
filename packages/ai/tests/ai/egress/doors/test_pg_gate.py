@@ -1554,6 +1554,29 @@ def test_a_wrong_or_absent_scram_server_signature_ends_the_login(scripts, verifi
         gate.close()
 
 
+@pytest.mark.parametrize('verifier', ['wrong', 'absent'])
+def test_a_refused_login_ends_the_gate_before_libpq_can_read_the_refusal(scripts, monkeypatch, verifier):
+    # Failing first: the gate wrote the error to libpq and only then ended, so a caller woken by the error could
+    # find the gate still alive (seen on a Linux runner). The gate's state is taken as the refusal is written
+    seen: List[bool] = []
+    real = pg_gate._error_response
+
+    def recorded(sqlstate: str, words: str) -> bytes:
+        seen.append(gate.alive)
+        return real(sqlstate, words)
+
+    monkeypatch.setattr(pg_gate, '_error_response', recorded)
+    script = scripts(auth='scram', verifier=verifier)
+    gate = open_gate(script.dsn(), connect_timeout=5, party='org-a', memory=DoorMemory())
+    try:
+        with pytest.raises(psycopg2.OperationalError):
+            psycopg2.connect(connect_timeout=libpq_timeout(gate), **gate.libpq_params())
+        assert seen == [False]
+        assert not gate.alive
+    finally:
+        gate.close()
+
+
 def test_a_scram_iteration_count_over_the_bound_is_refused_before_deriving(scripts, monkeypatch):
     from ai.egress.login.postgres import MAX_SCRAM_ITERATIONS
 
