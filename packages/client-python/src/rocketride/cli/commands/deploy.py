@@ -36,27 +36,12 @@ deploy fallback. Kept in exact parity with the TypeScript CLI's
 import json
 import os
 import sys
-from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from ..utils.common import connect_client, prompt_line, run_cli_command
 from ..utils.env import NO_DEPLOY_APIKEY_MESSAGE, NO_DEPLOY_TARGET_MESSAGE
+from ..utils.formatters import format_when
 from ..utils.output import Output
-
-
-def _format_when(seconds: Optional[float]) -> str:
-    """
-    Format a unix-seconds timestamp for human output, or ``-`` when absent.
-
-    Args:
-        seconds: Unix timestamp in seconds.
-
-    Returns:
-        Localized date-time string.
-    """
-    if not seconds:
-        return '-'
-    return datetime.fromtimestamp(seconds).strftime('%c')
 
 
 def _print_deployment(out: Output, deployment: Dict[str, Any]) -> None:
@@ -72,7 +57,7 @@ def _print_deployment(out: Output, deployment: Dict[str, Any]) -> None:
     if deployment.get('teamId'):
         out.line(f'  Team: {deployment["teamId"]}')
     if deployment.get('deployedAt'):
-        out.line(f'  Deployed: {_format_when(deployment["deployedAt"])}')
+        out.line(f'  Deployed: {format_when(deployment["deployedAt"])}')
 
 
 def _print_history_entry(out: Output, entry: Dict[str, Any]) -> None:
@@ -88,7 +73,7 @@ def _print_history_entry(out: Output, entry: Dict[str, Any]) -> None:
     version = f' v{entry["version"]}' if entry.get('version') is not None else ''
     team = f' team {entry["teamId"]}' if entry.get('teamId') else ''
     by = f'  by {who}' if who else ''
-    out.line(f'{_format_when(entry.get("at"))}  {entry.get("action", "?")}{version}{team}{by}')
+    out.line(f'{format_when(entry.get("at"))}  {entry.get("action", "?")}{version}{team}{by}')
     data = entry.get('data') or {}
     if data.get('comment'):
         out.line(f'  {data["comment"]}')
@@ -214,7 +199,7 @@ async def run_deploy(args) -> int:
                     who = published_by.get('name') or published_by.get('email') or ''
                     by = f'  by {who}' if who else ''
                     comment = f'  {row["comment"]}' if row.get('comment') else ''
-                    out.line(f'v{row.get("version", "?")}  {_format_when(row.get("publishedAt"))}{by}{comment}')
+                    out.line(f'v{row.get("version", "?")}  {format_when(row.get("publishedAt"))}{by}{comment}')
             out.result({'versions': rows, 'total': envelope.get('total', len(rows))})
             return 0
 
@@ -418,7 +403,7 @@ async def _run_schedule(args, out: Output) -> int:
         occurrences = preview.get('next') or []
         out.line(f'Valid. Next {len(occurrences)} occurrence(s):')
         for when in occurrences:
-            out.line(f'  {_format_when(when)}')
+            out.line(f'  {format_when(when)}')
         out.result(preview)
         return 0
 

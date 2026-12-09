@@ -31,7 +31,7 @@
 
 import * as fs from 'fs';
 import { Command } from 'commander';
-import { addConnectionOptions, connectClient, runCliCommand } from '../common';
+import { addConnectionOptions, connectClient, formatWhen, runCliCommand } from '../common';
 
 /**
  * Locale the listing's grouped numbers are pinned to. The host locale
@@ -202,7 +202,7 @@ export function registerStoreCommands(program: Command): void {
 				} else {
 					const details: string[] = [];
 					if (result.size !== undefined) details.push(`size: ${result.size.toLocaleString(BYTE_COUNT_LOCALE)}`);
-					if (result.modified) details.push(`modified: ${new Date(result.modified * 1000).toISOString()}`);
+					if (result.modified) details.push(`modified: ${formatWhen(result.modified)}`);
 					out.line(`${filePath}: ${result.type}${details.length ? ` (${details.join(', ')})` : ''}`);
 				}
 				out.result({ path: filePath, ...result });

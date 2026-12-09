@@ -329,9 +329,14 @@ export function formatSize(sizeBytes: number): string {
  * Format a unix-seconds timestamp for human output, or `-` when absent.
  *
  * @param seconds - Unix timestamp in seconds.
- * @returns Localized date-time string.
+ * @returns ISO 8601 UTC date-time string, e.g. `2025-12-04T00:00:00Z`, or
+ *   `Invalid Date` for a value that is not a date in years 1 to 9999.
  */
 export function formatWhen(seconds?: number | null): string {
 	if (!seconds) return '-';
-	return new Date(seconds * 1000).toLocaleString();
+	const date = new Date(seconds * 1000);
+	// Not a date, or a year Python's datetime cannot hold: say so rather than throw
+	const year = date.getUTCFullYear();
+	if (!(year >= 1 && year <= 9999)) return 'Invalid Date';
+	return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
