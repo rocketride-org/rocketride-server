@@ -125,10 +125,17 @@ export interface UpdateCredentialParams {
 	name?: string;
 	/** New non-secret fields, replacing the old; for a type with scopes, `scopes` among them replaces what it allows. */
 	fields?: Record<string, unknown>;
-	/** New secret fields, replacing the old, each non-empty; the keyring seals them together. */
+	/**
+	 * Secret fields to set, each non-empty: each replaces the field it names,
+	 * and every other secret field the connection holds is kept; the keyring
+	 * seals them together. On an update whose `fields` change where the key
+	 * goes, they replace the held ones whole instead, every required one
+	 * included. `{}` is refused: a field left out is kept, so it would change
+	 * nothing (a connection's secret is removed by deleting the connection).
+	 */
 	secretFields?: Record<string, string>;
 	/**
-	 * Beside `secretFields` (`{}` included), on a type whose fields decide where
+	 * Beside `secretFields`, on a type whose fields decide where
 	 * its key goes: those sending fields as the person entering the key sees
 	 * them (as `sendingTo` reports them: a default filled, a blank left out),
 	 * such as `{ url: 'https://...' }`. The server refuses the key when the
