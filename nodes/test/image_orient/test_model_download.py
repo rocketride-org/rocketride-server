@@ -53,3 +53,14 @@ def test_unset_the_model_download_follows_no_proxy_the_environment_names(monkeyp
         detect._fetch(detect.MODEL_URL, str(tmp_path / detect.MODEL_FILE))
     [connection] = opened
     assert (connection['host'], connection['tunnel']) == ('media.githubusercontent.com', None)
+
+
+def test_the_model_download_goes_through_an_https_operator_proxy(monkeypatch, tmp_path):
+    # Failing first: with an https:// operator proxy the download went direct to the model host, and warned
+    from .._operator_ca import dialed
+
+    operator_setting(monkeypatch, proxy='https://proxy.corp.example:8443', proxy_auth='ops:pw')
+    sockets = dialed(monkeypatch)
+    with pytest.raises(urllib.error.URLError):
+        detect._fetch(detect.MODEL_URL, str(tmp_path / detect.MODEL_FILE))
+    assert sockets == [('proxy.corp.example', 8443)]

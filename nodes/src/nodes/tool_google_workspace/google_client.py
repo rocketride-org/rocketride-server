@@ -407,16 +407,9 @@ def _broker_opener() -> Any:
     from ai.common.utils.outbound import urllib_opener
 
     # The system's store, as before, with the operator's outbound CA beside it; the environment's proxies kept out,
-    # and the operator's outbound proxy, when the install names one, the only one added (urllib_opener). An https://
-    # operator proxy is not used: the refresh goes direct, and this node says so once in its own words
-    return urllib_opener(https_proxy_warning=_HTTPS_PROXY_REFRESH_WARNING, warn=_warn_once)
-
-
-#: What the token refresh says, once, when the operator's proxy is an https:// one urllib cannot reach safely
-_HTTPS_PROXY_REFRESH_WARNING = (
-    'tool_google_workspace: the outbound proxy is an https:// proxy, which the token refresh (urllib) '
-    'cannot reach without sending its credentials in clear; the refresh goes direct'
-)
+    # and the operator's outbound proxy, when the install names one, the only one added (urllib_opener): an https://
+    # one over TLS, its login inside it
+    return urllib_opener()
 
 
 def build_service(svc: GoogleService, auth_type: str, cfg: dict, scopes: list[str]) -> Any:
