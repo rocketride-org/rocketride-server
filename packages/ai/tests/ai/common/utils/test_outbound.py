@@ -32,6 +32,10 @@ from ai.common.utils.outbound import (
     Outbound,
     aiohttp_kwargs,
     OutboundSettingError,
+    connection_aiohttp_kwargs,
+    connection_context,
+    connection_httpx_kwargs,
+    connection_roots_pem,
     from_section,
     httpx_kwargs,
     launch_members,
@@ -40,6 +44,7 @@ from ai.common.utils.outbound import (
     requests_kwargs,
     roots_pem,
     set_current,
+    ssl_context,
     urllib_opener,
     with_operator_roots,
 )
@@ -484,3 +489,158 @@ def test_the_callers_own_handlers_join_the_urllib_opener():
     opener = urllib_opener(Redirects)
     assert any(isinstance(handler, Redirects) for handler in opener.handlers)
     assert len(_proxy_handlers(opener)) == 1
+
+
+# ==== A connection's trust: base, the operator's certificates, its own CA, pinned or not ====================
+
+
+def _ders(context):
+    """The DER of every certificate a context trusts."""
+    return set(context.get_ca_certs(binary_form=True))
+
+
+def _der(pem):
+    return ssl.PEM_cert_to_DER_cert(pem)
+
+
+@pytest.fixture
+def operator_ca(tmp_path):
+    """A second self-signed certificate, the operator's here, and its PEM text."""
+    cert, _ = tls_test_server.make_cert(tmp_path / 'operator')
+    return Path(cert).read_text(encoding='ascii')
+
+
+def test_a_pinned_connection_trusts_its_own_ca_and_the_operators_only(ca, operator_ca):
+    _, _, own = ca
+    set_current(Outbound(ca_pem=operator_ca))
+    for base in ('system', 'certifi'):
+        context = connection_context(own, base=base, pinned=True)
+        assert _ders(context) == {_der(own), _der(operator_ca)}
+
+
+def test_an_unpinned_connection_adds_its_ca_and_the_operators_to_its_base(ca, operator_ca):
+    import certifi
+
+    _, _, own = ca
+    set_current(Outbound(ca_pem=operator_ca))
+    with open(certifi.where(), encoding='ascii') as f:
+        certifi_count = f.read().count('BEGIN CERTIFICATE')
+    on_certifi = _ders(connection_context(own, base='certifi'))
+    assert {_der(own), _der(operator_ca)} <= on_certifi and len(on_certifi) >= certifi_count
+    on_system = connection_context(own, base='system')
+    on_system.load_default_certs()
+    assert {_der(own), _der(operator_ca)} <= _ders(on_system) and len(_ders(on_system)) > 2
+
+
+def test_pinned_with_no_ca_given_is_the_base(operator_ca):
+    set_current(Outbound(ca_pem=operator_ca))
+    assert _ders(connection_context('', base='certifi', pinned=True)) == _ders(connection_context('', base='certifi'))
+
+
+def test_each_client_shape_carries_the_same_trust(ca, operator_ca):
+    _, _, own = ca
+    set_current(Outbound(ca_pem=operator_ca))
+    pinned = connection_httpx_kwargs(own, base='certifi', pinned=True)
+    assert pinned['trust_env'] is False and _ders(pinned['verify']) == {_der(own), _der(operator_ca)}
+    assert _ders(connection_aiohttp_kwargs(own, base='certifi', pinned=True)['ssl']) == {_der(own), _der(operator_ca)}
+    # Unpinned, the shape is exactly the existing helper's
+    assert _ders(connection_httpx_kwargs(own, base='certifi')['verify']) == _ders(httpx_kwargs(extra_pem=own)['verify'])
+    # The connection's own switch off still wins over any pin
+    assert connection_httpx_kwargs(own, base='certifi', pinned=True, verify=False)['verify'] is False
+
+
+def test_the_file_text_is_the_base_the_operators_and_the_connections_or_pinned_the_last_two(ca, operator_ca):
+    _, _, own = ca
+    set_current(Outbound(ca_pem=operator_ca))
+    assert connection_roots_pem(own, base='certifi') == roots_pem(extra_pem=own)
+    assert connection_roots_pem(own, base='certifi', pinned=True) == roots_pem(extra_pem=own, public=False)
+    on_system = connection_roots_pem(own, base='system')
+    assert on_system.endswith(roots_pem(extra_pem=own, public=False))
+    assert on_system.count('BEGIN CERTIFICATE') > 2
+
+
+def test_an_unknown_base_is_refused():
+    for call in (lambda: connection_context(base='os'), lambda: connection_roots_pem(base='os')):
+        with pytest.raises(ValueError, match='system or certifi'):
+            call()
+
+
+def test_a_server_signed_by_the_connections_ca_is_reached_pinned_and_not_on_certifi_alone(ca):
+    cert, key, own = ca
+    server, port = tls_test_server.serve_https(cert, key)
+    try:
+        url = f'https://127.0.0.1:{port}/'
+        with httpx.Client(**connection_httpx_kwargs('', base='certifi')) as client, pytest.raises(httpx.ConnectError):
+            client.get(url)
+        with httpx.Client(**connection_httpx_kwargs(own, base='certifi', pinned=True)) as client:
+            assert client.get(url).status_code > 0
+    finally:
+        server.shutdown()
+
+
+# ==== Each type moved onto the connection helper trusts exactly what it trusted before ======================
+#
+# One row per call site: the expression the node used, and the one it uses now. Each is asked with and without
+# the connection's CA, and with and without the operator's certificates.
+
+_SITES = {
+    # db_mysql/IGlobal.py _tls_context: the system store, beside it the operator's CA and the connection's
+    'mysql': (
+        lambda ca: ssl_context(system_store=True, extra_pem=ca),
+        lambda ca: connection_context(ca, base='system'),
+    ),
+    # store_qdrant/IGlobal.py and db_hotdata/IGlobal.py: certifi's bundle, the same beside it
+    'qdrant, hotdata': (
+        lambda ca: httpx_kwargs(extra_pem=ca),
+        lambda ca: connection_httpx_kwargs(ca, base='certifi'),
+    ),
+    # graph_hydradb/IGlobal.py: the system store when the connection gives a CA, else certifi's
+    'hydradb': (
+        lambda ca: httpx_kwargs(system_store=bool(ca), extra_pem=ca),
+        lambda ca: connection_httpx_kwargs(ca, base='system' if ca else 'certifi'),
+    ),
+    # tool_cognee/IGlobal.py: as hydradb, and verify=True for a client that always passed it
+    'cognee': (
+        lambda ca: httpx_kwargs(system_store=bool(ca), extra_pem=ca, verify=True),
+        lambda ca: connection_httpx_kwargs(ca, base='system' if ca else 'certifi', verify=True),
+    ),
+    # store_chroma/client.py and store_milvus/IGlobal.py: a file, pinned to the connection's CA when it gives one
+    'chroma, milvus': (
+        lambda ca: roots_pem(extra_pem=ca, public=not ca),
+        lambda ca: connection_roots_pem(ca, base='certifi', pinned=True),
+    ),
+    # common/database/tls.py (db_postgres, its Supabase form, store_postgres): pinned when the connection gives one
+    'postgres, own CA': (
+        lambda ca: roots_pem(extra_pem=ca, public=False) if ca else roots_pem(),
+        lambda ca: (
+            connection_roots_pem(ca, base='certifi', pinned=True) if ca else connection_roots_pem(base='certifi')
+        ),
+    ),
+}
+
+
+def _trust(answer):
+    """What an answer trusts, comparably: a context's certificates, a kwargs dict's keys and verify, or the text."""
+    if isinstance(answer, ssl.SSLContext):
+        answer.load_default_certs() if not answer.get_ca_certs() else None
+        return ('context', frozenset(answer.get_ca_certs(binary_form=True)))
+    if isinstance(answer, dict):
+        verify = answer.get('verify')
+        shown = (
+            ('context', frozenset(verify.get_ca_certs(binary_form=True)))
+            if isinstance(verify, ssl.SSLContext)
+            else verify
+        )
+        return ('kwargs', tuple(sorted(answer)), shown, answer.get('trust_env'))
+    return ('text', answer)
+
+
+@pytest.mark.parametrize('site', sorted(_SITES))
+@pytest.mark.parametrize('with_ca', [True, False], ids=['own CA', 'no CA'])
+@pytest.mark.parametrize('with_operator', [True, False], ids=['operator CA', 'no operator CA'])
+def test_a_type_moved_onto_the_connection_helper_trusts_what_it_did(site, with_ca, with_operator, ca, operator_ca):
+    _, _, own = ca
+    set_current(Outbound(ca_pem=operator_ca) if with_operator else None)
+    before, after = _SITES[site]
+    given = own if with_ca else ''
+    assert _trust(after(given)) == _trust(before(given))

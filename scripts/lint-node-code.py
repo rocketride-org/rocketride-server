@@ -492,8 +492,22 @@ OUTBOUND_MODULE = 'ai.common.utils.outbound'
 #: The helpers of ai.common.utils.outbound whose keywords and values ARE the outbound settings: a
 #: ``verify=`` given to one of them, or one of them given as a client's ``verify=``, is taken from there
 OUTBOUND_HELPERS = frozenset(
-    {'httpx_kwargs', 'requests_kwargs', 'aiohttp_kwargs', 'ssl_context', 'roots_pem', 'with_operator_roots'}
+    {
+        'httpx_kwargs',
+        'requests_kwargs',
+        'aiohttp_kwargs',
+        'ssl_context',
+        'roots_pem',
+        'with_operator_roots',
+        'connection_context',
+        'connection_httpx_kwargs',
+        'connection_aiohttp_kwargs',
+        'connection_roots_pem',
+    }
 )
+#: The helpers whose answer is an httpx client's keywords (trust_env=False always), and an aiohttp request's
+HTTPX_HELPERS = ('httpx_kwargs', 'connection_httpx_kwargs')
+AIOHTTP_HELPERS = ('aiohttp_kwargs', 'connection_aiohttp_kwargs')
 
 #: The definitions whose body is a scope of its own (a comprehension's variables are counted in the scope around it).
 OUTBOUND_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
@@ -2843,20 +2857,23 @@ class FileLint:
 
     def is_aiohttp_kwargs(self, value: ast.AST, imports: Dict[str, str]) -> bool:
         """
-        Whether a spread (``**value``) is aiohttp_kwargs's answer: the call itself, or a name or attribute this
-        file binds from that call (``self._outbound = aiohttp_kwargs(...)``, then ``**self._outbound``) and binds
-        from nothing else: a name the file also binds to any other value (rebound, augmented, unpacked into, a
-        loop or ``with`` target) is not the helper's answer, whichever binding a request sees.
+        Whether a spread (``**value``) is the answer of one of the aiohttp helpers (``AIOHTTP_HELPERS``): the call
+        itself, or a name or attribute this file binds from that call (``self._outbound = aiohttp_kwargs(...)``, then
+        ``**self._outbound``) and binds from nothing else: a name the file also binds to any other value (rebound,
+        augmented, unpacked into, a loop or ``with`` target) is not the helper's answer, whichever binding a
+        request sees.
 
         Args:
             value: The spread's value.
             imports: The file's imports (file_imports).
 
         Returns:
-            True when the spread carries aiohttp_kwargs's answer.
+            True when the spread carries an aiohttp helper's answer.
         """
         if isinstance(value, ast.Call):
-            return resolve_imported(dotted_name(value.func), imports) == f'{OUTBOUND_MODULE}.aiohttp_kwargs'
+            return resolve_imported(dotted_name(value.func), imports) in {
+                f'{OUTBOUND_MODULE}.{name}' for name in AIOHTTP_HELPERS
+            }
         name = dotted_name(value)
         if not name:
             return False
@@ -2864,6 +2881,7 @@ class FileLint:
         if bound is None:
             helper: Set[str] = set()
             other: Set[str] = set()
+            helpers = {f'{OUTBOUND_MODULE}.{name}' for name in AIOHTTP_HELPERS}
 
             def names(target: ast.AST) -> List[str]:
                 # A target's dotted names; an unpacking binds each of its elements
@@ -2875,9 +2893,7 @@ class FileLint:
                 return [spelled] if spelled else []
 
             def is_helper_call(value: Optional[ast.AST]) -> bool:
-                return isinstance(value, ast.Call) and (
-                    resolve_imported(dotted_name(value.func), imports) == f'{OUTBOUND_MODULE}.aiohttp_kwargs'
-                )
+                return isinstance(value, ast.Call) and resolve_imported(dotted_name(value.func), imports) in helpers
 
             for node in ast.walk(self.tree):
                 if isinstance(node, ast.Assign):
@@ -3091,14 +3107,14 @@ class FileLint:
         for node in ast.walk(self.tree):
             if isinstance(node, ast.ImportFrom) and node.level == 0:
                 for alias in node.names:
-                    if node.module == OUTBOUND_MODULE and alias.name == 'httpx_kwargs':
+                    if node.module == OUTBOUND_MODULE and alias.name in HTTPX_HELPERS:
                         outbound_helpers.add(alias.asname or alias.name)
                     elif node.module == OUTBOUND_MODULE.rsplit('.', 1)[0] and alias.name == 'outbound':
-                        outbound_helpers.add(f'{alias.asname or alias.name}.httpx_kwargs')
+                        outbound_helpers.update(f'{alias.asname or alias.name}.{helper}' for helper in HTTPX_HELPERS)
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == OUTBOUND_MODULE:
-                        outbound_helpers.add(f'{alias.asname or alias.name}.httpx_kwargs')
+                        outbound_helpers.update(f'{alias.asname or alias.name}.{helper}' for helper in HTTPX_HELPERS)
 
         def takes_outbound(call: ast.Call) -> bool:
             """

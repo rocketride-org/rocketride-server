@@ -61,7 +61,7 @@ class IGlobal(IGlobalBase):
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
-        from ai.common.utils.outbound import httpx_kwargs
+        from ai.common.utils.outbound import connection_httpx_kwargs
 
         # The resolved config, read first: a stored value off the schema stops
         # the node at start, as it did before the connection
@@ -93,7 +93,7 @@ class IGlobal(IGlobalBase):
 
         # The calls name /api/v1/...; each sends its own timeout (the call's request_timeout)
         self.client = httpx.Client(
-            **httpx_kwargs(system_store=bool(ca_pem), extra_pem=ca_pem, verify=True),
+            **connection_httpx_kwargs(ca_pem, base='system' if ca_pem else 'certifi', verify=True),
             cookies=no_cookies(),
             base_url=fields['url'],
             headers=headers,
