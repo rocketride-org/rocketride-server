@@ -134,5 +134,22 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": ["aparavi.db_description", "aparavi.url", "aparavi.user", "aparavi.password"]
+	"properties": ["aparavi.db_description", "aparavi.url", "aparavi.user", "aparavi.password"],
+	//
+	// Optional:
+	//		The connection mode (no server URL and no password in the node): an
+	//		Aparavi connection the server holds, its server URL and login. The node
+	//		fetches it when it starts, with self.server.credentials('aparavi'), and
+	//		sends the login only to the connection's server. A node with its own
+	//		URL or password asks for no connection and runs as before. "when":
+	//		only a node whose URL and password are both absent, or empty once
+	//		resolved (null), asks.
+	//
+	"credentials": {
+		"type": "aparavi",
+		"label": "Aparavi",
+		"description": "An Aparavi server's REST API, with a username and password (HTTP Basic). The node sends the login only to the connection's server.",
+		"properties": ["aparavi_connection.url", "aparavi_connection.user", "aparavi_connection.password"],
+		"when": { "url": [null], "password": [null] }
+	}
 }
