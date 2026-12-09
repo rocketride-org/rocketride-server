@@ -125,7 +125,7 @@ rocketride login --uri https://api.rocketride.ai
 3. Deploy a server - you'll be prompted on how you want to run the server. Choose the option that fits your setup:
 
    - **Local (Recommended)** - This pulls the server directly into your IDE without any additional setup.
-   - **On-Premises** - Run the server on your own hardware for full control and data residency. Pull the image and deploy to Docker or clone this repo and [build from source](CONTRIBUTING.md#getting-started).
+   - **Direct Connect** - Connect to a server you run on your own hardware (it asks for a host and a key) for full control and data residency. Pull the image and deploy to Docker or clone this repo and [build from source](CONTRIBUTING.md#getting-started).
 
 ### With Docker
 
@@ -156,7 +156,7 @@ _Whether you build web apps, integrate APIs, or run backend services, you alread
 
 **Three steps, one Anthropic API key:**
 
-1. **Run it locally.** Clone this repo and open it in your IDE. Follow the [Quick Start](#quick-start) and pick **Local** when asked. With Docker, connect the IDE to it as **On-Premises**.
+1. **Run it locally.** Clone this repo and open it in your IDE. Follow the [Quick Start](#quick-start) and pick **Local** when asked. With Docker, connect the IDE to it with **Direct Connect** (host `localhost:5565`, key `rr_local`).
 
 2. **Start from a tested agent.** [`support-triage.pipe`](examples/agent-templates/support-triage.pipe) routes a support ticket to a billing or technical specialist agent. Its `llm_1` node reads the Anthropic key from `${ROCKETRIDE_ANTHROPIC_KEY}`, so add `ROCKETRIDE_ANTHROPIC_KEY=<your key>` to `.env` in the clone's root, then open `support-triage.pipe` and press ▶. The SDK sends `ROCKETRIDE_` variables from `.env` with the run ([credential management](https://docs.rocketride.ai/guides/best-practices#credential-management)). [More templates](https://docs.rocketride.ai/examples/agent-templates/).
 
