@@ -93,3 +93,9 @@ test('a multi-line error hint falls through to the message-based hint', () => {
 	assert.ok(expected);
 	assert.equal(hintFor(error, 'http://x'), expected);
 });
+
+test('a lookup that failed for another reason and an unreachable host get the server hint', () => {
+	for (const message of ['getaddrinfo EAI_AGAIN example.invalid', 'connect EHOSTUNREACH 10.0.0.1:5565', 'connect ENETUNREACH 10.0.0.1:5565']) {
+		assert.equal(hintFor(new Error(message), 'http://x'), 'is the server at http://x running?');
+	}
+});
