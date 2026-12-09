@@ -4044,6 +4044,79 @@ async def test_the_one_holder_of_a_shared_engine_reads_how_it_ended_and_the_ops_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'exit_event, stop_reason, was_running, kind, sentence',
+    [
+        # A node that could not load: a failed start, with the engine's own text
+        (
+            {'exitCode': 1, 'message': "Node 'llm_1' could not load: No module named 'mistralai'"},
+            None,
+            False,
+            'failed_to_start',
+            SHARED_EXIT_START_FAILED,
+        ),
+        # A crash while it ran
+        (dict(_SEGV), None, True, 'stopped_unexpectedly', SHARED_EXIT_CRASHED),
+        # A non-zero exit after it ran, no crash
+        ({'exitCode': 1, 'message': 'the queue closed'}, None, True, 'exited_with_error', SHARED_EXIT_STOPPED),
+        # A requested stop is no failure: nothing is recorded
+        (None, 'user', True, None, None),
+    ],
+)
+async def test_a_shared_engines_failure_is_recorded_for_the_team_that_publishes_it(
+    exit_event, stop_reason, was_running, kind, sentence, monkeypatch
+):
+    """
+    A shared engine that fails writes the publishing team's record: the kind, its sentence, the engine's text, the
+    controls that held it and the one that started it (deployment_failures decides what of the text is kept).
+    """
+    from ai.modules.task import deployment_failures
+
+    recorded = AsyncMock(return_value=1)
+    monkeypatch.setattr(deployment_failures, 'record_engine_end', recorded)
+    starter = SimpleNamespace(name='starter')
+    other = SimpleNamespace(name='other')
+    t = _ending_task(0 if exit_event is None else 1, was_running=was_running)
+    t.shared = True
+    t._stop_reason = stop_reason
+    t._server.broadcast_server_event = AsyncMock()
+    t._server.control_by_key = {'starter-key': starter, 'other-key': other}.__getitem__
+    t._holds = {'starter-key': False, 'other-key': False}
+    t._first_holder = 'starter-key'
+    t._run_logs = {}
+
+    if exit_event is not None:
+        await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': exit_event})
+    await TaskEngine._terminated(t)
+
+    if kind is None:
+        recorded.assert_not_awaited()
+        return
+    recorded.assert_awaited_once()
+    _account, controls, got_kind, got_sentence, text, got_starter = recorded.await_args.args
+    assert (got_kind, got_sentence) == (kind, sentence)
+    assert controls == [starter, other] and got_starter is starter
+    assert text == t._status.exitMessage
+
+
+@pytest.mark.asyncio
+async def test_a_private_engines_end_records_nothing(monkeypatch):
+    """A private engine's holder reads its own text in its run log: no failure record is written for it."""
+    from ai.modules.task import deployment_failures
+
+    recorded = AsyncMock(return_value=1)
+    monkeypatch.setattr(deployment_failures, 'record_engine_end', recorded)
+    t = _ending_task(1)
+    t._server.broadcast_server_event = AsyncMock()
+    t._run_logs = {}
+
+    await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await TaskEngine._terminated(t)
+
+    recorded.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_request_waiting_on_a_stopped_private_engine_reads_its_engines_exit_text():
     """A private engine's end is its owner's own: a waiting request's STOPPED error carries the engine's text."""
     from ai.modules.task.types import TaskError
