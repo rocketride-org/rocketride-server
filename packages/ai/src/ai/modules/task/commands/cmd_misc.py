@@ -54,7 +54,7 @@ from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
 from ai.account.models import home_team, resolve_run_permissions
 from ..address import SEGMENT_PATTERN, in_endpoint_scope
-from ..component_checks import component_problems
+from ..component_checks import NO_SOURCE_NODE_RULES, component_problems, node_rule_problems, reached_ids
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
 from ..task_credentials import (
     CredentialCheck,
@@ -631,6 +631,8 @@ class MiscCommands(DAPConn):
                 # while editing, and a source can still be passed when starting.
                 if no_source:
                     data['warnings'] = [*(data.get('warnings') or []), {'message': _NO_SOURCE_WARNING}]
+                    # A node rule is checked from a source: with none, none is checked, and the caller is told
+                    data['warnings'].append({'message': NO_SOURCE_NODE_RULES})
 
             # What a start refuses in each component (an id its address cannot
             # hold, a config its node's schema refuses), by the check publish runs
@@ -647,6 +649,10 @@ class MiscCommands(DAPConn):
                     {**pipeline, 'parameters': submitted['parameters']} if 'parameters' in submitted else pipeline
                 )
                 config_errors = config_errors + validate_parameters(as_written)
+                # A node's own rules (a reserved value), for the nodes the source reaches: the ones a start from it
+                # would call. No source, no node rules (the warning above says so)
+                if not no_source:
+                    config_errors = config_errors + node_rule_problems(components, reached_ids(pipeline, [source]))
             if config_errors:
                 if substituted:
                     # A resolver message may quote the resolved value, so under
