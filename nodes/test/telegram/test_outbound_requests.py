@@ -22,6 +22,8 @@ import pytest
 from ai.common.utils import outbound
 from ai.common.utils.outbound import Outbound
 
+from .._operator_ca import common_names, private_ca
+
 NODES_SRC = Path(__file__).parent.parent.parent / 'src' / 'nodes'
 if str(NODES_SRC) not in sys.path:
     sys.path.insert(0, str(NODES_SRC))
@@ -31,9 +33,11 @@ PROXY = 'http://proxy.corp.example:3128'
 
 @pytest.fixture
 def operator_proxy():
-    """The install names an outbound proxy with a login; the setting is put back after the test."""
+    """The install names an outbound proxy with a login and a CA of its own; the setting is put back after the test."""
     before = outbound.current()
-    outbound.set_current(Outbound(proxy=PROXY, proxy_auth='ops:pr0xy-pw'))
+    outbound.set_current(
+        Outbound(proxy=PROXY, proxy_auth='ops:pr0xy-pw', ca_pem=private_ca('Telegram test operator CA'))
+    )
     try:
         yield 'http://ops:pr0xy-pw@proxy.corp.example:3128'
     finally:
@@ -121,7 +125,8 @@ def test_the_session_opening_reads_the_operators_setting_once(monkeypatch, opera
         asyncio.run(ep._startup())
 
     assert ep._outbound['proxy'] == operator_proxy
-    assert ep._outbound['ssl'] is not None
+    # The context every Bot API request carries trusts the operator's CA (beside the machine's roots)
+    assert 'Telegram test operator CA' in common_names(ep._outbound['ssl'])
 
 
 def test_every_request_carries_the_operators_proxy_and_tls_context(monkeypatch, operator_proxy):
