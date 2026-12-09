@@ -4649,6 +4649,12 @@ def test_a_claim_settled_before_the_next_split_leaves_that_window_only_what_rema
 ):
     """X is in flight 100 ms in each of two windows (4 CPUs: 400 ms a window, 800 ms over both).
 
+    X is a control on the engine from the first window (an open tree of its
+    own, which measures nothing), so the server keeps its in-flight total
+    across the report. A caller with no entry yet has its in-flight figures
+    dropped at the report (_prune_controls), and a later claim of its tree is
+    then held to that window's 400 ms alone, on either code.
+
     X's unclaimed tree holds 750 ms of the first window. X's claim lands after
     X's second 100 ms in flight, so the 750 ms is posted against X's 800 ms.
     The second window's split then leaves X only the 50 ms that remain of its
@@ -4657,16 +4663,17 @@ def test_a_claim_settled_before_the_next_split_leaves_that_window_only_what_rema
     window's bound alone, X paid 1150 ms.
     """
     clock = _monotonic(monkeypatch)
-    owners = {}
+    owners = {1: 'x'}
     tm, _, posts = _engine_metrics(fake_psutil, owners, seeded=False)
     tm.request_began('x')
     clock.now += 0.1
     tm.request_ended('x')
     _busy_cpu(tm, 750.0)
-    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t2=(750.0, 0.0, 0.0, True)))
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(0.0, 0.0, 0.0, False), t2=(750.0, 0.0, 0.0, True)))
     _report(tm, monkeypatch)
     assert tm._reserved == pytest.approx({2: 750.0})
     assert _cpu_shares(posts) == {}
+    assert tm._in_flight['x'].in_flight_ms == pytest.approx(100.0)
 
     # X's second request, then its claim of the first window's tree lands
     tm.request_began('x')
@@ -4674,7 +4681,7 @@ def test_a_claim_settled_before_the_next_split_leaves_that_window_only_what_rema
     tm.request_ended('x')
     owners.update({2: 'x', 3: 'x'})
     _busy_cpu(tm, 1000.0)
-    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t3=(1000.0, 0.0, 0.0, True)))
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(0.0, 0.0, 0.0, False), t3=(1000.0, 0.0, 0.0, True)))
     assert _cpu_shares(posts) == pytest.approx({'x': 0.75})
 
     _report(tm, monkeypatch)
