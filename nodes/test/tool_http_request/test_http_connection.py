@@ -80,6 +80,10 @@ def test_the_service_declares_an_http_connection_for_the_connection_mode_only():
     assert definitions['http_request.apiToken']['secret'] is True
     assert definitions['http_request.apiPassword']['secret'] is True
     assert definitions['http_request.apiUrl']['required'] is True
+    # The connection's own CA: plain, optional, the last of its fields
+    assert block['properties'][-1] == 'http_request.caCertificate'
+    assert definitions['http_request.caCertificate'].get('secret') is not True
+    assert not definitions['http_request.caCertificate'].get('required')
     # The selector gains the connection; every mode a stored pipeline can hold keeps its fields and the default
     [selector] = [p for p in services['properties'] if isinstance(p, dict) and p.get('name') == 'authType']
     assert selector['default'] == 'none'
@@ -283,3 +287,70 @@ def test_a_connection_that_cannot_be_used_fails_the_start_without_quoting_its_se
     with pytest.raises(ValueError, match=why) as refused:
         _control(iglobal, {'authType': 'connection'})
     assert 'conn-token-1234' not in str(refused.value)
+
+
+# ==== A connection that gives its own CA ============================================
+
+#: A connection's CA in these tests (never parsed: the trust helper is a stand-in here)
+CA_PEM = '-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQ2E=\n-----END CERTIFICATE-----\n'
+
+
+def _outbound_stand_in(monkeypatch):
+    """The trust helper as the node imports it: the pinned roots' text, and the sentence for an untrusted chain."""
+    outbound = types.ModuleType('ai.common.utils.outbound')
+    outbound.asked = []
+
+    def connection_roots_pem(ca_pem='', *, base='certifi', pinned=False):
+        outbound.asked.append((ca_pem, pinned))
+        return f'PINNED ROOTS\n{ca_pem}'
+
+    outbound.connection_roots_pem = connection_roots_pem
+    outbound.pinned_refusal = lambda error, ca_pem: 'NOT SIGNED BY THE CONNECTION CA' if ca_pem.strip() else None
+    monkeypatch.setitem(__import__('sys').modules, 'ai.common.utils.outbound', outbound)
+    return outbound
+
+
+def test_a_connection_with_its_own_ca_verifies_every_call_against_it_and_the_operators_only(node_modules, monkeypatch):
+    http_client, iglobal, iinstance = node_modules
+    outbound = _outbound_stand_in(monkeypatch)
+    sent = _capture_transport(monkeypatch, http_client)
+    control, _asked = _connected(monkeypatch, iglobal, {**CONNECTION, 'caCertificate': CA_PEM})
+    # The pinned roots, written once for this control: the connection's CA and the operator's, no public root
+    assert outbound.asked == [(CA_PEM, True)]
+    bundle = Path(control.ca_bundle)
+    assert bundle.read_text(encoding='ascii') == f'PINNED ROOTS\n{CA_PEM}'
+    assert iglobal.IGlobal.ca_bundle is None
+    _call(iinstance, control, 'https://api.example.com/v2/users')
+    assert sent['verify'] == str(bundle)
+    # Gone with the control
+    control.endGlobal()
+    assert not bundle.exists() and control.ca_bundle is None and control.ca_pem == ''
+
+
+def test_a_connection_with_no_ca_and_every_other_mode_verify_as_before(node_modules, monkeypatch):
+    http_client, iglobal, iinstance = node_modules
+    outbound = _outbound_stand_in(monkeypatch)
+    sent = _capture_transport(monkeypatch, http_client)
+    control, _asked = _connected(monkeypatch, iglobal)
+    assert outbound.asked == [] and control.ca_bundle is None
+    _call(iinstance, control, 'https://api.example.com/v2/users')
+    assert 'verify' not in sent
+
+
+def test_a_server_not_signed_by_the_connections_ca_is_refused_in_words(node_modules, monkeypatch):
+    import requests
+
+    http_client, iglobal, iinstance = node_modules
+    _outbound_stand_in(monkeypatch)
+    monkeypatch.setattr(http_client, '_validate_public_url', lambda url: ())
+
+    def untrusted(req_kwargs, addresses):
+        raise requests.exceptions.SSLError('certificate verify failed: unable to get local issuer certificate')
+
+    monkeypatch.setattr(http_client, '_request_with_validated_addresses', untrusted)
+    control, _asked = _connected(monkeypatch, iglobal, {**CONNECTION, 'caCertificate': CA_PEM})
+    try:
+        with pytest.raises(requests.ConnectionError, match='NOT SIGNED BY THE CONNECTION CA'):
+            _call(iinstance, control, 'https://api.example.com/v2/users')
+    finally:
+        control.endGlobal()

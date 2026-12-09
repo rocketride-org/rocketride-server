@@ -189,6 +189,8 @@ class IInstance(IInstanceBase):
                 body=args.get('body'),
                 timeout=args.get('timeout'),
                 origin=guardrails.origin,
+                ca_bundle=guardrails.ca_bundle,
+                ca_pem=guardrails.ca_pem,
             )
         finally:
             if rate_limiter is not None:
