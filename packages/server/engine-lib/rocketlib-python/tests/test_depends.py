@@ -15,6 +15,18 @@ import pytest
 import depends
 
 
+@pytest.fixture(autouse=True)
+def _never_move_the_real_engine(monkeypatch):
+    """
+    No test moves the packages of the engine running it: this process counts as already moved.
+
+    The move to the lock acts on the interpreter's own site-packages, and it
+    installs for real. Only a test with the ``site`` fixture (a fake
+    site-packages of its own) re-enables it.
+    """
+    monkeypatch.setattr(depends, '_converged', True)
+
+
 @pytest.fixture
 def exe_dir(tmp_path, monkeypatch):
     """Point depends at a throwaway engine directory and return it.
