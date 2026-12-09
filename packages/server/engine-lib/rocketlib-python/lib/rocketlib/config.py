@@ -79,6 +79,15 @@ EDITOR_OWNED_KEYS = frozenset({'name'})
 # node that worked yesterday refusing today over something no one reads.
 LEGACY_ENGINE_KEYS = frozenset({'secureParameters'})
 
+#: The root key an older engine wrote onto every component's config: the
+#: component's provider, or null. A node whose settings declare a root "type"
+#: (a source's constant, search_exa's search mode) reads it as that setting.
+#: On any other node it is no setting, and a stored pipeline may still carry
+#: it, so the resolver skips it when its value is null or the component's own
+#: provider - what the engine wrote - and refuses any other value as an unknown
+#: key. The stored config is not changed: the key is left out of the walk.
+ENGINE_TYPE_KEY = 'type'
+
 #: Written by the server, never by a node author or a pipeline: the root key
 #: under which a node whose service declares ``credentials`` finds its
 #: credential's resolved value (egress proxy plan §4), read by ``self.server``.
@@ -1101,7 +1110,9 @@ def _flatten_conn_config(
             problems.append(f'unknown config key "{path}"')
 
 
-def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None) -> ConfigView:
+def resolveConfig(
+    schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None, *, provider: str = ''
+) -> ConfigView:
     """
     Resolve a node's stored configuration against its engine-resolved schema.
 
@@ -1113,6 +1124,8 @@ def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeIn
             addressed by the leaf paths. Native: the owned dict the engine
             hands the control's IGlobal.
         node (NodeInfo): The node's identity, served as ``config.node``.
+        provider (str): The component's provider, for a resolve with no ``node`` (the server's): the value of an
+            engine-written root ``type`` the resolver skips (``ENGINE_TYPE_KEY``). Defaults to ``node.provider``.
 
     Returns:
         ConfigView: Defaults + stored values, validated and flattened to the active branch.
@@ -1155,9 +1168,21 @@ def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeIn
             "that key is the server's, which puts a node's resolved credential under it"
         )
 
-    # Step 1: the stored tree, by path. Unknown keys are reported here.
+    # Step 1: the stored tree, by path. Unknown keys are reported here. A root
+    # "type" the engine wrote on a node that declares none is left out of the
+    # walk (a new dict, so the caller's tree is not changed); any other value of
+    # it is walked, and refused as the unknown key it is
+    tree = connConfig or {}
+    owner = provider or (node.provider if node is not None else '')
+    if (
+        isinstance(tree, dict)
+        and ENGINE_TYPE_KEY in tree
+        and ENGINE_TYPE_KEY not in indexed.children.get('', ())
+        and (tree[ENGINE_TYPE_KEY] is None or (owner and tree[ENGINE_TYPE_KEY] == owner))
+    ):
+        tree = {key: value for key, value in tree.items() if key != ENGINE_TYPE_KEY}
     stored: Dict[str, Any] = {}
-    _flatten_conn_config(connConfig or {}, '', indexed, stored, problems)
+    _flatten_conn_config(tree, '', indexed, stored, problems)
 
     # Step 2: the effective value of every path - stored non-None wins over the default.
     def value_of(path: str) -> Any:
