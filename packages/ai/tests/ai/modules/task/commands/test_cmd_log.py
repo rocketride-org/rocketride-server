@@ -32,6 +32,7 @@ requests keeping the original default-team check, and the derived scope
 reaching the reader construction.
 """
 
+import json
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -486,3 +487,67 @@ class TestStreams:
         monkeypatch.setattr(FileStore, 'read', failing_read)
         with pytest.raises(StorageError, match='boom'):
             await _streams(_conn('task.monitor'))
+
+
+# ============================================================================
+# What a served status record carries (F74)
+# ============================================================================
+
+
+def _status(user_id, **fields):
+    """A stored status record of one control."""
+    return {'event': 'apaevt_status_update', 'body': {'userId': user_id, **fields}}
+
+
+class TestReaderView:
+    """Both read paths serve a status record of another user without that user's figures; the reader is the authenticated user."""
+
+    @pytest.fixture
+    def stored(self, reader_stub, monkeypatch):
+        """The reader the command builds (its reads stubbed), and the events its ``read`` returns."""
+        seen = {'events': []}
+        built = cmd_mod.RunLogReader
+
+        class Recording(built):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.read = AsyncMock(return_value={'events': seen['events'], 'nextSeq': 5})
+                seen['reader'] = self
+
+        monkeypatch.setattr(cmd_mod, 'RunLogReader', Recording)
+        return seen
+
+    @pytest.mark.asyncio
+    async def test_read_serves_another_users_record_without_its_figures(self, stored):
+        conn = _make_conn(_account_info(user_id='user-1'))
+        own = _status('user-1', shared=True, advisoryUsage={'m': 1}, tokens={'input': 2}, totalCount=3)
+        other = _status('user-2', shared=True, advisoryUsage={'m': 4}, tokens={'input': 5}, totalCount=6, state=1)
+        old = _status('user-2', advisoryUsage={'m': 7}, tokens={'input': 8}, totalCount=9)
+        line = {'event': 'output', 'body': {'output': 'hi'}}
+        stored['events'] = [own, other, old, line]
+
+        body = (await conn._log_read({}, _args(fromSeq=1)))['body']
+
+        assert body['nextSeq'] == 5
+        assert body['events'][0] is own
+        assert body['events'][1] == _status('user-2', shared=True, state=1)
+        # Written before the stamp: only the measured usage goes
+        assert body['events'][2] == _status('user-2', tokens={'input': 8}, totalCount=9)
+        assert body['events'][3] is line
+
+    @pytest.mark.asyncio
+    async def test_segment_is_served_through_the_view_for_the_authenticated_user(self, stored):
+        conn = _make_conn(_account_info(user_id='user-1'))
+        await conn._log_segment({}, _args(segment=0, offset=10, maxBytes=99))
+        call = stored['reader'].segment_raw.await_args
+        assert call.args == (0,) and call.kwargs['offset'] == 10 and call.kwargs['max_bytes'] == 99
+        view = call.kwargs['view']
+        records = [
+            {'type': 'keyframe', 'status': {}},
+            _status('user-2', advisoryUsage={'m': 1}, state=1),
+            _status('user-1', advisoryUsage={'m': 2}, state=2),
+        ]
+        raw = b''.join(json.dumps(record).encode('utf-8') + b'\n' for record in records)
+        served = [json.loads(line) for line in view(raw, 0, len(raw)).splitlines()]
+        assert served[1]['body'] == {'userId': 'user-2', 'state': 1}
+        assert served[2]['body'] == {'userId': 'user-1', 'advisoryUsage': {'m': 2}, 'state': 2}

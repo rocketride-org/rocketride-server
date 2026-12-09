@@ -103,10 +103,9 @@ class TestWriteTaskFileSecurity(unittest.TestCase):
 
     def test_symlink_attack_prevented(self):
         """
-        If an attacker places a symlink at a predictable path, mkstemp
-        must not follow it. Since mkstemp uses a random name, the attacker
-        cannot predict the path. This test verifies the file is a regular
-        file and not a symlink.
+        A symlink placed at a predictable path is never followed: mkstemp
+        creates a random name exclusively. This test verifies the file is a
+        regular file and not a symlink.
         """
         engine = self._make_task_engine()
         taskpath = asyncio.run(engine._write_task_file({'name': 'test'}))

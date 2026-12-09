@@ -319,7 +319,7 @@ def test_a_refused_elastic_cloud_key_names_the_connection_without_the_key(monkey
         str(raised.value) == "Elasticsearch: Elasticsearch refused the key: check the node's Elasticsearch connection"
     )
     assert _KEY not in str(raised.value)
-    glb.server.credential.assert_called_once_with()
+    glb.server.credentials.assert_called_once_with('elasticsearch')
 
 
 def test_a_self_managed_server_that_wants_a_key_names_the_deployment_type(monkeypatch):

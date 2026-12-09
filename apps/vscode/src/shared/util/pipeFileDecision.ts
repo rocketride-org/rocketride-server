@@ -20,7 +20,7 @@
  * file on the way. Every write the watcher makes now goes through here first.
  */
 
-import { defaultStoreBlock, normalizePosixPath, pipeReadmeStub } from 'rocketride';
+import { defaultStoreBlock, normalizePosixPath, PIPELINE_FORMAT_SCHEMA, pipeReadmeStub } from 'rocketride';
 
 /** Which watcher event the text was read for. */
 export type PipeFileEvent = 'created' | 'changed';
@@ -159,12 +159,12 @@ export function withStoreBlock(text: string): string | undefined {
 }
 
 /**
- * The starter content a genuinely new, empty file receives: the minted id,
- * the default store block (plan §9: every pipeline carries one) and no
- * components.
+ * The starter content a genuinely new, empty file receives: the format
+ * marker, the minted id, the default store block (every pipeline carries
+ * one) and no components.
  */
 export function emptyPipelineSkeleton(projectId: string): string {
-	return JSON.stringify({ project_id: projectId, store: defaultStoreBlock(), components: [] }, null, 2);
+	return JSON.stringify({ schema: PIPELINE_FORMAT_SCHEMA, project_id: projectId, store: defaultStoreBlock(), components: [] }, null, 2);
 }
 
 /**

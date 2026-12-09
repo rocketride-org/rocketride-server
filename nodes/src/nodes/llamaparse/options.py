@@ -27,7 +27,7 @@ The LlamaParse options the node's advanced JSON block may set, and why the other
 The block used to be merged into the ``LlamaParse`` constructor whole (every
 key but ``api_key``), so it could aim the client anywhere (``base_url``) or
 hand it another client. The node now reaches LlamaParse only through its
-connection at the egress proxy, so the block is read against an allow list:
+connection, so the block is read against an allow list:
 the SDK's own options (llama-cloud-services 0.6.94, ``LlamaParse``'s fields in
 parse/base.py). What chooses where the node itself sends (``base_url``), its
 client (``custom_client``, ``check_for_updates``), the LlamaParse key

@@ -7,8 +7,8 @@ A RocketRide LLM node that connects Mistral AI's chat models to a pipeline.
 Connects Mistral AI models to your pipeline. Used primarily as an `llm` invoke connection
 by agents and other nodes that need an LLM. Can also be used directly via lanes.
 
-Uses the official **`mistralai`** Python SDK (3.x, built on httpx2), reaching Mistral AI
-through the egress proxy, and calls the `chat.complete` endpoint. Each request carries
+Uses the official **`mistralai`** Python SDK (3.x, built on httpx2)
+and calls the `chat.complete` endpoint. Each request carries
 the SDK's own timeout (300 s). Requests are sent with
 `temperature: 0.0` for deterministic responses and no `max_tokens` cap, so the model
 decides output length.
@@ -104,9 +104,8 @@ The node has no `apikey` field and holds no key. Its service declares a `mistral
 credential, so the key is the one held by an **Agent Connections** connection of the
 Mistral AI type: add one in Settings → Agent Connections with your Mistral AI API key
 (created in the [Mistral AI console](https://console.mistral.ai/)), then choose it for
-the node (for yourself, your team or the workspace). The node reaches Mistral AI through
-the egress proxy, which writes the connection's key into each request; the node's client
-carries only a placeholder key. A pipeline started with no connection chosen for the
+the node (for yourself, your team or the workspace). The node fetches its key when the
+pipeline starts. A pipeline started with no connection chosen for the
 node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A
 pipe saved before connections existed still opens: the `apikey` it stored is dropped
 when it is converted.

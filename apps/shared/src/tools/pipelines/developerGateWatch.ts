@@ -48,6 +48,8 @@ export type DeveloperGateEvent = (typeof GATE_EVENTS)[number];
 export interface IDeveloperGateManager {
 	/** Whether the realm's connection is up. */
 	isConnected(): boolean;
+	/** Whether the realm knows the connection's state yet (false in a VS Code webview until a delivery carries a settled root state). */
+	isStatusKnown(): boolean;
 	/** The realm's client, or null (see currentAccountOf). */
 	getClient(): unknown;
 	/** The manager's own account snapshot. */
@@ -107,7 +109,7 @@ export function watchDeveloperGate(cm: IDeveloperGateManager, onChange: (gate: I
 		const account = currentAccountOf(cm);
 		const organizationId = account?.organization?.id ?? '';
 		const statusAnswer = answers.get(organizationId);
-		return developerGateOf({ connected: cm.isConnected(), account, ...(statusAnswer !== undefined ? { statusAnswer } : {}) });
+		return developerGateOf({ connected: cm.isConnected(), statusKnown: cm.isStatusKnown(), account, ...(statusAnswer !== undefined ? { statusAnswer } : {}) });
 	};
 
 	let gate = decide();

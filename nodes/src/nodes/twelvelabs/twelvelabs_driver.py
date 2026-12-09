@@ -24,14 +24,14 @@
 """
 TwelveLabs node - the driver: one video in, the text TwelveLabs generates for it out.
 
-The video goes up as a TwelveLabs asset (a direct upload through the node's
-connection at the egress proxy), is analyzed by its asset id, and the asset is
-deleted again. No index is made: ``analyze`` takes an asset directly.
+The video goes up as a TwelveLabs asset (a direct upload on the node's
+client), is analyzed by its asset id, and the asset is deleted again. No index
+is made: ``analyze`` takes an asset directly.
 
 A direct upload carries at most 200 MB. Above that TwelveLabs takes a video only
-as a multipart upload to presigned URLs on another host, which would leave
-around the proxy and its connection, so the node refuses such a video in words
-before anything is sent, and never calls the SDK's ``multipart_upload``.
+as a multipart upload to presigned URLs on another host, which the node does not
+make, so it refuses such a video in words before anything is sent, and never
+calls the SDK's ``multipart_upload``.
 """
 
 import os
@@ -123,7 +123,7 @@ def process_video(client: Any, video_path: str, instructions: List[str], name: s
     The asset is deleted again whether or not the analysis succeeds.
 
     Args:
-        client:       The control's TwelveLabs client, on its connection at the egress proxy.
+        client:       The control's TwelveLabs client, built from its connection's key.
         video_path:   Path to the local video file to analyze.
         instructions: List of instruction strings joined into the generation prompt.
         name:         The object's name, used only to name the video in a refusal.
@@ -140,7 +140,7 @@ def process_video(client: Any, video_path: str, instructions: List[str], name: s
     from twelvelabs import VideoContext_AssetId
 
     # Refused before anything is sent: a larger file would need the presigned-URL
-    # upload, which goes to another host around the proxy
+    # upload, which goes to another host
     size = os.path.getsize(video_path)
     if size > MAX_UPLOAD_BYTES:
         raise ValueError(too_large_message(name, size))

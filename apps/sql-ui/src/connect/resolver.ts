@@ -36,6 +36,7 @@
 // statements is revived.
 // =============================================================================
 
+import { PIPELINE_FORMAT_SCHEMA } from 'rocketride';
 import type { RocketRideClient } from 'rocketride';
 import type { SqlEndpoint } from './types';
 import type { SavedSqlConnection } from './savedConnections';
@@ -288,6 +289,7 @@ export async function resolveEndpoint(client: RocketRideClient, conn: SavedSqlCo
 		// an old record may still hold
 		const spec = {
 			pipeline: {
+				schema: PIPELINE_FORMAT_SCHEMA,
 				project_id: projectId,
 				source: TOOLS_SOURCE_ID,
 				components: [

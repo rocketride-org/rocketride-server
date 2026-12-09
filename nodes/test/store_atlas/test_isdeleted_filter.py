@@ -52,7 +52,7 @@ class DocFilter:
 # ---------------------------------------------------------------------------
 
 # pymongo is stubbed only while atlas.py runs: the module binds the names it uses
-# at import, and the tests patch atlas_mod.MongoClient. Afterwards sys.modules
+# at import, and the tests patch atlas_mod.OperationFailure. Afterwards sys.modules
 # holds what it held before (the real pymongo or nothing).
 # Do NOT stub pydantic: atlas.py imports ai.common.store -> rocketlib, and
 # rocketlib.types needs the real pydantic (BaseModel, ConfigDict, Field).
@@ -98,19 +98,18 @@ def store():
         'serverName': 'atlas',
     }
 
-    with patch.object(atlas_mod, 'MongoClient') as MockClient:
-        mock_client = MagicMock()
-        mock_db = MagicMock()
-        mock_collection = MagicMock()
-        mock_client.__getitem__ = MagicMock(return_value=mock_db)
-        mock_db.__getitem__ = MagicMock(return_value=mock_collection)
-        MockClient.return_value = mock_client
+    # The caller's client, which the IGlobal builds once and hands to every store
+    mock_client = MagicMock()
+    mock_db = MagicMock()
+    mock_collection = MagicMock()
+    mock_client.__getitem__ = MagicMock(return_value=mock_db)
+    mock_db.__getitem__ = MagicMock(return_value=mock_collection)
 
-        s = Store('mongodb+srv', config, {})
-        s.collection = mock_collection
-        s.database = mock_db
-        s.doesCollectionExist = lambda *_a, **_kw: True
-        yield s
+    s = Store('mongodb+srv', config, {}, mock_client)
+    s.collection = mock_collection
+    s.database = mock_db
+    s.doesCollectionExist = lambda *_a, **_kw: True
+    yield s
 
 
 # ============================================================================

@@ -5,9 +5,11 @@
 
 The connection leaves (host, port, database, credentials, TLS, socket timeouts,
 pool size) build one client and its pool when the control starts; every call
-of the control shares them. The namespace, the write gate and the limits are
-parameters of the call: ``IInstance`` reads them from ``self.settings`` and
-builds each call's store over this client.
+of the control shares them. The namespace and the write gate are the
+control's configuration too, read here once, so a call cannot widen them. The
+limits are parameters of the call: ``IInstance`` reads them from
+``self.settings`` and builds each call's store over this client, in this
+control's namespace and under its write gate.
 """
 
 from __future__ import annotations
@@ -81,17 +83,31 @@ class IGlobal(IGlobalBase):
 
     client = None
     pool = None
+    #: The key namespace every call of the control reads and writes in (the node's setting)
+    key_prefix: str = Settings.key_prefix
+    #: Whether a call may SET, EXPIRE, INCR or DELETE (the node's setting)
+    allow_writes: bool = False
 
     def beginGlobal(self) -> None:
-        """Build the control's client and pool from its configuration, and check them with PING.
+        """Read the namespace and the write gate, build the control's client and pool, and check them with PING.
 
         Returns:
             None after the client is connected.
         Raises:
             RedisNodeError: If configuration, connectivity or authentication fails.
         """
-        # The connection leaves only: the namespace, the write gate and the limits are each call's own
-        settings = redis_settings(self.config, CONNECTION_KEYS)
+        config = self.config
+
+        # The namespace and the write gate are the node's settings, not params: a call cannot widen
+        # them. Fail safe: only an explicit true turns writes on; an absent or None value keeps them
+        # off. An absent or None prefix is the schema's default namespace; a prefix the node's checks
+        # refuse fails the start
+        prefix = config.get('key_prefix')
+        self.key_prefix = Settings.from_config({} if prefix is None else {'key_prefix': prefix}).key_prefix
+        self.allow_writes = config.get('allow_writes') is True
+
+        # The connection leaves only: the limits are each call's own
+        settings = redis_settings(config, CONNECTION_KEYS)
         try:
             self.client, self.pool = redis_call(lambda: create_client(settings))
             redis_call(self.client.ping)
