@@ -48,6 +48,13 @@
 			"description": "The provider's API at another address: a self-hosted or private deployment, a regional endpoint, or an emulator, such as https://api.example.internal. Empty, the provider's usual endpoint. The connection's key is sent there.",
 			"format": "url"
 		},
+		"xtrace_memory.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the Custom endpoint's own certificate, for a private XTrace deployment behind a private CA or with a self-signed certificate, used only with a Custom endpoint: with none the connection reaches the provider's usual endpoint and this is not used. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
+		},
 		"xtrace_memory.user_id": {
 			"type": "string",
 			"optional": true,
@@ -143,7 +150,7 @@
 		"type": "xtrace",
 		"label": "xTrace",
 		"description": "The xTrace Memory API, with an API key and the org id it belongs to.",
-		"properties": ["xtrace_memory.apikey", "xtrace_memory.region", "xtrace_memory.orgId", "xtrace_memory.customEndpoint"]
+		"properties": ["xtrace_memory.apikey", "xtrace_memory.region", "xtrace_memory.orgId", "xtrace_memory.customEndpoint", "xtrace_memory.caCertificate"]
 	},
 	//
 	// Optional:

@@ -93,7 +93,9 @@ Settings → Agent Connections with the server's OpenAI API base as its URL (for
 `https://api.featherless.ai/v1`, or `http://localhost:11434/v1` for a local Ollama) and
 the key the server expects, then choose it for the node (for yourself, your team or the
 workspace). The node fetches its key when the pipeline starts. A server that takes no key
-needs none in the connection.
+needs none in the connection. A server behind a private CA, or with a self-signed
+certificate, takes that CA's PEM certificate in the connection's **CA certificate**: it is
+trusted beside the usual roots and the server's outbound CA, never instead of them.
 
 A pipe saved with a `base_url` converts with a warning that names it ("this pipe used the
 server …"), so the connection can be made for that server.

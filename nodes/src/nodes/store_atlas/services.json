@@ -84,6 +84,12 @@
 			"env": "ROCKETRIDE_ATLAS_HOST",
 			"required": true
 		},
+		"atlas.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your MongoDB server's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. Giving one turns TLS on for a connection string that does not already. At most 64 KB.",
+			"format": "textarea"
+		},
 		"atlas.database": {
 			"type": "string",
 			"title": "Database",
@@ -104,5 +110,5 @@
 	// Required:
 	//     Defines the properties shown in the node's config panel, in order
 	//
-	"properties": ["atlas.host", { "base": "vector.score", "param": true }, "atlas.database", { "base": "vector.collection", "param": true, "tool": false }, "atlas.serverName"]
+	"properties": ["atlas.host", "atlas.caCertificate", { "base": "vector.score", "param": true }, "atlas.database", { "base": "vector.collection", "param": true, "tool": false }, "atlas.serverName"]
 }

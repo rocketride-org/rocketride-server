@@ -200,6 +200,7 @@ def test_the_service_declares_an_xtrace_credential_and_no_key_org_or_endpoint():
             'xtrace_memory.region',
             'xtrace_memory.orgId',
             'xtrace_memory.customEndpoint',
+            'xtrace_memory.caCertificate',
         ],
     }
     declared = json.dumps([service['properties'], service['propertyDefinitions']])
@@ -302,6 +303,37 @@ def test_the_client_goes_to_the_connections_region_or_its_custom_endpoint(monkey
     glb.beginGlobal()
     assert str(glb.client.base_url).rstrip('/') == origin
     glb.endGlobal()
+
+
+def test_a_custom_endpoints_ca_is_trusted_beside_the_usual_roots_and_a_region_uses_none(monkeypatch):
+    """The client trusts a custom endpoint's CA beside certifi's roots; on a region, or with no CA, as before."""
+    from .._operator_ca import common_names, no_operator_ca, private_ca
+
+    # No operator CA, so a client with no connection CA is built with httpx's own roots, as before
+    no_operator_ca(monkeypatch)
+    built = []
+    real = httpx.Client
+
+    def recording(**kwargs):
+        built.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(httpx, 'Client', recording)
+    ca = private_ca('xTrace connection test CA')
+    for fields in (
+        {'customEndpoint': 'https://xtrace.internal.example', 'caCertificate': ca},
+        {'region': 'staging', 'caCertificate': ca},
+        {'customEndpoint': 'https://xtrace.internal.example'},
+    ):
+        _serve(monkeypatch, **fields)
+        glb = _configured_global({})
+        glb.beginGlobal()
+        glb.endGlobal()
+
+    custom, region, no_ca = built
+    trusted = common_names(custom['verify'])
+    assert 'xTrace connection test CA' in trusted and len(trusted) > 1
+    assert 'verify' not in region and 'verify' not in no_ca
 
 
 def test_a_refused_fetch_fails_begin_global(connection):

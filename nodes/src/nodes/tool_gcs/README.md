@@ -140,7 +140,11 @@ key is dropped from the node.
 **An emulator or a private endpoint** is the connection's **Custom endpoint**,
 which may carry a base path. `STORAGE_EMULATOR_HOST` and `API_ENDPOINT_OVERRIDE`
 do not reroute the node: the client is always built with an endpoint, Cloud
-Storage's or the connection's.
+Storage's or the connection's. An endpoint behind a private CA, or with a
+self-signed certificate, takes that CA's PEM certificate in the connection's
+**CA certificate**: the bucket calls and the token refresh trust it beside the
+usual roots and the server's outbound CA, never instead of them. It is used only
+with a Custom endpoint.
 
 **Project ID** is optional and kept: it is passed to the storage client as
 before. None of the node's calls sends it, since a bucket's name is global.
