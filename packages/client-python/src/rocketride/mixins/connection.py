@@ -62,6 +62,7 @@ from ..core import (
     CONST_DEFAULT_WEB_PROTOCOL,
 )
 from ..core.constants import WIRE_PROTOCOL
+from ..core.transport import transport_is_draining, wait_for_drain
 from ..core.exceptions import AuthenticationException
 from ..types.client import ConnectResult
 
@@ -142,8 +143,19 @@ class ConnectionMixin(DAPClient):
     # =========================================================================
 
     async def _internal_attach(self, timeout: Optional[float] = None) -> None:
-        """Create transport if needed and open the WebSocket. No auth."""
-        if self._transport is None:
+        """Create transport if needed and open the WebSocket. No auth.
+
+        A transport that has begun closing is never connected on again. It would look available --
+        it is still connected while it drains, by design, so that handlers in flight can finish
+        replying -- but the drain discards what arrives, and when it finishes its teardown clears
+        this client's transport, which would clear a connection made in the meantime. So the drain
+        is waited out and the next attach starts on a new transport. ``is_attached()`` answering
+        False for a draining transport is what brings a caller here instead of returning early,
+        which is why this is the place that has to be careful.
+        """
+        if transport_is_draining(self._transport):
+            await wait_for_drain(self._transport)
+        if self._transport is None or transport_is_draining(self._transport):
             self._transport = TransportWebSocket(uri=self._uri)
             self._bind_transport(self._transport)
         await DAPClient.connect(self, timeout)
@@ -234,7 +246,7 @@ class ConnectionMixin(DAPClient):
 
     def _schedule_reconnect(self) -> None:
         """Schedule a reconnect attempt driven by ``_desired_state``."""
-        self._debug_message(f'Scheduling reconnect in {self._current_reconnect_delay}s')
+        self.debug_message(f'Scheduling reconnect in {self._current_reconnect_delay}s')
         self._reconnect_timer = asyncio.create_task(self._do_reconnect())
 
     async def _do_reconnect(self) -> None:
@@ -252,10 +264,19 @@ class ConnectionMixin(DAPClient):
                     self._reconnect_timer = None
                     return
 
+            # Success is only success if the socket this attempt opened is still there. The attach
+            # and the login both await, and a drop during either one runs on_disconnected, which
+            # clears the transport -- so declaring success here without looking would reset the
+            # backoff and clear the timer for a connection that is already gone, leaving nothing
+            # retrying. That is the failure this whole path exists to prevent, so it is checked
+            # rather than assumed.
+            if not self.is_attached():
+                raise ConnectionError('the connection was lost again while reconnecting')
+
             # Success — reset backoff
             self._reconnect_timer = None
             self._current_reconnect_delay = 0.25
-            self._debug_message('Reconnect successful')
+            self.debug_message('Reconnect successful')
         except AuthenticationException as e:
             # Auth rejected — downgrade to attached, stop retrying auth
             if self._desired_state == 'detached':
@@ -308,8 +329,16 @@ class ConnectionMixin(DAPClient):
             await self._internal_disconnect()
 
     def is_attached(self) -> bool:
-        """True when the WebSocket transport is connected (regardless of auth)."""
-        return self._transport is not None and self._transport.is_connected()
+        """True when the transport is connected and not closing (regardless of auth).
+
+        A transport whose disconnect has begun answers False here even though it is still
+        connected: it is no longer something to start work on, and answering True made attach()
+        return early after a dropped call, so the login that followed went into a socket that
+        discards what it receives.
+        """
+        if self._transport is None or not self._transport.is_connected():
+            return False
+        return not transport_is_draining(self._transport)
 
     # =========================================================================
     # PUBLIC API — AUTH
@@ -384,9 +413,18 @@ class ConnectionMixin(DAPClient):
 
         Wraps ``attach()`` + ``login()``. Sends the credential as the first
         DAP message and returns the full ConnectResult on success.
+
+        A client built with ``public=True`` attaches and does NOT log in: it carries no credential
+        by construction, and only the ``rrext_public_*`` commands are open to it. That is what
+        ``get_server_info`` connects with, which is why it needs none.
         """
         self._current_reconnect_delay = 0.25
         await self.attach(timeout=timeout)
+        if getattr(self, '_public', False):
+            # Attached only. `_desired_state` stays 'attached', so a reconnect does not try to log
+            # in either -- a public connection that reconnected into a login would fail there
+            # instead of here.
+            return ConnectResult()
         return await self.login(credential, timeout=timeout)
 
     def get_account_info(self) -> Optional[ConnectResult]:

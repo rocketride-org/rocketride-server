@@ -243,7 +243,8 @@ class RocketRideClient(
         # Trace callback for observing all call() traffic
         self._on_trace: 'Callable[[int, DAPMessage], None] | None' = kwargs.get('on_trace', None)
 
-        # Public mode — permanently unauthenticated, only rrext_public_* commands
+        # Public mode — permanently unauthenticated, only rrext_public_* commands. Read by
+        # connect(), which attaches without logging in when it is set.
         self._public = kwargs.get('public', False)
 
         # Pop kwargs consumed by this constructor so they don't collide
