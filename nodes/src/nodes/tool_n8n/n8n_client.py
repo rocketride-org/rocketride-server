@@ -37,7 +37,7 @@ Thin wrapper around requests with two distinct surfaces:
   REST API key.
 
 ``preflight`` turns an unreachable instance into an actionable, deploy-aware
-error (the localhost-in-Docker footgun). All requests thread a ``verify`` flag
+error (the localhost-in-Docker footgun). All requests thread the node's ``verify_tls`` setting
 so a self-signed local n8n over HTTPS can be reached with verification off.
 Every function takes the caller's one ``requests.Session`` (``open_http_session``).
 """
@@ -137,7 +137,7 @@ def call(
     *,
     params: Optional[Dict[str, Any]] = None,
     body: Optional[Dict[str, Any]] = None,
-    verify: bool = True,
+    verify_tls: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> Any:
     """Make an authenticated n8n public-API call and return parsed JSON.
@@ -162,7 +162,7 @@ def call(
     while True:
         try:
             resp = http.request(
-                method_u, url, headers=headers, params=clean_params, json=body, timeout=timeout, verify=verify
+                method_u, url, headers=headers, params=clean_params, json=body, timeout=timeout, verify=verify_tls
             )
         except requests.RequestException as exc:
             if method_u == 'GET' and attempt < _MAX_GET_RETRIES:
@@ -206,7 +206,7 @@ def trigger_webhook(
     method: str = 'POST',
     auth: Optional[Dict[str, str]] = None,
     test_mode: bool = False,
-    verify: bool = True,
+    verify_tls: bool = True,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> Any:
     """Fire a workflow's webhook and return the parsed response body.
@@ -227,7 +227,7 @@ def trigger_webhook(
         'headers': headers,
         'auth': basic_auth,
         'timeout': timeout,
-        'verify': verify,
+        'verify': verify_tls,
     }
     if files:
         # multipart/form-data: text fields (data=) + binary parts (files=)
@@ -298,7 +298,7 @@ def find_workflow_id_by_path(
     api_key: str,
     path: str,
     *,
-    verify: bool = True,
+    verify_tls: bool = True,
 ) -> str:
     """Resolve a webhook path to its workflow id via the public API.
 
@@ -314,7 +314,7 @@ def find_workflow_id_by_path(
         params: Dict[str, Any] = {'limit': 100}
         if cursor:
             params['cursor'] = cursor
-        data = call(http, base_url, api_key, 'GET', '/workflows', params=params, verify=verify)
+        data = call(http, base_url, api_key, 'GET', '/workflows', params=params, verify_tls=verify_tls)
         items = data.get('data', []) if isinstance(data, dict) else (data or [])
         for workflow in items:
             if not isinstance(workflow, dict):
@@ -322,7 +322,9 @@ def find_workflow_id_by_path(
             # The list endpoint normally embeds nodes; fall back to a detail fetch if not.
             if 'nodes' not in workflow and workflow.get('id'):
                 try:
-                    workflow = call(http, base_url, api_key, 'GET', f'/workflows/{workflow["id"]}', verify=verify)
+                    workflow = call(
+                        http, base_url, api_key, 'GET', f'/workflows/{workflow["id"]}', verify_tls=verify_tls
+                    )
                 except ValueError:
                     continue
             if target in extract_webhook_paths(workflow):
@@ -365,7 +367,7 @@ def wait_for_execution(
     started_after: Optional[str] = None,
     timeout: float = 120,
     poll_interval: float = 2.0,
-    verify: bool = True,
+    verify_tls: bool = True,
 ) -> Dict[str, Any]:
     """Poll executions for ``workflow_id`` until a matching run finishes.
 
@@ -390,7 +392,7 @@ def wait_for_execution(
             'GET',
             '/executions',
             params={'workflowId': workflow_id, 'limit': 50},
-            verify=verify,
+            verify_tls=verify_tls,
         )
         items = data.get('data', []) if isinstance(data, dict) else (data or [])
         for summary in items:
@@ -408,7 +410,13 @@ def wait_for_execution(
                 continue  # still running — recheck next round
 
             full = call(
-                http, base_url, api_key, 'GET', f'/executions/{eid}', params={'includeData': 'true'}, verify=verify
+                http,
+                base_url,
+                api_key,
+                'GET',
+                f'/executions/{eid}',
+                params={'includeData': 'true'},
+                verify_tls=verify_tls,
             )
             checked.add(eid)
             if correlation_id and correlation_id not in json.dumps(full.get('data') or {}, default=str):
@@ -440,7 +448,7 @@ def wait_for_execution(
 
 
 def preflight(
-    http: requests.Session, base_url: str, *, verify: bool = True, timeout: float = PREFLIGHT_TIMEOUT
+    http: requests.Session, base_url: str, *, verify_tls: bool = True, timeout: float = PREFLIGHT_TIMEOUT
 ) -> None:
     """Probe the n8n instance; raise a deploy-aware ``ValueError`` if unreachable.
 
@@ -448,7 +456,7 @@ def preflight(
     (where ``localhost`` is the container, not the host) into a concrete fix.
     """
     try:
-        http.get(f'{base_url}/healthz', timeout=timeout, verify=verify)
+        http.get(f'{base_url}/healthz', timeout=timeout, verify=verify_tls)
         return
     except requests.RequestException as exc:
         raise ValueError(_unreachable_message(base_url, exc)) from exc
