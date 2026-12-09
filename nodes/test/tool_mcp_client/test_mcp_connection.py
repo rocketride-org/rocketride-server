@@ -209,18 +209,27 @@ def test_a_connection_with_its_own_ca_trusts_it_and_the_operators_only(monkeypat
     assert asked == [('', 'system', True)]
 
 
-def test_the_settings_mode_never_asks_for_a_connections_trust(monkeypatch):
+def test_the_settings_mode_trusts_the_store_and_no_connections_ca(monkeypatch):
+    """The settings mode asks the trust helper with no CA, which is the plain store: no pinned transport."""
     from ai.common.utils import outbound
 
+    real = outbound.connection_httpx_kwargs
+    asked = []
     monkeypatch.setattr(
-        outbound, 'connection_httpx_kwargs', lambda *a, **k: (_ for _ in ()).throw(AssertionError('not asked'))
+        outbound,
+        'connection_httpx_kwargs',
+        lambda ca='', **kw: asked.append(ca) or real(ca, **kw),
     )
     _glb, http = _started(
         monkeypatch,
         {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'bearer': 'own-token'},
         _server(refusal=AssertionError('no connection may be asked for')),
     )
+    assert asked == ['']
     assert 'transport' not in http.kwargs
+    assert http.kwargs['trust_env'] is False
+    # The keywords the settings mode was given before (the system store with the operator's CA and proxy)
+    assert set(outbound.httpx_kwargs(system_store=True)) <= set(http.kwargs)
 
 
 def test_the_legacy_transport_takes_the_connection_too(monkeypatch):
