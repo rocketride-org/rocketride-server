@@ -22,24 +22,36 @@
 	//
 	// Optional:
 	//		Local property definitions. Two selectors: the result mode carries its own
-	//		timeout per branch, the webhook auth carries the credential each kind sends
-	//		(secrets the account variables supply).
+	//		timeout per branch, the webhook auth carries the credential each kind sends.
+	//		Signing in with an n8n connection (authMode), the URL, API key and webhook
+	//		credential are the connection's (the tool_n8n_connection.* fields).
+	//		authMode is a root setting, as a credentials block's "when" names root
+	//		settings only.
 	//
 	"propertyDefinitions": {
+		"tool_n8n.authMode": {
+			"type": "string",
+			"title": "Sign in with",
+			"description": "Where the n8n URL, API key and webhook credential come from: the settings below, or an n8n connection (Settings > Agent Connections). On a connection the node's own API key and webhook credential must be left empty, and its Base URL is not used.",
+			"default": "settings",
+			"enum": [
+				["settings", "The URL and credentials in these settings"],
+				["connection", "An n8n connection (Settings > Agent Connections)"]
+			]
+		},
 		"tool_n8n.baseUrl": {
 			"type": "string",
 			"title": "n8n Base URL",
 			"default": "http://localhost:5678",
 			"minLength": 1,
-			"description": "Base URL of your n8n instance, e.g. http://localhost:5678 or https://n8n.example.com. With an API key or a webhook credential set, http:// is accepted only for an n8n on this machine; any other address needs https://. If RocketRide runs in Docker, 'localhost' points at the container: reach n8n at https://host.docker.internal:5678 or by its container name over https://."
+			"description": "Base URL of your n8n instance, e.g. http://localhost:5678 or https://n8n.example.com. With an API key or a webhook credential set, http:// is accepted only for an n8n on this machine; any other address needs https://. If RocketRide runs in Docker, 'localhost' points at the container: reach n8n at https://host.docker.internal:5678 or by its container name over https://. Not used when signing in with an n8n connection: the connection's URL is."
 		},
 		"tool_n8n.apiKey": {
 			"type": "string",
 			"title": "API Key (X-N8N-API-KEY)",
 			"optional": true,
-			"description": "n8n public API key. Needed only to list/inspect workflows and poll executions (async result mode), not for triggering webhooks.",
-			"secret": true,
-			"env": "ROCKETRIDE_N8N_KEY"
+			"description": "n8n public API key. Needed only to list/inspect workflows and poll executions (async result mode), not for triggering webhooks. Leave it empty when signing in with an n8n connection.",
+			"secret": true
 		},
 		"tool_n8n.workflow": {
 			"param": true,
@@ -89,32 +101,65 @@
 		"tool_n8n.webhookHeaderValue": {
 			"type": "string",
 			"title": "Header value",
-			"description": "Header value (when Webhook auth = Header auth).",
+			"description": "Header value (when Webhook auth = Header auth). Required when signing in with these settings; leave it empty when signing in with an n8n connection.",
 			"secret": true,
-			"env": "ROCKETRIDE_N8N_WEBHOOK_HEADER_VALUE",
-			"required": true
+			"optional": true
 		},
 		"tool_n8n.webhookUser": {
 			"type": "string",
 			"title": "Username",
-			"required": true,
-			"description": "Username (when Webhook auth = Basic auth)."
+			"optional": true,
+			"description": "Username (when Webhook auth = Basic auth). Required when signing in with these settings; leave it empty when signing in with an n8n connection."
 		},
 		"tool_n8n.webhookPassword": {
 			"type": "string",
 			"title": "Password",
-			"description": "Password (when Webhook auth = Basic auth).",
+			"description": "Password (when Webhook auth = Basic auth). Leave it empty when signing in with an n8n connection.",
 			"secret": true,
-			"env": "ROCKETRIDE_N8N_WEBHOOK_PASSWORD",
 			"optional": true
 		},
 		"tool_n8n.webhookToken": {
 			"type": "string",
 			"title": "Token",
-			"description": "Token sent as 'Authorization: Bearer <token>' (when Webhook auth = Bearer token or JWT).",
+			"description": "Token sent as 'Authorization: Bearer <token>' (when Webhook auth = Bearer token or JWT). Required when signing in with these settings; leave it empty when signing in with an n8n connection.",
 			"secret": true,
-			"env": "ROCKETRIDE_N8N_WEBHOOK_TOKEN",
+			"optional": true
+		},
+		"tool_n8n_connection.url": {
+			"type": "string",
+			"title": "n8n URL",
+			"description": "Base URL of your n8n instance, e.g. https://n8n.example.com. The node sends this connection's API key and webhook credential only to this address; with either set, http:// is accepted only for an n8n on the machine RocketRide runs on.",
+			"format": "url",
 			"required": true
+		},
+		"tool_n8n_connection.apikey": {
+			"type": "string",
+			"title": "API Key (X-N8N-API-KEY)",
+			"description": "n8n public API key. Needed only to list/inspect workflows and poll executions (async result mode), not for triggering webhooks.",
+			"secret": true
+		},
+		"tool_n8n_connection.webhookUser": {
+			"type": "string",
+			"title": "Webhook username",
+			"description": "Username a node with Webhook auth = Basic auth sends to the workflow's Webhook node."
+		},
+		"tool_n8n_connection.webhookPassword": {
+			"type": "string",
+			"title": "Webhook password",
+			"description": "Password a node with Webhook auth = Basic auth sends to the workflow's Webhook node.",
+			"secret": true
+		},
+		"tool_n8n_connection.webhookHeaderValue": {
+			"type": "string",
+			"title": "Webhook header value",
+			"description": "Header value a node with Webhook auth = Header auth sends, under the header name the node sets.",
+			"secret": true
+		},
+		"tool_n8n_connection.webhookToken": {
+			"type": "string",
+			"title": "Webhook token",
+			"description": "Token a node with Webhook auth = Bearer token or JWT sends as 'Authorization: Bearer <token>'.",
+			"secret": true
 		},
 		"tool_n8n.verifyTls": {
 			"type": "boolean",
@@ -141,6 +186,7 @@
 	},
 	"properties": [
 		"type",
+		"tool_n8n.authMode",
 		"tool_n8n.baseUrl",
 		"tool_n8n.apiKey",
 		"tool_n8n.workflow",
@@ -207,5 +253,24 @@
 				}
 			}
 		]
+	},
+	//
+	// Optional:
+	//		The connection mode (authMode "connection"): an n8n connection the
+	//		server holds, its URL, API key and webhook credential. The node fetches
+	//		it when it starts, with self.server.credentials('n8n'), and sends the
+	//		key and the webhook credential only to the connection's URL; the
+	//		webhook auth mode, its header name and TLS verification stay the
+	//		node's. The node's own API key and webhook credential are read there
+	//		only to refuse one set beside the connection. Every other mode, and a
+	//		stored pipeline with no authMode, asks for no connection and runs as
+	//		before.
+	//
+	"credentials": {
+		"type": "n8n",
+		"label": "n8n",
+		"description": "A self-hosted or cloud n8n instance: its base URL, with an optional public API key (for listing workflows and polling executions) and the credential the workflows' Webhook nodes check (basic user and password, header value, or bearer/JWT token). The node sends the key and the webhook credential only to that URL.",
+		"properties": ["tool_n8n_connection.url", "tool_n8n_connection.apikey", "tool_n8n_connection.webhookUser", "tool_n8n_connection.webhookPassword", "tool_n8n_connection.webhookHeaderValue", "tool_n8n_connection.webhookToken"],
+		"when": { "authMode": ["connection"] }
 	}
 }
