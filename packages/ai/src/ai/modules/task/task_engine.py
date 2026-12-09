@@ -176,6 +176,10 @@ CONST_TRACE_PAYLOAD_CAP = 1_000_000
 # still ships (just under) the full megabyte, clipped rather than shrunk.
 CONST_TRACE_PREVIEW_BYTES = CONST_TRACE_PAYLOAD_CAP - 1_024
 
+# What a holder of a shared engine reads of the engine's end (TaskEngine.holder_exit_text): the engine's own exit
+# text names whatever it did last, which may be another holder's work, so it goes to the ops stream only
+SHARED_EXIT_TEXT = 'The shared engine stopped'
+
 
 def cap_trace_payload(trace: Any) -> Any:
     """Clamp one trace payload to ``CONST_TRACE_PAYLOAD_CAP`` serialized bytes.
@@ -3984,18 +3988,25 @@ class TaskEngine(DAPBase):
         # is NOT a new run: the chapter continues and only a restart marker
         # is recorded; a real termination completes the chapter with its
         # outcome. Best-effort — never blocks or breaks teardown.
+        # A ttl-window expiry is SUCCESS: the run stayed up exactly as
+        # configured, then shut down. Only a real stop (or abnormal exit)
+        # reads as cancelled; a crash, or a start that failed, is an error.
+        if (self._crash or start_failed) and stop_reason is None:
+            outcome = 'error'
+        elif self._status.state == TASK_STATE.CANCELLED.value:
+            outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
+        elif self._status.exitCode == 0:
+            outcome = 'ok'
+        else:
+            outcome = 'error'
+        # A shared engine's real exit text is platform signal: the ops stream has it, once, and its holders read
+        # the fixed text (holder_exit_text), since what it did last may have been another holder's work
+        if self.shared:
+            await self._emit_ops(
+                'apaevt_engine_end',
+                {'outcome': outcome, 'exitMessage': self._status.exitMessage or '', 'reason': stop_reason},
+            )
         if self._run_logs:
-            # A ttl-window expiry is SUCCESS: the run stayed up exactly as
-            # configured, then shut down. Only a real stop (or abnormal exit)
-            # reads as cancelled; a crash, or a start that failed, is an error.
-            if (self._crash or start_failed) and stop_reason is None:
-                outcome = 'error'
-            elif self._status.state == TASK_STATE.CANCELLED.value:
-                outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
-            elif self._status.exitCode == 0:
-                outcome = 'ok'
-            else:
-                outcome = 'error'
             # Every holding control's continuum completes with the engine's
             # outcome, once: controls of one continuum share one writer
             ended: set = set()
@@ -4004,7 +4015,7 @@ class TaskEngine(DAPBase):
                     continue
                 ended.add(id(writer))
                 try:
-                    await writer.end_run(outcome, self._status.exitMessage or '', reason=stop_reason)
+                    await writer.end_run(outcome, self.holder_exit_text(), reason=stop_reason)
                 except Exception as e:
                     self.debug_message(f'Run-log close failed for {key}: {e}')
             self._run_logs.clear()
@@ -4756,6 +4767,24 @@ class TaskEngine(DAPBase):
         warning(text)
         await self._emit_ops('frame_refused', {'level': 'warning', 'frame': frame, 'count': count, 'message': text})
 
+    def holder_exit_text(self, default: str = '') -> str:
+        """
+        The engine's exit text as a holder reads it: its run log's end, and a waiting request's error.
+
+        A private engine's text is its owner's own. A shared engine's names whatever it did last, which may be
+        another holder's work, so its holders read :data:`SHARED_EXIT_TEXT`; the real text goes to the ops stream
+        only, at the engine's end. A live status update is scrubbed the same way (``TaskControl.project_status``).
+
+        Args:
+            default: The text when the engine left none (private engines only).
+
+        Returns:
+            The text.
+        """
+        if self.shared:
+            return SHARED_EXIT_TEXT
+        return self._status.exitMessage or default
+
     def _project_status(self, key: str, body: Dict[str, Any]) -> Dict[str, Any]:
         """
         The status body the control ``key`` may see (its own counts on a shared engine, the availability always).
@@ -5313,7 +5342,7 @@ class TaskEngine(DAPBase):
 
             # If we were cancelled, throw an error
             if current_state == TASK_STATE.CANCELLED.value:
-                raise TaskError(TaskError.STOPPED, self._status.exitMessage or 'Task was stopped')
+                raise TaskError(TaskError.STOPPED, self.holder_exit_text('Task was stopped'))
 
             # Calculate timeouts
             time_since_last_event = time.time() - self._last_event_time
