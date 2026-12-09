@@ -735,6 +735,38 @@ class TestPreinstallHooks:
         with open(path, encoding='utf-8') as f:
             assert set(f.read().split()) == {'torch', 'torchvision', 'torchaudio'}
 
+    def test_an_install_shows_no_credential_in_progress_the_job_log_or_the_error(self, plan, monkeypatch):
+        """The installer's own lines carry an index URL: the client's progress, error() and the raise each show it redacted."""
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        plan.pending[:] = ['numpy']
+        progress, logged = [], []
+        monkeypatch.setattr(depends, 'updateProgress', progress.append)
+        monkeypatch.setattr(depends, 'error', logged.append)
+
+        class FailingInstall:
+            returncode = 1
+            stdout = iter(
+                [
+                    'Downloading from https://ci:PASSSENTINEL@private.example.com/simple/numpy/?token=TOKSENTINEL\n',
+                    'error: the index refused the request\n',
+                ]
+            )
+
+            def __init__(self, args, **kwargs):
+                pass
+
+            def wait(self):
+                return 1
+
+        monkeypatch.setattr(depends.subprocess, 'Popen', FailingInstall)
+
+        with pytest.raises(RuntimeError) as failed:
+            depends._install_requirements(str(plan.req), str(plan.constraints))
+
+        shown = progress + logged + [str(failed.value)]
+        assert any('private.example.com' in text for text in progress)
+        assert not any('SENTINEL' in text for text in shown), shown
+
     def test_no_hooks_means_no_extra_excludes(self, plan, monkeypatch):
         monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
         plan.pending[:] = ['numpy']
@@ -785,9 +817,9 @@ def _lock(exe_dir, requirements, overrides=(), python=None, body='pyjwt==2.13.0\
         *[f'# override: {line}' for line in overrides],
         *[f'# bootstrap: {pin}' for pin in (depends._bootstrap_pins() if bootstrap is None else bootstrap)],
     ]
-    return _write(
-        exe_dir / 'lib' / 'constraints.lock', '\n'.join(header) + '\n--index-url https://pypi.org/simple\n' + body
-    )
+    body_text = '--index-url https://pypi.org/simple\n' + body
+    header.append(f'# body-sha256: {depends._lock_body_digest(body_text.splitlines())}')
+    return _write(exe_dir / 'lib' / 'constraints.lock', '\n'.join(header) + '\n' + body_text)
 
 
 @pytest.fixture
@@ -904,6 +936,13 @@ class TestNormalizeLine:
         line = '--extra-index-url https://user:t0ken@private.example.com/simple'
         assert depends._redact_line(line) == '--extra-index-url https://***@private.example.com/simple'
         assert depends._redact_line('pyjwt>=2') == 'pyjwt>=2'
+
+    def test_a_secret_in_a_query_string_is_redacted_and_other_parameters_kept(self):
+        line = 'GET https://idx.example.com/simple/x/?page=2&api_key=K3Y&token=T0K&sig=S1G#frag'
+        assert (
+            depends._redact_line(line)
+            == 'GET https://idx.example.com/simple/x/?page=2&api_key=***&token=***&sig=***#frag'
+        )
 
 
 @pytest.mark.usefixtures('site')
@@ -1087,6 +1126,37 @@ class TestCheckAndRefreshLock:
         out = capsys.readouterr().out
         assert 'requirement line not in the lock: -r https://***@example.com/more.txt' in out and 't0ken' not in out
 
+    def test_a_lock_cut_short_is_no_lock_and_the_install_says_so(self, exe_dir, monkeypatch, capsys, warnings_said):
+        """A partial write keeps the whole header: without the body's digest every line would read as covered."""
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        lock = _lock(exe_dir, ['pyjwt'], body='mcp==1.26.0\npyjwt==2.13.0\n')
+        assert depends._read_lock(str(lock)) is not None
+        text = lock.read_text(encoding='utf-8')
+        lock.write_text(text[: text.index('pyjwt==2.13.0')], encoding='utf-8')
+        compiled = []
+        monkeypatch.setattr(
+            depends, '_compile_constraints', lambda path, *a: (compiled.append(path), open(path, 'w').close())
+        )
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+
+        assert depends._read_lock(str(lock)) is None
+        assert depends.check_lock(str(lock)) == 1
+        assert 'does not match its header' in capsys.readouterr().out
+        depends.ensure_constraints()
+        assert len(compiled) == 1 and len(warnings_said) == 1
+        assert 'resolving the whole requirement set' in warnings_said[0]
+
+    def test_a_lock_edited_below_its_header_is_no_lock(self, exe_dir, no_index):
+        lock = _lock(exe_dir, ['pyjwt'], body='pyjwt==2.13.0\n')
+        lock.write_text(lock.read_text(encoding='utf-8').replace('pyjwt==2.13.0', 'pyjwt==2.14.0'), encoding='utf-8')
+
+        assert depends._read_lock(str(lock)) is None
+
+    def test_the_committed_lock_matches_its_own_digest(self):
+        """The lock this change ships reads as a lock: its header's digest is its body's."""
+        shipped = os.path.join(os.path.dirname(depends.__file__), 'constraints.lock')
+        assert depends._read_lock(shipped) is not None
+
     def test_a_lock_that_is_not_utf8_is_no_lock(self, exe_dir, no_index, capsys):
         _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
         lock = exe_dir / 'lib' / 'constraints.lock'
@@ -1213,6 +1283,111 @@ class TestConvergeInstalled:
         assert args[1:4] == ['pip', 'install', 'easyocr'] and 'opencv-python-headless' not in args
         excludes = open(os.path.join(str(exe_dir), args[args.index('--excludes') + 1]), encoding='utf-8').read()
         assert 'opencv-python-headless' in excludes.split() and 'uv' in excludes.split()
+
+    @staticmethod
+    def _beautifulsoup(site):
+        """beautifulsoup4 as its wheel installs it: no top_level.txt, imported as bs4, named only by its RECORD."""
+        info = site / 'beautifulsoup4-4.12.3.dist-info'
+        info.mkdir()
+        (info / 'RECORD').write_text(
+            'bs4/__init__.py,sha256=x,1\nbs4/element.py,sha256=y,2\nbeautifulsoup4-4.12.3.dist-info/RECORD,,\n',
+            encoding='utf-8',
+        )
+
+    def test_a_loaded_package_named_only_by_its_record_is_held(
+        self, exe_dir, site, uv_runs, monkeypatch, warnings_said
+    ):
+        """beautifulsoup4 imports as bs4 and ships no top_level.txt: its RECORD is what names the module."""
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], body='beautifulsoup4==4.13.4\nmcp==1.26.0\npyjwt==2.13.0\n')
+        self._beautifulsoup(site)
+        _installed(site, 'mcp', '1.20.0', top_level='mcp_test_absent')
+        monkeypatch.setitem(sys.modules, 'bs4', SimpleNamespace())
+        uv_runs.reply.output = ''
+
+        assert depends._import_names(str(site / 'beautifulsoup4-4.12.3.dist-info'), 'beautifulsoup4') == ['bs4']
+        depends.ensure_constraints()
+
+        (args,) = uv_runs
+        assert args[1:4] == ['pip', 'install', 'mcp'] and 'beautifulsoup4' not in args
+        assert 'beautifulsoup4 4.12.3' in warnings_said[0]
+        # Held as a target at its installed version, so the resolve checks its requirements too
+        assert 'beautifulsoup4==4.12.3' in args
+
+    def test_a_package_held_at_two_starts_in_a_row_is_said_to_never_move_there(
+        self, exe_dir, site, uv_runs, monkeypatch, warnings_said
+    ):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], body='beautifulsoup4==4.13.4\npyjwt==2.13.0\n')
+        self._beautifulsoup(site)
+        monkeypatch.setitem(sys.modules, 'bs4', SimpleNamespace())
+
+        depends.ensure_constraints()
+        monkeypatch.setattr(depends, '_converged', False)  # the next start of the same kind of process
+        depends.ensure_constraints()
+
+        assert len(warnings_said) == 2
+        assert 'Held at the previous start' not in warnings_said[0]
+        assert (
+            'Held at the previous start as well: beautifulsoup4' in warnings_said[1]
+            and 'never moves them' in warnings_said[1]
+        )
+
+    @pytest.mark.parametrize('outer', [False, True], ids=['no-heartbeat-yet', 'inside-an-install'])
+    def test_the_move_keeps_the_heartbeat_running_and_never_stops_an_outer_one(
+        self, exe_dir, site, uv_runs, monkeypatch, outer
+    ):
+        """A move can download for minutes before the install's own heartbeat starts: it runs one of its own meanwhile."""
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], body='mcp==1.26.0\npyjwt==2.13.0\n')
+        _installed(site, 'mcp', '1.20.0', top_level='mcp_test_absent')
+        uv_runs.reply.output = ''
+        events = []
+        monkeypatch.setattr(depends, '_start_heartbeat', lambda: events.append('start'))
+        monkeypatch.setattr(depends, '_stop_heartbeat', lambda: events.append('stop'))
+        monkeypatch.setattr(depends, '_heartbeat_thread', object() if outer else None)
+        real_run = depends.subprocess.run
+        monkeypatch.setattr(depends.subprocess, 'run', lambda *a, **k: (events.append('uv'), real_run(*a, **k))[1])
+
+        depends.ensure_constraints()
+
+        assert events == (['uv'] if outer else ['start', 'uv', 'stop'])
+
+    def test_the_exclude_hooks_apply_to_a_move(self, exe_dir, site, uv_runs):
+        """The model server's hook forbids torch: a move neither targets it nor lets a target pull it in."""
+        _write(
+            exe_dir / 'ai' / 'common' / 'torch' / '_depends_hooks.py', "def excludes(packages):\n    return ['torch']\n"
+        )
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], body='mcp==1.26.0\npyjwt==2.13.0\ntorch==2.9.1\n')
+        _installed(site, 'mcp', '1.20.0', top_level='mcp_test_absent')
+        _installed(site, 'torch', '2.8.0', top_level='torch_test_absent')
+        uv_runs.reply.output = ''
+
+        depends.ensure_constraints()
+
+        (args,) = uv_runs
+        assert args[1:4] == ['pip', 'install', 'mcp'] and 'torch' not in args
+        combined = [
+            args[i + 1]
+            for i, a in enumerate(args)
+            if a == '--excludes' and args[i + 1].endswith('excludes-combined.txt')
+        ]
+        assert combined and 'torch' in open(os.path.join(str(exe_dir), combined[0]), encoding='utf-8').read().split()
+
+    def test_a_hook_that_refuses_skips_the_move_and_says_why(self, exe_dir, site, uv_runs, warnings_said):
+        _write(
+            exe_dir / 'ai' / 'common' / 'torch' / '_depends_hooks.py',
+            "def excludes(packages):\n    raise ValueError('no valid set in this mode')\n",
+        )
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], body='mcp==1.26.0\npyjwt==2.13.0\n')
+        _installed(site, 'mcp', '1.20.0', top_level='mcp_test_absent')
+
+        depends.ensure_constraints()
+
+        assert uv_runs == []
+        assert 'an exclude hook refused' in warnings_said[0] and 'no valid set in this mode' in warnings_said[0]
 
     def test_an_unreachable_index_starts_on_what_is_installed_and_says_which(
         self, exe_dir, site, uv_runs, warnings_said

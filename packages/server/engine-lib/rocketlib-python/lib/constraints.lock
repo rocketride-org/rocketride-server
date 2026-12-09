@@ -198,6 +198,7 @@
 # bootstrap: setuptools==82.0.1
 # bootstrap: uv==0.11.25
 # bootstrap: wheel==0.47.0
+# body-sha256: c49eb754f5bb29e6400d3367ffb301bfceb6f0ade63fed3431537d2e9f13dd27
 --index-url https://pypi.org/simple
 --extra-index-url https://download.pytorch.org/whl/cu128
 

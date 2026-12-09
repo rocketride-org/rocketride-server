@@ -471,7 +471,8 @@ def _ensure_pip():
             # Check if pip is available anyway (might have succeeded before error)
             if _pip_available():
                 return
-            raise RuntimeError(f'Failed to bootstrap pip: {result.stderr}')
+            debug(f'Bootstrapping pip failed, output: {result.stderr}')
+            raise RuntimeError(f'Failed to bootstrap pip: {_resolver_tail(result.stderr)}')
     except Exception:
         # Check if pip got installed despite exception
         if _pip_available():
@@ -513,7 +514,8 @@ def _ensure_wheel():
     )
 
     if result.returncode != 0:
-        error(f'Failed to install wheel: {result.stderr}')
+        debug(f'Installing wheel failed, output: {result.stderr}')
+        error(f'Failed to install wheel: {_resolver_tail(result.stderr)}')
         raise RuntimeError('Failed to install wheel')
 
     debug('wheel installed successfully')
@@ -550,7 +552,8 @@ def _ensure_setuptools():
     )
 
     if result.returncode != 0:
-        error(f'Failed to install setuptools: {result.stderr}')
+        debug(f'Installing setuptools failed, output: {result.stderr}')
+        error(f'Failed to install setuptools: {_resolver_tail(result.stderr)}')
         raise RuntimeError('Failed to install setuptools')
 
     # Verify installation
@@ -573,7 +576,8 @@ def _ensure_uv():
     )
 
     if result.returncode != 0:
-        error(f'Failed to install uv: {result.stderr}')
+        debug(f'Installing uv failed, output: {result.stderr}')
+        error(f'Failed to install uv: {_resolver_tail(result.stderr)}')
         raise RuntimeError('Failed to install uv')
 
     # Verify installation. pip can report success WITHOUT producing the
@@ -796,6 +800,24 @@ _LOCK_UV = '# uv: '
 _LOCK_REQUIREMENT = '# requirement: '
 _LOCK_OVERRIDE = '# override: '
 _LOCK_BOOTSTRAP = '# bootstrap: '
+#: The header's last line: the digest of every line after it, so a lock cut short or edited below its header is no lock
+_LOCK_BODY = '# body-sha256: '
+
+
+def _lock_body_digest(body_lines: list[str]) -> str:
+    """
+    The digest a lock's header records for its body: sha256 of the body's lines joined by ``\\n``.
+
+    Line by line, so the same lock checked out with Windows line endings has the same digest.
+
+    Args:
+        body_lines: Every line after the header's ``# body-sha256:`` line.
+
+    Returns:
+        The hex digest.
+    """
+    return hashlib.sha256('\n'.join(line.rstrip('\r') for line in body_lines).encode('utf-8')).hexdigest()
+
 
 #: A requirement's project name at the start of its line
 _PROJECT_NAME = re.compile(r'^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(.*)$')
@@ -841,20 +863,29 @@ def _normalize_line(line: str) -> Optional[str]:
 #: The user and password a URL carries before its host: ``scheme://user:password@``
 _URL_USERINFO = re.compile(r'([A-Za-z][A-Za-z0-9+.-]*://)[^/\s@]+@')
 
+#: A query parameter whose name says it carries a secret (``?token=``, ``&api_key=``, ``&sig=``...), up to its value
+_URL_SECRET_PARAM = re.compile(
+    r'([?&][^=&\s#]*(?:token|key|secret|passw|pwd|auth|sig|credential)[^=&\s#]*=)[^&\s#]+', re.I
+)
+
 
 def _redact_line(line: str) -> str:
     """
-    A requirements line as a message may show it: the user and password of any URL in it replaced by ``***``.
+    A line as a message may show it: the credentials of any URL in it replaced by ``***``.
 
-    Only for messages; the line itself is what resolves and what keys a cache.
+    Both the user and password before the host and the value of any query
+    parameter whose name says it carries a secret (``token``, ``key``,
+    ``secret``, ``password``, ``auth``, ``sig``...). Only for messages; the
+    line itself is what resolves and what keys a cache.
 
     Args:
-        line: A normalized requirements line (``--extra-index-url https://user:token@host/simple``).
+        line: A requirements line or a line of installer output
+            (``--extra-index-url https://user:token@host/simple?token=...``).
 
     Returns:
         The line with every URL's credentials removed.
     """
-    return _URL_USERINFO.sub(r'\1***@', line)
+    return _URL_SECRET_PARAM.sub(r'\1***', _URL_USERINFO.sub(r'\1***@', line))
 
 
 def _redact_lines(lines) -> str:
@@ -979,13 +1010,19 @@ def _read_lock(path: str) -> Optional[ConstraintsLock]:
     lines = text.splitlines()
     if not lines or lines[0].strip() != f'{_LOCK_MAGIC}{_LOCK_FORMAT}':
         return None
+    # The body is every line after the header's digest line, and must match it: a lock cut short
+    # (a partial write or copy) would otherwise read as covering every line with only part of its pins
+    marks = [i for i, line in enumerate(lines) if line.startswith(_LOCK_BODY)]
+    if len(marks) != 1:
+        return None
+    end = marks[0]
+    if lines[end][len(_LOCK_BODY) :].strip() != _lock_body_digest(lines[end + 1 :]):
+        return None
     python = uv = ''
     requirements: set[str] = set()
     overrides: set[str] = set()
     bootstrap: set[str] = set()
-    for line in lines[1:]:
-        if not line.startswith('#'):
-            break
+    for line in lines[1:end]:
         if line.startswith(_LOCK_PYTHON):
             python = line[len(_LOCK_PYTHON) :].strip()
         elif line.startswith(_LOCK_UV):
@@ -1156,8 +1193,10 @@ def _compile_constraints(constraints_path: str, combined_path: str, overrides_pa
     )
 
     if result.returncode != 0:
-        error(f'Failed to compile constraints: {result.stderr}')
-        raise RuntimeError(f'Failed to compile constraints: {_resolver_tail(result.stderr)}')
+        tail = _resolver_tail(result.stderr)
+        debug(f'Compiling constraints failed, resolver output: {result.stderr}')
+        error(f'Failed to compile constraints: {tail}')
+        raise RuntimeError(f'Failed to compile constraints: {tail}')
 
     debug(f'Constraints compiled: {constraints_path}')
 
@@ -1449,7 +1488,24 @@ def _lock_pins(lock: ConstraintsLock) -> dict[str, set[str]]:
 
 
 def _import_names(dist_info: str, name: str) -> list[str]:
-    """The top-level modules a distribution installs: its ``top_level.txt``, else its name as a module."""
+    """
+    The top-level modules a distribution installs.
+
+    Its ``top_level.txt`` when it has one; else the first path segment of every
+    module or package its RECORD lists (``bs4/__init__.py`` names ``bs4``; a
+    namespace package's ``google/protobuf/...`` names ``google``, which only
+    errs toward holding it); else its name as a module. Many wheels ship no
+    ``top_level.txt`` and import under another name (beautifulsoup4 as bs4,
+    dnspython as dns, rpds-py as rpds), and a loaded one named wrong would be
+    moved under the process using it.
+
+    Args:
+        dist_info: The distribution's ``*.dist-info`` folder.
+        name: Its PEP 503 name.
+
+    Returns:
+        The top-level module names.
+    """
     try:
         with open(os.path.join(dist_info, 'top_level.txt'), 'r', encoding='utf-8') as f:
             names = [line.strip() for line in f if line.strip()]
@@ -1457,7 +1513,25 @@ def _import_names(dist_info: str, name: str) -> list[str]:
             return names
     except OSError:
         pass
-    return [name.replace('-', '_')]
+    found: list[str] = []
+    try:
+        with open(os.path.join(dist_info, 'RECORD'), 'r', encoding='utf-8') as f:
+            for row in f:
+                path = row.split(',', 1)[0].strip().strip('"')
+                first, sep, _ = path.partition('/')
+                if not first or first.startswith('..') or first.endswith(('.dist-info', '.data')):
+                    continue
+                if sep:
+                    top = first
+                elif first.endswith(('.py', '.pyd', '.so')):
+                    top = first.split('.', 1)[0]
+                else:
+                    continue
+                if top != '__pycache__' and top not in found:
+                    found.append(top)
+    except OSError:
+        pass
+    return found or [name.replace('-', '_')]
 
 
 #: A lock body line's project name, before its extras and ``==``
@@ -1496,6 +1570,49 @@ def _converge_constraints(lock: ConstraintsLock, constraints_path: str, protecte
     path = os.path.join(engine_cache_dir(create=True), 'constraints-converge.txt')
     _write_if_changed(path, '\n'.join(kept) + '\n')
     return path
+
+
+#: The packages the last process's move left at their installed versions because it had imported them
+_HELD_FILENAME = 'held-at-move.txt'
+
+
+def _say_held(loaded: list[str], installed: dict) -> None:
+    """
+    Say which packages the move leaves as they are because this process imported them, and remember them.
+
+    A process that imports them before its first install every time (a test
+    runner, a script importing them before the engine) holds them at every
+    start, so they never move in it; when a package was held at the previous
+    start too, the warning says so, naming it.
+
+    Args:
+        loaded: PEP 503 names of the imported packages the lock pins otherwise.
+        installed: The installed distributions, name to (version, dist-info).
+    """
+    path = os.path.join(engine_cache_dir(create=True), _HELD_FILENAME)
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            before = set(f.read().split())
+    except OSError:
+        before = set()
+    try:
+        _write_if_changed(path, ''.join(f'{name}\n' for name in loaded))
+    except OSError as e:
+        debug(f'  Could not record the held packages ({e})')
+    if not loaded:
+        return
+    message = (
+        'Already loaded in this process, so left at their installed versions: '
+        + ', '.join(f'{name} {installed[name][0]}' for name in loaded)
+        + '. They move at the first start of a process that has not imported them before its first install.'
+    )
+    again = [name for name in loaded if name in before]
+    if again:
+        message += (
+            f' Held at the previous start as well: {", ".join(again)}. A process that imports them before its '
+            'first install every time (a test runner, or a script importing them ahead of the engine) never moves them.'
+        )
+    warning(message)
 
 
 def _converge_installed(lock: ConstraintsLock, constraints_path: str) -> None:
@@ -1548,11 +1665,7 @@ def _converge_installed(lock: ConstraintsLock, constraints_path: str) -> None:
     loaded = sorted(name for name in differing if name in protected)
     for name in loaded:
         del differing[name]
-    if loaded:
-        warning(
-            'Already loaded in this process, so left at their installed versions until the next start: '
-            + ', '.join(f'{name} {installed[name][0]}' for name in loaded)
-        )
+    _say_held(loaded, installed)
     # The engine's excludes (uv, onnxruntime off macOS, the opencv wheels but contrib) are never installed by a move
     excluded = set(_excludes_content().split())
     for name in sorted(set(differing) & excluded):
@@ -1562,17 +1675,32 @@ def _converge_installed(lock: ConstraintsLock, constraints_path: str) -> None:
     if not _uv_available():
         warning('uv is not available; installed packages stay at versions the constraints lock does not pin')
         return
+    # The exclude hooks the ordinary install passes (the model server's ban on torch among them) apply to a move too
+    try:
+        hook_excludes = _run_exclude_hooks(sorted(differing))
+    except Exception as e:  # noqa: BLE001 - a hook that refuses refuses the move; the process goes on as installed
+        warning(f'Installed packages stay at versions the constraints lock does not pin: an exclude hook refused ({e})')
+        return
+    for name in hook_excludes:
+        differing.pop(re.sub(r'[-_.]+', '-', name).lower(), None)
+    if not differing:
+        return
 
     names = sorted(differing)
     updateProgress(f'Bringing {len(names)} installed packages to the constraints lock...')
     debug('To the lock: ' + ', '.join(f'{name} {differing[name]}' for name in names))
     exe_dir = _get_executable_dir()
     constraints = _converge_constraints(lock, constraints_path, protected)
+    # Each imported distribution is also a target at its installed version, so the resolve checks its
+    # requirements: a target's dependency it has not imported yet cannot move out of its range
+    never = excluded | {re.sub(r'[-_.]+', '-', name).lower() for name in hook_excludes}
+    held_targets = [f'{name}=={version}' for name, version in sorted(protected.items()) if name not in never]
     args = [
         _uv_abs_path(),
         'pip',
         'install',
         *names,
+        *held_targets,
         '--python',
         sys.executable,
         '--index-strategy',
@@ -1583,18 +1711,28 @@ def _converge_installed(lock: ConstraintsLock, constraints_path: str) -> None:
         '--excludes',
         os.path.relpath(_write_excludes_file(), exe_dir),
     ]
+    args.extend(_write_excludes_args(hook_excludes, exe_dir))
     args.extend(_override_args(exe_dir))
     debug(f'Move to the lock: {args}')
-    result = subprocess.run(
-        args,
-        capture_output=True,
-        text=True,
-        check=False,
-        stdin=subprocess.PIPE,
-        encoding='utf-8',
-        errors='replace',
-        cwd=exe_dir,
-    )
+    # The move can download for minutes before any install runs: the heartbeat keeps the start's
+    # timeout alive meanwhile. One that is already running (an outer install's) is left to its owner.
+    own_heartbeat = _heartbeat_thread is None
+    if own_heartbeat:
+        _start_heartbeat()
+    try:
+        result = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            check=False,
+            stdin=subprocess.PIPE,
+            encoding='utf-8',
+            errors='replace',
+            cwd=exe_dir,
+        )
+    finally:
+        if own_heartbeat:
+            _stop_heartbeat()
     if result.returncode != 0:
         # The job log gets the sanitized tail; the raw output only the debug trace
         tail = _resolver_tail(result.stderr + result.stdout)
@@ -1813,7 +1951,9 @@ def refresh_lock(output_path: str) -> None:
         *[f'{_LOCK_OVERRIDE}{line}' for line in override_lines],
         *[f'{_LOCK_BOOTSTRAP}{pin}' for pin in _bootstrap_pins()],
     ]
-    _write_if_changed(output_path, '\n'.join(header) + '\n' + body)
+    body_lines = body.splitlines()
+    header.append(f'{_LOCK_BODY}{_lock_body_digest(body_lines)}')
+    _write_if_changed(output_path, '\n'.join(header) + '\n' + '\n'.join(body_lines) + '\n')
     print(f'Wrote {output_path}: {len(requirement_lines)} requirement lines, {len(override_lines)} override lines.')
 
 
@@ -1833,7 +1973,10 @@ def check_lock(lock_path: str) -> int:
     """
     lock = _read_lock(lock_path)
     if lock is None:
-        print(f'No constraints lock of format {_LOCK_FORMAT} at {lock_path}. Run ./builder server:refresh-lock.')
+        print(
+            f'No usable constraints lock of format {_LOCK_FORMAT} at {lock_path}: missing, not UTF-8, or its body '
+            'does not match its header (cut short or edited). Run ./builder server:refresh-lock.'
+        )
         return 1
     req_files, override_files = _lock_inputs()
     problems = []
@@ -2189,9 +2332,10 @@ def _install_dry_run(requirements_path: str, constraints_path: str) -> list[str]
 
     if result.returncode != 0:
         output = (result.stderr + result.stdout).strip()
-        debug(f'Dry-run failed (rc={result.returncode}): {output[:500]}')
-        error(f'Dependency resolution failed for {requirements_path}: {output}')
-        raise RuntimeError(f'Dependency resolution failed: {_resolver_tail(output)}')
+        tail = _resolver_tail(output)
+        debug(f'Dry-run failed (rc={result.returncode}), resolver output: {output}')
+        error(f'Dependency resolution failed for {requirements_path}: {tail}')
+        raise RuntimeError(f'Dependency resolution failed: {tail}')
 
     # Parse packages from output — lines starting with "+ "
     packages = []
@@ -2310,14 +2454,17 @@ def _install_requirements_inner(requirements_path: str, constraints_path: str):
     for line in proc.stdout:
         line = line.rstrip()
         output_lines.append(line)
-        updateProgress(line)
+        # A progress line reaches the client: an index URL in it shows no credential
+        updateProgress(_redact_line(line))
     proc.wait()
 
     if proc.returncode != 0:
         output_text = '\n'.join(output_lines)
-        error(f'Installation failed: {output_text}')
-        # The last lines of the output, made safe to show (the full text is in the log above)
-        raise RuntimeError(f'Failed to install {requirements_path}: {_resolver_tail(output_text)}')
+        # The last lines of the output, made safe to show; the full text only in the debug trace
+        tail = _resolver_tail(output_text)
+        debug(f'Installation failed, installer output: {output_text}')
+        error(f'Installation failed: {tail}')
+        raise RuntimeError(f'Failed to install {requirements_path}: {tail}')
 
     # Invalidate import caches so Python can find newly installed packages
     importlib.invalidate_caches()
