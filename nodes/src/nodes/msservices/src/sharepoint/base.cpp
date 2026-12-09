@@ -200,8 +200,14 @@ Error IFilterEndpoint::fetchConnection() noexcept {
                      "the SharePoint connection has no client id or no client "
                      "secret");
 
-    m_msConfig->m_clientId = _mv(clientId);
-    m_msConfig->m_clientSecret = _mv(clientSecret);
+    // Under the config's own lock: this config is shared by every client
+    // of this endpoint, and one of them may be signing in with these two
+    // Texts as they are written (MsConfig::m_credentialLock says why)
+    _block() {
+        std::lock_guard guard{m_msConfig->m_credentialLock};
+        m_msConfig->m_clientId = _mv(clientId);
+        m_msConfig->m_clientSecret = _mv(clientSecret);
+    }
     return {};
 }
 
@@ -236,24 +242,32 @@ Error IFilterEndpoint::validateConfig(bool syntaxOnly) noexcept {
 ///		end the endpoint operation
 //-------------------------------------------------------------------------
 Error IFilterEndpoint::endEndpoint() noexcept {
-    // WHAT THE CONNECTION SERVED GOES WHEN THE ENDPOINT DOES. The values
-    // belong to the caller this endpoint was serving, so they are dropped
-    // here rather than left on a config that other references may still
-    // hold, and the hook goes with them: it holds `this`, and an endpoint
-    // that has ended must not be asked to fetch anything again. The node's
-    // own settings are left alone - they are the pipeline's, not a
-    // connection's - and the token's expiry is pushed into the past so
-    // nothing can sign in with what is no longer there
+    // And call the parent FIRST: it waits for the calls already in flight,
+    // and one of them may be signing in with what the connection served. A
+    // clear before that wait would hand a running sign-in an empty client id
+    // and secret, and the parent's wait can time out with the endpoint still
+    // alive, so the clear has to be after it rather than before
+    auto ccode = Parent::endEndpoint();
+
+    // WHAT THE CONNECTION SERVED GOES WHEN THE ENDPOINT DOES, whatever the
+    // parent answered. The values belong to the caller this endpoint was
+    // serving, so they are dropped rather than left on a config that other
+    // references may still hold, and the hook goes with them: it holds
+    // `this`, and an endpoint that has ended must not be asked to fetch
+    // anything again. The node's own settings are left alone - they are the
+    // pipeline's, not a connection's - and the expiry is pushed into the
+    // past so nothing can sign in with what is no longer there.
+    //
+    // Under the config's lock, like every other write of these two
     if (m_msConfig->m_fromConnection) {
+        std::lock_guard guard{m_msConfig->m_credentialLock};
         m_msConfig->m_refresh = {};
         m_msConfig->m_clientId.clear();
         m_msConfig->m_clientSecret.clear();
         m_msConfig->m_expires_at = std::time(0);
     }
 
-    // And call the parent
-    if (auto ccode = Parent::endEndpoint()) return ccode;
-    return {};
+    return ccode;
 }
 
 //-------------------------------------------------------------------------

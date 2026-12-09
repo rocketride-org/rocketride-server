@@ -331,6 +331,23 @@ struct MsConfig {
 
     //-------------------------------------------------------------------------
     /// @details
+    ///		GUARDS THE APP REGISTRATION ABOVE, because one MsConfig is SHARED:
+    ///		createClient hands every client of an endpoint the same config, and
+    ///		each client has its own token lock, so that lock serialises nothing
+    ///		between them. In connection mode the endpoint's fetch WRITES the
+    ///		client id and secret while another client may be reading them to
+    ///		sign in, which is a data race on two Text members - a torn read at
+    ///		best, a freed buffer at worst.
+    ///
+    ///		So the fetch assigns under this lock and the sign-in copies out
+    ///		under it. The order is always fetch-then-sign-in, never the
+    ///		reverse: the refresh hook runs before the token lock is taken, so
+    ///		nothing holds this lock while waiting for that one
+    //-------------------------------------------------------------------------
+    std::mutex m_credentialLock;
+
+    //-------------------------------------------------------------------------
+    /// @details
     ///		FETCHES THE CONNECTION AGAIN, set by the endpoint in connection
     ///		mode and empty otherwise.
     ///
