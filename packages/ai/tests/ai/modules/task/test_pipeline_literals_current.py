@@ -82,7 +82,7 @@ MARKED = {
     'packages/ai/tests/ai/account/test_deployment_backend.py': 1,
     'packages/ai/tests/ai/modules/task/test_bundled_pipe_scopes.py': 1,
     'packages/ai/tests/ai/modules/task/commands/test_cmd_misc.py': 3,
-    'packages/ai/tests/ai/modules/task/test_component_checks.py': 1,
+    'packages/ai/tests/ai/modules/task/test_component_checks.py': 3,
     'packages/ai/tests/ai/modules/task/test_launch_line.py': 1,
     'packages/ai/tests/ai/modules/task/test_node_store.py': 1,
     'packages/ai/tests/ai/modules/task/test_stack_index.py': 2,
@@ -188,7 +188,6 @@ def _unknown_keys(provider: str, config: Any) -> Optional[List[str]]:
 UNMARKED_ON_PURPOSE = {
     'packages/ai/tests/ai/modules/task/commands/test_cmd_misc.py': 1,
     'packages/ai/tests/ai/modules/task/test_component_checks.py': 1,
-    'packages/client-python/tests/RocketRideClient_test.py': 1,
 }
 
 
