@@ -95,6 +95,7 @@ def test_the_engines_missing_marker_sentence_is_the_servers():
     """
     from ai.modules.task.pipeline import FORMAT_MARKER_MISSING
 
+    # old shape on purpose: the engine's own refusal of a pipeline without its marker
     unmarked = {
         'source': 'webhook_1',
         'components': [
