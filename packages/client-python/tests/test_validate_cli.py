@@ -85,6 +85,9 @@ class FakeClient:
         self.results = list(results or [])
         self.connect_error = connect_error
         self.connected = False
+        #: Connection ATTEMPTS, not the final state: run_cli_command disconnects when it finishes,
+        #: so `connected` is False afterwards either way and cannot show that one was opened.
+        self.connect_calls = 0
         self.validate_calls: List[Dict[str, Any]] = []
 
     def is_connected(self) -> bool:
@@ -93,6 +96,7 @@ class FakeClient:
 
     async def connect(self) -> None:
         """Simulate connecting, raising connect_error when configured."""
+        self.connect_calls += 1
         if self.connect_error is not None:
             raise self.connect_error
         self.connected = True
@@ -220,7 +224,7 @@ class TestValidateCli:
 
             assert exit_code == 2, f'{spelling} was accepted'
             assert fake.validate_calls == [], f'{spelling} was sent to the server'
-            assert not fake.connected, f'{spelling} opened a connection'
+            assert fake.connect_calls == 0, f'{spelling} opened a connection'
             out = capsys.readouterr().out
             assert 'Invalid JSON' in out, out
 
@@ -231,6 +235,8 @@ class TestValidateCli:
 
         assert await run_cli(monkeypatch, fake, [str(good)]) == 0
         assert len(fake.validate_calls) == 1
+        # ...and the control DID connect, so "no connection" above is a real difference
+        assert fake.connect_calls == 1
 
     async def test_unparseable_file_with_valid_file_exits_1(self, monkeypatch, capsys, tmp_path):
         broken = tmp_path / 'broken.pipe'
