@@ -100,6 +100,10 @@ The OpenSearch text path emits every matching hit it scans, as answers, text, an
 
 Self-managed Elasticsearch supplies no credentials to its client configuration and takes no connection. OpenSearch uses the configured username and password when **Authentication** is `basic`, its default; the connection normalizes the host to HTTPS in that case. With OpenSearch **Authentication** set to `none`, the implementation passes no username or password to the client.
 
+### OpenSearch connection
+
+With OpenSearch **Authentication** set to **OpenSearch connection**, the node holds no login of its own: it uses the server and login an **OpenSearch** connection holds (Settings → Agent Connections → Add connection → OpenSearch, then choose it for the node, for yourself, your team or the workspace). The connection names the server's URL, a username and a password and, for a cluster behind a private or self-signed CA, that CA's PEM certificate, trusted beside the usual roots (and the server's outbound CA), never instead of them. The node fetches the connection when the pipeline starts and keeps its client, for that caller only, until the pipeline ends. It signs in only to the connection's server, over HTTPS (a URL with no scheme, or `http://`, is reached with `https://`, as with `basic`); the node's **Host** is not used. A pipeline whose node has no connection chosen fails to start with a sentence naming what to do. `basic` stays the default, and every pipeline saved with `basic` or `none` runs exactly as before and asks for no connection.
+
 ### Elasticsearch connection (Elastic Cloud profiles)
 
 On the **Elastic Cloud Hosted** and **Elastic Cloud Serverless** profiles the node's configuration names no host, port or key. It declares that it needs an **Elasticsearch connection**: a keyring entry that holds

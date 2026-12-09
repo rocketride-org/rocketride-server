@@ -11,8 +11,9 @@ services.elasticsearch.json declares an ``elasticsearch`` credential with
 deployment types the node holds no host, port or key, and ``IGlobal`` builds
 its client from ``self.server.credentials('elasticsearch')``; a self-managed cluster is
 reached at the node's own host and port with no key, exactly as before, and
-the node asks for no connection. OpenSearch (its own registration) is
-untouched.
+the node asks for no connection. OpenSearch (its own registration) declares
+its own connection, for its "connection" authentication only
+(test_opensearch_connection.py).
 
 The schema tests resolve THIS tree's definition through the
 engine as a custom service (its ``credentials`` block left out: the schema
@@ -93,8 +94,19 @@ def test_the_two_elastic_cloud_types_declare_an_elasticsearch_connection():
     assert tuple(service['credentials']['when']['profile']) == CONNECTION_PROFILES
 
 
-def test_opensearch_declares_no_connection():
-    assert 'credentials' not in _service('services.opensearch.json')
+def test_opensearch_declares_its_connection_for_the_connection_mode_only():
+    """OpenSearch's own connection (test_opensearch_connection.py) is asked for only when its auth says so."""
+    block = _service('services.opensearch.json')['credentials']
+    assert {k: v for k, v in block.items() if k not in ('label', 'description')} == {
+        'type': 'opensearch',
+        'when': {'auth': ['connection']},
+        'properties': [
+            'opensearch_connection.url',
+            'opensearch_connection.username',
+            'opensearch_connection.password',
+            'opensearch_connection.caCertificate',
+        ],
+    }
 
 
 def _branches(service: dict) -> dict:
