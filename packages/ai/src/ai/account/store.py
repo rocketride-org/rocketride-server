@@ -122,6 +122,34 @@ class VersionMismatchError(StorageError):
         super().__init__(msg)
 
 
+#: The most one start-up check of the store may take, in seconds. A store that has not answered by then is
+#: refused as unreachable, and the refusal names this limit, so an operator can tell a slow store from a wrong one.
+PROBE_TIMEOUT_SECONDS = 15
+
+
+class StoreUnavailable(Exception):
+    """
+    The store a server names is missing, or cannot be reached (``IStore.probe``).
+
+    Attributes:
+        what: The store as a sentence names it (``The store bucket <name>``), with no credential in it.
+        missing: True when the store answered that it does not exist; False for any other failure.
+        reason: The provider's own reason, for an unreachable store ('' for a missing one).
+    """
+
+    def __init__(self, what: str, *, missing: bool, reason: str = ''):
+        """Record what was found; the message is the reason (or 'does not exist')."""
+        super().__init__(reason or 'does not exist')
+        self.what = what
+        self.missing = missing
+        self.reason = reason
+
+
+def store_display_name(name: str) -> str:
+    """A bucket, container or folder name as a sentence may quote it: any ``userinfo@`` before it is masked."""
+    return name if '@' not in name else '***@' + name.rsplit('@', 1)[1]
+
+
 class IStore(ABC):
     """Abstract base class for storage implementations."""
 
@@ -135,6 +163,20 @@ class IStore(ABC):
         """
         self._url = url
         self._secret_key = secret_key
+
+    async def probe(self) -> None:
+        """
+        Check, once before a server serves, that the store it names exists and answers.
+
+        Read-only: a probe creates, lists and writes nothing, and takes at most
+        ``PROBE_TIMEOUT_SECONDS``. The server calls it (``ai.eaas``); an engine
+        and a command that only reads a store never do. A store with nothing
+        to check (one held in memory) passes.
+
+        Raises:
+            StoreUnavailable: The store does not exist (``missing``), or could not be reached.
+        """
+        return None
 
     @abstractmethod
     async def write_file(self, filename: str, data: str) -> None:  # noqa: D102

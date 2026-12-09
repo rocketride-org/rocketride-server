@@ -6,7 +6,16 @@ import json
 from fnmatch import fnmatch
 from typing import Any, Optional
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
-from ...store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, STORE_MAX_RETRY_ATTEMPTS
+from ...store import (
+    PROBE_TIMEOUT_SECONDS,
+    STORE_MAX_RETRY_ATTEMPTS,
+    IStore,
+    StorageError,
+    StorageNotFoundError,
+    StoreUnavailable,
+    VersionMismatchError,
+    store_display_name,
+)
 
 
 def _transient_errors() -> tuple:
@@ -163,6 +172,39 @@ class AzureBlobStore(IStore):
     # =========================================================================
     # Public Methods (IStore Interface Implementation)
     # =========================================================================
+
+    async def probe(self) -> None:
+        """
+        Ask Azure whether the container exists and this server may reach it: one property read, nothing else.
+
+        The read has 5 s to connect, 5 s to read and no retry, and the whole
+        probe is held to ``PROBE_TIMEOUT_SECONDS``. ``ContainerNotFound`` (or a
+        404) is a missing container; anything else (an authentication or
+        permission failure, a transport failure, no answer in time, no client
+        at all) is an unreachable one, with Azure's own reason.
+
+        Raises:
+            StoreUnavailable: The container does not exist, or could not be reached.
+        """
+        what = f'The store container {store_display_name(self._container)}'
+
+        def properties() -> None:
+            container = self._get_client().get_container_client(self._container)
+            container.get_container_properties(timeout=5, connection_timeout=5, read_timeout=5, retry_total=0)
+
+        try:
+            await asyncio.wait_for(asyncio.to_thread(properties), PROBE_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            raise StoreUnavailable(
+                what, missing=False, reason=f"no answer within {PROBE_TIMEOUT_SECONDS} s, the start-up check's limit"
+            ) from None
+        except Exception as e:  # noqa: BLE001 - every failure is classed below, none passes
+            code = str(getattr(e, 'error_code', '') or '')
+            if code == 'ContainerNotFound' or getattr(e, 'status_code', None) == 404:
+                raise StoreUnavailable(what, missing=True) from None
+            first_line = (str(getattr(e, 'message', '') or e).strip().splitlines() or [''])[0]
+            reason = f'{code}: {first_line}' if code else f'{type(e).__name__}: {first_line}'
+            raise StoreUnavailable(what, missing=False, reason=reason) from None
 
     @_retried
     async def write_object(self, filename: str, data: bytes) -> None:
