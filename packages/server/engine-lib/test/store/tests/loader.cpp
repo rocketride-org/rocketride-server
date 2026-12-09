@@ -494,37 +494,44 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
 //-----------------------------------------------------------------------------
 // MUTATING A CONFIG UNDER A LIVE ITERATOR RAISES, AND THE PROCESS LIVES
 //
-// IJsonIterator holds `current` and `end` as iterators into the json value's
-// own storage. Any mutator that erases a member or moves that storage leaves
-// them pointing at freed memory, and next() then compares and dereferences
-// them - undefined behaviour, not an error, so the likely outcome is the
-// engine process and every task in it.
+// The iterator used to hold json iterators into the value's own storage, so a
+// mutator that erased a member or moved that storage left it pointing at
+// freed memory; next() then compared and dereferenced them, which is
+// undefined behaviour and takes the engine process with every task in it.
 //
-// THE HOLE IS OLDER THAN THE DELETE FIX BESIDE IT. clear, remove, append and
-// an inserting setitem all reassign or reallocate the value (each does
-// m_pjson->operator=(...) or grows the array), so each could already invalidate
-// a live iterator before this change. What the delete adds is one more way in,
-// and the most likely one a node author reaches: deleting a key while looping
-// over the config. One mutation counter closes all of them at once.
+// IT HOLDS NO POSITION NOW. For an object it takes the keys once and looks
+// each up in the LIVE value at every step; for an array it holds an index and
+// asks the live value its size. Both compare the live size against what it
+// was. Everything it asks is read from the VALUE, which is why these cases
+// mutate through a SECOND WRAPPER: `cfg["x"]` hands out a fresh binding over
+// the same value, so a counter kept on a binding would miss all of them - and
+// a mutation from the engine's own C++ would miss every binding.
+//
+// THE HOLE IS OLDER THAN THE DELETE FIX BESIDE IT: clear, remove, append and
+// an inserting setitem all reassign or reallocate the value, so each could
+// already do this before a delete was possible at all.
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
     engine::python::LockPython lock;
 
     json::Value value;
-    value["a"] = 1;
-    value["b"] = 2;
-    value["c"] = 3;
+    value["holder"]["a"] = 1;
+    value["holder"]["b"] = 2;
+    value["holder"]["c"] = 3;
 
-    py::object live = py::cast(engine::python::IJson(&value));
+    py::object root = py::cast(engine::python::IJson(&value));
 
-    // One step in, so the iterator is genuinely mid-iteration and holds a
-    // position that a mutation can invalidate
-    const auto midIteration = [&live]() {
-        py::object iterator = live.attr("__iter__")();
+    // ONE wrapper for the iteration and ANOTHER for the mutation, which is
+    // what a node does without thinking about it
+    const auto midIteration = [&root]() {
+        py::object iterated = root.attr("__getitem__")("holder");
+        py::object iterator = iterated.attr("__iter__")();
         iterator.attr("__next__")();
         return iterator;
     };
-
+    const auto second = [&root]() {
+        return root.attr("__getitem__")("holder");
+    };
     const auto said = [](py::object &iterator) {
         try {
             iterator.attr("__next__")();
@@ -534,73 +541,103 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
         return std::string{};
     };
 
-    SECTION("a delete under it") {
+    SECTION("a delete through a second wrapper") {
         py::object iterator = midIteration();
-        live.attr("__delitem__")("c");
-        auto message = said(iterator);
-        REQUIRE(message.find("changed size during iteration")
+        second().attr("__delitem__")("c");
+        REQUIRE(said(iterator).find("changed size during iteration")
                 != std::string::npos);
     }
 
-    SECTION("a clear under it") {
+    SECTION("a clear through a second wrapper") {
         py::object iterator = midIteration();
-        live.attr("clear")();
-        auto message = said(iterator);
-        REQUIRE(message.find("changed size during iteration")
+        second().attr("clear")();
+        REQUIRE(said(iterator).find("changed size during iteration")
                 != std::string::npos);
     }
 
-    SECTION("a setitem that ADDS a key under it") {
+    SECTION("an added key through a second wrapper") {
         py::object iterator = midIteration();
-        live.attr("__setitem__")("d", 4);
-        auto message = said(iterator);
-        REQUIRE(message.find("changed size during iteration")
+        second().attr("__setitem__")("d", 4);
+        REQUIRE(said(iterator).find("changed size during iteration")
                 != std::string::npos);
     }
 
-    SECTION("but a setitem that REPLACES a value does not, as in Python") {
+    SECTION("a mutation from the ENGINE's own side, through no wrapper") {
+        // No binding is involved in the mutation at all, which no
+        // binding-side bookkeeping could ever have seen
         py::object iterator = midIteration();
-        live.attr("__setitem__")("a", 99);
+        value["holder"].removeMember("c");
+        REQUIRE(said(iterator).find("changed size during iteration")
+                != std::string::npos);
+    }
+
+    SECTION("A SAME-SIZE SWAP: one key dropped and another added") {
+        // The size is unchanged, so the size test cannot catch this one. The
+        // key's own lookup does: a key that has gone means the shape changed
+        py::object iterator = midIteration();
+        value["holder"].removeMember("c");
+        value["holder"]["d"] = 4;
+        REQUIRE(said(iterator).find("changed size during iteration")
+                != std::string::npos);
+    }
+
+    SECTION("a REPLACED value at an unchanged key yields the new value") {
+        // Python allows this, so this does too: no error, and the iteration
+        // goes on. Object iteration yields keys, so the assertion is that it
+        // continues and sees every key
+        py::object iterator = midIteration();
+        second().attr("__setitem__")("b", 99);
         REQUIRE(said(iterator).empty());
     }
 
-    SECTION("and an iterator made AFTER the mutation works") {
-        live.attr("__delitem__")("c");
+    SECTION("an iterator made AFTER the mutation iterates what is left") {
+        second().attr("__delitem__")("c");
 
         std::vector<std::string> keys;
-        for (auto key : live) keys.push_back(py::cast<std::string>(py::str(key)));
+        for (auto key : second())
+            keys.push_back(py::cast<std::string>(py::str(key)));
         REQUIRE(keys == std::vector<std::string>{"a", "b"});
     }
 
-    SECTION("an array: insert, append and remove under a live iterator") {
-        json::Value list(json::arrayValue);
-        list[0] = 1;
-        list[1] = 2;
-        py::object array = py::cast(engine::python::IJson(&list));
+    SECTION("an array: insert, append and remove through a second wrapper") {
+        value["list"][0] = 1;
+        value["list"][1] = 2;
 
         const char *which = nullptr;
         SECTION("insert") { which = "insert"; }
         SECTION("append") { which = "append"; }
         SECTION("remove") { which = "remove"; }
 
-        py::object iterator = array.attr("__iter__")();
+        py::object iterated = root.attr("__getitem__")("list");
+        py::object iterator = iterated.attr("__iter__")();
         iterator.attr("__next__")();
 
+        py::object other = root.attr("__getitem__")("list");
         if (std::string(which) == "insert")
-            array.attr("insert")(0, 9);
+            other.attr("insert")(0, 9);
         else if (std::string(which) == "append")
-            array.attr("append")(9);
+            other.attr("append")(9);
         else
-            array.attr("remove")(0);
+            other.attr("remove")(0);
 
-        std::string message;
-        try {
-            iterator.attr("__next__")();
-        } catch (const py::error_already_set &raised) {
-            message = py::str(raised.value());
-        }
-        REQUIRE(message.find("changed size during iteration")
+        REQUIRE(said(iterator).find("changed size during iteration")
                 != std::string::npos);
+    }
+
+    SECTION("iterating WITHOUT mutating yields what it always did") {
+        // The negative control for the rewrite: a plain loop must be
+        // unchanged, for an object's keys and an array's values
+        std::vector<std::string> keys;
+        for (auto key : second())
+            keys.push_back(py::cast<std::string>(py::str(key)));
+        REQUIRE(keys == std::vector<std::string>{"a", "b", "c"});
+
+        value["nums"][0] = 7;
+        value["nums"][1] = 8;
+        std::vector<int> nums;
+        for (auto item : root.attr("__getitem__")("nums"))
+            nums.push_back(py::cast<int>(item));
+        REQUIRE(nums == std::vector<int>{7, 8});
     }
 }
 

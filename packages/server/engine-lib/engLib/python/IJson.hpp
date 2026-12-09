@@ -68,113 +68,97 @@ class IJsonIterator {
 public:
     //-------------------------------------------------------------
     /// @details
-    ///     Beginning and end of the iteration
+    ///     ITERATES WITHOUT HOLDING A POSITION IN THE VALUE'S STORAGE.
+    ///
+    ///     It used to keep `current` and `end`, json iterators into the
+    ///     value's own storage. Any mutator that erased a member or moved
+    ///     that storage left them pointing at freed memory, and next() then
+    ///     compared and dereferenced them - undefined behaviour, so the
+    ///     likely outcome was the engine process and every task in it. A
+    ///     node deleting a key inside a loop over its own configuration was
+    ///     enough.
+    ///
+    ///     A counter on the binding does not fix it: a binding is not the
+    ///     value. Every `cfg["x"]` hands out a FRESH wrapper over the same
+    ///     engine value, so a mutation made through one wrapper is invisible
+    ///     to an iterator made from another - and a mutation made by the
+    ///     engine's own C++ is invisible to all of them.
+    ///
+    ///     So this holds no position at all. For an object it takes the KEYS
+    ///     once and looks each one up in the live value at every step; for
+    ///     an array it holds an index and asks the live value its size. Both
+    ///     also compare the live size against what it was, which is read
+    ///     from the VALUE and is therefore immune to who did the mutating.
+    ///     Nothing stale is ever read, by any route.
+    ///
+    ///     What it does NOT cover: a child wrapper kept across a delete of
+    ///     its parent's member is a dangling live view whether or not anyone
+    ///     iterates it. That is the ownership question, not this one
     //-------------------------------------------------------------
-    json::Value::iterator current;
-    json::Value::iterator end;
+    IJsonIterator(json::Value &value, bool snapshot = false)
+        : m_value(value), m_snapshot(snapshot), m_size(value.size()) {
+        if (value.isObject())
+            for (const auto &key : value.getMemberNames())
+                m_keys.emplace_back(key);
+    }
 
     //-------------------------------------------------------------
     /// @details
-    ///     Constructs the iterator given the beginning, ending and
-    ///     the underlying value
-    //-------------------------------------------------------------
-    /// @param snapshot true when the value being iterated is a snapshot, so
-    ///		a container item must be handed out as its own copy. The
-    ///		iterator holds a REFERENCE to the value, and __iter__ keeps the
-    ///		value alive for as long as the iterator lives - but not for as
-    ///		long as an ITEM taken out of the loop lives, which is the hole
-    ///		this closes
-    /// @param mutations
-    ///		The owner's mutation count, read at construction and compared on
-    ///		every next(). A raw pointer is safe because __iter__ is bound
-    ///		with py::keep_alive<0, 1>, so the owner outlives the iterator
-    IJsonIterator(json::Value::iterator begin, json::Value::iterator end,
-                  json::Value &value, bool snapshot = false,
-                  const uint64_t *mutations = nullptr)
-        : current(begin),
-          end(end),
-          m_value(value),
-          m_snapshot(snapshot),
-          m_mutations(mutations),
-          m_atStart(mutations ? *mutations : 0) {}
-
-    //-------------------------------------------------------------
-    /// @details
-    ///     Gets the next item
+    ///     Gets the next item, or raises if the value changed shape
     //-------------------------------------------------------------
     py::object next() {
-        // THE VALUE MUST NOT HAVE CHANGED SHAPE UNDER US. `current` and
-        // `end` are iterators into the json value's own storage, so any
-        // mutator that erases a member or moves the storage leaves them
-        // pointing at freed memory - and comparing or dereferencing one
-        // then is undefined, not an error. Checked BEFORE the end test for
-        // that reason: `current == end` is itself a read of both.
-        //
-        // Raised in the words Python uses for its own containers, because
-        // that is what a node author is reading when it happens
-        if (m_mutations && *m_mutations != m_atStart)
-            throw std::runtime_error(
-                m_value.isArray() ? "list changed size during iteration"
-                                  : "dictionary changed size during iteration");
+        // THE SHAPE MUST NOT HAVE CHANGED, read from the live value so it
+        // does not matter who changed it. Python's own wording, because that
+        // is what a node author is reading when it happens
+        if (m_value.size() != m_size) throw std::runtime_error(changed());
 
-        // If we hit the end, then done
-        if (current == end)
-            throw py::stop_iteration();  // Signal end of iteration
-
-        // If the item is an array, get the item at that index
         if (m_value.isArray()) {
-            // Return it as a python value. A container item of a snapshot
-            // owns its own copy; object iteration below yields KEYS, which
-            // are strings and carry nothing to dangle
-            py::object result =
-                m_snapshot
-                        && ((*current).isObject() || (*current).isArray())
-                    ? snapshotChild(*current)
-                    : getPythonValue(*current);
+            if (m_at >= m_value.size()) throw py::stop_iteration();
 
-            // Advance it and return
-            ++current;
-            return result;
+            // Fetched fresh from the live value: a live view's item stays
+            // live and a snapshot's item is its own copy, as before
+            auto &val = m_value[json::ArrayIndex(m_at++)];
+            return m_snapshot && (val.isObject() || val.isArray())
+                       ? snapshotChild(val)
+                       : getPythonValue(val);
         }
 
-        // If the items is an object, return the key
         if (m_value.isObject()) {
-            // Get the key
-            auto curr = current.key();
+            if (m_at >= m_keys.size()) throw py::stop_iteration();
 
-            // Convert to a string
-            py::object result = py::str(curr.asString());  // Get the key
-
-            // Advance it and return
-            ++current;
-            return result;
+            // A SAME-SIZE CHANGE - one key dropped and another added between
+            // two steps - leaves the size equal, so the lookup is what
+            // catches it. Object iteration yields KEYS, so the key is the
+            // result; it is still looked up, because a key that has gone
+            // means the shape changed under us
+            const auto &key = m_keys[m_at++];
+            if (!m_value.isMember(key)) throw std::runtime_error(changed());
+            return py::str(std::string(key));
         }
 
-        throw std::invalid_argument("Invalid iterator type");
+        throw py::stop_iteration();
     }
 
 private:
     //-------------------------------------------------------------
     /// @details
-    ///     Private value so we can determine which type of
-    ///     iteration - array or object
+    ///     Python's own message for the container being iterated
+    //-------------------------------------------------------------
+    const char *changed() const noexcept {
+        return m_value.isArray() ? "list changed size during iteration"
+                                 : "dictionary changed size during iteration";
+    }
+
+    //-------------------------------------------------------------
+    /// @details
+    ///     The value being iterated, its keys when the iteration began (an
+    ///     object only), how far we have gone, and the size it had
     //-------------------------------------------------------------
     json::Value &m_value;
-
-    //-------------------------------------------------------------
-    /// @details
-    ///     True when the value being iterated is a snapshot
-    //-------------------------------------------------------------
     bool m_snapshot = false;
-
-    //-------------------------------------------------------------
-    /// @details
-    ///     The owner's mutation count, and its value when this iterator
-    ///     was made. Null for an iterator over a value with no owner to
-    ///     ask, which cannot be mutated through this class anyway
-    //-------------------------------------------------------------
-    const uint64_t *m_mutations = nullptr;
-    uint64_t m_atStart = 0;
+    std::vector<Text> m_keys;
+    unsigned m_at = 0;
+    unsigned m_size = 0;
 };
 
 //-------------------------------------------------------------------------
@@ -235,31 +219,6 @@ private:
     //-------------------------------------------------------------
     bool m_snapshot = false;
 
-    //-------------------------------------------------------------
-    /// @details
-    ///     HOW MANY TIMES THIS VALUE'S SHAPE HAS CHANGED. An iterator
-    ///     reads it when it is made and compares on every next(), so a
-    ///     mutation under a live iteration raises instead of reading
-    ///     iterators that now point into freed storage.
-    ///
-    ///     Bumped by every mutator that erases a member or moves the
-    ///     storage: delete, clear, remove, insert, append, and a setitem
-    ///     that adds a KEY. A setitem that replaces an existing value
-    ///     does not bump, which is the line Python draws for its own
-    ///     containers.
-    ///
-    ///     Not atomic and not meant to be: one value is driven from one
-    ///     thread holding the GIL, and this detects a mistake in that
-    ///     thread's own code rather than a race between threads
-    //-------------------------------------------------------------
-    uint64_t m_mutations = 0;
-
-    //-------------------------------------------------------------
-    /// @details
-    ///     Records that this value's shape changed, invalidating every
-    ///     live iterator over it
-    //-------------------------------------------------------------
-    void mutated() noexcept { ++m_mutations; }
 
     //-------------------------------------------------------------
     /// @details
@@ -572,13 +531,11 @@ public:
     IJsonIterator iter() {
         // If is not an object or array, return an empty iterator
         if (!m_pjson->isObject() && !m_pjson->isArray())
-            return IJsonIterator(m_pjson->end(), m_pjson->end(), *m_pjson,
-                                 m_snapshot, &m_mutations);
+            return IJsonIterator(*m_pjson, m_snapshot);
 
         // Return an iterator. It carries the mark, so a container item of a
         // snapshot is handed out as its own copy here too
-        return IJsonIterator(m_pjson->begin(), m_pjson->end(), *m_pjson,
-                             m_snapshot, &m_mutations);
+        return IJsonIterator(*m_pjson, m_snapshot);
     }
 
     //-------------------------------------------------------------
@@ -590,7 +547,6 @@ public:
         // other mutator: a handle's config is a copy, and dropping a key
         // through it would lose that key for nobody's benefit
         refuseIfSnapshot();
-        mutated();  // a delete erases a member or an element
 
         // If this is null, done
         if (m_pjson->isNull()) return;
@@ -654,11 +610,6 @@ public:
         if (m_pjson->isObject()) {
             // Get the item key
             auto itemKey = getKey(key);
-
-            // A NEW key moves the storage; replacing an existing value does
-            // not. Only the first invalidates a live iterator, which is the
-            // same line Python draws for a dict
-            if (!m_pjson->isMember((Text)itemKey)) mutated();
 
             // Create the value
             auto item = json::Value();
@@ -758,7 +709,6 @@ public:
     //-------------------------------------------------------------
     void clear() {
         refuseIfSnapshot();
-        mutated();  // clear replaces the whole value
         // Create a value
         auto item = json::Value(json::objectValue);
         m_pjson->operator=(_mv(item));
@@ -770,7 +720,6 @@ public:
     //-------------------------------------------------------------
     void append(py::object value) {
         refuseIfSnapshot();
-        mutated();  // an append can reallocate the array
         // If the value is null or an object, initialize it as an array
         if (m_pjson->isNull() || m_pjson->isObject())
             m_pjson->operator=(json::Value(json::arrayValue));
@@ -795,7 +744,6 @@ public:
     //-------------------------------------------------------------
     void insert(py::int_ index, py::object value) {
         refuseIfSnapshot();
-        mutated();  // an insert moves every element after it
         // If the value is null, initialize it as an array
         if (m_pjson->isNull())
             m_pjson->operator=(json::Value(json::arrayValue));
@@ -857,7 +805,6 @@ public:
             throw std::invalid_argument(
                 "Value must be an array to remove by index");
 
-        mutated();  // remove rebuilds the array and assigns it
         // Get the index
         unsigned removeIndex = index;
 
