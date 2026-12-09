@@ -84,27 +84,19 @@ Error IServiceEndpoint::setConfig(const json::Value &_jobConfig,
         return APERR(Ec::InvalidParam, "Invalid service mode", mode,
                      "specified");
 
-    // A STORED SEALED VALUE IS NOT OPENED HERE ANY MORE. This read used to
-    // decrypt the config's sealed block and put each value back at its
-    // registered path; nothing seals one now, and nothing opens one. What is
-    // left to do is refuse a config that cannot run: a setting listed as
-    // sealed with no plain value beside it would start its node with nothing
-    // where its secret belongs. The same refusal validate makes, so a person
-    // meets it when they save rather than first at a run
-    // THE BLOCK'S SHAPE FIRST, because nothing else on this path asks. A
-    // secureParameters that is a string or a list was refused by validate
-    // and accepted here, so a pipeline that could never run reported itself
-    // ready and failed at every send. Two questions, each answering for
-    // itself: what is malformed, then what has no value beside it
-    if (ccode = store::pipeline::PipelineConfig::validateSecureParameters(
-            config.serviceConfig))
-        return ccode;
+    // A STORED SEALED VALUE IS NEITHER OPENED, CHECKED NOR REFUSED HERE ANY
+    // MORE. This read used to decrypt the config's sealed block and put each
+    // value back at its registered path, and then refuse two things: a block
+    // of the wrong shape, and a setting listed as sealed with no plain value
+    // beside it.
+    //
+    // The engine neither seals a value nor opens one now, so a
+    // `secureParameters` block a stored pipeline still carries means nothing
+    // on this path, as on every other: it is left exactly where it sits and
+    // ignored. A setting with no value anywhere is still refused, by the
+    // ordinary required-key check every setting gets
 
-    if (ccode = store::pipeline::PipelineConfig::refuseSealedOnlyValues(
-            config.serviceConfig, config.name))
-        return ccode;
-
-    // Save the decrypted parameters
+    // Save the parameters
     if (auto ccode =
             config.serviceConfig.lookupAssign("parameters", config.parameters))
         return ccode;

@@ -27,7 +27,7 @@ namespace {
 // What the loader builds: a webhook source alone, so the build needs nothing
 // beyond the nodes the engine ships
 const auto LOADER_PIPELINE = R"JSON({
-    "pipeline": {
+    "pipeline": { "schema": 2,
         "source": "s1",
         "version": 1,
         "components": [{"id": "s1", "provider": "webhook", "config": {}}]
