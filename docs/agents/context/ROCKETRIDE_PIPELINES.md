@@ -349,35 +349,17 @@ flows through.
 - Discover a component's schema with `get_service(provider)` / `getService(provider)`; the
   catalog summary carries no config schema.
 
-### Converting pipelines written against the old format
+### Pipelines written against the old format
 
 Pipelines saved before this format stored a `profile` key, a block named after the profile
-and flat keys, plus a per-node `"parameters": {}` stub:
-
-```json
-"config": {
-	"profile": "openai-5",
-	"openai-5": { "apikey": "" },
-	"parameters": {}
-}
-```
-
-(The `apikey` above is how such pipelines carried their key; never write one. A node that now takes a
-connection, as `llm_openai` does, drops it on conversion with a warning: its key is the
-connection's, chosen in Settings > Agent Connections.)
-
-The server converts that shape automatically wherever a pipeline arrives (validate, start,
-publish), from migration data each pre-existing node carries: the profile becomes the
-selector value, the block's keys land at their new paths, the old defaults and stubs are
-dropped, and a value for a leaf that is now a constant is removed with a warning. The
-converted text is returned (`validate()` → `converted` + `conversion`; `convert()` for a
-plain rewrite) and nothing is written back server-side: save the returned pipeline to make
-the file current. A component the converter cannot map (a key that was never declared, a
-profile that never existed, a credential the node now requires) is an error naming the
-component and the key; that component keeps its original config until you fix it. A
-converted pipeline with no `name` is named after the name hint `convert()` was given (the
-IDE passes the file name), else its `project_id`, never a GUID: an old GUID-id pipeline
-converted with no hint is named `Pipeline`.
+and flat keys, plus a per-node `"parameters": {}` stub, and carried no format marker.
+Nothing converts them any more: a whole pipeline without `"schema": 2` at its root is
+refused at validate, start and publish with `This pipeline was saved without its format
+marker: add "schema": 2 to the pipeline` (a deployed version: `... and publish it again`).
+Rewrite such a file in the current format: each setting at its schema path, the old
+`profile` replaced by the node's own selector value, and no `parameters` stub. Then add the
+marker. A setting the node no longer declares is refused by name, so the editor's node panel
+points at each leftover.
 
 ### LLM model selection (`llm_openai`)
 
