@@ -39,7 +39,8 @@
 //     Then a few collision-only ticks push apart circles still overlapping
 //     (a large graph gets few main ticks). There is no clock and no deadline.
 //   - Pinned nodes are held with fx/fy and keep their exact coordinates. A start
-//     position that is not finite is ignored.
+//     position that is not finite, or lies past MAX_COORDINATE, is ignored:
+//     d3's quadtree cannot cover a span that wide.
 //   - Links to ids not in the node list are dropped (d3 would throw); parallel
 //     and self links are kept, they are harmless.
 // =============================================================================
@@ -55,7 +56,7 @@ import type { Point } from './gridFallback';
 /** One node to place. */
 export interface ILayoutNode {
 	id: string;
-	/** Start position (both or neither; ignored unless finite). */
+	/** Start position (both or neither; ignored unless {@link isUsablePoint}). */
 	x?: number;
 	y?: number;
 	/** Keep exactly `x`,`y` (a node already placed). */
@@ -103,14 +104,43 @@ const SEPARATE_ITERATIONS = 4;
 // RANDOM SOURCE
 // =============================================================================
 
+/** Largest coordinate taken from a caller; further out a position counts as unplaced. */
+export const MAX_COORDINATE = 1e6;
+
+/**
+ * Whether a caller's position can be used as given.
+ *
+ * @param x - The x coordinate, if any.
+ * @param y - The y coordinate, if any.
+ * @returns True when both are finite and within {@link MAX_COORDINATE}.
+ */
+export function isUsablePoint(x: number | undefined, y: number | undefined): boolean {
+	return Number.isFinite(x) && Number.isFinite(y) && Math.abs(x as number) <= MAX_COORDINATE && Math.abs(y as number) <= MAX_COORDINATE;
+}
+
+/**
+ * Fold a seed into 32 bits, keeping the bits past 32 and after the point, so
+ * seeds that differ only there stay different. A non-finite seed counts as 0.
+ *
+ * @param seed - The caller's seed.
+ * @returns The initial 32-bit state.
+ */
+function seedState(seed: number): number {
+	const n = Number.isFinite(seed) ? seed : 0;
+	const whole = Math.trunc(n);
+	const high = Math.trunc(whole / 4294967296) | 0;
+	const fraction = Math.trunc((n - whole) * 4294967296) | 0;
+	return ((whole | 0) ^ Math.imul(high, 0x9e3779b1) ^ Math.imul(fraction, 0x85ebca6b)) | 0;
+}
+
 /**
  * A small seeded PRNG (mulberry32) for d3's random source.
  *
- * @param seed - Any integer.
+ * @param seed - Any number; see {@link seedState}.
  * @returns A function returning numbers in [0, 1).
  */
 export function seededRandom(seed: number): () => number {
-	let state = seed | 0;
+	let state = seedState(seed);
 	return () => {
 		state = (state + 0x6d2b79f5) | 0;
 		let t = Math.imul(state ^ (state >>> 15), 1 | state);
@@ -137,7 +167,7 @@ export function runLayout(request: ILayoutRequest): Map<string, Point> {
 	for (const input of request.nodes) {
 		if (byId.has(input.id)) continue;
 		const node: ISimNode = { id: input.id };
-		if (Number.isFinite(input.x) && Number.isFinite(input.y)) {
+		if (isUsablePoint(input.x, input.y)) {
 			node.x = input.x;
 			node.y = input.y;
 			if (input.pinned) {
