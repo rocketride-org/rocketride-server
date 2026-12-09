@@ -856,7 +856,7 @@ def requests_kwargs() -> Dict[str, Any]:
     return kwargs
 
 
-def outbound_session(session: Any) -> Any:
+def outbound_session(session: Any, ca_file: str = '') -> Any:
     """
     Give a ``requests`` session another library built the outbound setting a node's own session has.
 
@@ -868,6 +868,8 @@ def outbound_session(session: Any) -> Any:
 
     Args:
         session: The ``requests.Session`` (or a subclass) to configure.
+        ca_file: A roots file a connection's CA was written into (its CA with the base's roots and the operator's,
+            :func:`connection_roots_pem`), verified against in place of the operator's bundle; '' for none.
 
     Returns:
         The same session.
@@ -876,7 +878,9 @@ def outbound_session(session: Any) -> Any:
     outbound = requests_kwargs()
     if 'proxies' in outbound:
         session.proxies.update(outbound['proxies'])
-    if 'verify' in outbound:
+    if ca_file:
+        session.verify = ca_file
+    elif 'verify' in outbound:
         session.verify = outbound['verify']
     return session
 
