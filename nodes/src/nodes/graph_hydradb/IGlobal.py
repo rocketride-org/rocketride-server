@@ -46,6 +46,8 @@ class IGlobal(IGlobalBase):
 
     client: Optional[HydraDBClient] = None
     database: str = ''
+    #: The collection every call reads and writes in, trimmed (the node's setting, never a call's)
+    collection: str = ''
     _http_client: Any = None
 
     # ------------------------------------------------------------------
@@ -56,14 +58,19 @@ class IGlobal(IGlobalBase):
         """Fetch the node's HydraDB connection and build the client from its key (no network I/O here).
 
         The schema marks the database required, so the resolver has refused a
-        config without one. The collection and the result count are per-call
-        parameters: every client method takes the collection per call, so the
-        instance passes its own.
+        config without one. The collection is the node's setting too, read here
+        once, so a call cannot point the node at another collection; the
+        instance passes it to every client method. The result count is a
+        per-call parameter.
 
         The node reads no environment variable (R427). An engine whose
         environment still names a private deployment in HYDRA_DB_BASE_URL, which
         chose this node's endpoint before, is refused before launch by the
         server (task_engine ``CONST_ENGINE_ENV_REFUSALS``), never here.
+
+        Raises:
+            ValueError: The configured collection is absent or blank after
+                trimming; the start fails before the connection is fetched.
         """
         # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
         # roots, the server's outbound CA and the connection's own CA
@@ -73,6 +80,14 @@ class IGlobal(IGlobalBase):
         config = self.config
 
         self.database = config.database.strip()
+
+        # The collection is the node's setting, not a param: a call cannot widen the node to
+        # another collection. An absent, None or blank value fails the start rather than let the
+        # client fall back to HydraDB's 'default' collection
+        collection = config.get('collection')
+        self.collection = collection.strip() if isinstance(collection, str) else ''
+        if not self.collection:
+            raise ValueError('graph_hydradb: the Collection setting is required: name the collection every call uses')
 
         # The connection's key, and its private deployment and that deployment's CA when it names them
         creds = self.server.credentials('hydradb')

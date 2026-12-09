@@ -29,7 +29,9 @@
 # come from the shared store base. What is this node's own is where the store
 # comes from: one Store per instance, on the instance's vector door scoped by
 # the config's scope word, built on first use from this call's settings (the
-# collection, score, similarity and HNSW values are per-call parameters).
+# score, similarity and HNSW values are per-call parameters). The table and
+# the two tool switches are the control's configuration (self.IGlobal), never
+# a call's.
 # ------------------------------------------------------------------------------
 from typing import Optional
 
@@ -47,6 +49,31 @@ class IInstance(StoreInstanceBase):
     # one binding and its settings are fixed for that binding, so one Store
     # serves every lane call and tool call of it.
     _rrvector_store: Optional[object] = None
+
+    def _vectordb_expose_tools(self) -> bool:
+        """
+        Whether this node offers its tool functions: the control's Expose as tools setting.
+
+        The store base reads the switch from the call's settings; this node's is
+        configuration, read once by the control, so a call cannot open the
+        managed table to tools.
+
+        Returns:
+            True only when the node's config turned the switch on.
+        """
+        return self.IGlobal.expose_tools is True
+
+    def _vectordb_allow_write(self) -> bool:
+        """
+        Whether the write tools may change the table: the control's Allow writes through tools setting.
+
+        Configuration, read once by the control, like ``_vectordb_expose_tools``:
+        a call cannot turn writes on.
+
+        Returns:
+            True only when the node's config turned the switch on.
+        """
+        return self.IGlobal.allow_write is True
 
     def _require_store_open(self) -> None:
         """
@@ -68,7 +95,8 @@ class IInstance(StoreInstanceBase):
             Store: The node's DocumentStoreBase over the vector door.
 
         Raises:
-            ValueError: The call's collection name or similarity metric is invalid.
+            ValueError: The control holds no valid table (it never started), or
+                the call's similarity metric is invalid.
             DoorError: The scope word is refused before anything is sent.
         """
         store = self._rrvector_store
@@ -77,6 +105,7 @@ class IInstance(StoreInstanceBase):
             from .rocketride_vector import Store
 
             settings = self.settings
-            store = Store(self.vector.scope(settings['scope']), settings)
+            # The table is the control's, never the call's settings
+            store = Store(self.vector.scope(settings['scope']), {**settings, 'collection': self.IGlobal.collection})
             self._rrvector_store = store
         return store

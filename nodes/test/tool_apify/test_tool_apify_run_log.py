@@ -21,6 +21,7 @@ import sys
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from rocketlib.testing.credentials import StandInServer
 
 pytest.importorskip('apify_client')
 
@@ -34,14 +35,14 @@ from ..framework.controls import bind_call, control_config  # noqa: E402
 TOKEN = 'apify_api_test-run-log-token'  # gitleaks:allow
 
 
-def _instance_module(monkeypatch):
-    """The node's IInstance module, imported over the real SDK with ``depends`` a no-op."""
+def _node_modules(monkeypatch):
+    """The node's IGlobal and IInstance modules, imported over the real SDK with ``depends`` a no-op."""
     depends = ModuleType('depends')
     depends.depends = lambda *args, **kwargs: None
     monkeypatch.setitem(sys.modules, 'depends', depends)
     for name in ('nodes.tool_apify.IGlobal', 'nodes.tool_apify.IInstance'):
         monkeypatch.delitem(sys.modules, name, raising=False)
-    return importlib.import_module('nodes.tool_apify.IInstance')
+    return importlib.import_module('nodes.tool_apify.IGlobal'), importlib.import_module('nodes.tool_apify.IInstance')
 
 
 @pytest.fixture
@@ -74,16 +75,21 @@ def sdk(monkeypatch):
 
 
 def test_a_run_is_waited_for_with_no_log_redirect_and_no_thread(monkeypatch, sdk):
-    module = _instance_module(monkeypatch)
-    instance = bind_call(module.IInstance(), control_config('tool_apify', {}))
-    client = ApifyClient(token=TOKEN)
-    instance.IGlobal.client = client
+    global_module, instance_module = _node_modules(monkeypatch)
+    # ``server`` is a property of the engine's base class: the node's own class shadows it
+    monkeypatch.setattr(global_module.IGlobal, 'server', StandInServer({'apify': {'apikey': TOKEN}}))
+    control = global_module.IGlobal()
+    control._config_restricted = control_config('tool_apify', {})
+    # The control builds the real SDK client on the token and reads its run bounds from the config
+    control.beginGlobal()
+    assert isinstance(control.client, ApifyClient)
+    instance = bind_call(instance_module.IInstance(), control)
     try:
         result = instance.run_actor(
             {'actor_id': 'apify/website-content-crawler', 'run_input': {'startUrls': [{'url': 'https://example.com'}]}}
         )
     finally:
-        client.http_client.close()
+        control.endGlobal()
 
     assert result == {'success': True, 'dataset_id': '', 'count': 0, 'items': []}
     assert len(sdk.waits) == 1

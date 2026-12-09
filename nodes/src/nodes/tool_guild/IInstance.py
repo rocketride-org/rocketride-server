@@ -72,8 +72,8 @@ class IInstance(IInstanceBase):
     _unflushed: bool = True
 
     def _max_sessions(self) -> int:
-        """The per-request cap: the call's settings (a caller may raise it per call)."""
-        return int(self.settings.maxSessions)
+        """The per-request cap: the node's setting, read by the control at start; a call cannot raise it."""
+        return self.IGlobal.max_sessions
 
     def _claim_session_slot(self) -> None:
         """Reserve one session against this request's budget, or raise."""

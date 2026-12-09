@@ -216,11 +216,17 @@ def node():
                 sys.modules.pop(name, None)
 
 
-def _make_instance(iinstance_mod, client, *, iglobal=None, **settings):
-    """An instance on one control's global; ``settings`` are this call's params over the schema defaults."""
+def _make_instance(iinstance_mod, client, *, iglobal=None, collection='default', **settings):
+    """An instance on one control's global; ``settings`` are this call's params over the schema defaults.
+
+    The collection is the control's configuration, held on its global as
+    ``beginGlobal`` holds it; ``settings`` hold the call's own params only.
+    """
     inst = iinstance_mod.IInstance()
-    inst.IGlobal = iglobal if iglobal is not None else SimpleNamespace(client=client, database='acme')
-    inst._settings = {'collection': 'default', 'max_results': 10, **settings}
+    if iglobal is None:
+        iglobal = SimpleNamespace(client=client, database='acme', collection=collection)
+    inst.IGlobal = iglobal
+    inst._settings = {'max_results': 10, **settings}
     return inst
 
 
@@ -440,15 +446,31 @@ def test_query_graph_rejects_bad_source_id(node):
 
 
 # ---------------------------------------------------------------------------
-# One control, two calls: the collection and the result count are the call's
+# One control, two calls: the collection is the control's, the result count the call's
 # ---------------------------------------------------------------------------
 
+#: The tools that name a collection in their request, with arguments that reach HydraDB
+_COLLECTION_TOOLS = [
+    ('store_memory', {'text': 'x'}),
+    ('recall_memory', {'query': 'q'}),
+    ('query_graph', {}),
+]
 
-def test_two_calls_on_one_global_use_their_own_collection_and_count(node):
+
+def _sent_collection(request):
+    """The collection one recorded request named: a form part, a JSON field or a query parameter."""
+    if request.get('files'):
+        return request['files']['collection'][1]
+    if request.get('json'):
+        return request['json']['collection']
+    return request['params']['collection']
+
+
+def test_two_calls_on_one_global_share_its_collection_with_their_own_count(node):
     client = node.client_mod.HydraDBClient('acme', _HTTP)
-    iglobal = SimpleNamespace(client=client, database='acme')
-    first = _make_instance(node.iinstance_mod, client, iglobal=iglobal, collection='user_alex', max_results=3)
-    second = _make_instance(node.iinstance_mod, client, iglobal=iglobal, collection='workspace_42', max_results=7)
+    iglobal = SimpleNamespace(client=client, database='acme', collection='user_alex')
+    first = _make_instance(node.iinstance_mod, client, iglobal=iglobal, max_results=3)
+    second = _make_instance(node.iinstance_mod, client, iglobal=iglobal, max_results=7)
     _POST.return_body = {'chunks': []}
 
     first.recall_memory({'query': 'a'})
@@ -457,29 +479,83 @@ def test_two_calls_on_one_global_use_their_own_collection_and_count(node):
     second_body = _POST.calls[-1]['json']
 
     assert (first_body['collection'], first_body['max_results']) == ('user_alex', 3)
-    assert (second_body['collection'], second_body['max_results']) == ('workspace_42', 7)
+    assert (second_body['collection'], second_body['max_results']) == ('user_alex', 7)
     assert first.IGlobal is second.IGlobal
 
 
-@pytest.mark.parametrize('key', ['collection', 'max_results'])
-def test_a_param_read_through_the_global_config_raises(node, key):
+@pytest.mark.parametrize('tool, args', _COLLECTION_TOOLS)
+def test_a_call_that_sends_the_old_collection_parameter_stays_in_the_controls(node, tool, args):
+    """A call's settings naming another collection change nothing: every request names the control's."""
+    client = node.client_mod.HydraDBClient('acme', _HTTP)
+    inst = _make_instance(node.iinstance_mod, client, collection='team')
+    # A call's settings that say otherwise
+    inst._settings = {**inst._settings, 'collection': 'other-tenant'}
+    _POST.return_body = {'chunks': []}
+
+    getattr(inst, tool)(args)
+
+    (request,) = _POST.calls + _GET.calls
+    assert _sent_collection(request) == 'team'
+
+
+def test_the_result_count_is_a_param_the_global_config_refuses(node):
     g = node.iglobal_mod.IGlobal()
     g.glb = SimpleNamespace(logicalType='db_hydradb', connConfig={'database': 'acme'})
     with pytest.raises(ConfigError):
-        g.config[key]
+        g.config['max_results']
 
 
-@pytest.mark.parametrize(
-    'tool, args',
-    [
-        ('store_memory', {'text': 'x'}),
-        ('recall_memory', {'query': 'q'}),
-        ('query_graph', {}),
-    ],
-)
-def test_a_blank_collection_is_refused_not_replaced_by_default(node, tool, args):
+def test_the_collection_is_the_controls_config_and_a_call_cannot_send_it(node, monkeypatch):
+    """The control's config serves the collection (no longer a param), and the engine refuses it from a call."""
+    g = _iglobal(node, monkeypatch, {'database': 'acme', 'collection': '  team  '})
+    assert g.config['collection'] == '  team  '
+    with pytest.raises(ConfigError):
+        g._resolved().overlay({'collection': 'other-tenant'})
+
+    g.beginGlobal()
+    assert g.collection == 'team'
+    g.endGlobal()
+
+
+def test_an_absent_collection_is_the_schemas_default(node, monkeypatch):
+    g = _iglobal(node, monkeypatch, {'database': 'acme'})
+    g.beginGlobal()
+    assert g.collection == 'default'
+    g.endGlobal()
+
+
+@pytest.mark.parametrize('value', ['   ', None, 7])
+def test_a_blank_none_or_malformed_collection_fails_the_start(node, monkeypatch, value):
+    """A view that gives no usable collection fails the start, naming the setting, before the connection is fetched."""
+
+    class _Scope:
+        """The control's view, except that it hands back ``value`` for the collection."""
+
+        def __init__(self, view):
+            self._view = view
+
+        def __getattr__(self, name):
+            return value if name == 'collection' else getattr(self._view, name)
+
+        def __getitem__(self, key):
+            return value if key == 'collection' else self._view[key]
+
+        def get(self, key, default=None):
+            return value if key == 'collection' else self._view.get(key, default)
+
+    real = node.iglobal_mod.IGlobal.config
+    monkeypatch.setattr(node.iglobal_mod.IGlobal, 'config', property(lambda self: _Scope(real.fget(self))))
+    g = _iglobal(node, monkeypatch, {'database': 'acme', 'collection': 'team'})
+    with pytest.raises(ValueError, match='Collection setting') as raised:
+        g.beginGlobal()
+    assert repr(value) not in str(raised.value)
+    assert g.client is None and g._http_client is None
+
+
+@pytest.mark.parametrize('tool, args', _COLLECTION_TOOLS)
+def test_a_control_without_a_collection_is_refused_not_replaced_by_default(node, tool, args):
     client = node.client_mod.HydraDBClient('acme', _HTTP)
-    inst = _make_instance(node.iinstance_mod, client, collection='   ')
+    inst = _make_instance(node.iinstance_mod, client, collection='')
     calls_before = len(_POST.calls) + len(_GET.calls)
     with pytest.raises(ValueError, match='collection'):
         getattr(inst, tool)(args)

@@ -666,9 +666,11 @@ def test_engine_modules_import_and_register_tools():
 
 def test_iglobal_defaults_match_services_profile():
     assert _gmod.IGlobal.base_url == 'https://app.guild.ai'
-    # The per-call knobs default from the schema, on the call's settings
-    settings = _run_begin_global(_FULL_CONFIG).config.overlay(None)
-    assert (settings.timeout, settings.maxSessions, settings.resultMode) == (300, 10, 'wait')
+    # The per-call knobs default from the schema, on the call's settings; the session cap is the control's
+    g = _run_begin_global(_FULL_CONFIG)
+    settings = g.config.overlay(None)
+    assert (settings.timeout, settings.resultMode) == (300, 'wait')
+    assert g.max_sessions == 10
 
 
 def _make_global(**over):
@@ -727,15 +729,15 @@ def _make_instance(monkeypatch, gclient, **global_over):
     g.http = gc.open_http_session('kid', 'ksec')
     g.owner = 'acme'
     g.workspace = 'ws'
-    # TLS verification is the control's setting
+    # TLS verification and the session cap are the control's settings
     g.verify_tls = global_over.get('verify_tls', True)
+    g.max_sessions = global_over.get('max_sessions', 10)
     inst.IGlobal = g
-    # The agent, result mode, timeout and budget are this call's settings
+    # The agent, result mode and timeout are this call's settings
     inst.settings = types.SimpleNamespace(
         agent=global_over.get('default_agent', 'hello-agent'),
         resultMode='wait',
         timeout=300,
-        maxSessions=global_over.get('max_sessions', 10),
     )
     inst._text_parts = []
     inst._documents = []
@@ -1114,9 +1116,9 @@ def test_begin_global_has_no_process_env_fallback(monkeypatch):
 def test_begin_global_unset_numerics_mean_the_defaults():
     g = _run_begin_global({**_FULL_CONFIG, 'agent': 'b'})
     settings = g.config.overlay(None)
-    assert (settings.timeout, settings.maxSessions, settings.resultMode) == (300, 10, 'wait')
+    assert (settings.timeout, settings.resultMode) == (300, 'wait')
     assert settings.verifyTls is True
-    assert g.verify_tls is True
+    assert (g.verify_tls, g.max_sessions) == (True, 10)
 
 
 @pytest.mark.parametrize(
@@ -1129,6 +1131,61 @@ def test_begin_global_rejects_values_outside_the_schema(key, value):
 
     with pytest.raises(ConfigError, match=f'"{key}"'):
         _run_begin_global({**_FULL_CONFIG, 'agent': 'b', key: value})
+
+
+def test_the_session_cap_is_the_controls_configuration():
+    """The session cap (maxSessions) is the node's setting: the control reads it, and the engine refuses it as a call's parameter."""
+    from rocketlib.config import ConfigError
+
+    g = _run_begin_global({**_FULL_CONFIG, 'maxSessions': 3})
+    assert g.max_sessions == 3
+    assert g.config.maxSessions == 3  # served by the control's config: no longer a param
+    with pytest.raises(ConfigError, match='maxSessions'):
+        g.config.overlay({'maxSessions': 1000})
+
+
+def test_a_call_cannot_raise_the_session_cap(monkeypatch):
+    """A call whose settings carry a higher cap still stops at the control's."""
+    client = _StubClient()
+    inst = _make_instance(monkeypatch, client)
+    inst.IGlobal.max_sessions = _run_begin_global({**_FULL_CONFIG, 'maxSessions': 1}).max_sessions
+    # A call's settings that say otherwise, the old parameter among them
+    inst.settings.maxSessions = 1000
+    inst._claim_session_slot()
+    with pytest.raises(ValueError, match='budget exhausted'):
+        inst._claim_session_slot()
+    assert inst._sessions_started == 1
+
+
+class _View(dict):
+    """A control's configuration as it stands, past the schema, read by item and attribute."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+def _begin_on_view(**over):
+    """Start the node's IGlobal on a configuration view no schema default filled."""
+    g = _gmod.IGlobal()
+    g._config_restricted = _View({'baseUrl': 'https://app.guild.ai', 'verifyTls': True, **_FULL_CONFIG, **over})
+    g.beginGlobal()
+    return g
+
+
+@pytest.mark.parametrize('over', [{}, {'maxSessions': None}])
+def test_an_absent_or_none_session_cap_is_the_default(over):
+    assert _begin_on_view(**over).max_sessions == 10
+
+
+@pytest.mark.parametrize('value', [0, 1001, True, '5', 2.5])
+def test_a_session_cap_the_node_refuses_fails_the_start(value):
+    """The message names the setting, never the value it held."""
+    with pytest.raises(ValueError, match='maxSessions') as raised:
+        _begin_on_view(maxSessions=value)
+    assert '1001' not in str(raised.value) and '2.5' not in str(raised.value)
 
 
 def test_begin_global_reads_start_mode():
