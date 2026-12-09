@@ -14,6 +14,7 @@ reached only when the setting names it). Unset, every helper answers what a
 node passed before the setting existed.
 """
 
+import base64
 import importlib.util
 import ssl
 import sys
@@ -425,6 +426,27 @@ def test_set_the_urllib_opener_sends_through_the_operators_proxy_whatever_no_pro
     assert request.headers.get('Proxy-authorization', '').startswith('Basic ')
     # The machine's store with the operator's CA beside it
     assert len(_https_context(opener).get_ca_certs()) == len(ssl.create_default_context().get_ca_certs()) + 1
+
+
+@pytest.mark.parametrize(
+    ('proxy_auth', 'login'),
+    [('ops:', b'ops:'), ('ops', b'ops:'), ('ops:pw', b'ops:pw'), ('op%40s:p%3Aw', b'op@s:p:w')],
+)
+def test_the_urllib_opener_sends_the_proxy_login_whenever_the_setting_names_a_user(proxy_auth, login):
+    # An empty password is still a login: requests and httpx send it through the same proxy, so urllib does too
+    set_current(Outbound(proxy='http://proxy.corp.example:3128', proxy_auth=proxy_auth))
+    [handler] = _proxy_handlers(urllib_opener())
+    request = urllib.request.Request('https://graph.microsoft.com/v1.0/me')
+    handler.proxy_open(request, handler.proxies['https'], 'https')
+    assert request.headers.get('Proxy-authorization') == 'Basic ' + base64.b64encode(login).decode('ascii')
+
+
+def test_the_urllib_opener_sends_no_proxy_login_when_the_setting_names_none():
+    set_current(Outbound(proxy='http://proxy.corp.example:3128'))
+    [handler] = _proxy_handlers(urllib_opener())
+    request = urllib.request.Request('https://graph.microsoft.com/v1.0/me')
+    handler.proxy_open(request, handler.proxies['https'], 'https')
+    assert 'Proxy-authorization' not in request.headers
 
 
 def test_the_urllib_opener_is_the_setting_at_the_call_never_an_earlier_one():
