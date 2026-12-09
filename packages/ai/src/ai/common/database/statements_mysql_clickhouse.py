@@ -51,7 +51,8 @@ MySQL and MariaDB (``sql/sql_lex.cc``)
   refused, and so is a ``$n`` right after ``@`` (``@$1`` is a user variable). A word that holds a ``$`` and starts
   with a digit or right after a number's ``.`` is refused: the server reads ``1$1`` as one name, but ends a number
   at the ``$`` (``.5$1``, ``1e5$1`` and ``1.e5$1`` are a number and the name ``$1``), and this reading has no number
-  token to tell them apart.
+  token to tell them apart. Before a ``.`` only ASCII digits are a number: ``1a.e5$1`` and ``1_0.e5$1`` are qualified
+  names.
 - ``;`` outside all of these ends a statement; a statement with no token in it is no statement.
 
 The session's ``sql_mode`` is not known when the text is read, so it is read four times, with and without
@@ -78,8 +79,9 @@ ClickHouse (``src/Parsers/Lexer.cpp``)
   again later. A heredoc whose tag is anything but ASCII letters, digits and ``_`` is refused in a node's text, and
   so is any ``$`` that is neither a placeholder nor a heredoc.
 - A name is ASCII letters, digits, ``_`` and ``$``; one that holds a ``$`` and starts with a digit or right after a
-  number's ``.`` is refused (the server cuts it differently: ``1.e5$1`` is a number and the name ``$1``). A
-  placeholder is ``$`` and digits at the start of a token, with no name character after it.
+  number's ``.`` is refused (the server cuts it differently: ``1.e5$1``, ``1_0.e5$1`` and ``0x1F.a$1`` are a number
+  and the name ``$1``, while ``1a.e5$1`` is a qualified name). A placeholder is ``$`` and digits at the start of a
+  token, with no name character after it.
 - A character from U+0080 on is refused outside strings, names, comments and heredocs: the server reads some as
   whitespace, some as quotes (U+2018, U+201C) and the rest as errors.
 
@@ -89,6 +91,7 @@ placeholder a value would join to a number (a ``.`` before or after it, ``1e-$1`
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
@@ -123,6 +126,36 @@ def _mysql_name_char(c: str) -> bool:
 def _clickhouse_name_char(c: str) -> bool:
     """A character of a ClickHouse bare word: ASCII letter, digit, ``_`` or ``$``."""
     return c in _ASCII_WORD or c == '$'
+
+
+def _mysql_number(word: str) -> bool:
+    """
+    Whether MySQL reads a word before a ``.`` as a number: ASCII digits only (``1a`` and ``1_0`` are names).
+
+    Args:
+        word: The word before the ``.``.
+
+    Returns:
+        True for a number.
+    """
+    return all(c in _DIGITS for c in word)
+
+
+#: A word ClickHouse reads as a number: decimal, hex after ``0x`` or binary after ``0b``, a single ``_`` between digits
+_CLICKHOUSE_NUMBER = re.compile(r'(?:[0-9]+(?:_[0-9]+)*|0[xX][0-9a-fA-F]+(?:_[0-9a-fA-F]+)*|0[bB][01]+(?:_[01]+)*)\Z')
+
+
+def _clickhouse_number(word: str) -> bool:
+    """
+    Whether ClickHouse reads a word before a ``.`` as a number (``1_0``, ``0x1F``; ``1a`` and ``1_`` are names).
+
+    Args:
+        word: The word before the ``.``.
+
+    Returns:
+        True for a number.
+    """
+    return _CLICKHOUSE_NUMBER.match(word) is not None
 
 
 # ==== Modes ==================================================================
@@ -322,19 +355,23 @@ def _beside_a_number(sql: str, start: int, end: int, name_char: Callable[[str], 
         )
 
 
-def _refuse_a_dollar_in_a_number(sql: str, i: int, word: str, name_char: Callable[[str], bool]) -> None:
+def _refuse_a_dollar_in_a_number(
+    sql: str, i: int, word: str, name_char: Callable[[str], bool], number: Callable[[str], bool]
+) -> None:
     """
     Refuse a word at ``i`` that holds a ``$`` and starts with a digit or right after a number's ``.``.
 
     The server may end a number at the ``$``: ``.5$1``, ``1e5$1`` and ``1.e5$1`` are a number and the name ``$1``
-    there, while neither reading here has a number token. ``t1.e5$1`` passes: the word before its ``.`` is a name.
-    A word that starts with ``$`` after a ``.`` is left to the placeholder checks (``_beside_a_number``).
+    there, while neither reading here has a number token. ``t1.e5$1`` and ``1a.e5$1`` pass: the word before the
+    ``.`` is a name. A word that starts with ``$`` after a ``.`` is left to the placeholder checks
+    (``_beside_a_number``).
 
     Args:
         sql: The node's text.
         i: Where the word starts.
         word: The word.
         name_char: The dialect's name character test, to find the word before a ``.``.
+        number: The dialect's test of whether that word is a number (``_mysql_number``, ``_clickhouse_number``).
 
     Raises:
         StatementError: The word may be read as a number and a name.
@@ -346,7 +383,7 @@ def _refuse_a_dollar_in_a_number(sql: str, i: int, word: str, name_char: Callabl
         start = i - 1
         while start > 0 and name_char(sql[start - 1]):
             start -= 1
-        after_a_number = start < i - 1 and sql[start] in _DIGITS
+        after_a_number = start < i - 1 and number(sql[start : i - 1])
     if word[0] in _DIGITS or after_a_number:
         raise StatementError("The SQL has a $ inside a word that starts with a digit or follows a number's '.'.")
 
@@ -422,7 +459,7 @@ def _scan_mysql(sql: str, mode: _Mode, find_placeholders: bool) -> Scan:
             while j < n and _mysql_name_char(sql[j]):
                 j += 1
             word = sql[i:j]
-            _refuse_a_dollar_in_a_number(sql, i, word, _mysql_name_char)
+            _refuse_a_dollar_in_a_number(sql, i, word, _mysql_name_char, _mysql_number)
             reader.token(i, j, word)
             if find_placeholders and c == '$' and j > i + 1 and sql[i + 1] in _DIGITS:
                 digits = i + 1
@@ -576,7 +613,7 @@ def _scan_clickhouse(sql: str, mode: _Mode, find_placeholders: bool) -> Scan:
             while j < n and _clickhouse_name_char(sql[j]):
                 j += 1
             word = sql[i:j]
-            _refuse_a_dollar_in_a_number(sql, i, word, _clickhouse_name_char)
+            _refuse_a_dollar_in_a_number(sql, i, word, _clickhouse_name_char, _clickhouse_number)
             reader.token(i, j, word)
             i = j
         # Step 6: outside strings and comments the server reads non-ASCII text in ways this check does not
