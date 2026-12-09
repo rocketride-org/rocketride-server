@@ -66,6 +66,7 @@ import {
 	nodePanelSections,
 	nodeRowStatus,
 	pointsToWords,
+	removableSecretPaths,
 	rebaseDraft,
 	savedWithWarnings,
 	nodeTestTarget,
@@ -828,4 +829,31 @@ test('a save that stood with warnings says it was saved or added, then each warn
 	const warnings = ['The custom endpoint is used and the region "eu" is not.', 'Another.'];
 	assert.equal(savedWithWarnings(false, warnings), 'Saved. The custom endpoint is used and the region "eu" is not. Another.');
 	assert.equal(savedWithWarnings(true, warnings.slice(0, 1)), 'Added. The custom endpoint is used and the region "eu" is not.');
+});
+
+test('an update sends the held optional secrets removed by name, and one typed again as typed', () => {
+	const pg = TYPES.find((type) => type.type === 'postgres')!;
+	const { secrets: _secrets, ...seeded } = CONNECTIONS[0];
+	const connection: IConnection = { ...seeded, type: 'postgres', fields: { host: 'h' }, secretsSet: ['password'], canEdit: true };
+	const removed = buildConnectionUpdate(connection, connection.name, pg.fields!, { host: 'h' }, [], ['password']);
+	assert.deepEqual(removed, { clearSecretFields: ['password'] });
+	// Typed again in the same save: sent as typed, not removed
+	const typed = buildConnectionUpdate(connection, connection.name, pg.fields!, { host: 'h', password: 'pw-9999' }, [], ['password']);
+	assert.deepEqual(typed?.secretFields, { password: 'pw-9999' });
+	assert.equal(typed?.clearSecretFields, undefined);
+	// Nothing removed, nothing changed: no update
+	assert.equal(buildConnectionUpdate(connection, connection.name, pg.fields!, { host: 'h' }), null);
+});
+
+test('only an optional secret the server says is held may be removed', () => {
+	const fields = [
+		{ name: 'url', path: 'url', title: 'URL', type: 'string' },
+		{ name: 'apikey', path: 'apikey', title: 'Key', type: 'string', secret: true, required: true },
+		{ name: 'signing', path: 'signing', title: 'Signing', type: 'string', secret: true },
+		{ name: 'extra', path: 'extra', title: 'Extra', type: 'string', secret: true },
+	] as unknown as ServiceProperty[];
+	assert.deepEqual(removableSecretPaths(fields, {}, ['apikey', 'signing']), ['signing']);
+	// Not known (heldUnknown, or no get): nothing removable
+	assert.deepEqual(removableSecretPaths(fields, {}, undefined), []);
+	assert.deepEqual(removableSecretPaths(null, {}, ['signing']), []);
 });

@@ -201,6 +201,14 @@ export interface INodeConfigFormProps {
 	 * Optional.
 	 */
 	onHeldSecretsChange?: (held: readonly string[]) => void;
+	/**
+	 * The held secret field paths the person may remove (an Agent Connection's
+	 * optional secrets it is known to hold). Such a field shows Remove beside
+	 * Replace; Remove drops it from the held list, as a cleared upload does,
+	 * and the host sends the removal when it saves. Absent: no Remove.
+	 * Optional.
+	 */
+	removableSecrets?: readonly string[];
 }
 
 /** The held list when the host passes none. */
@@ -216,7 +224,7 @@ const NO_HELD_SECRETS: readonly string[] = [];
  * @param props - {@link INodeConfigFormProps}.
  * @returns The form element.
  */
-const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(function NodeConfigForm({ schema, config: given, onChange, onSubmit, onError, envKeys = [], disabled = false, provider, nodeId, nodeName, exposure, notes, heldSecrets = NO_HELD_SECRETS, onHeldSecretsChange }, ref) {
+const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(function NodeConfigForm({ schema, config: given, onChange, onSubmit, onError, envKeys = [], disabled = false, provider, nodeId, nodeName, exposure, notes, heldSecrets = NO_HELD_SECRETS, onHeldSecretsChange, removableSecrets = NO_HELD_SECRETS }, ref) {
 	// Required-empty messages stay quiet until the leaf was touched or a submit
 	// was attempted; every other problem (type, enum, bounds, stale selector)
 	// shows at once.
@@ -449,6 +457,7 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 							multiline={property.format === 'textarea'}
 							secret={isFlagged(property, 'secret')}
 							storedSecurely={isStoredSecurely(held, path)}
+							onRemove={!readonly && removableSecrets.includes(path) && isStoredSecurely(held, path) ? () => reset(path) : undefined}
 							placeholder={typeof property.placeholder === 'string' ? property.placeholder : undefined}
 							envKeys={envKeys}
 							minimum={typeof property.minimum === 'number' ? property.minimum : undefined}
