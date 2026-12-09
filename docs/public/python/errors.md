@@ -23,6 +23,10 @@ What the SDK raises, when, and how to catch it.
 | `send_files` without an API key, or a missing file | `RuntimeError` / `ValueError` |
 | `Answer.getJson()` on non-JSON content | `ValueError` |
 
+A request the server does not answer in time fails with the message `Request timed out after <n>ms`, where `<n>` is the timeout in milliseconds.
+
+`disconnect()` gives up on an unanswered `deauth` after 5 seconds and closes the connection anyway; it does not raise.
+
 ```python
 from rocketride import RocketRideClient, AuthenticationException
 from rocketride.core.exceptions import PipeException

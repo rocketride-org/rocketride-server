@@ -21,6 +21,33 @@ class FailingSendTransport:
         raise RuntimeError('send failed')
 
 
+class SilentTransport:
+    def bind(self, **handlers):
+        pass
+
+    def is_connected(self):
+        return True
+
+    async def send(self, message):
+        pass
+
+
+@pytest.mark.parametrize('timeout', [1, 1.0])
+def test_request_timeout_says_request_timed_out_after_ms(timeout):
+    """A request the server never answers raises asyncio.TimeoutError('Request timed out after 1ms'), as TypeScript does."""
+
+    async def run_test():
+        client = DAPClient(module='TEST', transport=SilentTransport())
+
+        with pytest.raises(asyncio.TimeoutError) as raised:
+            await client.request({'type': 'request', 'command': 'example', 'seq': 7}, timeout=timeout)
+
+        assert str(raised.value) == 'Request timed out after 1ms'
+        assert client._pending_requests == {}
+
+    asyncio.run(run_test())
+
+
 def test_request_cleans_pending_request_when_send_fails():
     async def run_test():
         transport = FailingSendTransport()
