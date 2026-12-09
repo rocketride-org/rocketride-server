@@ -1267,13 +1267,14 @@ test('a pipeline save validates each source when the file picks none, one at a t
 	}
 });
 
-test('a save validate fails on a node with no usable connection, naming it and Agent Connections, leaves out the engine error that says the same, and carries warnings and conversion notes without failing', async () => {
+test('a save validate fails on a node with no usable connection, naming it and Agent Connections, leaves out the engine error that says the same, carries warnings without failing, and adds nothing for a conversion field', async () => {
 	const unboundSaid = 'llm_1 has no connection it may use';
 	const { client } = scriptedClient({
 		getServices: { services: CATALOG },
 		validate: {
 			errors: [{ id: 'llm_1', message: unboundSaid }, { id: 'llm_1', message: 'questions lane has no answer route' }],
 			warnings: [{ id: 'llm_1', message: 'model is deprecated' }],
+			// An older server's conversion notes: nothing reads them any more
 			conversion: [{ id: 'llm_1', message: 'apikey moved to the connection' }],
 			credentials: [
 				{ id: 'llm_1', provider: 'llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen', message: unboundSaid },
@@ -1286,11 +1287,11 @@ test('a save validate fails on a node with no usable connection, naming it and A
 	const validation = await validateSaved(() => client, ws, 'pipelines/p.pipe');
 	assert.deepEqual(validation, {
 		errors: ['llm_1: questions lane has no answer route', 'llm_1 (llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections', 'search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
-		notes: ['llm_1: model is deprecated', 'conversion: llm_1: apikey moved to the connection'],
+		notes: ['llm_1: model is deprecated'],
 	});
 	assert.equal(
 		validateNote(validation, (t) => t),
-		'\n\nvalidate: 3 errors:\n- llm_1: questions lane has no answer route\n- llm_1 (llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections\n- search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated\n- conversion: llm_1: apikey moved to the connection'
+		'\n\nvalidate: 3 errors:\n- llm_1: questions lane has no answer route\n- llm_1 (llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections\n- search_1 (search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated'
 	);
 	// step: warnings and notes alone leave the save valid
 	assert.equal(validateNote({ errors: [], notes: ['llm_1: model is deprecated'] }, (t) => t), '\n\nvalidate: OK\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated');

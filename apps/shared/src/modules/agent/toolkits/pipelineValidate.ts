@@ -28,7 +28,7 @@
  * Saving a `.pipe` file returns what validate says, so the model fixes its own edit at once. A validate that
  * cannot run says why and never fails the save. Every save validates through `validatePipeline`. A node with
  * no usable connection fails the check like an error, since the pipeline cannot run until the user chooses
- * one; the engine's warnings and the old-format conversion's notes ride along without failing it.
+ * one; the engine's warnings ride along without failing it.
  */
 
 import type { CredentialBinding, RocketRideClient, ServiceSummary, ValidationResult } from 'rocketride';
@@ -98,8 +98,7 @@ function repeatedErrors(errors: ValidationResult['errors'], credentials: Credent
 
 /**
  * One validate result as lines. Errors come first, then a line per node with no usable connection; the
- * engine also states each such node as an error, and that copy is left out. Notes are the warnings, then
- * what the old-format conversion changed.
+ * engine also states each such node as an error, and that copy is left out. Notes are the warnings.
  */
 function resultLines(result: ValidationResult): { errors: string[]; notes: string[] } {
 	const credentials = result.credentials ?? [];
@@ -109,7 +108,7 @@ function resultLines(result: ValidationResult): { errors: string[]; notes: strin
 		const line = credentialText(binding);
 		if (line) errors.push(line);
 	}
-	const notes = [...result.warnings.map(entryText), ...(result.conversion ?? []).map((e) => `conversion: ${entryText(e)}`)];
+	const notes = result.warnings.map(entryText);
 	return { errors, notes };
 }
 
@@ -139,9 +138,8 @@ async function validatePipeline(client: RocketRideClient, pipeline: JsonObject):
 	const components = Array.isArray(pipeline.components) ? pipeline.components.filter(isJsonObject) : [];
 	const services = components.length > 0 ? ((await client.getServices()).services ?? {}) : {};
 
-	// The engine's reply also echoes the pipeline with its secure values
-	// encrypted, and the converted pipeline. Both are the model's own input,
-	// so neither is passed on.
+	// The engine's reply also echoes the pipeline, which is the model's own
+	// input, so it is not passed on.
 	const sources = pipeline.source ? [] : sourceIds(components, services);
 	if (sources.length <= 1) return resultLines(await client.validate(sources.length === 1 ? { pipeline, source: sources[0] } : { pipeline }));
 
@@ -164,7 +162,7 @@ async function validatePipeline(client: RocketRideClient, pipeline: JsonObject):
 
 /**
  * What the validate a save ran found: the errors, nodes without a usable connection among them (none means
- * valid), and the notes that never fail it (warnings, conversion); or why it could not run.
+ * valid), and the notes that never fail it (warnings); or why it could not run.
  */
 export type SaveValidation = { errors: string[]; notes: string[] } | { failed: string };
 

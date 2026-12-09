@@ -53,20 +53,15 @@
  * Which connection the node uses is chosen there too, never in this form. A
  * value still stored under one of them, from before the field moved, stays
  * an unknown key but does not fail a submit: there is no field here to fix it.
- *
- * A config from an old pipe may still carry a sealed `secureParameters` block.
- * Nothing reads it and the save drops it; until a submit passes, a warning
- * notice names the settings it listed that have no plain value here.
  */
 
 import { CSSProperties, ReactNode, forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { ServiceParamDescriptor, ServiceProperty } from 'rocketride';
-import { Banner } from '../banner/Banner';
 import { Button } from '../button/Button';
 import { commonStyles } from '../../themes/styles';
 
 import { withoutCredentialFields } from './credentialFields';
-import { IConfigTree, INodeSchema, clearSecure, deleteAtPath, dottedNames, effectiveValue, enumOptions, getAtPath, isFlagged, isGroup, isStoredSecurely, leafKind, paramDescriptor, sealedSettingsLost, selectorBranches, setAtPath, withoutRetiredKeys } from './model';
+import { IConfigTree, INodeSchema, clearSecure, deleteAtPath, dottedNames, effectiveValue, enumOptions, getAtPath, isFlagged, isGroup, isStoredSecurely, leafKind, paramDescriptor, selectorBranches, setAtPath, withoutRetiredKeys } from './model';
 import { IConfigProblem, isStaleCredentialValue, validateConfig } from './validate';
 import ArrayWidget from './widgets/ArrayWidget';
 import BooleanWidget from './widgets/BooleanWidget';
@@ -112,11 +107,6 @@ const styles = {
 		alignItems: 'center',
 		gap: 8,
 		marginTop: 4,
-	} as CSSProperties,
-
-	// Space under the sealed-settings notice, above the fields.
-	notice: {
-		marginBottom: 14,
 	} as CSSProperties,
 
 	// Env-var autocomplete hint under the form.
@@ -248,13 +238,6 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	// Declared names holding a dot ("gpt-5.2") segment as one key
 	const dotted = useMemo(() => dottedNames(ownSchema.properties), [ownSchema.properties]);
 
-	// An old pipe's sealed block, which the save drops: what it held with no
-	// plain value beside it is named in a notice until a submit passes. A new
-	// config from the host that carries a block starts over from it; one
-	// without (this form's own edits hand back none) keeps what was named
-	const [sealed, setSealed] = useState<{ of: IConfigTree; lost: readonly string[] | null }>(() => ({ of: given, lost: sealedSettingsLost(given, dotted) }));
-	if (sealed.of !== given) setSealed({ of: given, lost: sealedSettingsLost(given, dotted) ?? sealed.lost });
-
 	// Edits apply to the LATEST config, not the one a callback closed over: an
 	// upload finishing after another field changed must not undo that change.
 	const configRef = useRef(config);
@@ -270,8 +253,6 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 					return false;
 				}
 				onSubmit(config);
-				// Saved without the sealed block: nothing left to say about it
-				setSealed((prev) => (prev.lost === null ? prev : { of: prev.of, lost: null }));
 				return true;
 			},
 		}),
@@ -458,13 +439,6 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 
 	return (
 		<div>
-			{/* An old pipe's sealed settings, no longer read: a notice, never blocking. */}
-			{sealed.lost !== null && (
-				<div style={styles.notice}>
-					<Banner variant="warning">{sealedNotice(sealed.lost)}</Banner>
-				</div>
-			)}
-
 			{render(ownSchema.properties, '')}
 
 			{/* Env-var autocomplete hint. */}
@@ -498,18 +472,6 @@ export default NodeConfigForm;
 // =============================================================================
 // Helpers
 // =============================================================================
-
-/**
- * The notice for an old pipe's sealed block, in the converter's words, naming
- * the settings it held that have no plain value (paths only, never a value).
- *
- * @param lost - The lost setting paths (see `sealedSettingsLost`); empty names none.
- * @returns The notice text.
- */
-function sealedNotice(lost: readonly string[]): string {
-	const sentence = 'This node had sealed settings from an earlier version; they are no longer read: enter them again in the node, or choose a connection that holds them.';
-	return lost.length > 0 ? `${sentence} Settings: ${lost.join(', ')}.` : sentence;
-}
 
 /** Parses JSON typed into an object leaf; keeps the text while it does not parse. */
 function parseJsonOrKeep(text: unknown): unknown {

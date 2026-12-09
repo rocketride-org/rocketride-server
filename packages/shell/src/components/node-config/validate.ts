@@ -48,9 +48,8 @@ export interface IConfigProblem {
 	path: string;
 	/** The human-readable message, in the server's wording. */
 	message: string;
-	/** The stored key has no place in the schema at all — the shape a
-	 *  pre-format-switch config (plan B20) shows up in, which the editor
-	 *  hands to the server's converter (§5.6.8) rather than the author. */
+	/** The stored key has no place in the schema at all (the server's
+	 *  resolver refuses it the same way). */
 	unknownKey?: true;
 }
 
@@ -217,10 +216,9 @@ export function validateLeafAt(schema: Partial<INodeSchema> | undefined, config:
  * Whether a problem is a value still stored under one of the node's
  * credential's own fields, left by a config written before the field moved to
  * the connection (Qdrant's `url`). It stays an unknown key in
- * {@link validateConfig}, as the server's resolver sees it and as automatic
- * conversion reads it. Only a save passes over it: the node's form has no
- * field to clear it from, so it must not keep the node's own fields from
- * saving.
+ * {@link validateConfig}, as the server's resolver sees it. Only a save
+ * passes over it: the node's form has no field to clear it from, so it must
+ * not keep the node's own fields from saving.
  *
  * @param schema - The node's resolved schema (or the full service definition).
  * @param problem - A problem {@link validateConfig} reported.
@@ -235,8 +233,8 @@ export function isStaleCredentialValue(schema: Partial<INodeSchema> | undefined,
 /**
  * The config a save asks the server to validate: the stored config without
  * the values {@link isStaleCredentialValue} passes over, which the server's
- * resolver would refuse as unknown keys. The node keeps them for automatic
- * conversion; only the check leaves them out.
+ * resolver would refuse as unknown keys. The node keeps them (removing one
+ * is an edit of the pipeline file); only the check leaves them out.
  *
  * @param schema - The node's resolved schema (or the full service definition).
  * @param config - The node's config.
