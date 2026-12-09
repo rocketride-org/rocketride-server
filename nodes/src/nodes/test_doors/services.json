@@ -21,8 +21,12 @@
 	//		builder never offers it) while a pipeline that names it still loads
 	//		and resolves it: it exists for the rung and boundary tests only.
 	//		"experimental" marks it as not production-ready either way.
+	//		"nosaas" refuses it on a hosted server: it runs any operation a
+	//		script names on any door and scope word (db.execute included),
+	//		with none of the guards rocketride_sql puts in front of its door,
+	//		and "internal" only hides it from the catalog.
 	//
-	"capabilities": ["internal", "experimental"],
+	"capabilities": ["internal", "experimental", "nosaas"],
 	//
 	// Optional:
 	//		Register is either filter, endpoint or ignored if not specified
@@ -47,7 +51,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["A test node that exercises every door a node reads through: self.config, self.settings, ", "self.caller, config.node, self.state, self.files and self.logger(). Each call's text is a ", "JSON script of operations; the node runs them in order and answers with a JSON report of ", "each one's value or refusal. Used by the rung and boundary tests; never shown in the catalog."],
+	"description": ["A test node that exercises every door a node reads through: self.config, self.settings, ", "self.caller, config.node, self.state, self.files, self.database, self.vector, self.graph and ", "self.logger(). Each call's text is a ","JSON script of operations; the node runs them in order and answers with a JSON report of ", "each one's value or refusal. Used by the rung and boundary tests; never shown in the catalog."],
 	//
 	// Optional:
 	//		The icon is the icon to display in the UI for this node

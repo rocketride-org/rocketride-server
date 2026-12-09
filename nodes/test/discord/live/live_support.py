@@ -211,8 +211,8 @@ def _load_node(real_discord: bool = True):
     """Load ``IEndpoint`` + ``text_utils`` with only the engine stubbed.
 
     Mirrors ``test_process_message._load_endpoint_class`` (synthetic package,
-    ``sys.modules`` restored afterwards so the collection-time isolation guard
-    in ``nodes/test/_sys_modules_guard.py`` stays happy) but keeps the real
+    ``sys.modules`` restored afterwards so the node tests' sys.modules guard
+    (``nodes/test/_sys_modules_watch.py``) stays happy) but keeps the real
     ``discord`` package, because the point of this layer is to talk to Discord.
     """
     rocketlib = types.ModuleType('rocketlib')

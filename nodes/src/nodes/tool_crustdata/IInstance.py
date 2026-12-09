@@ -49,7 +49,6 @@ import httpx
 from rocketlib import IInstanceBase, tool_function
 
 from ai.common.utils import normalize_tool_input, optional_str_list, post_with_retry
-from ai.egress.client import proxy_refusal
 
 from .IGlobal import IGlobal
 
@@ -73,11 +72,11 @@ def _coerce_limit(raw_limit: object, *, default: int = 10) -> int:
     return max(1, min(1000, value))
 
 
-# The endpoints under the connection's URL (the crustdata type has no clientBase)
+# The endpoints under Crustdata's API
 COMPANY_SEARCH_PATH = '/company/search'
 PERSON_SEARCH_PATH = '/person/search'
 
-# Each attempt's timeout, in seconds: post_with_retry's default, as before the proxy
+# Each attempt's timeout, in seconds: post_with_retry's default
 CRUSTDATA_REQUEST_TIMEOUT = 30
 
 # Every endpoint requires this version pin (docs.crustdata.com); /screener/*
@@ -428,16 +427,12 @@ class IInstance(IInstanceBase):
         except httpx.HTTPError as exc:
             status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
             detail = f' (HTTP {status})' if status else ''
-            # The egress proxy's own refusal names why (R344 L2); Crustdata's own answer names its status
-            refused = proxy_refusal(exc.response) if isinstance(exc, httpx.HTTPStatusError) else None
             return {
                 'success': False,
                 'filters': conditions,
                 'count': 0,
                 'results': [],
-                'error': f'Crustdata search request refused by the egress proxy: {refused}'
-                if refused
-                else f'Crustdata search request failed{detail}: {_error_name(exc)}',
+                'error': f'Crustdata search request failed{detail}: {_error_name(exc)}',
             }
 
         records = _extract_records(response, records_key)
@@ -461,7 +456,7 @@ class IInstance(IInstanceBase):
 
 
 def _crustdata_headers() -> Dict[str, str]:
-    """The request's headers: the pinned API version, and no key (the proxy writes the connection's)."""
+    """The request's headers: the pinned API version, and no key (the client carries the connection's)."""
     return {
         'accept': 'application/json',
         'content-type': 'application/json',

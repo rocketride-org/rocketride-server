@@ -18,15 +18,16 @@ This node has no pipeline lanes: it is a control-plane tool node, connected to a
 ## As a tool
 
 The node registers exactly the tools returned by the connected server. Each
-tool is named `<serverName>.<toolName>`; `serverName` defaults to `mcp` (or to
-the node catalog name when present). The argument schema and returned value are
+tool is registered as `<serverName>.<toolName>`, and pipeline agents address it as
+`<node id>.<serverName>.<toolName>`, where the node id is this node's id in the
+pipeline; `serverName` defaults to `mcp` (or to the node catalog name when present). The argument schema and returned value are
 the discovered server contract. Malformed input, an unknown namespace, a
 disconnected client, or a server failure raises an error rather than looking
 like an empty result.
 
-Tools are namespaced as `serverName.toolName` (e.g. `mcp.search_docs`), where `serverName` is set in configuration. Tools are discovered at pipeline startup and cached, and the cache is re-read from the server whenever an agent discovers its tools or asks for a tool the cache does not know (at most once per second), so a server that adds or renames tools while the pipeline runs is picked up without a restart. A changed catalog is reported as a pipeline warning naming the added and removed tools. A tool that is still unknown after that refresh is refused with an explicit `ToolUnavailableError` and is never sent to the server, so an agent sees a clear failure rather than a plausible-looking answer.
+Tools are namespaced as `<node id>.<serverName>.<toolName>` (e.g. `mcp_client_1.mcp.search_docs` for a node with id `mcp_client_1`), where `serverName` is set in configuration. Tools are discovered at pipeline startup and cached, and the cache is re-read from the server whenever an agent discovers its tools or asks for a tool the cache does not know (at most once per second), so a server that adds or renames tools while the pipeline runs is picked up without a restart. A changed catalog is reported as a pipeline warning naming the added and removed tools. A tool that is still unknown after that refresh is refused with an explicit `ToolUnavailableError` and is never sent to the server, so an agent sees a clear failure rather than a plausible-looking answer.
 
-The implementation is pure Python standard library (`subprocess`, `urllib`, JSON-RPC 2.0), no MCP SDK dependency and no extra packages to install. Each request has a 20-second timeout.
+The implementation is plain JSON-RPC 2.0 over `subprocess` (stdio) or `httpx` (the two HTTP transports), with no MCP SDK dependency and no extra packages to install. The HTTP transports share one connection pool per pipeline, built when the pipeline starts and closed when it ends; it keeps no cookies between requests. The node's HTTP client ignores proxy settings and `.netrc` from the engine's environment, but trusts the system's certificate store (through which OpenSSL also honours `SSL_CERT_FILE` and `SSL_CERT_DIR`), so self-hosted servers behind a private CA keep working. A redirect to another host, port or scheme receives none of the node's configured headers, its bearer token or its MCP session id. Each request has a 20-second timeout.
 
 ---
 
@@ -53,10 +54,10 @@ MCP server unless the command line is changed.
 
 ### Server name
 
-The server name controls the agent-visible `<serverName>.<toolName>` prefix.
-Leave the default `mcp` when one MCP server is attached, and choose a distinct
-name when an agent has tools from multiple MCP Client nodes so their names do
-not collide.
+The server name is the middle part of the agent-visible
+`<node id>.<serverName>.<toolName>` name. Tools of several MCP Client nodes on one
+agent never collide, since each name starts with its node's id, so the default
+`mcp` serves for each of them.
 
 ### STDIO transport
 
@@ -124,7 +125,7 @@ The tool catalog is not a caller's: it is read once when the pipeline starts, on
 ### Runtime behavior
 
 - Protocol versions advertised during `initialize`: `2024-11-05` for STDIO, `2025-11-25` for Streamable HTTP and SSE.
-- Tool calls must use the fully namespaced `server.tool` form; a call addressed to a different `serverName` than this node's is rejected.
+- Tool calls must use the fully namespaced `<node id>.<serverName>.<toolName>` form; a call whose server name differs from this node's `serverName` is rejected.
 - At pipeline start the node starts a session of its own, reads the catalog and ends it; a failed handshake or tool discovery fails pipeline startup with a warning. Callers' sessions are started by their requests (see [The caller's session](#the-callers-session)).
 - Tool discovery follows `tools/list` pagination: the client requests pages until the server returns no `nextCursor` (missing or `null`), forwarding each cursor unchanged, `""` included (the MCP spec makes it a valid cursor); a server that answers `""` with page one again has ended its list there. A catalog of more than 100 pages or 5000 entries, a listing still unfinished after 60 seconds, a repeated cursor, a tool name already listed on an earlier page, or a malformed page is refused with an error that names the page; a transport failure on any page (an HTTP timeout or error status, a JSON-RPC error, the stdio server exiting) is reported with the transport's own message. Either way, at startup the pipeline fails with a warning, and on a refresh the previous catalog is kept and a warning is raised. The 60-second check runs before each page request and doesn't cut short a request already in flight, which runs under the transport's own timeout.
 

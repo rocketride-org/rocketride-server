@@ -99,3 +99,17 @@ class IValidator(IValidatorBase):
                 warning(
                     "Enter a full Bedrock model identifier (e.g., 'anthropic.claude-3-7-sonnet-20250219-v1:0') or an ARN"
                 )
+            # An ARN does not name its provider, and a call without one is refused (F36): said at save, with
+            # no call to AWS (R418)
+            provider = str(config.get('modelProvider') or '').strip().lower()
+            if is_arn and not provider:
+                warning(
+                    'Amazon Bedrock: the model id is an ARN, which does not name its provider: set the custom '
+                    "model's Model provider (Anthropic, Meta, Amazon, ...)."
+                )
+            # An imported GPT-OSS is refused at its first call (F36): said at save too
+            if is_arn and provider == 'openai' and ':imported-model/' in model:
+                warning(
+                    'Amazon Bedrock: an imported model with OpenAI as its Model provider (an imported GPT-OSS) is '
+                    "not supported yet: choose another model that Bedrock serves in the node's Region."
+                )

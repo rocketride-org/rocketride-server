@@ -48,7 +48,7 @@
 	// Optional:
 	//		Description of this driver
 	//
-	"description": ["Converts incoming text into speech using the ElevenLabs text-to-speech API.", "Calls the vendor API over HTTPS through the egress proxy and emits MP3 bytes on the audio lane.", "The model and voice lists are maintained manually; the API key is the node's ElevenLabs connection's (Agent Connections), which the proxy writes into each request."],
+	"description": ["Converts incoming text into speech using the ElevenLabs text-to-speech API.", "Calls the vendor API over HTTPS and emits MP3 bytes on the audio lane.", "The model and voice lists are maintained manually; the API key is the node's ElevenLabs connection's (Agent Connections), which the node fetches when the pipeline starts."],
 	//
 	// Optional:
 	//	  The icon to display in the UI for this node
@@ -73,6 +73,12 @@
 	//		stored flat.
 	//
 	"propertyDefinitions": {
+		"tts_elevenlabs.apikey": {
+			"base": "llm.cloud.apikey",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"required": true
+		},
 		"tts_elevenlabs.voice": {
 			"type": "string",
 			"title": "Voice",
@@ -115,14 +121,17 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches ElevenLabs with: a keyring
-	//		connection of the shared "elevenlabs" type
-	//		(core/services.credentials.json), which holds the API key. The
-	//		node's config names none and holds no key: each level (a person, a
-	//		team, the workspace) chooses a connection for the node, and the
-	//		egress proxy writes its key into each request.
+	//		The field of this node's ElevenLabs connection: its API key, the
+	//		node's own field defined above on the shared LLM API key definition.
+	//		The node reads it with self.server.credentials('elevenlabs') when
+	//		the pipeline starts.
 	//
-	"credentials": { "type": "elevenlabs" },
+	"credentials": {
+		"type": "elevenlabs",
+		"label": "ElevenLabs",
+		"description": "The ElevenLabs API, with an API key.",
+		"properties": ["tts_elevenlabs.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists

@@ -54,17 +54,17 @@ The accumulated input is sent to the configured **Workflow (webhook path)** as J
 
 ## As a tool
 
-Exposes these functions to an agent (namespaced under `n8n`):
+Exposes these functions to an agent. Pipeline agents address these functions as `<node id>.<function>`, where the node id is this node's id in the pipeline (for example `tool_n8n_1.trigger_workflow` for a node with id `tool_n8n_1`).
 
 | Function                | Description                                                              |
 | ----------------------- | ------------------------------------------------------------------------ |
-| `n8n.trigger_workflow`  | Trigger a workflow by its webhook path; returns the response             |
-| `n8n.list_workflows`    | List workflows (id, name, active, webhook paths) — needs API key         |
-| `n8n.get_workflow`      | Get one workflow by id — needs API key                                   |
-| `n8n.list_executions`   | List recent executions (status, timestamps) — needs API key              |
-| `n8n.get_execution`     | Get one execution by id, with data — needs API key                       |
-| `n8n.activate_workflow` | Activate a workflow (blocked in read-only mode) — needs API key          |
-| `n8n.deactivate_workflow` | Deactivate a workflow (blocked in read-only mode) — needs API key      |
+| `trigger_workflow`  | Trigger a workflow by its webhook path; returns the response             |
+| `list_workflows`    | List workflows (id, name, active, webhook paths) — needs API key         |
+| `get_workflow`      | Get one workflow by id — needs API key                                   |
+| `list_executions`   | List recent executions (status, timestamps) — needs API key              |
+| `get_execution`     | Get one execution by id, with data — needs API key                       |
+| `activate_workflow` | Activate a workflow (blocked in read-only mode) — needs API key          |
+| `deactivate_workflow` | Deactivate a workflow (blocked in read-only mode) — needs API key      |
 
 The agent never chooses the host — every request targets the configured Base URL — and `workflow` arguments are sanitized to a plain webhook path.
 
@@ -94,7 +94,13 @@ or 120-second async defaults.
 Webhook authentication is independent of the public API key. Match it to the
 target Webhook node, supplying the relevant header, basic credentials, or
 bearer/JWT token only for its selected mode. Keep TLS verification enabled
-unless a self-signed local HTTPS instance requires otherwise. Read-only mode
+unless a self-signed local HTTPS instance requires otherwise: the node verifies
+certificates against the system's certificate store and the bundled public CA
+list, so an instance behind a private CA that the system trusts works with
+verification on. Its HTTP session ignores proxy settings, `.netrc`,
+`REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` from the engine's environment
+(OpenSSL still honours `SSL_CERT_FILE` and `SSL_CERT_DIR` for the system
+store), and keeps no cookies between calls. Read-only mode
 is on by default; disable it only when the agent is explicitly allowed to
 activate or deactivate workflows.
 

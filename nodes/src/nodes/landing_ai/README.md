@@ -61,11 +61,8 @@ Connections** connection of the Landing.ai type: add one in Settings → Agent
 Connections with your Landing.ai ADE key and its **region** (US, production,
 `https://api.va.landing.ai`; or EU, eu-west-1,
 `https://api.va.eu-west-1.landing.ai`, for EU data residency), then choose it
-for the node (for yourself, your team or the workspace). The node's ADE client
-reaches Landing.ai through the egress proxy, which writes the connection's key
-into each request and sends it to the connection's region; the client carries
-only a placeholder key. A Landing.ai connection reaches only ADE's parse and
-extract calls.
+for the node (for yourself, your team or the workspace). The node fetches its
+key when the pipeline starts.
 
 A pipe saved with the old **API Key** and **Region** fields converts: the key
 is dropped (it is not carried into a connection; choose one), and a stored
@@ -73,9 +70,7 @@ region is named in a warning ("this pipe used Landing.ai region eu ...: choose
 a Landing.ai connection of the eu region in Settings > Agent Connections").
 
 Saving the node checks only its settings (and Extract's uploaded schema) and
-never calls Landing.ai. A node with no connection does not start. A call the
-egress proxy refuses fails with the proxy's own sentence, after the node's
-title ("Landing.ai Parse: " and the proxy's words). A key ADE refuses shows on
+never calls Landing.ai. A node with no connection does not start. A key ADE refuses shows on
 the first parse or extract as "Landing.ai Parse: Landing.ai refused the key:
 check the connection chosen for this node in Agent Connections" (on a 403,
 followed by ADE's own reason in parentheses, sanitized: a plan, a region or a
@@ -97,7 +92,7 @@ line names only the classification.
 
 Parse skips the ADE call entirely when neither its `text` nor `table` output
 has a listener. With an empty document it returns empty text and no tables; an
-ADE request failure is logged and re-raised (a proxy refusal, an ADE answer or
+ADE request failure is logged and re-raised (an ADE answer or
 a connection failure as the sentences under Authentication). Extract joins all received text
 with blank lines. Empty input produces an empty extraction, while an invalid
 schema or ADE failure is logged and re-raised. If the upstream response includes extraction warnings, the node

@@ -19,12 +19,11 @@ placeholders resolve on the engine so the secret never reaches the caller.
 
 ## As a tool
 
-The hidden server-name setting defaults to `http`, so the registered function is
-`http.http_request` by default.
+The node registers one function, `http_request`. Pipeline agents call it as `<node id>.http_request`, where the node id is this node's id in the pipeline (for example `tool_http_request_1.http_request` for a node with id `tool_http_request_1`).
 
 | Function | Description |
 | --- | --- |
-| `http.http_request` | Makes one guarded HTTP request and returns its completed response. |
+| `http_request` | Makes one guarded HTTP request and returns its completed response. |
 
 `url` and `method` are required. The method must be one of GET, POST, PUT, PATCH,
 DELETE, HEAD, or OPTIONS and must be enabled in configuration. Optional inputs include
@@ -45,8 +44,8 @@ or cannot be parsed; the raw text remains in `body`.
 ## Configuration
 
 Use the default method set for a broad but controlled API agent, then limit endpoints and
-throughput for the services it is allowed to reach. The server name changes the function
-namespace and should be stable once an agent prompt refers to it.
+throughput for the services it is allowed to reach. The server name is shown on the node's
+tile; it does not change the function's name, which comes from the node id.
 
 ### Allowed methods
 
@@ -54,12 +53,21 @@ GET, POST, PUT, PATCH, and DELETE are enabled by default; HEAD and OPTIONS are d
 Enable only methods that the intended API flow needs, especially before giving an agent
 access to a URL where mutation is possible.
 
+The method switches are the node's configuration, not per-call parameters, so a call
+cannot enable a method the node turned off; a call that passes one is refused. A switch
+the stored configuration leaves unset takes its default: GET, POST, PUT, PATCH and DELETE
+are on, HEAD and OPTIONS are off. Turn off each method the node should not use.
+
 ### URL Whitelist
 
 An empty whitelist allows every public URL; non-public network destinations remain blocked
 either way. Non-empty patterns are matched against the request URL, so anchor them when the
 endpoint scope must be exact, for example `^https://api\.example\.com/`. Path-parameter
 replacements are percent-encoded to remain a single URL path segment.
+
+The whitelist is the node's configuration, not a per-call parameter, so a call cannot
+change the hosts the node may reach; a call that passes it is refused. A missing
+whitelist is the empty one.
 
 While Authentication is set the whitelist must be non-empty, and every pattern must pin
 one exact `https://` host with escaped dots. Whole-authority forms such as
@@ -76,6 +84,10 @@ header name` and `API key value`, for example `X-API-Key`). Put a `${ROCKETRIDE_
 placeholder in the secret field, such as `${ROCKETRIDE_GITHUB_TOKEN}`, and set that
 variable in the org, team, or user environment; the engine substitutes it when the
 pipeline is resolved, so the value never reaches the browser or the agent.
+`Authentication` and every credential field under it, `API key header name` included,
+are the node's configuration, not per-call parameters: a call cannot turn a credential
+on, switch its type, or move an API key into another header, and a call that passes one
+is refused. A missing type is `none`.
 
 Three rules apply as soon as the type is not `none`. The selected fields must be complete:
 an empty token or a placeholder that did not resolve fails the node at startup, naming
@@ -92,11 +104,18 @@ Rows of header name and value sent with every request, for example `Accept:
 application/vnd.github+json` or `X-GitHub-Api-Version: 2022-11-28`. A per-call header
 with the same name (matched case-insensitively) replaces the default. `Authorization`,
 `Proxy-Authorization`, `Cookie`, `Host`, `Content-Type`, `Content-Length`, and
-`Transfer-Encoding` are refused here; credentials belong in the Authentication fields,
-and body headers are derived from the request body. Configuring any default header
+`Transfer-Encoding` are refused here, and so is the API key header name while
+Authentication is `api_key`; credentials belong in the Authentication fields, and body
+headers are derived from the request body. Configuring any default header
 requires the same pinned https whitelist as Authentication. Blank rows are ignored. A
 value without a name, a duplicate name, or an unresolved `${ROCKETRIDE_*}` placeholder
 fails startup.
+
+Default headers are the one guardrail a call keeps: a pipeline can expose them so each
+call sets its own, and an agent cannot set them. They can widen nothing a call could not
+already do with its own `headers` input: a call's values are literal, so a
+`${ROCKETRIDE_*}` placeholder in one is refused rather than resolved, no credential
+header can be named, and the hosts they reach are the node's whitelist.
 
 ### Network boundary
 
@@ -110,6 +129,11 @@ The defaults are 10 requests per second, 100 per minute, and five concurrent req
 The windows and the concurrency limit reject immediately rather than queue, so an agent
 must retry later after a limit error. Set all three values explicitly to zero to disable
 limiting; otherwise each configured value is clamped to at least one.
+
+The limits are the node's configuration, not per-call parameters, so a call cannot
+raise them or turn limiting off; a call that passes one is refused. A limit the stored
+configuration leaves empty keeps its default, and a value that is not a whole number of
+zero or more fails the node's start.
 
 The counts are kept in the node's state, which belongs to the caller: each person
 calling a deployment has limits of their own, on whichever engine replica serves them,
@@ -152,8 +176,8 @@ the default.
 
 ### What it does
 
-Exposes a single agent-callable tool, `http_request`, registered as
-`<serverName>.http_request` (default: `http.http_request`). The agent provides the full
+Exposes a single agent-callable tool, `http_request`, which an agent calls as
+`<node id>.http_request`. The agent provides the full
 request (method, URL, headers, query/path parameters, auth, and body) and receives a
 structured response containing status, headers, body text, parsed JSON, and timing.
 
@@ -186,7 +210,7 @@ mandatory and turns per-call credentials into an error.
 
 | Field | Type | Description |
 |---|---|---|
-| `serverName` | string | Default "http". Namespace prefix for the tool: <serverName>.http_request |
+| `serverName` | string | Default "http". Shown on the node's tile; it does not change the tool's name, which an agent calls as `<node id>.http_request`. |
 | `allowGET` | boolean | Default true.  |
 | `allowPOST` | boolean | Default true.  |
 | `allowPUT` | boolean | Default true.  |
@@ -315,8 +339,8 @@ serialized and wrapped as raw `application/json` automatically.
 ### Rate limiting
 
 Three independent limits are enforced per node, counted in the node's state (shared
-by every call of the pipeline, on whichever engine replica serves it). They are
-per-call parameters a caller may set and an LLM may not:
+by every call of the pipeline, on whichever engine replica serves it). They are the
+node's configuration, which no call can change:
 
 - **Per-second**: at most `rateLimitPerSecond` requests in each clock second.
 - **Per-minute**: at most `rateLimitPerMinute` requests in each clock minute.

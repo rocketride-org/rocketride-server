@@ -68,7 +68,7 @@ SESSION_REQUESTS = [
         'type': 'request',
         'command': 'execute',
         'seq': 2,
-        'arguments': {'pipeline': {'project_id': 'echo', 'source': 'webhook_1', 'components': []}},
+        'arguments': {'pipeline': {'schema': 2, 'project_id': 'echo', 'source': 'webhook_1', 'components': []}},
     },
     {
         'type': 'request',

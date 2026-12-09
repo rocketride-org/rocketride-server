@@ -32,7 +32,7 @@ without asking whether they are still on the team; this is where that question
 is asked.
 """
 
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from ..types import EngineState, TaskError, require_session
 
@@ -47,13 +47,11 @@ async def engine_for(
     """
     The engine a request through ``control`` runs on, started again when it is dormant.
 
-    The permission re-check and the credential a restart presents are read
-    from the connection's session, with no await between them and the start.
-    A handler that snapshotted its session passes its ``epoch`` (R314): a
-    session replaced since (a second ``auth`` while the handler awaited) is
-    refused here, before either is read, so a dormant engine is never started
-    and its databases never authorized under the next session's permission
-    and credential.
+    The permission re-check is read from the connection's session, with no
+    await between it and the start. A handler that snapshotted its session
+    passes its ``epoch`` (R314): a session replaced since (a second ``auth``
+    while the handler awaited) is refused here, before it is read, so a
+    dormant engine is never started under the next session's permission.
 
     Args:
         conn: The command connection (``verify_team_permission`` and ``_server``).
@@ -80,12 +78,39 @@ async def engine_for(
     if control.dormant:
         conn.verify_team_permission(control.teamId, perm)
 
-    # Step 2: the live engine, or the one started again under the same key
-    # (plan 7.2). A restart authorizes the control's cloud databases again, as
-    # this request: its connection's credential goes along and is not kept
-    from ..task_engine import presenting_credential
+    def authorize(shape: Any) -> None:
+        """Refuse the start of a team pipe's listener or scan to a caller without task.control on that team."""
+        # The session the frame was resolved for, still (the waits before this may have let another in)
+        if epoch is not None:
+            require_session(conn, epoch, refusal or 'The session changed while the request was prepared: send it again')
+        if _team_self_driven(control, shape):
+            conn.verify_team_permission(control.teamId, 'task.control')
 
-    return await conn._server.ensure_engine(control, credential=presenting_credential(conn))
+    # Step 2: the live engine, or the one started again under the same key
+    # (plan 7.2). Starting a team pipe's listener or scan again is
+    # controlling a task: it needs task.control on the team, whatever the
+    # request asks for. Judged on the engine that will actually start, after
+    # the waits a restart can move the control in (``authorize``); refused,
+    # the run stays dormant
+    return await conn._server.ensure_engine(control, authorize=authorize)
+
+
+def _team_self_driven(control: 'TaskControl', shape: Any) -> bool:
+    """
+    Whether starting ``shape`` for ``control`` starts a team pipe's listener or scan.
+
+    Only a control on the team rung: a person's own run (``@me``, a dev run)
+    keeps its billing team in ``teamId``, and its owner wakes it on the
+    request's own permission, as before.
+
+    Args:
+        control: The dormant control.
+        shape: The engine about to start (``EngineShape``).
+
+    Returns:
+        True when the control is on the team rung and the engine's source drives itself.
+    """
+    return getattr(control, 'rung', '') == 'team' and bool(getattr(shape, 'self_driven', False))
 
 
 async def wait_running(engine: 'TaskEngine') -> None:

@@ -232,6 +232,55 @@ inline static ErrorOr<std::shared_ptr<http_client>> graphClient(
     }
 }
 
+/// A listing page's identity for the followed-links set: its path and query,
+/// which together name a page.
+///
+/// The two things compared are not written the same way. A listing's own URL
+/// is RELATIVE to the client's base - "sites/<id>/drives/<id>/items/<id>/
+/// delta?top=1000&select=..." - because that is what set_request_uri takes,
+/// while a next link is the ABSOLUTE URL Graph hands back. Comparing them as
+/// strings never matched, so seeding the first page's own URL did nothing and
+/// a next link naming page one was followed, handing that page out twice.
+///
+/// Joining is done the way the client itself joins, base path then request
+/// path with one slash between, rather than by URI resolution: a base with
+/// no trailing slash resolves "sites/x" against the base's PARENT, which
+/// would silently key every page under the wrong path
+inline static utility::string_t graphPageKey(
+    const web::uri &base, const utility::string_t &link) noexcept {
+    try {
+        // An ABSOLUTE link (what Graph hands back) is parsed, which is what
+        // tells its path from its host
+        if (link.find(U_STRING_T("://")) != utility::string_t::npos) {
+            const web::uri parsed(link);
+            if (parsed.query().empty()) return parsed.path();
+            return parsed.path() + U_STRING_T("?") + parsed.query();
+        }
+
+        // A RELATIVE one is split by hand rather than parsed: cpprest's uri
+        // is not relied on to accept a relative reference here, and a parse
+        // that threw would be caught below and key the page by its relative
+        // text - which is exactly the mismatch being fixed, restored
+        // silently. Plain character literals, since U_STRING_T converts a
+        // STRING
+        utility::string_t basePath = base.path();
+        if (!basePath.empty() && basePath.back() == '/') basePath.pop_back();
+
+        utility::string_t relative = link;
+        if (relative.empty() || relative.front() != '/')
+            relative = U_STRING_T("/") + relative;
+
+        // The query rides along as written; it is part of what names a page
+        // (a skiptoken lives there)
+        return basePath + relative;
+    } catch (...) {
+        // Unparseable: keyed by what it says. Such a link cannot be followed
+        // anyway, since graphClient refuses it, so the set only has to avoid
+        // treating two different ones as the same page
+        return link;
+    }
+}
+
 inline static void waitBeforeNextRequest() noexcept {
     ap::async::sleep(time::seconds(DEFAULT_WAIT));
 }
@@ -438,8 +487,17 @@ protected:
     //-------------------------------------------------------------------------
     std::shared_ptr<MsConfig> m_msConfig;
 
+    /// @param codes
+    ///		The statuses this caller ACCEPTS, so they reach it instead of
+    ///		being retried as failures. The default is the listing pair, 200
+    ///		and 410. A caller that MEANS something by a 404 - a site's drive
+    ///		list that simply is not there - must say so here, or the 404 is
+    ///		retried to exhaustion and arrives as a plain failure with the
+    ///		status lost, and the caller's own check for it never runs
     ErrorOr<MsContainer> requestValues(
         const method &, Text url, const http_headers &header = http_headers(),
+        const std::vector<web::http::status_code> &codes =
+            CODE_FOR_OK_WITH_DELTA,
         const Text deltaKey = DELTA_KEY) noexcept;
     ErrorOr<MsContainer> requestValuesWithCallBack(
         const method &, Text url, const ScanCallBack &callback,
@@ -448,6 +506,20 @@ protected:
     ErrorOr<MsContainer> requestValue(
         const method &, Text url,
         const http_headers &header = http_headers()) noexcept;
+
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		WAIT OUT A THROTTLED ANSWER: the service's own `Retry-After` where
+    ///		it sent one, the fixed wait where it did not.
+    ///
+    ///		Protected rather than private because a derived connector runs its
+    ///		own retry loop over a request this class does not make for it -
+    ///		Sharepoint's part-by-part download - and that loop has to wait the
+    ///		same way this class does, not a second way of its own
+    ///	@param[in]	response
+    ///		The throttled answer, read for its `Retry-After` header
+    //-------------------------------------------------------------------------
+    void waitBeforeNextRequestThrottled(http_response &response) noexcept;
 
 private:
     //-------------------------------------------------------------------------
@@ -461,8 +533,6 @@ private:
     ErrorOr<const http_response> requestAndCheck(http_client &client,
                                                  const http_request &request,
                                                  int &retries) noexcept;
-    Error checkAndWait(http_response &response, int &retries) noexcept;
-    void waitBeforeNextRequestThrottled(http_response &response) noexcept;
     //-----------------------------------------------------------------
     /// @details
     ///     lock to get token

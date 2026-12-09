@@ -297,7 +297,45 @@ struct BlobClient {
     std::shared_ptr<Azure::Storage::Blobs::BlobContainerClient>
         m_blobContainerClient;
     std::shared_ptr<Azure::Storage::Blobs::BlockBlobClient> m_blobBlockClient;
+
+    //-----------------------------------------------------------------
+    /// The connection's own CA beside the engine's roots, as a HANDLE
+    /// every client built from it keeps a copy of. Not a slot that is
+    /// cleared: a rebuild takes a new handle, and the old file lives
+    /// while any client built from it does
+    //-----------------------------------------------------------------
+    std::shared_ptr<egress::TrustBundle> m_trust;
 };
+
+//-------------------------------------------------------------------------
+/// @details
+///		A CLIENT THAT OWNS THE TRUST FILE it verifies against. The SDK
+///		reads the CA file when a transfer needs it rather than at build,
+///		and the bundle's destructor unlinks it, so the file has to
+///		outlive the last holder of THIS client - a container client handed
+///		to an instance, say, which goes on being used after the endpoint
+///		is reopened.
+///
+///		An aliasing shared_ptr does it: every copy keeps the pair alive,
+///		so the file goes when the last user of this client does, and a
+///		later build cannot delete it underneath one still in use
+///	@param[in]	client
+///		The client, freshly made; ownership passes here
+///	@param[in]	trust
+///		The bundle to tie to it, null when the connection names no CA
+//-------------------------------------------------------------------------
+template <class Client>
+inline std::shared_ptr<Client> ownTrust(
+    Client *client, std::shared_ptr<egress::TrustBundle> trust) noexcept {
+    std::shared_ptr<Client> held{client};
+    if (!trust) return held;
+
+    auto pair = std::make_shared<
+        std::pair<std::shared_ptr<Client>,
+                  std::shared_ptr<egress::TrustBundle>>>(_mv(held),
+                                                         _mv(trust));
+    return std::shared_ptr<Client>(pair, pair->first.get());
+}
 
 class IFilterInstance;
 
@@ -353,6 +391,14 @@ public:
     }
 
     //-----------------------------------------------------------------
+    /// The trust bundle this endpoint's clients were built with, to tie
+    /// to a client an instance builds for itself (a block blob client)
+    //-----------------------------------------------------------------
+    const std::shared_ptr<egress::TrustBundle> &getTrust() const noexcept {
+        return m_client.m_trust;
+    }
+
+    //-----------------------------------------------------------------
     /// Whether a failed request says the blob itself is gone (and only
     /// that is a deletion): a 404 from the storage account, not the
     /// proxy, whose error code is BlobNotFound, or that carries no code
@@ -386,10 +432,12 @@ private:
     inline void setupSslOptions() noexcept(false);
 
     //-----------------------------------------------------------------
-    /// The Blob client's options for the egress proxy
+    /// The Blob client's options, from the connection's own fields: its
+    /// CA certificate when it names one, and whether to verify at all
     //-----------------------------------------------------------------
     static ErrorOr<Azure::Storage::Blobs::BlobClientOptions> clientOptions(
-        const egress::NodeCredential &credential) noexcept;
+        const json::Value &fields,
+        const Opt<egress::TrustBundle> &trust) noexcept;
 
     //-----------------------------------------------------------------
     /// Update client and return path info
