@@ -57,11 +57,12 @@
 
 import { CSSProperties, ReactNode, forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { ServiceParamDescriptor, ServiceProperty } from 'rocketride';
+import { Banner } from '../banner/Banner';
 import { Button } from '../button/Button';
 import { commonStyles } from '../../themes/styles';
 
 import { withoutCredentialFields } from './credentialFields';
-import { IConfigTree, INodeSchema, clearSecure, deleteAtPath, dottedNames, effectiveValue, enumOptions, getAtPath, isFlagged, isGroup, isStoredSecurely, leafKind, paramDescriptor, selectorBranches, setAtPath, withoutRetiredKeys } from './model';
+import { IConfigTree, INodeSchema, clearSecure, deleteAtPath, dottedNames, effectiveValue, enumOptions, flattenLeaves, getAtPath, isFlagged, isGroup, isStoredSecurely, leafKind, paramDescriptor, selectorBranches, setAtPath, withoutRetiredKeys } from './model';
 import { IConfigProblem, isStaleCredentialValue, validateConfig } from './validate';
 import ArrayWidget from './widgets/ArrayWidget';
 import BooleanWidget from './widgets/BooleanWidget';
@@ -113,6 +114,14 @@ const styles = {
 	envHint: {
 		...commonStyles.textMuted,
 		marginTop: 12,
+	} as CSSProperties,
+
+	// One line per problem the fields cannot carry, inside the banner above
+	// them. A div because this is the text layout of a message, not a control:
+	// the shell has the Banner that holds it and nothing smaller for a line
+	// inside one. Existing tokens only; the colour is the Banner's own.
+	orphanLine: {
+		marginTop: 4,
 	} as CSSProperties,
 };
 
@@ -237,6 +246,11 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	const blocking = useMemo(() => problems.filter((problem) => !isStaleCredentialValue(schema, problem)), [schema, problems]);
 	// Declared names holding a dot ("gpt-5.2") segment as one key
 	const dotted = useMemo(() => dottedNames(ownSchema.properties), [ownSchema.properties]);
+	// Every path the schema declares a leaf at, whether or not a field renders
+	// for it. It decides which sentence a problem with no field gets: a path
+	// the schema does not declare is a key the node has no setting for, and one
+	// it does declare is a setting this form does not show.
+	const declaredPaths = useMemo(() => new Set(flattenLeaves(ownSchema.properties).map((entry) => entry.path)), [ownSchema.properties]);
 
 	// Edits apply to the LATEST config, not the one a callback closed over: an
 	// upload finishing after another field changed must not undo that change.
@@ -307,6 +321,19 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	// render(properties, config) — the recursion
 	// =====================================================================
 
+	// The paths that got a field THIS render, filled by render() below and read
+	// once after it. A plain local, rebuilt every render on purpose: a ref or a
+	// module variable would carry last render's paths into this one, so a
+	// double render or a re-render after an edit would judge the banner against
+	// a stale set — and the failure would be a message that lingers after its
+	// problem is fixed, or none when there is one.
+	//
+	// Collected rather than re-derived because render() skips on four separate
+	// rules (`hidden`, a constant or unrenderable kind, an empty group, and an
+	// unreachable selector branch), and a second copy of those rules in this
+	// file would be right today and wrong the first time one of them changes.
+	const rendered = new Set<string>();
+
 	const render = (properties: ServiceProperty[] | undefined, keyPrefix: string): ReactNode[] => {
 		const out: ReactNode[] = [];
 		for (const [index, property] of (properties ?? []).entries()) {
@@ -331,6 +358,9 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 			if (!path) continue;
 			const kind = leafKind(property);
 			if (kind === 'constant' || kind === 'other') continue;
+			// Past every skip: this leaf gets a field, so its own problem has
+			// somewhere to appear and the banner must not repeat it.
+			rendered.add(path);
 
 			const stored = getAtPath(config, path, dotted);
 			const value = effectiveValue(config, property, dotted);
@@ -437,9 +467,41 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	// --- Expose dialog -------------------------------------------------------
 	const exposing: ServiceParamDescriptor | undefined = exposingPath && exposure ? paramDescriptor(ownSchema, exposingPath) : undefined;
 
+	// The fields, built BEFORE the banner is decided: render() is what fills
+	// `rendered`, and the banner sits above the fields, so deciding it first
+	// would read an empty set and show nothing — the bug this fixes, back
+	// again and silent. Order here is load-bearing.
+	const fields = render(ownSchema.properties, '');
+
+	// What blocks the save with no field to say so. Without this the host's
+	// only notice was the `onError` callback, and a host that passes none (the
+	// SQL app's connection editor) left the user pressing Save with nothing
+	// happening. Not memoised: `rendered` belongs to this render alone.
+	//
+	// It appears when a field's own message would: at once, except `is
+	// required`, which `messageFor` holds back until the field is touched or a
+	// save was attempted. A path with no field can never be touched, so a save
+	// attempt is the whole of the rule here. Every stored-shape problem — an
+	// unknown key, a flat dotted key, a scalar where a group belongs — says
+	// something else and so shows on open, which is what a field with such a
+	// problem already does.
+	const orphans = blocking.filter((problem) => !rendered.has(problem.path) && (problem.message !== 'is required' || submitted));
+
 	return (
 		<div>
-			{render(ownSchema.properties, '')}
+			{orphans.length > 0 && (
+				<Banner variant="error">
+					<div>This configuration cannot be saved, and the settings below are not shown as fields:</div>
+					{orphans.map((problem) => (
+						<div key={problem.path} style={styles.orphanLine}>
+							<b>{problem.path || 'the configuration'}</b> {problem.message}
+							{declaredPaths.has(problem.path) ? ' — this form does not show that setting.' : ' — this node has no such setting; remove it from the pipeline file.'}
+						</div>
+					))}
+				</Banner>
+			)}
+
+			{fields}
 
 			{/* Env-var autocomplete hint. */}
 			{envKeys.length > 0 && <div style={styles.envHint}>Type $&#123; in a field to pick from your variables</div>}
