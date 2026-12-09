@@ -272,6 +272,19 @@ def test_a_crafted_pin_key_is_refused_quickly():
     assert time.perf_counter() - started < 2.0
 
 
+def test_a_rule_of_several_captures_over_a_key_that_reads_no_way_stops_quickly():
+    """The search is bounded by steps, not only by readings: a key with many separators that never reads back."""
+    import time
+
+    rule = {'key': '{parameters.a}/{parameters.b}/{parameters.c}/{parameters.d}x', 'store': '{parameters.a}'}
+    key = 'a/' * 1000
+    assert len(key) <= state_key._PIN_KEY_MAX
+    started = time.perf_counter()
+    assert state_key.pin_store(rule, {'key': key, 'store': ['a']}) is None
+    assert state_key.pin_store(rule, {'key': key}) is None
+    assert time.perf_counter() - started < 2.0
+
+
 def test_a_pin_key_longer_than_any_real_key_is_never_read():
     long_name = 'a' * (state_key._PIN_KEY_MAX + 1)
     pin = _pin(AZURE_RULE, {'parameters': {'accountName': long_name}})

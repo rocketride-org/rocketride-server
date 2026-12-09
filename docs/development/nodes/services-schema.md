@@ -187,13 +187,19 @@ top-level `stateKeyRule` (Azure Blob Storage's, and the S3 one's
 In a template, `{path}` and `{path|default}` read the node's settings at
 `path` (the default when the setting is absent), and `{=field}` names a plain
 (not `"secret": true`) field of the node's connection type, which the server
-fills at a run; S3's `accessKeyId` is the only one allowed. At each run the
+fills at a run; S3's `accessKeyId` is the only one allowed. The key then holds
+the run's connection's value, so an S3 pin keeps the old key only while the
+connection holds the access key ID the old key was made with; another ID gives
+another key, and one full scan. At each run the
 server takes a pin only when it is exactly one the rule makes: the pin's key
 is read back through `key`, and the rule over the values read must give that
 very key and those very store patterns, so a pin of an author's own making
 (another store's key, wider store patterns) gives no key, and a log line says
 so. A pin with no `store` (a key set from a `${ROCKETRIDE_*}` variable) takes
-the store the rule makes from its key. The pin then holds only while the run's
+the store the rule makes from its key, only when every way the key reads back
+through `key` makes the same store and the search ends within its bound; a key
+that reads back two ways (an Azure suffix ending in `/`) takes none, and gives
+no key. The pin then holds only while the run's
 connection is for the pin's store: its host, a port other than 80 or 443, and a
 base path; a `.suffix` pattern holds for a host under that domain, and on AWS's
 own domains only for an S3 service endpoint. Otherwise the node keys by its
