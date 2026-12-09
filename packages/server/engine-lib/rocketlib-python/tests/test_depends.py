@@ -779,6 +779,29 @@ class TestPreinstallHooks:
         assert any('private.example.com' in text for text in progress)
         assert not any('SENTINEL' in text for text in shown), shown
 
+    def test_an_install_copies_its_files_and_never_links_them(self, plan, monkeypatch):
+        """Covered or resolved within the lock, every package install goes through this command: copied, never linked."""
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        plan.pending[:] = ['numpy']
+        calls = []
+
+        class FakeInstall:
+            returncode = 0
+            stdout = iter(())
+
+            def __init__(self, args, **kwargs):
+                calls.append(args)
+
+            def wait(self):
+                return 0
+
+        monkeypatch.setattr(depends.subprocess, 'Popen', FakeInstall)
+
+        depends._install_requirements(str(plan.req), str(plan.constraints))
+
+        (args,) = calls
+        assert args[args.index('--link-mode') + 1] == 'copy' and args.count('--link-mode') == 1
+
     def test_no_hooks_means_no_extra_excludes(self, plan, monkeypatch):
         monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
         plan.pending[:] = ['numpy']
@@ -1439,6 +1462,17 @@ class TestConvergeInstalled:
         assert len(warnings_said) == 1 and 'zstandard' in warnings_said[0]
         assert 'stay at versions the constraints lock does not pin' in warnings_said[0]
 
+    def test_the_move_copies_its_files_and_never_links_them(self, exe_dir, site, uv_runs):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], body='zstandard==0.26.0\npyjwt==2.13.0\n')
+        _installed(site, 'zstandard', '0.25.0', top_level='zstandard_test_absent')
+        uv_runs.reply.output = ''
+
+        depends.ensure_constraints()
+
+        (args,) = uv_runs
+        assert args[1:3] == ['pip', 'install'] and args[args.index('--link-mode') + 1] == 'copy'
+
     def test_a_version_any_platform_of_the_lock_pins_is_left_alone(self, exe_dir, site, no_index):
         _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
         body = "numpy==2.3.5 ; python_full_version < '3.13'\nnumpy==2.5.5 ; python_full_version >= '3.13'\n"
@@ -1446,3 +1480,102 @@ class TestConvergeInstalled:
         _installed(site, 'numpy', '2.5.5')
 
         depends.ensure_constraints()
+
+
+class TestLinkMode:
+    """Every uv install the engine runs copies a package's files out of uv's cache: no file is ever linked to it."""
+
+    @pytest.mark.parametrize(
+        ('argv', 'expected'),
+        [
+            (['install', 'httpx'], ['--link-mode', 'copy']),
+            (['sync', 'reqs.txt'], ['--link-mode', 'copy']),
+            (['install', 'httpx', '--link-mode', 'symlink'], ['--link-mode', 'symlink']),
+            (['install', 'httpx', '--link-mode=clone'], ['--link-mode=clone']),
+            (['list'], []),
+        ],
+        ids=['install', 'sync', 'callers-own-mode', 'callers-own-mode-joined', 'not-an-install'],
+    )
+    def test_the_command_line_install_copies_unless_the_caller_chose(self, exe_dir, monkeypatch, argv, expected):
+        ran = []
+        monkeypatch.setattr(depends, 'bootstrap', lambda: None)
+        monkeypatch.setattr(depends, 'ensure_constraints', lambda *a, **k: None)
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(
+            depends.subprocess, 'run', lambda args, **kwargs: (ran.append(list(args)), SimpleNamespace(returncode=0))[1]
+        )
+        monkeypatch.setattr(sys, 'argv', ['depends.py', *argv])
+
+        with pytest.raises(SystemExit):
+            depends.main()
+
+        (args,) = ran
+        modes = [a for a in args if a == '--link-mode' or a.startswith('--link-mode=')]
+        if not expected:
+            assert modes == []
+        elif expected[0] == '--link-mode':
+            assert len(modes) == 1 and args[args.index('--link-mode') + 1] == expected[1]
+        else:
+            assert modes == expected
+
+    def test_a_real_install_leaves_no_file_linked_to_the_cache(self, tmp_path):
+        """
+        The real uv, on a wheel built here, into a target of the test's own with a cache of its own: the copy mode
+        leaves every installed file with one name; the link mode, the default, leaves them linked to the cache,
+        which is how this check tells the two apart.
+        """
+        import zipfile
+
+        if not depends._uv_available():
+            pytest.skip('no uv beside this engine')
+        wheels = tmp_path / 'wheels'
+        wheels.mkdir()
+        files = {
+            'linkdemo/__init__.py': 'VALUE = 1\n',
+            'linkdemo-1.0.dist-info/METADATA': 'Metadata-Version: 2.1\nName: linkdemo\nVersion: 1.0\n',
+            'linkdemo-1.0.dist-info/WHEEL': 'Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n',
+        }
+        with zipfile.ZipFile(wheels / 'linkdemo-1.0-py3-none-any.whl', 'w') as wheel:
+            for name, text in files.items():
+                wheel.writestr(name, text)
+            wheel.writestr(
+                'linkdemo-1.0.dist-info/RECORD',
+                ''.join(f'{name},,\n' for name in files) + 'linkdemo-1.0.dist-info/RECORD,,\n',
+            )
+
+        def install(mode):
+            """Install the wheel into a fresh target with the given link mode; return each installed file's link count."""
+            target = tmp_path / f'target-{mode}'
+            result = depends.subprocess.run(
+                [
+                    depends._uv_abs_path(),
+                    'pip',
+                    'install',
+                    'linkdemo',
+                    '--no-index',
+                    '--find-links',
+                    str(wheels),
+                    '--target',
+                    str(target),
+                    '--cache-dir',
+                    str(tmp_path / 'uv-cache'),
+                    '--python',
+                    sys.executable,
+                    *(['--link-mode', mode]),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            assert result.returncode == 0, result.stderr
+            return {
+                os.path.relpath(os.path.join(root, f), target): os.stat(os.path.join(root, f)).st_nlink
+                for root, _, names in os.walk(target)
+                for f in names
+            }
+
+        copied = install(depends._link_mode_args()[1])
+        linked = install('hardlink')
+
+        assert copied and all(count == 1 for count in copied.values()), copied
+        assert any(count > 1 for count in linked.values()), linked
