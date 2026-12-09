@@ -113,8 +113,11 @@ def execute_request(
     else:
         req_kwargs['timeout'] = DEFAULT_TIMEOUT_SECONDS
     if ca_bundle:
+        # Deferred: an engine-path import, reached only on a connection that gives its own CA
+        from ai.common.utils.outbound import connection_requests_kwargs
+
         # The connection's own CA and the operator's only: the public roots are not in the file
-        req_kwargs['verify'] = ca_bundle
+        req_kwargs.update(connection_requests_kwargs(ca_bundle))
 
     transport_error = None
     try:

@@ -62,7 +62,8 @@
 			"title": "CA certificate (optional)",
 			"type": "string",
 			"description": "The PEM certificate of the CA that issued the OpenSearch server's own certificate, for a cluster behind a private or self-signed CA. It is trusted beside the usual trusted roots, never instead of them.",
-			"format": "textarea"
+			"format": "textarea",
+			"role": "ca"
 		},
 		"opensearch.dim": {
 			"title": "Embedding Dimension",
