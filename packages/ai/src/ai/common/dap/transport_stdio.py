@@ -149,6 +149,10 @@ class TransportStdio(TransportBase):
         ```
     """
 
+    # Where an exit line's code is read, when not from the process (set_exit_source); set on the
+    # class, so a transport built without __init__ reads the process
+    _exit_source: Optional[Any] = None
+
     def __init__(self, subprocess: Optional[asyncio.subprocess.Process] = None) -> None:
         """
         Initialize the stdio transport.
@@ -612,6 +616,19 @@ class TransportStdio(TransportBase):
                 # Output a trace message
                 self._debug_message(f'Finished reading {stream_name} stream')
 
+    def set_exit_source(self, source: Any) -> None:
+        """
+        Read an exit line's code from ``source`` (its ``wait()`` and ``returncode``), not from the process.
+
+        For a process that carries another's stdio: ``kubectl attach`` carries
+        a pod's and returns 0 whatever the pod did, so the pod's own code is
+        the one its exit line is judged by.
+
+        Args:
+            source: What ends with the task and knows its code, such as its launch.
+        """
+        self._exit_source = source
+
     async def _real_exit_code(self) -> Optional[int]:
         """
         The process's return code, once it exits within CONST_EXIT_FRAME_WAIT_SECONDS.
@@ -619,12 +636,13 @@ class TransportStdio(TransportBase):
         The return code is read rather than the wait's result: asyncio's wait
         also waits for the process's pipes to close, which a child process
         that inherited them can hold open after the process itself exited.
+        An exit source (set_exit_source) is read in place of the process.
 
         Returns:
             Optional[int]: The return code from the operating system, or None
             while the process is still running (or no process is known).
         """
-        process = self._process
+        process = self._exit_source or self._process
         if process is None:
             return None
         if process.returncode is None:

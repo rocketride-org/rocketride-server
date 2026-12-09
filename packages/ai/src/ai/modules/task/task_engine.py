@@ -1825,7 +1825,12 @@ class TaskEngine(DAPBase):
             self._parent_task = parent_task
             # True while start_task connects this reader (see on_disconnected)
             self.connecting = False
+            exit_source = kwargs.pop('exit_source', None)
             super().__init__(**kwargs)
+            # An exit line is judged by the task's own code: under k8s the process is
+            # kubectl attach, which returns 0 whatever the pod did
+            if exit_source is not None:
+                self._transport.set_exit_source(exit_source)
 
         async def connect(self, timeout: Optional[float] = None) -> None:
             """Start reading the child's stdio, marked as connecting until this returns or raises."""
@@ -6095,6 +6100,7 @@ class TaskEngine(DAPBase):
                 parent_task=self,
                 id=self.id,
                 process=self._launch.process,
+                exit_source=self._launch,
                 scrub=self.masked_log_line,
             )
             await self._debug_stdio.connect()

@@ -91,6 +91,20 @@ class _Launch:
         self.cleaned = True
 
 
+class _PodLaunch(_Launch):
+    """A pod's launch: its process carries the pod's stdio and exits 0, as kubectl attach does; the pod exits 139."""
+
+    @property
+    def returncode(self):
+        """The pod's code, once the process carrying its stdio has ended."""
+        return None if self.process.returncode is None else 139
+
+    async def wait(self):
+        """Wait for the process carrying the pod's stdio, then give the pod's code."""
+        await self.process.wait()
+        return 139
+
+
 @pytest.fixture
 def quick_bound(monkeypatch):
     """A short wait for an exit line, for a child that never exits: the test does not wait the full bound."""
@@ -127,7 +141,7 @@ async def _shared_engine():
     return ts, a, b, engine, teardowns
 
 
-async def _engine_runs(engine, tmp_path, body):
+async def _engine_runs(engine, tmp_path, body, launch_type=_Launch):
     """Run a real child whose Python source is ``body``, its stdio read as the engine's, with an open data channel."""
     script = tmp_path / 'engine_child.py'
     script.write_text('import os, sys, time\n' + body, encoding='utf-8')
@@ -138,9 +152,9 @@ async def _engine_runs(engine, tmp_path, body):
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    launch = _Launch(proc)
+    launch = launch_type(proc)
     engine._launch = launch
-    stdio = TaskEngine.TaskDbgStdio(parent_task=engine, id=engine.id, process=proc)
+    stdio = TaskEngine.TaskDbgStdio(parent_task=engine, id=engine.id, process=proc, exit_source=launch)
     engine._debug_stdio = stdio
     # An open data channel with requests in flight: its teardown is recorded
     data_client = MagicMock()
@@ -328,6 +342,29 @@ async def test_a_genuine_crash_leaves_the_holders_dormant_and_restarts(catalog, 
     new = await ts.ensure_engine(a)
     assert new is not engine and new.engine_key == engine.engine_key
     assert await ts.ensure_engine(b) is new
+
+
+@pytest.mark.asyncio
+async def test_a_crash_whose_exit_line_comes_through_a_cli_that_exits_0_is_a_crash(catalog, engines, tmp_path):
+    """Under k8s, kubectl attach carries the pod's stdio and exits 0 whatever the pod did: the pod's code decides.
+
+    Measured on a cluster: a pod that prints its exit line and exits 139 leaves kubectl attach with 0.
+    """
+    ts, a, b, engine, teardowns = await _shared_engine()
+
+    body = _print('>EXIT*Crash*boom*x') + 'sys.exit(0)\n'
+    proc, launch, _stdio, _data_client = await _engine_runs(engine, tmp_path, body, launch_type=_PodLaunch)
+    await asyncio.wait_for(engine._teardown_done.wait(), 30)
+    await asyncio.wait_for(proc.wait(), 30)
+    await asyncio.sleep(0.3)
+
+    assert proc.returncode == 0 and launch.returncode == 139
+    assert engine._exit_event_seen and teardowns == [1] and engine._status.exitCode == 139
+    assert engine._status.state == TASK_STATE.CANCELLED.value
+    # A crash after running: both holders dormant
+    assert engine.dormant_reason == 'crash' and engine.state is EngineState.STOPPED
+    ts.engine_crashed.assert_called_once_with(engine)
+    assert a.dormant and b.dormant
 
 
 # =============================================================================
