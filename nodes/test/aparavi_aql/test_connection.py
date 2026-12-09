@@ -100,7 +100,16 @@ def test_a_password_with_no_url_is_refused_as_before(monkeypatch):
 # ==== The connection mode ===============================================================
 
 
-@pytest.mark.parametrize('url, password', [('', None), ('', ''), ('   ', None)])
+def test_a_whitespace_only_url_starts_as_it_did_and_asks_for_no_connection(monkeypatch):
+    """It passed the schema's required URL before the connection existed and started; it still does, unchanged."""
+    asked = _server(monkeypatch, refusal=AssertionError('no connection may be asked for'))
+    glb = _started('   ', 'u', None)
+    assert asked == []
+    assert glb.client._base == '' and glb.client._session.auth == ('u', '')
+    glb.endGlobal()
+
+
+@pytest.mark.parametrize('url, password', [('', None), ('', ''), (None, None)])
 def test_a_node_with_no_url_and_no_password_asks_once_and_holds_the_connection_on_the_instance(
     monkeypatch, url, password
 ):
