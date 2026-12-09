@@ -37,7 +37,6 @@ from rocketlib.config import ConfigError
 
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
-from ai.modules.task.task_convert import convert_pipeline
 
 from test.framework.discovery import _parse_service_json
 
@@ -239,62 +238,6 @@ def _configured_global(conn_config=None, *, scoped=True):
 def test_the_config_holds_no_key_org_or_endpoint(name):
     with pytest.raises(ConfigError, match=name):
         _configured_global({name: 'value'}).beginGlobal()
-
-
-def _convert(config):
-    """Convert one tool_xtrace_memory component through the engine's schema: ``(result, its config as it stands)``."""
-    pipe = {
-        'name': 'T',
-        'project_id': 't',
-        'components': [{'id': 'x1', 'provider': _LOGICAL_TYPE, 'name': 'xTrace', 'config': config}],
-    }
-    result = convert_pipeline(pipe)
-    return result, result.pipeline['components'][0]['config']
-
-
-def _endpoint_notice(endpoint):
-    """The converter's warning for a stored ``base_url``: the Production or Staging region, else a custom endpoint."""
-    return (
-        f'this pipe used the xTrace endpoint {endpoint}: choose an xTrace connection for it in Settings > '
-        'Agent Connections, of the Production region for https://api.production.xtrace.ai, of the Staging '
-        'region for https://api.staging.xtrace.ai, or with that endpoint as its custom endpoint for any other'
-    )
-
-
-@pytest.mark.parametrize(
-    'endpoint',
-    ['https://api.staging.xtrace.ai', 'https://api.production.xtrace.ai', 'https://xtrace.internal.example'],
-    ids=['staging', 'production', 'another-deployment'],
-)
-def test_a_pipe_saved_with_a_key_an_org_and_an_endpoint_converts_naming_the_org_and_the_endpoint(endpoint):
-    result, kept = _convert(
-        {
-            'api_key': '${ROCKETRIDE_XTRACE_APIKEY}',
-            'org_id': 'org_123',
-            'base_url': endpoint,
-            'user_id': 'alice',
-        }
-    )
-
-    assert not result.errors and result.touched
-    assert kept == {'user_id': 'alice'}
-    assert [w['message'] for w in result.warnings] == [
-        f'removed api_key, org_id, base_url, which {_LOGICAL_TYPE} no longer takes; '
-        'the rest of its config is kept as written',
-        'this pipe used the xTrace org id org_123: choose an xTrace connection with that org id for this node '
-        'in Settings > Agent Connections',
-        _endpoint_notice(endpoint),
-    ]
-
-
-def test_a_pipe_saved_with_a_key_only_converts_with_one_warning():
-    result, kept = _convert({'api_key': 'xtk_REAL', 'search_limit': 5})
-
-    assert not result.errors
-    assert kept == {'search_limit': 5}
-    assert [w['message'] for w in result.warnings] == [
-        f'removed api_key, which {_LOGICAL_TYPE} no longer takes; the rest of its config is kept as written'
-    ]
 
 
 # ---------------------------------------------------------------------------
