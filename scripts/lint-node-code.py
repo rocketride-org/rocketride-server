@@ -97,6 +97,14 @@ directory and never imports it. One check per rule of the contract:
                    relative import that climbs out of the node's package).
                    Code two nodes share lives in ``nodes.core`` or
                    ``ai.common``.
+  instance-shared  an instance class storing ``self``, its pipe
+                   (``self.instance``), a bound method of its own or a closure
+                   over ``self`` on something another binding reaches:
+                   ``self.IGlobal`` (every binding of a caller),
+                   ``self.IEndpoint`` (every caller), the class, or a module
+                   global or imported name. Assignment, ``setattr`` and a
+                   container's storing methods are read; passing ``self`` to
+                   a call is not a store.
   unsupported-construct  a ``match`` statement or a ``try`` with ``except*``
                    anywhere in node code, and a function, lambda or class
                    defined in a node's ``close`` or a method it calls through
@@ -178,6 +186,22 @@ MUTATORS = {
     'clear',
     '__setitem__',
     '__delitem__',
+}
+
+#: Methods that put a value into a container (MUTATORS less the ones that take one out), and a queue's put: what
+#: instance-shared reads as a store
+STORERS = {
+    'append',
+    'appendleft',
+    'extend',
+    'extendleft',
+    'insert',
+    'add',
+    'update',
+    'setdefault',
+    '__setitem__',
+    'put',
+    'put_nowait',
 }
 
 #: Decorators that memoise a function on its arguments for the life of the process.
@@ -2432,6 +2456,7 @@ class FileLint:
         self.close_unguarded()
         self.model_load()
         self.other_node_import()
+        self.instance_shared()
         self.unsupported_construct()
         self.outbound_client()
         return sorted(self.findings, key=lambda f: (f.line, f.rule))
@@ -3788,6 +3813,143 @@ class FileLint:
                     "a relative import out of the node's package reaches another node's code: code two nodes "
                     'share lives in nodes.core or ai.common',
                 )
+
+    # -------------------------------------------------------------------------
+    # instance-shared
+    # -------------------------------------------------------------------------
+
+    def instance_shared(self) -> None:
+        """
+        An instance class keeping itself, its pipe or a closure over either where another binding can reach it.
+
+        One IGlobal serves every binding of a caller and one IEndpoint every caller, and a module global or a class
+        attribute every binding in the process: an instance kept there is one another binding's code can read. So a
+        method of an instance class may not store ``self``, ``self.instance`` (its pipe), a bound method of its own
+        or a lambda or nested function that uses ``self``, by assignment, augmented assignment, ``setattr`` or a
+        container's mutating method, into ``self.IGlobal``, ``self.IEndpoint``, ``type(self)`` / ``self.__class__``
+        / the class by name, or a name the file binds at module level or imports (a registry in another file of the
+        node, reached by its imported name). Passing ``self`` as a call's argument is not a store and passes.
+
+        Not seen: a store made by a function the instance calls (``register(self)``, a helper of the node's own
+        that keeps its argument), a holder reached through a local alias (``g = self.IGlobal; g.me = self``) or
+        returned by a call, and a closure that reaches ``self`` through another name.
+        """
+        # Step 1: the names the file binds at module level or imports: each is shared by every binding
+        module: Set[str] = set(file_imports(self.tree))
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Import):
+                module.update(alias.asname or alias.name.split('.')[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                module.update(alias.asname or alias.name for alias in node.names if alias.name != '*')
+        for stmt in self.tree.body:
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                for target in stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]:
+                    module.update(assigned_names(target))
+
+        for cls in ast.walk(self.tree):
+            if not (isinstance(cls, ast.ClassDef) and is_instance_class(cls)):
+                continue
+            methods = {m.name for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            for method in cls.body:
+                if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    self._instance_shared_in(cls, method, methods, module)
+
+    def _instance_shared_in(self, cls: ast.ClassDef, method: ast.AST, methods: Set[str], module: Set[str]) -> None:
+        """instance_shared for one method of an instance class."""
+
+        def uses_self(node: ast.AST) -> bool:
+            return any(isinstance(sub, ast.Name) and sub.id == 'self' for sub in ast.walk(node))
+
+        # Step 1: what the method binds itself (a local of a module name's spelling is not the module's), what it
+        # declares global, and its nested functions that use self
+        declared = {name for sub in ast.walk(method) if isinstance(sub, ast.Global) for name in sub.names}
+        local = {a.arg for a in ast.walk(method.args) if isinstance(a, ast.arg)}
+        closures: Set[str] = set()
+        for sub in ast.walk(method):
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store) and sub.id not in declared:
+                local.add(sub.id)
+            elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and sub is not method:
+                local.add(sub.name)
+                if uses_self(sub):
+                    closures.add(sub.name)
+
+        def holds_self(value: Optional[ast.AST]) -> Optional[str]:
+            """What of the instance a stored value carries, or None."""
+            if isinstance(value, ast.Name):
+                if value.id == 'self':
+                    return 'itself'
+                return 'a closure over self' if value.id in closures else None
+            if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name) and value.value.id == 'self':
+                if value.attr == 'instance':
+                    return 'its pipe (self.instance)'
+                return f'a bound method (self.{value.attr})' if value.attr in methods else None
+            if isinstance(value, ast.Lambda):
+                return 'a closure over self' if uses_self(value) else None
+            if isinstance(value, ast.Starred):
+                return holds_self(value.value)
+            if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
+                return next((found for found in map(holds_self, value.elts) if found), None)
+            if isinstance(value, ast.Dict):
+                return next((found for found in map(holds_self, value.values) if found), None)
+            if isinstance(value, ast.Call) and call_name(value) == 'partial':
+                carried = [*value.args, *(k.value for k in value.keywords)]
+                return next((found for found in map(holds_self, carried) if found), None)
+            return None
+
+        def shared(holder: ast.AST) -> Optional[str]:
+            """The shared object an expression is, or reaches into, or None."""
+            chain: List[str] = []
+            root = holder
+            while isinstance(root, (ast.Attribute, ast.Subscript)):
+                if isinstance(root, ast.Attribute):
+                    chain.append(root.attr)
+                root = root.value
+            chain.reverse()
+            if isinstance(root, ast.Name):
+                if root.id == 'self':
+                    return f'self.{chain[0]}' if chain and chain[0] in ('IGlobal', 'IEndpoint', '__class__') else None
+                if root.id == cls.name:
+                    return f'the class {cls.name}'
+                if root.id in module and (root.id not in local or root.id in declared):
+                    return f'the module name {root.id}'
+            if isinstance(root, ast.Call) and call_name(root) == 'type' and root.args and uses_self(root.args[0]):
+                return 'type(self)'
+            return None
+
+        def report(node: ast.AST, carried: str, where: str) -> None:
+            self.add(
+                'instance-shared',
+                node,
+                f'an instance keeps {carried} on {where}: another binding can reach it there; what belongs to '
+                'one binding stays on the instance',
+            )
+
+        # Step 2: every store of an instance value into a shared holder
+        for sub in ast.walk(method):
+            if isinstance(sub, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                carried = holds_self(sub.value)
+                if not carried:
+                    continue
+                for target in sub.targets if isinstance(sub, ast.Assign) else [sub.target]:
+                    if isinstance(target, ast.Name):
+                        where = f'the module global {target.id}' if target.id in declared else None
+                    elif isinstance(target, (ast.Attribute, ast.Subscript)):
+                        where = shared(target.value)
+                    else:
+                        where = None
+                    if where:
+                        report(sub, carried, where)
+            elif isinstance(sub, ast.Call):
+                if isinstance(sub.func, ast.Name) and sub.func.id == 'setattr' and len(sub.args) >= 3:
+                    holder, values = sub.args[0], [sub.args[2]]
+                elif isinstance(sub.func, ast.Attribute) and sub.func.attr in STORERS:
+                    holder, values = sub.func.value, [*sub.args, *(k.value for k in sub.keywords)]
+                else:
+                    continue
+                where = shared(holder)
+                carried = next((found for found in map(holds_self, values) if found), None)
+                if where and carried:
+                    report(sub, carried, where)
 
     # -------------------------------------------------------------------------
     # unsupported-construct
