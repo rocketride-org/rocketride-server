@@ -74,5 +74,21 @@
 			"title": "Bot Configuration",
 			"properties": ["telegram.botToken", "telegram.mode", "telegram.webhookUrl"]
 		}
-	]
+	],
+	//
+	// Optional:
+	//		The connection mode (authMode "connection"): a Telegram connection the
+	//		server holds, its bot token. The endpoint fetches it in beginEndpoint,
+	//		with self.server.credentials('telegram'), the control's own work for a
+	//		self-driven source, and sends the token only to the Telegram Bot API
+	//		(api.telegram.org). Every other mode, and a stored pipeline with no
+	//		authMode, asks for no connection and runs as before.
+	//
+	"credentials": {
+		"type": "telegram",
+		"label": "Telegram bot",
+		"description": "The Telegram Bot API (api.telegram.org), as one bot: the bot token @BotFather issued. Telegram lets one listener at a time take a bot's updates, so use one connection per pipeline that listens.",
+		"properties": ["telegram_connection.token"],
+		"when": { "authMode": ["connection"] }
+	}
 }
