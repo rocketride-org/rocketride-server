@@ -34,11 +34,15 @@ Types:
     DeploymentSchedule: Per-source cron schedule on a team deployment.
     Deployment:         One team's deployment of a project (registry-joined).
     DeployHistoryEntry: One immutable audit-trail row.
+    DeployFailureData:  The record of one failure row: why it failed.
+    DeployFailure:      One failure row (action 'engine_failed') with its
+                        record.
     PublishResult:      add() body: the artifact (+ deployment when
                         deploy_to was given).
     DeployListResult:   Standard list envelope of Deployment rows.
     DeployVersionsResult: Standard list envelope of DeployArtifact rows.
     DeployHistoryResult:  Standard list envelope of DeployHistoryEntry rows.
+    DeployFailuresResult: Standard list envelope of DeployFailure rows.
     SchedulePreview:    preview() body: validity + next occurrences.
     AppVerifyCheck:     One check's outcome in an app pre-deploy report.
     AppVerifyReport:    verify_app() body: the whole local pre-check.
@@ -167,7 +171,9 @@ class DeployHistoryEntry(TypedDict, total=False):
     # enable/disable vocabulary (the trail is immutable). App rails add a
     # binding's lifecycle as its state ('enabled'/'disabled'/'removed'), the
     # review transitions ('request'/'approved'/'rejected'/'withdrawn'/
-    # 'failed') and the human 'reply' row.
+    # 'failed') and the human 'reply' row. A deployment whose shared engine
+    # failed, or whose schedule was refused, adds an 'engine_failed' row: the
+    # trail shows it without its record, which ``deploy.failures`` reads.
     action: Literal[
         'publish',
         'deploy',
@@ -188,6 +194,7 @@ class DeployHistoryEntry(TypedDict, total=False):
         'withdrawn',
         'failed',
         'reply',
+        'engine_failed',
     ]
     # '' on org-wide rows (publish); the audience on pointer changes.
     teamId: str
@@ -198,6 +205,45 @@ class DeployHistoryEntry(TypedDict, total=False):
     handle: str
     version: int
     actor: DeployActor
+
+
+class DeployFailureData(TypedDict, total=False):
+    """The record of one failure row: why a deployment's shared engine ended, or its schedule was refused."""
+
+    # What happened.
+    kind: Literal['failed_to_start', 'stopped_unexpectedly', 'exited_with_error', 'schedule_refused']
+    # The fixed sentence for the kind.
+    sentence: str
+    # The real text of the failure (at most 2 KB). Present only when the run
+    # that failed was the publishing side's own; otherwise ``startedBy`` is.
+    text: str
+    # Who started the engine, in place of ``text``, when a caller outside the
+    # publishing team started it.
+    startedBy: str
+    # The audience the run resolved through.
+    audience: str
+    # The schedule's source, on a schedule refusal.
+    source: str
+    # How many more failures of the same version and kind were held back
+    # since the last row (a crash loop writes one row, not one per end).
+    repeated: int
+
+
+class DeployFailure(TypedDict, total=False):
+    """One failure row of a deployment's history (action ``engine_failed``) with its record."""
+
+    # Stable append-order key: newest first, never ties. Use as the row
+    # identity when rendering.
+    seq: int
+    # Unix timestamp (seconds).
+    at: float
+    action: Literal['engine_failed']
+    teamId: str
+    # The version that failed.
+    version: int
+    # The engine itself: a failure row has no human actor.
+    actor: DeployActor
+    data: DeployFailureData
 
 
 class PublishResult(TypedDict, total=False):
@@ -230,6 +276,15 @@ class DeployHistoryResult(TypedDict, total=False):
     """Standard list envelope of DeployHistoryEntry rows (newest first)."""
 
     rows: list[DeployHistoryEntry]
+    total: int
+    page: int
+    pageSize: int
+
+
+class DeployFailuresResult(TypedDict, total=False):
+    """Standard list envelope of DeployFailure rows (newest first)."""
+
+    rows: list[DeployFailure]
     total: int
     page: int
     pageSize: int
