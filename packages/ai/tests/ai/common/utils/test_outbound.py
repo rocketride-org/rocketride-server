@@ -545,7 +545,9 @@ def test_each_client_shape_carries_the_same_trust(ca, operator_ca):
     _, _, own = ca
     set_current(Outbound(ca_pem=operator_ca))
     pinned = connection_httpx_kwargs(own, base='certifi', pinned=True)
-    assert pinned['trust_env'] is False and _ders(pinned['verify']) == {_der(own), _der(operator_ca)}
+    # Pinned with a CA, the context rides the transport that says the refusal (httpx keeps it on httpcore's pool)
+    assert pinned['trust_env'] is False and 'verify' not in pinned
+    assert _ders(pinned['transport']._pool._ssl_context) == {_der(own), _der(operator_ca)}
     assert _ders(connection_aiohttp_kwargs(own, base='certifi', pinned=True)['ssl']) == {_der(own), _der(operator_ca)}
     # Unpinned, the shape is exactly the existing helper's
     assert _ders(connection_httpx_kwargs(own, base='certifi')['verify']) == _ders(httpx_kwargs(extra_pem=own)['verify'])
@@ -668,6 +670,8 @@ def _verify_error(code, words):
         (19, 'self-signed certificate in certificate chain', True),
         (21, 'unable to verify the first certificate', True),
         (2, 'unable to get issuer certificate', True),
+        # A server certificate that is its own issuer, which the connection's CA did not sign
+        (18, 'self-signed certificate', True),
         # Signed by the right authority: its own error, never the sentence that sends the person to clear the field
         (10, 'certificate has expired', False),
         (62, "Hostname mismatch, certificate is not valid for 'db.example.com'", False),
