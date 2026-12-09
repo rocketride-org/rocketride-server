@@ -4089,6 +4089,10 @@ class TaskServer(DAPBase):
             )
         self._outbound = outbound
 
+        # The proxy's password rides every engine's launch line and every node client's proxy URL, and the ambient
+        # proxy variables often hold the same one: all of them are masked in every control's text from now on
+        credential_scrub.register_operator(outbound.proxy_auth if outbound is not None else '', os.environ)
+
         # The keyring is the connections' store, whatever the egress setting: nodes read their connections
         # through the credential call, which needs it
         self._register_default_keyring()

@@ -572,6 +572,25 @@ def _operator_pem(directory) -> str:
     return Path(cert).read_text(encoding='ascii')
 
 
+def test_the_start_masks_the_operators_proxy_password_and_the_ambient_ones(monkeypatch, file_keyring):
+    """start_egress holds the outbound proxy's password, and the ambient proxy variables' ones, for every control."""
+    from ai.modules.task import credential_scrub
+
+    monkeypatch.setenv('RR_OUTBOUND_PROXY', 'http://ops:pr0xy-S3cret%21@proxy.corp.example:3128')
+    monkeypatch.delenv('RR_OUTBOUND_CA_FILE', raising=False)
+    monkeypatch.setenv('HTTPS_PROXY', 'http://corp:Ambient-pw-77@proxy.corp.example:8080')
+    started = _Service()
+    monkeypatch.setattr(ai.egress.service, 'EgressService', lambda **kwargs: started)
+    ts = _server()
+    started.start = lambda: None
+    try:
+        ts.start_egress()
+        masked = credential_scrub.mask('a pr0xy-S3cret! b pr0xy-S3cret%21 c Ambient-pw-77', ['any-control'])
+        assert masked == 'a *** b *** c ***'
+    finally:
+        credential_scrub._held.pop(credential_scrub.OPERATOR_KEY, None)
+
+
 async def test_a_valid_outbound_setting_read_at_start_reaches_every_launch(monkeypatch, file_keyring, tmp_path):
     """The variables the server starts with are the ones its launches carry: read once by start_egress."""
     cert = tmp_path / 'operator.pem'
