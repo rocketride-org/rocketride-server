@@ -766,9 +766,9 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * `config.env` is copied as the configured environment map when provided;
 	 * otherwise Node.js values are copied from `process.env`. The two maps are not merged.
-	 * `config.uri` overrides `ROCKETRIDE_URI`; `config.auth` supplies the fallback
-	 * credential used when `login()` receives no credential and the configured environment
-	 * has no `ROCKETRIDE_APIKEY`.
+	 * `config.uri` overrides `ROCKETRIDE_URI`; `config.auth` is the credential used when
+	 * `login()` receives none, and wins over `ROCKETRIDE_APIKEY` in the configured
+	 * environment (an empty `auth` falls through to it), as in the Python client.
 	 *
 	 * The client does not load `.env` files; load them into `process.env` before construction
 	 * (for example, start Node with `--env-file=.env`).
@@ -1041,7 +1041,8 @@ export class RocketRideClient extends DAPClient {
 		}
 		const envKey = this._env['ROCKETRIDE_APIKEY'];
 		const envCredential = typeof envKey === 'string' && envKey.trim() !== '' ? envKey : undefined;
-		return credential ?? envCredential ?? this._apikey ?? '';
+		// A key passed in code (login arg, then constructor auth) wins over ROCKETRIDE_APIKEY, as in Python.
+		return credential || this._apikey || envCredential || '';
 	}
 
 	private _createLifecycleOperation(endpoint: string, credentialKey: string, priority: LifecyclePriority): LoginLifecycleOperation {
@@ -1537,8 +1538,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param options - Optional URI override and/or timeout.
 	 * @returns ConnectResult with user identity on success.
 	 * @throws AuthenticationException when the server rejects authentication. Credential
-	 * resolution checks the argument, configured environment, and stored client state
-	 * (initialized by `config.auth` and updated after authentication). The transport stays attached.
+	 * resolution checks the argument, then stored client state (initialized by `config.auth` and
+	 * updated after authentication), then the configured environment. The transport stays attached.
 	 */
 	async login(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
 		return this._startForegroundLogin(credential, options);
@@ -1632,8 +1633,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param credential - API key / Zitadel access_token / rr_ user token / PKCE code object.
 	 * @param options - Optional overrides: uri and/or timeout.
 	 * @throws AuthenticationException when the server rejects authentication. Credential
-	 * resolution checks the argument, configured environment, and stored client state
-	 * (initialized by `config.auth` and updated after authentication).
+	 * resolution checks the argument, then stored client state (initialized by `config.auth` and
+	 * updated after authentication), then the configured environment.
 	 */
 	async connect(credential?: string | PkceCredential, options?: { uri?: string; timeout?: number }): Promise<ConnectResult> {
 		return this._startForegroundLogin(credential, options);
@@ -1668,8 +1669,9 @@ export class RocketRideClient extends DAPClient {
 	 * Replaces the client's env dictionary (seeded from `config.env` or, in
 	 * Node, from `process.env`) with a copy of the given map. {@link use} reads
 	 * it to build the `ROCKETRIDE_*` substitution env sent with the pipeline.
-	 * `login()` also consults `ROCKETRIDE_APIKEY` from it when no explicit
-	 * credential is supplied. Mirrors the Python SDK's `set_env`.
+	 * `login()` also consults `ROCKETRIDE_APIKEY` from it when no credential is
+	 * passed and the client holds none (no constructor `auth`, no earlier login).
+	 * Mirrors the Python SDK's `set_env`.
 	 *
 	 * @param env - The new environment map; copied, so later caller-side
 	 *   mutations have no effect.

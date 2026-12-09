@@ -20,6 +20,16 @@ Official client libraries for the RocketRide Engine. The TypeScript and Python c
 
 URIs: clients accept `http`/`https` or `ws`/`wss` and convert to WebSocket (`http` to `ws`, `https` to `wss`) when needed.
 
+### Which API key is used
+
+What you pass in code beats what the machine has. Both clients pick the first key that is set and not empty:
+
+1. The credential passed to `login()` / `connect()`.
+2. The `auth` passed to the client constructor.
+3. `ROCKETRIDE_APIKEY` from the environment.
+
+An empty `auth` counts as not given, so the client falls through to `ROCKETRIDE_APIKEY`. After a login the client keeps the session it got, so a later `login()` with no credential stays on that session.
+
 ---
 
 ## Client SDK Documentation
