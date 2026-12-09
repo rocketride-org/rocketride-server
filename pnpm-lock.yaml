@@ -265,6 +265,9 @@ importers:
 
   apps/graph-ui:
     dependencies:
+      d3-force:
+        specifier: ~3.0.0
+        version: 3.0.0
       monaco-editor:
         specifier: ^0.55.1
         version: 0.55.1
@@ -290,6 +293,9 @@ importers:
       '@rsbuild/plugin-react':
         specifier: ~2.0.1
         version: 2.0.1(@rsbuild/core@2.2.12(@module-federation/runtime-tools@2.5.1(node-fetch@2.7.0(encoding@0.1.13)))(core-js@3.51.0))(@rspack/core@2.2.8(@module-federation/runtime-tools@2.5.1(node-fetch@2.7.0(encoding@0.1.13)))(@swc/helpers@0.5.23))
+      '@types/d3-force':
+        specifier: ~3.0.10
+        version: 3.0.10
       '@types/react':
         specifier: ~18.3.31
         version: 18.3.31
