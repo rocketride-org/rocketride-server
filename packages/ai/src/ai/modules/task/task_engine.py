@@ -2112,9 +2112,14 @@ class TaskEngine(DAPBase):
         # themselves, after it. The pin token names this engine OBJECT in the
         # masking registry (credential_scrub.pin)
         self._lingering: Set[str] = set()
-        # The full releases sent for lingering controls, by their token: the control, and the streams that have
-        # shown the release's mark so far
-        self._release_mark_tokens: Dict[str, Tuple[str, Set[str]]] = {}
+        # The full releases sent for lingering controls, by their token: the control, the streams that have
+        # shown the release's mark so far, and the control's departure the release covers (_departures)
+        self._release_mark_tokens: Dict[str, Tuple[str, Set[str], int]] = {}
+        # Each lingering control's departures from this engine, counted, and the latest of them a settled mark
+        # covers: a control stops lingering only once a mark covers its latest departure, so a mark of an earlier
+        # departure (sent before the control took the engine again) never ends the masking of a later one
+        self._departures: Dict[str, int] = {}
+        self._covered_departures: Dict[str, int] = {}
         self._output_over = False
         self._pin_token = secrets.token_hex(16)
 
@@ -3230,9 +3235,10 @@ class TaskEngine(DAPBase):
             # A full release of a control that let go of this engine: the engine marks the end of the teardown it
             # causes in its output, and the control's values stop masking there (_take_release_mark). A token is
             # kept even when the send fails, as the frame may have gone: a mark that never comes leaves the values
-            # masking until the output ends, and an engine that knows no token writes none
+            # masking until the output ends, and an engine that knows no token writes none. The release ends every
+            # slot of the control so far, so its mark covers every departure of it up to now
             token = secrets.token_hex(16)
-            self._release_marks()[token] = (control_id, set())
+            self._release_marks()[token] = (control_id, set(), self._departure_counts().get(control_id, 0))
             arguments['releaseMark'] = token
         frame = {'command': 'rrext_process', 'arguments': arguments}
         try:
@@ -3484,9 +3490,22 @@ class TaskEngine(DAPBase):
         """
         return credential_scrub.mask(text, self.masking_keys())
 
-    def _release_marks(self) -> Dict[str, Tuple[str, Set[str]]]:
-        """The full releases sent for lingering controls, by token: the control and the streams that showed its mark."""
+    def _release_marks(self) -> Dict[str, Tuple[str, Set[str], int]]:
+        """
+        The full releases sent for lingering controls, by token.
+
+        Returns:
+            ``{token: (control, streams that showed its mark, the control's departure it covers)}``.
+        """
         return self.__dict__.setdefault('_release_mark_tokens', {})
+
+    def _departure_counts(self) -> Dict[str, int]:
+        """Each lingering control's departures from this engine, counted (``_departures``)."""
+        return self.__dict__.setdefault('_departures', {})
+
+    def _covered_departure_counts(self) -> Dict[str, int]:
+        """Each lingering control's latest departure a settled mark covers (``_covered_departures``)."""
+        return self.__dict__.setdefault('_covered_departures', {})
 
     def _take_release_mark(self, event_type: str, body: Any) -> Optional[str]:
         """
@@ -3528,10 +3547,15 @@ class TaskEngine(DAPBase):
 
     def _settle_release_mark(self, token: str) -> None:
         """
-        A stream showed a release's mark: once both have, and no other release of the control waits, it stops masking.
+        A stream showed a release's mark: once both have, no other release of the control waits, and the mark covers
+        the control's latest departure, it stops masking.
 
         Called after the line that carried the mark was masked, so its own text is masked with the values still
-        held. A control that took this engine again meanwhile is not lingering, and nothing changes for it.
+        held. A control that took this engine again meanwhile is not lingering, and nothing changes for it. One
+        that took it again and let go of it again lingers for that later departure: a mark sent before it (which
+        covers an earlier departure only) settles, but the control keeps masking until a release sent after it is
+        marked too, or the output ends. The engine handles release frames in order, and a mark waits for the
+        control's last pipe, so a mark covers every departure up to the one it was sent for.
 
         Args:
             token: The release's token.
@@ -3541,9 +3565,16 @@ class TaskEngine(DAPBase):
         if mark is None or mark[1] != {'stdout', 'stderr'}:
             return
         del marks[token]
-        control_key = mark[0]
+        control_key, _, departure = mark
+        covered = self._covered_departure_counts()
+        covered[control_key] = max(covered.get(control_key, 0), departure)
         if any(other[0] == control_key for other in marks.values()):
             return
+        if covered[control_key] < self._departure_counts().get(control_key, 0):
+            return
+        # Nothing of the control is left to mark: its counts start again at its next departure
+        covered.pop(control_key, None)
+        self._departure_counts().pop(control_key, None)
         self._unlinger(control_key)
 
     def _unlinger(self, control_key: str) -> None:
@@ -3557,6 +3588,8 @@ class TaskEngine(DAPBase):
         """The engine prints nothing more: every control that let go of it stops masking here."""
         self._output_over = True
         self._release_marks().clear()
+        self._departure_counts().clear()
+        self._covered_departure_counts().clear()
         for control_key in list(self._lingering_controls()):
             self._unlinger(control_key)
 
@@ -5617,6 +5650,9 @@ class TaskEngine(DAPBase):
             live = getattr(self, 'state', None) in (EngineState.STARTING, EngineState.RUNNING, EngineState.STOPPING)
             if live and not getattr(self, '_output_over', False):
                 self._lingering_controls().add(control_key)
+                # A departure of its own: only a mark sent after it ends its masking (_settle_release_mark)
+                departures = self._departure_counts()
+                departures[control_key] = departures.get(control_key, 0) + 1
             else:
                 credential_scrub.unpin(control_key, self.pin_ref())
         return len(self._holds)

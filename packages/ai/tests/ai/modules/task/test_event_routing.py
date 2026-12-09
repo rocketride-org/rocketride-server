@@ -1241,6 +1241,65 @@ async def test_a_control_released_twice_keeps_masking_until_both_releases_are_ma
 
 
 @pytest.mark.asyncio
+async def test_an_earlier_departures_mark_never_ends_the_masking_of_a_later_departure(catalog, engines, monkeypatch):
+    """
+    A control lets go of the engine (its release marked with token 1), takes it again, and lets go again; token 1's
+    mark then comes on both streams before the release of the second departure is sent. That mark covers the first
+    departure only: the control keeps masking the engine's text, the second release still carries a token, and its
+    values go only once that release is marked.
+    """
+    from ai.modules.task import credential_scrub
+
+    control, engine, frames, _ = await _ended_with_its_release_sent(monkeypatch)
+    first = _token_of(frames[0])
+
+    # The control takes the engine again, and lets go of it again: a second departure, its release not yet sent
+    engine.acquire(control.key, 0, False)
+    engine.release(control.key)
+    assert control.key in engine.masking_keys()
+
+    for stream in ('stdout', 'stderr'):
+        await _engine_line(engine, f'{_MARK}{first}\n', stream)
+
+    # The second departure's teardown is still masked, and the control is still among the keys that mask
+    assert control.key in engine.masking_keys()
+    late = await _engine_line(engine, f'endGlobal closed session {HANDED_OUT}\n')
+    assert late['output'] == 'endGlobal closed session ***\n'
+    assert credential_scrub.held_count(control.key) > 0
+
+    # The second departure's release carries its own token, and its mark ends the masking
+    assert await engine.release_globals(control.key) is True
+    second = _token_of(frames[-1])
+    assert second and second != first
+    for stream in ('stdout', 'stderr'):
+        await _engine_line(engine, f'{_MARK}{second}\n', stream)
+    assert control.key not in engine.masking_keys()
+    assert credential_scrub.held_count(control.key) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_later_departures_mark_ends_the_masking_even_if_an_earlier_one_came_first(
+    catalog, engines, monkeypatch
+):
+    """Both departures marked, the earlier mark first or last: the values go once both have come."""
+    from ai.modules.task import credential_scrub
+
+    control, engine, frames, _ = await _ended_with_its_release_sent(monkeypatch)
+    first = _token_of(frames[0])
+    engine.acquire(control.key, 0, False)
+    engine.release(control.key)
+    assert await engine.release_globals(control.key) is True
+    second = _token_of(frames[-1])
+
+    for stream in ('stdout', 'stderr'):
+        await _engine_line(engine, f'{_MARK}{second}\n', stream)
+    assert credential_scrub.held_count(control.key) > 0, 'the first release has not been marked yet'
+    for stream in ('stdout', 'stderr'):
+        await _engine_line(engine, f'{_MARK}{first}\n', stream)
+    assert credential_scrub.held_count(control.key) == 0
+
+
+@pytest.mark.asyncio
 async def test_a_scoped_release_or_one_for_a_control_still_holding_the_engine_carries_no_token(
     catalog, engines, monkeypatch
 ):
