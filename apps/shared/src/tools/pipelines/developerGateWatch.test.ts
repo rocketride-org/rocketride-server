@@ -66,6 +66,7 @@ function realm(start: { connected: boolean; clientAccount?: IPlayAccount; snapsh
 	};
 	const cm: IDeveloperGateManager = {
 		isConnected: () => connected,
+		isStatusKnown: () => true,
 		getClient: () => client,
 		getAccountInfo: () => snapshot,
 		on: (event, listener) => {
@@ -112,6 +113,33 @@ test('the account push opens the gate in the root realm: the client is read, not
 	r.emit('shell:accountUpdate');
 	assert.deepEqual(seen.map((g) => g.state), ['pass']);
 	assert.equal(r.cm.getAccountInfo()?.organization?.developerId, '', 'the snapshot never changed');
+	watch.dispose();
+});
+
+test('a VS Code webview before its first status delivery shows the loading state, never the product, and goes straight to the gate for a connected organization with no id (R486)', () => {
+	const r = realm({ connected: false });
+	let known = false;
+	const cm: IDeveloperGateManager = { ...r.cm, isStatusKnown: () => known };
+	const seen: IDeveloperGate[] = [];
+	const watch = watchDeveloperGate(cm, (gate) => seen.push(gate));
+	assert.equal(watch.current().state, 'loading', 'not heard yet is not offline');
+	// step: the first delivery: the root is connected, and the account names no id
+	known = true;
+	r.setConnected(true);
+	r.setClientAccount(saas('org-unheard', ''));
+	r.emit('shell:statusChange');
+	assert.deepEqual(seen.map((g) => g.state), ['blocked'], 'loading went straight to the gate: the product never showed');
+	watch.dispose();
+});
+
+test('a VS Code webview whose first status delivery says offline passes then (R486)', () => {
+	const r = realm({ connected: false });
+	let known = false;
+	const watch = watchDeveloperGate({ ...r.cm, isStatusKnown: () => known }, () => undefined);
+	assert.equal(watch.current().state, 'loading');
+	known = true;
+	r.emit('shell:statusChange');
+	assert.equal(watch.current().state, 'pass');
 	watch.dispose();
 });
 

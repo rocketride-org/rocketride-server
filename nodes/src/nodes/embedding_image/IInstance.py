@@ -59,6 +59,7 @@ class IInstance(IInstanceBase):
         """
         self._image_chunk_id = 0
         self._source_descriptor = None
+        self.image_data = None
 
     def writeDocuments(self, documents: List[Doc]):
         """

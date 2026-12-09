@@ -28,10 +28,21 @@ The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), and the semantic check is a format check of the
 connection string and the database and collection names. No network call is
 made, so this module stays import-light.
+
+The sign-in check (``auth_refusal``) lives here too, so the save and the start
+(``IGlobal._build_client``, before pymongo reads the string) refuse the same
+strings: a connection string whose ``authMechanism`` or
+``authMechanismProperties`` would have pymongo sign in with what the engine
+holds (its cloud identity, its AWS role, its Kerberos tickets, its client
+certificate, a token file on its disk) and send that to the server the string
+names. pymongo's own ``parse_uri`` resolves the SRV and TXT records of a
+``mongodb+srv://`` string and has no setting to skip that, so the options are
+read here as pymongo's parser splits them, without it and without DNS.
 """
 
 import re
-from typing import Mapping
+from typing import Iterator, Mapping, Optional, Tuple
+from urllib.parse import unquote_plus
 
 from rocketlib import IValidatorBase, warning
 
@@ -39,15 +50,137 @@ from rocketlib import IValidatorBase, warning
 MONGODB_SRV_RE = re.compile(r'^mongodb\+srv://[^:]+:[^@]+@[a-zA-Z0-9\-]+\.[a-zA-Z0-9]+\.mongodb\.net(?:/.*)?$')
 INVALID_DATABASE_CHARS = ('/', '\\', ' ', '"', '$', '*', '<', '>', ':', '|', '?')
 
+# The authentication mechanisms a connection string may name. Each signs in with what the string itself
+# holds: a user name and password (SCRAM, which DEFAULT negotiates, and PLAIN), or an AWS key and secret as
+# the user name and password (MONGODB-AWS, admitted only with both, below). Every other mechanism signs in
+# with what the engine holds: MONGODB-OIDC fetches the engine's cloud identity (ENVIRONMENT azure, gcp or
+# k8s) or reads a token file on its disk (ENVIRONMENT test), GSSAPI uses the engine's Kerberos tickets and
+# MONGODB-X509 its client certificate. A name pymongo does not know is refused with them.
+SIGN_IN_MECHANISMS = frozenset({'DEFAULT', 'SCRAM-SHA-1', 'SCRAM-SHA-256', 'PLAIN', 'MONGODB-AWS'})
+
+# The refusals. Each names the option and never the string or any value in it: the string carries the
+# password, and a value is the person's text.
+MECHANISM_REFUSED = (
+    "MongoDB Atlas: the connection string's authMechanism signs in with the engine's own identity or files, "
+    'which a node may not use: remove authMechanism and sign in with the user name and password in the string'
+)
+AWS_WITHOUT_KEY_REFUSED = (
+    "MongoDB Atlas: the connection string's authMechanism signs in to AWS without a key and secret in the "
+    "string, which would use the engine's own AWS identity: put the key and secret in the string as its user "
+    'name and password'
+)
+ENVIRONMENT_REFUSED = (
+    "MongoDB Atlas: the connection string's authMechanismProperties names ENVIRONMENT, which signs in with "
+    "the engine's own cloud identity: remove it"
+)
+TOKEN_FILE_REFUSED = (
+    "MongoDB Atlas: the connection string's authMechanismProperties names a token file, which is read from "
+    "the engine's disk: remove it"
+)
+# The TLS options pymongo reads as a path on the engine's disk (pymongo/common.py, validate_readable). A client
+# certificate presented from the engine's disk is the refused X509 sign-in by another name, and a node takes
+# no CA or revocation list of its own. Keyed by the lower-cased name; each refusal names the option as written
+# in pymongo's documentation, never the value.
+TLS_FILE_REFUSED = {
+    name.lower(): (
+        f"MongoDB Atlas: the connection string's {name} reads a file on the engine's disk, which a node may not "
+        'use: remove it'
+    )
+    for name in ('tlsCertificateKeyFile', 'tlsCAFile', 'tlsCRLFile')
+}
+SECOND_QUESTION_MARK_REFUSED = (
+    "MongoDB Atlas: the connection string's options hold a second '?', which pymongo's parsers have not all "
+    'read the same way: write it as %3F'
+)
+
+
+def _uri_options(uri: str) -> Iterator[Tuple[str, str]]:
+    """
+    Yield every option of a connection string as ``(lower-cased name, raw value)``, repeats included.
+
+    The split is pymongo's (``uri_parser_shared._validate_uri`` and
+    ``_parse_options``): the options are everything after the first ``?``,
+    separated by ``&`` or ``;``, and a name is matched whatever its case. It is
+    stricter where the two could differ: a name is also percent-decoded and
+    stripped, and every repeat of an option is yielded, where pymongo keeps
+    the last.
+    """
+    _, _, query = uri.partition('?')
+    for item in re.split('[&;]', query):
+        if item:
+            name, _, value = item.partition('=')
+            yield unquote_plus(name).strip().lower(), value
+
+
+def _has_key_and_secret(uri: str) -> bool:
+    """
+    Whether a connection string carries both a user name and a password, read as pymongo reads them.
+
+    pymongo takes the part before the first ``?``, then before the first
+    ``/`` after the scheme, and the user information before its last ``@``,
+    split at the first ``:``.
+    """
+    _, _, scheme_free = uri.partition('://')
+    host_part = scheme_free.partition('?')[0].partition('/')[0]
+    if '@' not in host_part:
+        return False
+    user, _, password = host_part.rpartition('@')[0].partition(':')
+    return bool(unquote_plus(user)) and bool(unquote_plus(password))
+
+
+def auth_refusal(uri: str) -> Optional[str]:
+    """
+    The refusal for a connection string that would sign in with the engine's identity or files, or None.
+
+    Reads the string alone: no DNS lookup and no import of pymongo, so the
+    save can run it. Refused: an ``authMechanism`` outside
+    ``SIGN_IN_MECHANISMS``; MONGODB-AWS without both a user name and a
+    password in the string (pymongo would fetch the engine's AWS
+    credentials); and an ``authMechanismProperties`` naming ENVIRONMENT or a
+    token file; a TLS option pymongo reads from the engine's disk
+    (``tlsCertificateKeyFile``, ``tlsCAFile``, ``tlsCRLFile``); and an option
+    part holding a second ``?``, which a parser that splits elsewhere could
+    read as hiding an option from this check. SCRAM and no authentication
+    pass. ``tlsInsecure`` is not judged here.
+
+    Args:
+        uri: The node's connection string, stripped.
+
+    Returns:
+        A fixed sentence naming the option, or None when the string may be used.
+    """
+    if '?' in uri.partition('?')[2]:
+        return SECOND_QUESTION_MARK_REFUSED
+    for name, value in _uri_options(uri):
+        if name in TLS_FILE_REFUSED:
+            return TLS_FILE_REFUSED[name]
+        if name == 'authmechanism':
+            mechanism = unquote_plus(value).strip().upper()
+            if mechanism not in SIGN_IN_MECHANISMS:
+                return MECHANISM_REFUSED
+            if mechanism == 'MONGODB-AWS' and not _has_key_and_secret(uri):
+                return AWS_WITHOUT_KEY_REFUSED
+        elif name == 'authmechanismproperties':
+            # pymongo decodes the whole value, then splits it into KEY:value pairs at the commas
+            for prop in unquote_plus(value).split(','):
+                key = prop.partition(':')[0].strip().upper()
+                if key == 'ENVIRONMENT':
+                    return ENVIRONMENT_REFUSED
+                if 'FILE' in key:
+                    return TOKEN_FILE_REFUSED
+    return None
+
 
 def probe_connection(config: Mapping) -> None:
     """
     Validate MongoDB config at save-time with lightweight format checks.
 
-    Checks the host matches the Atlas ``mongodb+srv`` URI shape and that the
-    database and collection names respect MongoDB naming restrictions. Reports
-    problems with ``warning()`` and never raises: the user is still editing
-    the node.
+    Checks first that the connection string signs in with nothing of the
+    engine's (``auth_refusal``), then that the host matches the Atlas
+    ``mongodb+srv`` URI shape and that the database and collection names
+    respect MongoDB naming restrictions. Reports problems with ``warning()``
+    and never raises: the user is still editing the node. The start refuses
+    the same strings (``IGlobal._build_client``).
 
     Args:
         config: The resolved node config (host, database, collection).
@@ -55,6 +188,12 @@ def probe_connection(config: Mapping) -> None:
     host = (config['host'] or '').strip()
     database = (config['database'] or '').strip()
     collection = (config['collection'] or '').strip()
+
+    # Before the shape: a string that would sign in as the engine is named for that, whatever its shape
+    refusal = auth_refusal(host)
+    if refusal:
+        warning(refusal)
+        return
 
     if not MONGODB_SRV_RE.match(host):
         warning(

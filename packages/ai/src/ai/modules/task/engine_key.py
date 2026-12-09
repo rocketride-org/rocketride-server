@@ -52,9 +52,10 @@ owns it, holds the one engine, each with its own IGlobal set. Nothing else
 decides sharing, with one conservative exception: a shape that can serve
 only one owner keeps ``hash:ownerId`` on every rung. Its entry source driving
 itself (``EngineContent.self_driven``, read from the source's declared
-``sourceKind``, which the caller hands in) is decided here; anything else
-(the server's RocketRide cloud database nodes, whose DSNs ride the engine
-process once) the caller states through ``private``.
+``sourceKind``, which the caller hands in) is decided here; any other reason
+the caller states through ``private``. A RocketRide cloud database node is
+not one: its engine holds no DSN, and each handle is authorized at its open
+(R7 §7.5), so its shape shares like any other.
 
 The STACK ORDER (C.23) is the engine's own canonical walk, read through the
 engine binding ``engLib.pipelineStack`` when the process has the engine
@@ -450,7 +451,7 @@ def qualified_key(
         rung: The rung the control resolved on (``spec``, ``me``, ``team``, ``public``).
         owner_id: The owning user (or team, for a team-owned run).
         private: True for a shape that can serve one owner only, on any rung
-            (a self-driven source, a RocketRide cloud database): it keeps its owner.
+            (a self-driven source): it keeps its owner.
         properties: ``properties_digest`` of a ``@spec`` call's off-policy
             ``threads``/``args``, or '' at policy. Ignored outside ``@spec``,
             where both are the server's.

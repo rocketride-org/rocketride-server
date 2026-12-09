@@ -56,7 +56,7 @@ import type { IRestartOffer } from 'shared/tools/pipelines/envChanged';
 import { RestartOfferMessage } from 'shared/tools/pipelines/components/RestartOfferMessage';
 import { authOfferOf, openSettingsAt } from 'shared/tools/pipelines/authRequired';
 import { AuthRequiredMessage } from 'shared/tools/pipelines/components/AuthRequiredMessage';
-import { defaultStoreBlock } from 'rocketride';
+import { defaultStoreBlock, PIPELINE_FORMAT_SCHEMA } from 'rocketride';
 import type { PipelineConfig } from 'rocketride';
 import type { SidebarMode, ToolTabsSidebar } from 'shared/tools/core/chrome/types';
 import type { AppListItem } from 'shared/tools/appdev/sidebarTypes';
@@ -277,7 +277,7 @@ const SidebarProvider: React.FC = () => {
 		if (target === 'new') {
 			// No id yet: the untitled document opens as the New Pipeline form,
 			// which asks the name (the pipeline's id) and creates the bundle.
-			docs.createDocument(undefined, { components: [] });
+			docs.createDocument(undefined, { components: [], schema: PIPELINE_FORMAT_SCHEMA });
 		}
 	}, []);
 
@@ -347,7 +347,7 @@ const SidebarProvider: React.FC = () => {
 						if ((await scopedFileSystem(getWorkspaceVfs(), 'pipelines').stat(file)) !== null) {
 							throw new Error(`"${file}" already exists; choose another name.`);
 						}
-						await projectVfs.write(file, { project_id: crypto.randomUUID(), store: defaultStoreBlock(), components: [] });
+						await projectVfs.write(file, { schema: PIPELINE_FORMAT_SCHEMA, project_id: crypto.randomUUID(), store: defaultStoreBlock(), components: [] });
 						// The pipe exists from here on: a README that cannot be written is
 						// told as that, and the Explorer still refreshes to show the pipe.
 						try {

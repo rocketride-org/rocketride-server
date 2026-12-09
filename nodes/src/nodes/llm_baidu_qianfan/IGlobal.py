@@ -32,22 +32,14 @@ class IGlobal(IGlobalBase):
     """
     The control's Baidu Qianfan chat.
 
-    The node holds no key: its service declares a ``qianfan`` credential, so
-    the server resolves the connection its caller's levels chose (which names
-    the region: China's API or the international one), and the chat reaches
-    Qianfan through the egress proxy, which writes the connection's key into
-    each request.
+    The node fetches its ``qianfan`` connection (the key and its region)
+    when the pipeline starts and builds the chat from it.
     """
 
     chat: Optional[ChatBase] = None
 
     def beginGlobal(self):
-        """
-        Build the control's chat on the node's connection at the egress proxy.
-
-        Raises:
-            GatewayError: This engine has no egress proxy, or the node has no connection.
-        """
+        """Fetch the node's Qianfan connection and build the chat from its key and region."""
         from depends import depends  # type: ignore
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -57,11 +49,12 @@ class IGlobal(IGlobalBase):
 
         bag = self.IEndpoint.endpoint.bag
 
-        # The connection's URL and label at the proxy; no key is in either
-        credential = self.server.credential()
+        # The node's Qianfan connection; one with no region is China's
+        creds = self.server.credentials('qianfan')
+        region = creds.fields.get('region') or 'china'
 
         config = self.config
-        self._chat = Chat(self.config.node.provider, config, bag, credential)
+        self._chat = Chat(self.config.node.provider, config, bag, creds.fields['apikey'], region)
 
     def endGlobal(self):
         """Close the chat's clients and let it go."""

@@ -30,6 +30,8 @@ from ai.common.store import StoreGlobalBase
 
 
 class IGlobal(StoreGlobalBase):
+    """The Weaviate client of one caller, opened from the node's config when the pipeline starts, and the stores on it."""
+
     serverName: str = 'weaviate'
 
     def _credentials(self, config: Mapping) -> List[Tuple[str, Any]]:
@@ -38,8 +40,14 @@ class IGlobal(StoreGlobalBase):
             return []
         return [('apikey', config['apikey'])]
 
-    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any]):
-        """Return the driver's Store, imported lazily so the validator path never loads the driver."""
+    def _build_client(self, creds: Any) -> Any:
+        """Open the caller's one client from the node's host type, host, ports and key; the base closes it."""
+        from .weaviate import open_client
+
+        return open_client(self.config)
+
+    def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
+        """Return the driver's Store on the caller's client, imported lazily so the validator path never loads the driver."""
         from .weaviate import Store
 
-        return Store(logical_type, config, bag)
+        return Store(logical_type, config, bag, client)

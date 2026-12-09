@@ -700,4 +700,25 @@ export interface ServerInfoResult {
 		/** Absolute URL of the environment's web UI. */
 		ui: string;
 	};
+
+	/**
+	 * The engine's build, whole, as the server reports it.
+	 *
+	 * The probe's `version` on the wire is this object — `rocketlib.getVersion()`
+	 * returns the version string, the build's hash and its stamp — and
+	 * {@link ServerInfoResult.version} above is its `version` member, the string
+	 * every released SDK has declared. This carries the rest for callers who
+	 * want it.
+	 *
+	 * Absent when the server sends a plain version string instead of the
+	 * object, which is what an older server does.
+	 */
+	build?: {
+		/** The engine's version, the same string as {@link ServerInfoResult.version}. */
+		version: string;
+		/** The build's hash. */
+		hash: string;
+		/** The build's stamp. */
+		stamp: string;
+	};
 }

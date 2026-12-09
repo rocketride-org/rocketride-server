@@ -4,11 +4,11 @@ A RocketRide audio node with OpenAI, ElevenLabs, and Rime registrations that con
 
 ## About OpenAI, ElevenLabs, and Rime
 
-OpenAI, ElevenLabs, and Rime each publish a cloud text-to-speech API. This directory implements all three as separate registrations over one shared RocketRide engine, which selects the vendor from the node logical type and sends synthesis requests over HTTPS through the egress proxy.
+OpenAI, ElevenLabs, and Rime each publish a cloud text-to-speech API. This directory implements all three as separate registrations over one shared RocketRide engine, which selects the vendor from the node logical type and sends synthesis requests over HTTPS.
 
 ## What it does
 
-Accepts content on any of four lanes, turns the resulting text into speech through the selected cloud vendor, and writes the returned MP3 bytes to `audio`. Choose the OpenAI registration for the OpenAI text-to-speech API, the ElevenLabs registration for the ElevenLabs text-to-speech API, or the Rime registration for the Rime text-to-speech API; their lane wiring is identical, while their model, voice, and connection are separate. Unlike a local TTS node, this node makes an HTTPS request to the vendor through the egress proxy and needs a connection of the vendor's type before it can start.
+Accepts content on any of four lanes, turns the resulting text into speech through the selected cloud vendor, and writes the returned MP3 bytes to `audio`. Choose the OpenAI registration for the OpenAI text-to-speech API, the ElevenLabs registration for the ElevenLabs text-to-speech API, or the Rime registration for the Rime text-to-speech API; their lane wiring is identical, while their model, voice, and connection are separate. Unlike a local TTS node, this node makes an HTTPS request to the vendor and needs a connection of the vendor's type before it can start.
 
 ## Lanes
 
@@ -73,10 +73,7 @@ The node has no `apikey` field and holds no key. Each registration's service dec
 its vendor's credential (`openai`, `elevenlabs` or `rime`), so the key is the one held by
 an **Agent Connections** connection of that type: add one in Settings → Agent Connections
 with the vendor's API key, then choose it for the node (for yourself, your team or the
-workspace). The node reaches the vendor through the egress proxy, which writes the
-connection's key into each request where the vendor expects it (a bearer authorization
-header for OpenAI and Rime, the `xi-api-key` header for ElevenLabs); the node's requests
-carry no key. A pipeline started with no connection chosen for the node is refused with
+workspace). The node fetches its key when the pipeline starts. A pipeline started with no connection chosen for the node is refused with
 `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"). A pipe saved before
 connections existed still opens: the `apikey` it stored is dropped when it is converted.
 

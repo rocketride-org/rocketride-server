@@ -143,6 +143,7 @@ from contextvars import ContextVar
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ai.constants import CONST_SUBPROCESS_BUFFER_LIMIT as _LINE_LIMIT
+from ai.llm_usage import llm_model_name_within as _llm_model_name_within
 
 
 # ============================================================================
@@ -826,6 +827,8 @@ class MetricsManager:
         if trace_id is None or trace_id in self._delivered:
             return
         table = self._bucket(trace_id)[kind]
+        # A model past the tree's per-model LLM bound books under its provider's overflow (R520)
+        name = _llm_model_name_within(table, name)
         # A node's new name past the tree's bound is left out and counted (R389)
         if name not in table and not is_engine_name(name) and _node_names(table) >= _TREE_NAMES_MAX:
             self._drop_name(name)
@@ -924,7 +927,10 @@ class MetricsManager:
         if name not in table and not is_engine_name(name) and _node_names(table) >= _NODE_NAMES_MAX:
             self._drop_name(name)
             return
-        table[name] = _bounded(kind, table.get(name, 0) + value)
+        # A model past the engine's per-model LLM bound books under its provider's overflow (R520); the
+        # tree applies its own bound to the name as it came
+        booked = _llm_model_name_within(table, name)
+        table[booked] = _bounded(kind, table.get(booked, 0) + value)
         if tree:
             self._book_trace(kind, name, value, trace_id)
 

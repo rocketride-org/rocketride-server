@@ -25,9 +25,8 @@ import json
 from pathlib import Path
 
 import pytest
-import requests
 
-from ._fake_github import FakeGitHub, app, app_config, dispatch, real_node
+from ._fake_github import FakeGitHub, app, app_config, dispatch, install, real_node
 from ._stubs import flat_config, scoped_stubs
 
 NODE = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github'
@@ -151,7 +150,7 @@ def test_no_start_error_or_warning_contains_an_asterisk(cfg):
 @pytest.fixture
 def github(monkeypatch):
     fake = FakeGitHub()
-    monkeypatch.setattr(requests, 'request', fake)
+    install(monkeypatch, fake)
     return fake
 
 
