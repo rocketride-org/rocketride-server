@@ -59,6 +59,7 @@ Note:
 
 import pytest
 import asyncio
+import importlib
 import os
 import json
 import random
@@ -2560,6 +2561,21 @@ async def test_send_files_rejects_invalid_max_concurrent(tmp_path, max_concurren
         await RocketRideClient(uri='http://127.0.0.1:1', auth='test-key').send_files(
             [str(tmp_path / 'file.txt')], 'task-token', max_concurrent
         )
+
+
+@pytest.mark.asyncio
+async def test_upload_passes_max_concurrent_to_send_files(monkeypatch, tmp_path) -> None:
+    """`rocketride upload --max-concurrent 3` uploads at most 3 files at once, as the TypeScript CLI does."""
+    cli_main = importlib.import_module('rocketride.cli.main')
+    client = AsyncMock()
+    client.send_files.return_value = []
+    monkeypatch.setattr('rocketride.cli.commands.tasks.connect_client', AsyncMock(return_value=client))
+    (tmp_path / 'file.txt').write_text('x')
+    args = cli_main.setup_parser().parse_args(
+        ['upload', '--token', 't', '--max-concurrent', '3', str(tmp_path / 'file.txt')]
+    )
+    await cli_main._dispatch(args)
+    assert client.send_files.call_args.kwargs['max_concurrent'] == 3
 
 
 # ============================================================================
