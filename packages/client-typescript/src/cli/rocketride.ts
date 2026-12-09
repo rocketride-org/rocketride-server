@@ -64,6 +64,7 @@ import { registerDeployCommands } from './commands/deploy';
 import { registerPipeCommands } from './commands/pipe';
 import { registerProfileCommands } from './commands/profile';
 import { disconnectAll, takeInterrupt } from './common';
+import { Output } from './output';
 import { SDK_VERSION } from '../client/constants';
 
 // The workspace .env must be in process.env before the command groups
@@ -90,6 +91,10 @@ function setupSignalHandlers(): void {
 			return;
 		}
 		shuttingDown = true;
+		// The requests the disconnect cuts off are not the command's errors. Ctrl+C
+		// prints one line, as the Python CLI does; SIGTERM ends silently
+		Output.silenced = true;
+		if (signal === 'SIGINT') console.error('\nOperation interrupted by user');
 		const forceExitTimer = setTimeout(() => process.exit(exitCode), FORCE_EXIT_TIMEOUT_MS);
 		try {
 			await disconnectAll();
