@@ -1162,8 +1162,8 @@ def test_bootstrap_moves_the_runs_nodes_into_the_images_nodes_folder(tmp_path, s
     (nodes / 'core').mkdir()
     source = [_node(tmp_path / 'engine', 'llm_x', {'IGlobal.py': 'x = 1'})] if sent else []
     payload = payload_tar(b'{}', {}, {}, source)
-    script = BOOTSTRAP.replace(k8.CONST_CONTAINER_DATA_PATH, str(data)).replace(
-        k8.CONST_CONTAINER_NODES_PATH, str(nodes)
+    script = BOOTSTRAP.replace(k8.CONST_CONTAINER_DATA_PATH, shlex.quote(str(data))).replace(
+        k8.CONST_CONTAINER_NODES_PATH, shlex.quote(str(nodes))
     )
 
     done = subprocess.run(

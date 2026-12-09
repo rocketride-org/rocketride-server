@@ -1256,17 +1256,33 @@ async def test_every_running_engine_is_scheduled_once(catalog, engines, clock):
 
 
 @pytest.mark.asyncio
-async def test_a_control_and_its_engine_due_in_one_pass_stop_once_as_the_controls(catalog, engines, clock):
+async def test_a_control_and_its_engine_due_in_one_pass_stop_once_as_the_controls(catalog, engines, clock, monkeypatch):
     """The control's stop runs as its own task, yet the engine check after it sees the engine stopping.
 
     Stopped again as inactive, the engine would be marked dormant, and a control that expired would wake it.
+    The stop holds the engine stopping until the gate opens, as a real stop does while its process ends.
     """
+    gate = asyncio.Event()
+
+    async def held_stop(self, reason='user'):
+        engines.append((self, reason))
+        self._stop_reason = reason
+        self.state = EngineState.STOPPING
+        await gate.wait()
+        self.state = EngineState.STOPPED
+        self._status.state = 6  # CANCELLED
+
+    monkeypatch.setattr(TaskEngine, 'stop_task', held_stop)
     ts = _server()
     only = await _start(ts, _pipeline(), user='user-a', ttl=CONST_ENGINE_IDLE_TTL)
     engine = only.task
 
     clock.advance(CONST_ENGINE_IDLE_TTL)
     assert await ts._ttl_cycle() == 2
+    # The engine check met the control's stop under way
+    assert len(ts._ttl_stops) == 1 and engines == [(engine, 'ttl')] and engine.dormant_reason is None
+
+    gate.set()
     await asyncio.gather(*list(ts._ttl_stops))
 
     assert engines == [(engine, 'ttl')]
@@ -2792,6 +2808,7 @@ async def test_the_last_stop_after_an_inactivity_stop_gave_up_leaves_no_control_
 
     stop = asyncio.ensure_future(ts.stop_task(control.key, reason=reason))
     await asyncio.wait({stop}, timeout=0)
+    assert engine._launch.terminate.call_count == 2 and not stop.done()
     engine._launch.returncode = 137  # the signals are taken this time
     await asyncio.wait_for(engine._terminated(), timeout=5)
     await asyncio.wait_for(stop, timeout=5)
