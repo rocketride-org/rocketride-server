@@ -17,17 +17,36 @@
 	},
 	//
 	// Optional:
-	//		Local property definitions. The bot token is a required secret the account
-	//		variable supplies. The leaves sit in the `parameters` group the endpoint
-	//		reads (serviceConfig['parameters']).
+	//		Local property definitions. The bot token is a secret the account
+	//		variable supplies, or a Telegram connection's (authMode). The bot's
+	//		leaves sit in the `parameters` group the endpoint reads
+	//		(serviceConfig['parameters']); authMode is a root setting, as a
+	//		credentials block's "when" names root settings only.
 	//
 	"propertyDefinitions": {
+		"telegram.authMode": {
+			"type": "string",
+			"title": "Sign in with",
+			"description": "Where the bot token comes from: the Bot Token below, or a Telegram connection (Settings > Agent Connections). On a connection the Bot Token must be left empty.",
+			"default": "settings",
+			"enum": [
+				["settings", "The bot token in these settings"],
+				["connection", "A Telegram connection (Settings > Agent Connections)"]
+			]
+		},
 		"telegram.botToken": {
 			"type": "string",
 			"title": "Bot Token",
-			"description": "Telegram bot token from @BotFather (e.g. 123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11)",
+			"description": "Telegram bot token from @BotFather (e.g. 123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11). Leave it empty when signing in with a Telegram connection.",
 			"secret": true,
 			"env": "ROCKETRIDE_TELEGRAM_BOT_TOKEN",
+			"optional": true
+		},
+		"telegram_connection.token": {
+			"type": "string",
+			"title": "Bot Token",
+			"description": "Telegram bot token from @BotFather (e.g. 123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11).",
+			"secret": true,
 			"required": true
 		},
 		"telegram.mode": {
@@ -49,6 +68,7 @@
 	},
 	"properties": [
 		"type",
+		"telegram.authMode",
 		{
 			"name": "parameters",
 			"title": "Bot Configuration",
@@ -62,5 +82,21 @@
 			"default": {}
 		},
 		"dropped": []
+	},
+	//
+	// Optional:
+	//		The connection mode (authMode "connection"): a Telegram connection the
+	//		server holds, its bot token. The endpoint fetches it in beginEndpoint,
+	//		with self.server.credentials('telegram'), the control's own work for a
+	//		self-driven source, and sends the token only to the Telegram Bot API
+	//		(api.telegram.org). Every other mode, and a stored pipeline with no
+	//		authMode, asks for no connection and runs as before.
+	//
+	"credentials": {
+		"type": "telegram",
+		"label": "Telegram bot",
+		"description": "The Telegram Bot API (api.telegram.org), as one bot: the bot token @BotFather issued. Telegram lets one listener at a time take a bot's updates, so use one connection per pipeline that listens.",
+		"properties": ["telegram_connection.token"],
+		"when": { "authMode": ["connection"] }
 	}
 }
