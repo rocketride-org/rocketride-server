@@ -962,7 +962,7 @@ TEST_CASE(
             "/v1.0/sites/site-2/drives/drive-1/items/root-1/delta") {
             ++deltaAsks;
             const auto self =
-                _ts(base, request.path,
+                _ts(base->get(), request.path,
                     request.query.empty() ? Text{} : _ts("?", request.query));
             return reply(200, _ts(R"({"value": [)", driveFile("A"), ",",
                                   driveFile("B"), R"(], "@odata.nextLink": ")",
@@ -971,7 +971,7 @@ TEST_CASE(
         return reply(404, R"({"error": {"code": "itemNotFound"}})");
     }};
     REQUIRE(graph);
-    base = graph.url();
+    base->set(graph.url());
     StandInEndpoints endpoints{graph};
     auto endpoint = sharepointSource();
     REQUIRE_NO_ERROR(endpoint);
