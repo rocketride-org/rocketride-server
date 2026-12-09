@@ -122,6 +122,11 @@ TOPIC_HOLDS_RELEASE_ORG = 'holds.release_org'
 #: 'team:<tid>' or '<oid>'>}``.
 TOPIC_DOORS_RETIRE_TARGET = 'doors.retire_target'
 
+#: The longest database key ``doors.targets.provisioner_key`` makes from ids within the field bound (the bound the
+#: other topics put on each id): a user's, ``'user:' + org_id + ':' + user_id``, two ids and six characters.
+#: One field bound would refuse a key of two long ids, and its retirement would reach no other process.
+TARGET_KEY_LENGTH = 2 * CONST_SERVER_BUS_MAX_FIELD_LENGTH + len('user::')
+
 #: The closed set of topics. Each maps its payload's fields, exactly, to the
 #: most characters each may hold; every field is a non-empty string. A
 #: message on a topic not named here, or whose payload has another field, a
@@ -140,7 +145,7 @@ TOPICS: Mapping[str, Mapping[str, int]] = MappingProxyType(
             {'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH, 'team_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}
         ),
         TOPIC_HOLDS_RELEASE_ORG: MappingProxyType({'org_id': CONST_SERVER_BUS_MAX_FIELD_LENGTH}),
-        TOPIC_DOORS_RETIRE_TARGET: MappingProxyType({'target_key': CONST_SERVER_BUS_MAX_FIELD_LENGTH}),
+        TOPIC_DOORS_RETIRE_TARGET: MappingProxyType({'target_key': TARGET_KEY_LENGTH}),
     }
 )
 
