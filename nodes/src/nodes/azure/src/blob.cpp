@@ -206,38 +206,18 @@ IFilterEndpoint::clientOptions(const json::Value &fields,
     // provider itself, so nothing is meant to sit in between
     options.Transport.HttpProxy = std::string{};
 
-    // Verification off is the connection's own instruction (a test
-    // instance, an emulator), and the STRONGER one: the form does not
-    // forbid naming a CA beside it, and a CA is ignored when nothing is
-    // checked at all. One line per client build, naming the type and never
-    // the endpoint or a field value
-    const bool verify = egress::verifyCertificate(fields);
-    // What "off" means differs by platform, and the line says which rather
-    // than leaving it to be discovered. The choice is made OUTSIDE the LOG
-    // macro: a preprocessor directive cannot sit inside its argument list
-    if (!verify) {
-#if ROCKETRIDE_PLAT_WIN
-        LOG(Always, "This connection's certificate verification is OFF for "
-                    "an azure_blob endpoint: its traffic can be intercepted. "
-                    "The issuer and the host name go unchecked; the "
-                    "certificate's VALIDITY DATES are still checked, which "
-                    "this transport cannot turn off, so an expired "
-                    "certificate still fails");
-#else
-        LOG(Always, "This connection's certificate verification is OFF for "
-                    "an azure_blob endpoint: its traffic can be intercepted. "
-                    "The certificate goes unchecked; the HOST NAME is still "
-                    "checked, which this transport cannot turn off, so an "
-                    "endpoint whose certificate does not name the address "
-                    "used to reach it still fails");
-#endif
-    }
+    // ALWAYS VERIFIED. A connection could turn the certificate check off
+    // until this release, and this is where that instruction was read; the
+    // field is gone from the form, the engine no longer reads it, and a
+    // stored "false" from before the removal means nothing. A private or
+    // self-signed account's own certificate goes in the connection's CA
+    // certificate field, which is what the trust bundle above is for
 
 
     // A transport of its own takes no TransportOptions beside it
     // (azure-core aborts, transport_policy.cpp), so its proxy setting is
     // the transport's own
-    if (!verify || trust) {
+    if (trust) {
         options.Transport.HttpProxy.Reset();
 #if ROCKETRIDE_PLAT_WIN
         Azure::Core::Http::WinHttpTransportOptions transport;
@@ -255,8 +235,9 @@ IFilterEndpoint::clientOptions(const json::Value &fields,
                 pemBodies(_cast<TextView>(*bundle));
             if (transport.ExpectedTlsRootCertificates.empty())
                 return APERR(Ec::InvalidParam,
-                             "This connection's CA certificate could not be "
-                             "read, so nothing would be trusted");
+                             "This connection's CA certificate (optional) "
+                             "field could not be read, so nothing would be "
+                             "trusted");
         }
         // IN A TRY, because this function is noexcept and a transport's
         // constructor can fail (the WinHTTP session cannot be opened, an
