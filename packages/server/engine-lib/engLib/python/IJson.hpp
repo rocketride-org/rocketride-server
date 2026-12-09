@@ -96,7 +96,8 @@ public:
     ///     iterates it. That is the ownership question, not this one
     //-------------------------------------------------------------
     IJsonIterator(json::Value &value, bool snapshot = false)
-        : m_value(value), m_snapshot(snapshot), m_size(value.size()) {
+        : m_value(value), m_snapshot(snapshot), m_size(value.size()),
+          m_type(value.type()) {
         if (value.isObject())
             for (const auto &key : value.getMemberNames())
                 m_keys.emplace_back(key);
@@ -110,6 +111,14 @@ public:
         // THE SHAPE MUST NOT HAVE CHANGED, read from the live value so it
         // does not matter who changed it. Python's own wording, because that
         // is what a node author is reading when it happens
+        //
+        // THE TYPE AS WELL AS THE SIZE, because a mutator can replace the
+        // whole value with one of the same size and another kind:
+        // `append()` on a one-key object makes it a ONE-ELEMENT ARRAY, so
+        // the size test passes and the array branch below would then hand
+        // out that element as though an object iteration had produced it.
+        // Asked first and of the live value, like the size
+        if (m_value.type() != m_type) throw std::runtime_error(keysChanged());
         if (m_value.size() != m_size) throw std::runtime_error(changed());
 
         if (m_value.isArray()) {
@@ -124,7 +133,28 @@ public:
         }
 
         if (m_value.isObject()) {
-            if (m_at >= m_keys.size()) throw py::stop_iteration();
+            // AND THE KEYS ARE CHECKED ONCE BEFORE THE ITERATION ENDS.
+            // A key dropped BEHIND the walk and another added - consume
+            // "a", delete "a", add "d" - leaves the size equal and is never
+            // reached by the lookup below, so without this the loop would
+            // end quietly, having yielded neither the dropped key (right)
+            // nor the added one (which Python reports rather than skips).
+            //
+            // Here rather than at every step deliberately: the full compare
+            // is O(n) and doing it per step would make an iteration O(n^2)
+            // for no extra safety - nothing stale is ever read either way,
+            // and every key handed out was looked up live at that moment.
+            // It is the END that could otherwise lie about having walked the
+            // whole object, so that is where the question is asked
+            if (m_at >= m_keys.size()) {
+                const auto live = m_value.getMemberNames();
+                if (live.size() != m_keys.size())
+                    throw std::runtime_error(keysChanged());
+                for (size_t at = 0; at < live.size(); ++at)
+                    if (m_keys[at] != Text{live[at]})
+                        throw std::runtime_error(keysChanged());
+                throw py::stop_iteration();
+            }
 
             // A SAME-SIZE CHANGE - one key dropped and another added
             // between two steps - leaves the size equal, so the size test
@@ -173,13 +203,16 @@ private:
     //-------------------------------------------------------------
     /// @details
     ///     The value being iterated, its keys when the iteration began (an
-    ///     object only), how far we have gone, and the size it had
+    ///     object only), how far we have gone, and the size and TYPE it
+    ///     had - the type because a same-size replacement of one kind by
+    ///     another is a shape change the size cannot see
     //-------------------------------------------------------------
     json::Value &m_value;
     bool m_snapshot = false;
     std::vector<Text> m_keys;
     unsigned m_at = 0;
     unsigned m_size = 0;
+    json::ValueType m_type = json::nullValue;
 };
 
 //-------------------------------------------------------------------------

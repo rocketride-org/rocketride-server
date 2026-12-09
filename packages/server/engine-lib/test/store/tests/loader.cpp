@@ -513,6 +513,11 @@ TEST_CASE("store::ILoader::a child of the handle's config is a snapshot too") {
 //-----------------------------------------------------------------------------
 TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
     engine::python::LockPython lock;
+    // The IJson python type exists once engLib's module body has run, and
+    // nothing in this binary's startup imports it: without this the case
+    // passes only because an earlier case happened to import it, and casting
+    // here would fail when it runs alone (the pattern caller.cpp uses)
+    py::module_::import("engLib");
 
     json::Value value;
     value["holder"]["a"] = 1;
@@ -596,6 +601,55 @@ TEST_CASE("store::ILoader::a config mutated under a live iterator raises") {
 
         REQUIRE(message.find("keys changed during iteration")
                 != std::string::npos);
+    }
+
+    SECTION("A KEY DROPPED BEHIND THE WALK is still reported, at the end") {
+        // The one the size test and the lookup BOTH miss: the key that goes
+        // is one the iteration has already passed, so it is never looked up
+        // again, and the key that arrives keeps the size equal. Without the
+        // compare before exhaustion the loop would simply end, having said
+        // nothing about an object that changed under it.
+        //
+        // Reported at the END rather than at the next step, which is the
+        // honest cost of not walking the live keys at every step: nothing
+        // stale is read in between, and every key handed out was looked up
+        // live at the moment it was handed out
+        py::object iterator = midIteration();  // "a" has been consumed
+        value["holder"].removeMember("a");
+        value["holder"]["d"] = 4;
+        REQUIRE(value["holder"].size() == 3u);
+
+        std::string message;
+        for (int step = 0; step < 8 && message.empty(); ++step)
+            message = said(iterator);
+
+        REQUIRE(message.find("keys changed during iteration")
+                != std::string::npos);
+    }
+
+    SECTION("A SAME-SIZE CHANGE OF KIND: the object becomes an array") {
+        // `append()` replaces a one-key object with a ONE-ELEMENT ARRAY, so
+        // the size is equal and the type is not. Without the type test the
+        // array branch would run under an object's iteration and hand out
+        // that element as though a key had produced it
+        json::Value one;
+        one["holder"]["only"] = 1;
+        py::object owner = py::cast(engine::python::IJson(&one));
+        py::object held = owner.attr("__getitem__")("holder");
+        py::object iterator = held.attr("__iter__")();
+
+        one["holder"] = json::Value(json::arrayValue);
+        one["holder"].append(9);
+        REQUIRE(one["holder"].size() == 1u);
+
+        try {
+            iterator.attr("__next__")();
+            FAIL("an object that became an array iterated on");
+        } catch (const py::error_already_set &raised) {
+            REQUIRE(std::string(py::str(raised.value()))
+                        .find("keys changed during iteration")
+                    != std::string::npos);
+        }
     }
 
     SECTION("a REPLACED value at an unchanged key yields the new value") {
