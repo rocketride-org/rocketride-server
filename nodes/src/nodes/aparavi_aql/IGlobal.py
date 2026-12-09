@@ -59,12 +59,15 @@ class IGlobal(IGlobalBase):
                 username of the node's own that is not the connection's. Never quotes the password.
         """
         cfg = self.config
-        url = str(cfg.url or '').strip()
+        # Decided on the URL as stored, so every stored configuration starts as it did: an absent or empty URL was
+        # the schema's refusal before the connection existed; a whitespace-only one passed it and still starts
+        raw_url = str(cfg.url or '')
+        url = raw_url.strip()
         user = cfg.user or ''
         password = cfg.password or ''
-        if not url and not password:
+        if not raw_url and not password:
             url, user, password = self._fetch_connection(user)
-        elif not url:
+        elif not raw_url:
             raise Exception(
                 'aparavi_aql: the Aparavi Server URL is required (leave the URL and the password empty to use an '
                 'Aparavi connection)'
