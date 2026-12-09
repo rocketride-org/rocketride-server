@@ -48,6 +48,7 @@ from ai.modules.task.task_engine import (
     CONST_HYDRADB_DEFAULT_BASE_URL,
     CONST_TRACE_PAYLOAD_CAP,
     CONST_TRACE_PREVIEW_BYTES,
+    SHARED_EXIT_TEXT,
     TaskEngine,
     cap_trace_payload,
     engine_env_violation,
@@ -3931,6 +3932,75 @@ async def test_a_start_that_failed_never_completes_whatever_its_exit_code():
     assert t.state is EngineState.FAILED and t.dormant_reason is None
     assert run_log.end_run.await_args.args[0] == 'error'
     t._server.engine_crashed.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# A shared engine's exit text: its holders read a fixed sentence, the ops stream the real one
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_each_holder_of_a_shared_engine_reads_the_fixed_end_and_the_ops_stream_the_real_one():
+    """What a shared engine did last may be another holder's work: no holder's run log carries its exit text."""
+    t = _ending_task(-6)
+    t.shared = True
+    t._server.broadcast_server_event = AsyncMock()
+    first, second = AsyncMock(), AsyncMock()
+    # Two holders, each on its own continuum
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': first, 'dev.user-2.acme.proj-test.src-id': second}
+
+    await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await TaskEngine._terminated(t)
+
+    assert t._status.exitMessage == 'Stopped unexpectedly'
+    for run_log in (first, second):
+        run_log.end_run.assert_awaited_once()
+        assert run_log.end_run.await_args.args[1] == SHARED_EXIT_TEXT
+    ends = [
+        call.args[1]['body']
+        for call in t._server.broadcast_server_event.await_args_list
+        if call.args[1]['body'].get('kind') == 'apaevt_engine_end'
+    ]
+    assert len(ends) == 1
+    assert ends[0]['exitMessage'] == 'Stopped unexpectedly' and ends[0]['outcome'] == 'error'
+    assert ends[0]['engineKey'] == t.engine_key
+
+
+@pytest.mark.asyncio
+async def test_the_one_holder_of_a_private_engine_reads_its_own_engines_exit_text():
+    """A private engine's end is its owner's own: the run log carries the real text, and nothing goes to the ops stream."""
+    t = _ending_task(-6)
+    t._server.broadcast_server_event = AsyncMock()
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine.on_event(t, {'type': 'event', 'event': 'apaevt_exit', 'body': dict(_SEGV)})
+    await TaskEngine._terminated(t)
+
+    assert run_log.end_run.await_args.args[1] == 'Stopped unexpectedly'
+    assert not [
+        call
+        for call in t._server.broadcast_server_event.await_args_list
+        if call.args[1]['body'].get('kind') == 'apaevt_engine_end'
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('shared', 'expected'), [(True, SHARED_EXIT_TEXT), (False, 'the private run failed here')])
+async def test_a_request_waiting_on_a_stopped_engine_reads_the_holders_exit_text(shared, expected):
+    """A waiting request's STOPPED error says what its holder may read: the fixed sentence on a shared engine."""
+    from ai.modules.task.types import TaskError
+
+    t = _task(
+        status=SimpleNamespace(name='', state=TASK_STATE.CANCELLED.value, exitMessage='the private run failed here')
+    )
+    t.shared = shared
+
+    with pytest.raises(TaskError) as stopped:
+        await TaskEngine.wait_for_running(t)
+
+    assert stopped.value.code == TaskError.STOPPED
+    assert str(stopped.value) == expected
 
 
 @pytest.mark.asyncio
