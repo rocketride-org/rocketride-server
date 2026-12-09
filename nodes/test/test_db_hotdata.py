@@ -4152,3 +4152,28 @@ def test_a_failed_run_behind_a_truncated_preview_is_still_a_statement_failure():
     out = inst.get_data({'question': 'x'})
     assert out['attempts'] == 2
     assert 'Divide by zero' in inst.asked[1].all_text(), 'the model must see why the first statement failed'
+
+
+def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_sentence(monkeypatch, tmp_path):
+    """The API client trusts only the connection's CA (and the operator's): a public certificate is refused, in words."""
+    from ._operator_ca import private_ca, public_stand_in_server
+    from ._real_utils import real_utils
+
+    no_operator_ca(monkeypatch)
+    url, server = public_stand_in_server(monkeypatch, tmp_path)
+    try:
+        g = _begun(server=_server(customEndpoint=url, caCertificate=private_ca('Hotdata connection CA')))
+        try:
+            with pytest.raises(httpx.ConnectError) as refused:
+                g.client.http.get('/')
+            assert str(refused.value) == real_utils('outbound').PINNED_REFUSAL
+        finally:
+            g.endGlobal()
+        # Naming no CA, the usual roots stand and the public certificate is reached
+        g = _begun(server=_server(customEndpoint=url))
+        try:
+            assert g.client.http.get('/').status_code == 200
+        finally:
+            g.endGlobal()
+    finally:
+        server.shutdown()
