@@ -96,13 +96,15 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
 
     # The node's HTTP client module builds its sessions from this stand-in, never a real one. The
     # session comes from the engine's helper now, so that is what stands in: the refusing policy on
-    # a stand-in store is all this test needs, since what it reads is one session serving two calls
+    # a stand-in store is all this test needs, since what it reads is one session serving two calls.
+    # Like the real helper, it reads nothing from the environment: the node no longer sets that itself
     _Session.built = []
     fake_requests = SimpleNamespace(Session=_Session, RequestException=type('RequestException', (Exception,), {}))
     monkeypatch.setattr(gmod.n8n_client, 'requests', fake_requests)
 
     def _stand_in_session():
         session = _Session()
+        session.trust_env = False
         session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
         return session
 
