@@ -154,7 +154,7 @@ def _refuse_off_origin(origin: Any) -> Callable[[httpx.Request], None]:
     return refuse
 
 
-def _open_http(endpoint: str, headers: Optional[Dict[str, str]], origin: Any = None) -> httpx.Client:
+def _open_http(endpoint: str, headers: Optional[Dict[str, str]], *, connection_origin: Any = None) -> httpx.Client:
     """The pooled HTTP client every MCP session of one caller uses over HTTP, built once and closed by endGlobal.
 
     It behaves as the urllib requests it replaces did, except that it reuses
@@ -170,7 +170,7 @@ def _open_http(endpoint: str, headers: Optional[Dict[str, str]], origin: Any = N
     is refused), so a request to any other origin is a redirect's: it leaves
     without the configured headers, the bearer token and the session id.
 
-    In the connection mode (``origin`` given, the connection's) every request is
+    In the connection mode (``connection_origin`` given) every request is
     held to the connection's origin before it is sent: a redirect, or a legacy
     message URL, off its server or outside its path is refused, not sent bare.
     """
@@ -194,7 +194,8 @@ def _open_http(endpoint: str, headers: Optional[Dict[str, str]], origin: Any = N
         cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
         limits=httpx.Limits(max_connections=None, max_keepalive_connections=20),
         event_hooks={
-            'request': ([_refuse_off_origin(origin)] if origin is not None else []) + [keep_private_headers_home]
+            'request': ([_refuse_off_origin(connection_origin)] if connection_origin is not None else [])
+            + [keep_private_headers_home]
         },
     )
 
@@ -234,17 +235,23 @@ class IGlobal(IGlobalBase):
             else:
                 endpoint = (cfg.sse_endpoint if self.transport == 'sse' else cfg.endpoint).strip()
                 bearer = str(cfg.get('bearer') or '').strip()
-                # The connection mode: the token is the connection's, and the endpoint must be on its origin
-                self.connection = self._connection(cfg, bearer)
-                if self.connection is not None:
-                    self.connection.origin.require(endpoint, 'The MCP endpoint')
-                    bearer = self.connection.bearer
+                # The connection mode: the token is the connection's, and the endpoint must be on its origin. Set on
+                # the instance in that mode only, so every other mode's global holds exactly what it held
+                connection = self._connection(cfg, bearer)
+                if connection is not None:
+                    connection.origin.require(endpoint, 'The MCP endpoint')
+                    bearer = connection.bearer
+                    self.connection = connection
                 headers = _headers(cfg, bearer)
                 key = 'sse_endpoint' if self.transport == 'sse' else 'endpoint'
                 self._client_args = {key: endpoint, 'headers': headers}
 
-                # The one pooled HTTP client every session of this caller borrows
-                self._http = _open_http(endpoint, headers, self.connection.origin if self.connection else None)
+                # The one pooled HTTP client every session of this caller borrows; on a connection, every request it
+                # sends is held to the connection's origin
+                if connection is not None:
+                    self._http = _open_http(endpoint, headers, connection_origin=connection.origin)
+                else:
+                    self._http = _open_http(endpoint, headers)
 
             # Step 3: how long a remote session stays its caller's, and the name it
             # is kept under in the caller's state: the endpoint and every header,
@@ -279,8 +286,7 @@ class IGlobal(IGlobalBase):
         """Drop the catalog and close the pooled HTTP client; no session is held here. The connection goes too."""
         self._tools_by_original = {}
         self._close_http()
-        for name in ('connection', '_client_args'):
-            self.__dict__.pop(name, None)
+        self.__dict__.pop('connection', None)
 
     def _connection(self, cfg, bearer: str) -> Optional[Connection]:
         """
