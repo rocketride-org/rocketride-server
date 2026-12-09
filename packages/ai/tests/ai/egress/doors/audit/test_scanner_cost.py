@@ -33,7 +33,9 @@ one, four times the text, must cost at most about four times as much (a factor
 of 8 allowed for noise). The full-size statement must also stay quick: within a
 fixed multiple of a plain Python pass over the same text, in the same thread CPU
 time, so the bound scales with the machine. The wire check, which has no size
-limit, is timed past the statement limit, the case it is about.
+limit, is timed past the statement limit, the case it is about. Each check is
+also shown failing on a stand-in that breaks its rule: a quadratic scan fails the
+growth ratio, and a linear scan with too many passes fails the quick bound.
 
 Not live: the scanner only (``RR_AUDIT_SOURCE=1`` runs it from this tree's source).
 """
@@ -109,7 +111,7 @@ def _walk(text: str) -> None:
         pass
 
 
-def _cpu(call: Callable[[str], None], text: str) -> float:
+def _cpu(call: Callable[[str], object], text: str) -> float:
     """
     The thread CPU time of one ``call(text)`` (a busy machine's waits left out).
 
@@ -140,18 +142,34 @@ def _cpu(call: Callable[[str], None], text: str) -> float:
 _QUICK_PASSES = 600
 
 
+def _assert_quick(call: Callable[[str], object], text: str, label: str) -> None:
+    """
+    ``call(text)`` costs at most :data:`_QUICK_PASSES` plain passes over the same text (:func:`_walk`), both timed
+    here in thread CPU time, so the bound is the machine's own.
+    """
+    call(text[:1000])  # warm
+    t_call = _cpu(call, text)
+    t_walk = max(_cpu(_walk, text), 1e-6)
+    assert t_call < _QUICK_PASSES * t_walk, (
+        f'{label}: {t_call:.2f}s CPU for {len(text)} characters, {t_call / t_walk:.0f} plain passes over the text'
+    )
+
+
+def _wire(text: str) -> None:
+    _st.one_wire_statement(text, 'postgresql', 'select', rules=True)
+
+
+def _wire_sizes(base: int) -> tuple[int, int]:
+    """The wire check's two sizes: 1.25x and 5x ``base`` (the statement limit in the real case), four times apart."""
+    return base * 5 // 4, base * 5
+
+
 @pytest.mark.parametrize('shape', sorted(_SHAPES))
 def test_the_full_statement_scans_within_a_multiple_of_a_plain_pass(shape):
     """The largest statement a node may send scans within _QUICK_PASSES plain passes over the same text."""
-    make = _SHAPES[shape]
-    large = make(_LIMIT - 64)
+    large = _SHAPES[shape](_LIMIT - 64)
     assert len(large) <= _LIMIT
-    _parse(make(1000))  # warm
-    t_large = _cpu(_parse, large)
-    t_walk = max(_cpu(_walk, large), 1e-6)
-    assert t_large < _QUICK_PASSES * t_walk, (
-        f'{shape}: {t_large:.2f}s CPU for {len(large)} characters, {t_large / t_walk:.0f} plain passes over the text'
-    )
+    _assert_quick(_parse, large, shape)
 
 
 @pytest.mark.parametrize('shape', ['many tiny tokens', 'many placeholders', 'string continuations by newline'])
@@ -161,10 +179,57 @@ def test_the_wire_check_is_linear_past_the_statement_limit(shape):
     Both sizes are past the statement limit, the case the test is about (1.25x and 5x it).
     """
     make = _SHAPES[shape]
-    small, large = make(_LIMIT * 5 // 4), make(_LIMIT * 5)
+    small_size, large_size = _wire_sizes(_LIMIT)
+    small, large = make(small_size), make(large_size)
     assert len(small) > _LIMIT
+    assert_linear_time(_wire, small, large)
 
-    def wire(text):
-        _st.one_wire_statement(text, 'postgresql', 'select', rules=True)
 
-    assert_linear_time(wire, small, large)
+# -- the checks above, each shown failing on a stand-in that breaks its rule ------------------------------------------
+
+
+def _quadratic(stride: int) -> Callable[[str], object]:
+    """
+    A deliberately quadratic stand-in: a copy of the text's tail at every ``stride``-th character.
+
+    Its cost grows with the square of the length (n / stride copies of up to n characters), with a constant small
+    enough that it ends in seconds at the sizes used here.
+    """
+
+    def scan(text: str) -> object:
+        tails = 0
+        for start in range(1, len(text), stride):
+            tails += len(text[start:])
+        return tails
+
+    return scan
+
+
+#: The stand-ins' size: big enough that the smaller text takes milliseconds, small enough that all three end in seconds
+_STAND_IN_SIZE = 250_000
+
+
+def test_a_quadratic_scanner_fails_the_linearity_check():
+    make = _SHAPES['many tiny tokens']
+    with pytest.raises(AssertionError):
+        assert_linear_time(_quadratic(100), make(_STAND_IN_SIZE // 4), make(_STAND_IN_SIZE))
+
+
+def test_a_linear_but_slow_scanner_fails_the_quick_bound():
+    # Linear (each pass is), but more plain passes than the bound allows
+    passes = 2 * _QUICK_PASSES
+
+    def slow(text: str) -> None:
+        for _ in range(passes):
+            _walk(text)
+
+    with pytest.raises(AssertionError, match='plain passes over the text'):
+        _assert_quick(slow, _SHAPES['many tiny tokens'](_STAND_IN_SIZE // 10), 'slow')
+
+
+def test_a_quadratic_wire_check_fails_the_linearity_check():
+    # The wire case's own sizes, scaled down from the statement limit
+    small_size, large_size = _wire_sizes(_STAND_IN_SIZE // 4)
+    make = _SHAPES['many tiny tokens']
+    with pytest.raises(AssertionError):
+        assert_linear_time(_quadratic(100), make(small_size), make(large_size))
