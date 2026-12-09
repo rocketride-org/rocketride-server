@@ -452,9 +452,11 @@ function preCheck(failureNote, onFailure) {
  * its CWD, so it is run from src/ where the `../../../` reference in api.ts also
  * resolves the way tsc (file-relative) resolves it.
  *
+ * @param {() => void} [onFailure] Run before the exit on failure (the re-mint
+ *   puts back the derived files it held to the released floors).
  * @returns {string} The generated declaration body.
  */
-function generateCandidate() {
+function generateCandidate(onFailure) {
 	fs.mkdirSync(TMP_DIR, { recursive: true });
 	const candidatePath = path.join(TMP_DIR, 'candidate.d.ts');
 	const r = runNodeBin(
@@ -474,6 +476,7 @@ function generateCandidate() {
 	if (r.code !== 0 || !fs.existsSync(candidatePath)) {
 		console.error('[shell:freeze] dts-bundle-generator FAILED:');
 		console.error(r.output);
+		if (onFailure) onFailure();
 		cleanup();
 		process.exit(1);
 	}
@@ -1199,7 +1202,7 @@ function main() {
 			fs.writeFileSync(LATEST_TS, `${MIT_HEADER}\n\nexport {};\n`);
 		}
 		preCheck(undefined, restoreDerived);
-		const candidateBody = generateCandidate();
+		const candidateBody = generateCandidate(restoreDerived);
 
 		// Step M4 — rewrite vN only when its bundle body actually changed, so an
 		// unchanged surface leaves the file byte-identical (no fresh timestamp
