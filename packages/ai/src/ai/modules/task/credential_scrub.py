@@ -730,6 +730,30 @@ def _mask_cut_tail(text: str, forms: Sequence[str]) -> str:
 MIN_TAIL = 4
 
 
+def held_prefix_tail(text: str, forms: Sequence[str]) -> str:
+    """
+    The longest tail of ``text`` that is the start of a held form but not a whole one (``''`` for none).
+
+    A streamed text holds it back until the next piece says whether a held value is being spelled (the streamed
+    node-to-UI messages, ``TaskEngine._hold_back_sse``). Any length counts: a single character that starts a form
+    is held one piece.
+
+    Args:
+        text: The text so far.
+        forms: The held forms.
+
+    Returns:
+        The tail to hold back.
+    """
+    best = 0
+    for form in forms:
+        for length in range(min(len(form) - 1, len(text)), best, -1):
+            if text.endswith(form[:length]):
+                best = length
+                break
+    return text[len(text) - best :] if best else ''
+
+
 def _walk(value: Any, forms: Sequence[str]) -> Any:
     """``value`` with every text value inside it masked: mappings' values and lists walked, keys untouched."""
     if isinstance(value, str):
