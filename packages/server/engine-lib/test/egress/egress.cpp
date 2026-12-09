@@ -61,7 +61,7 @@ _const TextView ConfigSentinel = "SENTINEL-CONFIG-VALUE-3b7e"_tv;
 /// stdout (App::info writes a >INF line), which is why what reaches it
 /// matters: a value here lives in a task log, a test log and a CI job's
 /// output
-class CaptureMonitor : public engine::monitor::TestConsole {
+class RedactionCaptureMonitor : public engine::monitor::TestConsole {
 public:
     using TestConsole::TestConsole;
 
@@ -267,7 +267,7 @@ TEST_CASE("egress: no log line carries the token") {
         // The monitor is captured because the engine PRINTS its info: a
         // value reaching it is a value on stdout, which outlives the process
         // in a task log or a CI job's output
-        auto capture = new CaptureMonitor(
+        auto capture = new RedactionCaptureMonitor(
             engine::monitor::Monitor::FactoryArgs{"TestConsole"});
         ap::Ptr<engine::monitor::Monitor> mine(
             capture, [](engine::monitor::Monitor *p) { delete p; });
@@ -317,7 +317,7 @@ TEST_CASE("egress: no log line carries the token") {
         // makes finds nothing in it. getConfig hands back a plain secret now
         // where it used to hand back a sealed one, and this block rides the
         // same printed line
-        auto capture = new CaptureMonitor(
+        auto capture = new RedactionCaptureMonitor(
             engine::monitor::Monitor::FactoryArgs{"TestConsole"});
         ap::Ptr<engine::monitor::Monitor> mine(
             capture, [](engine::monitor::Monitor *p) { delete p; });
