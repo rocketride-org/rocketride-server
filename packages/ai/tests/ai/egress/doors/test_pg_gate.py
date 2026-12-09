@@ -1638,9 +1638,12 @@ def test_prefer_standby_never_dials_a_dead_host_again_in_its_second_pass(scripts
 
 
 def test_one_upstream_silent_in_its_handshake_never_holds_up_another_gate(scripts, gated):
+    # An ordering, not a duration: the other gate connects and answers while the silent handshake is provably still
+    # pending (its connect neither returned nor timed out), so a loaded machine cannot turn it red. The silent
+    # upstream then lets go, and the stalled connect ends in an error with its gate gone.
     silent = scripts(silent_tls=True)
     normal = scripts()
-    stalled = open_gate(silent.dsn(sslmode='require'), connect_timeout=2, party='org-a', memory=DoorMemory())
+    stalled = open_gate(silent.dsn(sslmode='require'), connect_timeout=30, party='org-a', memory=DoorMemory())
     box: Dict[str, Any] = {}
 
     def connect_stalled() -> None:
@@ -1653,17 +1656,47 @@ def test_one_upstream_silent_in_its_handshake_never_holds_up_another_gate(script
     thread.start()
     try:
         assert silent.stalled.wait(5)
-        started = time.monotonic()
         conn, _ = gated(normal)
         cur = conn.cursor()
         cur.execute('SELECT 1')
         assert cur.fetchall() == [('1',)]
-        assert time.monotonic() - started < 1.5
+        # The other gate was served while the stalled one still waits in its handshake
+        assert thread.is_alive() and 'error' not in box
+        silent.release.set()
         thread.join(10)
+        assert not thread.is_alive()
         assert isinstance(box.get('error'), psycopg2.OperationalError)
         assert not stalled.alive
     finally:
         stalled.close()
+
+
+def test_an_upstream_silent_in_its_handshake_is_ended_at_the_gates_connect_deadline(scripts):
+    # The gate's own deadline ends a silent handshake: libpq waits 60 s here and the silent upstream lets go only
+    # after 30 s, so a connect that ended within 20 s was ended by the gate's 1 s deadline (a 20x margin: no load
+    # turns it red). Without the deadline, the connect would still be waiting at 20 s
+    silent = scripts(silent_tls=True)
+    gate = open_gate(silent.dsn(sslmode='require'), connect_timeout=1, party='org-a', memory=DoorMemory())
+    box: Dict[str, Any] = {}
+
+    def connect() -> None:
+        try:
+            psycopg2.connect(connect_timeout=60, **gate.libpq_params())
+        except Exception as caught:  # noqa: BLE001 - the test reads what came back
+            box['error'] = caught
+
+    thread = threading.Thread(target=connect)
+    thread.start()
+    try:
+        assert silent.stalled.wait(5)
+        thread.join(20)
+        assert not thread.is_alive()
+        assert isinstance(box.get('error'), psycopg2.OperationalError)
+        assert not gate.alive and not silent.release.is_set()
+    finally:
+        gate.close()
+        silent.release.set()
+        thread.join(5)
 
 
 # ==== The byte pool at the wire ==================================================
