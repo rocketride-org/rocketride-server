@@ -599,6 +599,20 @@ async def test_add_records_the_versions_pipes_and_a_client_sent_list_never_stand
 
 
 @pytest.mark.asyncio
+async def test_add_refuses_a_version_whose_pipe_carries_no_format_marker(registry, content_store):
+    """Its first run would refuse it: the deploy refuses the version in the run's words, naming the file."""
+    from ai.modules.task.pipeline import FORMAT_MARKER_MISSING
+
+    unmarked = json.dumps({'pipeline': {'project_id': 'summarize', 'source': 'chat_1', 'components': []}})
+    data = _app_zip(files={'pipelines/summarize.pipe': _SUMMARIZE_PIPE, 'pipelines/old.pipe': unmarked})
+    result = await handle_app_add(_FakeConn(), _add_request(data=data))
+
+    assert result['success'] is False
+    assert result['message'] == f'pipelines/old.pipe: {FORMAT_MARKER_MISSING}'
+    assert registry.publish_calls == [] and _written(content_store) == {}
+
+
+@pytest.mark.asyncio
 async def test_add_ticks_uploaded_on_the_card(registry, content_store):
     """A successful receipt broadcasts the org-scoped 'uploaded' card tick —
     the first server-side word of the build status ticker (the client's own
