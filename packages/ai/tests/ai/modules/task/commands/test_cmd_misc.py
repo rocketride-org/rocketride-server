@@ -320,7 +320,8 @@ async def test_on_rrext_validate_warns_when_no_source_resolves(monkeypatch):
     body = await _validate_body(monkeypatch, {'pipeline': pipeline})
 
     assert [w['message'] for w in body['warnings']] == [
-        'Pipeline has no source component: add "source": "<component id>" at the top level, or pass a source when starting; without one it will not start.'
+        'Pipeline has no source component: add "source": "<component id>" at the top level, or pass a source when starting; without one it will not start. '
+        'Node rules (a reserved value, say) are checked from a source: pass one to check them.'
     ]
     assert body['errors'] == []
 
@@ -3281,7 +3282,7 @@ async def test_on_rrext_validate_keeps_its_ordinary_problems_when_the_walk_canno
     conn = _validate_conn(monkeypatch, env={}, schemas=True)
     pipeline = _response_branches()
     pipeline['components'].append(
-        {'id': 'x1', 'provider': 'no_such_node', 'input': [{'lane': 'text', 'from': 'hook2'}]}
+        {'id': 'x1', 'provider': 'no_such_node', 'config': {}, 'input': [{'lane': 'text', 'from': 'hook2'}]}
     )
 
     body = await _reply(conn, {**pipeline, 'source': 'hook2'})
