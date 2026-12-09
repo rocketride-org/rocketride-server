@@ -1094,6 +1094,10 @@ class TaskMetrics:
         # pays for it (_give_up)
         self._weighed: Dict[int, Dict[str, float]] = {}
         self._reserved: Dict[int, float] = {}
+        # Per tree given up since the last split: the thread CPU (ms) it
+        # measured that no split weighed. It weighs in the next split only, its
+        # share charged to nobody, so the window's other callers never pay it
+        self._given_up_weights: Dict[int, float] = {}
         # Per control on this engine: what its requests measured, the weights
         # of its share of a shared engine's CPU. A control that released the
         # engine is dropped once everything it used is posted; the time it
@@ -2340,10 +2344,12 @@ class TaskMetrics:
             control_seen[key] = now
 
         def commit_window() -> None:
-            # The window and what each control has seen of it, taken together
+            # The window and what each control has seen of it, taken together; the
+            # weights of the trees given up since the last split are this window's alone
             self._take_window(busy_ms, in_flight_ms, requests)
             for key, now in control_seen.items():
                 self._controls[key].seen = now
+            self._given_up_weights.clear()
 
         # Step 2: the window's billable CPU (the busy samples'), and the
         # controls' in-flight time and admitted bindings in it, all from the
@@ -2382,6 +2388,10 @@ class TaskMetrics:
             seen = self._weighed.get(trace_id, {}).get('cpu_thread', 0.0)
             tree_weights[trace_id] = max(0.0, timers.get('cpu_thread', 0.0) - seen)
             tree_weighed[trace_id] = max(seen, timers.get('cpu_thread', 0.0))
+        # A tree given up since the last split weighs by what it measured that
+        # no split weighed, and its share is charged to nobody: left out, its
+        # part of the window would be the other callers'
+        given_up = sum(self._given_up_weights.values())
         # A control's thread CPU weighs only in a window it had a request in
         # flight in: a figure a node posts for a control with nothing in
         # flight moves no charge onto it
@@ -2389,13 +2399,13 @@ class TaskMetrics:
             key: max(0.0, delta['cpu_thread']) if in_flight_ms.get(key, 0.0) > 0 else 0.0
             for key, delta in deltas.items()
         }
-        if sum(weights.values()) + sum(tree_weights.values()) <= 0:
+        if sum(weights.values()) + sum(tree_weights.values()) + given_up <= 0:
             # No request measured any thread CPU: the server's in-flight time
             # names the payers. A tree's request is its control's, so the
             # trees weigh nothing here
             weights = {key: in_flight_ms.get(key, 0.0) for key in deltas}
             tree_weights = {trace_id: 0.0 for trace_id in tree_weights}
-        total_weight = sum(weights.values()) + sum(tree_weights.values())
+        total_weight = sum(weights.values()) + sum(tree_weights.values()) + given_up
         shares = {
             key: busy_ms * weight / total_weight for key, weight in weights.items() if weight > 0 and total_weight > 0
         }
@@ -3170,10 +3180,25 @@ class TaskMetrics:
         bill one caller for another caller's tool call. Its reserved share
         (its weight's part of those windows' busy and children's CPU) is
         dropped, as ``_bill_cpu`` charges CPU no control can carry to nobody.
+        The thread CPU it measured that no split has weighed yet (it ran in a
+        window not split yet) still weighs in the next split, its share
+        charged to nobody there too (``_given_up_weights``): left out, that
+        window's CPU would be shared among its other callers alone.
+
+        Called while the tree is still held (in ``_orphans`` or
+        ``_unclaimed``), so its figures can be read.
 
         Args:
             trace_id: The engine's bare traceId.
         """
+        if trace_id in self._orphans:
+            timers = _finite_figures(self._orphans[trace_id][0].get('timers'))
+        else:
+            timers = self._unclaimed.get(trace_id, {})
+        seen = self._weighed.get(trace_id, {}).get('cpu_thread', 0.0)
+        unweighed = timers.get('cpu_thread', 0.0) - seen
+        if unweighed > 0:
+            self._given_up_weights[trace_id] = self._given_up_weights.get(trace_id, 0.0) + unweighed
         # What was held for it goes; an end the server sent for it is done
         self._reserved.pop(trace_id, None)
         self._weighed.pop(trace_id, None)
@@ -3267,8 +3292,9 @@ class TaskMetrics:
             if self._take_bucket(trace_id, bucket):
                 self._orphans.pop(trace_id, None)
             elif now - arrived > CONST_ORPHAN_BUCKET_SECONDS:
-                self._orphans.pop(trace_id, None)
+                # Given up while still held, so what it measured unweighed is read
                 self._give_up(trace_id)
+                self._orphans.pop(trace_id, None)
 
     def tokens_for(self, usage: TraceUsage) -> Dict[str, float]:
         """
