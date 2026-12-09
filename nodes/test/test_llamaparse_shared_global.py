@@ -271,6 +271,7 @@ def test_two_callers_on_one_global_leave_nothing_of_theirs_on_it(shared_global):
         '_config_restricted',
         '_apikey',
         '_base_url',
+        '_ca_pem',
         '_parserLock',
         '_cacheLock',
         '_parsers',

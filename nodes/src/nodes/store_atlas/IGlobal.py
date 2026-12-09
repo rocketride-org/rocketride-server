@@ -24,6 +24,7 @@
 # ------------------------------------------------------------------------------
 # This class controls the data shared between all threads for the task
 # ------------------------------------------------------------------------------
+import os
 from typing import Any, Dict, Mapping
 
 from ai.common.store import StoreGlobalBase
@@ -40,9 +41,12 @@ class IGlobal(StoreGlobalBase):
         """
         Build the caller's one MongoClient from the node's connection string; the base closes it at the end.
 
+        The node's CA certificate, when it names one, is trusted beside the machine's roots and the server's
+        outbound CA, never instead of them.
+
         Raises:
             ValueError: The string names a sign-in that would use the engine's own identity or files
-                (``IValidator.auth_refusal``); no client is built.
+                (``IValidator.auth_refusal``), or the CA certificate is over 64 KB; no client is built.
         """
         uri = (self.config['host'] or '').strip()
         # Refused before pymongo reads the string: pymongo would fetch what the engine holds and send it to the
@@ -53,7 +57,41 @@ class IGlobal(StoreGlobalBase):
 
         from .atlas import MongoClient
 
-        return MongoClient(uri)
+        ca = str(self.config.get('caCertificate') or '').strip()
+        if not ca:
+            return MongoClient(uri)
+
+        # deferred: engine-path imports
+        from ai.common.database.tls import pem_file
+        from ai.common.utils.outbound import connection_roots_pem
+
+        # pymongo trusts what tlsCAFile holds INSTEAD of the machine's roots, which it verifies with otherwise: the
+        # file holds those roots, the server's outbound CA and the node's CA, so the CA is trusted beside them.
+        # endGlobal removes it
+        self._ca_file = pem_file(connection_roots_pem(ca, base='system'), prefix='rr-atlas-ca-')
+        try:
+            return MongoClient(uri, tlsCAFile=self._ca_file)
+        except BaseException:
+            # A start that fails here never reaches endGlobal: the file goes now
+            self._remove_ca_file()
+            raise
+
+    def _remove_ca_file(self) -> None:
+        """Remove the CA file written for the client, if one was."""
+        path = self.__dict__.pop('_ca_file', None)
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                # A file already gone is gone; nothing else can be done with it
+                pass
+
+    def endGlobal(self) -> None:
+        """Close the stores and the client (the base does), then remove the CA file written for it."""
+        try:
+            super().endGlobal()
+        finally:
+            self._remove_ca_file()
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
         """Return the driver's Store on the caller's client, imported lazily so the validator path never loads the driver."""

@@ -51,7 +51,10 @@ of the xTrace type: add one in Settings → Agent Connections with your xTrace A
 (for yourself, your team or the workspace). The connection's **Region** picks the API:
 **Production** (`https://api.production.xtrace.ai`, the default) or **Staging**
 (`https://api.staging.xtrace.ai`); its **Custom endpoint**, when filled, names another
-deployment and is used in place of the region. The node fetches its key when the
+deployment and is used in place of the region. A deployment behind a private CA, or with a
+self-signed certificate, takes that CA's PEM certificate in the connection's **CA
+certificate**, trusted beside the usual roots and the server's outbound CA, never instead
+of them, and used only with a Custom endpoint. The node fetches its key when the
 pipeline starts; `ROCKETRIDE_XTRACE_APIKEY` is not read. A pipeline started with no connection chosen for
 the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
 

@@ -198,7 +198,15 @@ class Chat(ChatBase):
 
     SUPPORTS_NATIVE_TOOLS = True
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], apikey: str, base_url: str):
+    def __init__(
+        self,
+        provider: str,
+        connConfig: Dict[str, Any],
+        bag: Dict[str, Any],
+        apikey: str,
+        base_url: str,
+        ca_pem: str = '',
+    ):
         """
         Initialize the OpenAI-compatible chat bot.
 
@@ -209,10 +217,12 @@ class Chat(ChatBase):
             apikey: The key of the node's connection, fetched by the IGlobal; empty for a
                 server that takes no key.
             base_url: The server's API base: the connection's URL, or ``NEBIUS_URL``.
+            ca_pem: The connection's CA certificate (PEM text), trusted beside the usual roots and the
+                server's outbound CA; '' for none, as the Nebius preset always has.
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
-        from ai.common.utils.outbound import httpx_kwargs
+        from ai.common.utils.outbound import connection_httpx_kwargs
 
         # Init the base
         super().__init__(provider, connConfig, bag)
@@ -222,12 +232,18 @@ class Chat(ChatBase):
         self._http_client = None
         self._http_async_client = None
         try:
+            # Both clients trust certifi's roots, which httpx verified with before, with the server's outbound CA
+            # and the connection's own CA beside them, never in place of them
             # The chat's own HTTP client, closed by close(): without one LangChain hands every
             # chat on the same URL one shared client.
-            self._http_client = DefaultHttpxClient(**httpx_kwargs(), cookies=no_cookies())
+            self._http_client = DefaultHttpxClient(
+                **connection_httpx_kwargs(ca_pem, base='certifi'), cookies=no_cookies()
+            )
             # Its own async client as well, for the SDK's async calls, which reads nothing from the
             # environment either; close() closes both clients
-            self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(), cookies=no_cookies())
+            self._http_async_client = DefaultAsyncHttpxClient(
+                **connection_httpx_kwargs(ca_pem, base='certifi'), cookies=no_cookies()
+            )
 
             # Get the llm: one client for every call, each request binds its
             # model, max_tokens and temperature (call_kwargs); a server that takes

@@ -45,6 +45,13 @@
 			"description": "The provider's API at another address: a self-hosted or private deployment, a regional endpoint, or an emulator, such as https://api.example.internal. Empty, the provider's usual endpoint. The connection's key is sent there.",
 			"format": "url"
 		},
+		"llamaparse.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued the Custom endpoint's own certificate, for a private LlamaParse deployment behind a private CA or with a self-signed certificate, used only with a Custom endpoint: with none the connection reaches the provider's usual endpoint and this is not used. It is trusted beside the usual trusted roots and the server's outbound CA, never instead of them. At most 64 KB.",
+			"format": "textarea",
+			"role": "ca"
+		},
 		"llamaparse.lvm_model": {
 			"param": true,
 			"tool": false,
@@ -146,6 +153,6 @@
 		"type": "llamaparse",
 		"label": "LlamaParse",
 		"description": "The LlamaParse API (LlamaCloud), with an API key.",
-		"properties": ["llamaparse.apikey", "llamaparse.region", "llamaparse.customEndpoint"]
+		"properties": ["llamaparse.apikey", "llamaparse.region", "llamaparse.customEndpoint", "llamaparse.caCertificate"]
 	}
 }

@@ -194,6 +194,14 @@ def test_a_sign_in_as_the_engine_is_refused_at_the_save_by_its_option(warnings, 
     _assert_names_nothing_of(warnings[0], uri)
 
 
+def test_a_tls_ca_file_is_refused_naming_the_nodes_ca_certificate_setting_in_its_place(warnings):
+    """The CA a string read from the engine's disk is given as PEM text in the node's own setting instead."""
+    _validator(_signed_in('tlsCAFile=/var/run/secrets/ca.pem')).validateConfig()
+
+    assert len(warnings) == 1
+    assert warnings[0].endswith("give the CA's PEM certificate in the node's CA certificate setting instead")
+
+
 @pytest.mark.parametrize('uri', SIGNED_IN)
 def test_a_string_that_signs_in_with_what_it_holds_passes_the_save(warnings, uri):
     """The control: the shipped form and SCRAM are saved without a word."""

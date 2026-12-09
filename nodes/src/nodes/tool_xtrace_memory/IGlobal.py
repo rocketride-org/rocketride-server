@@ -55,13 +55,15 @@ class IGlobal(IGlobalBase):
         """
         Read the memory scope, fetch the node's xTrace connection and build the HTTP client from its fields.
 
+        A custom endpoint's CA, when the connection names one, is trusted beside the usual roots.
+
         Raises:
             ConfigError: The stored config does not fit the schema (an ingest
                 timeout or recall limit out of range, a recall mode not listed).
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
-        from ai.common.utils.outbound import httpx_kwargs
+        from ai.common.utils.outbound import connection_httpx_kwargs
 
         # The resolved config, read first: a stored value off the schema stops the
         # node at start, as it did before the connection
@@ -78,9 +80,14 @@ class IGlobal(IGlobalBase):
         # timeout (IInstance._REQUEST_TIMEOUT)
         creds = self.server.credentials('xtrace')
         fields = creds.fields
-        base_url = fields.get('customEndpoint') or XTRACE_REGIONS[fields.get('region') or 'production']
+        custom = str(fields.get('customEndpoint') or '').strip()
+        base_url = custom or XTRACE_REGIONS[fields.get('region') or 'production']
+        # A custom endpoint's own CA; xTrace's regions hold public certificates, so with none it is not used
+        ca = str(fields.get('caCertificate') or '').strip() if custom else ''
         self.client = httpx.Client(
-            **httpx_kwargs(),
+            # certifi's roots, which httpx verified with before, with the server's outbound CA and the connection's
+            # own beside them
+            **connection_httpx_kwargs(ca, base='certifi'),
             cookies=no_cookies(),
             base_url=base_url.rstrip('/'),
             headers={'x-api-key': fields['apikey'], 'X-Org-Id': fields['orgId']},
