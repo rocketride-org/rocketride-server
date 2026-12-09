@@ -36,8 +36,8 @@ the SERVED versions, recomputed WHOLE:
   but served nowhere, pending review, withdrawn, failed or not yet built is
   never read, so nothing unserved is shown to the org.
 - **The rows** merge each served version's needs, read from its own stored
-  bytes as a run reads them (converted, then
-  :func:`~ai.modules.task.task_credentials.pipeline_requirements`; rule 6
+  bytes as a run reads them
+  (:func:`~ai.modules.task.task_credentials.pipeline_requirements`; rule 6
   holds). A node two served versions give different types takes the row of
   the version served to the most audiences, the newer on a tie: a pending
   version never takes a live version's row.
@@ -62,7 +62,6 @@ granted by the rows; they only say what a member is offered to choose for.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
@@ -70,7 +69,6 @@ from rocketlib import warning
 
 from ai.egress.keyring import keyring_backend
 
-from .task_convert import convert_pipeline
 from .task_credentials import APP_KEY_PREFIX, app_key_for, is_dev_key, pipeline_requirements
 
 # ==== Constants ===================================================================
@@ -216,11 +214,11 @@ async def _served(
 
 
 def _needs(pipeline: Any) -> List[Dict[str, Any]]:
-    """A stored pipeline's requirements, read as a run reads it (converted first)."""
+    """A stored pipeline's requirements, read as a run reads it."""
     if not isinstance(pipeline, Mapping):
         return []
     flat = pipeline.get('pipeline') if isinstance(pipeline.get('pipeline'), Mapping) else pipeline
-    return pipeline_requirements(convert_pipeline(flat).pipeline)
+    return pipeline_requirements(dict(flat))
 
 
 def _needs_or_none(read: Any, what: str) -> Optional[List[Dict[str, Any]]]:
@@ -278,7 +276,7 @@ async def _app_needs(
     from ai.account.app_deploy import recorded_pipes, registry_entry_of
     from ai.account.deployment_backend import artifact_content_dir
 
-    from .app_pipe import read_store_bytes
+    from .app_pipe import read_recorded_bytes
 
     found: Dict[str, Dict[int, List[Dict[str, Any]]]] = {}
     unknown: Set[str] = set()
@@ -299,8 +297,10 @@ async def _app_needs(
             if not isinstance(project_id, str) or not project_id or not artifact_path:
                 continue
             key = app_key_for(app_id, project_id)
-            raw = await read_store_bytes(f'{artifact_content_dir(artifact_path)}/source/{record.get("path")}')
-            if hashlib.sha256(raw).hexdigest() != record.get('sha256'):
+            raw = await read_recorded_bytes(
+                f'{artifact_content_dir(artifact_path)}/source/{record.get("path")}', record.get('sha256')
+            )
+            if raw is None:
                 warning(f'A pipe of version {version} of {app_id} is not the file it shipped: its needs are not read')
                 unknown.add(key)
                 continue

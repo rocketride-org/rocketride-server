@@ -53,10 +53,11 @@ The node reaches Milvus through an Agent Connections connection of the `milvus` 
 
 The connection holds:
 
-- **URL**: the cluster's address with the port it answers gRPC on, for example `https://<cluster>.zillizcloud.com` (port 443 unless the URL names another) or `http://<host>:19530` for your own Milvus. An `http://` URL is reached only on a private address (`localhost`, a LAN host) and only where the RocketRide server allows private addresses; a public host is reached over TLS only.
+- **URL**: the cluster's address with the port it answers gRPC on, for example `https://<cluster>.zillizcloud.com` (port 443 unless the URL names another) or `http://<host>:19530` for your own Milvus. Use `http://` only on a private network: over it the key travels unencrypted.
 - **API key or token**: a Zilliz Cloud API key, or `user:password` for a Milvus with authentication on. Leave it empty for a Milvus that takes no key; the calls then carry no `authorization` at all.
+- **CA certificate**: optional, the PEM certificate of the CA that issued the cluster's certificate, for a cluster behind a private CA. The cluster's certificate is checked against it; without one, against the usual public roots.
 
-The node calls Milvus over gRPC through the egress proxy's gRPC listener, which writes the connection's key into each call's metadata: the key never reaches the engine. The proxy lets through only the Milvus calls this node makes (connect, collections checked, described, created, indexed and loaded, rows queried, searched, upserted and deleted) and refuses the rest, so a key with admin rights cannot manage users, roles, databases or imports through the node. It reaches every collection the key can: the collection's name is inside the gRPC message, which the proxy does not read.
+The node fetches its connection when the pipeline starts and builds pymilvus's own client from it, which calls the cluster over gRPC with the key in each call's metadata. Milvus checks each call against the key's privileges: the node reaches every collection, and can do everything, the key can, so give the node a key limited to its collections.
 
 A pipe saved before the node took a connection converts when it is opened, validated, started or published: its API key is dropped, and its host type, host and port are dropped with a warning naming each, so you can make the connection for the server the pipe used.
 

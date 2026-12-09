@@ -45,11 +45,9 @@ from ai.egress.client import NodeGateway
 from ai.modules.data import data_server
 from ai.modules.data.data_server import _node_gateway
 
-HEX = '0123456789abcdef0123456789abcdef'
 TOKEN = 'per-launch-token-held-in-memory'
-ADDRESSES = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'http': 7480, 'connect': 7489}}
+ADDRESSES = {'runtime': 'spawn', 'host': '127.0.0.1', 'ports': {'doors': 7480}}
 SECTION = {**ADDRESSES, 'token': TOKEN}
-ACCOUNT = {'node': 'work', 'control': f'=control/{HEX}', 'url': 'http://127.0.0.1:7480/h/openai/v1'}
 
 
 @pytest.fixture(autouse=True)
@@ -86,7 +84,8 @@ def test_the_launch_lines_section_gives_the_gateway_and_no_file_is_needed(monkey
     gateway = _node_gateway(['node.py', str(tmp_path / 'gone.json'), '--data_port=5'])
 
     assert isinstance(gateway, NodeGateway)
-    assert gateway.credential(ACCOUNT).url == 'http://127.0.0.1:7480/h/openai/v1'
+    # The gateway holds the line's own token, the one the engine read from its stdin
+    assert gateway._endpoints.token == TOKEN
 
 
 def test_the_launch_lines_section_wins_over_the_files_addresses(monkeypatch, task_file):
@@ -99,10 +98,12 @@ def test_the_launch_lines_section_wins_over_the_files_addresses(monkeypatch, tas
     warned = []
     monkeypatch.setattr(data_server, 'warning', lambda *args: warned.append(' '.join(map(str, args))))
 
+    # The file alone gives no gateway (it expects a line and has no token), so a
+    # gateway with nothing warned can only have been built from the line
     gateway = _node_gateway(['node.py', task_file(egress=ADDRESSES, launchLine=1)])
 
     assert isinstance(gateway, NodeGateway) and warned == []
-    assert gateway.credential(ACCOUNT).url == 'http://127.0.0.1:7480/h/openai/v1'
+    assert gateway._endpoints.token == TOKEN
 
 
 def test_a_file_that_expects_a_line_the_engine_does_not_hold_gives_no_gateway_quietly(monkeypatch, task_file):

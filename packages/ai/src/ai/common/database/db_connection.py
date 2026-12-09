@@ -36,10 +36,12 @@ own rolls back only itself. A generated query, SQL a model wrote, never runs whi
 refuses it, and its plan, before anything is sent.
 """
 
+import json
 import re
 import threading
+import weakref
 from contextlib import contextmanager
-from typing import Callable, Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 from sqlalchemy.engine import Connection, Engine, NestedTransaction
 from sqlalchemy.exc import DBAPIError
@@ -172,6 +174,41 @@ _MYSQL_UTF8 = frozenset({'utf8mb4', 'utf8mb3', 'utf8'})
 
 #: What the binding asks a MySQL or MariaDB session, on the statement's own connection, before it fills values in.
 _MYSQL_SESSION_QUERY = 'SELECT @@SESSION.character_set_client, @@SESSION.sql_mode'
+
+#: The attribute of a PyMySQL connection that keeps what the session read found (``_MySQLKept``), so the read is not
+#: sent before every bound statement: it would be the statement before it, and ROW_COUNT() and the warnings
+#: the node reads would describe the read.
+_MYSQL_KEPT = '_rr_mysql_session'
+
+#: The first keywords of a statement after which the session read stays kept: none of these statements can change
+#: the session's character_set_client or sql_mode. A stored function or a trigger such a statement runs executes in
+#: its own stored creation context, which MySQL and MariaDB set back when it returns (the routine's
+#: character_set_client and sql_mode), so a SET NAMES or a SET sql_mode inside one does not outlive it. Any other
+#: statement (SET, USE, CALL, EXECUTE, DO, a MariaDB SET STATEMENT, ...) drops what was kept.
+_MYSQL_KEEPS = frozenset({'select', 'insert', 'update', 'delete', 'replace', 'with', 'show'})
+
+#: The comment openers whose inside the server may run (a versioned or MariaDB comment, an optimizer hint): a
+#: statement holding one drops what was kept, whatever its first keyword.
+_MYSQL_CODE_COMMENTS = ('/*!', '/*m!', '/*+')
+
+
+class _MySQLKept(NamedTuple):
+    """What the session read found on a PyMySQL connection, and as of what.
+
+    Attributes:
+        result: A weak reference to the connection's result current when it was kept: PyMySQL makes a new result
+            for every statement sent on the connection, by any path, so another one means something ran since that
+            the binding did not vouch for.
+        thread: The server's connection id then: a reconnect is another session.
+        charset: PyMySQL's connection charset then.
+        session: ``(backslash_escapes, ansi_quotes)``, as ``_mysql_session`` returns them.
+    """
+
+    result: Any
+    thread: Any
+    charset: str
+    session: Tuple[bool, bool]
+
 
 #: Whitespace in every dialect the binding reads; anything else between a value's tokens is a comment.
 _WHITESPACE = ' \t\n\r\f\v'
@@ -363,7 +400,7 @@ def _postgres_wire(conn: Connection, sql: str, params: list) -> str:
     _placeholders_in_range(statement, params)
     text, values = statements.driver_sql(statement, params, 'postgresql')
     if values is None:
-        statements.one_wire_statement(text, 'postgresql', statement.first_keyword)
+        statements.one_wire_statement(text, 'postgresql', statement.first_keyword, rules=False)
         return text
     # Step 3: the text exactly as psycopg2's execute would send it, and each value's own text, by the same cursor
     codec = _postgres_codec(raw)
@@ -382,7 +419,7 @@ def _postgres_wire(conn: Connection, sql: str, params: list) -> str:
     wire = sent.decode(codec) if isinstance(sent, bytes) else sent
     own = {key: rendered.decode(codec) if isinstance(rendered, bytes) else rendered for key, rendered in own.items()}
     # Step 4: read again with the values in: one statement, the node's own; PostgreSQL alone runs a ;-chain
-    statements.one_wire_statement(wire, 'postgresql', statement.first_keyword)
+    statements.one_wire_statement(wire, 'postgresql', statement.first_keyword, rules=False)
     # Step 5: and outside its values, token for token the node's statement (a value cannot join the text beside it)
     renders = [own[f'p{int(statement.text[start + 1 : end])}'] for start, end in placeholders]
     original_tokens = [statement.span(i) for i in range(len(statement)) if statement.kind(i) != statements.PARAM]
@@ -403,13 +440,17 @@ def _mysql_session(raw) -> Tuple[bool, bool]:
     The check reads the Python text; the server reads the bytes PyMySQL encodes it to, in the session's
     ``character_set_client``. The two read alike only when both are UTF-8 (``_MYSQL_UTF8``). A session can be
     moved off it after connecting (a ``SET NAMES gbk`` sent without params, a server that skips the client's
-    charset handshake), so the charset is read for every bound statement, never kept; so is the sql_mode, whose
-    ``NO_BACKSLASH_ESCAPES`` and ``ANSI_QUOTES`` decide how strings and quoted names end. It costs one round trip per
-    statement sent with params.
+    charset handshake), so the charset is read on the connection itself; so is the sql_mode, whose
+    ``NO_BACKSLASH_ESCAPES`` and ``ANSI_QUOTES`` decide how strings and quoted names end. What the read found is
+    kept (``_mysql_kept``) while only statements that cannot change either ran on the connection since: a
+    statement whose first keyword is one of ``_MYSQL_KEEPS``, sent through ``_run_statement``. Anything else
+    drops it, so the next bound statement reads again: a SET, a USE, a CALL, a failed statement, a statement sent
+    by any other path (PyMySQL's result changes), a reconnect, another connection charset. PyMySQL's status flag
+    for NO_BACKSLASH_ESCAPES, which every server reply updates, is checked for every statement, kept or read.
 
-    On MySQL, a statement sent with parameters is preceded by the door's session read, so it cannot see
-    ROW_COUNT() or the warnings of the statement before it. Inside a transaction opened with begin, a statement
-    without parameters (SELECT ROW_COUNT(), SHOW WARNINGS) still sees them. Outside a transaction each statement is
+    On MySQL, the first statement sent with parameters after a statement that dropped what was kept (and the first
+    on a connection) is preceded by the session read, so it cannot see ROW_COUNT() or the warnings of the statement
+    before it; any other statement, with parameters or without, sees them. Outside a transaction each statement is
     committed on its own, so no statement sees the previous call's ROW_COUNT(). The affected-row count the door
     returns for a statement is always that statement's own.
 
@@ -430,29 +471,116 @@ def _mysql_session(raw) -> Tuple[bool, bool]:
             f'This MySQL connection encodes in {charset or "an unknown charset"}; statements with params are checked '
             'only for UTF-8 (utf8mb4): set the charset, or send the statement without params.'
         )
-    # Step 2: the session's own charset and sql_mode, on this connection, now
-    cursor = raw.cursor()
-    try:
-        cursor.execute(_MYSQL_SESSION_QUERY)
-        row = cursor.fetchone()
-    finally:
-        cursor.close()
-    client_charset, sql_mode = (_text(row[0]).lower(), _text(row[1])) if row else ('', '')
-    if client_charset not in _MYSQL_UTF8:
-        raise StatementError(
-            f'This MySQL session reads statements in {client_charset or "an unknown charset"} '
-            '(character_set_client), where a value quoted for UTF-8 can end its string early: statements with params '
-            'need a UTF-8 session (SET NAMES utf8mb4), or send the statement without params.'
-        )
+    # Step 2: the session's own charset and sql_mode: kept from the last read while nothing that could change them
+    # ran since, else read on this connection, now
+    session = _mysql_kept(raw)
+    if session is None:
+        cursor = raw.cursor()
+        try:
+            cursor.execute(_MYSQL_SESSION_QUERY)
+            row = cursor.fetchone()
+        finally:
+            cursor.close()
+        client_charset, sql_mode = (_text(row[0]).lower(), _text(row[1])) if row else ('', '')
+        if client_charset not in _MYSQL_UTF8:
+            raise StatementError(
+                f'This MySQL session reads statements in {client_charset or "an unknown charset"} '
+                '(character_set_client), where a value quoted for UTF-8 can end its string early: statements with '
+                'params need a UTF-8 session (SET NAMES utf8mb4), or send the statement without params.'
+            )
+        modes = {mode.strip().upper() for mode in sql_mode.split(',') if mode.strip()}
+        session = ('NO_BACKSLASH_ESCAPES' not in modes, 'ANSI_QUOTES' in modes)
+        _mysql_keep(raw, session)
     # Step 3: the sql_mode as the scan reads it; PyMySQL quotes by its status flag, which must say the same
-    modes = {mode.strip().upper() for mode in sql_mode.split(',') if mode.strip()}
-    backslash_escapes = 'NO_BACKSLASH_ESCAPES' not in modes
-    if backslash_escapes != (not raw.server_status & _MYSQL_NO_BACKSLASH_ESCAPES):
+    if session[0] != (not raw.server_status & _MYSQL_NO_BACKSLASH_ESCAPES):
+        _mysql_keep(raw, None)
         raise StatementError(
             "The MySQL session's sql_mode and the driver disagree on NO_BACKSLASH_ESCAPES, so how a value is quoted "
             'cannot be known: send the statement without params.'
         )
-    return backslash_escapes, 'ANSI_QUOTES' in modes
+    return session
+
+
+def _mysql_kept(raw) -> Optional[Tuple[bool, bool]]:
+    """What the last session read found on ``raw``, while it still holds; None when it must be read again.
+
+    It holds while the result PyMySQL holds is the one it was kept with (nothing has been sent on the connection
+    since that the binding did not vouch for: ``_mysql_after``), on the same server connection, in the same
+    connection charset.
+
+    Args:
+        raw: The PyMySQL connection.
+
+    Returns:
+        ``(backslash_escapes, ansi_quotes)``, or None.
+    """
+    kept = getattr(raw, _MYSQL_KEPT, None)
+    current = getattr(raw, '_result', None)
+    if kept is None or current is None or kept.result() is not current:
+        return None
+    if getattr(raw, 'server_thread_id', None) != kept.thread:
+        return None
+    if _text(getattr(raw, 'charset', '')).lower() != kept.charset:
+        return None
+    return kept.session
+
+
+def _mysql_keep(raw, session: Optional[Tuple[bool, bool]]) -> None:
+    """Keep ``session`` as what ``raw``'s session reads, as of the result PyMySQL holds now; None drops it.
+
+    Nothing is kept on a connection that holds no result (none sent yet, or its last statement failed), or one whose
+    result cannot be weakly referenced: the session is then read for each bound statement, as before.
+
+    Args:
+        raw: The PyMySQL connection.
+        session: ``(backslash_escapes, ansi_quotes)``, or None to drop what was kept.
+    """
+    current = getattr(raw, '_result', None)
+    kept = None
+    if session is not None and current is not None:
+        try:
+            result = weakref.ref(current)
+        except TypeError:
+            result = None
+        if result is not None:
+            thread = getattr(raw, 'server_thread_id', None)
+            kept = _MySQLKept(result, thread, _text(getattr(raw, 'charset', '')).lower(), session)
+    try:
+        setattr(raw, _MYSQL_KEPT, kept)
+    except AttributeError:
+        # A connection that takes no attribute never keeps anything: its session is read for each bound statement
+        pass
+
+
+def _mysql_after(raw, sql: str, dialect: str, before: Optional[Tuple[bool, bool]]) -> None:
+    """After a statement ``_run_statement`` sent on MySQL: keep the session read past it, or drop it.
+
+    Kept only when it held right before the statement was sent (``before``) and the statement cannot have changed
+    the session's charset or sql_mode: exactly one statement, its first keyword one of ``_MYSQL_KEEPS``, no comment
+    the server may run code inside (``_MYSQL_CODE_COMMENTS``), read in the session's own sql_mode.
+
+    Args:
+        raw: The PyMySQL connection.
+        sql: The node's statement, as it was given.
+        dialect: ``mysql`` or ``mariadb``.
+        before: What was kept right before the send, or None.
+    """
+    keep = before is not None and not any(opener in sql.lower() for opener in _MYSQL_CODE_COMMENTS)
+    if keep:
+        try:
+            found = client_side.scan(sql, dialect, backslash_escapes=before[0], ansi_quotes=before[1])
+            keep = found.statements == 1 and found.first_keyword in _MYSQL_KEEPS
+        except Exception:
+            keep = False
+    _mysql_keep(raw, before if keep else None)
+
+
+def _pymysql_of(conn: Connection) -> Any:
+    """The PyMySQL connection under ``conn`` when it is MySQL or MariaDB through PyMySQL, else None."""
+    dialect = getattr(conn, 'dialect', None)
+    if getattr(dialect, 'name', '') not in ('mysql', 'mariadb') or getattr(dialect, 'driver', '') != 'pymysql':
+        return None
+    return conn.connection.dbapi_connection
 
 
 def _as_mysql_reads(text: str, encoding: str) -> str:
@@ -673,6 +801,56 @@ def _execute_bound(conn: Connection, sql: str, params: list, before_send: Option
     return exec_as_written(conn, wire)
 
 
+def sanitize_value(val: Any) -> Any:
+    """Convert a single database value to a JSON-serializable type.
+
+    The tool layer's rule (``DatabaseInstanceBase._sanitize_value`` calls it), for what a tool hands a model. The
+    database door never applies it: ``self.database`` rows carry their types (bytes, Decimal, dates,
+    json, arrays) to the node, which sanitizes them here when a tool answers.
+
+    Args:
+        val: One value of a result row.
+
+    Returns:
+        The value as JSON can carry it.
+    """
+    if val is None or isinstance(val, (str, int, float, bool)):
+        return val
+    if isinstance(val, (dict, list, tuple)):
+        # psycopg2 parses json/jsonb into dict/list (and composites into
+        # tuples); repr() is not JSON and silently corrupts ORM clients
+        # that JSON.parse driver values.
+        return json.dumps(val, default=str)
+    if hasattr(val, '__float__'):
+        return float(val)
+    if hasattr(val, 'isoformat'):
+        return val.isoformat()
+    if isinstance(val, (bytes, bytearray, memoryview)):
+        # psycopg2 returns a bytea as a memoryview, whose str() is '<memory at 0x...>': the data lost and a heap
+        # address shown; its bytes are decoded as any binary value is
+        return bytes(val).decode('utf-8', errors='replace')
+    return str(val)
+
+
+def sanitize_row(row: Any) -> Any:
+    """Ensure every value in a result row is JSON-serializable.
+
+    ``DatabaseInstanceBase._sanitize_row`` calls it on every row a tool answers, so a tool's rows have one shape
+    whichever side ran the statement: the node's own connection, or the database door (whose rows carry their types).
+
+    Args:
+        row: A row as a dict (``row_mode='object'``), a list or tuple (``'array'``), or a single value.
+
+    Returns:
+        The row in the same shape, every value JSON-serializable.
+    """
+    if isinstance(row, dict):
+        return {k: sanitize_value(v) for k, v in row.items()}
+    if isinstance(row, (list, tuple)):
+        return [sanitize_value(v) for v in row]
+    return sanitize_value(row)
+
+
 def shape_execute_result(result, max_rows: int, row_mode: str = 'object') -> dict | None:
     """Shape a SQLAlchemy result into ``{'rows', 'affected_rows'}`` (or None).
 
@@ -750,6 +928,22 @@ GENERATED_QUERY_IN_TRANSACTION = (
 )
 
 
+#: What ``begin`` answers while the pipe's transaction is open, on a node's own connection or through the door
+TRANSACTION_ALREADY_OPEN = 'A transaction is already open on this pipe: commit or roll it back before beginning another'
+
+#: The refusal of a commit or rollback with no transaction open while work of the last one may be in the database. It
+#: carries no code (unlike NoTransactionOpenError), and the database door raises the same words for its own
+#: ``no_transaction_work`` kind (door_session.KIND_ERRORS).
+NO_TRANSACTION_WORK = (
+    'No transaction is open on this pipe, and work of its last one may be in the database: it '
+    'was committed, its commit did not answer, or the database kept work sent in it on its own. '
+    'Check what is in the database before repeating that work, then send begin.'
+)
+
+#: An EXECUTE result over its row cap, R10's words; the database door's ``overflow`` on execute is raised with them.
+EXECUTE_OVERFLOW = 'EXECUTE query exceeded max_execute_rows={max_rows}'
+
+
 def _transaction_aborted(conn: Connection) -> bool:
     """True when the backend reports the open transaction as unrecoverable.
 
@@ -805,18 +999,35 @@ def _run_statement(
         RuntimeError: The result carries more than ``max_rows`` rows. Raised inside the caller's transaction, so a
             unit of its own rolls back and a write that overflowed (``INSERT ... RETURNING``) is not committed.
     """
-    # Step 1: run the statement: as written when it has no values, bound at its real $n tokens when it has
-    if not params:
+    # Step 1: on MySQL through PyMySQL, what the session read still holds right before the send
+    raw = _pymysql_of(conn)
+    kept: List[Optional[Tuple[bool, bool]]] = [None]
+
+    def sending() -> None:
+        if raw is not None:
+            kept[0] = _mysql_kept(raw)
         if before_send is not None:
             before_send()
-        result = exec_as_written(conn, sql)
-    else:
-        result = _execute_bound(conn, sql, params, before_send)
-    # Step 2: an overflowing result fails the statement rather than coming back cut short
+
+    # Step 2: run the statement: as written when it has no values, bound at its real $n tokens when it has; a
+    # failure drops what was kept of a MySQL session, and a statement that cannot change it keeps it
+    try:
+        if not params:
+            sending()
+            result = exec_as_written(conn, sql)
+        else:
+            result = _execute_bound(conn, sql, params, sending)
+    except BaseException:
+        if raw is not None:
+            _mysql_keep(raw, None)
+        raise
+    if raw is not None:
+        _mysql_after(raw, sql, conn.dialect.name, kept[0])
+    # Step 3: an overflowing result fails the statement rather than coming back cut short
     shaped = shape_execute_result(result, max_rows, row_mode)
     if shaped is None:
-        error(f'EXECUTE query exceeded max_execute_rows={max_rows}')
-        raise RuntimeError(f'EXECUTE query exceeded max_execute_rows={max_rows}')
+        error(EXECUTE_OVERFLOW.format(max_rows=max_rows))
+        raise RuntimeError(EXECUTE_OVERFLOW.format(max_rows=max_rows))
     return shaped
 
 
@@ -1121,9 +1332,7 @@ class PipeConnection:
         with self.connection() as conn:
             # Step 1: one transaction per pipe at a time; a nested one is a savepoint, sent through execute
             if self._trans is not None:
-                raise ValueError(
-                    'A transaction is already open on this pipe: commit or roll it back before beginning another'
-                )
+                raise ValueError(TRANSACTION_ALREADY_OPEN)
             # Step 2: connection() left nothing open after the pipe's last call, so the begin is the transaction's;
             # nothing of a new transaction can be committed yet
             self._trans = conn.begin()
@@ -1161,11 +1370,7 @@ class PipeConnection:
             # unanswered), the refusal says so, with no code
             if self._trans is None:
                 if self._may_be_durable:
-                    raise ValueError(
-                        'No transaction is open on this pipe, and work of its last one may be in the database: it '
-                        'was committed, its commit did not answer, or the database kept work sent in it on its own. '
-                        'Check what is in the database before repeating that work, then send begin.'
-                    )
+                    raise ValueError(NO_TRANSACTION_WORK)
                 raise NoTransactionOpenError('No transaction is open on this pipe: send begin on it first')
             with self.connection() as conn:
                 # Step 2: the transaction leaves the pipe whatever happens below; the caller begins anew to retry,

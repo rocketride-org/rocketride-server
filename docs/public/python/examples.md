@@ -109,7 +109,7 @@ async def main():
     await client.connect()
     result = await client.use(filepath='vectorize.pipe')
     token = result['token']
-    await client.set_events(token, ['apaevt_status_upload', 'apaevt_status_processing'])
+    await client.add_monitor({'token': token}, ['summary'])
 
     files = ['doc1.md', 'doc2.md', ('doc3.json', {'tag': 'export'}, 'application/json')]
     upload_results = await client.send_files(files, token)

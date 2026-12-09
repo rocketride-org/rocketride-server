@@ -96,6 +96,13 @@
 	//		referenced by every entry, so they are shared and stored flat.
 	//
 	"propertyDefinitions": {
+		"rerank_cohere.apikey": {
+			"type": "string",
+			"title": "API key",
+			"description": "The key the provider issued for this connection.",
+			"secret": true,
+			"required": true
+		},
 		"rerank_cohere.custom.model": {
 			"param": true,
 			"type": "string",
@@ -136,19 +143,11 @@
 			"enum": {
 				"rerank-english-v3.0": {
 					"title": "Rerank v3.0",
-					"properties": [
-						{ "name": "model", "type": "constant", "default": "rerank-english-v3.0" },
-						"rerank_cohere.top_n",
-						"rerank_cohere.min_score"
-					]
+					"properties": [{ "name": "model", "type": "constant", "default": "rerank-english-v3.0" }, "rerank_cohere.top_n", "rerank_cohere.min_score"]
 				},
 				"rerank-v3.5": {
 					"title": "Rerank v3.5",
-					"properties": [
-						{ "name": "model", "type": "constant", "default": "rerank-v3.5" },
-						"rerank_cohere.top_n",
-						"rerank_cohere.min_score"
-					]
+					"properties": [{ "name": "model", "type": "constant", "default": "rerank-v3.5" }, "rerank_cohere.top_n", "rerank_cohere.min_score"]
 				},
 				"custom": {
 					"title": "Custom",
@@ -159,13 +158,16 @@
 	],
 	//
 	// Optional:
-	//		The connection this node reaches Cohere with: a keyring connection
-	//		of the shared "cohere" type (core/services.credentials.json), which
-	//		holds the API key. The node's config names none and holds no key:
-	//		each level (a person, a team, the workspace) chooses a connection
-	//		for the node, and the egress proxy writes its key into each request.
+	//		The fields of this node's Cohere connection: its API key. They are
+	//		this node's own fields, defined above; beginGlobal reads them with
+	//		self.server.credentials('cohere').
 	//
-	"credentials": { "type": "cohere" },
+	"credentials": {
+		"type": "cohere",
+		"label": "Cohere",
+		"description": "The Cohere API, with an API key.",
+		"properties": ["rerank_cohere.apikey"]
+	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "profiles" lists

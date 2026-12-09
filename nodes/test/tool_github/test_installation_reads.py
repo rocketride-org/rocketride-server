@@ -6,9 +6,8 @@
 """installation_repos, and the user_get_repos filters and paging checks."""
 
 import pytest
-import requests
 
-from ._fake_github import RATE, RATE_HEADERS, FakeGitHub, app_config, dispatch, real_node, response
+from ._fake_github import FakeGitHub, RATE, RATE_HEADERS, app_config, dispatch, install, real_node, response
 
 INSTALLATION_PAGE = {
     'total_count': 3,
@@ -24,7 +23,7 @@ NEXT = {**RATE_HEADERS, 'Link': '<https://api.github.com/installation/repositori
 @pytest.fixture
 def github(monkeypatch):
     fake = FakeGitHub()
-    monkeypatch.setattr(requests, 'request', fake)
+    install(monkeypatch, fake)
     return fake
 
 

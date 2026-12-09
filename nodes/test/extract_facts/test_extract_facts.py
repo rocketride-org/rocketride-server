@@ -546,6 +546,54 @@ def test_string_tableid_from_metadata_is_coerced():
     assert '[TABLE 3]' in context, 'string tableId must be coerced to int and fenced'
 
 
+def test_pipeline_doc_metadata_keeps_its_table_and_page():
+    """A real DocMetadata (pydantic, not a dict) still fences its table and marks its page."""
+    from rocketride.schema.doc_metadata import DocMetadata
+
+    def side_effect(i, ask):
+        return _make_answer([])
+
+    inst, captured = _build_instance(side_effect)
+    inst.open(types.SimpleNamespace())
+    metadata = DocMetadata(objectId='obj', chunkId=0, isTable=True, tableId=2, page=3)
+    inst.writeDocuments([FakeDoc(page_content=_TABLE, metadata=metadata)])
+    inst.flush()
+
+    context = '\n'.join(captured.asks[0].question.documents) + '\n'.join(captured.asks[0].question.context)
+    assert '[Page 3]' in context
+    assert '[TABLE 2]' in context
+
+
+def test_validator_rejecting_every_fact_emits_none():
+    """An empty validator result drops every candidate instead of emitting them unchecked."""
+
+    def side_effect(i, ask):
+        return _make_answer([_FACT_WITH_PROV] if i == 0 else [])
+
+    inst, captured = _build_instance(side_effect)
+    inst.open(types.SimpleNamespace())
+    inst.writeTable(_TABLE)
+    inst.flush()
+
+    assert len(captured.asks) == 2
+    assert captured.answers[0].getJson() == []
+
+
+@pytest.mark.parametrize('garbage', ['not a list', ['not a fact']])
+def test_validator_garbage_keeps_the_first_pass_facts(garbage):
+    """A validator reply that is not a list of facts falls back to the candidates."""
+
+    def side_effect(i, ask):
+        return _make_answer([_FACT_WITH_PROV] if i == 0 else garbage)
+
+    inst, captured = _build_instance(side_effect)
+    inst.open(types.SimpleNamespace())
+    inst.writeTable(_TABLE)
+    inst.flush()
+
+    assert captured.answers[0].getJson()[0]['invoice_total'] == 100.0
+
+
 # ---------------------------------------------------------------------------
 # (h) flush may run more than once per object
 # ---------------------------------------------------------------------------

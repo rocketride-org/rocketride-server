@@ -49,6 +49,22 @@ def _leaf(name: str, path: str, **members: Any) -> Dict[str, Any]:
     return {'name': name, 'path': path, **members}
 
 
+# ==== Exclusive bounds: what tool_redis's timeouts actually declare ===========
+
+#: Both of tool_redis's timeouts carry `exclusiveMinimum: 0` and `maximum: 120`, and nothing
+#: enforced the exclusive half -- a connect timeout of 0 resolved and reached the client. The
+#: fixture mirrors that shape, and adds an exclusive MAXIMUM, which no shipped schema uses yet;
+#: a bound that is only read when some schema happens to use it is a bound nobody is checking.
+EXCLUSIVE: Dict[str, Any] = {
+    'type': 'object',
+    'properties': [
+        _leaf('timeout', 'timeout', type='number', default=3.0, exclusiveMinimum=0, maximum=120),
+        _leaf('ratio', 'ratio', type='number', default=0.5, minimum=0, exclusiveMaximum=1),
+        _leaf('tries', 'tries', type='integer', default=1, exclusiveMinimum=0),
+    ],
+}
+
+
 # ==== Google Workspace: selector + hoisted leaf ==============================
 
 #: `access` is referenced by the identical specifier in both branches, so the
@@ -147,6 +163,37 @@ QDRANT: Dict[str, Any] = {
         _leaf('collection', 'collection', type='string', default='documents'),
     ],
     'params': [],
+}
+
+
+# ==== Patterned: leaves whose schema asks for a form ========================
+
+#: A node whose schema names the form of a value, which the resolver now holds it to. The
+#: ``prefix`` leaf's pattern is the shape a real one has (``tool_redis``'s key prefix); ``label``
+#: carries a pattern that does not compile, which is a schema defect and must not refuse a save.
+PATTERNED: Dict[str, Any] = {
+    'title': 'Patterned',
+    'protocol': 'patterned://',
+    'properties': [
+        _leaf('type', 'type', type='constant', default='patterned'),
+        _leaf('prefix', 'prefix', type='string', default='rr:', pattern='^[A-Za-z0-9:_-]{0,127}:$'),
+        _leaf('account', 'account', type='string', pattern='^[a-z0-9]{3,24}$', minLength=3, maxLength=24),
+        _leaf('note', 'note', type='string', default='', pattern='^[ -~]*$'),
+        # A leaf that says its form in words. The database nodes' scope pattern is 737 characters,
+        # so the pattern is no answer to give a person; this is the shape that carries a sentence.
+        _leaf(
+            'named',
+            'named',
+            type='string',
+            pattern='^[a-z]+$',
+            patternDescription='must be lower-case letters, nothing else',
+        ),
+        # An unterminated character class: a pattern neither engine can compile. Parentheses would
+        # NOT do -- '^[a-z(((]$' compiles in both, because a parenthesis inside a class is a
+        # literal, and a fixture that compiles would test the opposite of what it says.
+        _leaf('label', 'label', type='string', default='x', pattern='^[a-z$'),
+        _leaf('count', 'count', type='integer', default=1, minimum=0),
+    ],
 }
 
 

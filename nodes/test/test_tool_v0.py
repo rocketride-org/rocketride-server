@@ -179,7 +179,7 @@ _shape_chat = _mod._shape_chat
 IInstance = _mod.IInstance
 
 
-#: The control's client (the egress proxy's), as the node hands it to post_with_retry.
+#: The control's client, as the node hands it to post_with_retry.
 _CLIENT = object()
 
 
