@@ -7,6 +7,7 @@ directory" into ``tmp_path`` so nothing touches a real engine cache.
 """
 
 import os
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -790,6 +791,24 @@ def _lock(exe_dir, requirements, overrides=(), python=None, body='pyjwt==2.13.0\
 
 
 @pytest.fixture
+def site(tmp_path, monkeypatch):
+    """An empty site-packages of the test's own, with this process not yet converged."""
+    path = tmp_path / 'site-packages'
+    path.mkdir()
+    monkeypatch.setattr(depends, '_get_site_packages', lambda: str(path))
+    monkeypatch.setattr(depends, '_converged', False)
+    return path
+
+
+def _installed(site, name, version, top_level=None):
+    """A dist-info for ``name`` ``version`` in the fake site-packages."""
+    info = site / f'{name}-{version}.dist-info'
+    info.mkdir()
+    (info / 'top_level.txt').write_text((top_level or name) + '\n', encoding='utf-8')
+    return info
+
+
+@pytest.fixture
 def no_index(monkeypatch):
     """Fail the test on any full compile or any uv run: what a covered install must never do."""
 
@@ -871,6 +890,7 @@ class TestNormalizeLine:
         assert depends._file_lines(str(empty)) == []
 
 
+@pytest.mark.usefixtures('site')
 class TestShippedLock:
     def test_a_covered_file_installs_against_the_lock_and_resolves_nothing(self, exe_dir, no_index):
         _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
@@ -986,6 +1006,7 @@ class TestShippedLock:
         assert len(compiled) == 1 and "override lines ['mcp>=2']" in warnings_said[0]
 
 
+@pytest.mark.usefixtures('site')
 class TestCheckAndRefreshLock:
     def test_check_passes_when_every_line_is_recorded_and_resolves_nothing(self, exe_dir, no_index, capsys):
         _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
@@ -1038,3 +1059,62 @@ class TestCheckAndRefreshLock:
         assert lock.python == depends._python_minor() and lock.text.endswith('pyjwt==2.13.0\n')
         assert lock.bootstrap == set(depends._bootstrap_pins())
         assert depends.check_lock(str(out)) == 0
+
+
+@pytest.mark.usefixtures('site')
+class TestConvergeInstalled:
+    """At a process's first install, installed packages the lock pins otherwise move to it, before anything loads them."""
+
+    def test_a_package_left_at_another_version_moves_once_before_any_install(self, exe_dir, site, uv_runs):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], body='zstandard==0.26.0\npyjwt==2.13.0\n')
+        _installed(site, 'zstandard', '0.25.0', top_level='zstandard_test_absent')
+        uv_runs.reply.output = ''
+
+        depends.ensure_constraints()
+        depends.ensure_constraints()
+
+        assert len(uv_runs) == 1
+        args = uv_runs[0]
+        assert args[1:4] == ['pip', 'install', 'zstandard'] and '-c' in args
+
+    def test_a_second_process_finds_nothing_to_move(self, exe_dir, site, no_index, monkeypatch):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], body='zstandard==0.26.0\npyjwt==2.13.0\n')
+        _installed(site, 'zstandard', '0.26.0')
+
+        depends.ensure_constraints()
+
+    def test_a_package_already_imported_is_left_named_and_never_attempted(
+        self, exe_dir, site, no_index, monkeypatch, warnings_said
+    ):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], body='loadedpkg==2.0\npyjwt==2.13.0\n')
+        _installed(site, 'loadedpkg', '1.0', top_level='loadedpkg_mod')
+        monkeypatch.setitem(sys.modules, 'loadedpkg_mod', SimpleNamespace())
+
+        depends.ensure_constraints()
+
+        assert len(warnings_said) == 1
+        assert 'Already loaded in this process' in warnings_said[0] and 'loadedpkg 1.0' in warnings_said[0]
+
+    def test_an_unreachable_index_starts_on_what_is_installed_and_says_which(
+        self, exe_dir, site, uv_runs, warnings_said
+    ):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        _lock(exe_dir, ['pyjwt'], body='zstandard==0.26.0\npyjwt==2.13.0\n')
+        _installed(site, 'zstandard', '0.25.0', top_level='zstandard_test_absent')
+        uv_runs.reply = SimpleNamespace(returncode=1, stdout='', stderr='network unreachable', output='')
+
+        assert depends.ensure_constraints() == str(exe_dir / 'cache' / 'constraints.txt')
+
+        assert len(warnings_said) == 1 and 'zstandard' in warnings_said[0]
+        assert 'stay at versions the constraints lock does not pin' in warnings_said[0]
+
+    def test_a_version_any_platform_of_the_lock_pins_is_left_alone(self, exe_dir, site, no_index):
+        _write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n')
+        body = "numpy==2.3.5 ; python_full_version < '3.13'\nnumpy==2.5.5 ; python_full_version >= '3.13'\n"
+        _lock(exe_dir, ['pyjwt'], body=body)
+        _installed(site, 'numpy', '2.5.5')
+
+        depends.ensure_constraints()

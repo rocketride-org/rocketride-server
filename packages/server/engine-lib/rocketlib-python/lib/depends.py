@@ -1355,6 +1355,10 @@ def _constraints_from_lock(lock: ConstraintsLock, requirements: Optional[str], o
             os.remove(overrides_staged)
     _write_if_changed(_get_overrides_path(), overrides_text)
 
+    # Once per process, before any install: installed packages the lock pins at another
+    # version move to it now, while nothing has imported them yet
+    _converge_installed(lock, constraints_path)
+
     if not requirements:
         return constraints_path
     uncovered = sorted(set(_file_lines(requirements)) - lock.requirements)
@@ -1362,6 +1366,152 @@ def _constraints_from_lock(lock: ConstraintsLock, requirements: Optional[str], o
         debug('Constraints served from the shipped lock')
         return constraints_path
     return _constraints_for_uncovered(lock, requirements, uncovered, constraints_path)
+
+
+#: Whether this process already brought its installed packages to the lock's versions
+_converged = False
+
+
+def _installed_distributions() -> dict[str, tuple[str, str]]:
+    """
+    Every distribution installed in site-packages: PEP 503 name -> (version, its dist-info folder).
+
+    Read from the ``*.dist-info`` folder names, which carry the version, as
+    uv and pip write them. A folder name that holds no version is skipped.
+    """
+    found: dict[str, tuple[str, str]] = {}
+    site = _get_site_packages()
+    try:
+        entries = os.listdir(site)
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.endswith('.dist-info'):
+            continue
+        name, _, version = entry[: -len('.dist-info')].rpartition('-')
+        if name and version:
+            found[re.sub(r'[-_.]+', '-', name).lower()] = (version, os.path.join(site, entry))
+    return found
+
+
+def _lock_pins(lock: ConstraintsLock) -> dict[str, set[str]]:
+    """
+    Every version the lock pins, per PEP 503 name: one for most, several where markers split a package by platform.
+
+    The lock's body lines ``name==version`` (an environment marker after it
+    is not read here: a version pinned for any platform counts as the lock's).
+    """
+    pins: dict[str, set[str]] = {}
+    for line in lock.text.splitlines():
+        if not line or line[0] in '#- \t':
+            continue
+        match = re.match(r'^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([^\s;]+)', line)
+        if match:
+            pins.setdefault(re.sub(r'[-_.]+', '-', match.group(1)).lower(), set()).add(match.group(2))
+    return pins
+
+
+def _import_names(dist_info: str, name: str) -> list[str]:
+    """The top-level modules a distribution installs: its ``top_level.txt``, else its name as a module."""
+    try:
+        with open(os.path.join(dist_info, 'top_level.txt'), 'r', encoding='utf-8') as f:
+            names = [line.strip() for line in f if line.strip()]
+        if names:
+            return names
+    except OSError:
+        pass
+    return [name.replace('-', '_')]
+
+
+def _converge_installed(lock: ConstraintsLock, constraints_path: str) -> None:
+    """
+    Once per process: move every installed package the lock pins at another version to the lock's version.
+
+    It runs at the process's first install, under the install lock, before
+    anything has installed or imported a node's packages. A package an earlier
+    install left at another version is moved now, while it is not loaded:
+    on Windows a loaded compiled module cannot be replaced from inside the
+    process holding it. A package this process HAS already imported is left
+    as it is and named, and its version is applied at the next start; it is
+    never attempted (a failed rename is the fault this prevents). One install
+    of only the differing packages, with the lock as constraints, so uv takes
+    each one's pin for this platform; a second process finds nothing to move.
+    An install that fails (the index unreachable) is said once, and the
+    process goes on with what is installed; a node that needs one of those
+    pins then fails alone, as any install does.
+
+    Args:
+        lock: The shipped lock, usable here.
+        constraints_path: The cached copy of the lock.
+    """
+    global _converged
+    if _converged:
+        return
+    _converged = True
+
+    pins = _lock_pins(lock)
+    installed = _installed_distributions()
+    differing = {
+        name: version for name, (version, _) in installed.items() if name in pins and version not in pins[name]
+    }
+    if not differing:
+        debug('Installed packages agree with the constraints lock')
+        return
+
+    loaded = sorted(
+        name for name in differing if any(module in sys.modules for module in _import_names(installed[name][1], name))
+    )
+    for name in loaded:
+        del differing[name]
+    if loaded:
+        warning(
+            'Already loaded in this process, so left at their installed versions until the next start: '
+            + ', '.join(f'{name} {installed[name][0]}' for name in loaded)
+        )
+    if not differing:
+        return
+    if not _uv_available():
+        warning('uv is not available; installed packages stay at versions the constraints lock does not pin')
+        return
+
+    names = sorted(differing)
+    updateProgress(f'Bringing {len(names)} installed packages to the constraints lock...')
+    debug('To the lock: ' + ', '.join(f'{name} {differing[name]}' for name in names))
+    exe_dir = _get_executable_dir()
+    args = [
+        _uv_abs_path(),
+        'pip',
+        'install',
+        *names,
+        '--python',
+        sys.executable,
+        '--index-strategy',
+        'unsafe-best-match',
+        '--no-build-isolation',
+        '-c',
+        os.path.relpath(constraints_path, exe_dir),
+    ]
+    args.extend(_override_args(exe_dir))
+    result = subprocess.run(
+        args,
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=subprocess.PIPE,
+        encoding='utf-8',
+        errors='replace',
+        cwd=exe_dir,
+    )
+    if result.returncode != 0:
+        error(f'Bringing installed packages to the constraints lock failed: {result.stderr}')
+        warning(
+            f'{len(names)} installed packages stay at versions the constraints lock does not pin '
+            f'({", ".join(names)}): {_resolver_tail(result.stderr + result.stdout)}'
+        )
+        return
+    importlib.invalidate_caches()
+    sys.path_importer_cache.pop(_get_site_packages(), None)
+    debug(f'Moved {len(names)} installed packages to the constraints lock')
 
 
 def _constraints_for_uncovered(lock: ConstraintsLock, requirements: str, uncovered: list[str], lock_copy: str) -> str:
