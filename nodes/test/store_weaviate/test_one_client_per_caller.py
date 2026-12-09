@@ -91,3 +91,27 @@ def test_one_client_serves_every_store_and_end_global_closes_it(monkeypatch):
     glb.endGlobal()
     client.close.assert_called_once_with()
     assert glb.client is None
+
+
+def test_grpc_trusts_certifis_roots_with_the_operators_ca_beside_them(monkeypatch):
+    """The secure channel's roots are certifi's bundle, then the operator's CA when the install names one."""
+    import certifi
+
+    from ai.common.utils import outbound
+
+    from .._operator_ca import private_ca
+
+    _weaviate, _init = _load(monkeypatch)
+    driver = sys.modules['nodes.store_weaviate.weaviate']
+    ca = private_ca('Weaviate test operator CA')
+    monkeypatch.setattr(outbound, '_current', outbound.Outbound(ca_pem=ca))
+    driver._additional_config()
+    roots = sys.modules['grpc'].ssl_channel_credentials.call_args.kwargs['root_certificates'].decode('ascii')
+    certifis = Path(certifi.where()).read_text(encoding='ascii').strip()
+    # certifi's bundle first (its leading blank line aside), then the operator's CA
+    assert roots.lstrip().startswith(certifis[:200]) and ca.strip() in roots
+    # With none, certifi's roots alone
+    monkeypatch.setattr(outbound, '_current', None)
+    driver._additional_config()
+    roots = sys.modules['grpc'].ssl_channel_credentials.call_args.kwargs['root_certificates'].decode('ascii')
+    assert roots.strip() == certifis

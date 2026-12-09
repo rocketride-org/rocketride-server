@@ -53,6 +53,7 @@ from rocketlib import debug
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
 from ai.common.utils.outbound import current as outbound_setting
+from ai.common.utils.outbound import roots_pem
 
 
 # How long a trash update pauses after a page that left the number of pending
@@ -291,15 +292,11 @@ def _additional_config() -> AdditionalConfig:
     Returns:
         The configuration every client mode is opened with.
     """
-    import certifi
     from grpc import ssl_channel_credentials
 
     outbound = outbound_setting()
-    with open(certifi.where(), 'rb') as roots:
-        root_certificates = roots.read()
-    if outbound is not None and outbound.ca_pem:
-        root_certificates = root_certificates.rstrip(b'\n') + b'\n' + outbound.ca_pem.encode('ascii')
-    credentials = ssl_channel_credentials(root_certificates=root_certificates)
+    # certifi's roots, with the operator's CA beside them when the install names one
+    credentials = ssl_channel_credentials(root_certificates=roots_pem().encode('ascii'))
     # Only when the install names a proxy: unset, the client takes none, as before
     proxies: Dict[str, Any] = {}
     if outbound is not None and outbound.proxy:

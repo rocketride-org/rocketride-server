@@ -454,6 +454,39 @@ OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
         reason="the roots of the Google API transports, which reach only Google's own public API and token hosts: "
         "certifi's, the ones httplib2 picks itself when the environment names none",
     ),
+    OutboundException(
+        node='tool_n8n',
+        file='n8n_client.py',
+        calls=('request',),
+        keyword='verify',
+        function='call',
+        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+    ),
+    OutboundException(
+        node='tool_n8n',
+        file='n8n_client.py',
+        calls=('get',),
+        keyword='verify',
+        function='preflight',
+        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+    ),
+    OutboundException(
+        node='tool_guild',
+        file='guild_client.py',
+        calls=('request',),
+        keyword='verify',
+        function='call',
+        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+    ),
+    OutboundException(
+        node='store_weaviate',
+        file='weaviate.py',
+        calls=('AdditionalConfig',),
+        keyword='trust_env',
+        function='_additional_config',
+        reason="the weaviate SDK's own knob that keeps its clients off the environment; the operator's proxy "
+        '(Proxies) and CA (the gRPC roots) are given to the same AdditionalConfig from ai.common.utils.outbound',
+    ),
 )
 
 #: Rules whose findings are printed and not yet counted: a run with only these exits 0.

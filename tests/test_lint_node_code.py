@@ -4354,6 +4354,72 @@ def test_the_google_exception_holds_where_the_call_runs_not_where_it_is_written(
     assert found == [('google_client.py', 5, 'certifi.where()')]
 
 
+_N8N = """
+import requests
+
+
+def call(http, url, *, verify_tls=True):
+    return http.request('GET', url, verify=verify_tls)
+
+
+def preflight(http, url, *, verify_tls=True):
+    http.get(url, verify=verify_tls)
+
+
+def other(http, url, *, verify_tls=True):
+    return http.get(url, verify=verify_tls)
+"""
+
+
+def test_n8ns_own_verify_tls_setting_is_a_named_exception_in_its_two_request_calls_only(tmp_path):
+    # In tool_n8n/n8n_client.py, call's request and preflight's get carry the node's Verify TLS setting
+    found = outbound_found(named_node(tmp_path / 'a', 'tool_n8n', {'n8n_client.py': _N8N}))
+    assert found == [('n8n_client.py', 14, 'verify=')]
+    # Another file of the node, or another node, still warns on all three
+    other_file = outbound_found(named_node(tmp_path / 'b', 'tool_n8n', {'IInstance.py': _N8N}))
+    assert [line for _, line, _ in other_file] == [6, 10, 14]
+    other_node = outbound_found(named_node(tmp_path / 'c', 'tool_zapier', {'n8n_client.py': _N8N}))
+    assert [line for _, line, _ in other_node] == [6, 10, 14]
+
+
+_GUILD = """
+def call(http, url, *, verify_tls=True):
+    return http.request('GET', url, verify=verify_tls)
+
+
+def start_session(http, url, *, verify_tls=True):
+    return http.request('POST', url, verify=verify_tls)
+"""
+
+
+def test_guilds_own_verify_tls_setting_is_a_named_exception_in_its_call_helper_only(tmp_path):
+    # In tool_guild/guild_client.py only call's request carries the node's Verify TLS setting to requests
+    found = outbound_found(named_node(tmp_path / 'a', 'tool_guild', {'guild_client.py': _GUILD}))
+    assert found == [('guild_client.py', 7, 'verify=')]
+    other_node = outbound_found(named_node(tmp_path / 'b', 'tool_n8n', {'guild_client.py': _GUILD}))
+    assert [line for _, line, _ in other_node] == [3, 7]
+
+
+_WEAVIATE = """
+from weaviate.config import AdditionalConfig
+
+
+def _additional_config():
+    return AdditionalConfig(trust_env=False)
+
+
+def _other_config():
+    return AdditionalConfig(trust_env=False)
+"""
+
+
+def test_weaviates_additional_config_trust_env_is_a_named_exception_in_that_function_only(tmp_path):
+    found = outbound_found(named_node(tmp_path / 'a', 'store_weaviate', {'weaviate.py': _WEAVIATE}))
+    assert found == [('weaviate.py', 10, 'trust_env=')]
+    other_node = outbound_found(named_node(tmp_path / 'b', 'store_milvus', {'weaviate.py': _WEAVIATE}))
+    assert [line for _, line, _ in other_node] == [6, 10]
+
+
 def test_a_client_given_the_outbound_helpers_settings_reads_no_environment(tmp_path):
     """httpx_kwargs() always carries trust_env=False: a client built with it passes http-client and warns of nothing."""
     source = """
