@@ -199,6 +199,11 @@ WHEN_EXCUSED = {
         'serves a call that uses it (authMode is a root setting, the token sits in the webhook auth jwt branch a '
         '"when" cannot name)'
     ),
+    'nodes/src/nodes/graph_falkordb/services.json: password': (
+        'the password of the host and port and URL profiles; the connection profile (profile: [connection]) lists'
+        ' it only so the field keeps its stored place at the root, every profile naming it, and the node never '
+        "reads it there: the connection's login is used, so the connection never serves a call that reads it"
+    ),
 }
 
 

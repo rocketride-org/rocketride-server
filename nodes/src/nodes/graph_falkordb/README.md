@@ -46,10 +46,11 @@ Default: **Manual configuration (host and port)** (`default`).
 |---|---|---|
 | `default` *(default)* | Manual configuration | Uses host and port fields. |
 | `url` | FalkorDB URL | Uses the supplied connection string. |
+| `connection` | FalkorDB connection | Uses the address and login of a FalkorDB connection chosen in Settings > Agent Connections. |
 
 ## Configuration
 
-Select Manual configuration for host and port fields, or the URL profile for a connection string. Both profiles include graph, LLM context, query safety, result caps, and timeout settings; begin with the defaults and adjust only for the actual graph and workload.
+Select Manual configuration for host and port fields, the URL profile for a connection string, or the FalkorDB connection profile for a connection held in Settings > Agent Connections. Every profile includes graph, LLM context, query safety, result caps, and timeout settings; begin with the defaults and adjust only for the actual graph and workload.
 
 ### Connection and credentials
 
@@ -68,6 +69,8 @@ Both caps are applied after the client has read the whole server reply, so neith
 ## Authentication
 
 Manual connections can omit credentials or provide the configured username and password. URL connections may carry credentials, but the separate Password field takes precedence when present. The node probes the connection at startup, so malformed connection settings or an unavailable server fail before a tool call. A configured graph that does not exist fails each read-only call that uses it as the default graph with a clear message (a write-capable call may create it), rather than surfacing as a Redis error on the query. The node remembers a graph once it has found it, so a graph deleted afterwards is reported by FalkorDB itself.
+
+On the FalkorDB connection profile, the node uses a FalkorDB connection chosen in Settings > Agent Connections. A FalkorDB connection holds either a host and port (with an optional username, password, and TLS switch) or a `redis://`, `rediss://`, `falkor://`, or `falkors://` URL that may carry the login, never both. On that profile the node's own host, port, username, password, TLS, and URL are not used: it connects with the connection's values only and sends the login only to that server, while the graph and the query settings stay the node's own. The Manual configuration and URL profiles ask for no connection and run as before, an empty password included (a server with no auth).
 
 ## Notes
 
