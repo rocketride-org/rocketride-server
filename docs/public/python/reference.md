@@ -370,7 +370,7 @@ For commands not covered by the typed surface.
 
 ```python
 # Two-step (build then request)
-req = client.build_request('rrext_monitor', token=token, arguments={'types': ['apaevt_status_upload']})
+req = client.build_request('rrext_monitor', token=token, arguments={'types': ['summary']})
 res = await client.request(req, timeout=5000)
 
 # One-step with dap_request

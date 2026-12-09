@@ -404,7 +404,7 @@ Python-only).
 | `didFail` | `didFail(request: DAPMessage): boolean` | `boolean` | `true` when the passed response indicated failure (`success === false`). |
 
 ```typescript
-const req = client.buildRequest('rrext_monitor', { token, arguments: { types: ['apaevt_status_upload'] } });
+const req = client.buildRequest('rrext_monitor', { token, arguments: { types: ['summary'] } });
 const res = await client.request(req, 5000);
 if (client.didFail(res)) throw new Error(res.message);
 ```
