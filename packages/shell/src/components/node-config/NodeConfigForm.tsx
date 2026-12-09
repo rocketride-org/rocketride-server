@@ -239,7 +239,12 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	// validator leaves them out by the same rule. A secret held securely
 	// satisfies its requirement without a value in the config
 	const ownSchema = useMemo(() => withoutCredentialFields(schema), [schema]);
-	const problems = useMemo(() => validateConfig(schema, config).filter((problem) => !isStoredSecurely(held, problem.path)), [schema, config, held]);
+	// `provider` rides the check so the resolver's tolerated root `type` echo is not a problem
+	// this form refuses the save for (validate.ts, step 1)
+	const problems = useMemo(
+		() => validateConfig(schema, config, provider).filter((problem) => !isStoredSecurely(held, problem.path)),
+		[schema, config, held, provider]
+	);
 	const problemAt = useMemo(() => new Map(problems.map((problem) => [problem.path, problem.message])), [problems]);
 	// What keeps a submit from passing: every problem but a value left under a
 	// credential's field, which has no field here to fix it in
