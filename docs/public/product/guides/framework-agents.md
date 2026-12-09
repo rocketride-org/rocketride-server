@@ -51,8 +51,8 @@ agent. Wire each Subagent to the Manager's `crewai` connection:
   "control": [{ "classType": "crewai", "from": "manager_1" }] }
 ```
 
-Each Subagent needs its own LLM, wired to it with `control`, and can have its
-own tools. Role, goal, backstory and task are fields on the Agent and Subagent
+Each Subagent needs an LLM wired to it with `control` (its own or a shared one),
+and can have its own tools. Role, goal, backstory and task are fields on the Agent and Subagent
 nodes. The Manager has goal, backstory, `planning` (Crew Planning),
 `instructions`, `agent_description` and `require_tool_call`.
 
