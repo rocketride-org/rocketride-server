@@ -149,7 +149,19 @@ Error MsNode::requestToken() noexcept {
 
                 response = ccode.value();
                 if (!(response.status_code() == status_codes::OK)) {
-                    if (++retries > MS_MAX_TOKEN_RETRIES)
+                    // A REFUSAL IS NOT A FAILED ATTEMPT, here as in
+                    // requestWithCallBack: the login endpoint read these
+                    // credentials and said no - a 400 for a secret it will
+                    // not take, a 401, a 403 - and asking four more times a
+                    // quarter of a minute apart gets the same answer, with
+                    // the task waiting a minute for it. The two 4xx that mean
+                    // "ask again" keep every retry (isDefinitiveRefusal says
+                    // why), which is what the throttle branch below needs.
+                    // The answer is mapped exactly as it is after the last
+                    // retry, by the same expression, so a refusal reports
+                    // what a refusal reported before
+                    if (isDefinitiveRefusal(response.status_code()) ||
+                        ++retries > MS_MAX_TOKEN_RETRIES)
                         // The same mapping the object store and azure nodes
                         // use for a refused request: the sign-in's own answer
                         // decides. A tenant that refuses these credentials

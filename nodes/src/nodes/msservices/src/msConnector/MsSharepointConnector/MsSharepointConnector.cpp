@@ -276,6 +276,18 @@ ErrorOr<std::vector<unsigned char>> MsSharepointNode::downloadInChunksFile(
         // response code can be 200 or 206
         if (!(statusCode == status_codes::OK ||
               statusCode == status_codes::PartialContent)) {
+            // A REFUSAL IS NOT A FAILED ATTEMPT, here as in
+            // requestWithCallBack: Graph read this range request and said no
+            // (a download link that has expired, a permission the app does
+            // not have, an item that is gone), and the parts' own budget of
+            // asks gets the same answer each time while the object waits. A
+            // 408 and a 429 keep their retries, which is what a throttled
+            // download needs, and so does every 5xx
+            if (isDefinitiveRefusal(statusCode))
+                return APERR(Ec::Failed,
+                             "Download of file refused with response:",
+                             statusCode);
+
             retries++;
 
             // AND IT WAITS BEFORE TRYING AGAIN. This branch counted a try and

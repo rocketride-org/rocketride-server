@@ -1922,3 +1922,113 @@ TEST_CASE(
         REQUIRE(drive->timesAsked(1) == 1);
     }
 }
+
+TEST_CASE(
+    "msservices: a sign-in Graph refuses is asked once; a 429 or a 5xx is "
+    "still retried") {
+    // The sign-in counts its own tries, so the refusal rule had to be put
+    // there too: a 400 for a secret the tenant will not take was asked
+    // MS_MAX_TOKEN_RETRIES more times, 15 s apart, so a wrong client secret
+    // cost about a minute per sign-in before the task heard about it.
+    //
+    // The first ask gets the answer under test and a later one gets a token,
+    // so a retry that happens SUCCEEDS and the count says how many asks it
+    // took - which is the only way to tell "asked once" from "asked again"
+    // without waiting for a budget to run out
+    using namespace msservices_test;
+    std::atomic<int> status{400};
+    std::atomic<int> signIns{0};
+    test::StandInProxy graph{
+        [&status, &signIns](const test::StandInRequest &request) {
+            if (isSignIn(request)) {
+                if (signIns.fetch_add(1) > 0) return token();
+                const int code = status.load();
+                return code == 429
+                           ? throttled()
+                           : reply(code, R"({"error": "invalid_client"})");
+            }
+            return reply(404, R"({"error": {"code": "itemNotFound"}})");
+        }};
+    REQUIRE(graph);
+    StandInEndpoints endpoints{graph};
+
+    SECTION("400, credentials the tenant will not take: asked once") {
+        status.store(400);
+        auto endpoint = sharepointSource();
+        REQUIRE(!endpoint);
+        REQUIRE(signIns.load() == 1);
+    }
+
+    SECTION("403: asked once") {
+        status.store(403);
+        auto endpoint = sharepointSource();
+        REQUIRE(!endpoint);
+        REQUIRE(signIns.load() == 1);
+    }
+
+    SECTION("429, throttled: asked again, and the sign-in succeeds") {
+        // Retry-After: 0, so the wait is Graph's own and costs nothing
+        status.store(429);
+        REQUIRE_NO_ERROR(sharepointSource());
+        REQUIRE(signIns.load() == 2);
+    }
+
+    SECTION("500, the service's own failure: asked again") {
+        // One fixed 15 s wait, which is what proves the retry survived
+        status.store(500);
+        REQUIRE_NO_ERROR(sharepointSource());
+        REQUIRE(signIns.load() == 2);
+    }
+}
+
+TEST_CASE(
+    "sharepoint: a download part Graph refuses is not asked again; a 5xx "
+    "still is") {
+    // The parts loop counts its own tries as well. A link that has expired,
+    // or a permission the app does not have, was asked for again up to the
+    // download's limit with a wait between each, so one refused part held the
+    // object for the whole budget. The throttle case above this one is
+    // unchanged: a 429 still waits what Graph asked and tries again
+    using namespace msservices_test;
+    auto base = std::make_shared<Shared<Text>>();
+    std::atomic<int> status{403};
+    std::atomic<int> parts{0};
+    test::StandInProxy graph{[base, &status, &parts](
+                                 const test::StandInRequest &request) {
+        if (isSignIn(request)) return token();
+        if (isItemLookup(request))
+            return reply(200, _ts(R"({"id": "item-1",
+                "@microsoft.graph.downloadUrl": ")",
+                                  base->get(), R"(/dl"})"));
+        if (request.path == "/dl") {
+            if (parts.fetch_add(1) > 0)
+                return test::StandInReply{
+                    200,
+                    {{"Content-Type", "application/octet-stream"}},
+                    "12345"};
+            return reply(status.load(), R"({"error": {"code": "x"}})");
+        }
+        return reply(404, R"({"error": {"code": "itemNotFound"}})");
+    }};
+    REQUIRE(graph);
+    base->set(graph.url());
+    StandInEndpoints endpoints{graph};
+    auto endpoint = sharepointSource();
+    REQUIRE_NO_ERROR(endpoint);
+
+    SECTION("403, a refusal: asked once and the object fails") {
+        status.store(403);
+        auto entry = sharepointFile("Archive/Documents/a.txt");
+        renderToNull(*endpoint, entry);
+        REQUIRE(parts.load() == 1);
+        REQUIRE(entry.objectFailed());
+    }
+
+    SECTION("500, the service's own failure: asked again and comes through") {
+        status.store(500);
+        auto entry = sharepointFile("Archive/Documents/a.txt");
+        renderToNull(*endpoint, entry);
+        REQUIRE(parts.load() == 2);
+        REQUIRE_FALSE(entry.objectFailed());
+    }
+}
