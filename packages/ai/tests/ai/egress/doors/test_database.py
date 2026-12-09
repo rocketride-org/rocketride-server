@@ -42,6 +42,7 @@ import gc
 import inspect
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -4048,6 +4049,29 @@ def test_a_guarded_cursor_whose_rows_the_gate_nulled_answers_too_large_and_never
     assert 'c' not in backend._node_cursors
 
 
+def _within(deadline: float, now: float, timeout: float) -> bool:
+    """
+    Whether ``deadline`` is at most ``timeout`` seconds after ``now``, compared in whole milliseconds.
+
+    A deadline armed as ``monotonic() + timeout`` and read back against a later ``monotonic()`` can come out a few
+    ulps past ``timeout`` when the clock has not moved (Windows steps it 15.6 ms at a time): ``(now + 300.0) - now``
+    is not always 300.0 in floats. Milliseconds are far coarser than that rounding and far finer than the check.
+    """
+    return round((deadline - now) * 1000) <= round(timeout * 1000)
+
+
+def test_the_deadline_check_holds_at_the_float_edge_and_still_refuses_a_deadline_past_the_timeout():
+    # Failing first: the plain comparison refuses a deadline one ulp past the timeout, which is what float rounding of
+    # (now + timeout) - now can give when the clock has not moved; the millisecond comparison takes it
+    now, timeout = 16378.578, database.DEFAULT_EXECUTE_TIMEOUT
+    edge = math.nextafter(now + timeout, math.inf)
+    assert not (edge - now <= timeout)
+    assert _within(edge, now, timeout)
+    # The mutation pair: a deadline two milliseconds past the timeout is past it
+    assert not _within(now + timeout + 0.002, now, timeout)
+    assert _within(now + timeout - 1.0, now, timeout)
+
+
 def test_an_unwrapped_cursors_row_past_the_gates_budget_is_refused_and_the_cursor_counted_one_row_on():
     # A cursor read as written (FOR UPDATE here) is fetched one row a FETCH, each armed with
     # the reply bytes left and one row's framing, keep, under the operation's deadline; a row past it comes NULL and
@@ -4059,7 +4083,7 @@ def test_an_unwrapped_cursors_row_past_the_gates_budget_is_refused_and_the_curso
     assert backend._node_cursors['c'].position == 1
     reply, mode, deadline = conn.fetch_arms()[-1]
     assert (reply, mode) == (database.MAX_RESULT_BYTES + database._framed(database._ROW_FRAMES_MAX), 'keep')
-    assert deadline is not None and deadline - time.monotonic() <= database.DEFAULT_EXECUTE_TIMEOUT
+    assert deadline is not None and _within(deadline, time.monotonic(), database.DEFAULT_EXECUTE_TIMEOUT)
     # The mutation pair: unflagged, the row is the node's
     gate.flag = None
     assert _decoded(backend.call('execute', {'sql': 'FETCH 1 FROM c'}, None)[0])['rows'] == [{'a': 'x' * 10}]
