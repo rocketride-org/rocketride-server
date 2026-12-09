@@ -185,6 +185,65 @@ def _unknown_keys(provider: str, config: Any) -> Optional[List[str]]:
     return []
 
 
+#: The whole-pipeline literals written without the marker on purpose, by file: each a test of the refusal itself
+UNMARKED_ON_PURPOSE = {
+    'packages/ai/tests/ai/modules/task/commands/test_cmd_misc.py': 1,
+    'packages/ai/tests/ai/modules/task/test_component_checks.py': 1,
+    'packages/client-python/tests/RocketRideClient_test.py': 1,
+}
+
+
+def _is_component_list(node: ast.AST) -> bool:
+    """A written-out list of components: each entry a dict holding a ``provider`` and no stack ``index``."""
+    if not isinstance(node, ast.List) or not node.elts:
+        return False
+    for item in node.elts:
+        if not isinstance(item, ast.Dict):
+            return False
+        keys = {key.value for key in item.keys if isinstance(key, ast.Constant)}
+        # The engine's stack rows hold a provider too, and an index; they are its answer, not a pipeline
+        if 'provider' not in keys or 'index' in keys:
+            return False
+    return True
+
+
+def _unmarked_pipelines(source: str) -> Iterator[Tuple[int, int]]:
+    """Each whole-pipeline literal in ``source`` with no ``schema`` member: its first and last line."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return
+    for node in ast.walk(tree):
+        # A ** spread may carry the marker in from a base pipeline: not judged
+        if not isinstance(node, ast.Dict) or any(key is None for key in node.keys):
+            continue
+        members = {key.value: value for key, value in zip(node.keys, node.values) if isinstance(key, ast.Constant)}
+        if 'schema' not in members and _is_component_list(members.get('components')):
+            yield node.lineno, getattr(node, 'end_lineno', node.lineno)
+
+
+def test_every_whole_pipeline_written_in_python_carries_its_format_marker():
+    """
+    A whole pipeline a test, an example or a document builds in Python carries ``"schema": 2``, or a start refuses it.
+
+    A whole pipeline is a literal whose ``components`` is a written-out list of components; it carries the marker
+    when it has a ``schema`` member. A literal with a ``**`` spread is not judged (the spread may carry it), and
+    neither is one built by a helper or changed after it is written. A literal written without the marker on
+    purpose (a test of the refusal) says so with the same comment as above, and is pinned by file.
+    """
+    found: List[str] = []
+    marked: Dict[str, int] = {}
+    for name, offset, source in _sources():
+        lines = source.splitlines()
+        for first, last in _unmarked_pipelines(source):
+            if any(ON_PURPOSE in line for line in lines[max(first - 2, 0) : last]):
+                marked[name] = marked.get(name, 0) + 1
+                continue
+            found.append(f'{name}:{offset + first}')
+    assert not found, f'{len(found)} whole pipeline(s) without the format marker:\n' + '\n'.join(found)
+    assert marked == UNMARKED_ON_PURPOSE, f'the pipelines left unmarked on purpose changed: {marked}'
+
+
 def test_every_pipeline_written_in_python_carries_its_config_in_the_current_format():
     """No dict literal component, in a test, an example or a document's Python, holds a key its node does not declare."""
     found: List[str] = []
