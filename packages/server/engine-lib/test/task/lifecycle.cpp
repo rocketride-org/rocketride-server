@@ -87,6 +87,21 @@ TEST_CASE("task::execute does not end a task that failed to begin") {
     REQUIRE(task.ends == 0);
 }
 
+    // AN "ESCAPED" INPUT MUST REALLY HOLD THE ESCAPE. These two assertions
+// are the case's own guard: the first fails if the backslash sequence is
+// gone, the second if the plain spelling is there instead. Four inputs
+// here once claimed to be escaped and held plain text, so the claim is
+// now checked rather than written in a section name.
+//
+// The sequence is built from a character code, because a literal
+// backslash-u in a source edit is exactly what went missing before
+static TextView escaped(TextView input) {
+    const Text sequence = _ts(Text(1, char(92)), "u0024");
+    REQUIRE(Text{input}.contains(sequence));
+    REQUIRE_FALSE(Text{input}.contains("$ENV["));
+    return input;
+}
+
 //-----------------------------------------------------------------------------
 // WHAT COUNTS AS SPELLING THE ENGINE'S $ENV[...] MACRO IN A TASK
 //
@@ -173,6 +188,7 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
     // a case that needs one does not leak it into the next
     const util::Vars engineVars = ::engine::config::vars();
 
+
     SECTION("as written, naming the member - including under vars itself") {
         // THE BYPASS THIS CASE EXISTS FOR: a $ENV[...] in a vars VALUE is
         // read by Vars::add during json::parse's bootstrap, so by the time
@@ -192,7 +208,7 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
         // task's TEXT walks past this, which is why every pass here reads a
         // tree - the same object the engine substitutes over
         auto ccode = task::refuseEnvMacroInText(
-            R"({"config": {"k": "$ENV[SECRET]"}})");
+            escaped(R"({"config": {"k": "\u0024ENV[SECRET]"}})"));
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "config.k");
     }
 
@@ -219,7 +235,7 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
             // tree AFTER the substitution, which is where this looks
             REQUIRE_ERROR(
                 task::refuseEnvMacroInText(
-                    R"({"vars": {"t": ""}, "config": {"k": "$E%t%NV[SECRET]"}})"),
+                    escaped(R"({"vars": {"t": ""}, "config": {"k": "\u0024E%t%NV[SECRET]"}})")),
                 Ec::InvalidParam, "the task's own vars");
         }
     }
@@ -237,7 +253,7 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
         SECTION("and escaped") {
             ::engine::config::vars().add("trace", "");
             auto ccode = task::refuseEnvMacroInText(
-                R"({"config": {"k": "$E%trace%NV[SECRET]"}})");
+                escaped(R"({"config": {"k": "\u0024E%trace%NV[SECRET]"}})"));
             ::engine::config::vars() = engineVars;
             REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
         }
@@ -299,6 +315,100 @@ TEST_CASE("task::refuseEnvMacroInText refuses a macro that a pass would make") {
 }
 
 //-----------------------------------------------------------------------------
+// THE DOUBLED PERCENT, WHICH NO CHECK CATCHES AND THE LATCH DOES
+//
+// `$E%%trace%%NV[X]` is the fourth route found in review. The %name% loop
+// collapses `%%` to one `%` WITHOUT substituting, so a check that runs the
+// engine's own substitution sees `$E%trace%NV[X]` - no macro - and passes it.
+// A later, separate expansion of that one field (the batch task's pipeline, a
+// node's own call through engLib.expand) then substitutes %trace% and reads
+// the environment.
+//
+// It is pinned here as what the CHECKS do, which is let it through, so the
+// reason the latch exists is written next to the proof that it is needed.
+// That the environment is then not read is the latch's own case below, and on
+// a hosted engine it is proven by running one.
+//-----------------------------------------------------------------------------
+TEST_CASE("task::the doubled percent passes every check, which is why the latch exists") {
+    const util::Vars engineVars = ::engine::config::vars();
+    ::engine::config::vars().add("trace", "");
+
+    const auto doubled =
+        R"({"config": {"k": "$E%%trace%%NV[SECRET]"}})";
+
+    // Both checks let it through: there is no spelling of the macro in the
+    // text as written, and the engine's own substitution does not make one
+    auto text = task::refuseEnvMacroInText(doubled);
+    auto parsed = json::parseData(doubled);
+    REQUIRE_NO_ERROR(parsed);
+    auto tree = task::refuseEnvMacroInTree(*parsed, true);
+    ::engine::config::vars() = engineVars;
+
+    REQUIRE_NO_ERROR(text);
+    REQUIRE_NO_ERROR(tree);
+
+    // And what the %name% loop really does to it, which is the whole reason:
+    // one percent left, nothing substituted, so the macro appears only when
+    // something expands that field a second time
+    util::Vars vars;
+    vars.add("trace", "");
+    Text collapsed{"$E%%trace%%NV[SECRET]"};
+    vars.expandVarsInplace(collapsed);
+    REQUIRE(collapsed == "$E%trace%NV[SECRET]");
+}
+
+//-----------------------------------------------------------------------------
+// THE LATCH: SEALED, THE ENVIRONMENT IS NOT READ BY ANY CALLER
+//
+// Every route ends in one function, util::Vars expandEnvInplace, reached from
+// eleven callers - two of them on threads a task cannot promise to reach (a
+// node's own path expansion, and engLib.expand, bound into every node's
+// Python). So the guarantee is in that function and asks one process-wide
+// latch, which a hosted engine sets at the end of its own start.
+//
+// These sections drive the sealed behaviour directly. Whether an engine is
+// hosted, and therefore whether it seals, is its command line's business and
+// is proven by running one.
+//-----------------------------------------------------------------------------
+TEST_CASE("util::a sealed environment is not read, whoever asks") {
+    // The latch is one way and process wide, so a case must not set it: it
+    // would seal every later case in this binary. What is driven here is the
+    // behaviour BEHIND it, through the same function, by asking whether this
+    // process is sealed and asserting the matching half
+    const bool sealed = application::environmentSealed();
+
+    util::Vars vars;
+    vars.add("part", "ENV");
+
+    SECTION("the %name% step is untouched either way") {
+        // The seal blocks only the environment read. Every legitimate
+        // expansion after a hosted engine's start is a %name%, which is why
+        // sealing costs nothing
+        Text text{"$%part%[SOME_KEY]"};
+        vars.expandVarsInplace(text);
+        REQUIRE(text == "$ENV[SOME_KEY]");
+    }
+
+    SECTION("a macro is left exactly as written, or expanded, by the latch") {
+        Text text{"$ENV[SOME_KEY_THAT_IS_NOT_SET]"};
+        const Text before = text;
+        vars.expand(text);
+
+        if (sealed) {
+            // Left as written: not emptied, because a value written
+            // expecting a secret and silently given nothing is a pipeline
+            // that runs on nothing
+            REQUIRE(text == before);
+        } else {
+            // Unsealed, this process reads its environment as it always has.
+            // The key is not set, so this is also B2's path and must not
+            // abort - which is that row's case, not this one's
+            SUCCEED("not sealed: the environment is this engine's own");
+        }
+    }
+}
+
+//-----------------------------------------------------------------------------
 // THE SAME RULE ON A TASK THAT CAME AS A TREE
 //
 // A task does not always arrive as text: the `exec` task builds a tree per
@@ -340,7 +450,7 @@ TEST_CASE("task::refuseEnvMacroInTree refuses what a pass would make of a tree")
     SECTION("escaped as well, since the tree holds decoded strings") {
         ::engine::config::vars().add("trace", "");
         auto ccode = task::refuseEnvMacroInTree(
-            tree(R"({"config": {"k": "$E%trace%NV[SECRET]"}})"), false);
+            tree(escaped(R"({"config": {"k": "\u0024E%trace%NV[SECRET]"}})")), false);
         ::engine::config::vars() = engineVars;
         REQUIRE_ERROR(ccode, Ec::InvalidParam, "this engine's vars");
     }

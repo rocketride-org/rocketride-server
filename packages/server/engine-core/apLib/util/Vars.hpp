@@ -134,11 +134,65 @@ public:
     explicit operator bool() const noexcept { return m_vars.empty() == false; }
 
 private:
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		WHETHER THIS EXPANSION MAY NOT PROCEED, and the one place that
+    ///		question is asked. Returns true when the text must be left
+    ///		exactly as written and nothing read.
+    ///
+    ///		One reason today: the environment is sealed, which a hosted
+    ///		engine does at the end of its own start
+    ///		(application::sealEnvironment). A second reason follows for a key
+    ///		that is not set, which today aborts the process through an
+    ///		always-on assertion - the seam is here so that becomes a reason
+    ///		rather than a second mechanism.
+    ///
+    ///		The log line names the KEY ONLY: never the value it would have
+    ///		read, and never the surrounding text, which on a hosted engine is
+    ///		a tenant's. Rate limited, because the caller may be a loop over
+    ///		every string of a pipeline
+    //-------------------------------------------------------------------------
+    template <typename Str>
+    static bool refuseEnvRead(const Str &val) noexcept {
+        if (!application::environmentSealed()) return false;
+
+        // The keys only, for the log line
+        static constexpr size_t Reported = 8;
+        static std::atomic<size_t> refusals{0};
+        const auto seen = refusals.fetch_add(1);
+        if (seen < Reported)
+            LOG(Error,
+                "This engine does not read its environment after start, so",
+                string::extract(val.slice(']', {}, true).first, '[', ']'),
+                "was left unexpanded");
+        else if (seen == Reported)
+            LOG(Error,
+                "Further unexpanded environment references are not logged");
+
+        return true;
+    }
+
     template <typename ChrT, typename TraitsT, typename AllocT>
     string::Str<ChrT, TraitsT, AllocT> &expandEnvInplace(
         string::Str<ChrT, TraitsT, AllocT> &val) const noexcept {
         // Allow $ENV[key1,key2] to expand to the system env value
         if (val.startsWith("$ENV[") && val.contains("]")) {
+            // THE ONE PLACE THE ENVIRONMENT IS READ, AND THE ONE PLACE THE
+            // GUARANTEE LIVES. Checking the callers cannot be shown
+            // complete: there are eleven of them, two on threads a task
+            // cannot promise to reach (a node's own path expansion, and
+            // `engLib.expand`, which is bound into every node's Python). So
+            // a sealed environment is refused HERE, whoever asked.
+            //
+            // The text is left exactly as written. Not emptied: a value
+            // written expecting a secret and silently given nothing is a
+            // pipeline that runs on nothing, which is worse than one that
+            // visibly carries `$ENV[NAME]` where a value belongs. Nothing
+            // is thrown either - this is noexcept and its callers are
+            // everywhere - so the record is the log line and the refusal
+            // belongs to whoever can fail the task
+            if (refuseEnvRead(val)) return val;
+
             string::Str<ChrT, TraitsT, AllocT> res(val.get_allocator());
 
             // Extract the env keys from what may be trailing items in the list

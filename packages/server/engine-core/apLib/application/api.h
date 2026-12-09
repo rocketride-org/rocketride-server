@@ -50,6 +50,37 @@ bool elevated() noexcept;
 //-----------------------------------------------------------------------------
 ROCKETRIDE_CORE_API bool hosted() noexcept;
 
+//-----------------------------------------------------------------------------
+/// @details
+///		SEALS THE ENVIRONMENT AGAINST EXPANSION, once and for the whole
+///		process. Called at the end of a hosted engine's own start, after the
+///		command line, the user file's variables and the paths have been read.
+///
+///		WHY A PROCESS-WIDE LATCH AND NOT A SCOPE. `$ENV[...]` is read in one
+///		function, `util::Vars` expandEnvInplace, but that function is reached
+///		from eleven callers - the two tree expansions, `Vars::add`, the
+///		static one-key helpers used for URL paths and batch ids, a node's own
+///		path expansion, and `engLib.expand`, which is bound into every node's
+///		Python. Two of those run on threads a task cannot promise to reach,
+///		so a scope carried per thread cannot make the guarantee true. A latch
+///		read in the one function that does the reading covers every caller
+///		and every thread by construction.
+///
+///		NOTHING LEGITIMATE IS LOST. Every expansion after a hosted engine's
+///		start is a `%name%` substitution - batch ids, URL path keys,
+///		`%execPath%` through the binding - and the latch leaves that step
+///		untouched. The engine's own configuration with a macro in it is read
+///		during start, before this is called
+//-----------------------------------------------------------------------------
+ROCKETRIDE_CORE_API void sealEnvironment() noexcept;
+
+//-----------------------------------------------------------------------------
+/// @details
+///		Whether the environment has been sealed. Read without a lock on
+///		every expansion, so it is an atomic that only ever goes one way
+//-----------------------------------------------------------------------------
+ROCKETRIDE_CORE_API bool environmentSealed() noexcept;
+
 int detectExecPath() noexcept;
 
 #if ROCKETRIDE_PLAT_WIN
