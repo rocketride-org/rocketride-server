@@ -80,6 +80,7 @@ SPEC = {
         {
             'id': 'c',
             'provider': 'prompt',
+            # old shape on purpose: which placeholders reach the launch line; never started
             'config': {'instructions': '${ROCKETRIDE_PROMPT}', 'apikey': '${ROCKETRIDE_OPENAI_KEY}'},
         }
     ],

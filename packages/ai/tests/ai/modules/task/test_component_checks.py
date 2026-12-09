@@ -87,6 +87,7 @@ def test_a_component_with_no_config_is_read_as_an_empty_one_as_a_start_reads_it(
 
 
 def test_a_config_the_schema_refuses_is_refused_at_validate_and_publish_alike():
+    # old shape on purpose: the refusal of a key the node does not declare
     component = {'id': 'node_1', 'provider': 'webhook', 'config': {'notASetting': 1}}
     at_validate = component_problems([component], structural=False)
     at_publish = component_problems([component], structural=True)

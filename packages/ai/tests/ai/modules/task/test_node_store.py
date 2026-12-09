@@ -273,6 +273,7 @@ def test_a_served_node_is_found_whatever_the_case_of_its_name(server):
     # A provider is read where a component names it, nowhere else: no node inserts another
     assert (
         node_store.place(
+            # old shape on purpose: a provider nested in a config, which placement must not read
             {'schema': 2, 'components': [{'provider': 'webhook', 'config': {'llm': {'provider': 'provider_x'}}}]}
         )
         == []

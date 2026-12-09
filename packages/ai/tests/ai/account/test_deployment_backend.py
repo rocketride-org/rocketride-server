@@ -238,6 +238,7 @@ class TestPublish:
             'schema': 2,
             'project_id': 'proj-1',
             'name': 'n',
+            # old shape on purpose: the refusal of a key the node does not declare
             'components': [{'id': 'chat_1', 'provider': 'chat', 'config': {'notASetting': 1}}],
         }
 
