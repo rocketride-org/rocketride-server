@@ -97,7 +97,7 @@ def component_problems(components: Any, structural: bool) -> List[Dict[str, Any]
             problems.append({'id': component_id or provider, 'message': f'{provider}: config must be an object'})
             continue
         try:
-            resolveConfig(schema, config)
+            resolveConfig(schema, config, provider=provider)
         except ConfigError as error:
             problems.append({'id': component_id or provider, 'message': f'{provider}: {error}'})
     return problems
