@@ -50,7 +50,6 @@ import hashlib
 import json
 import re
 import shlex
-import ssl
 import threading
 import time
 from http.cookiejar import CookieJar, DefaultCookiePolicy
@@ -148,6 +147,9 @@ def _open_http(endpoint: str, headers: Optional[Dict[str, str]]) -> httpx.Client
     is refused), so a request to any other origin is a redirect's: it leaves
     without the configured headers, the bearer token and the session id.
     """
+    # deferred: an engine-path import (a test may stand in for ai while the node loads)
+    from ai.common.utils.outbound import httpx_kwargs
+
     origin = _origin(endpoint)
     private = (*(headers or {}), *_SESSION_HEADERS)
 
@@ -158,8 +160,8 @@ def _open_http(endpoint: str, headers: Optional[Dict[str, str]]) -> httpx.Client
                 request.headers.pop(name, None)
 
     return httpx.Client(
-        trust_env=False,
-        verify=ssl.create_default_context(),
+        # The system's store, as before, with the operator's outbound CA and proxy when the install names them
+        **httpx_kwargs(system_store=True),
         follow_redirects=True,
         headers={'Accept-Encoding': 'identity'},
         cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),

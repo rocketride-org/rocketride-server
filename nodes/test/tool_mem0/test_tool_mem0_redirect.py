@@ -102,3 +102,16 @@ def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
         assert len(session.cookies) == 0
     finally:
         glb.endGlobal()
+
+
+def test_the_pools_context_trusts_the_operators_ca_beside_the_system_store(monkeypatch):
+    """A self-hosted Mem0 behind the operator's CA is verified: the system store, with that CA beside it."""
+    from .._operator_ca import common_names, operator_ca
+
+    module = _real_iglobal()
+    operator_ca(monkeypatch, 'Mem0 test operator CA')
+    adapter = module._SystemTrustAdapter()
+    try:
+        assert 'Mem0 test operator CA' in common_names(adapter.poolmanager.connection_pool_kw['ssl_context'])
+    finally:
+        adapter.close()

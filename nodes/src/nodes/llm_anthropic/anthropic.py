@@ -90,6 +90,8 @@ class Chat(ChatBase):
         """
         # deferred: an engine-path import; a client one caller shares keeps no cookies
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
+        import httpx2  # the anthropic SDK's clients are httpx2 ones: an https proxy takes httpx2's Proxy
 
         # Init the chat base. The model, its output window and extended
         # thinking are the call's.
@@ -103,8 +105,12 @@ class Chat(ChatBase):
             # The chat's own HTTP client, closed by close(): without one LangChain hands every
             # chat on the same URL one shared client. The async client the SDK takes for async
             # calls is the chat's own too, so it reads nothing from the environment either.
-            self._http_client = DefaultHttpxClient(trust_env=False, cookies=no_cookies())
-            self._http_async_client = DefaultAsyncHttpxClient(trust_env=False, cookies=no_cookies())
+            self._http_client = DefaultHttpxClient(
+                **httpx_kwargs(system_default=True, proxy_type=httpx2.Proxy), cookies=no_cookies()
+            )
+            self._http_async_client = DefaultAsyncHttpxClient(
+                **httpx_kwargs(system_default=True, proxy_type=httpx2.Proxy), cookies=no_cookies()
+            )
 
             # One client for every call: each request binds its model and max_tokens
             self._llm = _ChatAnthropic(

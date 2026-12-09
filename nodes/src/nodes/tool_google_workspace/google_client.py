@@ -403,11 +403,18 @@ def _broker_opener() -> Any:
     credentials; urllib keeps no connection open between requests, so there
     is nothing to close.
     """
-    import ssl
     import urllib.request as _req
 
-    context = ssl.create_default_context()
-    return _req.build_opener(_req.ProxyHandler({}), _req.HTTPSHandler(context=context))
+    from ai.common.utils.outbound import requests_kwargs, ssl_context
+
+    # The system's store, as before, with the operator's outbound CA beside it. ProxyHandler({}) keeps the
+    # environment's proxies out; the operator's outbound proxy, when the install names one, is the only one added
+    context = ssl_context(system_store=True)
+    opener = _req.build_opener(_req.ProxyHandler({}), _req.HTTPSHandler(context=context))
+    proxies = requests_kwargs().get('proxies')
+    if proxies:
+        opener.add_handler(_req.ProxyHandler(proxies))
+    return opener
 
 
 def build_service(svc: GoogleService, auth_type: str, cfg: dict, scopes: list[str]) -> Any:
@@ -557,11 +564,55 @@ def _ca_certs() -> str:
         return certs.BUILTIN_CA_CERTS
 
 
+def _proxy_info() -> Any:
+    """
+    The operator's outbound proxy as httplib2 takes one, or None.
+
+    httplib2 speaks to an http:// proxy only, and only through PySocks: it cannot open TLS to the proxy
+    itself, so an https:// proxy is not applied to this transport, nor any proxy where PySocks is not
+    installed; it then goes direct, as before, and a warning says so.
+    """
+    from urllib.parse import unquote, urlsplit
+
+    import httplib2
+    from ai.common.utils.outbound import current
+    from rocketlib import warning
+
+    outbound = current()
+    if outbound is None or not outbound.proxy:
+        return None
+    parts = urlsplit(outbound.proxy)
+    if parts.scheme != 'http':
+        warning(
+            'tool_google_workspace: the outbound proxy is an https:// proxy, which the Google API transport '
+            '(httplib2) cannot reach; its requests go direct'
+        )
+        return None
+    if getattr(httplib2, 'socks', None) is None:
+        warning(
+            'tool_google_workspace: the Google API transport (httplib2) takes a proxy only through PySocks, '
+            'which is not installed; its requests go direct'
+        )
+        return None
+    user, _, password = outbound.proxy_auth.partition(':')
+    return httplib2.ProxyInfo(
+        httplib2.socks.PROXY_TYPE_HTTP,
+        parts.hostname,
+        parts.port or 80,
+        proxy_user=unquote(user) or None,
+        proxy_pass=unquote(password) or None,
+    )
+
+
 def _new_http(timeout: float) -> Any:
-    """An httplib2 transport that reads nothing from the environment: no proxy, and its own trust roots."""
+    """An httplib2 transport that reads nothing from the environment: the operator's proxy and CA, or none."""
     import httplib2
 
-    return httplib2.Http(timeout=timeout, proxy_info=None, ca_certs=_ca_certs())
+    from ai.common.utils.outbound import requests_kwargs
+
+    # certifi's roots, as before, or a bundle of them with the operator's outbound CA
+    ca_certs = requests_kwargs().get('verify') or _ca_certs()
+    return httplib2.Http(timeout=timeout, proxy_info=_proxy_info(), ca_certs=ca_certs)
 
 
 class ThreadTransports:

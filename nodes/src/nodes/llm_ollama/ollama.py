@@ -25,7 +25,6 @@
 Ollame binding for the ChatLLM.
 """
 
-import ssl
 from typing import Any, Dict
 from ai.common.chat import KEYLESS_API_KEY, ChatBase, UNBOUND_MODEL
 from rocketlib import warning
@@ -74,18 +73,15 @@ class Chat(ChatBase):
         # certificate is checked against the system's trust store, not a bundled one. The
         # async client the SDK takes for async calls is built the same way, and closed with it
         from ai.common.utils import no_cookies
+        from ai.common.utils.outbound import httpx_kwargs
 
         # Every client is built inside the try: a chat that fails to build closes the
         # clients it built, as the engine calls no endGlobal after a failed start
         self._http_client = None
         self._http_async_client = None
         try:
-            self._http_client = DefaultHttpxClient(
-                trust_env=False, cookies=no_cookies(), verify=ssl.create_default_context()
-            )
-            self._http_async_client = DefaultAsyncHttpxClient(
-                trust_env=False, cookies=no_cookies(), verify=ssl.create_default_context()
-            )
+            self._http_client = DefaultHttpxClient(**httpx_kwargs(system_store=True), cookies=no_cookies())
+            self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(system_store=True), cookies=no_cookies())
 
             # Get the llm: one for every call, each request binds its model,
             # max_tokens, temperature and reasoning effort
