@@ -27,7 +27,8 @@ The test nodes are refused on a hosted server: every service they declare carrie
 
 ``internal`` only keeps a node out of the catalog; a hand-written pipeline that
 names it still loads and runs it. The test nodes do what no shipped node may do
-for a stranger: ``test_crash`` ends its task process on request, and the doors
+for a stranger: ``test_crash`` ends its task process on request,
+``test_credentials`` writes its connection's secret out on purpose, and the doors
 probe ``test_doors`` runs any operation a script names on any door and scope
 word (``db.execute`` included) with none of the guards ``rocketride_sql`` puts
 in front of its door; its sources ``test_doors_scan`` and ``test_doors_listen``
@@ -52,6 +53,7 @@ NOSAAS = 'nosaas'
 #: still fails here
 REQUIRED = (
     'test_crash/services.json',
+    'test_credentials/services.json',
     'test_doors/services.json',
     'test_doors_source/services.listen.json',
     'test_doors_source/services.scan.json',
