@@ -858,6 +858,11 @@ def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
 CONST_SAAS_BLOCKED_CAPABILITY = 'nosaas'
 CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
 
+# The capability pair that marks a test node (test_crash, test_doors and test_doors_source carry both; no shipped
+# node does). A test node does what no shipped node may do for a stranger, so it runs only in a development layout
+# (_development_layout), whatever engine its folder is copied onto (refused_test_node)
+CONST_TEST_NODE_CAPABILITIES = frozenset({'internal', 'experimental'})
+
 # The command-line options a pipeline's own args never set, on EVERY engine,
 # compared by name (before any '='), case-insensitively (the engine's C++
 # options match without regard to case): crash dumps, and every option the
@@ -1379,12 +1384,80 @@ def engine_env_violation(
     return None
 
 
+def _development_layout() -> bool:
+    """
+    Whether this engine runs from a source tree's build, decided as the engine itself decides it.
+
+    The rule, stated once: the folder of the running executable ends in ``dist/server`` (compared as the platform
+    compares paths: without case on Windows, exactly elsewhere), and from it ``../../nodes/src/nodes`` is a folder, or
+    ``../../rocketride-server/nodes/src/nodes`` is (a project that holds this server as its ``rocketride-server``
+    submodule). Anything else is a production layout.
+
+    Each half mirrors one of the engine's own checks:
+
+    - The folder names: ``application::projectDir`` is set only when the executable's folder's last two components
+      are ``dist`` and ``server`` (``execDir[n] != "dist"``, ``!= "server"``). A path component's type carries the
+      platform's path trait, case-insensitive on Windows and exact elsewhere, and that is what ``os.path.normcase``
+      gives here.
+    - The source tree: ``projectDir`` alone serves nothing. The engine serves nodes from
+      ``<projectDir>/nodes/src/nodes`` only when that folder exists, falling back to ``<execDir>/nodes``
+      (``IServices::init``), and takes the project's Python paths only when they all exist, the
+      ``rocketride-server`` submodule's in a project that holds it (``python/init.cpp``). The second half is that
+      existence test.
+
+    Returns:
+        True in a development layout.
+    """
+    folder = os.path.dirname(os.path.abspath(sys.executable))
+    parent, server = os.path.split(folder)
+    project, dist = os.path.split(parent)
+    if (os.path.normcase(dist), os.path.normcase(server)) != (os.path.normcase('dist'), os.path.normcase('server')):
+        return False
+    return any(
+        os.path.isdir(os.path.join(project, *root, 'nodes', 'src', 'nodes')) for root in ((), ('rocketride-server',))
+    )
+
+
+def refused_test_node(pipeline: Dict[str, Any], get_service: Callable[[str], Any]) -> Optional[str]:
+    """
+    Why the engine must refuse ``pipeline`` for naming a test node outside a development layout, or None.
+
+    A test node (both of :data:`CONST_TEST_NODE_CAPABILITIES`) ends its task process, runs whatever a script names
+    on every door, or writes its connection's secret out, on purpose: it exists for the tests that run in a source
+    tree. Packaged builds leave it out; this refuses it on any engine that is not in a development layout
+    (:func:`_development_layout`) even if its folder is copied in. The refusal is a fixed sentence, and a warning
+    names the node in the engine's log.
+
+    Args:
+        pipeline: The control's spec.
+        get_service: The service definition of a provider, or None.
+
+    Returns:
+        The refusal, or None.
+    """
+    layout = None
+    for component in pipeline.get('components', []) or []:
+        provider = str(component.get('provider') or '')
+        service = get_service(provider) if provider else None
+        if service is None or not CONST_TEST_NODE_CAPABILITIES <= set(_service_capabilities(service)):
+            continue
+        if layout is None:
+            layout = _development_layout()
+        if layout:
+            return None
+        label = component.get('name') or component.get('id') or provider
+        warning(f'Refused a pipeline that names the test node {provider}: test nodes run only in a development layout')
+        return f'Node "{label}" ({provider}) is a test node and runs only in a development layout.'
+    return None
+
+
 def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """
     Why the engine must refuse ``pipeline`` before launch, or None when it may run.
 
-    Three checks. On EVERY engine, hosted or not: a node whose engine
-    environment still sets a variable it once read (``engine_env_violation``).
+    Four checks. On EVERY engine, hosted or not: a node whose engine
+    environment still sets a variable it once read (``engine_env_violation``),
+    and a test node outside a development layout (``refused_test_node``).
     On a hosted engine only: no string holds the engine's ``$ENV[...]``
     macro (``pipeline.engine_env_macro_errors``, R468 (b)), and the hosted
     policy (nosaas nodes, the stdio MCP transport;
@@ -1411,8 +1484,9 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     def get_service(provider: str) -> Any:
         return getServiceDefinition(provider) or node_store.served(provider)
 
-    # Step 1: the engine's own environment, on every engine
+    # Step 1: the engine's own environment, and a test node outside a development layout, on every engine
     refusal = engine_env_violation(pipeline, get_service, os.environ if environ is None else environ)
+    refusal = refusal or refused_test_node(pipeline, get_service)
     if refusal or not _is_saas_engine():
         return refusal
 

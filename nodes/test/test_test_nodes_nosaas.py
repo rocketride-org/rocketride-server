@@ -95,3 +95,23 @@ def test_every_test_node_service_declares_nosaas() -> None:
     assert {str(f.relative_to(NODES_SRC)).replace('\\', '/') for f in files} >= set(REQUIRED)
     missing = [str(f.relative_to(NODES_SRC)) for f in files if NOSAAS not in _capabilities(f)]
     assert not missing, f'these test node services do not declare "{NOSAAS}": {missing}'
+
+
+#: Every service that carries the test-node pair (task_engine.CONST_TEST_NODE_CAPABILITIES), by name: an engine
+#: outside a development layout refuses each of them, so a node that gains the pair must be added here on purpose
+TEST_NODE_PAIR = {'internal', 'experimental'}
+MARKED_AS_TEST_NODES = {
+    'test_crash/services.json',
+    'test_doors/services.json',
+    'test_doors_source/services.listen.json',
+    'test_doors_source/services.scan.json',
+}
+
+
+def test_exactly_the_named_services_carry_the_test_node_pair() -> None:
+    """A shipped node that gains both marks would run only in a development layout: it fails here, never silently."""
+    marked = set()
+    for service_file in Path(NODES_SRC).glob('*/service*.json'):
+        if TEST_NODE_PAIR <= set(_capabilities(service_file)):
+            marked.add(str(service_file.relative_to(NODES_SRC)).replace('\\', '/'))
+    assert marked == MARKED_AS_TEST_NODES
