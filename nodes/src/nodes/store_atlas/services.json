@@ -81,7 +81,6 @@
 			"title": "Connection string",
 			"description": "Enter the MongoDB SRV connection string e.g. mongodb+srv://<user>:<password>@<cluster>.<id>.mongodb.net/?retryWrites=true",
 			"secret": true,
-			"env": "ROCKETRIDE_ATLAS_HOST",
 			"required": true
 		},
 		"atlas.caCertificate": {

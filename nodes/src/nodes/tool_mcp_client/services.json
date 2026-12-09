@@ -84,8 +84,7 @@
 			"title": "Bearer token",
 			"description": "Optional Authorization bearer token",
 			"optional": true,
-			"secret": true,
-			"env": "ROCKETRIDE_MCP_CLIENT_BEARER"
+			"secret": true
 		},
 		"mcp_client.connectionUrl": {
 			"type": "string",

@@ -95,29 +95,25 @@
 			"title": "Connection URI",
 			"default": "neo4j://localhost:7687",
 			"minLength": 1,
-			"env": "ROCKETRIDE_GRAPH_NEO4J_URI",
 			"description": "Bolt URI for the Neo4J instance. Use neo4j:// or bolt:// for plaintext, neo4j+s:// or bolt+s:// for TLS (e.g. Neo4J Aura cloud)"
 		},
 		"graph_neo4j.user": {
 			"type": "string",
 			"title": "User",
 			"default": "neo4j",
-			"env": "ROCKETRIDE_GRAPH_NEO4J_USER",
 			"description": "Username to authenticate with the Neo4J instance."
 		},
 		"graph_neo4j.password": {
 			"type": "string",
 			"title": "Password",
 			"description": "Password to authenticate with the Neo4J instance.",
-			"secret": true,
-			"env": "ROCKETRIDE_GRAPH_NEO4J_PASSWORD"
+			"secret": true
 		},
 		"graph_neo4j.token": {
 			"type": "string",
 			"title": "Bearer token",
 			"description": "Bearer token for token-based authentication (e.g. Neo4J Aura cloud).",
 			"secret": true,
-			"env": "ROCKETRIDE_GRAPH_NEO4J_TOKEN",
 			"required": true
 		},
 		"graph_neo4j.database": {
@@ -125,7 +121,6 @@
 			"title": "Database name",
 			"default": "neo4j",
 			"minLength": 1,
-			"env": "ROCKETRIDE_GRAPH_NEO4J_DATABASE",
 			"description": "Name of the Neo4J database to connect to. Use 'neo4j' for the default database."
 		},
 		"graph_neo4j.max_attempts": {

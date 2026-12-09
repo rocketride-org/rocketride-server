@@ -27,7 +27,6 @@
 			"title": "API Key",
 			"description": "Butterbase API key (bb_sk_...). Create one in the <b>Butterbase dashboard</b>: <a href='https://dashboard.butterbase.ai' target='_blank'>dashboard.butterbase.ai</a> -> API Keys. Sent as an Authorization Bearer token. Leave it empty to use a Butterbase connection (Settings > Agent Connections) instead.",
 			"secret": true,
-			"env": "ROCKETRIDE_BUTTERBASE_APIKEY",
 			"optional": true
 		},
 		"butterbase.apikey": {

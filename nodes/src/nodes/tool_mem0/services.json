@@ -23,7 +23,6 @@
 			"title": "API Key",
 			"description": "Mem0 Platform API key (m0-...). Get it from the <b>Mem0 dashboard</b>: <a href='https://app.mem0.ai' target='_blank'>app.mem0.ai</a> -> API Keys.",
 			"secret": true,
-			"env": "ROCKETRIDE_MEM0_APIKEY",
 			"required": true
 		},
 		"mem0.user_id": {
