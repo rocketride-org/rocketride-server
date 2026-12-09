@@ -105,6 +105,31 @@ class _PodLaunch(_Launch):
         return 139
 
 
+class _LatePodLaunch(_Launch):
+    """A pod's launch whose watch is late: the process carrying its stdio has ended, its code comes on show()."""
+
+    def __init__(self, proc):
+        """Wrap ``proc``, with no code shown yet."""
+        super().__init__(proc)
+        self.code = None
+        self.shown = asyncio.Event()
+
+    @property
+    def returncode(self):
+        """The pod's code, once the watch has shown it."""
+        return self.code
+
+    async def wait(self):
+        """Wait for the watch to show the pod's code."""
+        await self.shown.wait()
+        return self.code
+
+    def show(self, code):
+        """The watch shows the pod's end, with ``code``."""
+        self.code = code
+        self.shown.set()
+
+
 @pytest.fixture
 def quick_bound(monkeypatch):
     """A short wait for an exit line, for a child that never exits: the test does not wait the full bound."""
@@ -365,6 +390,62 @@ async def test_a_crash_whose_exit_line_comes_through_a_cli_that_exits_0_is_a_cra
     assert engine.dormant_reason == 'crash' and engine.state is EngineState.STOPPED
     ts.engine_crashed.assert_called_once_with(engine)
     assert a.dormant and b.dormant
+
+
+async def _late_pod_code_run(engine, tmp_path, monkeypatch, line, code, lost=None):
+    """
+    A pod prints ``line`` and ends; its watch shows ``code`` only after the bound, once the line was judged.
+
+    The full bound, as for a genuine exit: the child is the engine, which takes a while to exit.
+    """
+    # A container or pod runtime: a run that ends with 0 and no exit line was cut off (_apply_process_exit_code)
+    monkeypatch.setattr(engine._launcher, 'isolated', True)
+    proc, launch, stdio, _data_client = await _engine_runs(engine, tmp_path, _print(line), launch_type=_LatePodLaunch)
+    launch.lost = lost
+    # The bound passes with no code; the line is kept, not refused
+    await _until(lambda: stdio._transport._held_exit is not None)
+    launch.show(code)
+    await asyncio.wait_for(engine._teardown_done.wait(), 30)
+    await asyncio.sleep(0.3)
+    assert proc.returncode == 0 and not engine._process_killed
+    return proc
+
+
+@pytest.mark.parametrize(
+    'line, code, state',
+    [('>EXIT*0*', 0, TASK_STATE.COMPLETED), ('>EXIT*Crash*boom*x', 139, TASK_STATE.CANCELLED)],
+    ids=['clean', 'crash'],
+)
+@pytest.mark.asyncio
+async def test_an_exit_line_whose_pod_code_comes_after_the_bound_is_told_with_that_code(
+    catalog, engines, tmp_path, monkeypatch, line, code, state
+):
+    """The watch shows the pod's end late (it is started again, or the cluster is slow): its code still decides."""
+    ts, a, b, engine, teardowns = await _shared_engine()
+
+    await _late_pod_code_run(engine, tmp_path, monkeypatch, line, code)
+
+    assert _refused(ts) == [] and teardowns == [1]
+    assert engine._exit_event_seen and engine._status.exitCode == code
+    assert engine._status.state == state.value
+    if code:
+        assert engine._crash == 'boom' and engine.dormant_reason == 'crash'
+        ts.engine_crashed.assert_called_once_with(engine)
+    else:
+        assert engine._crash is None and engine.dormant_reason is None
+        ts.engine_crashed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_kept_exit_line_of_a_task_its_runtime_lost_tells_nothing(catalog, engines, tmp_path, monkeypatch):
+    """The runtime lost the pod after the line: the line did not tell that end, the loss does."""
+    ts, a, b, engine, teardowns = await _shared_engine()
+    lost = "the task's output ended while its pod still ran; the engine asked the cluster to delete the pod"
+
+    await _late_pod_code_run(engine, tmp_path, monkeypatch, '>EXIT*0*', 137, lost=lost)
+
+    assert not engine._exit_event_seen and engine._status.exitCode == 137
+    assert engine._crash == lost and teardowns == [1]
 
 
 # =============================================================================

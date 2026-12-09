@@ -1840,6 +1840,10 @@ class TaskEngine(DAPBase):
             finally:
                 self.connecting = False
 
+        async def settle_exit(self) -> None:
+            """Report the exit line the transport kept until its code was known (TransportStdio.settle_exit)."""
+            await self._transport.settle_exit()
+
         async def on_event(self, event: Dict[str, Any]) -> None:
             """
             Handle DAP events from subprocess.
@@ -3745,6 +3749,16 @@ class TaskEngine(DAPBase):
             stop_reason = self._stop_reason
 
         self.debug_message(f'Subprocess for task exited with code {exit_code}')
+
+        # An exit line kept until its code was known (a pod's comes with the
+        # cluster's watch, which can be late) is reported now, with that code,
+        # before the code is judged as a run's that sent none. Not for a task
+        # its runtime lost: the line did not tell how that one ended
+        if self._debug_stdio and not (self._launch and self._launch.lost):
+            try:
+                await self._debug_stdio.settle_exit()
+            except Exception as e:
+                self.debug_message(f'Error reporting the kept exit line: {e}')
 
         reported = self._crash
         self._apply_process_exit_code(exit_code, stop_reason)
