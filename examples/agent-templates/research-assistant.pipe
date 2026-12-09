@@ -6,7 +6,6 @@
 			"config": {
 				"hideForm": true,
 				"mode": "Source",
-				"parameters": {},
 				"type": "chat"
 			}
 		},
@@ -17,9 +16,7 @@
 				"instructions": [
 					"You are a research lead. Break the question into sub-questions and call researcher_1.run_agent for each one, with the page URL to read when the question names one.",
 					"Combine the findings into a short answer with a Sources line listing the URLs you actually read. If a page could not be read, say so."
-				],
-				"max_waves": 10,
-				"parameters": {}
+				]
 			},
 			"input": [
 				{
@@ -36,7 +33,6 @@
 					"You are a researcher. Use the HTTP request tool to read the page you are given, then report only what the page says, with the URL."
 				],
 				"max_waves": 8,
-				"parameters": {},
 				"agent_description": "Researcher. Give it a question and a URL; it reads the page over HTTP and reports what it says."
 			},
 			"control": [
@@ -50,9 +46,7 @@
 			"id": "llm_1",
 			"provider": "llm_anthropic",
 			"config": {
-				"profile": "claude-haiku-4-5",
-				"claude-haiku-4-5": {},
-				"parameters": {}
+				"model": "claude-haiku-4-5"
 			},
 			"control": [
 				{
@@ -68,9 +62,7 @@
 		{
 			"id": "memory_1",
 			"provider": "memory_internal",
-			"config": {
-				"type": "memory_internal"
-			},
+			"config": {},
 			"control": [
 				{
 					"classType": "memory",

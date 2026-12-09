@@ -3,7 +3,7 @@
 		{
 			"id": "chat_1",
 			"provider": "chat",
-			"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "chat" },
+			"config": { "hideForm": true, "mode": "Source", "type": "chat" },
 			"ui": { "position": { "x": 20, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
@@ -11,8 +11,7 @@
 			"provider": "agent_rocketride",
 			"config": {
 				"instructions": ["You are an orchestrator agent. Use the available tools and delegate to the research sub-agent when you need to gather information from the web. Synthesize all findings into a clear response."],
-				"max_waves": 15,
-				"parameters": {}
+				"max_waves": 15
 			},
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 240, "y": 200 }, "measured": { "width": 150, "height": 86 }, "nodeType": "default", "formDataValid": true }
@@ -21,9 +20,7 @@
 			"id": "llm_openai_1",
 			"provider": "llm_openai",
 			"config": {
-				"profile": "openai-4o",
-				"openai-4o": {},
-				"parameters": {}
+				"model": "gpt-4o"
 			},
 			"control": [
 				{ "classType": "llm", "from": "agent_rocketride_1" }
@@ -33,7 +30,7 @@
 		{
 			"id": "memory_internal_1",
 			"provider": "memory_internal",
-			"config": { "type": "memory_internal" },
+			"config": {},
 			"control": [
 				{ "classType": "memory", "from": "agent_rocketride_1" }
 			],
@@ -61,9 +58,7 @@
 			"id": "agent_rocketride_2",
 			"provider": "agent_rocketride",
 			"config": {
-				"instructions": ["You are a research sub-agent. Use the HTTP request tool to gather information from the web. Summarize your findings clearly and return them to the orchestrator."],
-				"max_waves": 10,
-				"parameters": {}
+				"instructions": ["You are a research sub-agent. Use the HTTP request tool to gather information from the web. Summarize your findings clearly and return them to the orchestrator."]
 			},
 			"control": [
 				{ "classType": "tool", "from": "agent_rocketride_1" }
@@ -73,11 +68,7 @@
 		{
 			"id": "llm_anthropic_1",
 			"provider": "llm_anthropic",
-			"config": {
-				"profile": "claude-sonnet-4-6",
-				"claude-sonnet-4-6": {},
-				"parameters": {}
-			},
+			"config": {},
 			"control": [
 				{ "classType": "llm", "from": "agent_rocketride_2" }
 			],
@@ -86,7 +77,7 @@
 		{
 			"id": "memory_internal_2",
 			"provider": "memory_internal",
-			"config": { "type": "memory_internal" },
+			"config": {},
 			"control": [
 				{ "classType": "memory", "from": "agent_rocketride_2" }
 			],

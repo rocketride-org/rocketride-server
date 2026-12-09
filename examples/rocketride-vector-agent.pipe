@@ -6,7 +6,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       }
     },
@@ -20,8 +19,7 @@
           "The write tools (upsert, delete, soft_delete, restore) are offered only when the store's 'Allow writes through tools' setting is on. If a tool you need is not available, say so plainly and stop; do not invent a workaround.",
           "Answer briefly and quote the exact object ids and paths you saw."
         ],
-        "max_waves": 6,
-        "parameters": {}
+        "max_waves": 6
       },
       "input": [
         {
@@ -34,10 +32,7 @@
       "id": "llm_1",
       "provider": "llm_anthropic",
       "config": {
-        "profile": "claude-haiku-4-5",
-        "claude-haiku-4-5": {
-        },
-        "parameters": {}
+        "model": "claude-haiku-4-5"
       },
       "control": [
         {
@@ -49,9 +44,7 @@
     {
       "id": "memory_1",
       "provider": "memory_internal",
-      "config": {
-        "type": "memory_internal"
-      },
+      "config": {},
       "control": [
         {
           "classType": "memory",
@@ -63,19 +56,8 @@
       "id": "rrvector_1",
       "provider": "rocketride_vector",
       "config": {
-        "profile": "cloud",
-        "cloud": {
-          "collection": "knowledge_base",
-          "expose_tools": true,
-          "allow_write": false
-        },
-        "embedding": {
-          "provider": "embedding_transformer",
-          "embedding_transformer": {
-            "profile": "miniLM"
-          }
-        },
-        "parameters": {}
+        "collection": "knowledge_base",
+        "expose_tools": true
       },
       "control": [
         {

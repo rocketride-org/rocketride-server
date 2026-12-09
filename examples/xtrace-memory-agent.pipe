@@ -7,7 +7,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       },
       "ui": {
@@ -30,8 +29,7 @@
           "After answering, call xtrace.remember with the relevant turns so you (or other agents sharing this memory) can use them later.",
           "Use your internal memory only for short-term working notes within this run."
         ],
-        "max_waves": 15,
-        "parameters": {}
+        "max_waves": 15
       },
       "ui": {
         "position": {
@@ -52,9 +50,7 @@
       "id": "memory_internal_1",
       "provider": "memory_internal",
       "name": "Memory (Internal)",
-      "config": {
-        "type": "memory_internal"
-      },
+      "config": {},
       "ui": {
         "position": {
           "x": 300,
@@ -75,14 +71,9 @@
       "provider": "tool_xtrace_memory",
       "name": "xTrace Memory",
       "config": {
-        "group_ids": "",
         "type": "tool_xtrace_memory",
         "user_id": "demo-user",
-        "agent_id": "assistant",
-        "search_mode": "compose",
-        "parameters": {
-          "google": {}
-        }
+        "agent_id": "assistant"
       },
       "ui": {
         "position": {
@@ -126,13 +117,7 @@
       "provider": "llm_anthropic",
       "name": "Anthropic",
       "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-        },
-        "name": "Anthropic",
-        "parameters": {
-          "google": {}
-        }
+        "name": "Anthropic"
       },
       "ui": {
         "position": {

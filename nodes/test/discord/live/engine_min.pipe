@@ -5,8 +5,6 @@
       "provider": "discord",
       "name": "Discord Bot",
       "config": {
-        "hideForm": true,
-        "mode": "Source",
         "type": "discord",
         "parameters": {
           "botToken": "${ROCKETRIDE_DISCORD_DISCORD_BOT_TOKEN}",
@@ -16,18 +14,13 @@
           "channelIds": [
             "${ROCKETRIDE_DISCORD_SUPPORT_CHANNEL_ID}"
           ],
-          "replyMode": "reply",
           "threadName": "{content}",
-          "threadNameMaxLength": 90,
           "threadAutoArchiveMinutes": 1440,
-          "requireMentionChannelIds": [],
           "allowedMentionRoleIds": [
             "${ROCKETRIDE_DISCORD_TEAM_ROLE_ID}"
           ],
-          "allowedBotIds": [],
           "emitNoReply": true,
-          "emitOutbound": true,
-          "showTyping": true
+          "emitOutbound": true
         }
       },
       "ui": {
@@ -51,8 +44,7 @@
         "instructions": [
           "You are a helpful assistant answering questions in a Discord channel.",
           "Answer briefly, in two or three sentences where you can. Do not invent facts you are unsure of."
-        ],
-        "parameters": {}
+        ]
       },
       "input": [
         {
@@ -77,12 +69,7 @@
       "id": "llm_openai_1",
       "provider": "llm_openai",
       "name": "OpenAI",
-      "config": {
-        "profile": "openai-5-2",
-        "openai-5-2": {
-        },
-        "parameters": {}
-      },
+      "config": {},
       "input": [
         {
           "lane": "questions",

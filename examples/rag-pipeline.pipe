@@ -3,7 +3,7 @@
 		{
 			"id": "webhook_1",
 			"provider": "webhook",
-			"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "webhook" },
+			"config": { "hideForm": true, "mode": "Source", "type": "webhook" },
 			"ui": { "position": { "x": 20, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
@@ -16,22 +16,14 @@
 		{
 			"id": "preprocessor_langchain_1",
 			"provider": "preprocessor_langchain",
-			"config": {
-				"profile": "default",
-				"default": {
-					"mode": "strlen",
-					"splitter": "RecursiveCharacterTextSplitter",
-					"strlen": 512
-				},
-				"parameters": {}
-			},
+			"config": {},
 			"input": [{ "lane": "text", "from": "parse_1" }],
 			"ui": { "position": { "x": 460, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "embedding_transformer_1",
 			"provider": "embedding_transformer",
-			"config": { "profile": "miniLM", "parameters": {} },
+			"config": {},
 			"input": [{ "lane": "documents", "from": "preprocessor_langchain_1" }],
 			"ui": { "position": { "x": 680, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
@@ -47,13 +39,13 @@
 		{
 			"id": "chat_1",
 			"provider": "chat",
-			"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "chat" },
+			"config": { "hideForm": true, "mode": "Source", "type": "chat" },
 			"ui": { "position": { "x": 20, "y": 500 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "embedding_transformer_2",
 			"provider": "embedding_transformer",
-			"config": { "profile": "miniLM", "parameters": {} },
+			"config": {},
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 240, "y": 500 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
@@ -70,8 +62,7 @@
 			"id": "prompt_1",
 			"provider": "prompt",
 			"config": {
-				"instructions": ["Use the provided context to answer the question accurately. If the context does not contain relevant information, say so."],
-				"parameters": {}
+				"instructions": ["Use the provided context to answer the question accurately. If the context does not contain relevant information, say so."]
 			},
 			"input": [
 				{ "lane": "documents", "from": "qdrant_2" },
@@ -83,9 +74,7 @@
 			"id": "llm_openai_1",
 			"provider": "llm_openai",
 			"config": {
-				"profile": "openai-4o",
-				"openai-4o": {},
-				"parameters": {}
+				"model": "gpt-4o"
 			},
 			"input": [{ "lane": "questions", "from": "prompt_1" }],
 			"ui": { "position": { "x": 900, "y": 500 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }

@@ -7,7 +7,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       },
       "ui": {
@@ -31,8 +30,7 @@
           "When you build a frontend for the app: use the ABSOLUTE data API base https://api.butterbase.ai/v1/<app_id>, and the auth base https://api.butterbase.ai/auth/<app_id> for signup/login/me (auth is NOT under /v1). Set is_published=true so anonymous visitors can read public rows, auto-login right after signup (email verification is not required to log in), and confirm the frontend deployment reaches status READY so the domain serves the real app.",
           "Inspect available butterbase tools before acting, prefer dry-run/preview where offered, and confirm destructive changes."
         ],
-        "max_waves": 20,
-        "parameters": {}
+        "max_waves": 20
       },
       "ui": {
         "position": {
@@ -53,9 +51,7 @@
       "id": "memory_internal_1",
       "provider": "memory_internal",
       "name": "Memory (Internal)",
-      "config": {
-        "type": "memory_internal"
-      },
+      "config": {},
       "ui": {
         "position": {
           "x": 300,
@@ -123,12 +119,7 @@
       "id": "llm_anthropic_1",
       "provider": "llm_anthropic",
       "name": "Anthropic",
-      "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-        },
-        "parameters": {}
-      },
+      "config": {},
       "ui": {
         "position": {
           "x": 80,

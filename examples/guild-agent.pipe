@@ -7,7 +7,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "webhook"
       },
       "ui": {
@@ -29,15 +28,11 @@
       "name": "Guild.ai",
       "config": {
         "type": "tool_guild",
-        "baseUrl": "https://app.guild.ai",
         "apiKeyId": "${ROCKETRIDE_GUILD_KEY_ID}",
         "apiKeySecret": "${ROCKETRIDE_GUILD_KEY_SECRET}",
         "owner": "${ROCKETRIDE_GUILD_OWNER}",
         "workspace": "${ROCKETRIDE_GUILD_WORKSPACE}",
-        "agent": "${ROCKETRIDE_GUILD_AGENT}",
-        "resultMode": "wait",
-        "timeout": 300,
-        "parameters": {}
+        "agent": "${ROCKETRIDE_GUILD_AGENT}"
       },
       "input": [
         {

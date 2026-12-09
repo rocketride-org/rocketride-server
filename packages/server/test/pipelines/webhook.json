@@ -14,19 +14,7 @@
       "id": "source_1",
       "provider": "webhook",
       "config": {
-        "key": "webhook://*",
         "mode": "Source",
-        "name": "Web Hook",
-        "include": [
-          {
-            "path": "*"
-          }
-        ],
-        "parameters": {
-          "endpoint": "/pipe/process",
-          "port": 5565
-        },
-        "sync": false,
         "type": "webhook"
       },
       "ui": {}

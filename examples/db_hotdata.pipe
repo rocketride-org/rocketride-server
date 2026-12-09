@@ -7,7 +7,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       },
       "ui": {
@@ -24,21 +23,7 @@
       "provider": "db_hotdata",
       "name": "Hotdata",
       "config": {
-        "profile": "default",
-        "default": {
-          "apikey": "${ROCKETRIDE_DB_HOTDATA_KEY}",
-          "workspace_id": "${ROCKETRIDE_DB_HOTDATA_WORKSPACE_ID}",
-          "api_url": "",
-          "ttl": "24h",
-          "table": "pipeline_data",
-          "db_description": "Scratch database for this run. Load data with load_data before asking questions.",
-          "max_attempts": 3,
-          "max_execute_rows": 25000,
-          "allow_execute": false,
-          "job_timeout_secs": 300,
-          "async_after_ms": 5000
-        },
-        "parameters": {}
+        "db_description": "Scratch database for this run. Load data with load_data before asking questions."
       },
       "input": [
         {
@@ -59,12 +44,7 @@
       "id": "llm_anthropic_1",
       "provider": "llm_anthropic",
       "name": "Anthropic",
-      "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-        },
-        "parameters": {}
-      },
+      "config": {},
       "control": [
         {
           "classType": "llm",

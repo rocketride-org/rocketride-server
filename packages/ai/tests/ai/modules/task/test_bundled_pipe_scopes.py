@@ -23,23 +23,26 @@
 """The pipelines this repository ships read their credential scopes as a run reads them (spec §2 rule 6, §6).
 
 Every bundled pipeline (the examples, the nodes' ``example.pipe`` files, the
-server's test pipelines and the skills' examples) is read with the engine's
-own services, as a start reads it: first converted by the converter the start
-door runs (``convert_pipeline``, which ``_require_converted`` wraps: an old
-profile shape is rewritten, one it cannot map is an error naming the
-component), then each component whose service declares a ``credentials``
-block must convert, resolve against its node's current schema and give its
-scopes from literals, the way a start, a restart and a validation read them. A scope field set from the environment would be refused at every one of
-them ("a scope field must be a literal"), and still is after a conversion.
+apps' pipes, the server's test pipelines, the MCP package's pipeline, and the
+whole-pipeline examples in the docs) is read with the engine's own services,
+as a start reads it. Each carries its format marker, each component's config
+resolves against its node's current schema with no member it does not know,
+and each component whose service declares a
+``credentials`` block must resolve against its node's current schema and give
+its scopes from literals, the way a start, a restart and a validation read
+them. A scope field set from the environment would be refused at every one of
+them ("a scope field must be a literal").
 """
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 import pytest
+from rocketlib import ConfigError, IJson, resolveConfig
 
-from ai.modules.task.task_convert import convert_pipeline
+from ai.common.node_config import node_schema
 from ai.modules.task.task_credentials import read_scopes, service_credential
 
 try:
@@ -53,10 +56,26 @@ REPO_ROOT = Path(__file__).resolve().parents[6]
 #: Where the shipped pipelines live, as globs from the root.
 PIPE_GLOBS = (
     'examples/**/*.pipe',
+    'pipelines/*.pipe',
     'nodes/src/nodes/**/*.pipe',
-    'packages/server/test/pipelines/*.json',
+    'nodes/test/**/*.pipe',
+    'apps/*/*.pipe',
+    'apps/*/src/**/*.pipe',
     'docs/**/*.pipe',
+    'packages/n8n-nodes/examples/*.pipe',
+    'packages/server/test/pipelines/*.json',
+    'packages/client-mcp/src/rocketride_mcp/pipelines/*.json',
 )
+
+#: Where the docs show whole pipelines, in their ```json blocks.
+DOC_GLOBS = (
+    'docs/**/*.md',
+    'nodes/src/nodes/**/README.md',
+    'packages/client-mcp/README.md',
+)
+
+#: A fenced JSON block of a markdown file.
+_JSON_BLOCK = re.compile(r'```json[c5]?\r?\n(.*?)```', re.DOTALL)
 
 
 def _bundled() -> List[str]:
@@ -65,12 +84,35 @@ def _bundled() -> List[str]:
     return sorted(found)
 
 
+def _doc_pipelines() -> List[Tuple[str, Dict[str, Any]]]:
+    """Every whole pipeline a doc shows in a JSON block (one that parses and holds ``components``), named ``file#n``."""
+    found = []
+    for path in sorted({path for pattern in DOC_GLOBS for path in REPO_ROOT.glob(pattern)}):
+        text = path.read_text(encoding='utf-8')
+        for index, block in enumerate(_JSON_BLOCK.findall(text), 1):
+            if '"components"' not in block:
+                continue
+            try:
+                parsed = json5.loads(block) if json5 else json.loads(block)
+            except ValueError:
+                continue
+            pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else None
+            if isinstance(pipeline, dict) and isinstance(pipeline.get('components'), list):
+                found.append((f'{path.relative_to(REPO_ROOT).as_posix()}#{index}', pipeline))
+    return found
+
+
 def _pipeline(relpath: str) -> Dict[str, Any]:
     """A file's pipeline, read as ``client.use(filepath=...)`` reads it (JSON5 when available, ``pipeline`` unwrapped)."""
     with open(REPO_ROOT / relpath, encoding='utf-8') as handle:
         parsed = json5.load(handle) if json5 else json.load(handle)
     pipeline = parsed.get('pipeline', parsed) if isinstance(parsed, dict) else {}
     return pipeline if isinstance(pipeline, dict) else {}
+
+
+def _shipped() -> List[Tuple[str, Dict[str, Any]]]:
+    """Every shipped pipeline, from a file or a doc, with its name."""
+    return [(relpath, _pipeline(relpath)) for relpath in _bundled()] + _doc_pipelines()
 
 
 def _components(relpath: str) -> List[Dict[str, Any]]:
@@ -101,40 +143,28 @@ def _scope_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
     """
     What a start of ``pipeline`` would refuse in its credentialed nodes, each named with ``name``.
 
-    The pipeline goes through the converter the start door runs first, as a
-    start sends it; then each credentialed node's converted config is read
-    for its scopes, as the start reads it. A conversion error of another node
-    (a removed provider, an old key of a source's) is that node's, outside
-    this guard: the start refuses it for that node.
+    Each credentialed node's config is read for its scopes as the file holds
+    it, as the start reads it.
 
     Args:
         name: What the problems are named by (the file).
         pipeline: The pipeline as the file holds it.
 
     Returns:
-        One line per problem: a credentialed node the conversion cannot map,
-        an error naming no node, or a credentialed node whose converted config
-        does not fit its schema or whose scope field is not a literal.
+        One line per problem: a credentialed node whose config does not fit
+        its schema or whose scope field is not a literal.
     """
-    # Step 1: the start door's converter; an unmappable old shape is an error naming its component
-    result = convert_pipeline(pipeline)
-    components = [c for c in result.pipeline.get('components') or [] if isinstance(c, dict)]
+    # Step 1: the credentialed nodes, by id
+    components = [c for c in pipeline.get('components') or [] if isinstance(c, dict)]
     credentialed = {
         str(c.get('id')): c
         for c in components
         if isinstance(c.get('provider'), str) and service_credential(c['provider']) is not None
     }
-    problems = [
-        f'{name} {error.get("id", "")}: conversion: {error["message"]}'
-        for error in result.errors
-        if 'id' not in error or error['id'] in credentialed
-    ]
-    refused = {error.get('id') for error in result.errors}
 
-    # Step 2: each credentialed node's scopes, read from its converted config
+    # Step 2: each credentialed node's scopes, read from its config
+    problems = []
     for node_id, component in credentialed.items():
-        if node_id in refused:
-            continue
         provider = component['provider']
         try:
             read_scopes(service_credential(provider), provider, component.get('config') or {}, node_id)
@@ -144,11 +174,60 @@ def _scope_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
 
 
 def test_every_credentialed_node_of_a_shipped_pipeline_reads_its_scopes_from_literals():
-    """Converted as a start converts it, its config fits its node's schema and each field a scope reads holds a literal."""
+    """Read as a start reads it, its config fits its node's schema and each field a scope reads holds a literal."""
     problems = []
-    for relpath in sorted({relpath for relpath, _ in _credentialed()}):
-        problems.extend(_scope_problems(relpath, _pipeline(relpath)))
+    for name, pipeline in _shipped():
+        problems.extend(_scope_problems(name, pipeline))
     assert problems == []
+
+
+def _config_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
+    """
+    What the current format refuses in a pipeline: no format marker, or a component config its node's schema refuses.
+
+    A config holding a ``${...}`` reference is resolved with each reference taken as the text a run fills in, so
+    only its shape is judged.
+
+    Args:
+        name: What the problems are named by (the file, or the doc and its block).
+        pipeline: The pipeline as it is written.
+
+    Returns:
+        One line per problem.
+    """
+    problems = []
+    marker = pipeline.get('schema')
+    if type(marker) is not int or marker != 2:
+        problems.append(f'{name}: no format marker ("schema": 2)')
+    for component in pipeline.get('components') or []:
+        if not isinstance(component, dict) or not isinstance(component.get('provider'), str):
+            continue
+        schema = node_schema(component['provider'])
+        if schema is None:
+            continue
+        config = component.get('config') or {}
+        try:
+            resolveConfig(schema, IJson.toDict(config))
+        except (ConfigError, ValueError) as error:
+            if '${' not in json.dumps(config):
+                problems.append(f'{name} {component.get("id")}: {error}')
+    return problems
+
+
+def test_every_shipped_pipeline_is_in_the_current_format():
+    """Each carries its format marker and each node's config resolves against its node's schema, as written."""
+    problems = []
+    for name, pipeline in _shipped():
+        problems.extend(_config_problems(name, pipeline))
+    assert problems == []
+
+
+def test_the_shipped_set_is_the_one_the_stamp_covers():
+    """Every place a pipeline ships is scanned: the files, and the docs' whole-pipeline examples."""
+    files = _bundled()
+    assert any(path.startswith('apps/') for path in files)
+    assert any(path.startswith('packages/client-mcp/') for path in files)
+    assert len(_doc_pipelines()) >= 10
 
 
 def _qdrant_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -182,39 +261,17 @@ def _postgres_pipeline(config: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-@pytest.mark.parametrize(
-    'config',
-    [
-        # The current shape
-        {'database': '${ROCKETRIDE_DATABASE}'},
-        # An old profile shape, which the conversion rewrites and keeps the database of
-        {
-            'profile': 'default',
-            'default': {'database': '${ROCKETRIDE_DATABASE}', 'host': 'db.example.com', 'password': 'old-password'},
-        },
-    ],
-    ids=['current', 'old-profile'],
-)
-def test_a_scope_field_set_from_the_environment_is_still_refused_after_the_conversion(config):
-    """The conversion never makes a scope field from the environment pass: the guard still names it."""
-    problems = _scope_problems('guard', _postgres_pipeline(config))
+def test_a_scope_field_set_from_the_environment_is_refused():
+    """A scope field from the environment never passes: the guard names the node and the field."""
+    problems = _scope_problems('guard', _postgres_pipeline({'database': '${ROCKETRIDE_DATABASE}'}))
 
-    # The scope read refuses it, not the conversion: the converted config kept the placeholder
     assert len(problems) == 1 and problems[0].startswith('guard db_1: ')
-    assert 'conversion:' not in problems[0] and 'database' in problems[0]
+    assert 'database' in problems[0]
 
 
-@pytest.mark.parametrize(
-    'config',
-    [
-        {'collection': '${ROCKETRIDE_COLLECTION}'},
-        {'profile': 'cloud', 'cloud': {'collection': '${ROCKETRIDE_COLLECTION}', 'apikey': 'old-key'}},
-    ],
-    ids=['current', 'old-profile'],
-)
-def test_a_per_call_collection_set_from_the_environment_passes_the_guard(config):
-    """Qdrant's collection is a per-call scope (R121 A1): its value takes no part in the grant, so it may come from anywhere (R344)."""
-    assert _scope_problems('guard', _qdrant_pipeline(config)) == []
+def test_a_per_call_collection_set_from_the_environment_passes_the_guard():
+    """Qdrant's collection is a per-call scope: its value takes no part in the grant, so it may come from anywhere."""
+    assert _scope_problems('guard', _qdrant_pipeline({'collection': '${ROCKETRIDE_COLLECTION}'})) == []
 
 
 @pytest.mark.parametrize('relpath', [path for path in _bundled() if path.endswith('.pipe')])

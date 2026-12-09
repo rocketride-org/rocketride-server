@@ -8,7 +8,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "dropper"
       },
       "ui": {
@@ -23,11 +22,7 @@
     {
       "id": "landing_ai_parse_1",
       "provider": "landing_ai_parse",
-      "config": {
-        "default": {
-          "model": "dpt-2-latest"
-        }
-      },
+      "config": {},
       "ui": {
         "position": {
           "x": 280,

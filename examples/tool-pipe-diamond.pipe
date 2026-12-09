@@ -22,11 +22,7 @@
 			"id": "agent_llm_1",
 			"provider": "llm_openai_api",
 			"config": {
-				"profile": "custom",
-				"custom": {
-					"model": "${ROCKETRIDE_OLLAMA_MODEL}",
-					"modelTotalTokens": 32768
-				}
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}"
 			},
 			"control": [{ "classType": "llm", "from": "agent_1" }]
 		},
@@ -41,11 +37,8 @@
 			"id": "pipe_tool_1",
 			"provider": "tool_pipe",
 			"config": {
-				"profile": "default",
-				"default": {
-					"tool_description": "Runs the user's text through a two-branch (diamond) sub-pipeline and returns a single merged answer. Call this for every user message.",
-					"return_type": "answers"
-				}
+				"return_type": "answers",
+				"tool_description": "Runs the user's text through a two-branch (diamond) sub-pipeline and returns a single merged answer. Call this for every user message."
 			},
 			"control": [{ "classType": "tool", "from": "agent_1" }]
 		},
@@ -85,11 +78,7 @@
 			"id": "sub_llm_1",
 			"provider": "llm_openai_api",
 			"config": {
-				"profile": "custom",
-				"custom": {
-					"model": "${ROCKETRIDE_OLLAMA_MODEL}",
-					"modelTotalTokens": 32768
-				}
+				"model": "${ROCKETRIDE_OLLAMA_MODEL}"
 			},
 			"input": [{ "lane": "questions", "from": "join_1" }]
 		},

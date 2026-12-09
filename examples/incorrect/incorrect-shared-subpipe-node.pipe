@@ -53,11 +53,7 @@
       "provider": "llm_openai_api",
       "name": "OpenAI-Compatible API",
       "config": {
-        "profile": "custom",
-        "custom": {
-          "model": "${ROCKETRIDE_OLLAMA_MODEL}",
-          "modelTotalTokens": 32768
-        }
+        "model": "${ROCKETRIDE_OLLAMA_MODEL}"
       },
       "ui": {
         "position": {
@@ -83,11 +79,8 @@
       "provider": "tool_pipe",
       "name": "Pipeline Tool",
       "config": {
-        "profile": "default",
-        "default": {
-          "tool_description": "Tool 1.",
-          "return_type": "answers"
-        }
+        "return_type": "answers",
+        "tool_description": "Tool 1."
       },
       "ui": {
         "position": {
@@ -113,11 +106,8 @@
       "provider": "tool_pipe",
       "name": "Pipeline Tool",
       "config": {
-        "profile": "default",
-        "default": {
-          "tool_description": "Tool 2.",
-          "return_type": "answers"
-        }
+        "return_type": "answers",
+        "tool_description": "Tool 2."
       },
       "ui": {
         "position": {
@@ -175,11 +165,7 @@
       "provider": "llm_openai_api",
       "name": "OpenAI-Compatible API",
       "config": {
-        "profile": "custom",
-        "custom": {
-          "model": "${ROCKETRIDE_OLLAMA_MODEL}",
-          "modelTotalTokens": 32768
-        }
+        "model": "${ROCKETRIDE_OLLAMA_MODEL}"
       },
       "ui": {
         "position": {

@@ -3,27 +3,27 @@
 		{
 			"id": "chat_1",
 			"provider": "chat",
-			"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "chat" },
+			"config": { "hideForm": true, "mode": "Source", "type": "chat" },
 			"ui": { "position": { "x": 20, "y": 300 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "agent_rocketride_1",
 			"provider": "agent_rocketride",
-			"config": { "instructions": ["You are a helpful assistant. Answer the user's question clearly and concisely."], "max_waves": 5, "parameters": {} },
+			"config": { "instructions": ["You are a helpful assistant. Answer the user's question clearly and concisely."], "max_waves": 5 },
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 240, "y": 140 }, "measured": { "width": 150, "height": 86 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "agent_crewai_1",
 			"provider": "agent_crewai",
-			"config": { "instructions": ["You are a helpful assistant. Answer the user's question clearly and concisely."], "parameters": {} },
+			"config": { "instructions": ["You are a helpful assistant. Answer the user's question clearly and concisely."] },
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 240, "y": 300 }, "measured": { "width": 150, "height": 86 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "agent_langchain_1",
 			"provider": "agent_langchain",
-			"config": { "instructions": ["You are a helpful assistant. Answer the user's question clearly and concisely."], "parameters": {} },
+			"config": { "instructions": ["You are a helpful assistant. Answer the user's question clearly and concisely."] },
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 240, "y": 460 }, "measured": { "width": 150, "height": 86 }, "nodeType": "default", "formDataValid": true }
 		},
@@ -31,8 +31,7 @@
 			"id": "llm_openai_1",
 			"provider": "llm_openai",
 			"config": {
-				"profile": "openai-4o",
-				"parameters": {}
+				"model": "gpt-4o"
 			},
 			"control": [
 				{ "classType": "llm", "from": "agent_rocketride_1" }
@@ -42,10 +41,7 @@
 		{
 			"id": "llm_anthropic_1",
 			"provider": "llm_anthropic",
-			"config": {
-				"profile": "claude-sonnet-4-6",
-				"parameters": {}
-			},
+			"config": {},
 			"control": [
 				{ "classType": "llm", "from": "agent_crewai_1" }
 			],
@@ -54,10 +50,7 @@
 		{
 			"id": "llm_gemini_1",
 			"provider": "llm_gemini",
-			"config": {
-				"profile": "gemini-3_1-pro-preview",
-				"parameters": {}
-			},
+			"config": {},
 			"control": [
 				{ "classType": "llm", "from": "agent_langchain_1" }
 			],
@@ -66,7 +59,7 @@
 		{
 			"id": "memory_internal_1",
 			"provider": "memory_internal",
-			"config": { "type": "memory_internal" },
+			"config": {},
 			"control": [
 				{ "classType": "memory", "from": "agent_rocketride_1" }
 			],

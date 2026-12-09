@@ -7,7 +7,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       },
       "ui": {
@@ -24,19 +23,13 @@
       "provider": "db_arango",
       "name": "ArangoDB",
       "config": {
-        "profile": "default",
-        "default": {
-          "endpoint": "${ROCKETRIDE_ARANGO_ENDPOINT}",
-          "auth_method": "userpass",
+        "database": "${ROCKETRIDE_ARANGO_DB}",
+        "endpoint": "${ROCKETRIDE_ARANGO_ENDPOINT}",
+        "userpass": {
           "user": "${ROCKETRIDE_ARANGO_USER}",
-          "password": "${ROCKETRIDE_ARANGO_PASSWORD}",
-          "database": "${ROCKETRIDE_ARANGO_DB}",
-          "db_description": "Application database with users, orders and a social graph (people connected by a 'knows' edge collection).",
-          "max_attempts": 5,
-          "max_execute_rows": 25000,
-          "allow_execute": false
+          "password": "${ROCKETRIDE_ARANGO_PASSWORD}"
         },
-        "parameters": {}
+        "db_description": "Application database with users, orders and a social graph (people connected by a 'knows' edge collection)."
       },
       "input": [
         {
@@ -57,12 +50,7 @@
       "id": "llm_anthropic_1",
       "provider": "llm_anthropic",
       "name": "Anthropic",
-      "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-        },
-        "parameters": {}
-      },
+      "config": {},
       "control": [
         {
           "classType": "llm",

@@ -6,7 +6,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       },
       "ui": {
@@ -29,8 +28,7 @@
         "agent_description": "General-purpose assistant that can call tools to answer questions.",
         "instructions": [
           "You are a helpful assistant. Use the available tools when they help, then give a clear final answer."
-        ],
-        "parameters": {}
+        ]
       },
       "input": [
         {
@@ -54,12 +52,7 @@
     {
       "id": "llm_anthropic_1",
       "provider": "llm_anthropic",
-      "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-        },
-        "parameters": {}
-      },
+      "config": {},
       "control": [
         {
           "classType": "llm",

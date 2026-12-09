@@ -6,7 +6,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "webhook"
       },
       "ui": {
@@ -48,15 +47,7 @@
     {
       "id": "preprocessor_langchain_1",
       "provider": "preprocessor_langchain",
-      "config": {
-        "profile": "default",
-        "default": {
-          "mode": "strlen",
-          "splitter": "RecursiveCharacterTextSplitter",
-          "strlen": 512
-        },
-        "parameters": {}
-      },
+      "config": {},
       "input": [
         {
           "lane": "text",
@@ -79,10 +70,7 @@
     {
       "id": "embedding_transformer_1",
       "provider": "embedding_transformer",
-      "config": {
-        "profile": "miniLM",
-        "parameters": {}
-      },
+      "config": {},
       "input": [
         {
           "lane": "documents",
@@ -133,7 +121,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       },
       "ui": {
@@ -152,10 +139,7 @@
     {
       "id": "embedding_transformer_2",
       "provider": "embedding_transformer",
-      "config": {
-        "profile": "miniLM",
-        "parameters": {}
-      },
+      "config": {},
       "input": [
         {
           "lane": "questions",
@@ -206,8 +190,7 @@
       "config": {
         "instructions": [
           "Use the provided context to answer the question accurately. If the context does not contain relevant information, say so."
-        ],
-        "parameters": {}
+        ]
       },
       "input": [
         {
@@ -236,10 +219,7 @@
       "id": "llm_openai_1",
       "provider": "llm_openai",
       "config": {
-        "profile": "openai-4o",
-        "openai-4o": {
-        },
-        "parameters": {}
+        "model": "gpt-4o"
       },
       "input": [
         {

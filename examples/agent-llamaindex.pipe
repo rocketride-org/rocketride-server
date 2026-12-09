@@ -3,7 +3,7 @@
 		{
 			"id": "chat_1",
 			"provider": "chat",
-			"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "chat" },
+			"config": { "hideForm": true, "mode": "Source", "type": "chat" },
 			"ui": { "position": { "x": 20, "y": 200 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
@@ -11,8 +11,7 @@
 			"provider": "agent_llamaindex",
 			"config": {
 				"agent_description": "General-purpose assistant that can call tools to answer questions.",
-				"instructions": ["You are a helpful assistant. Use the available tools when they help, then give a clear final answer."],
-				"parameters": {}
+				"instructions": ["You are a helpful assistant. Use the available tools when they help, then give a clear final answer."]
 			},
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 240, "y": 200 }, "measured": { "width": 150, "height": 86 }, "nodeType": "default", "formDataValid": true }
@@ -20,11 +19,7 @@
 		{
 			"id": "llm_anthropic_1",
 			"provider": "llm_anthropic",
-			"config": {
-				"profile": "claude-sonnet-4-6",
-				"claude-sonnet-4-6": {},
-				"parameters": {}
-			},
+			"config": {},
 			"control": [{ "classType": "llm", "from": "agent_llamaindex_1" }],
 			"ui": { "position": { "x": 130, "y": 360 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},

@@ -6,19 +6,7 @@
       "id": "webhook_1",
       "provider": "webhook",
       "config": {
-        "key": "webhook://*",
         "mode": "Source",
-        "name": "Web Hook",
-        "include": [
-          {
-            "path": "*"
-          }
-        ],
-        "parameters": {
-          "endpoint": "/pipe/process",
-          "port": 5565
-        },
-        "sync": false,
         "type": "webhook"
       },
       "ui": {
@@ -94,10 +82,7 @@
       "id": "openai_1",
       "provider": "llm_openai",
       "config": {
-        "profile": "openai-5",
-        "openai-5": {
-          "apikey": ""
-        }
+        "model": "gpt-5"
       },
       "ui": {
         "position": {
@@ -179,12 +164,7 @@
       "id": "preprocessor_2",
       "provider": "preprocessor_langchain",
       "config": {
-        "profile": "default",
-        "default": {
-          "mode": "strlen",
-          "splitter": "RecursiveCharacterTextSplitter",
-          "strlen": 1024
-        }
+        "strlen": 1024
       },
       "ui": {
         "position": {

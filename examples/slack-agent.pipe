@@ -7,7 +7,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       },
       "ui": {
@@ -30,8 +29,7 @@
           "When asked to announce or post something, post it with slack.message_post and report back the channel and message ts.",
           "If a call fails with channel_not_found for a channel name, resolve the channel ID with slack.channels_list and retry."
         ],
-        "max_waves": 15,
-        "parameters": {}
+        "max_waves": 15
       },
       "ui": {
         "position": {
@@ -52,9 +50,7 @@
       "id": "memory_internal_1",
       "provider": "memory_internal",
       "name": "Memory (Internal)",
-      "config": {
-        "type": "memory_internal"
-      },
+      "config": {},
       "ui": {
         "position": {
           "x": 300,
@@ -118,12 +114,7 @@
       "id": "llm_anthropic_1",
       "provider": "llm_anthropic",
       "name": "Anthropic",
-      "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-        },
-        "parameters": {}
-      },
+      "config": {},
       "ui": {
         "position": {
           "x": 100,

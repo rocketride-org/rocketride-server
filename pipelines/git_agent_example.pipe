@@ -9,7 +9,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       },
       "ui": {
@@ -39,9 +38,7 @@
           "- If you write or modify files, always stage and commit the changes. A commit that exists only locally is not done — push it.",
           "- When pushing, report the branch name and commit SHA only after git.push returns status='pushed'.",
           "- If the user's request is ambiguous, make a reasonable assumption and state it before proceeding."
-        ],
-        "max_waves": 30,
-        "parameters": {}
+        ]
       },
       "ui": {
         "position": {
@@ -67,13 +64,11 @@
       "provider": "llm_gemini",
       "name": "Gemini LLm",
       "config": {
-        "profile": "custom",
         "custom": {
-          "model": "gemini-3.1-flash-lite-preview",
           "modelTotalTokens": 1000000,
-          "outputTokens": 8192
+          "customModel": "gemini-3.1-flash-lite-preview"
         },
-        "parameters": {}
+        "model": "custom"
       },
       "ui": {
         "position": {
@@ -102,11 +97,7 @@
         "type": "tool_git",
         "repoPath": "${ROCKETRIDE_GIT_REPO_PATH}",
         "authType": "token",
-        "username": "git",
-        "token": "${ROCKETRIDE_GITHUB_TOKEN}",
-        "sshKey": "",
-        "sshPassphrase": "",
-        "safeMode": true
+        "token": {"token": "${ROCKETRIDE_GITHUB_TOKEN}", "username": "git"}
       },
       "ui": {
         "position": {

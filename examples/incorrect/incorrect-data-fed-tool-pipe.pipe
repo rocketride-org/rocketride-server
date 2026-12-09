@@ -25,7 +25,6 @@
       "provider": "agent_crewai",
       "name": "CrewAI",
       "config": {
-        "advanced_mode": false,
         "agent_description": "",
         "instructions": [
           "Call the run_pipe tool once, then return its result."
@@ -55,11 +54,7 @@
       "provider": "llm_openai_api",
       "name": "OpenAI-Compatible API",
       "config": {
-        "profile": "custom",
-        "custom": {
-          "model": "${ROCKETRIDE_OLLAMA_MODEL}",
-          "modelTotalTokens": 32768
-        }
+        "model": "${ROCKETRIDE_OLLAMA_MODEL}"
       },
       "ui": {
         "position": {
@@ -85,11 +80,8 @@
       "provider": "tool_pipe",
       "name": "Pipeline Tool",
       "config": {
-        "profile": "default",
-        "default": {
-          "tool_description": "Runs a sub-pipeline.",
-          "return_type": "answers"
-        }
+        "return_type": "answers",
+        "tool_description": "Runs a sub-pipeline."
       },
       "ui": {
         "position": {
@@ -149,11 +141,7 @@
       "provider": "llm_openai_api",
       "name": "OpenAI-Compatible API",
       "config": {
-        "profile": "custom",
-        "custom": {
-          "model": "${ROCKETRIDE_OLLAMA_MODEL}",
-          "modelTotalTokens": 32768
-        }
+        "model": "${ROCKETRIDE_OLLAMA_MODEL}"
       },
       "ui": {
         "position": {

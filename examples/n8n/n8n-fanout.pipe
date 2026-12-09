@@ -3,16 +3,16 @@
 		{
 			"id": "chat_1",
 			"provider": "chat",
-			"config": { "hideForm": true, "mode": "Source", "parameters": {}, "type": "chat" },
+			"config": { "hideForm": true, "mode": "Source", "type": "chat" },
 			"ui": { "position": { "x": 20, "y": 320 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},
 		{
 			"id": "n8n_sync",
 			"provider": "tool_n8n",
 			"config": {
-				"profile": "default",
-				"default": { "baseUrl": "${ROCKETRIDE_N8N_URL}", "apiKey": "${ROCKETRIDE_N8N_KEY}", "workflow": "rr-echo", "mode": "sync" },
-				"parameters": {}
+				"apiKey": "${ROCKETRIDE_N8N_KEY}",
+				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"workflow": "rr-echo"
 			},
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 260, "y": 120 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
@@ -21,9 +21,10 @@
 			"id": "n8n_async",
 			"provider": "tool_n8n",
 			"config": {
-				"profile": "default",
-				"default": { "baseUrl": "${ROCKETRIDE_N8N_URL}", "apiKey": "${ROCKETRIDE_N8N_KEY}", "workflow": "rr-slow", "mode": "async" },
-				"parameters": {}
+				"mode": "async",
+				"apiKey": "${ROCKETRIDE_N8N_KEY}",
+				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"workflow": "rr-slow"
 			},
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 260, "y": 320 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
@@ -32,9 +33,9 @@
 			"id": "n8n_seq1",
 			"provider": "tool_n8n",
 			"config": {
-				"profile": "default",
-				"default": { "baseUrl": "${ROCKETRIDE_N8N_URL}", "apiKey": "${ROCKETRIDE_N8N_KEY}", "workflow": "rr-echo", "mode": "sync" },
-				"parameters": {}
+				"apiKey": "${ROCKETRIDE_N8N_KEY}",
+				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"workflow": "rr-echo"
 			},
 			"input": [{ "lane": "questions", "from": "chat_1" }],
 			"ui": { "position": { "x": 260, "y": 520 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
@@ -43,9 +44,9 @@
 			"id": "n8n_seq2",
 			"provider": "tool_n8n",
 			"config": {
-				"profile": "default",
-				"default": { "baseUrl": "${ROCKETRIDE_N8N_URL}", "apiKey": "${ROCKETRIDE_N8N_KEY}", "workflow": "rr-upper", "mode": "sync" },
-				"parameters": {}
+				"apiKey": "${ROCKETRIDE_N8N_KEY}",
+				"baseUrl": "${ROCKETRIDE_N8N_URL}",
+				"workflow": "rr-upper"
 			},
 			"input": [{ "lane": "text", "from": "n8n_seq1" }],
 			"ui": { "position": { "x": 480, "y": 520 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }

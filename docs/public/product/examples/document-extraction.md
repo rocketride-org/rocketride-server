@@ -26,7 +26,7 @@ Save this as `extract.pipe`:
       "provider": "filesys",
       "config": {
         "include": [
-          { "path": "/data/invoices" }
+          "/data/invoices"
         ]
       }
     },
@@ -42,7 +42,6 @@ Save this as `extract.pipe`:
       "id": "extract_1",
       "provider": "extract_data",
       "config": {
-        "profile": "default",
         "fields": [
           { "column": "invoice_number", "type": "text", "defval": "" },
           { "column": "total_amount",   "type": "text", "defval": "" },
@@ -58,7 +57,7 @@ Save this as `extract.pipe`:
       "id": "llm_1",
       "provider": "llm_openai",
       "config": {
-        "profile": "openai-4o-mini"
+        "model": "gpt-4o-mini"
       },
       "control": [
         { "classType": "llm", "from": "extract_1" }

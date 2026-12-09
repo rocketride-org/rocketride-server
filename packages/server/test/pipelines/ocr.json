@@ -7,34 +7,10 @@
       "provider": "filesys",
       "config": {
         "actions": {},
-        "estimation": {
-          "accessCost": 0,
-          "accessDelay": 0,
-          "accessRate": 0,
-          "storeCost": 0
-        },
         "include": [
-          {
-            "classify": true,
-            "index": true,
-            "ocr": false,
-            "path": "C:\\test_images",
-            "permissions": true,
-            "signing": true,
-            "vectorize": false
-          }
+          "C:\\test_images"
         ],
-        "key": "filesys://*",
         "mode": "Source",
-        "name": "File System",
-        "parameters": {
-          "auth": "secure",
-          "secureParameters": {
-            "readonly": [],
-            "secure": []
-          }
-        },
-        "sync": false,
         "type": "filesys"
       },
       "ui": {}
@@ -67,9 +43,7 @@
       "id": "preprocessor_1",
       "provider": "preprocessor_langchain",
       "ui": {},
-      "config": {
-        "profile": "default"
-      },
+      "config": {},
       "input": [
         {
           "lane": "text",

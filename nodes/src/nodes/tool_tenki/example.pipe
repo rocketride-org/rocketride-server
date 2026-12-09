@@ -7,7 +7,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       },
       "ui": {
@@ -33,9 +32,7 @@
           "Use the Luxor sandbox tools to do the work: write files, run them, and read the real output.",
           "Never guess what a script would print. Run it and report the output you got back.",
           "When steps are independent, issue their tool calls together so they run in parallel."
-        ],
-        "max_waves": 10,
-        "parameters": {}
+        ]
       },
       "input": [
         {
@@ -60,12 +57,7 @@
       "id": "llm_anthropic_1",
       "provider": "llm_anthropic",
       "name": "Anthropic",
-      "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-        },
-        "parameters": {}
-      },
+      "config": {},
       "control": [
         {
           "classType": "llm",
@@ -89,9 +81,7 @@
       "id": "memory_internal_1",
       "provider": "memory_internal",
       "name": "Memory (Internal)",
-      "config": {
-        "type": "memory_internal"
-      },
+      "config": {},
       "control": [
         {
           "classType": "memory",

@@ -7,34 +7,10 @@
       "provider": "filesys",
       "config": {
         "actions": {},
-        "estimation": {
-          "accessCost": 0,
-          "accessDelay": 0,
-          "accessRate": 0,
-          "storeCost": 0
-        },
         "include": [
-          {
-            "classify": true,
-            "index": true,
-            "ocr": true,
-            "path": "%testdata%/source/*",
-            "permissions": true,
-            "signing": true,
-            "vectorize": false
-          }
+          "%testdata%/source/*"
         ],
-        "key": "filesys://*",
         "mode": "Source",
-        "name": "File System",
-        "parameters": {
-          "auth": "secure",
-          "secureParameters": {
-            "readonly": [],
-            "secure": []
-          }
-        },
-        "sync": false,
         "type": "filesys"
       },
       "ui": {}
@@ -55,9 +31,7 @@
       "id": "preprocessor_1",
       "provider": "preprocessor_langchain",
       "ui": {},
-      "config": {
-        "profile": "default"
-      },
+      "config": {},
       "input": [
         {
           "lane": "text",
@@ -137,9 +111,12 @@
       "provider": "response",
       "ui": {},
       "config": {
-        "keys": {
-          "documents": "procdocs"
-        }
+        "lanes": [
+          {
+            "laneId": "documents",
+            "laneName": "procdocs"
+          }
+        ]
       },
       "input": [
         {
@@ -153,10 +130,16 @@
       "provider": "response",
       "ui": {},
       "config": {
-        "keys": {
-          "documents": "defdocs",
-          "answers": "defanswers"
-        }
+        "lanes": [
+          {
+            "laneId": "documents",
+            "laneName": "defdocs"
+          },
+          {
+            "laneId": "answers",
+            "laneName": "defanswers"
+          }
+        ]
       },
       "input": [
         {

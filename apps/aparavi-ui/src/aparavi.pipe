@@ -7,7 +7,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       },
       "ui": {
@@ -24,22 +23,18 @@
       "provider": "agent_crewai",
       "name": "Aparavi Agent",
       "config": {
-        "default": {
-          "advanced_mode": false,
-          "role": "Aparavi Data Analyst",
-          "goal": "Answer questions about data stored in the Aparavi platform by querying it via the Aparavi AQL tool.",
-          "backstory": "You are a data analyst with deep expertise in the Aparavi data governance platform. You help users explore their file metadata — sizes, types, dates, classifications, paths, and more — by translating natural-language questions into queries against the Aparavi STORE table.",
-          "task_description": "",
-          "expected_output": "A clear, concise answer to the user's question, including relevant data rows or summaries from the query results. Format tables as markdown when appropriate.",
-          "instructions": [
-            "Always use the get_data tool for data retrieval — it handles AQL generation internally.",
-            "Only use get_aql if the user explicitly asks to see the query without executing it.",
-            "Only use get_schema as a fallback if get_data returns unexpected results.",
-            "When presenting results, summarize key findings and format data as markdown tables.",
-            "If no results are returned, suggest how the user might refine their question.",
-            "When using the chart tool, include its output verbatim in your answer."
-          ]
-        }
+        "backstory": "You are a data analyst with deep expertise in the Aparavi data governance platform. You help users explore their file metadata — sizes, types, dates, classifications, paths, and more — by translating natural-language questions into queries against the Aparavi STORE table.",
+        "expected_output": "A clear, concise answer to the user's question, including relevant data rows or summaries from the query results. Format tables as markdown when appropriate.",
+        "goal": "Answer questions about data stored in the Aparavi platform by querying it via the Aparavi AQL tool.",
+        "instructions": [
+          "Always use the get_data tool for data retrieval — it handles AQL generation internally.",
+          "Only use get_aql if the user explicitly asks to see the query without executing it.",
+          "Only use get_schema as a fallback if get_data returns unexpected results.",
+          "When presenting results, summarize key findings and format data as markdown tables.",
+          "If no results are returned, suggest how the user might refine their question.",
+          "When using the chart tool, include its output verbatim in your answer."
+        ],
+        "role": "Aparavi Data Analyst"
       },
       "ui": {
         "position": {
@@ -61,12 +56,7 @@
       "provider": "llm_openai",
       "name": "LLM",
       "config": {
-        "profile": "openai-4o",
-        "openai-4o": {
-        },
-        "parameters": {
-          "google": {}
-        }
+        "model": "gpt-4o"
       },
       "ui": {
         "position": {
@@ -96,13 +86,10 @@
       "provider": "aparavi_aql",
       "name": "Aparavi AQL",
       "config": {
-        "profile": "default",
-        "default": {
-          "url": "${ROCKETRIDE_APARAVI_URL}",
-          "user": "${ROCKETRIDE_APARAVI_USER}",
-          "password": "${ROCKETRIDE_APARAVI_PASSWORD}",
-          "db_description": "Enterprise file metadata — documents, emails, images, and other files from connected data sources."
-        }
+        "url": "${ROCKETRIDE_APARAVI_URL}",
+        "user": "${ROCKETRIDE_APARAVI_USER}",
+        "password": "${ROCKETRIDE_APARAVI_PASSWORD}",
+        "db_description": "Enterprise file metadata — documents, emails, images, and other files from connected data sources."
       },
       "ui": {
         "position": {

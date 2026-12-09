@@ -7,11 +7,6 @@
       "provider": "webhook",
       "config": {
         "mode": "Source",
-        "parameters": {
-          "endpoint": "/webHook",
-          "host": "0.0.0.0",
-          "port": 5567
-        },
         "type": "webhook"
       },
       "input": []
@@ -31,12 +26,7 @@
       "id": "preprocessor_1",
       "provider": "preprocessor_langchain",
       "config": {
-        "profile": "default",
-        "default": {
-          "mode": "strlen",
-          "splitter": "RecursiveCharacterTextSplitter",
-          "strlen": 1024
-        }
+        "strlen": 1024
       },
       "input": [
         {
@@ -80,11 +70,6 @@
       "provider": "chat",
       "config": {
         "mode": "Source",
-        "parameters": {
-          "endpoint": "/",
-          "host": "0.0.0.0",
-          "port": 5566
-        },
         "type": "chat"
       },
       "input": []
@@ -121,10 +106,7 @@
       "id": "openai_1",
       "provider": "llm_openai",
       "config": {
-        "profile": "openai-5",
-        "openai-5": {
-          "apikey": ""
-        }
+        "model": "gpt-5"
       },
       "input": [
         {

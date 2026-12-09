@@ -7,7 +7,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       },
       "ui": {
@@ -31,8 +30,7 @@
         "agent_description": "Researches a question across the web and reports back with sources.",
         "instructions": [
           "Plan before acting. Cite the sources you used."
-        ],
-        "parameters": {}
+        ]
       },
       "input": [
         {
@@ -57,12 +55,7 @@
       "id": "llm_anthropic_1",
       "provider": "llm_anthropic",
       "name": "Anthropic",
-      "config": {
-        "profile": "claude-sonnet-4-6",
-        "claude-sonnet-4-6": {
-        },
-        "parameters": {}
-      },
+      "config": {},
       "control": [
         {
           "classType": "llm",
