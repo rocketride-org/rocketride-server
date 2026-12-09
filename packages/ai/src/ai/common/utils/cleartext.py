@@ -34,6 +34,11 @@ words before it sends anything.
 ``https://`` and ``wss://`` are always allowed here (their certificate checks are the client's business), and so is
 any address when the node has no credential to send. A scheme that is neither plain nor TLS HTTP is not judged here.
 
+:func:`key_in_clear` is the one place the decision is made: every node, and :func:`refuse_key_in_clear`, asks it,
+so a change to which addresses may take a credential over plain http is made there alone.
+:func:`is_credential_header` says which of a request's configured headers carry a credential, for a node that
+sends headers a person configures.
+
 No engine imports: safe to load standalone in node unit tests.
 """
 
@@ -44,6 +49,12 @@ from urllib.parse import urlsplit
 
 #: The schemes that carry a request unencrypted
 CLEAR_SCHEMES = frozenset({'http', 'ws'})
+
+#: Header names that carry a credential whatever their value says
+CREDENTIAL_HEADERS = frozenset({'authorization', 'proxy-authorization', 'cookie'})
+
+#: A header whose name holds one of these, in any case, carries a credential (X-API-Key, X-Auth-Token, ...)
+CREDENTIAL_HEADER_WORDS = ('key', 'token', 'secret', 'auth', 'password')
 
 
 class CleartextCredentialError(ValueError):
@@ -98,6 +109,22 @@ def key_in_clear(url: str) -> bool:
     if parts.scheme.lower() not in CLEAR_SCHEMES:
         return False
     return not is_loopback_host(host)
+
+
+def is_credential_header(name: str) -> bool:
+    """
+    Whether a request header, by its name, carries a credential.
+
+    Args:
+        name: The header's name, in any case.
+
+    Returns:
+        True for ``Authorization``, ``Proxy-Authorization`` and ``Cookie``, and for any name holding ``key``,
+        ``token``, ``secret``, ``auth`` or ``password`` (``X-API-Key``, ``X-Auth-Token``); False for every other
+        name (``X-Tenant``, ``Accept``). The value is never read.
+    """
+    lowered = str(name or '').strip().lower()
+    return lowered in CREDENTIAL_HEADERS or any(word in lowered for word in CREDENTIAL_HEADER_WORDS)
 
 
 def refuse_key_in_clear(url: str, *, sender: str, secret: str = 'its key', field: str = 'URL') -> None:

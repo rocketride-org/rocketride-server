@@ -119,9 +119,21 @@ def _headers(cfg, bearer: str) -> Optional[Dict[str, str]]:
     return headers
 
 
-def _carries_authorization(headers: Optional[Dict[str, str]]) -> bool:
-    """Whether a request's headers carry an Authorization value: the bearer token, or a configured header."""
-    return any(str(name).lower() == 'authorization' and str(value).strip() for name, value in (headers or {}).items())
+def _credential_header(headers: Optional[Dict[str, str]]) -> Optional[str]:
+    """
+    The name of the first header that carries a credential and has a value, or None.
+
+    A header carries one by its name (``ai.common.utils.is_credential_header``): Authorization (the bearer token
+    goes there), Proxy-Authorization, Cookie, and any name holding key, token, secret, auth or password. Its value
+    is never read beyond whether it is empty.
+    """
+    # deferred: an engine-path import (a test may stand in for ai while the node loads)
+    from ai.common.utils import is_credential_header
+
+    for name, value in (headers or {}).items():
+        if str(value).strip() and is_credential_header(name):
+            return str(name)
+    return None
 
 
 def _said_whole(error: Exception) -> bool:
@@ -274,11 +286,13 @@ class IGlobal(IGlobalBase):
                     bearer = connection.bearer
                     self.connection = connection
                 headers = _headers(cfg, bearer)
-                # The node's own settings: an Authorization value (the bearer token, or a configured header) is
-                # readable in transit on plain http://, so it is refused before the client holding it is built, an
-                # MCP server on this machine excepted. A connection's origin is https:// already
-                if connection is None and _carries_authorization(headers):
-                    self._refuse_key_in_clear(endpoint, bearer)
+                # The node's own settings: a credential header (the bearer token's Authorization, or a configured
+                # header whose name says it holds one) is readable in transit on plain http://, so it is refused
+                # before the client holding it is built, an MCP server on this machine excepted. A connection's
+                # origin is https:// already
+                credential = _credential_header(headers) if connection is None else None
+                if credential:
+                    self._refuse_key_in_clear(endpoint, bearer, credential)
                 key = 'sse_endpoint' if self.transport == 'sse' else 'endpoint'
                 self._client_args = {key: endpoint, 'headers': headers}
 
@@ -327,14 +341,15 @@ class IGlobal(IGlobalBase):
         self._close_http()
         self.__dict__.pop('connection', None)
 
-    def _refuse_key_in_clear(self, endpoint: str, bearer: str) -> None:
+    def _refuse_key_in_clear(self, endpoint: str, bearer: str, header: str) -> None:
         """
-        Refuse the node's own Authorization value on a plain http:// endpoint on a server that is not this machine.
+        Refuse the node's own credential header on a plain http:// endpoint on a server that is not this machine.
 
         Args:
             endpoint: The endpoint the node sends to, stripped.
-            bearer: The node's own bearer token (the Butterbase API key), stripped; empty when the Authorization
-                value is a configured header.
+            bearer: The node's own bearer token (the Butterbase API key), stripped; empty when the credential is a
+                configured header.
+            header: The name of the header that carries the credential (a configured name, never its value).
 
         Raises:
             CleartextCredentialError: The endpoint is http:// to another machine. The sentence names the setting,
@@ -347,7 +362,7 @@ class IGlobal(IGlobalBase):
             sender, secret, field = 'The Butterbase MCP Client node', 'its API key', 'endpoint'
         else:
             sender = 'The MCP Client node'
-            secret = 'its bearer token' if bearer else 'its Authorization header'
+            secret = 'its bearer token' if bearer else f'its {header} header'
             field = 'SSE endpoint' if self.transport == 'sse' else 'endpoint'
         refuse_key_in_clear(endpoint, sender=sender, secret=secret, field=field)
 

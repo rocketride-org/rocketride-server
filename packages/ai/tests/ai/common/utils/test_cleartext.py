@@ -25,7 +25,13 @@
 
 import pytest
 
-from ai.common.utils import CleartextCredentialError, is_loopback_host, key_in_clear, refuse_key_in_clear
+from ai.common.utils import (
+    CleartextCredentialError,
+    is_credential_header,
+    is_loopback_host,
+    key_in_clear,
+    refuse_key_in_clear,
+)
 
 #: Addresses on this machine: a key may go to them over plain http://
 _LOCAL = [
@@ -104,6 +110,30 @@ def test_nothing_is_looked_up_on_the_network(monkeypatch):
     assert not key_in_clear('http://localhost:6333')
     assert not key_in_clear('http://127.0.0.1:6333')
     assert not is_loopback_host('my-laptop.local')
+
+
+@pytest.mark.parametrize(
+    ('name', 'credential'),
+    [
+        ('Authorization', True),
+        ('authorization', True),
+        ('Proxy-Authorization', True),
+        ('Cookie', True),
+        ('X-API-Key', True),
+        ('api-key', True),
+        ('X-Auth-Token', True),
+        ('X-Client-Secret', True),
+        ('X-Password', True),
+        ('Ocp-Apim-Subscription-Key', True),
+        ('X-Tenant', False),
+        ('Accept', False),
+        ('Content-Type', False),
+        ('X-Trace', False),
+        ('', False),
+    ],
+)
+def test_a_header_carries_a_credential_by_its_name(name, credential):
+    assert is_credential_header(name) is credential
 
 
 def test_the_refusal_is_a_value_error():
