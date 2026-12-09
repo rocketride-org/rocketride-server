@@ -38,7 +38,7 @@ from rocketlib import IGlobalBase, warning
 
 from ai.common.utils import no_cookie_session
 
-from .pipedrive_client import BASE_URL, BASE_URL_V2, base_url_for, base_url_v2_for
+from .pipedrive_client import BASE_URL, BASE_URL_V2, _company_host, base_url_for, base_url_v2_for
 from .tool_groups import ALL_GROUPS, normalize_groups, oversized_warning
 
 #: The one sentence a ``toolGroups`` value the node refuses fails the start with: it names the setting, never its value.
@@ -136,7 +136,8 @@ class IGlobal(IGlobalBase):
         domain = str(fields.get('companyDomain') or '').strip()
         if not token:
             raise Exception("tool_pipedrive: the Pipedrive connection's API token is empty")
-        if node_domain and node_domain.lower() != domain.lower():
+        # Compared as the company each one names (acme, acme.pipedrive.com and https://acme.pipedrive.com/ are one)
+        if node_domain and _company_host(node_domain) != _company_host(domain):
             raise Exception(
                 'tool_pipedrive runs on a Pipedrive connection, so its company comes from the connection; clear the '
                 "node's Company Domain, or set it to the connection's"
