@@ -1,0 +1,204 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""The numbers in a pipeline file, read through json5 and through the standard library.
+
+Two readers load a pipeline file -- the SDK's ``_read_pipeline_file`` and the CLI's
+``load_pipeline_config`` -- and both preferred ``json5``, which takes neither of
+the parse hooks the rest of this package's readers use. Measured, with json5
+0.10.0 installed:
+
+    json5.loads('{"a": Infinity}')  ->  {'a': inf}
+    json5.loads('{"a": NaN}')       ->  {'a': nan}
+    json5.loads('{"a": 1e-400}')    ->  {'a': 0.0}
+
+So a file the TypeScript client cannot read at all was loaded here without a
+word. The policy is applied after the parse on that path, and at the parse where
+the standard library is used.
+
+One difference between the paths is real and is pinned below rather than papered
+over: an underflowing literal is already ``0.0`` by the time a walk sees it, so
+the json5 path cannot refuse it and the stdlib path can.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from rocketride.cli.utils import config as cli_config
+from rocketride.mixins import execution as execution_module
+from rocketride.mixins.execution import ExecutionMixin
+
+
+def _written(tmp_path: Path, text: str) -> str:
+    """A pipeline file holding exactly ``text``."""
+    path = tmp_path / 'pipeline.pipe'
+    path.write_text(text, encoding='utf-8')
+    return str(path)
+
+
+async def _sdk_read(path: str):
+    """What ``use()`` and a spec ``submit()`` go through."""
+    return await ExecutionMixin._read_pipeline_file(object.__new__(ExecutionMixin), path)
+
+
+# ---------------------------------------------------------------------------
+# json5, the path that actually runs: judged after the parse
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_sdk_refuses_an_infinity_a_json5_read_turns_into_inf(tmp_path):
+    """`Infinity` is JSON5 syntax, so json5 returns it as a value rather than refusing it."""
+    assert execution_module.json5 is not None, 'this case is about the json5 path'
+    path = _written(tmp_path, '{"components": [], "timeout": Infinity}')
+
+    with pytest.raises(ValueError, match='non-finite'):
+        await _sdk_read(path)
+
+
+@pytest.mark.asyncio
+async def test_the_refusal_names_where_in_the_file_the_number_was(tmp_path):
+    """A pipeline is nested, so "somewhere there is an inf" would not be much help."""
+    path = _written(tmp_path, '{"components": [{"id": "a", "config": {"retries": NaN}}]}')
+
+    with pytest.raises(ValueError, match=r'components\[0\]\.config\.retries'):
+        await _sdk_read(path)
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_pipeline_still_loads_through_json5(tmp_path):
+    """The control. json5 is there for comments and trailing commas, and still is."""
+    path = _written(
+        tmp_path,
+        '{\n  // a comment json5 allows\n  "components": [{"id": "a", "config": {"retries": 3, "ratio": 0.5}}],\n}',
+    )
+
+    loaded = await _sdk_read(path)
+
+    assert loaded['components'][0]['config'] == {'retries': 3, 'ratio': 0.5}
+
+
+@pytest.mark.asyncio
+async def test_a_zero_that_is_really_zero_is_not_refused(tmp_path):
+    """`0.0` and `-0.0` are legitimate, and a walk that refused them would break real files."""
+    path = _written(tmp_path, '{"components": [], "a": 0.0, "b": -0.0, "c": 0e-9999}')
+
+    loaded = await _sdk_read(path)
+
+    assert loaded['a'] == 0.0 and loaded['b'] == 0.0 and loaded['c'] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_the_json5_path_cannot_refuse_an_underflow_and_this_pins_that(tmp_path):
+    """The one way this path is weaker, recorded so a change to it is deliberate.
+
+    `1e-400` is `0.0` before any walk sees it, and `0.0` is what a plain `0` gives, so no walk can
+    tell the two apart. The stdlib path below refuses it, because the hook sees the literal. If
+    someone closes this -- by scanning the file's text, as the TypeScript client does -- this case
+    is the one to update, and its failure is the reminder.
+    """
+    path = _written(tmp_path, '{"components": [], "tiny": 1e-400}')
+
+    loaded = await _sdk_read(path)
+
+    assert loaded['tiny'] == 0.0, 'if this now raises, the json5 path has been strengthened'
+
+
+# ---------------------------------------------------------------------------
+# the standard library, when json5 is not installed: judged at the parse
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def without_json5(monkeypatch):
+    """The reader as it behaves where json5 is absent, which is a supported install."""
+    monkeypatch.setattr(execution_module, 'json5', None)
+    monkeypatch.setattr(cli_config, 'json5', None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('literal', ['Infinity', '-Infinity', 'NaN'])
+async def test_the_stdlib_path_refuses_the_named_constants(tmp_path, without_json5, literal):
+    """These are Python's extensions to JSON, and no other reader of ours takes them."""
+    path = _written(tmp_path, f'{{"components": [], "timeout": {literal}}}')
+
+    with pytest.raises(ValueError, match='non-JSON numeric constant'):
+        await _sdk_read(path)
+
+
+@pytest.mark.asyncio
+async def test_the_stdlib_path_refuses_an_overflow(tmp_path, without_json5):
+    """`1e400` is spelled finitely and arrives as inf, which is why the hook exists."""
+    path = _written(tmp_path, '{"components": [], "big": 1e400}')
+
+    with pytest.raises(ValueError, match='outside the supported finite float range'):
+        await _sdk_read(path)
+
+
+@pytest.mark.asyncio
+async def test_the_stdlib_path_refuses_an_underflow_which_the_json5_path_cannot(tmp_path, without_json5):
+    """The difference between the two paths, asserted from the strong side."""
+    path = _written(tmp_path, '{"components": [], "tiny": 1e-400}')
+
+    with pytest.raises(ValueError, match='underflows'):
+        await _sdk_read(path)
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_pipeline_still_loads_without_json5(tmp_path, without_json5):
+    """The control for the other path."""
+    path = _written(tmp_path, json.dumps({'components': [{'id': 'a', 'config': {'ratio': 0.5}}]}))
+
+    loaded = await _sdk_read(path)
+
+    assert loaded['components'][0]['config']['ratio'] == 0.5
+
+
+# ---------------------------------------------------------------------------
+# the CLI's reader, which the row did not name and which had the same hole
+# ---------------------------------------------------------------------------
+
+
+def test_the_cli_reader_refuses_a_non_finite_number_through_json5(tmp_path):
+    """`rocketride start` and `upload` read a pipeline file through this one."""
+    assert cli_config.json5 is not None, 'this case is about the json5 path'
+    path = _written(tmp_path, '{"components": [], "timeout": Infinity}')
+
+    with pytest.raises(ValueError, match='non-finite'):
+        cli_config.load_pipeline_config(path)
+
+
+def test_the_cli_reader_refuses_an_underflow_without_json5(tmp_path, without_json5):
+    """Same policy, same words, at the parse."""
+    path = _written(tmp_path, '{"components": [], "tiny": 1e-400}')
+
+    with pytest.raises(ValueError, match='underflows'):
+        cli_config.load_pipeline_config(path)
+
+
+def test_the_cli_reader_still_loads_an_ordinary_file(tmp_path):
+    """The control."""
+    path = _written(tmp_path, '{"components": [{"id": "a"}], "ratio": 0.5}')
+
+    assert cli_config.load_pipeline_config(path)['ratio'] == 0.5
