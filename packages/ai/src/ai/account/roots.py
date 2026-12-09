@@ -59,10 +59,12 @@ Spelling rules:
 
 Team names are part of the grammar (``@<team>``), so the rule for what a team
 may be called lives here too: ``RESERVED_TEAM_NAMES``, ``team_name_key`` and
-``check_team_name``.
+``check_team_name``, and for a NEW team ``TEAM_NAME_MAX_LENGTH``,
+``check_new_team_name`` and ``team_name_new_key``.
 """
 
 import re
+import unicodedata
 from typing import NamedTuple
 
 # ==== Vocabulary =================================================================
@@ -85,6 +87,11 @@ _ID_KINDS = (KIND_USER, KIND_TEAM, KIND_ORG, KIND_CONTROL)
 
 #: Words no team may be named, compared with ``team_name_key`` (so in any case).
 RESERVED_TEAM_NAMES = frozenset({'me', 'org', 'spec', 'public', 'team', 'user'})
+
+#: The most characters a NEW team's name may have: code points of the trimmed
+#: name after NFC normalization (``check_new_team_name``). A team that already
+#: exists keeps its name, however long; nothing re-checks it.
+TEAM_NAME_MAX_LENGTH = 32
 
 #: A control id: 32 lowercase hex digits (plan 1).
 _CONTROL_ID = re.compile(r'^[0-9a-f]{32}$')
@@ -189,6 +196,60 @@ def check_team_name(name: str) -> str:
     if team_name_key(trimmed) in RESERVED_TEAM_NAMES:
         raise RootError(f'Team name {trimmed!r} is reserved (me, org, spec, public, team and user name roots)')
     return trimmed
+
+
+def _new_team_name_form(name: str) -> str:
+    """The form a new team's name is stored in: trimmed, then NFC-normalized."""
+    return unicodedata.normalize('NFC', str(name or '').strip()).strip()
+
+
+def team_name_new_key(name: str) -> str:
+    """
+    The key a NEW team's name is compared by: the trimmed name, NFC-normalized, casefolded.
+
+    A new team's name may not have the same key as the name of any team
+    already in its organization, so two names that differ only in case, or
+    only in how a character is encoded (a composed or a decomposed ``é``), are
+    one name. Existing names are read through it too, so a stored name in
+    either encoding counts.
+
+    This is not ``team_name_key``: that key is the one the teams table stores
+    and is unique on, and the one names are looked up by, for every team
+    already made; it stays as it is so no existing team's lookup changes.
+
+    Args:
+        name: A team display name.
+
+    Returns:
+        The NFC-normalized, casefolded, trimmed name.
+    """
+    return _new_team_name_form(name).casefold()
+
+
+def check_new_team_name(name: str) -> str:
+    """
+    Refuse a name a NEW team may not have, and return the name to store.
+
+    Every rule of ``check_team_name``, read on the NFC form, then the length:
+    at most ``TEAM_NAME_MAX_LENGTH`` characters, counted as code points of
+    the trimmed, NFC-normalized name. Uniqueness in the organization is the
+    caller's check, by ``team_name_new_key``. Only a team being created
+    calls this; an existing team is never re-checked.
+
+    Args:
+        name: The proposed display name.
+
+    Returns:
+        The trimmed, NFC-normalized name, the form a new team is stored in.
+
+    Raises:
+        RootError: Any refusal of ``check_team_name``, or the name is longer
+            than ``TEAM_NAME_MAX_LENGTH`` characters.
+    """
+    form = check_team_name(_new_team_name_form(name))
+    if len(form) > TEAM_NAME_MAX_LENGTH:
+        raise RootError(f'Team name must be at most {TEAM_NAME_MAX_LENGTH} characters')
+    return form
 
 
 # ==== Ids ========================================================================
