@@ -442,6 +442,9 @@ async def test_a_drain_that_finishes_after_a_replacement_does_not_clear_it():
     class _Client(ConnectionMixin):
         def __init__(self) -> None:
             self._transport = _Live()
+            # The real client has this from DAPClient.__init__; the ignore path now asks it
+            # which requests were stranded on the socket that closed
+            self._pending_requests: dict = {}
             self._connect_result = {'fresh': True}
             self._authenticated = True
             self._desired_state = 'authenticated'

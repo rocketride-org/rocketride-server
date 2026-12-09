@@ -159,10 +159,28 @@ class ConnectionMixin(DAPClient):
         and with ``persist=False`` the client would lose the reference to a socket that is still
         open. It is not reported to the caller's handler either: the client is not disconnected, and
         saying so would be false.
+
+        What does belong to the old socket is its requests. They cannot be answered -- it
+        discards what it receives while it drains -- and returning here skips the cleanup in
+        ``DAPClient.on_disconnected``, so with ``request_timeout`` unset, the default, their
+        callers waited for ever. They are failed by name, and only they: the replacement is
+        working and its own requests are left alone (``_fail_requests_not_on``).
         """
         held = self._transport
         if held is not None and held.is_connected() and not transport_is_draining(held):
-            self.debug_message('Ignoring a disconnect from a transport this client has already replaced')
+            # The event belongs to an older socket, but that socket's REQUESTS do not belong to
+            # anyone else: returning here skips `DAPClient.on_disconnected` and its pending-request
+            # cleanup, and a request sent on a socket that is closing can never be answered -- it
+            # discards what it receives -- so with `request_timeout` unset, the default, the caller
+            # waited for ever. They are failed here, and only they: the replacement's own requests
+            # are untouched, which is why a request is recorded with the transport it was sent on.
+            stranded = self._fail_requests_not_on(
+                held, 'Connection closed; the request was sent on a connection that has been replaced'
+            )
+            self.debug_message(
+                'Ignoring a disconnect from a transport this client has already replaced'
+                + (f'; failed {stranded} request(s) sent on it' if stranded else '')
+            )
             return
 
         self._transport = None

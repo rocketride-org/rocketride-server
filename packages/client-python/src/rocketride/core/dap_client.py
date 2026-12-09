@@ -49,6 +49,12 @@ if TYPE_CHECKING:
     from ..types.client import ConnectResult
 
 
+#: The transport a pending request was sent on, recorded on the request's own future.
+#: Read through ``getattr`` with a default, so a future put into ``_pending_requests`` by hand
+#: -- which the tests do -- is simply not attributed to any transport.
+SENT_ON = '_rocketride_sent_on'
+
+
 class DAPClient(DAPBase):
     """
     DAP (Debug Adapter Protocol) client for communicating with RocketRide servers.
@@ -143,6 +149,48 @@ class DAPClient(DAPBase):
         # Notify parent classes
         await super().on_disconnected(reason, has_error)
 
+    def _fail_requests_not_on(self, transport: Any, reason: Optional[str] = None) -> int:
+        """
+        Fail every request waiting on a transport this client no longer holds.
+
+        A request belongs to the socket it was sent on. A socket the client has replaced can
+        never answer one -- it discards what it receives while it drains, and its teardown
+        follows -- so its callers are owed an error rather than a wait that does not end:
+        with ``request_timeout`` unset, which is the default, there is nothing else to end
+        it.
+
+        Asked this way round, by what the client HOLDS, because the disconnect handler is a
+        bound method and cannot be told which transport fired it -- the same reason
+        ``ConnectionMixin.on_disconnected`` asks the state instead. Every request on any
+        other transport is stranded by definition, and the held transport's requests are
+        left alone, which is the point: failing them all would break a connection that is
+        working.
+
+        A future with no transport recorded on it is LEFT ALONE rather than failed. The
+        request path always records one; a future without it was poked into the map by
+        hand, and failing a request this cannot attribute would be a guess.
+
+        Args:
+            transport: The transport whose requests are kept.
+            reason: What to tell those callers; a sentence of its own when not given.
+
+        Returns:
+            How many requests were failed.
+        """
+        error = ConnectionError(reason or 'the connection this request was sent on has closed')
+        stranded = [
+            seq
+            for seq, future in self._pending_requests.items()
+            if getattr(future, SENT_ON, None) is not None and getattr(future, SENT_ON) is not transport
+        ]
+        failed = 0
+        for seq in stranded:
+            future = self._pending_requests.pop(seq)
+            if not future.done():
+                future.set_exception(error)
+                failed += 1
+        return failed
+
     async def on_connect_error(self, error: Exception) -> None:
         """
         Handle connection attempt failure.
@@ -225,8 +273,15 @@ class DAPClient(DAPBase):
         # Get sequence number for correlation
         seq = message['seq']
 
-        # Create future for response correlation
+        # Create future for response correlation, with the transport this request goes out
+        # on recorded ON the future: the client may hold a different one by the time it
+        # answers or fails, and a fact about this request belongs to this request. Kept
+        # here rather than in a second map because `_pending_requests` is read by name
+        # outside this file, and because an attribute on the future cannot drift from it
+        # or outlive it.
         future = asyncio.Future()
+        sent_on = self._transport
+        setattr(future, SENT_ON, sent_on)
         self._pending_requests[seq] = future
 
         try:
@@ -251,7 +306,11 @@ class DAPClient(DAPBase):
             # member of TransportWebSocket._message_tasks: the drain gather closes back
             # on the calling task, and asyncio's cancel propagation recurses on
             # _GatheringFuture.cancel until the recursion limit fires.
-            self._transport.disconnect()
+            # The transport THIS request was sent on, never whatever the client holds now: a
+            # request that fails after its socket was replaced must not take the replacement
+            # down with it.
+            if sent_on is not None:
+                sent_on.disconnect()
             self.raise_exception(ConnectionError(f'{e}'))
 
         except asyncio.TimeoutError:

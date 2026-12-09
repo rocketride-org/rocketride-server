@@ -619,3 +619,136 @@ async def test_a_teardown_handed_back_as_a_coroutine_still_runs():
 
     assert closed.is_set(), 'a teardown handed back as a coroutine was dropped and never ran'
     assert client._transport is None or client._transport.is_connected() is False
+
+
+# ---------------------------------------------------------------------------
+# A REQUEST BELONGS TO THE SOCKET IT WAS SENT ON
+# ---------------------------------------------------------------------------
+
+
+class _Socket:
+    """A transport that accepts a request and never answers it, and records its own closes."""
+
+    def __init__(self, name: str) -> None:
+        """Live, not draining, with nothing sent yet."""
+        self.name = name
+        self.sent: list = []
+        self._draining = False
+        self._drain_task: Any = None
+        self.disconnects = 0
+
+    def bind(self, **handlers: Any) -> None:
+        """Accept the client's callbacks; nothing here calls them."""
+
+    def is_connected(self) -> bool:
+        return True
+
+    def is_draining(self) -> bool:
+        return self._draining
+
+    async def send(self, message: Dict[str, Any]) -> None:
+        """Take the frame and leave the caller waiting, as a socket with no server does."""
+        self.sent.append(message)
+
+    def disconnect(self) -> Any:
+        """Begin the close and hand back the drain, as TransportWebSocket does."""
+        self.disconnects += 1
+        self._draining = True
+        return self._drain_task
+
+
+class _Waiting(ConnectionMixin):
+    """The least of a client the request path touches, with no request timeout -- the default."""
+
+    def __init__(self, transport: Any) -> None:
+        """Authenticated and holding ``transport``, with an empty pending-request map."""
+        self._transport = transport
+        self._pending_requests: Dict[int, Any] = {}
+        # None is the default, and the reason an unanswered request matters: nothing else ends it
+        self._request_timeout = None
+        self._desired_state = 'authenticated'
+        self._authenticated = True
+        self._connect_result = {'live': True}
+        self._reconnect_timer = None
+        self._persist = False
+        self.messages: list = []
+
+    def debug_message(self, text: str) -> None:
+        """Keep the line instead of logging it."""
+        self.messages.append(text)
+
+
+async def _outstanding(client: Any, seq: int) -> Any:
+    """Start a request that will not be answered, and return the task waiting for it."""
+    from rocketride.core.dap_client import DAPClient
+
+    request = {'type': 'request', 'command': 'noop', 'seq': seq, 'arguments': {}}
+    pending = asyncio.ensure_future(DAPClient.request(client, request))
+    await asyncio.sleep(0)  # let it register and reach the transport
+    return pending
+
+
+@pytest.mark.asyncio
+async def test_a_request_outstanding_on_a_replaced_transport_fails_rather_than_waiting_for_ever():
+    """The one thing the "already replaced" return forgot: the old socket's requests.
+
+    A handler of a draining transport attaches a replacement -- it does not wait for the drain, by
+    design -- and when the drain finishes, `on_disconnected` sees a live transport the client holds
+    and returns, which is right for the EVENT. It also skipped `DAPClient.on_disconnected` and its
+    pending-request cleanup, and a request sent on a socket that is closing can never be answered,
+    because that socket discards what it receives. With `request_timeout` unset, which is the
+    default, the caller waited for ever.
+
+    Failing every pending request instead would break the replacement's, which are fine, so each
+    request is tracked with the transport it went out on and only the stranded ones are failed.
+    """
+    a = _Socket('A')
+    client = _Waiting(a)
+
+    on_a = await _outstanding(client, 1)
+    assert a.sent, 'the request never reached the transport'
+
+    # The close begins on A, and a handler of A attaches B over it
+    a._draining = True
+    b = _Socket('B')
+    client._transport = b
+    on_b = await _outstanding(client, 2)
+    assert b.sent, 'the second request did not go out on the replacement'
+
+    # A's drain finishes and reports a disconnect the client has already moved past
+    await ConnectionMixin.on_disconnected(client, 'the old socket closed')
+
+    with pytest.raises(ConnectionError, match='sent on a connection that has been replaced'):
+        await asyncio.wait_for(on_a, timeout=5)
+
+    assert not on_b.done(), "the replacement's own request was failed with the old socket's"
+    assert client._transport is b, 'the replacement was cleared'
+    assert client._authenticated is True
+    assert a.disconnects == 1, 'the failed request did not close the socket it was sent on'
+    assert b.disconnects == 0, 'the failed request closed the replacement instead'
+    assert any('failed 1 request' in line for line in client.messages), 'it passed silently'
+
+    on_b.cancel()
+    await asyncio.gather(on_b, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_with_no_replacement_still_fails_every_pending_request():
+    """The control: the narrowing above must not have narrowed the ordinary path.
+
+    When the client is losing the transport it holds, every request on it is owed an error, which is
+    what `DAPClient.on_disconnected` has always done.
+    """
+    a = _Socket('A')
+    client = _Waiting(a)
+
+    on_a = await _outstanding(client, 1)
+    a._draining = True  # the transport the client still holds is the one that closed
+
+    await ConnectionMixin.on_disconnected(client, 'the only socket closed')
+
+    with pytest.raises(ConnectionError, match='the only socket closed'):
+        await asyncio.wait_for(on_a, timeout=5)
+
+    assert client._transport is None
+    assert client._authenticated is False
