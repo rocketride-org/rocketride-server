@@ -215,6 +215,11 @@ class DAPClient(DAPBase):
         if not self._transport.is_connected():
             self.raise_exception(RuntimeError('Server is not connected'))
 
+        # A transport that has begun closing discards what it receives, so a request sent into it
+        # would wait for a reply that cannot arrive. Refused by name instead.
+        if self._transport.is_draining():
+            self.raise_exception(ConnectionError('Connection is closing; reconnect before sending'))
+
         # Get sequence number for correlation
         seq = message['seq']
 

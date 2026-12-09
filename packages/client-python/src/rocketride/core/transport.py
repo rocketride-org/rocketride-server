@@ -221,6 +221,20 @@ class TransportBase(ABC):
         """
         return self._connected
 
+    def is_draining(self) -> bool:
+        """
+        Whether a disconnect has begun, so no NEW work should be started on this transport.
+
+        Distinct from ``is_connected()`` on purpose: a draining transport is still connected, and
+        has to be, so that in-flight handlers can finish sending their replies before the socket
+        closes. What it must not accept is a new request -- the receive loop discards what arrives
+        while draining, so a reply to one would never come back.
+
+        Returns:
+            bool: True once a disconnect has been initiated.
+        """
+        return getattr(self, '_draining', False)
+
     async def connect(self, timeout: Optional[float] = None) -> None:
         """
         Establish connection to remote endpoint (client-side).
