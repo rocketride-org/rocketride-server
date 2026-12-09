@@ -47,4 +47,51 @@ TEST_CASE("string::encoding") {
         // REQUIRE(converted == L"blaaaa");
 #endif
     }
+
+    SECTION("AN UNPAIRED SURROGATE IS REPLACED, AND NOTHING IS READ PAST THE END") {
+        // The decoder took a lead surrogate's partner unconditionally
+        // (utf8::unchecked::utf16to8). Text whose LAST unit is a lead
+        // surrogate therefore had the unit after the end taken as its
+        // partner, and the cursor then sat one past the end, so the loop's
+        // `start != end` could never hold again: it walked off the buffer,
+        // appending as it went, until it faulted. UTF-16 that reaches us
+        // from the system can carry an unpaired surrogate - an environment
+        // value or a file name set through a wide API - so it is malformed
+        // text to be rendered, not a reason to end the process.
+        //
+        // Every case here is built from explicit units rather than a
+        // literal, because a literal cannot hold an unpaired surrogate, and
+        // each view is one unit SHORTER than its array: the unit after the
+        // end is real memory holding a terminator, which is exactly the
+        // shape that used to be consumed as a partner
+        //
+        // The expectations are written by BYTE VALUE rather than as escapes
+        // in a string, where one wrong character is invisible
+        const char fffd[] = {char(0xEF), char(0xBF), char(0xBD), 0};
+        const char smile[] = {char(0xF0), char(0x9F), char(0x98), char(0x80),
+                              0};
+
+        const Utf16Chr lastIsLead[] = {0x0078, 0xD800, 0};
+        REQUIRE(_tr<Text, Utf16View>(Utf16View{lastIsLead, 2})
+                == _ts("x", fffd));
+
+        // A lead whose neighbour is not a trail: the neighbour is left to be
+        // read on its own, as the replacement rule says, rather than being
+        // eaten to make a code point out of
+        const Utf16Chr leadThenPlain[] = {0xD800, 0x0079, 0};
+        REQUIRE(_tr<Text, Utf16View>(Utf16View{leadThenPlain, 2})
+                == _ts(fffd, "y"));
+
+        // A trail with no lead ahead of it was encoded as though it were a
+        // code point, which writes three bytes that are not valid UTF-8 at
+        // all - a reader downstream would meet those instead of this unit
+        const Utf16Chr trailAlone[] = {0xDC00, 0x007A, 0};
+        REQUIRE(_tr<Text, Utf16View>(Utf16View{trailAlone, 2})
+                == _ts(fffd, "z"));
+
+        // THE CONTROL: a real pair still converts, so the bound did not
+        // cost the thing the surrogate mechanism is for (U+1F600)
+        const Utf16Chr pair[] = {0xD83D, 0xDE00, 0};
+        REQUIRE(_tr<Text, Utf16View>(Utf16View{pair, 2}) == Text{smile});
+    }
 }
