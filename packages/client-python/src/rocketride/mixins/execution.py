@@ -153,7 +153,7 @@ class ExecutionMixin(DAPClient):
                     # judged there -- see refuse_nonfinite -- which is the one way this path is
                     # weaker than the stdlib one below.
                     parsed = json5.load(file)
-                    refuse_nonfinite(parsed, path=path)
+                    refuse_nonfinite(parsed)
                 else:
                     # The same policy every other reader of a .pipe takes, at the parse.
                     parsed = json.load(file, parse_float=parse_finite_float, parse_constant=reject_json_constant)
@@ -168,6 +168,11 @@ class ExecutionMixin(DAPClient):
             raise FileNotFoundError(
                 f"Pipeline file not found: '{filepath}'. Please provide a valid file path or use inline pipeline configuration."
             ) from err
+        except ValueError as err:
+            # A number the policy refuses, or a syntax error: the file is the subject either way, as
+            # it is for a missing one, and neither the walk nor the parser knows which file it was
+            # handed. The CLI's reader says it the same way.
+            raise ValueError(f'Invalid pipeline file {filepath!r}: {err}') from err
 
     def _rocket_env(self, env: Optional[Dict[str, str]]) -> Dict[str, str]:
         """

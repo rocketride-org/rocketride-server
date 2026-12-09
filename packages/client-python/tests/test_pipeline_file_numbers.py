@@ -78,11 +78,44 @@ async def test_the_sdk_refuses_an_infinity_a_json5_read_turns_into_inf(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_the_refusal_names_where_in_the_file_the_number_was(tmp_path):
-    """A pipeline is nested, so "somewhere there is an inf" would not be much help."""
+async def test_the_refusal_names_the_file_then_the_place_inside_it(tmp_path):
+    """A pipeline is nested, so "somewhere there is an inf" would not be much help.
+
+    Two parts, from two places: the walk knows where in the DOCUMENT the number was and says only
+    that, and the reader puts the FILE in front of it. Starting the walk at the file name instead
+    would join a dot onto it and read as one address ("pipeline.pipe.components[0]...").
+    """
     path = _written(tmp_path, '{"components": [{"id": "a", "config": {"retries": NaN}}]}')
 
-    with pytest.raises(ValueError, match=r'components\[0\]\.config\.retries'):
+    with pytest.raises(ValueError) as refused:
+        await _sdk_read(path)
+
+    message = str(refused.value)
+    assert message.startswith(f'Invalid pipeline file {path!r}: '), message
+    assert 'components[0].config.retries holds the non-finite number' in message, message
+    assert f'{path}.components' not in message, 'the file name was joined to the document path'
+
+
+@pytest.mark.asyncio
+async def test_the_cli_reader_says_it_the_same_way(tmp_path):
+    """The two readers speak alike: the file named, then the place inside the document."""
+    path = _written(tmp_path, '{"components": [{"id": "a", "config": {"retries": NaN}}]}')
+
+    with pytest.raises(ValueError) as refused:
+        cli_config.load_pipeline_config(path)
+
+    message = str(refused.value)
+    assert f'Invalid JSON5 format in {path}: ' in message, message
+    assert 'components[0].config.retries holds the non-finite number' in message, message
+    assert f'{path}.components' not in message, 'the file name was joined to the document path'
+
+
+@pytest.mark.asyncio
+async def test_a_non_finite_number_at_the_top_of_the_document_is_named_as_that(tmp_path):
+    """With nothing above it, the walk has no path to give, so it says what it does know."""
+    path = _written(tmp_path, '{"timeout": Infinity}')
+
+    with pytest.raises(ValueError, match='timeout holds the non-finite number'):
         await _sdk_read(path)
 
 

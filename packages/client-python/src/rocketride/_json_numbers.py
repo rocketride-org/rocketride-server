@@ -102,9 +102,15 @@ def refuse_nonfinite(value: Any, *, path: str = '') -> None:
     are the same value and no walk can tell them apart. A reader that takes the hooks refuses it;
     a reader that walks does not. That difference is named here rather than left to be found.
 
+    The path this builds is inside the document -- ``components[0].config.retries`` -- and nothing
+    more. Which FILE it came from is the caller's to add, because the caller is the one that knows
+    it and already says it for a syntax error; starting the walk at a file name would join a dot
+    onto it and read as one address ("pipeline.pipe.components[0]...").
+
     Args:
         value: The parsed document, or any part of one.
-        path: Where in the document this part came from, for the refusal to name.
+        path: Where in the document this part came from. Left empty by every caller; it is how the
+            walk carries its position into itself.
 
     Raises:
         ValueError: A float in the document is NaN, inf or -inf.

@@ -111,7 +111,7 @@ def load_pipeline_config(pipeline_file: str) -> Dict[str, Any]:
                     # judged there (see refuse_nonfinite), which is the one way this path is weaker
                     # than the stdlib one below.
                     parsed = json5.loads(content)
-                    refuse_nonfinite(parsed, path=pipeline_file)
+                    refuse_nonfinite(parsed)
                     return parsed
                 except ValueError as e:
                     raise ValueError(f'Invalid JSON5 format in {pipeline_file}: {e}') from e
