@@ -5,7 +5,7 @@
 # Assembled content tree (produced by docs:gather)
 /content
 
-# Generated static artifacts (.md siblings, llms.txt, llms-full.txt).
+# Generated static artifacts (.md siblings, llms.txt, llms-start.txt, llms-full.txt).
 # Keep committed assets (img/, robots.txt) and the placeholder.
 /static/*
 !/static/.gitkeep
