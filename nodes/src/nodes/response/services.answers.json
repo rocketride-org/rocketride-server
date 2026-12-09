@@ -71,6 +71,15 @@
 	//
 	"propertyDefinitions": {
 		"laneName": {
+			"reserved": {
+				// The keys the result object already holds for something other than a lane: the node writes
+				// result_types, name, path, metadata and tokens; the data channel adds objectId, and error when
+				// the object failed; the webhook adds status. A lane mapped to one would crash on append or be
+				// overwritten (#2438). Validate and publish read this for the nodes a source reaches, and the
+				// node reads it at its own validate and at each call
+				"values": ["result_types", "name", "path", "metadata", "objectId", "error", "status", "tokens"],
+				"message": "Result key {keys} is reserved: the result already holds {reserved}. Choose another key."
+			},
 			"type": "string",
 			"title": "Identifier key within result",
 			"minLength": 1,
