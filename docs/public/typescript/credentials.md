@@ -190,6 +190,21 @@ workspace's; within each, by type and then name. Each filter (`type`, `scope`,
 `disabled`, or `auth_required` for a sign-in to renew), `createdAt`, `updatedAt`,
 `canEdit`, and `usedBy` (how many node choices name it, at any level, in any agent).
 
+### Get
+
+`get(credentialId)` answers one connection as the list shows it, with which secret
+fields it holds: `secretFieldsHeld`, their names sorted, never a value. When the
+server cannot say (a connection that is not active, or a saved secret that does
+not open), the answer carries `heldUnknown` and `heldUnknownReason` instead,
+never both, so "holds nothing" is never read from an unknown. A connection you
+cannot see is refused as an id no connection has.
+
+```typescript
+const row = await client.credentials.get(connectionId);
+console.log(row.secretFieldsHeld, row.heldUnknownReason);
+await client.credentials.update(connectionId, { clearSecretFields: ['readPassword'] });
+```
+
 ### Update
 
 ```typescript
@@ -211,7 +226,11 @@ and sends only the changes given; at least one of `name`, `fields`,
   login's password keeps its read-only password and client key. An update whose
   `fields` change where the key goes (below) replaces them whole instead, so
   include every required one there. `{}` is refused, since it would change
-  nothing; a connection's secret is removed by deleting the connection.
+  nothing; to remove a field, name it in `clearSecretFields`.
+- `clearSecretFields` names held optional secret fields to remove, at least one,
+  none of them also in `secretFields`; the others are kept. A required one is
+  refused: it can only be replaced. One the connection does not hold removes
+  nothing.
 - `status`: `'active'` or `'disabled'` (`auth_required` is the keyring's to set).
 - `scopesLoaded`: beside `fields` holding `scopes`, the scopes as you read them
   before this edit. Only your removals and additions are then applied, to the

@@ -198,26 +198,30 @@ class SecretEdit:
 
     Attributes:
         fields: The secret fields given, by name, each non-empty text.
+        clear: The held optional secret fields the update removes, by name; never one of ``fields``. One the
+            row does not hold removes nothing.
     """
 
     fields: Tuple[Tuple[str, str], ...] = ()
+    clear: Tuple[str, ...] = ()
 
     @classmethod
-    def of(cls, given: Mapping[str, str]) -> 'SecretEdit':
+    def of(cls, given: Mapping[str, str], clear: Iterable[str] = ()) -> 'SecretEdit':
         """
-        The edit an update's secret fields make.
+        The edit an update's secret fields, and the ones it removes, make.
 
         Args:
             given: The secret fields given, by name.
+            clear: The secret fields removed, by name.
 
         Returns:
-            The edit, its fields in name order.
+            The edit, its fields and the removed names each in name order.
         """
-        return cls(fields=tuple(sorted(given.items())))
+        return cls(fields=tuple(sorted(given.items())), clear=tuple(sorted(set(clear))))
 
     def apply(self, held: Mapping[str, str]) -> Dict[str, str]:
         """
-        The secret fields a row holds after this edit: the held ones, each given one replacing its own.
+        The secret fields a row holds after this edit: the held ones less those removed, each given one replacing its own.
 
         Args:
             held: The fields the row holds at the write (``secret_fields`` of its secret).
@@ -225,7 +229,8 @@ class SecretEdit:
         Returns:
             The fields after the edit.
         """
-        return {**held, **dict(self.fields)}
+        removed = set(self.clear)
+        return {**{name: value for name, value in held.items() if name not in removed}, **dict(self.fields)}
 
 
 class KeyringBackend(Protocol):
@@ -623,7 +628,8 @@ class KeyringAdmin(Protocol):
                 JSON object's text in :meth:`create`'s form: an update that
                 moves where the key goes. Never given with ``secret_edit``.
             secret_edit: Some secret fields, each replacing the one held,
-                every other held field kept (:meth:`SecretEdit.apply`),
+                and the optional ones it names in ``clear`` removed, every
+                other held field kept (:meth:`SecretEdit.apply`),
                 applied to the secret stored at the write, in this same write,
                 and sealed in :meth:`create`'s form. The held secret must open,
                 and must be that form. With ``key_guard``, refused as
