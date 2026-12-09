@@ -25,6 +25,34 @@
 
 namespace ap::util {
 
+//-----------------------------------------------------------------------------
+/// @details
+///		WHETHER AN ENVIRONMENT READ MAY NOT PROCEED, and the one place that
+///		question is asked. True means the text must be left exactly as
+///		written and nothing read.
+///
+///		DECLARED HERE AND DEFINED IN util/api.cpp, deliberately. The two
+///		things it needs - the hosted engine's seal (application) and the log
+///		- are declared AFTER this header in apLib's include order, so
+///		several translation units reach Vars.hpp before either exists
+///		(json/jsonCpp.cpp, compress/FastPFor.cpp and both unity builds).
+///		Including them here is how the next include cycle starts, so this
+///		header stays ignorant of both, and the latch, the bound on what may
+///		be printed and the rate limit live together in one place.
+///
+///		Takes raw characters rather than a string type, because it is
+///		called from a template instantiated over several string traits and a
+///		pointer and a length convert from all of them.
+///	@param[in]	text
+///		The `$ENV[...]` text, as it sits
+///	@param[in]	length
+///		Its length in characters
+///	@returns
+///		True when the expansion must not proceed
+//-----------------------------------------------------------------------------
+ROCKETRIDE_CORE_API bool refuseEnvRead(const char *text,
+                                       size_t length) noexcept;
+
 // Vars is a contextual macro expansion utility to expand
 // custom keys enclosed by %'s
 class Vars final {
@@ -134,44 +162,6 @@ public:
     explicit operator bool() const noexcept { return m_vars.empty() == false; }
 
 private:
-    //-------------------------------------------------------------------------
-    /// @details
-    ///		WHETHER THIS EXPANSION MAY NOT PROCEED, and the one place that
-    ///		question is asked. Returns true when the text must be left
-    ///		exactly as written and nothing read.
-    ///
-    ///		One reason today: the environment is sealed, which a hosted
-    ///		engine does at the end of its own start
-    ///		(application::sealEnvironment). A second reason follows for a key
-    ///		that is not set, which today aborts the process through an
-    ///		always-on assertion - the seam is here so that becomes a reason
-    ///		rather than a second mechanism.
-    ///
-    ///		The log line names the KEY ONLY: never the value it would have
-    ///		read, and never the surrounding text, which on a hosted engine is
-    ///		a tenant's. Rate limited, because the caller may be a loop over
-    ///		every string of a pipeline
-    //-------------------------------------------------------------------------
-    template <typename Str>
-    static bool refuseEnvRead(const Str &val) noexcept {
-        if (!application::environmentSealed()) return false;
-
-        // The keys only, for the log line
-        static constexpr size_t Reported = 8;
-        static std::atomic<size_t> refusals{0};
-        const auto seen = refusals.fetch_add(1);
-        if (seen < Reported)
-            LOG(Error,
-                "This engine does not read its environment after start, so",
-                string::extract(val.slice(']', {}, true).first, '[', ']'),
-                "was left unexpanded");
-        else if (seen == Reported)
-            LOG(Error,
-                "Further unexpanded environment references are not logged");
-
-        return true;
-    }
-
     template <typename ChrT, typename TraitsT, typename AllocT>
     string::Str<ChrT, TraitsT, AllocT> &expandEnvInplace(
         string::Str<ChrT, TraitsT, AllocT> &val) const noexcept {
@@ -191,7 +181,7 @@ private:
             // is thrown either - this is noexcept and its callers are
             // everywhere - so the record is the log line and the refusal
             // belongs to whoever can fail the task
-            if (refuseEnvRead(val)) return val;
+            if (refuseEnvRead(val.data(), val.size())) return val;
 
             string::Str<ChrT, TraitsT, AllocT> res(val.get_allocator());
 
