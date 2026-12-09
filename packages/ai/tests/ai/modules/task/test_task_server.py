@@ -618,6 +618,60 @@ def test_verify_control_sys_admin_bypasses():
     assert TaskServer._verify_control(control, account, 'task.data') is control
 
 
+def _seen_run(owner_kind, caller_id, *, team_id='team-1', org_id='org-1'):
+    """A run as run_view reads it: its owner, its caller, its ledger team and paying org."""
+    owner_id = {'user': caller_id or 'user-a', 'team': team_id, 'org': org_id}[owner_kind]
+    return SimpleNamespace(
+        owner_kind=owner_kind,
+        owner_id=owner_id,
+        run_kind='dev' if owner_kind == 'user' else 'deploy',
+        caller_id=caller_id,
+        teamId=team_id if owner_kind != 'org' else '',
+        orgId=org_id,
+    )
+
+
+def _seer(user_id='user-a', *, team_perms=('task.data',), org_admin=False):
+    """A person of org-1 holding ``team_perms`` on team-1."""
+    return SimpleNamespace(
+        userId=user_id,
+        sysPermissions=[],
+        organization={
+            'id': 'org-1',
+            'permissions': ['org.admin'] if org_admin else [],
+            'teams': [{'id': 'team-1', 'permissions': list(team_perms)}],
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    'account, run',
+    [
+        # own: an org run's caller sees their own (task status, its pipeline, a subscription by its id)
+        (_seer('user-a'), _seen_run('org', 'user-a')),
+        # team: task.monitor on the run's team
+        (_seer('user-z', team_perms=('task.monitor',)), _seen_run('team', 'user-a')),
+        # org: an org admin sees a member's personal run
+        (_seer('user-z', team_perms=(), org_admin=True), _seen_run('user', 'user-a')),
+    ],
+)
+def test_verify_control_task_monitor_asks_run_view(account, run):
+    """task.monitor asks to SEE the run: the one rule (run_view) answers, not the owner's permission list."""
+    assert TaskServer._verify_control(run, account, 'task.monitor') is run
+
+
+def test_verify_control_task_monitor_refuses_a_run_the_person_does_not_see():
+    """A member without a view of another caller's run is refused it, uniformly."""
+    member = _seer('user-b', team_perms=('task.data', 'task.control'))
+    with pytest.raises(PermissionError, match="'task.monitor' denied"):
+        TaskServer._verify_control(_seen_run('team', 'user-a'), member, 'task.monitor')
+    with pytest.raises(PermissionError, match='no permissions for this task'):
+        TaskServer._verify_control(_seen_run('org', 'user-a'), member, 'task.monitor')
+    # Acting is unchanged: an org run's caller holds task.data on it and no task.control
+    with pytest.raises(PermissionError, match="'task.control' denied"):
+        TaskServer._verify_control(_seen_run('org', 'user-a'), _seer('user-a'), 'task.control')
+
+
 # ---------------------------------------------------------------------------
 # Connection registry — _dapbase_on_connected / _dapbase_on_disconnected
 # ---------------------------------------------------------------------------

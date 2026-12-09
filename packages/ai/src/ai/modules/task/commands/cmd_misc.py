@@ -52,7 +52,7 @@ from ai.common.dap import DAPConn, TransportBase
 from ai.common.node_config import resolve_node_config
 from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
-from ai.account.models import home_team, resolve_run_permissions
+from ai.account.models import RUN_VIEW_OWN, home_team, run_view
 from ..address import SEGMENT_PATTERN, in_endpoint_scope
 from ..component_checks import NO_SOURCE_NODE_RULES, component_problems, node_rule_problems, reached_ids
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
@@ -1012,13 +1012,14 @@ class MiscCommands(DAPConn):
                 - body.tasks: List of task details with status and metrics
         """
         try:
-            # Require monitor permission
-            self.verify_permission('task.monitor')
+            # The credential's own scope: task.monitor, or task.data for the
+            # caller's own runs alone
+            monitor = self._monitor_credential()
 
             current_time = time.time()
 
             # Snapshot the caller-visible server state (permission scoping)
-            task_controls, conn_items = self._scoped_state()
+            task_controls, conn_items = self._scoped_state(own_only=not monitor)
 
             # Materialize the connection and task row lists via the shared builders
             connections = self._build_connection_rows(task_controls, conn_items, current_time)
@@ -1072,15 +1073,15 @@ class MiscCommands(DAPConn):
                   shape as the dashboard's connections list
         """
         try:
-            # Require monitor permission (same gate as the dashboard snapshot)
-            self.verify_permission('task.monitor')
+            # The credential's own scope (same gate as the dashboard snapshot)
+            monitor = self._monitor_credential()
 
             # Extract the list-convention arguments
             args = request.get('arguments', {}) or {}
             current_time = time.time()
 
             # Snapshot the caller-visible server state (permission scoping)
-            task_controls, conn_items = self._scoped_state()
+            task_controls, conn_items = self._scoped_state(own_only=not monitor)
 
             # Materialize the full row set, then apply search / filters /
             # sort / paging via the shared in-memory paginator
@@ -1109,8 +1110,8 @@ class MiscCommands(DAPConn):
         Handle DAP 'rrext_list_tasks' command: a paginated view of the
         caller's tasks following the platform list-API convention. Same
         permission gate and caller scoping as on_rrext_dashboard — tasks are
-        limited to those resolve_task_permissions grants the caller (own,
-        teammate, org admin).
+        limited to those the caller sees (``run_view``: own, the team view's,
+        an org admin's).
 
         Args:
             request (Dict[str, Any]): DAP request containing:
@@ -1130,15 +1131,15 @@ class MiscCommands(DAPConn):
                   shape as the dashboard's tasks list
         """
         try:
-            # Require monitor permission (same gate as the dashboard snapshot)
-            self.verify_permission('task.monitor')
+            # The credential's own scope (same gate as the dashboard snapshot)
+            monitor = self._monitor_credential()
 
             # Extract the list-convention arguments
             args = request.get('arguments', {}) or {}
             current_time = time.time()
 
             # Snapshot the caller-visible server state (permission scoping)
-            task_controls, _conn_items = self._scoped_state()
+            task_controls, _conn_items = self._scoped_state(own_only=not monitor)
 
             # Materialize the full row set, then apply search / filters /
             # sort / paging via the shared in-memory paginator
@@ -1165,14 +1166,41 @@ class MiscCommands(DAPConn):
     # CALLER SCOPING + ROW BUILDERS (shared by dashboard and list commands)
     # =========================================================================
 
-    def _scoped_state(self) -> Tuple[List[Any], List[Tuple[int, Any]]]:
+    def _monitor_credential(self) -> bool:
+        """
+        The credential's own scope for the dashboard and the lists, beside ``run_view``.
+
+        ``verify_permission`` is the union over the person's teams, so it
+        never decides which runs are seen, only what the key may carry: with
+        ``task.monitor`` every run the person sees, with ``task.data`` alone
+        only their own runs (a data key that opened its own run still sees
+        it, as live delivery does).
+
+        Returns:
+            bool: True for ``task.monitor``; False for ``task.data`` alone.
+
+        Raises:
+            PermissionError: The credential holds neither.
+        """
+        try:
+            self.verify_permission('task.monitor')
+            return True
+        except PermissionError:
+            self.verify_permission('task.data')
+            return False
+
+    def _scoped_state(self, own_only: bool = False) -> Tuple[List[Any], List[Tuple[int, Any]]]:
         """
         Snapshot the server state visible to the calling account.
 
         Applies the shared caller scoping used by on_rrext_dashboard and the
-        rrext_list_* commands: tasks the caller may monitor (own, teammate,
-        org admin — via resolve_task_permissions) and connections owned by
-        the caller's userId.
+        rrext_list_* commands: the tasks the caller sees (``run_view``: own,
+        the team view's, an org admin's) and connections owned by the
+        caller's userId.
+
+        Args:
+            own_only: Only the caller's own runs (a credential holding
+                ``task.data`` and not ``task.monitor``, ``_monitor_credential``).
 
         Returns:
             Tuple[List[Any], List[Tuple[int, Any]]]:
@@ -1181,16 +1209,16 @@ class MiscCommands(DAPConn):
         server = self._server
         caller_user_id = self._account_info.userId
 
-        # Snapshot tasks the caller may monitor (run-scoped: user-owned runs
-        # are owner-only; team-owned runs need task.monitor on the run's team;
-        # org-owned runs are their admins', the caller of one holding
-        # task.data alone; a key with an endpoints scope sees only the runs
-        # inside it)
+        # Snapshot the tasks the caller sees, by THE one rule (run_view): their
+        # own runs, the runs of a team they hold the team view of, and as an
+        # org admin every run of the org; a key with an endpoints scope sees
+        # only the runs inside it
         endpoints = getattr(self._account_info, 'endpoints', None)
         task_controls = [
             c
             for c in server._task_control.values()
-            if 'task.monitor' in resolve_run_permissions(self._account_info, c)
+            if (view := run_view(self._account_info, c)) is not None
+            and (not own_only or view == RUN_VIEW_OWN)
             and in_endpoint_scope(endpoints, c.address)
         ]
         # Connections are user-scoped, so filter by userId

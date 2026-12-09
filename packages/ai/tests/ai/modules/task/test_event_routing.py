@@ -552,8 +552,15 @@ async def test_a_direct_delivery_needs_no_subscription_but_still_the_permission(
 
     await conn.send_task_event(EVENT_TYPE.SSE, 'k', {'event': 'apaevt_sse', 'body': {'x': 1}}, direct=True)
 
-    conn.verify_permission.assert_called_with('task.data')
+    # The opener's own run reaches a credential holding task.monitor or task.data (run_view 'own')
+    conn.verify_permission.assert_called_with('task.monitor')
     conn.send_event.assert_awaited_once()
+
+    # A credential holding neither is sent nothing, direct or not
+    conn.verify_permission = MagicMock(side_effect=PermissionError('denied'))
+    conn.send_event.reset_mock()
+    await conn.send_task_event(EVENT_TYPE.SSE, 'k', {'event': 'apaevt_sse', 'body': {'x': 1}}, direct=True)
+    conn.send_event.assert_not_awaited()
 
 
 @pytest.mark.asyncio

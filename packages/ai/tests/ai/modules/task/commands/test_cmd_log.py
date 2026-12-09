@@ -176,11 +176,16 @@ class TestScopeInference:
         assert 'run_kind' not in reader_stub
 
     @pytest.mark.asyncio
-    async def test_the_orgs_run_logs_are_its_admins(self, reader_stub):
-        # Plan 8.3: an org-owned run (@org, an unattended @public) is watched
-        # by the org's admins; a member is refused like any permission miss
+    async def test_the_orgs_run_logs_are_its_admins_and_each_members_own_lines(self, reader_stub):
+        # An org-owned run (@org, an unattended @public) is read whole by the
+        # org's admins; a member of the org reads only their own lines of it
+        # (a stream with none of theirs reads as never logged); another org's
+        # tree is refused like any permission miss
+        body = (await _make_conn(_account_info())._log_chapters({}, _args(teamId='=org/org-1')))['body']
+        assert (reader_stub['owner'], body['chapters']) == ('=org/org-1', [])
+        reader_stub.clear()
         with pytest.raises(PermissionError):
-            await _make_conn(_account_info())._log_chapters({}, _args(teamId='=org/org-1'))
+            await _make_conn(_account_info())._log_chapters({}, _args(teamId='=org/org-2'))
         assert 'run_kind' not in reader_stub
         admin = _account_info()
         admin.organization['permissions'] = ['org.admin']
@@ -448,7 +453,8 @@ class TestStreams:
         conn.verify_permission.side_effect = PermissionError("Permission 'task.monitor' denied")
         with pytest.raises(PermissionError):
             await _streams(conn)
-        conn.verify_permission.assert_called_once_with('task.monitor')
+        # Neither task.monitor nor task.data (a key's own lines need one of them)
+        assert [call.args for call in conn.verify_permission.call_args_list] == [('task.monitor',), ('task.data',)]
 
     @pytest.mark.asyncio
     async def test_each_pinned_version_a_scope_logged_follows_its_published_stream(self, real_store, tmp_path):
@@ -551,3 +557,182 @@ class TestReaderView:
         served = [json.loads(line) for line in view(raw, 0, len(raw)).splitlines()]
         assert served[1]['body'] == {'userId': 'user-2', 'state': 1}
         assert served[2]['body'] == {'userId': 'user-1', 'advisoryUsage': {'m': 2}, 'state': 2}
+
+
+# ============================================================================
+# Who reads a tree, and which lines: the one rule (run_view)
+# ============================================================================
+
+
+def _member(user_id='user-1', *, team_perms=('task.data',), org_admin=False, org='org-1'):
+    """A person of ``org`` holding ``team_perms`` on TEAM (none: no membership of it)."""
+    teams = [{'id': TEAM, 'name': 'Production', 'permissions': list(team_perms)}] if team_perms else []
+    info = _account_info(teams=teams, user_id=user_id)
+    info.organization['id'] = org
+    info.organization['permissions'] = ['org.admin'] if org_admin else []
+    return info
+
+
+def _line(user_id, text):
+    """A stored console line, stamped with ``user_id`` ('' for none: a line written before the stamp)."""
+    body = {'output': text, 'logSeq': 1}
+    if user_id:
+        body['userId'] = user_id
+    return {'event': 'output', 'body': body}
+
+
+def _outputs(body):
+    """The console texts of a read's events, in order."""
+    return [event['body']['output'] for event in body['events']]
+
+
+class TestReaderVisibility:
+    """The reader's view is decided once per request and every line it is served passes it first."""
+
+    @pytest.fixture
+    def stored(self, reader_stub, monkeypatch):
+        """The reader the command builds, its ``read`` serving the events the test sets."""
+        seen = {'events': [], 'chapters': {'chapters': [], 'completed': True}}
+        built = cmd_mod.RunLogReader
+
+        class Recording(built):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.read = AsyncMock(side_effect=lambda **kw: {'events': list(seen['events'])})
+                self.chapters = AsyncMock(side_effect=lambda: seen['chapters'])
+                seen['reader'] = self
+
+        monkeypatch.setattr(cmd_mod, 'RunLogReader', Recording)
+        return seen
+
+    @pytest.fixture
+    def members_of_org_1(self, monkeypatch):
+        """The account's live membership answer: user-2 is a member of org-1, nobody else is."""
+
+        async def person_teams(org_id, user_id):
+            return [{'id': TEAM}] if (org_id, user_id) == ('org-1', 'user-2') else []
+
+        answer = AsyncMock(side_effect=person_teams)
+        monkeypatch.setattr(cmd_mod, 'account', SimpleNamespace(person_teams=answer))
+        return answer
+
+    @pytest.mark.asyncio
+    async def test_a_member_without_the_team_view_reads_only_their_lines_of_a_team_stream(self, stored):
+        stored['events'] = [_line('user-1', 'mine'), _line('user-2', 'theirs'), _line('', 'old')]
+
+        member = _make_conn(_member(team_perms=('task.data',)))
+        assert _outputs((await member._log_read({}, _args(fromSeq=1)))['body']) == ['mine']
+
+        # The team view (task.monitor or team.admin) reads every line, an old one with no stamp included
+        for perms in (('task.monitor',), ('team.admin',)):
+            body = (await _make_conn(_member(team_perms=perms))._log_read({}, _args(fromSeq=1)))['body']
+            assert _outputs(body) == ['mine', 'theirs', 'old']
+
+    @pytest.mark.asyncio
+    async def test_the_segment_path_is_served_in_the_readers_view(self, stored):
+        member = _make_conn(_member(team_perms=('task.data',)))
+        await member._log_segment({}, _args(segment=0))
+        view = stored['reader'].segment_raw.await_args.kwargs['view']
+        records = [
+            {'type': 'keyframe', 'status': {}},
+            _line('user-2', 'theirs'),
+            _line('user-1', 'mine'),
+            _line('', 'old'),
+        ]
+        raw = b''.join(json.dumps(record).encode('utf-8') + b'\n' for record in records)
+        served = [json.loads(line) for line in view(raw, 0, len(raw)).splitlines()]
+        assert [record['body']['output'] for record in served] == ['mine']
+
+    @pytest.mark.asyncio
+    async def test_an_org_member_reads_their_own_lines_of_the_org_tree_and_an_admin_every_line(self, stored):
+        stored['events'] = [_line('user-1', 'mine'), _line('user-2', 'theirs'), _line('', 'unattended')]
+        args = _args(teamId=None, owner='=org/org-1', fromSeq=1)
+
+        assert _outputs((await _make_conn(_member(team_perms=()))._log_read({}, args))['body']) == ['mine']
+        admin = _make_conn(_member(team_perms=(), org_admin=True))
+        assert _outputs((await admin._log_read({}, args))['body']) == ['mine', 'theirs', 'unattended']
+        # Another org's tree: nothing, its admin included
+        for info in (_member(org='org-2'), _member(org='org-2', org_admin=True)):
+            with pytest.raises(PermissionError):
+                await _make_conn(info)._log_read({}, args)
+
+    @pytest.mark.asyncio
+    async def test_a_team_admin_cannot_read_a_members_personal_tree_and_an_org_admin_can(
+        self, stored, members_of_org_1
+    ):
+        stored['events'] = [_line('user-2', 'personal')]
+        args = _args(teamId=None, owner='=user/user-2', runKind='deploy', fromSeq=1)
+
+        with pytest.raises(PermissionError):
+            await _make_conn(_member(team_perms=('team.admin', 'task.monitor')))._log_read({}, args)
+
+        admin = _make_conn(_member(team_perms=(), org_admin=True))
+        assert _outputs((await admin._log_read({}, args))['body']) == ['personal']
+        members_of_org_1.assert_awaited_with('org-1', 'user-2')
+
+        # Not a member of the admin's org, or a membership the account cannot answer: refused
+        with pytest.raises(PermissionError):
+            await admin._log_read({}, _args(teamId=None, owner='=user/user-3', fromSeq=1))
+        members_of_org_1.side_effect = RuntimeError('no account check')
+        with pytest.raises(PermissionError):
+            await admin._log_read({}, args)
+
+    @pytest.mark.asyncio
+    async def test_the_owner_reads_their_own_tree_and_a_member_without_a_view_nothing(self, stored, members_of_org_1):
+        stored['events'] = [_line('user-1', 'mine')]
+        own = _make_conn(_member())
+        assert _outputs((await own._log_read({}, _args(teamId=None, fromSeq=1)))['body']) == ['mine']
+        with pytest.raises(PermissionError):
+            await _make_conn(_member('user-9'))._log_read({}, _args(teamId=None, owner='=user/user-1', fromSeq=1))
+        members_of_org_1.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_own_lines_reader_sees_a_streams_chapters_only_when_it_holds_a_line_of_theirs(self, stored):
+        member = _make_conn(_member(team_perms=('task.data',)))
+        stored['chapters'] = {'chapters': [{'beginSeq': 1}], 'completed': True}
+
+        stored['events'] = [_line('user-2', 'theirs')]
+        assert (await member._log_chapters({}, _args()))['body']['chapters'] == []
+
+        stored['events'] = [_line('user-2', 'theirs'), _line('user-1', 'mine')]
+        assert (await member._log_chapters({}, _args()))['body'] == stored['chapters']
+
+
+async def _write_team_run_of(user_id, store, tmp_path):
+    """One completed team run whose console line is stamped with ``user_id`` ('' for none)."""
+    writer = await open_deploy_writer(store, str(tmp_path))
+    stamp, _, _ = make_stamp(100)
+    event = output_event('team-run')
+    if user_id:
+        event['body']['userId'] = user_id
+    writer.append(stamp(event))
+    await writer._drain_uploads()
+    await writer.end_run('ok')
+
+
+def _data_key(perm):
+    """Stand in for verify_permission on a key holding task.data and not task.monitor."""
+    if perm == 'task.monitor':
+        raise PermissionError(f'Permission {perm!r} denied')
+
+
+class TestStreamsVisibility:
+    @pytest.mark.asyncio
+    async def test_an_own_lines_member_lists_a_team_stream_only_when_it_holds_their_line(self, real_store, tmp_path):
+        await _write_team_run_of('user-2', real_store, tmp_path)
+        assert await _streams(_conn('task.data')) == []
+        # The team view lists it whatever it holds
+        assert [s['teamId'] for s in await _streams(_conn('task.monitor'))] == [TEAM_UUID]
+        assert [s['teamId'] for s in await _streams(_conn('team.admin'))] == [TEAM_UUID]
+
+    @pytest.mark.asyncio
+    async def test_a_stream_holding_the_members_line_is_listed(self, real_store, tmp_path):
+        await _write_team_run_of('user-1', real_store, tmp_path)
+        assert [s['teamId'] for s in await _streams(_conn('task.data'))] == [TEAM_UUID]
+
+    @pytest.mark.asyncio
+    async def test_a_data_key_lists_its_own_streams(self, real_store, tmp_path):
+        await _write_run('dev', real_store, tmp_path)
+        conn = _conn('task.data')
+        conn.verify_permission.side_effect = _data_key
+        assert [s['runKind'] for s in await _streams(conn)] == ['dev']
