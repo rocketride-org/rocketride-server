@@ -182,7 +182,11 @@ def node_rule_problems(components: Any, reached: Optional[Set[str]]) -> List[Dic
     if not reached:
         return problems
     for component in components if isinstance(components, list) else []:
-        if not isinstance(component, dict) or component.get('id') not in reached:
+        if not isinstance(component, dict):
+            continue
+        component_id = component.get('id')
+        # An id that is not a string is the engine's to name; it is in no reached set
+        if not isinstance(component_id, str) or component_id not in reached:
             continue
         provider = component.get('provider')
         schema = node_schema(provider) if isinstance(provider, str) and provider else None
@@ -194,5 +198,5 @@ def node_rule_problems(components: Any, reached: Optional[Set[str]]) -> List[Dic
         except ConfigError:
             continue
         for sentence in reserved_problems(view):
-            problems.append({'id': component['id'], 'message': f'{provider}: {sentence}'})
+            problems.append({'id': component_id, 'message': f'{provider}: {sentence}'})
     return problems
