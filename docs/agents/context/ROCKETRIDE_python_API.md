@@ -926,7 +926,7 @@ Polling with `get_task_status()` in an `asyncio.sleep` loop also works when even
 
 `client.deploy` manages **teams-as-environments** deployments. Vocabulary: **deploy** = copy a version to the server registry (`add`); **publish/point** = bind a team (environment) to a version (`deploy`). Every registry version is IMMUTABLE and sha256-locked — what was deployed is provably what runs. Teams ARE the environments (Staging, Production, ...): promotion and rollback are the same pointer move aimed at a different version or team. Every deploy and pointer change lands in an immutable audit history.
 
-List-shaped reads (`list`, `versions`, `history`) return the standard envelope `{'rows', 'total', 'page', 'pageSize'}` and accept `page`, `page_size`, `search`, `filters`, `sort` (`[{'field': ..., 'dir': 'asc'|'desc'}]`) keyword arguments; only supplied values are sent.
+List-shaped reads (`list`, `versions`, `history`, `failures`) return the standard envelope `{'rows', 'total', 'page', 'pageSize'}` and accept `page`, `page_size`, `search`, `filters`, `sort` (`[{'field': ..., 'dir': 'asc'|'desc'}]`) keyword arguments; only supplied values are sent.
 
 #### `async deploy.add(pipeline=None, *, kind='pipe', data=None, metadata=None, comment=None, deploy_to=None) -> PublishResult`
 
@@ -960,6 +960,7 @@ Point an audience at a published version. Promotion (Staging to Production) and 
 - `async deploy.versions(project_id: str, *, page=None, page_size=None, search=None, filters=None, sort=None) -> DeployVersionsResult` — the org-registry versions of a project (the version strip), newest first. Each row carries `deletable`: whether `deploy.delete` would take it right now (no rung pins it, not in review, not building).
 - `async deploy.artifact(project_id: str, version: int) -> PipelineConfig` — one immutable artifact's pipeline JSON from the registry (sha256-verified server-side on load). The source of truth for rendering a deployed version — never a local file, never a running task.
 - `async deploy.history(project_id: str, *, team_id=None, page=None, page_size=None, search=None, filters=None, sort=None) -> DeployHistoryResult` — the immutable audit trail, newest first (who published what when, who put which version live where). Rows carry `seq` (stable append-order key) as identity; `filters` supports `at__gte`/`at__lte` in epoch seconds.
+- `async deploy.failures(project_id: str, version: int | None = None, *, page=None, page_size=None, search=None, filters=None, sort=None) -> DeployFailuresResult` — why a deployment failed, newest first: its shared engine failed to start, stopped unexpectedly or exited with an error, or its schedule was refused. Each row is a history row (action `engine_failed`) with its record in `data`: `kind` (`'failed_to_start'`, `'stopped_unexpectedly'`, `'exited_with_error'` or `'schedule_refused'`), `sentence`, and when known `text`, `startedBy`, `audience`, `source` and `repeated` (how many more of the same version and kind were held back since the last row). `text` is the real text of the failure, present only when the run that failed was the publishing side's own; otherwise the row carries `startedBy`. A version's rows are readable by an org admin, the version's publisher, or a member with `task.monitor` on a team the deployment is published to. With `version`, a caller who may not read it is answered as for a version that does not exist; without it, the rows are those of every version the caller may read. `deploy.history` shows the same rows without their `data`.
 
 #### State & Runs
 
@@ -1358,7 +1359,7 @@ pipeline = {
 
 ### List Envelope
 
-All paginated reads (`deploy.list`, `deploy.versions`, `deploy.history`, `list_tasks`, `list_connections`, `billing.get_transactions`) return `{'rows': list, 'total': int, 'page': int, 'pageSize': int}`.
+All paginated reads (`deploy.list`, `deploy.versions`, `deploy.history`, `deploy.failures`, `list_tasks`, `list_connections`, `billing.get_transactions`) return `{'rows': list, 'total': int, 'page': int, 'pageSize': int}`.
 
 ### MIME Types
 
