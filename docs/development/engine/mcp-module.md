@@ -81,17 +81,23 @@ The catalog behind the integration-readiness tools is derived, at call time,
 from the service definitions the engine already returns — there is no second
 file to keep in sync and no generator to run.
 
-A node declares a credential on the property itself: `env` names the account
-variable that supplies it, and `secret` marks it as a credential rather than a
-plain setting (see
-[services.json](../nodes/services-schema.md#property-notations)).
-`credentials.catalog_from_definitions` walks each definition — including enum
-branches, groups and array items — and collects every `env`-carrying property.
-A node with no such property is not an integration and is never listed as
-needing setup, unless it has a `credentials` block.
+A pipeline takes no account variable (no `${...}` placeholder), so the
+catalog reads none and proposes none: no reply carries a `wiring`.
+`credentials.catalog_from_definitions` lists a node in one of two ways.
 
-A node converted to Agent Connections has no `env` property: its definition
-carries a `credentials` block naming its credential type, and its key lives
+A node that takes its secret in its own setting has no `credentials` block and
+at least one property flagged `"secret": true` (see
+[services.json](../nodes/services-schema.md#property-notations)); the walk
+covers enum branches, groups and array items. Its status is always
+`set on the node`: the secret is written in the node's config and stored with
+the pipeline, and whether a pipeline sets it is not something the catalog can
+see, so it is never `configured`. Its `setup` is `{settings, how, docs}`,
+naming each secret setting by `title`, `path` and `required` (one inside an
+array's rows is not required), never a value. A node with neither a block nor
+a secret setting is not listed.
+
+A node converted to Agent Connections carries a `credentials` block naming its
+credential type, and its key lives
 in a keyring connection that the person, a team or the workspace chooses for
 the node per pipeline. The catalog lists such a node too, with `connection`
 (the type) and `scopes` (as the block declares them). Its readiness comes from
@@ -111,14 +117,16 @@ A team the caller administers without it being their home team is listed by
 runs to it, so its connections are not counted.
 
 It is never `configured`, since which connection a node runs on is chosen per
-pipeline, and it never has a `wiring`. Its `setup` says to add a connection of
+pipeline. Its `setup` says to add a connection of
 the type in Settings > Agent Connections and choose it for the node, and lists
 the caller's usable connections by `id`, `name` and `level` only. Both surfaces
 apply it: `list_integrations`, and `list_components` / `describe_component`
-(`list_components` lists such a node only when it is `connected`).
+(`list_components` lists such a node only when it is `connected`, and lists
+every `set on the node` node). Should a `set on the node` node gain a
+`credentials` block, it is listed as a connection node with no other change.
 
-Variable *names*, and connection ids, names and levels, are all the catalog and
-the tools ever handle: no value and no secret transits MCP.
+Connection ids, names and levels, and secret setting titles and paths, are all
+the catalog and the tools ever handle: no value and no secret transits MCP.
 
 ## The widget workspace
 

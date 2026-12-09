@@ -44,16 +44,16 @@ is not offered (see its entry). This page is the full reference; the
 ### list_components
 
 List the components ready to use right now: every engine service definition,
-minus credentialed integrations that are not fully configured (call
-[`list_integrations`](#list_integrations) to see those and how to finish their
-setup).
+minus the nodes that run on an Agent Connections connection you do not have one
+of yet (call [`list_integrations`](#list_integrations) to see those and how to
+finish their setup). A node that takes its secret in its own setting is listed:
+the secret is written in its config.
 
 - **Parameters:** none.
-- **Returns:** `{ok, components: [{name, category, summary, wiring?, connection?}], note?}`.
-  `wiring` (a config-path → `${ENV_VAR}` map) appears only for configured
-  credentialed integrations; `connection` (a credential type) appears for a
-  node that runs on an Agent Connections connection, listed only when you have
-  one of that type; `note` appears when unconfigured integrations were omitted.
+- **Returns:** `{ok, components: [{name, category, summary, connection?}], note?}`.
+  `connection` (a credential type) appears for a node that runs on an Agent
+  Connections connection, listed only when you have one of that type; `note`
+  appears when such nodes were omitted.
 
 ### describe_component
 
@@ -64,9 +64,10 @@ integration.
 - **Parameters:** `name` (string, required): a component name from
   `list_components`.
 - **Returns:** the engine's whole service definition at top level, plus
-  `ok: true` and, for integrations, `credentials: {status, missing, candidates,
-  wiring | setup}`, or for a node that runs on a connection,
-  `credentials: {status, connection, scopes, setup}`.
+  `ok: true` and, for a node that runs on a connection,
+  `credentials: {status, connection, scopes, setup}`, or for a node that takes
+  its secret in its own setting, `credentials: {status: "set on the node",
+  setup}`, its `setup` naming each secret setting by `title` and `path`.
 
 ### resolve_config
 
@@ -95,13 +96,17 @@ node on the connected engine are listed.
 - **Parameters:** `name` (string, optional): request full field detail for one
   integration.
 - **Returns (bare call):** `{ok, integrations: [{name, title, status,
-  missing_count}], note}` with status one of `configured`, `available`
-  (needs setup, no matching variables found), or `unconfirmed` (candidate
-  variables found for you to confirm, or the variable read failed).
-- **Returns (with `name`):** `{ok, name, title, fields, caller_variables,
-  status, missing, candidates, wiring | setup}`; `setup` carries the
-  suggested variable names, instructions to relay to the user, and a docs
-  link.
+  connection?}], note}`.
+- **Returns (with `name`):** `{ok, name, title, fields, status, setup}`, plus
+  `connection` and `scopes` for a node that runs on a connection; `fields`
+  lists each secret setting by `path`, `title` and `required`.
+- **Nodes that take their secret in their own setting:** a node with no
+  `credentials` block and a setting flagged secret is `set on the node`: its
+  secret is written in the node's config and stored with the pipeline. Its
+  `setup` is `{settings: [{title, path, required}], how, docs}`, never a value.
+  It is never `configured`: whether a pipeline sets it is not something the
+  catalog can see. Should the node gain a `credentials` block, it is listed as
+  a node that runs on a connection instead.
 - **Nodes that run on a connection:** a node whose definition has a
   `credentials` block (the converted LLM providers, Qdrant and others) takes
   its key from an Agent Connections connection, not a variable. Its row adds
@@ -109,14 +114,14 @@ node on the connected engine are listed.
   at least one usable connection of the type that serves your own runs: your
   own, your home team's or the workspace's), `available` (none), `unconfirmed` (your connections could not
   be read) or `unavailable here` (this server does not serve the type). It is
-  never `configured` and has no `wiring`: the connection is chosen per
-  pipeline. With `name`, it returns `{ok, name, title, fields, caller_variables,
-  status, connection, scopes, setup}`; `setup` says to add a connection of the
+  never `configured`: the connection is chosen per pipeline. With `name`, it
+  returns `{ok, name, title, fields, status, connection, scopes, setup}`;
+  `setup` says to add a connection of the
   type in Settings > Agent Connections and choose it for the node, and lists
   your usable connections by `id`, `name` and `level` only.
-- **Notable:** only environment-variable **names** and connection ids, names
-  and levels are read and reported. Values never transit MCP. Wiring values
-  are emitted as `${VAR}` placeholder strings for use in a pipeline config.
+- **Notable:** only connection ids, names and levels and secret setting
+  titles and paths are reported. Values never transit MCP, and no reply
+  proposes a placeholder: a pipeline takes no `${...}`.
 
 ## Author pipelines
 
@@ -527,7 +532,7 @@ does.
 
 | Tool | `readOnlyHint` | `destructiveHint` | `openWorldHint` | Reason |
 | --- | --- | --- | --- | --- |
-| `list_components` | true | false | false | Reads the engine catalog, the caller's variable names and their keyring connections (types, list and context); writes nothing; bounded to this engine and account. |
+| `list_components` | true | false | false | Reads the engine catalog and the caller's keyring connections (types, list and context); writes nothing; bounded to this engine and account. |
 | `describe_component` | true | false | false | Reads one service definition and its credential readiness; writes nothing. |
 | `resolve_config` | true | false | false | Computes the merged config the engine would load for a component; nothing is saved. |
 | `validate_pipeline` | false | true | true | Whole-pipeline validation is a static engine check, but the accepted single-component form `{version, component}` runs that provider's own configuration probe inside the engine: LLM nodes send a small completion request to the configured endpoint, a charge that cannot be undone, and store nodes connect to the configured database with the supplied credentials. Destinations are caller-configured, so the tool is open-world. No run is started and nothing is saved. |
@@ -559,4 +564,4 @@ does.
 | `log_traces` | true | false | false | Reads trace summaries from the persisted run log. |
 | `log_trace` | true | false | false | Reads one trace's events from the persisted run log. |
 | `scaffold_node` | true | false | false | Renders node file contents for the caller to write; the server writes nothing. |
-| `list_integrations` | true | false | false | Reports credential setup status by variable name and by connection id, name and level; values never transit MCP; nothing is stored. |
+| `list_integrations` | true | false | false | Reports credential setup status by connection id, name and level and by secret setting title and path; values never transit MCP; nothing is stored. |
