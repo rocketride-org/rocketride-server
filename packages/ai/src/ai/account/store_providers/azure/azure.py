@@ -211,13 +211,9 @@ class AzureBlobStore(IStore):
         """
         Upload bytes to Azure Blob unchanged, in one request, with retry logic.
 
-        ``write_bytes`` (the base class's) is left as it is: it goes through
-        ``write_file`` as Latin-1 text, which this store uploads as UTF-8, and
-        the base ``read_bytes`` undoes that. Data already stored that way (app
-        builds, seeded apps) keeps being read correctly. This method is the
-        one that stores the bytes as given, for callers that read them back
-        with the handle API, which returns the blob's raw bytes
-        (``FileStore.put_bytes``).
+        ``write_bytes`` is this same upload, and ``read_bytes`` and the handle
+        API read the blob's raw bytes back, so every write path stores what
+        it was given and every read path returns it.
 
         Retries with exponential backoff on connection or timeout errors,
         the Azure SDK's transport errors included (``_is_transient``).
@@ -235,6 +231,61 @@ class AzureBlobStore(IStore):
             if _is_transient(e):
                 raise
             raise StorageError(f'Failed to write file {filename} to Azure: {e}') from e
+
+    async def write_bytes(self, filename: str, data: bytes) -> None:
+        """
+        Store ``data`` as the blob's bytes, exactly as given (``write_object``'s upload, with its retries).
+
+        The base class's ``write_bytes`` goes through ``write_file`` as
+        Latin-1 text, which this store uploads as UTF-8: every byte above
+        0x7F was stored as two, so the handle API, a signed URL or another
+        server read back something other than what was written. No
+        environment keeps its store on Azure, so nothing stored that way is
+        read with this method.
+
+        Args:
+            filename: Relative path to the file.
+            data: The bytes to store.
+
+        Raises:
+            StorageError: If the write fails.
+        """
+        await self.write_object(filename, data)
+
+    @_retried
+    async def read_bytes(self, filename: str) -> bytes:
+        """
+        Read the blob's bytes exactly as stored, with retry logic.
+
+        The base class's ``read_bytes`` decodes the blob as UTF-8 text first
+        (``read_file``), which fails on bytes that are not UTF-8 (an image, an
+        archive) and returns other bytes for text outside Latin-1.
+
+        Args:
+            filename: Relative path to the file.
+
+        Returns:
+            The blob's content.
+
+        Raises:
+            StorageNotFoundError: If the blob does not exist.
+            StorageError: If the read fails.
+        """
+        try:
+            client = self._get_client()
+            blob_client = client.get_blob_client(
+                container=self._container,
+                blob=self._get_blob_name(filename),
+            )
+            return bytes(await asyncio.to_thread(lambda: blob_client.download_blob().readall()))
+
+        except _transient_errors():
+            # Let these bubble up for retry
+            raise
+        except Exception as e:
+            if 'BlobNotFound' in str(e) or 'ResourceNotFound' in str(e):
+                raise StorageNotFoundError(f'File not found: {filename}')
+            raise StorageError(f'Failed to read file {filename} from Azure: {e}') from e
 
     @_retried
     async def write_file(self, filename: str, data: str) -> None:
