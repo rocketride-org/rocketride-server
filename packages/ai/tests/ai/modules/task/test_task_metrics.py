@@ -1604,6 +1604,10 @@ def _engine_metrics(fake_psutil, owners, shared=True, start=True, seeded=True):
         return _owned_by(owners[trace_id])
 
     tm._attribute = attribute
+    if seeded:
+        # The window's bound is lifted as the cumulative one is (_unbounded): a seeded request is in flight a
+        # token 1 ms per window (_in_flight_for), and these tests are about the split
+        tm._window_room = lambda key, in_flight_ms: float('inf')
     merge = tm.merge_subprocess_metrics
     thread_seen = {}
 
@@ -4540,12 +4544,84 @@ def test_cpu_over_every_controls_bound_is_charged_to_nobody(fake_psutil, no_gpu,
     _report(tm, monkeypatch)
     assert _cpu_shares(posts) == pytest.approx({'a': 0.4, 'b': 0.4})
 
-    # The bound is cumulative: with no more time in flight, a later window charges them nothing
+    # The bound is the window's own: a later window in which neither had a request in flight charges them nothing
     posts.clear()
     _busy_cpu(tm, 1000.0)
     tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(900.0, 0.0, 0.0, False), t2=(900.0, 0.0, 0.0, False)))
     _report(tm, monkeypatch)
     assert _cpu_shares(posts) == {}
+
+
+def test_a_burst_after_quiet_windows_is_charged_no_more_than_its_own_windows_bound(fake_psutil, no_gpu, monkeypatch):
+    """A was in flight 1 s in a quiet window (nothing busy), then 100 ms in a 2 s window it claims 90% of by thread CPU.
+
+    The bound is counted per window: in the busy window A may be charged
+    100 ms x 4 CPUs = 400 ms, and the 1.4 s over it goes to B, the window's
+    other control with room, so A pays 0.4 and B 1.6. On the code before,
+    the bound was counted over the engine's life: the quiet window's 1 s in
+    flight gave A 4 s of headroom it never used, and A paid 1.8 s for a
+    window in which it was in flight 100 ms.
+    """
+    clock = _monotonic(monkeypatch)
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'}, seeded=False)
+    tm.request_began('a')
+    clock.now += 1.0
+    tm.request_ended('a')
+    # A's tree is open through the quiet window, so A is not forgotten between the windows (_prune_controls)
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(0.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)  # the quiet window: A in flight 1 s, nothing busy
+    assert _cpu_shares(posts) == {}
+
+    tm.request_began('a')
+    tm.request_began('b')
+    clock.now += 0.1
+    tm.request_ended('a')
+    clock.now += 9.9
+    tm.request_ended('b')
+    _busy_cpu(tm, 2000.0)
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(900.0, 0.0, 0.0, False), t2=(100.0, 0.0, 0.0, False)))
+    _report(tm, monkeypatch)
+
+    assert _cpu_shares(posts) == pytest.approx({'a': 0.4, 'b': 1.6})
+
+
+def test_no_window_charges_more_than_it_measured_nor_a_control_more_than_its_window_bound(
+    fake_psutil, no_gpu, monkeypatch
+):
+    """Over windows of every mix (one control over its bound, both over, neither), each window's charges total at most S.
+
+    And no control is charged in a window more than its in-flight time in
+    that window times the engine's logical CPU count (4 here).
+    """
+    clock = _monotonic(monkeypatch)
+    tm, _, posts = _engine_metrics(fake_psutil, {1: 'a', 2: 'b'}, seeded=False)
+    cores = tm._cpu_count
+    # (A's ms in flight, B's ms in flight, busy ms S, A's thread CPU, B's thread CPU) per window, thread CPU cumulative
+    windows = [
+        (100.0, 10000.0, 2000.0, 900.0, 100.0),  # A over its bound: the excess goes to B
+        (50.0, 50.0, 3000.0, 1400.0, 700.0),  # both over: the rest is charged to nobody
+        (2000.0, 2000.0, 1000.0, 1700.0, 1400.0),  # neither near its bound: S is split whole
+        (0.0, 300.0, 1500.0, 2700.0, 1500.0),  # A not in flight: its thread CPU weighs nothing
+    ]
+    for a_ms, b_ms, busy, a_thread, b_thread in windows:
+        posts.clear()
+        # Both requests begin together; each ends after its own time in flight
+        in_flight = sorted((ms, key) for key, ms in (('a', a_ms), ('b', b_ms)) if ms > 0)
+        for _, key in in_flight:
+            tm.request_began(key)
+        elapsed = 0.0
+        for ms, key in in_flight:
+            clock.now += (ms - elapsed) / 1000.0
+            elapsed = ms
+            tm.request_ended(key)
+        _busy_cpu(tm, busy)
+        tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(a_thread, 0.0, 0.0, False), t2=(b_thread, 0.0, 0.0, False)))
+        _report(tm, monkeypatch)
+
+        charged = {key: share * 1000.0 for key, share in _cpu_shares(posts).items()}  # tokens at rate 1 per s, as ms
+        assert sum(charged.values()) <= busy + 1e-6
+        assert charged.get('a', 0.0) <= a_ms * cores + 1e-6
+        assert charged.get('b', 0.0) <= b_ms * cores + 1e-6
 
 
 def test_a_reserved_share_settled_on_a_claim_is_held_to_the_claimers_bound(fake_psutil, no_gpu, monkeypatch):
