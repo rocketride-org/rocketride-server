@@ -80,6 +80,7 @@ pytestmark = pytest.mark.skipif(
 def _pipeline(project_id: str) -> Dict[str, Any]:
     """A webhook feeds the test node; the response returns its output text."""
     return {
+        'schema': 2,
         'name': 'Credential masking',
         'project_id': project_id,
         'source': 'webhook_1',

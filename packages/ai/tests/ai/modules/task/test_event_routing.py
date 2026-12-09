@@ -1057,7 +1057,8 @@ async def test_a_slot_a_request_still_holds_masks_its_teardown_after_the_release
         # The held slot's teardown prints the key as the request ends: masked
         teardown = {'output': f'endGlobal closing session with {HANDED_OUT}'}
         await engine.on_event({'event': 'output', 'body': teardown})
-        assert teardown == {'output': 'endGlobal closing session with ***'}
+        # The body is masked in place; the engine also stamps its routing members on it, so the output alone is compared
+        assert teardown['output'] == 'endGlobal closing session with ***'
 
     # The last request ended: nothing more of the control's prints here, and its values go
     assert credential_scrub.held_count(control.key) == 0
