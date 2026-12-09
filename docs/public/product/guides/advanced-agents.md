@@ -67,7 +67,7 @@ An agent's memory node and a conversation's history are different things:
 
 | What you need | How | Lasts |
 | --- | --- | --- |
-| **Working memory** while the agent answers one question | [`memory_internal`](/nodes/memory_internal), the memory node `agent_rocketride` requires | One question; the run tries to clear it when the answer is sent (a failed delete is logged and the value stays) |
+| **Working memory** while the agent answers one question | [`memory_internal`](/nodes/memory_internal), the memory node `agent_rocketride` requires | One question; the run tries to clear it before the answer is sent, so a slow delete delays the answer (a failed delete is logged and the value stays) |
 | **Conversation history** across messages | Send earlier messages with each question (`Question.history`). The chat page sends the current question and up to five earlier messages with each question | As long as the caller keeps the history |
 | **Facts recalled across many chats** | [`tool_mem0`](/nodes/tool_mem0): the agent calls remember and recall tools | Stored in Mem0; requires a Mem0 account |
 

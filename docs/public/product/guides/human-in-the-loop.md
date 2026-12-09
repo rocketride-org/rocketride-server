@@ -85,9 +85,19 @@ Proposed: {"action": "issue_refund", "amount_usd": 45, "order_id": "A-1001", "re
 Approve? [y/N] Rejected. Nothing ran.
 ```
 
-The model key is not part of the pipeline. Before the first run, call
-`await client.validate(pipeline=PIPELINE)`: the first result reports that
-`llm_1` needs a connection, which is expected. Add an Anthropic connection in
+The model key is not part of the pipeline. Before the first run, validate the
+pipeline once by running this in place of `asyncio.run(main())`:
+
+```python
+async def check():
+    async with RocketRideClient() as client:
+        print(await client.validate(pipeline=PIPELINE))
+
+
+asyncio.run(check())
+```
+
+The first result reports that `llm_1` needs a connection, which is expected. Add an Anthropic connection in
 Settings > Agent Connections, choose it for the `llm_1` node, validate again,
 then run the example.
 
