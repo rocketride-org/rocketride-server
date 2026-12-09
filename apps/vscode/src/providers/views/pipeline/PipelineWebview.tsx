@@ -34,7 +34,7 @@ import type { ViewState } from 'shared/tools/pipelines';
 import { CheckoutModal } from 'shell';
 import type { CheckoutPlan, PlanAction } from 'shell';
 import { createMirroredPrefsStore, useGridConfigAnswering, ConnectionManager } from 'shell';
-import { SHELL_PARTITION } from 'shell/src/workspace/workspaceStore';
+import { SHELL_PARTITION } from 'shell';
 import { isAppSubscribed } from 'shared/utils/subscriptionGate';
 import { base64ToBytes, bytesToBase64 } from 'shared/components/assets/assetsModel';
 import { PIPE_BUILDER_APP_ID } from '../../../shared/types';
