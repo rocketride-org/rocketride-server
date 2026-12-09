@@ -38,8 +38,9 @@ from .IValidator import TOKENS_RESULT_KEY, configured_keys, reserved_key_error
 _BILLING_COUNTS = ('input', 'output', 'cache_read', 'cache_creation')
 
 
-# The largest whole number the result object takes: the engine stores one as a 32-bit int
-# (IJson.cpp), and assigning a larger one raises. Measured: 2**31 - 1 is stored, 2**31 is refused.
+# The largest count the node writes. The bound dates from when the engine stored a whole number
+# as a 32-bit int (IJson.cpp) and refused a larger one. The engine now stores 64 bits (#3849);
+# the bound is kept as it was, so the counts a result carries do not change.
 _MAX_COUNT = 2**31 - 1
 
 

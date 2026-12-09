@@ -315,13 +315,18 @@ public:
         // If it is a string
         if (py::isinstance<py::str>(obj)) {
             try {
-                return std::stoi(py::cast<py::str>(obj));
+                const std::string text = py::cast<py::str>(obj);
+                std::size_t used = 0;
+                if (const auto index = std::stoi(text, &used);
+                    index >= 0 && used == text.size())
+                    return index;
             } catch (...) {
                 throw std::runtime_error("list indices must be an integer");
             }
         }
 
-        // Something else...
+        // Something else, a negative index which unsigned would wrap, or
+        // text after the number...
         throw std::runtime_error("list indices must be an integer");
     }
 
@@ -468,20 +473,60 @@ public:
 
         // Array "contains" look for the value
         if (m_pjson->isArray()) {
+            // What the item is as a whole number, read once and without
+            // running Python code: PyLong_As* read an int, or a subclass of
+            // int, directly. Comparing with == would call a subclass's own
+            // __eq__, which can clear the parent and free this array while
+            // it is being scanned
+            const bool itemIsInt = py::isinstance<py::int_>(item);
+            bool itemSigned = false, itemUnsigned = false;
+            long long itemInt64 = 0;
+            unsigned long long itemUInt64 = 0;
+            if (itemIsInt) {
+                int overflow = 0;
+                itemInt64 =
+                    PyLong_AsLongLongAndOverflow(item.ptr(), &overflow);
+                if (!overflow) {
+                    itemSigned = true;
+                } else if (overflow > 0) {
+                    // Above the signed range: it may still fit in 64 bits
+                    itemUInt64 = PyLong_AsUnsignedLongLong(item.ptr());
+                    if (PyErr_Occurred())
+                        PyErr_Clear();
+                    else
+                        itemUnsigned = true;
+                }
+            }
+
             // Examine each it
             for (unsigned index = 0; index < m_pjson->size(); index++) {
                 // Get the array item
                 auto &arrayItem = (*m_pjson)[index];
 
-                // If this is an int type
-                if (arrayItem.isInt()) {
+                // If this is an int type, of any width
+                if (arrayItem.isInt() || arrayItem.type() == json::intValue ||
+                    arrayItem.type() == json::uintValue) {
                     // If the parameters is not an integral, skip it
-                    if (!py::isinstance<py::int_>(item)) continue;
+                    if (!itemIsInt) continue;
 
-                    // If this is not it, skip it
-                    if (arrayItem.asInt() ==
-                        _cast<int>(py::cast<py::int_>(item)))
-                        return true;
+                    // If this is not it, skip it. Compare at the stored
+                    // width, a cast to int would truncate a wide item
+                    if (arrayItem.type() == json::uintValue) {
+                        const auto value = arrayItem.asUInt64();
+                        if (itemUnsigned && itemUInt64 == value) return true;
+                        if (itemSigned && itemInt64 >= 0 &&
+                            static_cast<unsigned long long>(itemInt64) ==
+                                value)
+                            return true;
+                        continue;
+                    }
+
+                    // A signed value, or a whole real that reads as an int
+                    const long long value = arrayItem.type() == json::intValue
+                                                ? arrayItem.asInt64()
+                                                : arrayItem.asInt();
+                    if (itemSigned && itemInt64 == value) return true;
+                    continue;
                 }
 
                 // If this is a string type
@@ -536,7 +581,7 @@ public:
         if (m_pjson->isNull()) return;
 
         // If this is an object
-        if (!m_pjson->isObject()) {
+        if (m_pjson->isObject()) {
             // Get the key as a string - json only has string keys
             const auto key = getKey(item);
 
@@ -549,13 +594,24 @@ public:
             return;
         }
 
-        if (!m_pjson->isArray()) {
+        if (m_pjson->isArray()) {
             // Get the index as a nuber
             const auto index = getIndex(item);
 
             // Check the index
             if (index >= m_pjson->size())
                 throw std::invalid_argument("list index out of range");
+
+            // An array is a sparse map: a slot that was never written has
+            // no key, and removeIndex does nothing for it. Create the slot
+            // so the items after it move down like any other
+            const auto size = m_pjson->size();
+            (*m_pjson)[index];
+
+            // The length is the highest written slot plus one. Create the
+            // slot that becomes the last, or removing the last item would
+            // also drop every unwritten slot before it
+            if (size > 1) (*m_pjson)[size - 2];
 
             // Remove it
             m_pjson->removeIndex(index);
@@ -609,6 +665,10 @@ public:
             // Get the index
             auto index = getIndex(key);
 
+            // The size below is index + 1, which must not wrap to 0
+            if (index == std::numeric_limits<unsigned>::max())
+                throw std::invalid_argument("list index out of range");
+
             // Create a value
             auto item = json::Value();
 
@@ -625,6 +685,7 @@ public:
 
             // Save it
             (*m_pjson)[index] = item;
+            return;
         }
 
         throw std::invalid_argument("Invalid type");
@@ -735,8 +796,9 @@ public:
         if (!m_pjson->isArray())
             throw std::invalid_argument("Value must be an an array to insert");
 
-        // Get the index
-        unsigned insertIndex = index;
+        // Get the index. A negative one raises: converted to unsigned it
+        // wrapped to a huge index and the copy below walked up to it
+        const unsigned insertIndex = getIndex(index);
 
         // Create a value
         auto item = json::Value();
@@ -769,8 +831,8 @@ public:
     //-------------------------------------------------------------
     void remove(py::int_ index) {
         refuseIfSnapshot();
-        // Get the index
-        unsigned removeIndex = index;
+        // Get the index. A negative one raises, it does not wrap
+        const unsigned removeIndex = getIndex(index);
 
         // Create a new array
         json::Value newArray(json::arrayValue);
