@@ -59,9 +59,12 @@ What is NOT masked, by design:
 - **What a node transforms.** A value split, reversed, XORed, hashed, or encoded in a way :data:`FORMS` does not
   list.
 - **Dictionary keys, tuples and bytes.** Only text, and the values of mappings and lists, are walked.
-- **A key file's public members.** Only its secret members are held (:data:`SECRET_MEMBERS`: its private key and
-  that key's id, a token document's tokens, a client secret); its account type, project id, email, endpoints and
-  domain read as written.
+- **A key file's public members.** Only its secret members are held (:data:`SECRET_MEMBER_MARKS`: its private key, a
+  token document's tokens, a client secret, an AWS document's secret key and session token, a passphrase); its
+  account type, project id, ids, email, endpoints, domain and URL values read as written.
+
+Masked though public, by design: every string under a secret member is held, so a non-URL member nested inside one (a
+token document's ``token_type`` under its ``token``) is masked in that control's text too.
 - **A token a node mints itself** from a fetched key file or refresh token: the server never handed it out.
 """
 
@@ -224,30 +227,30 @@ MAX_JSON_DEPTH = 8
 MAX_JSON_MEMBERS = 64
 
 
-#: The member names of a JSON secret whose values are secret, compared with case, underscores and dashes ignored:
-#: a key file's private key and its id, a token document's tokens, a client's secret. Every other member (the
-#: account type, a project id, an email, an endpoint, a domain) is public and is not held: masking it would garble
-#: every diagnostic of the control that names it ("a *** user" for "a service_account user")
-SECRET_MEMBERS = frozenset(
-    {
-        'privatekey',
-        'privatekeyid',
-        'clientsecret',
-        'refreshtoken',
-        'accesstoken',
-        'idtoken',
-        'token',
-        'secret',
-        'password',
-        'apikey',
-        'key',
-    }
-)
+#: What a JSON secret's member name holds when its value is secret, compared with case, underscores and dashes
+#: ignored: a key file's private key, a token document's tokens, a client's secret, an AWS document's secret access
+#: key and session token, a passphrase. The server's own rule for a secret egress key is the same (a name that holds
+#: token, secret or key). A name ending in id, uri or url (PUBLIC_MEMBER_ENDINGS) names an identifier or an address,
+#: and a URL value is never held. Every other member (the account type, a project id, an email, a domain) is public
+#: and is not held: masking it would garble every diagnostic of the control that names it ("a *** user" for "a
+#: service_account user")
+SECRET_MEMBER_MARKS = ('secret', 'token', 'password', 'passwd', 'passphrase', 'key')
+
+#: A name that ends in one of these names an address or an identifier, not a secret (token_uri, a cert URL, a key's id)
+PUBLIC_MEMBER_ENDINGS = ('uri', 'url', 'id')
 
 
 def _member_name(name: Any) -> str:
-    """A member name as :data:`SECRET_MEMBERS` holds it."""
+    """A member name as :data:`SECRET_MEMBER_MARKS` reads it: lower case, underscores and dashes removed."""
     return re.sub(r'[_\-]', '', str(name)).lower()
+
+
+def _secret_member(name: Any) -> bool:
+    """Whether a JSON secret's member of this name holds a secret (:data:`SECRET_MEMBER_MARKS`)."""
+    normalized = _member_name(name)
+    if normalized.endswith(PUBLIC_MEMBER_ENDINGS):
+        return False
+    return any(mark in normalized for mark in SECRET_MEMBER_MARKS)
 
 
 def json_members(value: str) -> List[str]:
@@ -256,7 +259,7 @@ def json_members(value: str) -> List[str]:
     its id, a token document's refresh token, a client secret.
 
     A node that parses such a secret and prints one member prints none of the whole document's forms, so each
-    secret member (:data:`SECRET_MEMBERS`, by name) of :data:`MIN_LENGTH` or more is held as well. Members are read to
+    secret member (:data:`SECRET_MEMBER_MARKS`, by name; never a URL) of :data:`MIN_LENGTH` or more is held as well. Members are read to
     :data:`MAX_JSON_DEPTH` levels, at most :data:`MAX_JSON_MEMBERS` of them; a value that is not a JSON object or
     array gives none.
 
@@ -279,11 +282,12 @@ def json_members(value: str) -> List[str]:
         if len(members) >= MAX_JSON_MEMBERS or depth > MAX_JSON_DEPTH:
             return
         if isinstance(node, str):
-            if secret and len(node) >= MIN_LENGTH:
+            # A URL under a secret member (a token document's scope) is public: never held
+            if secret and len(node) >= MIN_LENGTH and not node.lower().startswith(('http://', 'https://')):
                 members.append(node)
         elif isinstance(node, Mapping):
             for name, item in node.items():
-                walk(item, depth + 1, secret or _member_name(name) in SECRET_MEMBERS)
+                walk(item, depth + 1, secret or _secret_member(name))
         elif isinstance(node, list):
             for item in node:
                 walk(item, depth + 1, secret)
@@ -655,7 +659,12 @@ def mask_event(event_type: str, body: Any, control_keys: Iterable[str]) -> None:
                 body[member] = _walk(body[member], forms)
         trace = body.get('trace') if event_type == 'apaevt_trace' else None
         if isinstance(trace, dict) and trace.get('truncated') and isinstance(trace.get('preview'), str):
-            trace['preview'] = _mask_cut_tail(trace['preview'], forms)
+            # A capped trace's preview is the trace serialized as JSON: every string in it is escaped once more, so a
+            # value a trace string already held escaped (JSON text in a tool's args, an exception's repr) is escaped
+            # twice there. Each form's own JSON-escaped form is masked too, and the cut tail is read in both
+            escaped = [_json_escaped(form) for form in forms]
+            both = sorted(set(forms) | set(escaped), key=_longest_first)
+            trace['preview'] = _mask_cut_tail(_mask_with(trace['preview'], both), both)
     except Exception:
         for member in members:
             if member in body:

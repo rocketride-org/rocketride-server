@@ -442,19 +442,102 @@ def test_a_service_account_key_registers_a_bounded_number_of_forms(control):
 
 def test_a_key_files_public_members_are_never_held_and_its_secret_ones_are(control):
     """
-    Only the secret members of a key file are held (its private key and that key's id): the account type, the project
-    id, the client's email and the domain read as written in every diagnostic of the control.
+    Only the secret members of a key file are held (its private key): the account type, the project id, the key's id,
+    the client's email and the domain read as written in every diagnostic of the control.
     """
     key_file = _service_account_key()
     credential_scrub.register_values(control, credential_scrub.handed_forms([key_file], []))
+    key_id = json.loads(key_file)['private_key_id']
     diagnostic = (
         'POST https://bigquery.googleapis.com/v2: 403 caller is not a service_account user of placeholder-project-123 '
-        '(svc-account@placeholder-project-123.iam.gserviceaccount.com)'
+        f'(svc-account@placeholder-project-123.iam.gserviceaccount.com, key {key_id})'
     )
 
     assert credential_scrub.mask(diagnostic, [control]) == diagnostic
-    key_id = json.loads(key_file)['private_key_id']
-    assert credential_scrub.mask(f'key id {key_id}', [control]) == 'key id ***'
+    body_line = json.loads(key_file)['private_key'].splitlines()[1]
+    assert credential_scrub.mask(f'pem {body_line}', [control]) == 'pem ***'
+
+
+#: Real key-file shapes, each with the member whose value is secret (built from parts: no key-shaped literal)
+_P = 'placeholder-'
+KEY_FILE_SHAPES = [
+    (
+        'aws credential process',
+        {'AccessKeyId': 'AKIA' + 'X' * 16, 'SecretAccessKey': _P + 'aws-secret-1'},
+        'aws-secret-1',
+    ),
+    ('aws session', {'AccessKeyId': 'ASIA' + 'X' * 16, 'SessionToken': _P + 'aws-session-1'}, 'aws-session-1'),
+    (
+        'aws snake case',
+        {'aws_access_key_id': 'AKIA' + 'Y' * 16, 'aws_secret_access_key': _P + 'aws-snake-1'},
+        'aws-snake-1',
+    ),
+    ('aws snake session', {'aws_session_token': _P + 'aws-snake-session'}, 'aws-snake-session'),
+    ('auth token', {'auth_token': _P + 'auth-token-1', 'account': 'acme'}, 'auth-token-1'),
+    ('secret key', {'access_key': _P + 'access-key-1', 'secret_key': _P + 'secret-key-1'}, 'secret-key-1'),
+    ('passphrase', {'passphrase': _P + 'pass-phrase-1', 'user': 'svc'}, 'pass-phrase-1'),
+    ('client key', {'client_key': _P + 'client-key-body-1', 'host': 'db.example.invalid'}, 'client-key-body-1'),
+    (
+        'oauth client',
+        {'installed': {'client_id': '1234.apps.example', 'client_secret': _P + 'client-secret-1'}},
+        'client-secret-1',
+    ),
+    ('authorized user', {'refresh_token': _P + 'refresh-1', 'type': 'authorized_user'}, 'refresh-1'),
+]
+
+
+@pytest.mark.parametrize(('name', 'document', 'secret'), KEY_FILE_SHAPES, ids=[shape[0] for shape in KEY_FILE_SHAPES])
+def test_the_secret_member_of_each_real_key_file_shape_is_held(control, name, document, secret):
+    credential_scrub.register_values(control, credential_scrub.handed_forms([json.dumps(document)], []))
+
+    assert credential_scrub.mask(f'printed {_P}{secret}', [control]) == 'printed ***', name
+
+
+def test_a_key_files_hostname_account_type_project_and_ids_read_as_written(control):
+    """Names ending in id, uri or url, and URL values, are public whatever they sit under."""
+    document = {
+        'type': 'service_account',
+        'project_id': 'placeholder-project-123',
+        'client_id': '123456789012345678901',
+        'aws_access_key_id': 'AKIA' + 'Z' * 16,
+        'token_uri': 'https://oauth2.example.invalid/token',
+        'host': 'db.example.invalid',
+        'token': {'access_token': _P + 'tok-1', 'scope': 'https://www.example.invalid/auth/cloud-platform'},
+    }
+    credential_scrub.register_values(control, credential_scrub.handed_forms([json.dumps(document)], []))
+    diagnostic = (
+        'service_account of placeholder-project-123, client 123456789012345678901, key AKIA' + 'Z' * 16 + ' via '
+        'https://oauth2.example.invalid/token on db.example.invalid, scope https://www.example.invalid/auth/cloud-platform'
+    )
+
+    assert credential_scrub.mask(diagnostic, [control]) == diagnostic
+    assert credential_scrub.mask(f'bearer {_P}tok-1', [control]) == 'bearer ***'
+
+
+@pytest.mark.parametrize(
+    ('secret', 'trace_of'),
+    [
+        # JSON text in a tool's args: the value escaped once in the trace string, twice in the capped preview
+        ('pa"ss\\word1', lambda pw: {'args': json.dumps({'password': pw}), 'blob': 'x' * 1_100_000}),
+        # An exception's repr in a trace string
+        ("it'sAsecret99", lambda pw: {'err': repr(('bad "x" ' + pw,)), 'blob': 'x' * 1_100_000}),
+    ],
+    ids=['json-args', 'exception-repr'],
+)
+def test_a_value_escaped_inside_a_trace_string_is_masked_in_the_capped_preview(control, secret, trace_of):
+    """The capped preview serializes the trace, escaping every string once more: each form's escaped form is masked."""
+    from ai.modules.task.task_engine import cap_trace_payload
+
+    credential_scrub.register_values(control, [secret])
+    body = {'trace': cap_trace_payload(trace_of(secret))}
+    assert body['trace'].get('truncated'), 'the trace is over its cap, as the case needs'
+
+    credential_scrub.mask_event('apaevt_trace', body, [control])
+
+    preview = body['trace']['preview']
+    core = secret[-6:]
+    assert core not in preview, preview[:200]
+    assert '***' in preview
 
 
 def test_masking_a_line_with_a_service_account_key_costs_a_bounded_ratio_of_a_plain_pass(control):
