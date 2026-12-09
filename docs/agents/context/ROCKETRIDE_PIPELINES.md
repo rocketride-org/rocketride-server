@@ -913,7 +913,7 @@ webhook → llamaparse | landing_ai_parse | reducto → (text/table) → ...
 Three cloud parsers are drop-in alternatives to the built-in `parse` for the `tags →
 text/table` step. None of them holds a key: each one's key (and region) is its connection's,
 chosen in Settings > Agent Connections, and a `.pipe` names no connection and has no `api_key`
-field (one saved with a key converts, the key dropped with a warning):
+field (a pipeline saved with one is refused at validate, start and publish, naming it):
 
 | Provider | Strengths | Key config |
 | --- | --- | --- |
