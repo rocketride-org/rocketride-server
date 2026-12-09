@@ -344,29 +344,41 @@ inline static bool isDefinitiveRefusal(web::http::status_code code) noexcept {
 
 //-------------------------------------------------------------------------
 /// @details
-///		THE SAME RULE FOR A FAILURE WITH NO ANSWER IN IT. An attempt can
-///		fail before anything is sent, and some of those failures cannot
-///		change by being asked again: the sign-in's refusals of a
-///		connection (a tenant that is not this source's, an app
-///		registration the connection does not carry), a stand-in endpoint
-///		that is not a loopback address, a token lifetime the sign-in will
-///		not take. Each is a connection or a configuration a person has to
-///		change, and asking eleven times buys ten 15-second waits and the
-///		same answer - which is what the retry rule above exists to stop.
+///		THE SAME RULE FOR A FAILURE WITH NO ANSWER IN IT, for the ONE code
+///		that can only be a refusal. An attempt can fail before anything is
+///		sent, and a refusal among those cannot change by being asked
+///		again: a connection minted for another tenant, and a sign-in the
+///		tenant answered 401 or 403. Both are Ec::NoPermissions, and asking
+///		eleven times buys ten 15-second waits, eleven credential fetches
+///		and the same answer.
 ///
-///		WHAT STILL RETRIES is everything transient: Ec::RequestFailed (a
-///		task that did not complete, a refused connection, a URL that would
-///		not resolve) and anything else this list does not name. The list
-///		is by code rather than by message, and is deliberately short: a
-///		code not in it keeps every retry it had
+///		WHY NOTHING ELSE IS IN THIS LIST, which a first version of it got
+///		wrong. The code has to tell a refusal from a failure that may pass
+///		on the next attempt, and only this one does:
+///
+///		 - Ec::InvalidParam is what the credential fetch returns for EVERY
+///		   failure of the engine's channel, a refusal and a timeout alike
+///		   (egress.cpp wraps the Python exception). Treating it as terminal
+///		   failed a temporary timeout on its first attempt - and that retry
+///		   was the only path that asked for the token again.
+///		 - Ec::InvalidFormat is a sign-in answer of the wrong shape, which
+///		   a proxy's error page can produce as easily as the service can,
+///		   so it may well pass on the next attempt.
+///		 - Ec::RequestFailed is the transport's own failure code AND the
+///		   code a definitive sign-in refusal that is not 401 or 403 carries
+///		   (a 400 from the token endpoint), so it cannot say which it is.
+///		   That one still costs its retries; telling the two apart needs a
+///		   result the sign-in carries out of its own loop, not a code.
+///
+///		So the list is by code, deliberately one code long, and a code not
+///		in it keeps every retry it had
 ///	@param[in]	failed
 ///		The error an attempt returned
 ///	@returns
 ///		true when the request should fail on it, unretried
 //-------------------------------------------------------------------------
 inline static bool isTerminalFailure(const Error &failed) noexcept {
-    return failed == Ec::NoPermissions || failed == Ec::InvalidParam ||
-           failed == Ec::InvalidFormat;
+    return failed == Ec::NoPermissions;
 }
 
 struct MsConfig {
