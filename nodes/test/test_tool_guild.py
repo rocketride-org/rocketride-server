@@ -1317,19 +1317,19 @@ def test_a_call_cannot_change_tls_verification(monkeypatch):
 
     class _VerifyClient(_StubClient):
         def start_session(self, *a, **k):
-            verify.append(('start_session', k.get('verify')))
+            verify.append(('start_session', k.get('verify_tls')))
             return super().start_session(*a, **k)
 
         def wait_for_session(self, *a, **k):
-            verify.append(('wait_for_session', k.get('verify')))
+            verify.append(('wait_for_session', k.get('verify_tls')))
             return super().wait_for_session(*a, **k)
 
         def get_session_events(self, *a, **k):
-            verify.append(('get_session_events', k.get('verify')))
+            verify.append(('get_session_events', k.get('verify_tls')))
             return super().get_session_events(*a, **k)
 
         def get_session(self, *a, **k):
-            verify.append(('get_session', k.get('verify')))
+            verify.append(('get_session', k.get('verify_tls')))
             return {'status': 'completed'}
 
         def session_status(self, s):
