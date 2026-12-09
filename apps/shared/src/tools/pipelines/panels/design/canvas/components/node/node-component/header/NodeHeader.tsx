@@ -260,6 +260,7 @@ export default function NodeHeader({ id, hideEdit = false, nodeType, icon, title
 			{/* Settings gear and overflow menu */}
 			<div style={styles.boxEdit}>
 				<ConditionalRender condition={showEdit}>
+					{/* Raw button: the shell has no borderless icon-only button (Button's ghost variant draws a border and padding) */}
 					<button aria-label="Edit node" style={{ ...styles.editButton, background: 'none', border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }} onClick={() => onEditNode()}>
 						<Settings
 							size={16}
