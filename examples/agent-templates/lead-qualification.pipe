@@ -1,0 +1,88 @@
+{
+	"components": [
+		{
+			"id": "chat_1",
+			"provider": "chat",
+			"config": {
+				"hideForm": true,
+				"mode": "Source",
+				"parameters": {},
+				"type": "chat"
+			}
+		},
+		{
+			"id": "qualifier_1",
+			"provider": "agent_rocketride",
+			"config": {
+				"instructions": [
+					"You qualify inbound sales leads. From the message, extract company, role, team size and need. Use the Python tool to compute a score: team size 50 or more gives 40 points, 10 to 49 gives 20, under 10 gives 5; a role containing 'head', 'director', 'vp' or 'cto' gives 30; a stated need with a timeline gives 30.",
+					"Reply with JSON only: {\"company\":..., \"score\":..., \"tier\":\"hot\" (70 or more), \"warm\" (40 to 69) or \"cold\", \"reason\":...}."
+				],
+				"max_waves": 8,
+				"parameters": {}
+			},
+			"input": [
+				{
+					"lane": "questions",
+					"from": "chat_1"
+				}
+			]
+		},
+		{
+			"id": "llm_1",
+			"provider": "llm_anthropic",
+			"config": {
+				"profile": "claude-haiku-4-5",
+				"claude-haiku-4-5": {},
+				"parameters": {}
+			},
+			"control": [
+				{
+					"classType": "llm",
+					"from": "qualifier_1"
+				}
+			]
+		},
+		{
+			"id": "memory_1",
+			"provider": "memory_internal",
+			"config": {
+				"type": "memory_internal"
+			},
+			"control": [
+				{
+					"classType": "memory",
+					"from": "qualifier_1"
+				}
+			]
+		},
+		{
+			"id": "tool_python_1",
+			"provider": "tool_python",
+			"config": {
+				"type": "tool_python"
+			},
+			"control": [
+				{
+					"classType": "tool",
+					"from": "qualifier_1"
+				}
+			]
+		},
+		{
+			"id": "response_answers_1",
+			"provider": "response_answers",
+			"config": {
+				"laneName": "answers"
+			},
+			"input": [
+				{
+					"lane": "answers",
+					"from": "qualifier_1"
+				}
+			]
+		}
+	],
+	"project_id": "template-lead-qualification",
+	"version": 1
+}
