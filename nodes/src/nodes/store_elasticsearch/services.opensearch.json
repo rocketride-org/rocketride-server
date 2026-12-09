@@ -38,6 +38,32 @@
 			"env": "ROCKETRIDE_OPENSEARCH_PASSWORD",
 			"required": true
 		},
+		"opensearch_connection.url": {
+			"title": "URL",
+			"type": "string",
+			"description": "The OpenSearch server's URL, such as https://search.example.com:9200. The node signs in only to this server, over HTTPS (a URL with no scheme, or http, is reached with https).",
+			"format": "url",
+			"required": true
+		},
+		"opensearch_connection.username": {
+			"title": "Username",
+			"type": "string",
+			"description": "The OpenSearch user the node signs in as (basic authentication).",
+			"required": true
+		},
+		"opensearch_connection.password": {
+			"title": "Password",
+			"type": "string",
+			"description": "That user's password.",
+			"secret": true,
+			"required": true
+		},
+		"opensearch_connection.caCertificate": {
+			"title": "CA certificate (optional)",
+			"type": "string",
+			"description": "The PEM certificate of the CA that issued the OpenSearch server's own certificate, for a cluster behind a private or self-signed CA. It is trusted beside the usual trusted roots, never instead of them.",
+			"format": "textarea"
+		},
 		"opensearch.dim": {
 			"title": "Embedding Dimension",
 			"type": "integer",
@@ -112,7 +138,7 @@
 			"name": "auth",
 			"type": "string",
 			"title": "Authentication",
-			"description": "How the node signs in to the server. With basic authentication the host is reached over HTTPS.",
+			"description": "How the node signs in to the server. With basic authentication the host is reached over HTTPS. With an OpenSearch connection the server, user and password are the connection's (Settings > Agent Connections), reached over HTTPS at the connection's URL; the Host above is not used.",
 			"default": "basic",
 			"enum": {
 				"basic": {
@@ -121,6 +147,9 @@
 				},
 				"none": {
 					"title": "No authentication"
+				},
+				"connection": {
+					"title": "OpenSearch connection (Settings > Agent Connections)"
 				}
 			}
 		},
@@ -207,5 +236,21 @@
 				}
 			}
 		]
+	},
+	//
+	// Optional:
+	//     The connection mode (auth "connection"): an OpenSearch connection the
+	//     server holds, its URL, user, password and an optional CA. The node
+	//     fetches it when it starts, with self.server.credentials('opensearch'),
+	//     and signs in only to the connection's server over HTTPS, never to the
+	//     node's Host. basic and none, and every stored pipeline, ask for no
+	//     connection and run as before.
+	//
+	"credentials": {
+		"type": "opensearch",
+		"label": "OpenSearch",
+		"description": "An OpenSearch cluster, with a user and password (basic authentication) and, for a cluster behind a private CA, that CA's certificate. The node signs in only to the connection's server, over HTTPS.",
+		"properties": ["opensearch_connection.url", "opensearch_connection.username", "opensearch_connection.password", "opensearch_connection.caCertificate"],
+		"when": { "auth": ["connection"] }
 	}
 }
