@@ -75,7 +75,7 @@ class IGlobal(IGlobalBase):
         # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
         # roots, the server's outbound CA and the connection's own CA
         from ai.common.utils import no_cookies
-        from ai.common.utils.outbound import httpx_kwargs
+        from ai.common.utils.outbound import connection_httpx_kwargs
 
         config = self.config
 
@@ -100,7 +100,7 @@ class IGlobal(IGlobalBase):
         # call of this control
         self._http_client = httpx.Client(
             # Nothing from the environment, the operator's outbound proxy, and those roots
-            **httpx_kwargs(system_store=bool(ca), extra_pem=ca),
+            **connection_httpx_kwargs(ca, base='system' if ca else 'certifi'),
             cookies=no_cookies(),
             base_url=(fields.get('customEndpoint') or DEFAULT_BASE_URL).rstrip('/'),
             headers={'Authorization': f'Bearer {fields["apikey"]}'},

@@ -5411,3 +5411,83 @@ def test_a_nested_functions_global_assignment_of_the_instance_is_refused(tmp_pat
         },
     )
     assert _instance_shared(node) == ['IInstance.py:9']
+
+
+# ==== The connection trust helpers are outbound helpers like the rest ====================================
+
+
+@pytest.mark.parametrize(
+    'body',
+    [
+        'session = aiohttp.ClientSession(**connection_aiohttp_kwargs(ca, base="system", pinned=True))',
+        'session = aiohttp.ClientSession()\n    return session.get(url, **outbound.connection_aiohttp_kwargs(ca))',
+    ],
+)
+def test_an_aiohttp_session_given_the_connection_helpers_kwargs_passes(tmp_path, body):
+    source = f"""
+import aiohttp
+
+from ai.common.utils import outbound
+from ai.common.utils.outbound import connection_aiohttp_kwargs
+
+
+def open_session(url, ca):
+    {body}
+"""
+    assert outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source})) == []
+
+
+def test_an_httpx_client_given_the_connection_helpers_kwargs_reads_no_environment(tmp_path):
+    # The connection helper answers trust_env=False as httpx_kwargs does, under either import spelling
+    node = write_node(
+        tmp_path,
+        {
+            'IGlobal.py': """
+                import httpx
+
+                from ai.common.utils import no_cookies, outbound
+                from ai.common.utils.outbound import connection_httpx_kwargs
+
+
+                class IGlobal:
+                    def beginGlobal(self):
+                        self.one = httpx.Client(**connection_httpx_kwargs(self.ca, base='certifi'), cookies=no_cookies())
+                        self.two = httpx.Client(**outbound.connection_httpx_kwargs(self.ca, pinned=True), cookies=no_cookies())
+
+                    def endGlobal(self):
+                        self.one.close()
+                        self.two.close()
+            """
+        },
+    )
+    assert rules(node) == []
+
+
+@pytest.mark.parametrize(
+    'rebound, found',
+    [('self._outbound = {}', [10]), ('self._outbound = connection_aiohttp_kwargs(self.ca)', [])],
+    ids=['rebound', 'only-the-helper'],
+)
+def test_a_saved_mapping_from_the_connection_helper_counts_only_while_every_binding_is_a_helpers_answer(
+    tmp_path, rebound, found
+):
+    # The rule holds for every helper in AIOHTTP_HELPERS: a mapping saved from the connection helper and rebound to
+    # anything else is refused; saved only from a helper, it passes
+    source = f"""
+import aiohttp
+
+from ai.common.utils.outbound import connection_aiohttp_kwargs
+
+
+class Client:
+    def start(self):
+        self._outbound = connection_aiohttp_kwargs(self.ca)
+        self.session = aiohttp.ClientSession()
+
+    def reset(self):
+        {rebound}
+
+    async def fetch(self, url):
+        return await self.session.get(url, **self._outbound)
+"""
+    assert _lines(outbound_found(named_node(tmp_path, 'fixture_node', {'client.py': source}))) == found
