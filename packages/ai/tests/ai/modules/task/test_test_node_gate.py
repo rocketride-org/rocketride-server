@@ -27,6 +27,8 @@ The test nodes carry both ``internal`` and ``experimental`` (``CONST_TEST_NODE_C
 that carry the pair is pinned by name in ``nodes/test/test_test_nodes_nosaas.py``.
 """
 
+import os
+
 import pytest
 
 import ai.modules.task.task_engine as engine
@@ -113,19 +115,35 @@ def test_the_engine_refuses_it_on_every_engine_hosted_or_not(monkeypatch, warned
 # ---------------------------------------------------------------------------
 
 
-def _engine_at(tmp_path, *parts, nodes=True):
-    """An executable path under ``tmp_path``, with a source tree's nodes folder beside the build when ``nodes``."""
+def _engine_at(tmp_path, *parts, nodes=True, submodule=False):
+    """
+    An executable path under ``tmp_path``, with a source tree's nodes folder beside the build when ``nodes``: the
+    project's own, or a ``rocketride-server`` submodule's when ``submodule``.
+    """
     exe = tmp_path.joinpath(*parts, 'engine.exe')
     exe.parent.mkdir(parents=True)
     exe.write_bytes(b'')
     if nodes:
-        (tmp_path / 'nodes' / 'src' / 'nodes').mkdir(parents=True)
+        tree = tmp_path / 'rocketride-server' if submodule else tmp_path
+        (tree / 'nodes' / 'src' / 'nodes').mkdir(parents=True)
     return str(exe)
 
 
 def test_an_engine_in_dist_server_beside_a_source_trees_nodes_is_a_development_layout(monkeypatch, tmp_path):
     monkeypatch.setattr(engine.sys, 'executable', _engine_at(tmp_path, 'dist', 'server'))
     assert engine._development_layout() is True
+
+
+def test_a_project_that_holds_the_server_as_a_submodule_is_a_development_layout(monkeypatch, tmp_path):
+    """The project's root has no nodes/src/nodes of its own; its rocketride-server submodule does."""
+    monkeypatch.setattr(engine.sys, 'executable', _engine_at(tmp_path, 'dist', 'server', submodule=True))
+    assert engine._development_layout() is True
+
+
+def test_the_dist_server_folders_compare_as_the_platform_compares_paths(monkeypatch, tmp_path):
+    """Without case on Windows, as the engine's own path type compares them there; exactly elsewhere."""
+    monkeypatch.setattr(engine.sys, 'executable', _engine_at(tmp_path, 'Dist', 'Server'))
+    assert engine._development_layout() is (os.name == 'nt')
 
 
 def test_an_engine_in_dist_server_with_no_source_tree_beside_it_is_a_production_layout(monkeypatch, tmp_path):

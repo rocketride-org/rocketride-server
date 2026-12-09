@@ -1388,10 +1388,12 @@ def _development_layout() -> bool:
     """
     Whether this engine runs from a source tree's build, decided as the engine itself decides it.
 
-    The rule, stated once: the folder of the running executable ends in ``dist/server``, and ``../../nodes/src/nodes``
-    from it is a folder. It mirrors the engine's own (``application::projectDir``, which is set only for an executable
-    in ``dist/server``, and ``IServices::init``, which serves nodes from ``<projectDir>/nodes/src/nodes`` only when that
-    folder exists). Anything else is a production layout.
+    The rule, stated once: the folder of the running executable ends in ``dist/server`` (compared as the platform
+    compares paths: without case on Windows, exactly elsewhere), and from it ``../../nodes/src/nodes`` is a folder, or
+    ``../../rocketride-server/nodes/src/nodes`` is (a project that holds this server as its ``rocketride-server``
+    submodule). It mirrors the engine's own: ``application::projectDir`` is set only for an executable in
+    ``dist/server``, and the engine's Python paths are the project's own source tree or, when the project holds the
+    ``rocketride-server`` submodule, that submodule's (``python/init.cpp``). Anything else is a production layout.
 
     Returns:
         True in a development layout.
@@ -1399,7 +1401,11 @@ def _development_layout() -> bool:
     folder = os.path.dirname(os.path.abspath(sys.executable))
     parent, server = os.path.split(folder)
     project, dist = os.path.split(parent)
-    return (dist, server) == ('dist', 'server') and os.path.isdir(os.path.join(project, 'nodes', 'src', 'nodes'))
+    if (os.path.normcase(dist), os.path.normcase(server)) != (os.path.normcase('dist'), os.path.normcase('server')):
+        return False
+    return any(
+        os.path.isdir(os.path.join(project, *root, 'nodes', 'src', 'nodes')) for root in ((), ('rocketride-server',))
+    )
 
 
 def refused_test_node(pipeline: Dict[str, Any], get_service: Callable[[str], Any]) -> Optional[str]:
