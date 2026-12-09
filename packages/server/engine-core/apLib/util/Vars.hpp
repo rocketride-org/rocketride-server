@@ -82,7 +82,8 @@ ROCKETRIDE_CORE_API bool printableEnvKeys(TextView keys) noexcept;
 //-----------------------------------------------------------------------------
 enum class EnvRefusal {
     Sealed,  ///< A hosted engine does not read its environment after start
-    NotSet   ///< No variable of that name in this process
+    NotSet,  ///< No variable of that name in this process
+    Unread   ///< Set, and could not be read (plat::EnvRead::Unread)
 };
 
 ROCKETRIDE_CORE_API bool refuseEnvRead(const char *text, size_t length,
@@ -240,6 +241,7 @@ private:
             // form keeps the meaning it had, a concatenation of every value
             // and never a partial one
             bool missing = false;
+            bool unread = false;
             for (auto key : string::extract(keys, '[', ']').split(',')) {
                 // Built from the characters, not converted as a view: this
                 // is a template over several string traits, and only the
@@ -257,6 +259,10 @@ private:
                 // for both: a key with nothing in it cannot contribute to
                 // a concatenation, so the whole form is left as written
                 if (answer != plat::EnvRead::Set || !value) {
+                    // A value that is SET and could not be read is not a
+                    // value that is missing, and an author told the wrong
+                    // one of those goes looking for the wrong thing
+                    unread = answer == plat::EnvRead::Unread;
                     missing = true;
                     break;
                 }
@@ -266,7 +272,9 @@ private:
             // Left exactly as written, and recorded once. The task-side
             // check fails the task that carries it, naming the member
             if (missing || !res)
-                if (refuseEnvRead(val.data(), val.size(), EnvRefusal::NotSet))
+                if (refuseEnvRead(val.data(), val.size(),
+                                  unread ? EnvRefusal::Unread
+                                         : EnvRefusal::NotSet))
                     return val;
 
             val = res.append(trailing);

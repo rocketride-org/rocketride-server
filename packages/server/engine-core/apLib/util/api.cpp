@@ -56,7 +56,7 @@ bool printableEnvKeys(TextView keys) noexcept {
 ///		is reached before the application and log APIs exist, and pulling
 ///		either into it is how an include cycle starts.
 ///
-///		TWO REASONS, ONE MECHANISM: the environment is sealed, which a
+///		THREE REASONS, ONE MECHANISM: the environment is sealed, which a
 ///		hosted engine does at the end of its own start; or a named key is
 ///		NOT SET in this process, which used to reach an always-on assertion
 ///		and abort the engine - every task in it - over one misspelled
@@ -96,9 +96,12 @@ bool refuseEnvRead(const char *text, size_t length,
 
     // Sealed first, whatever the caller asked with: on a hosted engine the
     // value was never looked at, so nothing else can be said about it
-    const auto reason = sealed
-                            ? "does not read its environment after start"
-                            : "has no value set for that environment variable";
+    const auto reason =
+        sealed ? "does not read its environment after start"
+               : (why == EnvRefusal::Unread
+                      ? "could not read that environment variable, which was"
+                        " rewritten while it was being read"
+                      : "has no value set for that environment variable");
 
     if (printableEnvKeys(keys))
         LOG(Error, "This engine", reason, "- left unexpanded:", keys);

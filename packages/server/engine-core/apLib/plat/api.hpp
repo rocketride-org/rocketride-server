@@ -30,6 +30,15 @@ namespace ap::plat {
 ///		WHETHER A VARIABLE WAS READ, for the one caller that must tell a
 ///		person apart from a caller that only wants a value or a default.
 ///
+///		THERE IS AN OUTCOME FOR "SET, AND COULD NOT BE READ", because a
+///		caller that reports a reason to a person must not call such a
+///		variable unset: the read is retried a bounded number of times and
+///		answers Unread after that, so the sentence an author sees says the
+///		value could not be read rather than that it has none. The branch
+///		is reachable only by another thread rewriting the value longer on
+///		every attempt, which no case here can drive - it is carried for
+///		the honesty of the message, not for a test.
+///
 ///		NO LENGTH OUTCOME, deliberately. An engine-stated ceiling was
 ///		written here and taken out again: on Windows the system's own limit
 ///		for one variable is below any ceiling worth stating, so the branch
@@ -42,7 +51,8 @@ namespace ap::plat {
 //-----------------------------------------------------------------------------
 enum class EnvRead {
     Set,     ///< The variable is set and its value is in hand
-    NotSet   ///< No variable of that name in this process
+    NotSet,  ///< No variable of that name in this process
+    Unread   ///< Set, and could not be read: rewritten longer under us
 };
 
 //-----------------------------------------------------------------------------
@@ -83,10 +93,9 @@ enum class EnvRead {
 ///	@param[out]	value
 ///		Its value, assigned only when the answer is Set; untouched otherwise
 ///	@returns
-///		Whether the variable is set. A value rewritten longer by another
-///		thread on every one of the read's attempts is reported as NOT
-///		SET, there being no outcome for "set, and could not be read";
-///		nothing is ever truncated
+///		Set, NotSet, or Unread for a value rewritten longer by another
+///		thread on every one of the read's attempts; nothing is ever
+///		truncated
 //-----------------------------------------------------------------------------
 inline EnvRead envValue(const Text &key, Text &value) noexcept {
 #if ROCKETRIDE_PLAT_WIN
@@ -114,13 +123,15 @@ inline EnvRead envValue(const Text &key, Text &value) noexcept {
     // bound is what keeps a variable rewritten in a loop by another thread
     // from holding this one for ever.
     //
-    // EXHAUSTION IS REPORTED AS NotSet, which is not quite the truth and
-    // is the best this answer can say: there is no outcome for "set, and
-    // could not be read", and inventing one would add a branch no case
-    // can reach - a race between two threads inside one read - to carry a
-    // distinction nothing acts on. So a caller is told the variable has
-    // no value, and the expansion says so; what it never does is
-    // truncate, which is the part that would matter
+    // EXHAUSTION IS ITS OWN ANSWER. It used to be reported as NotSet, so
+    // the expansion then said "has no value set" about a variable that
+    // is set - the same mislabel the retry was added to remove, just
+    // rarer. Unread says what happened, and the sentence an author reads
+    // says the value could not be read.
+    //
+    // No case here can reach it: it needs another thread rewriting the
+    // value longer on all four attempts. It is carried for the message
+    // rather than for a test, which is the honest reason
     static constexpr int Attempts = 4;
     auto size = needed;
     for (int attempt = 0; attempt < Attempts; ++attempt) {
@@ -163,7 +174,7 @@ inline EnvRead envValue(const Text &key, Text &value) noexcept {
     }
 
     // Rewritten under us every time: not read, and never a truncation
-    return EnvRead::NotSet;
+    return EnvRead::Unread;
 #else
     // POSIX, exactly as it read before: a pointer into the environment
     // block, with no length limit of its own, so nothing here was ever
