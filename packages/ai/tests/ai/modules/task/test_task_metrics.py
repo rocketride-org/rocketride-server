@@ -5159,7 +5159,7 @@ class _ClockSampler(_Sampler):
 def _on_clock(fake_psutil, monkeypatch, steps):
     """A sampled TaskMetrics on a fake clock at 1000.0, its interval _TICK; the clock never reaches a billing report."""
     clock = [1000.0]
-    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0]))
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
     sampler = _ClockSampler(clock, steps)
     tm, status = _make_sampled(fake_psutil, sampler, sample_interval=_TICK)
     sampler.metrics = tm
@@ -5210,6 +5210,8 @@ async def test_a_missed_reading_is_billed_by_the_next_one(fake_psutil, no_gpu, m
     monkeypatch.setattr(account, 'apply_debit', AsyncMock(return_value=True))
     monkeypatch.setattr(account, 'audit', AsyncMock())
     tm.set_service_up(True)
+    # Only a busy sample's CPU is billed: every sample here is busy (as a scan's), on both engines
+    tm._own_source = True
 
     tm.start_monitoring()
     await asyncio.wait_for(tm._monitoring_task, timeout=5)
@@ -5253,9 +5255,9 @@ async def test_a_gap_after_readiness_ended_is_not_billed(fake_psutil, no_gpu, mo
 
 
 async def test_a_spawn_task_bills_its_last_values_when_a_sample_fails(fake_psutil, no_gpu, monkeypatch):
-    """A spawn task never misses a reading: a pass whose process read fails bills the last values, as it always did."""
+    """A spawn task never misses a reading: a pass whose process read fails bills its time, the next read its CPU."""
     clock = [1000.0]
-    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0]))
+    monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
     answers = [0.0, 40.0, _NoSuchProcess(), 40.0]
     tm, _ = _make_metrics(fake_psutil, sample_interval=_TICK)
 
@@ -5273,13 +5275,16 @@ async def test_a_spawn_task_bills_its_last_values_when_a_sample_fails(fake_psuti
     process.cpu_percent.side_effect = cpu_percent
     process.memory_info.return_value = SimpleNamespace(rss=256 * 1024 * 1024)
     process.children.return_value = []
+    # The process's CPU total at the two reads that succeed: the first is the
+    # baseline, the second has 40 % of the two intervals since, the failed one's too
+    _root_cpu(process, (10.0, 0.0), (10.0 + 40.0 * 2 * _TICK / 100.0, 0.0))
     tm.set_service_up(True)
 
     tm.start_monitoring()
     await asyncio.wait_for(tm._monitoring_task, timeout=5)
 
     assert tm._duration_seconds == pytest.approx(3 * _TICK)
-    assert tm._cpu_seconds == pytest.approx(40.0 * 3 * _TICK / 100.0)
+    assert tm._cpu_seconds == pytest.approx(40.0 * 2 * _TICK / 100.0)
 
 
 @pytest.mark.parametrize(
