@@ -23,7 +23,7 @@ embed text, query a store, run a tool). Has a unique `id`, a
 ## Provider
 
 What a component _is_: the value that determines its behaviour (e.g.
-`llm_openai`, `qdrant`, `webhook`). Swapping providers is a config change, not a
+`llm_openai`, `llm_anthropic`, `qdrant`, `webhook`). Swapping providers is a config change, not a
 code change.
 
 ## Connector
