@@ -545,8 +545,18 @@ def _repo_pipes():
     return [REPO / line.strip() for line in listed.stdout.splitlines() if line.strip()]
 
 
-CORPUS = _repo_pipes() or [
-    pytest.param(None, id='no-corpus', marks=pytest.mark.skip(reason='git ls-files found no .pipe'))
+def _old_format(path):
+    """Whether a repository pipe is still in the old format: it carries no format marker."""
+    with open(path, encoding='utf-8') as fh:
+        doc = json.load(fh)
+    pipeline = doc.get('pipeline', doc) if isinstance(doc, dict) else {}
+    return not (isinstance(pipeline, dict) and type(pipeline.get('schema')) is int and pipeline.get('schema') == 2)
+
+
+# Only a pipe still in the old format is the conversion's to round-trip: a current one (it carries the format
+# marker) is read as it is, and a branch named like an old profile ("custom") is no old block
+CORPUS = [path for path in _repo_pipes() if _old_format(path)] or [
+    pytest.param(None, id='no-corpus', marks=pytest.mark.skip(reason='no pipe in the old format ships'))
 ]
 
 

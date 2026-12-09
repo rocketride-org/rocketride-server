@@ -717,6 +717,8 @@ class ConfigView(Mapping):
         param_paths = _param_paths(params)
         object.__setattr__(self, '_values', dict(values))
         object.__setattr__(self, '_descriptors', dict(descriptors))
+        # Short name -> its dot-joined path. A declared name may hold a dot ("gpt-5.2"): split a path with
+        # _segments, never at every dot, or a value lands under a key no reader finds
         object.__setattr__(self, '_paths', dict(paths))
         object.__setattr__(self, '_params', list(params))
         object.__setattr__(self, '_capabilities', int(capabilities))

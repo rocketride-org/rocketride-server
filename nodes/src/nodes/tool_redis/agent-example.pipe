@@ -6,7 +6,6 @@
       "config": {
         "hideForm": true,
         "mode": "Source",
-        "parameters": {},
         "type": "chat"
       },
       "ui": {
@@ -59,7 +58,7 @@
       "id": "llm_gemini_1",
       "provider": "llm_gemini",
       "config": {
-        "profile": "models-gemini-3-6-flash"
+        "model": "models/gemini-3.6-flash"
       },
       "control": [
         {

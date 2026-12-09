@@ -29,7 +29,7 @@ Save this as `chat.pipe`:
       "id": "llm_1",
       "provider": "llm_openai",
       "config": {
-        "profile": "openai-4o-mini"
+        "model": "gpt-4o-mini"
       },
       "input": [
         { "lane": "questions", "from": "source_1" }
@@ -170,4 +170,4 @@ Then wire `llm_1` to receive from `prompt_1` instead of `source_1`.
 
 - Add a [`qdrant`](/nodes/store_qdrant) store between source and LLM to build the full [RAG pipeline](/examples/rag-pipeline).
 - Replace `llm_openai` with [`llm_anthropic`](/nodes/llm_anthropic) or [`llm_ollama`](/nodes/llm_ollama) — the rest of the pipeline is unchanged.
-- See the [`llm_anthropic` node reference](/nodes/llm_anthropic) for model profile options.
+- See the [`llm_anthropic` node reference](/nodes/llm_anthropic) for its model options.

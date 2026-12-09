@@ -246,7 +246,6 @@ def test_shared_cognee_example_topology_and_documentation():
         'search_type': 'GRAPH_COMPLETION_DECOMPOSITION',
         'top_k': 15,
         'request_timeout': 120,
-        'show_advanced': False,
         'type': 'tool_cognee',
         'name': 'Shared Cognee memory',
     }
@@ -262,8 +261,9 @@ def test_shared_cognee_example_topology_and_documentation():
     anthropic = [component for component in components if component['provider'] == 'llm_anthropic']
     assert len(anthropic) == 2
     for component in anthropic:
-        assert 'apikey' not in component['config']
-        assert 'apikey' not in component['config'][component['config']['profile']]
+        # The model is written out; the key is the connection's, nowhere in the config
+        assert component['config'] == {'model': 'claude-sonnet-4-6'}
+        assert 'apikey' not in json.dumps(component['config'])
 
     readme = (_NODE_DIR / 'README.md').read_text(encoding='utf-8').lower()
     for requirement in (
