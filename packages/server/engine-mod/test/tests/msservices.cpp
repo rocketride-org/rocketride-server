@@ -1745,11 +1745,18 @@ TEST_CASE("msservices: a throttled sign-in waits what Graph asked and then signs
     }};
     REQUIRE(graph);
     StandInEndpoints endpoints{graph};
+
+    // THE CLOCK STARTS BEFORE THE ENDPOINT IS OPENED, which is where the
+    // sign-in happens: getSourceEndpoint signs in as it opens, so both asks
+    // and the wait between them are over before any scan call is made. Timing
+    // the scan alone measures a window the retry has already left - it reads
+    // a few milliseconds whether the wait happened or not, which is what the
+    // first version of this case did
+    const auto started = std::chrono::steady_clock::now();
     auto endpoint = sharepointSource();
     REQUIRE_NO_ERROR(endpoint);
 
     std::vector<Text> files;
-    const auto started = std::chrono::steady_clock::now();
     auto scanned = scanDrive(*endpoint, files);
     const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(
                           std::chrono::steady_clock::now() - started)
@@ -1761,7 +1768,10 @@ TEST_CASE("msservices: a throttled sign-in waits what Graph asked and then signs
     REQUIRE(signIns.load() == 2);
 
     // IT WAITED WHAT GRAPH ASKED: at least the second it named, and nothing
-    // like the flat 15 s a build that ignores the header would spend
+    // like the flat 15 s a build that ignores the header would spend. The
+    // bound covers the open and the scan together, because the wait is on the
+    // path between them: the scan cannot start until the sign-in it needs has
+    // finished waiting
     REQUIRE(took >= 900);
     REQUIRE(took < 10000);
 }
