@@ -2073,6 +2073,25 @@ async def test_a_spec_that_cannot_be_keyed_is_refused_at_start(catalog, engines)
 
 
 @pytest.mark.asyncio
+async def test_a_refusal_before_a_shared_engine_starts_names_its_own_reason(catalog, engines):
+    """A shared engine's holders read a fixed end, but a start refused before any engine names what refused it."""
+    ts = _server()
+    unknown = {'id': 'x_1', 'provider': 'no_such_node', 'config': {}}
+    deployment = DeploymentRef(org_id='org-1', team_id='=team/team-1', project_id='docBrain')
+
+    # A team's publication, on its team's rung: the rung whose engines are shared
+    with pytest.raises(TaskError) as err:
+        await _start(ts, _pipeline(extra=unknown), user='', run_kind='deploy', owner_kind='team', deployment=deployment)
+
+    assert err.value.code == TaskError.ENGINE_START_FAILED
+    assert str(err.value).startswith('The pipeline cannot start: ') and 'no_such_node' in str(err.value)
+    assert ts._task_control == {} and ts._engines == {}
+    # The same publication without the unknown node runs on a shared engine
+    control = await _start(ts, _pipeline(), user='', run_kind='deploy', owner_kind='team', deployment=deployment)
+    assert control.task.shared
+
+
+@pytest.mark.asyncio
 async def test_a_restart_keeps_the_id_and_the_engine_when_the_shape_holds(catalog, engines):
     """A restart puts the new spec on the same control: its id, its engine and both holds stay."""
     ts = _server()
