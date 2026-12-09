@@ -184,6 +184,29 @@ def opened_connections(monkeypatch: Any) -> List[Dict[str, Any]]:
     return opened
 
 
+def dialed(monkeypatch: Any) -> List[tuple]:
+    """Record every TCP connection this test dials, and dial none: each attempt fails at once.
+
+    Below every client: what a request would reach first (a proxy, or the target itself), whatever its TLS.
+
+    Args:
+        monkeypatch: The test's monkeypatch, which puts the socket module back after it.
+
+    Returns:
+        The list each ``(host, port)`` is appended to, in order.
+    """
+    import socket
+
+    dials: List[tuple] = []
+
+    def create_connection(address: Any, *args: Any, **kwargs: Any) -> Any:
+        dials.append((address[0], address[1]))
+        raise OSError('no connection is opened in a test')
+
+    monkeypatch.setattr(socket, 'create_connection', create_connection)
+    return dials
+
+
 def certifi_names() -> List[str]:
     """The common names of certifi's roots: the usual roots a client that names no store trusts."""
     import certifi
