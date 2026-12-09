@@ -62,9 +62,8 @@ configuration, from the run's environment chain (your organisation's, team's
 and user's values, or the server's own `ROCKETRIDE_` environment on a
 self-hosted install); values sent with a single call fill it only on the
 caller's own dev run. The value reaches the node as configuration, never as a
-variable of the task's process. On a self-hosted engine the engine's own
-`$ENV[ROCKETRIDE_...]` macro therefore has nothing to read: a pipeline holding
-it fails to start, saying no value is set for the variable. A program a
+variable of the task's process (and a pipeline may not read the engine's
+environment itself: see the `$ENV[...]` rule below). A program a
 node starts (a stdio MCP server, say) gets no `ROCKETRIDE_` variable from the
 engine either; one it needs goes in that node's own environment setting. The
 engine's own settings are `RR_` names, which a task does not get unless listed
@@ -168,15 +167,29 @@ whatever `RR_SUBPROCESS_ENV` says:
   only `--trace`: any other argument (one not starting with `-`), any other
   option (`--log.file`, `--paths.*` and the like) and the pipeline's own copy
   of an option the engine sets (listed below) refuses the run, naming the
-  option, never its value. An argument that could spell `$ENV[` (any case,
-  with each `%name%` in it able to stand for any text) refuses the run, and
-  so does a `--trace` value that is not the engine's own trace level names
-  (such as `debugOut`), separated by commas without spaces; the same holds for
-  the `trace` parameter of `POST /task`
-- a stored setting whose value holds `$ENV[`, or fills a placeholder whose
-  value does, refuses the run, like any other value. Nothing is decrypted
-  first: the engine no longer seals a pipeline's secrets, so the value this
-  rule reads is the value as stored
+  option, never its value. A `--trace` value that is not the engine's own
+  trace level names (such as `debugOut`), separated by commas without spaces,
+  refuses the run; the same holds for the `trace` parameter of `POST /task`
+
+On every engine, hosted or self-hosted, a pipeline may not hold the engine's
+`$ENV[...]` macro, which would read the engine's own environment: whatever
+the platform left in a task's environment on a hosted engine, the operator's
+on a self-hosted one. The check is wider than the engine's own trigger: any
+case, with each `%name%` able to stand for any text, anywhere in a key or a
+value, at any depth, in the components, their configuration and the
+pipeline's own fields, as written and once its `${ROCKETRIDE_*}` references
+are filled in (so a stored setting whose value holds `$ENV[`, or fills a
+placeholder whose value does, counts like any other value; nothing is
+decrypted first). Validate reports each place, and every start refuses the
+run before an engine starts, with:
+
+> `<component>: <field> holds $ENV[...], which the engine would read from its own environment; no engine takes one. Put the value in the node’s settings or its connection, or name a ROCKETRIDE_ variable of your org, team or user as ${ROCKETRIDE_NAME}.`
+
+It names the component and the field, never the value. A pipeline's own
+argument that could spell `$ENV[`, and the `trace` parameter of `POST /task`,
+refuse the run in the same way: `The pipeline argument <option> holds $ENV[...],
+which the engine would read from its own environment; no engine takes one.
+Remove it from the arguments.`
 
 On every engine, a pipeline's own copy of an option the engine sets on a
 task's command line is not passed to the task: `--autoterm`, `--monitor`,
