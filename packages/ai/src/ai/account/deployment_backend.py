@@ -471,6 +471,7 @@ class FileDeploymentBackend:
         if str(pipeline.get('kind') or 'pipe') == 'pipe':
             from ai.common.parameters import validate_parameters
             from ai.modules.task.address import validate_component_ids, validate_pipe_name
+            from ai.modules.task.component_checks import component_problems
             from ai.modules.task.pipeline import format_marker_problem
 
             name = validate_pipe_name(project_id, 'project_id')
@@ -480,6 +481,11 @@ class FileDeploymentBackend:
             problem = format_marker_problem(pipeline)
             if problem is not None:
                 raise ValueError(problem)
+            # What its first start would refuse in a component refuses the publish, in validate's words:
+            # no provider, one no node serves, a config its node's schema refuses
+            refused = component_problems(pipeline.get('components'), structural=True)
+            if refused:
+                raise ValueError('; '.join(entry['message'] for entry in refused))
             # The parameters map is frozen into the artifact: it must be valid
             # against the nodes it names (plan 5.4 item 4)
             parameter_errors = validate_parameters(pipeline)
