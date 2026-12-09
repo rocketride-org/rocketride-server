@@ -476,24 +476,24 @@ def test_10000_bindings_on_one_slot_leave_no_instance_behind(endpoint):
     assert sum(1 for ref in refs if ref() is not None) == 0
 
 
-def test_binding_construction_stays_cheap(endpoint):
-    """Constructing a node's instance for a binding costs under 50 us on the C++ path, however busy the machine is."""
+def _per_instance_cost(endpoint, rounds=200, n=20):
+    """Seconds the instance construction adds to one binding, from the fastest round of each kind."""
     import time
 
-    def cycle(touch, n=20):
-        """Seconds per binding over n bindings, each constructing the node's instance when ``touch`` is set."""
-        # Take and give back n bindings; a touch constructs the instance and
-        # the put ends it, so a touched round pays for both and a bare one for
-        # neither. The node is reached through each binding's own pipe (a
+    def cycle(touch, count):
+        """Seconds per binding over count bindings, each constructing the node's instance when ``touch`` is set."""
+        # Take and give back count bindings; a touch constructs the instance
+        # and the put ends it, so a touched round pays for both and a bare one
+        # for neither. The node is reached through each binding's own pipe (a
         # handle is held to its binding, R351 item 4a), in both kinds of round
         started = time.perf_counter()
-        for _ in range(n):
+        for _ in range(count):
             pipe = endpoint.getPipe('none')
             node = _node(pipe, 'response_1')
             if touch:
                 node.pyInstance
             endpoint.putPipe(pipe)
-        return (time.perf_counter() - started) / n
+        return (time.perf_counter() - started) / count
 
     # Warm up, then time many short rounds with the construction and without
     # it, alternating, so both kinds run under the same conditions. A busy
@@ -502,14 +502,106 @@ def test_binding_construction_stays_cheap(endpoint):
     # the fastest round of each kind is its cost with nothing else in the way,
     # and the difference between the two is the construction alone. One long
     # timed loop per kind instead averaged every interruption into the result
-    cycle(True, 200)
+    cycle(True, n * 10)
     touched, bare = [], []
-    for _ in range(200):
-        touched.append(cycle(True))
-        bare.append(cycle(False))
-    cost = min(touched) - min(bare)
+    for _ in range(rounds):
+        touched.append(cycle(True, n))
+        bare.append(cycle(False, n))
+    return min(touched) - min(bare)
 
-    assert cost < 50e-6, f'{cost * 1e6:.1f} us per instance'
+
+def _probe_per_construction(cls):
+    """Wrap cls.__init__ so each construction redoes the per-CLASS method probe: the regression this guards."""
+    original = cls.__init__
+    names = [name for name in dir(cls) if not name.startswith('__')]
+
+    def probing(self, *args, **kwargs):
+        # What IPythonInstanceBase does ONCE per class - find the node's
+        # methods and keep them - done once per INSTANCE instead. Nothing
+        # here is artificial work: it is the same lookup, at the wrong
+        # frequency, which is exactly how this cost comes back
+        bound = {}
+        for name in names:
+            attr = getattr(cls, name, None)
+            if callable(attr):
+                bound[name] = getattr(self, name, None)
+        self._probed_methods = bound
+        return original(self, *args, **kwargs)
+
+    return original, probing
+
+
+def test_binding_construction_stays_cheap(endpoint, monkeypatch):
+    """Constructing a node's instance costs a small fraction of what a per-construction method probe would."""
+    # WHAT THIS TEST IS FOR. A pipe slot is pooled; a node's IInstance is
+    # not - getPipe bumps the pipe's generation and the instance is built on
+    # first touch, every binding (C.1b). That is only affordable because the
+    # per-CLASS work is done once, when IPythonInstanceBase probes the node's
+    # IInstance class and keeps what it found. Move any of that into the
+    # per-binding construction and every request pays for it again.
+    #
+    # NO WALL-CLOCK BOUND. This asserted `cost < 50 us`, a number sized on a
+    # developer machine, and it failed on a CI runner at 65.5 us while the
+    # engine was behaving exactly as designed - the runner is simply slower,
+    # so the test was measuring the machine and calling it a regression.
+    #
+    # The budget is a RATIO to a cost measured in the same run on the same
+    # machine: the construction with the class probe done per instance, which
+    # is the regression itself rather than a stand-in for it. Both numbers
+    # move together when the machine is slow, so the comparison holds on any
+    # runner; and if the real construction ever starts doing that work, the
+    # two converge and the ratio collapses.
+    cheap = _per_instance_cost(endpoint)
+
+    cls = _response_class()
+    original, probing = _probe_per_construction(cls)
+    monkeypatch.setattr(cls, '__init__', probing)
+    try:
+        expensive = _per_instance_cost(endpoint)
+    finally:
+        monkeypatch.setattr(cls, '__init__', original)
+
+    # The measurement has to have worked at all: a construction that costs
+    # nothing measurable, or a probe that costs nothing measurable, would
+    # make the ratio below meaningless rather than true
+    assert cheap > 0, f'the construction cost did not measure: {cheap * 1e6:.1f} us'
+    assert expensive > 0, f'the probe cost did not measure: {expensive * 1e6:.1f} us'
+
+    assert cheap * 4 < expensive, (
+        f'constructing an instance costs {cheap * 1e6:.1f} us against '
+        f'{expensive * 1e6:.1f} us with the class probe done per instance: '
+        'the per-class work looks as though it is being redone per binding'
+    )
+
+
+def test_the_cheap_construction_guard_catches_an_expensive_one(endpoint, monkeypatch):
+    """The guard above is not vacuous: with the probe moved into every construction, its ratio no longer holds."""
+    # THE DEMONSTRATION, IN CI RATHER THAN IN A PR BODY. A ratio test can
+    # pass because the thing it compares is cheap, or because it compares
+    # nothing. So the regression is actually made here - the per-class probe
+    # moved into every construction, which is what the budget is written
+    # against - and what must be true is that the cheap case is then NO
+    # LONGER four times cheaper than the expensive one.
+    #
+    # Both measurements are taken with the probe in place, so they differ
+    # only by noise, and `cheap * 4 < expensive` cannot hold between two
+    # numbers of the same size. If it ever does, this test fails and the
+    # guard above has stopped meaning anything
+    cls = _response_class()
+    original, probing = _probe_per_construction(cls)
+    monkeypatch.setattr(cls, '__init__', probing)
+    try:
+        regressed = _per_instance_cost(endpoint, rounds=60)
+        again = _per_instance_cost(endpoint, rounds=60)
+    finally:
+        monkeypatch.setattr(cls, '__init__', original)
+
+    assert regressed > 0 and again > 0
+    assert not regressed * 4 < again, (
+        f'{regressed * 1e6:.1f} us and {again * 1e6:.1f} us are both the '
+        'expensive construction, so the guard must not read them as a '
+        'fourfold difference'
+    )
 
 
 def test_a_failing_end_instance_is_the_puts_error_and_the_slot_is_still_free(monkeypatch):
