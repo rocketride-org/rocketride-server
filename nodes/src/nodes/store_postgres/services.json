@@ -302,31 +302,5 @@
 		// run for this node, fails a database without it (as its save-time probe did)
 		"needs": ["pgvector"],
 		"scopes": ["write", { "field": "database" }]
-	},
-	//
-	// The old "local" profile kept results scoring 0.5 and up, which is no value
-	// of the score field's enum: it converts to 0.6 ("Possibly related"), the
-	// threshold that, like 0.5, keeps possibly related results and drops those
-	// likely not related (0.4).
-	//
-	"legacy": {
-		"selector": "profile",
-		"default": "local",
-		"profiles": {
-			"local": {
-				"mode": "local",
-				"title": "Your own PostgreSQL server",
-				"host": "your-postgres-host.example.com",
-				"port": 5432,
-				"user": "postgres",
-				"password": "",
-				"database": "rocketride",
-				"collection": "rocketride",
-				"score": 0.6,
-				"similarity": "cosine",
-				"serverName": "postgres"
-			}
-		},
-		"dropped": ["mode", "provider", "host", "port", "user", "password"]
 	}
 }

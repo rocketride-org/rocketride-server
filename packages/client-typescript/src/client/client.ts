@@ -28,7 +28,7 @@ import { TransportWebSocket } from './core/TransportWebSocket.js';
 import { redactProtocolMessage } from './core/TransportBase.js';
 import { DAPClient } from './core/DAPClient.js';
 import { DAPMessage, EventCallback, RocketRideClientConfig, ConnectCallback, DisconnectCallback, ConnectErrorCallback, ConnectResult, ServerInfoResult, TraceType } from './types/index.js';
-import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinitionsResponse, ServiceDefinition, ValidationResult, ConvertResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
+import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinitionsResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
 import { Question } from './schema/Question.js';
 import { AccountApi } from './account.js';
@@ -1784,8 +1784,8 @@ export class RocketRideClient extends DAPClient {
 	 * `pipeline`, as on {@link use}): the server loads it from the app's
 	 * version exactly as a run does, and checks its connections, and records
 	 * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
-	 * A by-reference validate answers its diagnostics only (no `pipeline`,
-	 * `component` or `converted`): the pipe is the publisher's, not the caller's;
+	 * A by-reference validate answers its diagnostics only (no `pipeline` or
+	 * `component`): the pipe is the publisher's, not the caller's;
 	 * its text is the app's own file (`pipe`), read from the app's source.
 	 *
 	 * @param options.pipeline - Pipeline configuration to validate (XOR with app)
@@ -1830,50 +1830,6 @@ export class RocketRideClient extends DAPClient {
 		} catch (err) {
 			const message = `Pipeline validation failed: ${err instanceof Error ? err.message : err}`;
 			// Keep the server's code with the message
-			if (err instanceof CommandException) throw new CommandException({ ...err.dapResult, message });
-			throw new Error(message);
-		}
-	}
-
-	/**
-	 * Rewrite a pipeline from the old node-config format to the current one.
-	 *
-	 * A `.pipe` saved against the old `profile`-based node configuration is
-	 * converted by the server from each node's migration data. The server also
-	 * converts on its own at validate, start and publish, so this call is for
-	 * writing the converted text back to a file. Nothing is stored server-side.
-	 *
-	 * @param options.pipeline - Pipeline configuration, flat or in the `.pipe` file envelope
-	 * @param options.nameHint - The name a nameless pipeline takes when the
-	 *        conversion fills it in: pass the file's name without its extension.
-	 *        Without one the server uses the `project_id`, never a GUID.
-	 * @returns The pipeline to use (the input when `touched` is false), what
-	 *          changed per component, and the components that could not be
-	 *          converted (they keep their original config)
-	 * @throws CommandException if the server refuses the command (`code` says why, when it sends one)
-	 *
-	 * @example
-	 * ```typescript
-	 * const result = await client.convert({ pipeline, nameHint: 'docBrain' });
-	 * if (result.touched && result.errors.length === 0) {
-	 *   await save(result.pipeline);
-	 * }
-	 * ```
-	 *
-	 * `warnings` and `errors` are ALWAYS arrays.
-	 */
-	async convert(options: { pipeline: PipelineConfig | Record<string, unknown>; nameHint?: string }): Promise<ConvertResult> {
-		try {
-			const result = await this.call<ConvertResult>('rrext_convert', { pipeline: options.pipeline, ...(options.nameHint !== undefined ? { nameHint: options.nameHint } : {}) });
-			return {
-				pipeline: result?.pipeline ?? (options.pipeline as Record<string, unknown>),
-				warnings: result?.warnings ?? [],
-				errors: result?.errors ?? [],
-				touched: Boolean(result?.touched),
-			};
-		} catch (err) {
-			const message = `Pipeline conversion failed: ${err instanceof Error ? err.message : err}`;
-			// Keep the server's code with the message, as validate() does
 			if (err instanceof CommandException) throw new CommandException({ ...err.dapResult, message });
 			throw new Error(message);
 		}

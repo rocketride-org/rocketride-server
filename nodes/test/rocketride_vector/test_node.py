@@ -1830,10 +1830,9 @@ def test_the_scope_pattern_refuses_old_values_and_non_words(value):
     assert validator.scope_problem(value) is not None
 
 
-def test_the_legacy_block_declares_the_door_scope_rule():
-    legacy = _service()['legacy']
-
-    assert legacy['doorScope'] == {'scope': 'scope', 'target': 'target'}
+def test_the_services_file_has_no_legacy_section():
+    """The old-format section is gone: no pipeline is converted any more."""
+    assert 'legacy' not in _service()
 
 
 # ---- the save-time check -------------------------------------------------------------
