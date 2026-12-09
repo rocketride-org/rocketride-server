@@ -107,9 +107,9 @@ directory and never imports it. One check per rule of the contract:
                    ``ssl.SSLContext``, in node code: a client's environment,
                    trust roots and verification come from
                    ``ai.common.utils.outbound``, so the operator's outbound
-                   proxy and CA bundle apply. WARNS only (printed as
-                   ``warning:``, not counted in the exit) until every node
-                   takes them from there.
+                   proxy and CA bundle apply. A site that is not a client's
+                   own trust or environment is a named exception in
+                   ``OUTBOUND_EXCEPTIONS``, as narrow as its reason.
 
 The checks are best-effort static analysis: they refuse the patterns, they do
 not prove their absence. The runtime half is the two-replica test (plan 4.3).
@@ -434,7 +434,7 @@ class OutboundException(NamedTuple):
 
 
 #: The outbound-client rule's named exceptions. Each is as narrow as its reason: one node, the calls the reason is
-#: about, and where it says so, one file and one function. The same code anywhere else still warns.
+#: about, and where it says so, one file and one function. The same code anywhere else is still a finding.
 OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
     OutboundException(
         node='graph_arango',
@@ -489,8 +489,9 @@ OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
     ),
 )
 
-#: Rules whose findings are printed and not yet counted: a run with only these exits 0.
-WARN_RULES = frozenset({'outbound-client'})
+#: Rules whose findings are printed and not yet counted: a run with only these exits 0. A new rule starts here
+#: while the nodes it finds are converted, and leaves once none is left outside its named exceptions.
+WARN_RULES: frozenset = frozenset()
 
 
 # =============================================================================
@@ -2236,7 +2237,7 @@ class FileLint:
         return sorted(self.findings, key=lambda f: (f.line, f.rule))
 
     # -------------------------------------------------------------------------
-    # outbound-client (warns until every node takes ai.common.utils.outbound)
+    # outbound-client (a client's settings come from ai.common.utils.outbound)
     # -------------------------------------------------------------------------
 
     def scope_of(self, node: ast.AST, parents: Dict[ast.AST, ast.AST]) -> ast.AST:
@@ -2411,7 +2412,7 @@ class FileLint:
 
         The outbound helpers' own keywords (``httpx_kwargs(verify=True)``) and a client's ``verify=`` given
         one of them (``verify=ssl_context(extra_pem=ca)``), directly or through a name its own scope binds
-        only from one, ARE taken from there, so neither warns. A literal False still warns, given to a
+        only from one, ARE taken from there, so neither is a finding. A literal False still is, given to a
         helper or passed through one (``with_operator_roots(False)``): that turns certificate checking off.
         """
         parents = {child: node for node in ast.walk(self.tree) for child in ast.iter_child_nodes(node)}
@@ -2438,7 +2439,7 @@ class FileLint:
                     helper = self.is_outbound_helper(node, parents)
                 if helper and not (isinstance(keyword.value, ast.Constant) and keyword.value.value is False):
                     # The helper's own keyword: the settings it answers, not a client's own. A literal
-                    # False turns certificate checking off, so that one still warns
+                    # False turns certificate checking off, so that one is still a finding
                     continue
                 if keyword.arg == 'verify' and self.helper_trust(keyword.value, parents):
                     # The trust a helper built: the operator's roots are in it
