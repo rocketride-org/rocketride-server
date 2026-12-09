@@ -263,20 +263,20 @@ def _refused(out):
 
 
 @pytest.mark.parametrize(
-    ('code', 'module'),
+    ('code', 'attribute'),
     [
-        ('import typing\nresult = repr(typing.sys)', 'sys'),
-        ('import dataclasses\nresult = repr(dataclasses.inspect)', 'inspect'),
-        ('import calendar\nresult = repr(calendar.sys)', 'sys'),
+        ('import typing\nresult = repr(typing.sys)', 'typing.sys'),
+        ('import dataclasses\nresult = repr(dataclasses.inspect)', 'dataclasses.inspect'),
+        ('import calendar\nresult = repr(calendar.sys)', 'calendar.sys'),
     ],
 )
-def test_module_held_by_a_default_module_is_refused_as_an_attribute(code, module):
+def test_module_held_by_a_default_module_is_refused_as_an_attribute(code, attribute):
     """A module object is never handed out through a default module's attributes: refused as that attribute, by name."""
     out = execute_sandboxed(code)
     assert _refused(out)
-    # The attribute guard's own refusal, so an unrelated failure of the script cannot pass for it
+    # The attribute guard's own refusal, naming the attribute, so an unrelated failure of the script cannot pass for it
     assert 'AttributeError' in out['stderr']
-    assert f"Module '{module}' is not available in the sandbox" in out['stderr']
+    assert f"'{attribute}' is not available in the sandbox" in out['stderr']
 
 
 @pytest.mark.parametrize(
@@ -658,19 +658,26 @@ def test_in_place_operator_on_counter_or_bytearray_leaves_the_other_name(code):
 
 
 def test_in_place_operator_on_a_counter_subclass_with_its_own_constructor_keeps_counter_arithmetic():
-    """A subclass whose constructor takes other arguments: the copy is made without it, and keeps the subclass."""
-    out = execute_sandboxed(
-        'import collections\n'
-        'class C(collections.Counter):\n'
-        '    def __init__(self, *, count=None):\n'
-        '        super().__init__(count or {})\n'
-        'a = C(count={"a": 5})\n'
-        'b = a\n'
-        'b |= collections.Counter(a=2, b=3)\n'
-        'result = [type(b).__name__, dict(b), dict(a)]'
-    )
-    assert out['exit_code'] == 0, out['stderr']
-    assert out['result'] == ['C', {'a': 5, 'b': 3}, {'a': 5}]
+    """A subclass whose constructor takes other arguments: the copy is made without it, and keeps the subclass.
+
+    A script cannot write such a subclass (a name starting with an underscore, ``__init__`` included, is refused at
+    compile), so the guard itself is called, with a subclass whose constructor takes its counts by keyword only.
+    """
+    import collections
+
+    import ai.common.sandbox as sandbox
+
+    class Keyed(collections.Counter):
+        """A Counter subclass whose constructor takes its counts by keyword only, with an attribute of its own."""
+
+        def __init__(self, *, count=None):
+            super().__init__(count or {})
+            self.label = 'kept'
+
+    a = Keyed(count={'a': 5})
+    b = sandbox._guarded_inplace('|=', a, collections.Counter(a=2, b=3), foreign={})
+    assert type(b) is Keyed and dict(b) == {'a': 5, 'b': 3} and b.label == 'kept'
+    assert dict(a) == {'a': 5} and b is not a
 
 
 def test_in_place_operator_on_a_counter_subclass_whose_copy_is_itself_leaves_the_original():
