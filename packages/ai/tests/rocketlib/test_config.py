@@ -35,6 +35,7 @@ from tests.rocketlib.schemas import (
     CAP_GPU,
     DEPTH_ESTIMATE,
     DETECTOR,
+    EXCLUSIVE,
     GOOGLE_WORKSPACE,
     PATTERNED,
     QDRANT,
@@ -264,6 +265,48 @@ class TestHardErrors:
         with pytest.raises(ConfigError, match='"score" must be >= 0') as raised:
             resolveConfig(QDRANT, {'score': -0.1})
         assert '-0.1' not in str(raised.value)
+
+    def test_an_exclusive_bound_is_enforced(self):
+        """`exclusiveMinimum` and `exclusiveMaximum` were read by nothing at all.
+
+        tool_redis declares `exclusiveMinimum: 0` on both of its timeouts. The validator honoured
+        `minimum` and `maximum` and ignored the exclusive pair outright, so a connect timeout of 0
+        resolved and reached the client as a timeout that cannot be waited for -- a value its own
+        schema forbids.
+
+        The value ON the bound is the case that matters: it is the one an inclusive bound accepts
+        and an exclusive one must not, so a fix that merely re-read `minimum` would pass everything
+        else here.
+        """
+        # The bound is named, never the rejected value
+        with pytest.raises(ConfigError, match='"timeout" must be > 0') as raised:
+            resolveConfig(EXCLUSIVE, {'timeout': 0})
+        assert '0.0' not in str(raised.value)
+        with pytest.raises(ConfigError, match='"tries" must be > 0'):
+            resolveConfig(EXCLUSIVE, {'tries': 0})
+        with pytest.raises(ConfigError, match='"ratio" must be < 1'):
+            resolveConfig(EXCLUSIVE, {'ratio': 1})
+
+        # Just inside each bound still resolves, or "refuses 0" would be indistinguishable from
+        # a validator that refuses every number
+        view = resolveConfig(EXCLUSIVE, {'timeout': 0.001, 'ratio': 0.999, 'tries': 1})
+        assert view.timeout == 0.001
+        assert view.ratio == 0.999
+        assert view.tries == 1
+
+    def test_a_number_that_is_not_finite_is_refused_before_any_bound(self):
+        """Every comparison with NaN is False, so `nan` satisfied every bound at once.
+
+        `nan` passed `minimum`, `maximum` and both exclusive bounds together, and `inf` passed any
+        minimum -- so the one value that can answer no question was accepted by all of them. It is
+        refused first, before the bounds are asked anything they cannot answer.
+        """
+        for bad in (float('nan'), float('inf'), float('-inf')):
+            with pytest.raises(ConfigError, match='"timeout" must be a finite number'):
+                resolveConfig(EXCLUSIVE, {'timeout': bad})
+
+        # The control: an ordinary float in range is untouched by the new check
+        assert resolveConfig(EXCLUSIVE, {'timeout': 1.5}).timeout == 1.5
 
     def test_type_mismatch(self):
         with pytest.raises(ConfigError, match='"maxEdge" expects integer, got str'):
@@ -739,7 +782,9 @@ class TestPattern:
     def test_a_pattern_that_does_not_compile_refuses_nothing(self):
         # The schema's defect, not the value's. Refusing every save over it would be worse than
         # checking nothing; a test over every shipped schema is what catches it, where it can be
-        # fixed. `label`'s pattern has unbalanced parentheses on purpose.
+        # fixed. `label`'s pattern is an unterminated group, which re refuses to compile --
+        # the first version of this fixture used `^[a-z(((]$`, which LOOKS broken and is a valid
+        # character class containing `(`, so it compiled and refused the value instead.
         assert resolveConfig(PATTERNED, {'label': 'anything at all'})['label'] == 'anything at all'
 
     def test_the_form_and_the_length_are_both_reported(self):

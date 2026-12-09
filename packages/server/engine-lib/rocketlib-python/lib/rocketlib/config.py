@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import re
 import threading
 from collections import OrderedDict
@@ -405,11 +406,27 @@ def _validate_value(key: str, value: Any, descriptor: Dict[str, Any], problems: 
         problems.append(f'"{key}" must be one of {allowed}')
 
     if kind in ('number', 'integer'):
+        # A number that is not finite defeats every bound below it, because every comparison with
+        # NaN is False -- so `nan` satisfied `minimum`, `maximum` and both exclusive bounds at
+        # once, and `inf` satisfied any minimum. Refused first, so the bounds are only ever asked
+        # of a number they can actually answer for. `float('nan')` does not arrive from strict
+        # JSON, but a config reaches here from YAML, from a Python caller and from a store row too.
+        if isinstance(value, float) and not math.isfinite(value):
+            problems.append(f'"{key}" must be a finite number')
+            return
         # The bound is named, never the value: a numeric secret (a PIN) in the wrong field must not print
         if 'minimum' in descriptor and value < descriptor['minimum']:
             problems.append(f'"{key}" must be >= {descriptor["minimum"]}')
         if 'maximum' in descriptor and value > descriptor['maximum']:
             problems.append(f'"{key}" must be <= {descriptor["maximum"]}')
+        # The exclusive bounds, which the schemas in this tree ask for and nothing enforced:
+        # tool_redis declares `exclusiveMinimum: 0` on both of its timeouts, so a connect timeout
+        # of 0 resolved and reached the client as a timeout that cannot be waited for. Written in
+        # the draft-6 form the schemas use (a number, not the draft-4 boolean beside `minimum`).
+        if 'exclusiveMinimum' in descriptor and value <= descriptor['exclusiveMinimum']:
+            problems.append(f'"{key}" must be > {descriptor["exclusiveMinimum"]}')
+        if 'exclusiveMaximum' in descriptor and value >= descriptor['exclusiveMaximum']:
+            problems.append(f'"{key}" must be < {descriptor["exclusiveMaximum"]}')
     elif kind == 'string':
         if 'minLength' in descriptor and len(value) < descriptor['minLength']:
             problems.append(f'"{key}" must be at least {descriptor["minLength"]} characters')

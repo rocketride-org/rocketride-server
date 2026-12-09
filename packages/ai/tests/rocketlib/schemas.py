@@ -49,6 +49,22 @@ def _leaf(name: str, path: str, **members: Any) -> Dict[str, Any]:
     return {'name': name, 'path': path, **members}
 
 
+# ==== Exclusive bounds: what tool_redis's timeouts actually declare ===========
+
+#: Both of tool_redis's timeouts carry `exclusiveMinimum: 0` and `maximum: 120`, and nothing
+#: enforced the exclusive half -- a connect timeout of 0 resolved and reached the client. The
+#: fixture mirrors that shape, and adds an exclusive MAXIMUM, which no shipped schema uses yet;
+#: a bound that is only read when some schema happens to use it is a bound nobody is checking.
+EXCLUSIVE: Dict[str, Any] = {
+    'type': 'object',
+    'properties': [
+        _leaf('timeout', 'timeout', type='number', default=3.0, exclusiveMinimum=0, maximum=120),
+        _leaf('ratio', 'ratio', type='number', default=0.5, minimum=0, exclusiveMaximum=1),
+        _leaf('tries', 'tries', type='integer', default=1, exclusiveMinimum=0),
+    ],
+}
+
+
 # ==== Google Workspace: selector + hoisted leaf ==============================
 
 #: `access` is referenced by the identical specifier in both branches, so the
@@ -163,7 +179,7 @@ PATTERNED: Dict[str, Any] = {
         _leaf('prefix', 'prefix', type='string', default='rr:', pattern='^[A-Za-z0-9:_-]{0,127}:$'),
         _leaf('account', 'account', type='string', pattern='^[a-z0-9]{3,24}$', minLength=3, maxLength=24),
         _leaf('note', 'note', type='string', default='', pattern='^[ -~]*$'),
-        _leaf('label', 'label', type='string', default='x', pattern='^[a-z(((]$'),
+        _leaf('label', 'label', type='string', default='x', pattern='^(unclosed'),
         _leaf('count', 'count', type='integer', default=1, minimum=0),
     ],
 }
