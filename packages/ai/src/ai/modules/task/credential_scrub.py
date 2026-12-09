@@ -125,6 +125,20 @@ def _base64(value: str) -> str:
     return base64.b64encode(value.encode('utf-8')).decode('ascii')
 
 
+def _base64_latin1(value: str) -> str:
+    """
+    ``value``'s base64 over its Latin-1 bytes: how aiohttp's ``BasicAuth`` and requests build a Basic header.
+
+    Both encode ``user:password`` as Latin-1 by default, so a pair with a character outside ASCII (``ä``) has a
+    header the UTF-8 form does not match. '' for a value Latin-1 cannot hold (no such client sends it that way);
+    for ASCII it is the UTF-8 form again, which the set of forms keeps once.
+    """
+    try:
+        return base64.b64encode(value.encode('latin-1')).decode('ascii')
+    except UnicodeEncodeError:
+        return ''
+
+
 def _base64_url_safe(value: str) -> str:
     return base64.urlsafe_b64encode(value.encode('utf-8')).decode('ascii')
 
@@ -163,6 +177,8 @@ FORMS: Tuple[Tuple[str, Callable[[str], str]], ...] = (
     ('form-encoded', _form_encoded),
     # In a header or a document that carries it in base64 (a token header, a JSON key file's field)
     ('base64', _base64),
+    # In an HTTP Basic header a client built over Latin-1 bytes (aiohttp's BasicAuth, requests)
+    ('base64, Latin-1', _base64_latin1),
     # In a JWT segment or a URL-safe token
     ('base64, URL-safe', _base64_url_safe),
     # Inside a JSON string (a request body echoed in an error, a structured log line)
@@ -546,6 +562,10 @@ def register_operator(proxy_auth: str, environ: Mapping[str, str]) -> None:
     for user, password in logins:
         values.extend(handed_forms([password], [user] if user else []))
         values.append(_yarl_requoted(password))
+        # A proxy URL with no user (http://:password@host) still gets a Basic header from aiohttp, over ':password';
+        # basic_form pairs only a named user, so the empty-user pair is held here
+        if not user and password:
+            values.append(f':{password}')
     with _lock:
         _held.pop(OPERATOR_KEY, None)
     register_values(OPERATOR_KEY, values)
