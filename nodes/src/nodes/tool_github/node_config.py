@@ -45,10 +45,11 @@ from ai.common.utils import decode_data_url
 from . import credentials, github_client
 
 _INSTALLATION_ID_RE = re.compile(r'[0-9]+')
-# A ${ROCKETRIDE_<name>} placeholder that no variable filled stays in the text as written.
-# Only such a complete placeholder is named in a message; any other "${" is refused
-# without printing what follows it, which may be the rest of the map, tokens included.
-_PLACEHOLDER_RE = re.compile(r'\$\{(ROCKETRIDE_[A-Za-z0-9_]{1,120})\}')
+# A whole credentialMap that is one complete ${...} placeholder: no pipeline takes one, so it is
+# refused as a placeholder rather than as text that is not JSON. A "${" anywhere in a value is
+# refused the same way, without printing what follows it, which may be the rest of the map,
+# tokens included.
+_PLACEHOLDER_RE = re.compile(r'\$\{[A-Za-z0-9_]{1,120}\}')
 _APP_FIELDS = frozenset({'appId', 'privateKey', 'installationId'})
 # The node credential's fields for each authType; any of them set means the node has one.
 _NODE_FIELDS = {'pat': ('token',), 'app': ('appId', 'privateKey', 'installationId')}
@@ -184,36 +185,17 @@ def _entry_name(pattern: str) -> str:
     return f'the credentialMap entry for {pattern}'
 
 
-def _check_filled(where: str, value: str, *, in_text: bool = False) -> None:
-    """Refuse a placeholder no variable filled, printing only a variable name, never the value.
+def _check_filled(where: str, value: str) -> None:
+    """Refuse a credentialMap value that holds a placeholder, never printing the value.
 
-    ``in_text`` is set for values of a map given as JSON text: the pipeline's placeholders
-    are resolved in one pass, so a placeholder inside a variable's own text stays as written.
+    No pipeline takes a ``${...}`` placeholder, so one left in a value (or the ``<REDACTED>``
+    put in place of one) is not a credential to send. The message names the entry and the
+    node's Credential map setting, never a variable and never what follows the ``${``.
     """
-    found = _PLACEHOLDER_RE.search(value)
-    if found is not None:
-        name = '${' + found.group(1) + '}'
-        if in_text:
-            raise ValueError(
-                f'tool_github: {where} still holds the placeholder {name}. Placeholders inside a credentialMap '
-                'given as JSON text (one variable that holds the whole map) are not resolved, because the '
-                "variable's own text is not scanned again; put literal values in that variable, or write the "
-                'map as an object in the pipeline to use a placeholder per value'
-            )
-        how = 'is set to' if found.group(0) == value.strip() else 'uses the placeholder'
+    if '${' in value or '<REDACTED>' in value:
         raise ValueError(
-            f'tool_github: {where} {how} {name}, but no variable of that name was found. Add it to '
-            'the org, team or user environment variables; in a user-owned run your own variables apply'
-        )
-    if '${' in value:
-        raise ValueError(
-            f'tool_github: {where} has a "${{" that does not start a complete ${{ROCKETRIDE_<name>}} placeholder '
-            '(only ROCKETRIDE_ variables resolve); check the braces and the variable name'
-        )
-    if '<REDACTED>' in value:
-        raise ValueError(
-            f'tool_github: {where} uses a variable whose name does not start with ROCKETRIDE_; '
-            'only ROCKETRIDE_<name> variables resolve in a pipeline'
+            f'tool_github: {where} holds a placeholder no pipeline takes; write the credential itself in the '
+            "node's Credential map setting"
         )
 
 
@@ -222,7 +204,7 @@ def read_credential_map(raw):
 
     The canvas form edits it as rows of ``credentialRepository`` and ``credentialValue``; a
     hand-written pipeline may write a JSON object of repository to credential instead, or
-    JSON text of either form from a placeholder. Every key must be an exact ``owner/repo``,
+    JSON text of either form. Every key must be an exact ``owner/repo``,
     an owner entry or the default entry, and every value a token, the JSON text of an App
     credential (``appId``, ``privateKey``, optional ``installationId``) or, in a hand-written
     pipeline, that App credential as an object. Messages name a bad key by its position and
@@ -230,12 +212,11 @@ def read_credential_map(raw):
     """
     if raw is None:
         return None
-    in_text = isinstance(raw, str)
-    if in_text:
+    if isinstance(raw, str):
         text = raw.strip()
         if not text:
             return None
-        # The whole map is one placeholder that no variable filled.
+        # The whole map is one placeholder, which no pipeline takes.
         if _PLACEHOLDER_RE.fullmatch(text) or text == '<REDACTED>':
             _check_filled('credentialMap', text)
         try:
@@ -263,7 +244,7 @@ def read_credential_map(raw):
             )
         if pattern in entries:
             raise ValueError(f'tool_github: {_entry_name(pattern)} appears twice (keys are not case sensitive)')
-        entries[pattern] = _map_credential(_entry_name(pattern), value, in_text=in_text)
+        entries[pattern] = _map_credential(_entry_name(pattern), value)
     return credentials.CredentialMap(entries) if entries else None
 
 
@@ -312,10 +293,10 @@ def _rows_to_map(rows: list) -> dict:
     return entries
 
 
-def _map_credential(where: str, value, *, in_text: bool = False):
+def _map_credential(where: str, value):
     """One credentialMap value: a token, the JSON text of an App credential, or that object."""
     if isinstance(value, str):
-        _check_filled(where, value, in_text=in_text)
+        _check_filled(where, value)
         if value.lstrip().startswith('{'):
             # The JSON text of an App credential: the canvas form edits every value as text.
             try:
@@ -329,7 +310,7 @@ def _map_credential(where: str, value, *, in_text: bool = False):
                     f'tool_github: {where} must be a token or the JSON text of an object with appId, '
                     'privateKey and an optional installationId'
                 )
-            return _map_credential(where, value, in_text=in_text)
+            return _map_credential(where, value)
         token = value.strip()
         if not token or any(char.isspace() for char in token):
             raise ValueError(f'tool_github: {where} must be a non-empty token without spaces or line breaks')
@@ -356,7 +337,7 @@ def _map_credential(where: str, value, *, in_text: bool = False):
             kinds = 'a string' if name == 'privateKey' else 'a string or a number'
             raise ValueError(f'tool_github: {where}: {name} must be {kinds}')
         if isinstance(field, str):
-            _check_filled(f'{where}: {name}', field, in_text=in_text)
+            _check_filled(f'{where}: {name}', field)
     try:
         app = read_app(value.get('appId'), value.get('privateKey'), value.get('installationId'))
     except ValueError as exc:

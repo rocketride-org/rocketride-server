@@ -241,8 +241,8 @@ class IGlobal(IGlobalBase):
 
         try:
             # Step 2: what a client of the transport is built from; the bearer
-            # token reaches the node through its config (a
-            # ${ROCKETRIDE_MCP_CLIENT_BEARER} reference resolved per call)
+            # token reaches the node through its config (written in its
+            # settings) or its connection
             if self.transport == 'stdio':
                 parts = shlex.split(cfg.commandLine)
                 if not parts:

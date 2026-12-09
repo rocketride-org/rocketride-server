@@ -26,7 +26,7 @@ Elasticsearch / OpenSearch save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no server: the
-OpenSearch password is not an unfilled ${...}, the index or collection name,
+OpenSearch password is not a ${...} placeholder, the index or collection name,
 the port, the host and the basic-auth user name. An Elastic Cloud
 deployment's URL and key are its Elasticsearch connection's, which no save
 reads. A save runs on the server's event
@@ -58,7 +58,7 @@ def port_number(port: object) -> int | None:
     stripped and read by ``int()`` ("9200", " 9200 "), as the probe's
     ``int(config['port'])`` read it. Anything else is not a port: a bool, a
     float with a fraction, NaN or Infinity (``int()`` of either raises), a
-    blank string or a ${...} no variable filled (the schema passes both as
+    blank string or a ${...} placeholder (the schema passes both as
     text), or any other type.
 
     Args:

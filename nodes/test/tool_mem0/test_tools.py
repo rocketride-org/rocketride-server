@@ -555,6 +555,17 @@ def test_every_request_goes_through_the_session_opened_at_start(monkeypatch):
     assert glb.session is None
 
 
+def test_a_blank_key_names_the_setting_never_a_variable():
+    """A whitespace-only key fails the start naming the node's API Key setting, not a variable to set."""
+    glb = _make_global()
+    glb.config = types.SimpleNamespace(api_key='   ', base_url='https://api.mem0.ai/')
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+    message = str(refused.value)
+    assert "the node's API Key setting" in message
+    assert 'ROCKETRIDE_' not in message and '${' not in message
+
+
 def test_a_self_hosted_server_is_checked_against_the_system_trust_store():
     """Every HTTPS pool gets the system's default context, checking stays on, and no CA bundle is loaded into it."""
     import ssl

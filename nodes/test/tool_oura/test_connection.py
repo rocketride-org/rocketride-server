@@ -60,9 +60,9 @@ def test_the_service_declares_an_oura_connection_for_a_node_with_no_token_only()
     definitions = services['propertyDefinitions']
     assert definitions['oura_connection.token']['secret'] is True
     assert definitions['oura_connection.token']['required'] is True
-    # The node keeps its own token, secret, with its environment name; optional now, so it can be left empty
+    # The node keeps its own token, secret, filled from no variable; optional now, so it can be left empty
     own = definitions['oura.token']
-    assert own['secret'] is True and own['env'] == 'ROCKETRIDE_OURA_TOKEN'
+    assert own['secret'] is True and 'env' not in own
     assert own.get('optional') is True and 'required' not in own
     assert services['properties'] == ['type', 'oura.token']
 

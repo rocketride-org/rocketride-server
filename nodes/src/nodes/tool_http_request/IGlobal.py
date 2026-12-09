@@ -46,8 +46,10 @@ _METHOD_FLAGS = {
     'OPTIONS': 'allowOPTIONS',
 }
 
-# A ${...} left in a config value means the engine found no variable for it.
+# A ${...} in a config value is a placeholder, which no pipeline takes: never sent as a value.
 _UNRESOLVED_PLACEHOLDER = re.compile(r'\$\{[^}]*\}')
+# Where a connection's value is written, for a message that refuses it
+_CONNECTION = 'the HTTP API connection (Settings > Agent Connections)'
 # RFC 9110 field-name token.
 _HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 # Credential-bearing headers the agent must not set per call while config auth
@@ -108,7 +110,7 @@ def _connection_auth(fields: Mapping) -> dict:
         token = _config_text(fields, 'apiToken')
         if not token:
             raise ValueError('The HTTP API connection sends a bearer token, but its token is empty')
-        _check_wire_value("The connection's token", token)
+        _check_wire_value("The connection's token", token, _CONNECTION)
         return {'type': 'bearer', 'bearer': {'token': token}}
     if auth == 'basic':
         username = _config_text(fields, 'apiUsername')
@@ -117,8 +119,8 @@ def _connection_auth(fields: Mapping) -> dict:
         password = raw if isinstance(raw, str) else ''
         if not username:
             raise ValueError('The HTTP API connection sends a user name and password, but its user name is empty')
-        _check_wire_value("The connection's user name", username)
-        _check_wire_value("The connection's password", password)
+        _check_wire_value("The connection's user name", username, _CONNECTION)
+        _check_wire_value("The connection's password", password, _CONNECTION)
         return {'type': 'basic', 'basic': {'username': username, 'password': password}}
     name = _config_text(fields, 'apiHeaderName')
     value = _config_text(fields, 'apiToken')
@@ -133,7 +135,7 @@ def _connection_auth(fields: Mapping) -> dict:
         )
     if not value:
         raise ValueError('The HTTP API connection sends an API key header, but its key is empty')
-    _check_wire_value("The connection's API key", value)
+    _check_wire_value("The connection's API key", value, _CONNECTION)
     return {'type': 'api_key', 'api_key': {'key': name, 'value': value, 'add_to': 'header'}}
 
 
@@ -186,18 +188,17 @@ def _limit(cfg: Mapping, key: str, default: int) -> int:
     return value
 
 
-def _check_wire_value(label: str, value: str) -> None:
-    """Reject config values that must never be sent as-is."""
-    unresolved = _UNRESOLVED_PLACEHOLDER.search(value)
-    if unresolved:
-        raise ValueError(
-            f'{label} still contains the unresolved placeholder {unresolved.group(0)}; '
-            'set that variable in the org, team, or user environment'
-        )
-    if '<REDACTED>' in value:
-        raise ValueError(
-            f'{label} references a variable outside the ROCKETRIDE_* namespace; only ${{ROCKETRIDE_*}} resolves'
-        )
+def _check_wire_value(label: str, value: str, setting: str) -> None:
+    """Reject config values that must never be sent as-is.
+
+    Args:
+        label: The value's name, first in every message.
+        value: The value to be sent.
+        setting: Where the value is written, as the form shows it: one of the node's settings by its title,
+            or the HTTP API connection. Named when the value holds a placeholder, which no pipeline takes.
+    """
+    if _UNRESOLVED_PLACEHOLDER.search(value) or '<REDACTED>' in value:
+        raise ValueError(f'{label} holds a placeholder no pipeline takes; write the value itself in {setting}')
     if '\r' in value or '\n' in value:
         raise ValueError(f'{label} must not contain line breaks')
 
@@ -462,7 +463,7 @@ class IGlobal(IGlobalBase):
         """Read the configured credential into the same shape as a per-call ``auth`` object.
 
         Returns ``None`` when ``auth_type`` is ``none``. Every other type must be
-        complete and must not carry an unresolved ``${...}`` placeholder: a
+        complete and must not carry a ``${...}`` placeholder, which no pipeline takes: a
         credential that is configured but silently dropped is the failure this
         node exists to avoid. The schema pins ``authType`` to its options and
         requires the branch's fields; the checks here cover the wire grammar.
@@ -478,7 +479,7 @@ class IGlobal(IGlobalBase):
             token = _config_text(cfg, 'authToken')
             if not token:
                 raise ValueError('authType is "bearer" but authToken is empty')
-            _check_wire_value('authToken', token)
+            _check_wire_value('authToken', token, 'the Bearer token setting')
             return {'type': 'bearer', 'bearer': {'token': token}}
 
         if auth_type == 'basic':
@@ -486,8 +487,8 @@ class IGlobal(IGlobalBase):
             password = _config_text(cfg, 'authPassword')
             if not username:
                 raise ValueError('authType is "basic" but authUsername is empty')
-            _check_wire_value('authUsername', username)
-            _check_wire_value('authPassword', password)
+            _check_wire_value('authUsername', username, 'the Basic auth username setting')
+            _check_wire_value('authPassword', password, 'the Basic auth password setting')
             return {'type': 'basic', 'basic': {'username': username, 'password': password}}
 
         name = _config_text(cfg, 'authHeaderName')
@@ -500,7 +501,7 @@ class IGlobal(IGlobalBase):
             raise ValueError('authHeaderName cannot be Host; it is derived from the validated URL')
         if not value:
             raise ValueError('authType is "api_key" but authHeaderValue is empty')
-        _check_wire_value('authHeaderValue', value)
+        _check_wire_value('authHeaderValue', value, 'the API key value setting')
         return {'type': 'api_key', 'api_key': {'key': name, 'value': value, 'add_to': 'header'}}
 
     @staticmethod
@@ -532,7 +533,7 @@ class IGlobal(IGlobalBase):
                 )
             if name.lower() in seen:
                 raise ValueError(f'defaultHeaders entry {index + 1}: {name} is listed more than once')
-            _check_wire_value(f'defaultHeaders entry {index + 1} ({name})', value)
+            _check_wire_value(f'defaultHeaders entry {index + 1} ({name})', value, 'the Default headers setting')
             seen.add(name.lower())
             headers[name] = value
         return headers

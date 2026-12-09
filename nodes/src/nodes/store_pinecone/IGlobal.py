@@ -36,7 +36,7 @@ class IGlobal(StoreGlobalBase):
     def _build_client(self, creds: Any) -> Any:
         """Refuse a blank key, then build the caller's one Pinecone client; the base closes it at the end.
 
-        The base has already refused a key that is a ${...} no saved variable filled.
+        The base has already refused a key that is a ${...} placeholder.
 
         Raises:
             ValueError: The key is blank; no Pinecone client is built with it.
