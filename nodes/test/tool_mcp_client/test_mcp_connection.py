@@ -83,6 +83,10 @@ def test_the_mcp_client_declares_its_connection_only_for_an_http_transport_on_th
     assert block['when'] == {'transport': ['streamable-http', 'sse'], 'authMode': ['connection']}
     definitions = services['propertyDefinitions']
     assert definitions['mcp_client.connectionBearer']['secret'] is True
+    # The connection's own CA: plain, optional, the last of its fields
+    assert block['properties'][-1] == 'mcp_client.caCertificate'
+    assert definitions['mcp_client.caCertificate'].get('secret') is not True
+    assert not definitions['mcp_client.caCertificate'].get('required')
     [mode] = [p for p in services['properties'] if isinstance(p, dict) and p.get('name') == 'authMode']
     assert mode['default'] == 'settings' and set(mode['enum']) == {'settings', 'connection'}
     # Every transport keeps its fields, the node's own bearer token among them
@@ -98,6 +102,8 @@ def test_butterbase_declares_its_connection_only_when_its_key_is_empty():
     assert block['type'] == 'butterbase' and block['when'] == {'bearer': [None]}
     definitions = services['propertyDefinitions']
     assert definitions['butterbase.apikey']['secret'] is True
+    assert block['properties'][-1] == 'butterbase.caCertificate'
+    assert not definitions['butterbase.caCertificate'].get('required')
     # The node's own key stays, now optional; a stored node with one keeps running on it
     assert definitions['butterbase.bearer']['secret'] is True and definitions['butterbase.bearer'].get('optional')
     assert services['properties'][:3] == ['type', 'butterbase.transport', 'butterbase.bearer']
@@ -168,6 +174,53 @@ def test_the_connection_is_asked_for_once_and_its_token_held_on_the_global_until
     assert _modules().IGlobal.connection is None
     glb.endGlobal()
     assert glb.connection is None and 'connection' not in glb.__dict__ and http.closed is True
+
+
+def test_a_connection_with_its_own_ca_trusts_it_and_the_operators_only(monkeypatch):
+    # Pinned: the client is built on the trust helper's pinned transport (the connection's CA and the operator's,
+    # no public root), not on the system store's verify; a connection with no CA keeps the store, as before
+    from ai.common.utils import outbound
+
+    pem = '-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQ2E=\n-----END CERTIFICATE-----\n'  # never loaded: stubbed
+    asked = []
+    monkeypatch.setattr(
+        outbound,
+        'connection_httpx_kwargs',
+        lambda ca='', *, base='system', pinned=False, **kw: (
+            asked.append((ca, base, pinned)) or {'trust_env': False, 'transport': ('pinned', ca)}
+        ),
+    )
+    glb, http = _started(
+        monkeypatch,
+        {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/v1/mcp', 'authMode': 'connection'},
+        _server({**CONNECTION, 'caCertificate': pem}),
+    )
+    assert asked == [(pem, 'system', True)]
+    assert http.kwargs['transport'] == ('pinned', pem) and 'verify' not in http.kwargs
+    assert glb.connection.ca == pem
+
+    # No CA on the connection: asked as pinned too, which the helper turns into the plain store (its own rule)
+    asked.clear()
+    _started(
+        monkeypatch,
+        {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/v1/mcp', 'authMode': 'connection'},
+        _server(),
+    )
+    assert asked == [('', 'system', True)]
+
+
+def test_the_settings_mode_never_asks_for_a_connections_trust(monkeypatch):
+    from ai.common.utils import outbound
+
+    monkeypatch.setattr(
+        outbound, 'connection_httpx_kwargs', lambda *a, **k: (_ for _ in ()).throw(AssertionError('not asked'))
+    )
+    _glb, http = _started(
+        monkeypatch,
+        {'transport': 'streamable-http', 'endpoint': 'https://mcp.example.com/mcp', 'bearer': 'own-token'},
+        _server(refusal=AssertionError('no connection may be asked for')),
+    )
+    assert 'transport' not in http.kwargs
 
 
 def test_the_legacy_transport_takes_the_connection_too(monkeypatch):
