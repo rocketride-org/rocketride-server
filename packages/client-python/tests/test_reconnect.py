@@ -585,7 +585,12 @@ async def test_two_attaches_across_one_drain_open_one_socket():
     handshakes: List[Any] = []
 
     def _make(uri: Any = None) -> Any:
-        transport = _Transport(uri=uri)
+        # NOT connected yet, as `TransportWebSocket.__init__` leaves one: `connect()` sets
+        # `_connected` only once the socket is open. Starting it connected would let the
+        # second caller return on its own second `is_attached()` and prove nothing about the
+        # gate -- the very thing this case is here for, since a handshake in flight answers
+        # False and that is why asking again is not enough by itself.
+        transport = _Transport(uri=uri, connected=False)
         made.append(transport)
         return transport
 
@@ -593,6 +598,7 @@ async def test_two_attaches_across_one_drain_open_one_socket():
         # A handshake suspends, which is where the second caller used to arrive
         held = client._transport
         await asyncio.sleep(0.01)
+        held._connected = True
         handshakes.append(held)
 
     with patch('rocketride.core.dap_client.DAPClient.connect', _connect):
@@ -646,3 +652,69 @@ async def test_an_attach_from_inside_an_attach_is_let_through_rather_than_held()
     assert reattached.is_set(), 'the attach inside the handler never finished'
     assert len(handshakes) == 2, 'the second attach opened no socket of its own'
     assert subject._transport is handshakes[1]
+
+
+@pytest.mark.asyncio
+async def test_a_task_born_inside_an_attach_does_not_inherit_the_gate_bypass():
+    """The receive task is created inside the first attach, and every message task comes from it.
+
+    `TransportWebSocket.connect` creates `_receive_task` while the attach is on the stack, and
+    that task creates every message task, each inheriting its context. So a bypass that said no
+    more than "this client is attaching" was copied into the whole connection and left every
+    handler holding it for good -- and two handlers attaching during a LATER drain both walked
+    past the gate, which is the case the gate exists for. Resetting the variable cannot reach
+    those copies, so the permission is a mark, one per attach, and the client holds the one that
+    is still inside its gate.
+    """
+    subject = _Subject()
+    made: List[Any] = []
+    handshakes: List[Any] = []
+    born: List[Any] = []
+    drained = asyncio.Event()
+    go = asyncio.Event()
+
+    class _Draining(_Transport):
+        def __init__(self) -> None:
+            super().__init__(uri=None, connected=True, draining=True)
+            self._drain_task = asyncio.get_running_loop().create_task(self._drain())
+
+        async def _drain(self) -> None:
+            await asyncio.sleep(0)
+            self._connected = False
+            drained.set()
+
+    def _make(uri: Any = None) -> Any:
+        transport = _Transport(uri=uri, connected=False)
+        made.append(transport)
+        return transport
+
+    async def two_handlers_attach() -> None:
+        # Two message tasks of the first connection, attaching during a later drain
+        await go.wait()
+        await asyncio.gather(
+            ConnectionMixin._internal_attach(subject),
+            ConnectionMixin._internal_attach(subject),
+        )
+
+    async def _connect(client: Any, timeout: Any = None) -> None:
+        held = client._transport
+        if not born:
+            # Where TransportWebSocket.connect starts the receive task: inside the attach
+            born.append(asyncio.ensure_future(two_handlers_attach()))
+        await asyncio.sleep(0.01)
+        held._connected = True
+        handshakes.append(held)
+
+    with patch('rocketride.core.dap_client.DAPClient.connect', _connect):
+        with patch('rocketride.mixins.connection.TransportWebSocket', _make):
+            await ConnectionMixin._internal_attach(subject)
+            assert len(handshakes) == 1, 'the first attach did not connect'
+
+            subject._transport = _Draining()  # the connection begins closing
+            go.set()
+            await asyncio.wait_for(born[0], timeout=5)
+
+    assert drained.is_set(), 'neither attach waited for the drain'
+    assert len(handshakes) == 2, f'{len(handshakes)} handshakes: a task born inside the first attach carried its bypass'
+    assert len(made) == 2
+    assert subject._transport is made[1]

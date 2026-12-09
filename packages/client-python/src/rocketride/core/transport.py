@@ -46,6 +46,7 @@ Key Features:
 """
 
 import asyncio
+import inspect
 from abc import ABC, abstractmethod
 from contextvars import ContextVar
 from typing import Dict, Any, Callable, Awaitable, Optional
@@ -393,7 +394,7 @@ def handling_a_message_of(transport: Any) -> bool:
     )
 
 
-async def wait_for_drain(transport: Any) -> None:
+async def wait_for_drain(transport: Any, pending: Any = None) -> None:
     """
     Wait for a transport's in-flight disconnect to finish, when there is one to wait for.
 
@@ -424,8 +425,20 @@ async def wait_for_drain(transport: Any) -> None:
 
     Args:
         transport: The transport to wait on, or None.
+        pending: What ``disconnect()`` has just handed back, when the caller has it.
+            ``TransportBase.disconnect`` declares a task return, and a transport may give
+            back its teardown without keeping it in ``_drain_task``, which makes the
+            caller's reference the only one there is: without it this would find nothing to
+            wait for and a detach would return before the close it asked for. Whatever it
+            is, it is made to RUN here, waited on or not -- a plain coroutine that is only
+            dropped never starts, and the socket it was going to close stays open. The
+            transport's own ``_drain_task`` still decides what to WAIT on, because that is
+            the shared teardown every other caller is parked on.
     """
     task = getattr(transport, '_drain_task', None)
+    if inspect.isawaitable(pending) and pending is not task:
+        started = asyncio.ensure_future(pending)
+        task = task if task is not None else started
     if task is None or task.done():
         return
     if handling_a_message_of(transport):

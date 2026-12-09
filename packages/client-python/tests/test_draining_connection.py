@@ -437,7 +437,13 @@ async def test_a_handler_that_detaches_during_a_drain_does_not_wait_for_that_dra
         await asyncio.sleep(30)
 
     async def handler() -> None:
-        await asyncio.wait_for(ConnectionMixin.detach(client), timeout=5)
+        # Awaited directly, and NOT through `asyncio.wait_for`: before 3.12 that runs its
+        # argument in a child task, which is not the task registered in `_message_tasks`,
+        # so this case would have been asking about the identity path with the identity
+        # gone -- on a version the client supports (pyproject: requires-python >= 3.10).
+        # A double that sets no context variable has only its identity to be known by; the
+        # product sets one, and the case below is that path. The timeout lives on the task.
+        await ConnectionMixin.detach(client)
         detached.set()
 
     transport._drain_task = asyncio.ensure_future(never())
@@ -454,3 +460,162 @@ async def test_a_handler_that_detaches_during_a_drain_does_not_wait_for_that_dra
 
     transport._drain_task.cancel()
     await asyncio.gather(transport._drain_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_handler_that_delegates_its_detach_is_exempt_on_every_supported_python():
+    """The product's own shape, and the one `asyncio.wait_for` forces before 3.12.
+
+    There, `wait_for` runs its argument in a child task, so a handler that detaches through it is
+    not the task the drain registered, and an exemption that went by task identity alone would
+    miss it -- the handler would wait for the drain that is waiting for the handler. The context
+    variable is what crosses that boundary: a real message task sets it
+    (`transport_websocket._receive_data`), and every task it starts inherits it. The client's
+    floor is 3.10, so this is the path that has to hold rather than an implementation detail of
+    one version.
+    """
+    from rocketride.core.transport import MESSAGE_HANDLER_TRANSPORT
+
+    class _Draining:
+        def __init__(self) -> None:
+            self._drain_task: Any = None
+            self._message_tasks: list = []
+            self.disconnects = 0
+
+        def disconnect(self) -> Any:
+            self.disconnects += 1
+            return self._drain_task
+
+        def is_connected(self) -> bool:
+            return True
+
+        def is_draining(self) -> bool:
+            return True
+
+    class _Client(ConnectionMixin):
+        def __init__(self, transport: Any) -> None:
+            self._transport = transport
+            self._desired_state = 'authenticated'
+            self._authenticated = True
+            self._connect_result = None
+            self._reconnect_timer = None
+
+    transport = _Draining()
+    client = _Client(transport)
+    detached = asyncio.Event()
+
+    async def never() -> None:
+        await asyncio.sleep(30)
+
+    async def handler() -> None:
+        # What the message task does before any handler of it runs
+        MESSAGE_HANDLER_TRANSPORT.set(transport)
+        # Delegated, as `wait_for` delegates it on 3.10 and 3.11: a child task, not this one
+        await asyncio.wait_for(ConnectionMixin.detach(client), timeout=5)
+        detached.set()
+
+    transport._drain_task = asyncio.ensure_future(never())
+    handler_task = asyncio.ensure_future(handler())
+    transport._message_tasks.append(handler_task)
+
+    await asyncio.wait_for(handler_task, timeout=5)
+
+    assert detached.is_set(), 'a delegated detach waited for the drain that was waiting for it'
+    assert transport.disconnects == 1
+    assert not transport._drain_task.done(), 'the detach took the shared drain down with it'
+
+    transport._drain_task.cancel()
+    await asyncio.gather(transport._drain_task, return_exceptions=True)
+
+
+# ---------------------------------------------------------------------------
+# A TEARDOWN HANDED BACK IS NOT A TEARDOWN DROPPED
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_detach_waits_for_a_teardown_the_transport_keeps_no_reference_to():
+    """`TransportBase.disconnect` declares the task return; keeping it in `_drain_task` is a
+    choice `TransportWebSocket` makes.
+
+    A transport that hands its teardown back without storing it leaves the caller holding the
+    only reference there is, so a drain wait that looks only at `_drain_task` finds nothing and
+    the detach returns before the close it has just asked for.
+    """
+    closed = asyncio.Event()
+
+    class _HandsItBack:
+        """Hands back its teardown and keeps nothing: there is no `_drain_task` to find."""
+
+        def __init__(self) -> None:
+            self._connected = True
+
+        def is_connected(self) -> bool:
+            return self._connected
+
+        def is_draining(self) -> bool:
+            return False
+
+        def disconnect(self) -> Any:
+            async def teardown() -> None:
+                await asyncio.sleep(0.02)
+                self._connected = False
+                closed.set()
+
+            return asyncio.ensure_future(teardown())
+
+    class _Client(ConnectionMixin):
+        def __init__(self, transport: Any) -> None:
+            self._transport = transport
+            self._desired_state = 'authenticated'
+            self._authenticated = True
+            self._connect_result = None
+            self._reconnect_timer = None
+
+    client = _Client(_HandsItBack())
+
+    await asyncio.wait_for(ConnectionMixin.detach(client), timeout=5)
+
+    assert closed.is_set(), 'the detach returned before the close it had just asked for'
+
+
+@pytest.mark.asyncio
+async def test_a_teardown_handed_back_as_a_coroutine_still_runs():
+    """A transport whose `disconnect` is a plain `async def` hands back a coroutine, not a task.
+
+    Dropped, it never starts at all: the socket stays open and Python reports only an un-awaited
+    coroutine. That shape is in this repository -- `TransportStdio` subclasses this very base
+    (`ai/common/dap/__init__.py` re-exports `rocketride.core.TransportBase`) and declares
+    `async def disconnect(self) -> None` -- so it is what the base admits, not a hypothesis.
+    """
+    closed = asyncio.Event()
+
+    class _Coroutine:
+        def __init__(self) -> None:
+            self._connected = True
+
+        def is_connected(self) -> bool:
+            return self._connected
+
+        def is_draining(self) -> bool:
+            return False
+
+        async def disconnect(self) -> None:
+            await asyncio.sleep(0)
+            self._connected = False
+            closed.set()
+
+    class _Client(ConnectionMixin):
+        def __init__(self, transport: Any) -> None:
+            self._transport = transport
+            self._desired_state = 'authenticated'
+            self._authenticated = True
+            self._connect_result = None
+            self._reconnect_timer = None
+
+    client = _Client(_Coroutine())
+
+    await asyncio.wait_for(ConnectionMixin.detach(client), timeout=5)
+
+    assert closed.is_set(), 'a teardown handed back as a coroutine was dropped and never ran'
+    assert client._transport is None or client._transport.is_connected() is False

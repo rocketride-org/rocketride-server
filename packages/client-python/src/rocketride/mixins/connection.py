@@ -75,14 +75,24 @@ _NO_AUTH_HINT = (
     'RocketRide Cloud needs a key: run `rocketride login`.'
 )
 
-#: The client whose attach holds the gate on this task, or on the task that started it. A
-#: context variable rather than a task lookup for the same reason as the transport one in
-#: ``core.transport``: the attach awaits the caller's own handlers inline -- a handshake that
-#: fails dispatches ``on_disconnected`` from inside ``TransportWebSocket.connect``, and that
-#: reaches the application's handler on this very task -- and such a handler is free to call
-#: ``attach()`` again, or to delegate it to a child task. Both run while the gate is held, so
-#: both have to be let THROUGH it; waiting would be waiting for themselves.
-ATTACHING_CLIENT: ContextVar[Any] = ContextVar('rocketride_attaching_client', default=None)
+#: The attach this task belongs to, as a MARK: one object per attach, never the client.
+#:
+#: A context variable because the attach awaits the application's own handlers inline -- a
+#: handshake that fails dispatches ``on_disconnected`` from inside
+#: ``TransportWebSocket.connect``, on this very task -- and such a handler is free to call
+#: ``attach()`` again, or to delegate it to a child task, which inherits this. Both run while
+#: the gate is held, so both have to be let THROUGH it; waiting would be waiting for
+#: themselves.
+#:
+#: A mark rather than the client, because inheritance has no end of its own. The attach
+#: creates the receive task (``TransportWebSocket.connect``), and the receive task creates
+#: every message task, so a value that said no more than "this client is attaching" was
+#: copied into the whole connection and left every handler holding a bypass for good: two
+#: handlers attaching during a LATER drain both walked past the gate, which is the case the
+#: gate exists for. Resetting the variable cannot reach those copies. The client keeps the
+#: mark of the attach that is inside its gate right now, so the permission dies with the
+#: attach that granted it, and an inherited mark matches nothing afterwards.
+ATTACH_IN_FLIGHT: ContextVar[Any] = ContextVar('rocketride_attach_in_flight', default=None)
 
 
 class ConnectionMixin(DAPClient):
@@ -106,6 +116,10 @@ class ConnectionMixin(DAPClient):
     #: doubles for this path, and any client that builds its own state -- reads None instead
     #: of raising, and makes the gate when it first attaches.
     _attach_gate: Optional[asyncio.Lock] = None
+
+    #: The mark of the attach that holds the gate right now, or None between attaches. What
+    #: makes an inherited ``ATTACH_IN_FLIGHT`` worthless once its attach has returned.
+    _attach_scope: Optional[Any] = None
 
     def __init__(self, persist: bool = False, max_retry_time: Optional[float] = None, **kwargs):
         """
@@ -215,17 +229,26 @@ class ConnectionMixin(DAPClient):
         # After the wait, because nothing may hold the gate while a drain runs: a message handler
         # of the draining transport must not wait for that drain (``wait_for_drain``), and it would
         # be waiting for it all the same if an independent caller held the gate across it.
-        if ATTACHING_CLIENT.get() is self:
+        # Inside the gate already? Then this is the attach's own inline callback, or a task
+        # that callback started, and it is let through rather than made to wait for itself.
+        # The mark is compared against the one this client is holding, so a task that merely
+        # INHERITED a mark from an attach that has since finished -- the receive task, and
+        # every message task it starts -- carries nothing that matches.
+        scope = self._attach_scope
+        if scope is not None and ATTACH_IN_FLIGHT.get() is scope:
             await self._connect_a_transport(timeout)
             return
         if self._attach_gate is None:
             self._attach_gate = asyncio.Lock()
         async with self._attach_gate:
-            token = ATTACHING_CLIENT.set(self)
+            mark = object()
+            self._attach_scope = mark
+            token = ATTACH_IN_FLIGHT.set(mark)
             try:
                 await self._connect_a_transport(timeout)
             finally:
-                ATTACHING_CLIENT.reset(token)
+                ATTACH_IN_FLIGHT.reset(token)
+                self._attach_scope = None
 
     async def _connect_a_transport(self, timeout: Optional[float] = None) -> None:
         """Open the socket, on a new transport when the one held is gone or closing.
@@ -342,8 +365,13 @@ class ConnectionMixin(DAPClient):
         transport = self._transport
         if transport is None:
             return
-        transport.disconnect()
-        await wait_for_drain(transport)
+        # What it hands back is kept: ``TransportBase.disconnect`` declares a task return,
+        # and a transport is free to give back its teardown without keeping it in
+        # ``_drain_task`` -- in which case this reference is the only one in existence.
+        # Dropped, the detach returned before the close it had just asked for, and a
+        # transport whose ``disconnect`` is a plain coroutine would never have closed at all.
+        pending = transport.disconnect()
+        await wait_for_drain(transport, pending)
 
     def _clear_reconnect_timer(self) -> None:
         """
