@@ -95,8 +95,11 @@ class TestDefaults:
             'cloud': {'apikey': {'key': 'k-in-the-open'}},
             'secureParameters': {'secure': ['cloud.apikey.key'], 'token': 'blob'},
         }
+        # Read by its DECLARED key, which is the leaf name: the view is
+        # addressed by what the node declares ('key'), never by the stored
+        # path the sealed block happens to list ('cloud.apikey.key')
         served = resolveConfig(QDRANT, beside)
-        assert served['cloud.apikey.key'] == 'k-in-the-open'
+        assert served.key == 'k-in-the-open'
         assert 'secureParameters' not in served
         with pytest.raises(ConfigError, match='unknown config key "cloud.secureParameters"'):
             resolveConfig(QDRANT, {'mode': 'cloud', 'cloud': {'secureParameters': {}}})
