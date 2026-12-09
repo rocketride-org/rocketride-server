@@ -599,3 +599,86 @@ def test_an_app_folder_that_is_itself_a_link_out_of_the_workspace_is_refused(tmp
     (Path(folder) / 'src' / 'id_rsa').write_text(_SECRET, encoding='utf-8')
     control, _ = _zip_bytes(_app_pack.pack_app_source(str(plain), 'apps/clock'))
     assert _SECRET.encode() in control, 'the byte search finds nothing even when the bytes are there'
+
+
+# ---------------------------------------------------------------------------
+# A DECLARED ICON OR README IS A FILE INSIDE THE APP FOLDER
+# ---------------------------------------------------------------------------
+
+
+def _asset_check(ws, key, declared):
+    """Verify an app whose manifest declares that path, and return the icon or readme check."""
+    _write_app(ws, {'id': 'clock', 'name': 'Clock', key: declared})
+    report = _app_pack.verify_app_source(ws, 'apps/clock')
+    return next(c for c in report.checks if c.id == key)
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_an_asset_outside_the_app_folder_is_refused(key, tmp_path):
+    """A real file, one step up: it exists, and the pack leaves it behind.
+
+    Existence was the whole test, so this passed and the app was published without the asset its
+    manifest promises -- the one failure a verify is there to prevent.
+    """
+    os.makedirs(os.path.join(str(tmp_path), 'apps'), exist_ok=True)
+    with open(os.path.join(str(tmp_path), 'apps', 'outside.png'), 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    check = _asset_check(str(tmp_path), key, '../outside.png')
+
+    assert check.ok is False, 'an asset outside the app folder passed'
+    assert check.note == f'{key} "../outside.png" is not inside the app folder, so the pack would not carry it'
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_an_absolute_asset_path_is_refused(key, tmp_path):
+    """``os.path.join`` discards the folder when the second part is absolute.
+
+    So the check asked about a file on the developer's machine that has nothing to do with this
+    app, and passed wherever that file happened to exist -- on their machine, never on anyone
+    else's, and never in the pack.
+    """
+    elsewhere = os.path.join(str(tmp_path), 'elsewhere.png')
+    with open(elsewhere, 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    check = _asset_check(str(tmp_path), key, elsewhere)
+
+    assert check.ok is False, 'an absolute path outside the app folder passed'
+    assert 'is not inside the app folder' in check.note
+
+
+@pytest.mark.parametrize('key', ['icon', 'readme'])
+def test_a_folder_is_not_an_asset(key, tmp_path):
+    """A folder exists. It is not a file, and nothing can read it as one."""
+    check = _asset_check(str(tmp_path), key, 'src')
+
+    assert check.ok is False, 'a folder passed as an asset'
+    assert check.note == f'{key} "src" is a folder, not a file'
+
+
+@pytest.mark.parametrize('declared', ['icon.png', './icon.png', 'assets/icon.png'])
+def test_a_file_inside_the_app_folder_passes(declared, tmp_path):
+    """The control: the three refusals above must not have narrowed what an asset may be.
+
+    A leading ``./`` and a path through a subfolder are both ordinary ways to write one.
+    """
+    folder = _write_app(str(tmp_path), {'id': 'clock', 'name': 'Clock', 'icon': declared})
+    target = os.path.join(folder, *declared.removeprefix('./').split('/'))
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, 'w', encoding='utf-8') as f:
+        f.write('x')
+
+    report = _app_pack.verify_app_source(str(tmp_path), 'apps/clock')
+    check = next(c for c in report.checks if c.id == 'icon')
+
+    assert check.ok is True, check.note
+    assert check.note == f'icon "{declared}" exists'
+
+
+def test_a_missing_asset_still_says_it_is_missing(tmp_path):
+    """The message this check already gave is the one it still gives."""
+    check = _asset_check(str(tmp_path), 'icon', 'icon.png')
+
+    assert check.ok is False
+    assert check.note == 'icon "icon.png" does not exist in the app folder'
