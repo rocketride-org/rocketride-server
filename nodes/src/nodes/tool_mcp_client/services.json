@@ -87,6 +87,20 @@
 			"secret": true,
 			"env": "ROCKETRIDE_MCP_CLIENT_BEARER"
 		},
+		"mcp_client.connectionUrl": {
+			"type": "string",
+			"title": "Server URL",
+			"description": "The MCP server's https URL: its host, and optionally the path every endpoint stays under (https://mcp.example.com, or https://mcp.example.com/v1). The node sends the connection's token only to this server and port, under this path; the node's endpoint must be there.",
+			"format": "url",
+			"required": true
+		},
+		"mcp_client.connectionBearer": {
+			"type": "string",
+			"title": "Bearer token",
+			"description": "The token the MCP server issued, sent as an Authorization Bearer token.",
+			"secret": true,
+			"required": true
+		},
 		"mcp_client.sessionKeepMinutes": {
 			"type": "integer",
 			"title": "Keep session (minutes)",
@@ -120,8 +134,39 @@
 				}
 			}
 		},
+		{
+			"name": "authMode",
+			"type": "string",
+			"title": "Sign in with",
+			"description": "For the two HTTP transports: the bearer token and headers above (the default), or an MCP server connection (Settings > Agent Connections) whose token the node sends only to the connection's server, under its path. With a connection the node's own bearer token stays empty and its headers name no Authorization; the endpoint must be on the connection's server. STDIO ignores it.",
+			"default": "settings",
+			"enum": {
+				"settings": {
+					"title": "The node's settings"
+				},
+				"connection": {
+					"title": "An MCP server connection"
+				}
+			}
+		},
 		"mcp_client.allowedTools"
 	],
+	//
+	// Optional:
+	//		The connection mode (an HTTP transport, and authMode "connection"): an MCP
+	//		server connection the server holds. The node fetches it when it starts and
+	//		sends its token itself, only to the connection's https server and port and
+	//		under its path (ai.common.utils.ConnectionOrigin), on every request,
+	//		redirects and the legacy transport's message URL included. Every other
+	//		mode, the default included, asks for no connection and runs as before.
+	//
+	"credentials": {
+		"type": "mcp",
+		"label": "MCP server",
+		"description": "An MCP server reached over HTTP (Streamable HTTP or the legacy HTTP+SSE transport): its https URL (the host, and optionally the path every endpoint stays under) and the bearer token it issued. The MCP Client sends the token only to that server and port, under that path.",
+		"properties": ["mcp_client.connectionUrl", "mcp_client.connectionBearer"],
+		"when": { "transport": ["streamable-http", "sse"], "authMode": ["connection"] }
+	},
 	"legacy": {
 		"selector": "profile",
 		"default": "RocketRide",
