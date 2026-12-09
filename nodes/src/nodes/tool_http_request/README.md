@@ -54,9 +54,9 @@ Enable only methods that the intended API flow needs, especially before giving a
 access to a URL where mutation is possible.
 
 The method switches are the node's configuration, not per-call parameters, so a call
-cannot enable a method the node turned off; a call that passes one is refused. Only a
-switch that is explicitly on enables its method: a switch the stored configuration
-leaves empty is off.
+cannot enable a method the node turned off; a call that passes one is refused. A switch
+the stored configuration leaves unset takes its default: GET, POST, PUT, PATCH and DELETE
+are on, HEAD and OPTIONS are off. Turn off each method the node should not use.
 
 ### URL Whitelist
 

@@ -2174,6 +2174,26 @@ class TestTheSurfaceIsTheNodesSetting:
             finally:
                 glob.endGlobal()
 
+    @pytest.mark.parametrize(
+        ('stored', 'expected'),
+        [
+            # Absent and None take the schema's defaults: writes on, the raw tool published
+            ({}, (False, True)),
+            ({'readOnly': None, 'allowRawRequest': None}, (False, True)),
+            ({'readOnly': False, 'allowRawRequest': False}, (False, False)),
+            ({'readOnly': True, 'allowRawRequest': True}, (True, True)),
+        ],
+        ids=['absent', 'none', 'false', 'true'],
+    )
+    def test_each_switch_reads_through_the_resolved_view(self, stored, expected):
+        """``(read_only, allow_raw_request)`` as a control starts with them, from its stored config."""
+        with _iglobal_harness({'locationId': LOCATION_ID, **stored}) as glob:
+            glob.beginGlobal()
+            try:
+                assert (glob.read_only, glob.allow_raw_request) == expected
+            finally:
+                glob.endGlobal()
+
     def test_a_stored_config_without_them_keeps_the_schemas_defaults(self):
         """The schema fills an unset field: writes allowed, the default groups, the request tool published."""
         with _iglobal_harness({'locationId': LOCATION_ID}) as glob:

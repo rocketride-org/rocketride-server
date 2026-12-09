@@ -1185,6 +1185,27 @@ class TestTheSurfaceIsTheNodesSetting:
         finally:
             glb.endGlobal()
 
+    @pytest.mark.parametrize(
+        ('stored', 'expected'),
+        [
+            # Absent and None take the schema's defaults: writes on, the raw tool published
+            ({}, (False, True)),
+            ({'readOnly': None, 'allowRawRequest': None}, (False, True)),
+            ({'readOnly': False, 'allowRawRequest': False}, (False, False)),
+            ({'readOnly': True, 'allowRawRequest': True}, (True, True)),
+        ],
+        ids=['absent', 'none', 'false', 'true'],
+    )
+    def test_each_switch_reads_through_the_resolved_view(self, stored, expected):
+        """``(read_only, allow_raw_request)`` as a control starts with them: its stored config, the real view."""
+        from test.framework.controls import control_config
+
+        glb = _started(control_config('tool_pipedrive', {'apiToken': TEST_TOKEN, **stored}))
+        try:
+            assert (glb.read_only, glb.allow_raw_request) == expected
+        finally:
+            glb.endGlobal()
+
     def test_they_are_no_longer_parameters_a_call_may_send(self):
         """The definition flags none of them as a parameter, so a call's params naming one are refused."""
         from rocketlib.config import ConfigError

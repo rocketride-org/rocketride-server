@@ -261,8 +261,9 @@ anything else but a URL (`://` is refused anywhere in the path, as before).
 **Read-only mode**, **Tool groups** (and with them `message_sending`) and **Allow raw API
 requests** are the node's configuration, read once when the pipeline starts. They are not
 parameters of a call, so no call can turn writes, message sending or the `request` tool
-back on. Only an explicit "No" to read-only mode allows writes, and only an explicit "Yes"
-publishes the `request` tool.
+back on. A setting the stored configuration leaves unset takes its default: read-only mode
+is off (writes allowed) and the `request` tool is published. Set read-only mode, or turn the
+raw request tool off, to narrow them.
 
 ### Tool groups
 

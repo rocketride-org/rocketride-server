@@ -74,10 +74,8 @@ class IGlobal(IGlobalBase):
         cfg = self.config
 
         # The write gate, the tool groups and the raw-request switch are the node's settings: a call
-        # cannot widen them. Fail safe: only an explicit false turns writes on and only an explicit
-        # true publishes the raw request tool; an absent or None value keeps the narrower choice
-        self.read_only = cfg.get('readOnly') is not False
-        self.allow_raw_request = cfg.get('allowRawRequest') is True
+        # cannot widen them (_call_switches says what an absent value reads as)
+        self.read_only, self.allow_raw_request = self._call_switches(cfg)
         raw_groups = cfg.get('toolGroups')
         self.tool_groups = self._tool_groups(raw_groups)
         # Advisory only, once at start: a selection that publishes more tools than an LLM handles well
@@ -101,10 +99,30 @@ class IGlobal(IGlobalBase):
         self.session.trust_env = False
 
     @staticmethod
+    def _call_switches(config) -> tuple:
+        """The write gate and the raw-request switch, from the control's configuration.
+
+        At start the configuration is the resolved view, which gives a switch the stored config
+        leaves absent or None the schema's default: ``readOnly`` false (writes on) and
+        ``allowRawRequest`` true (the raw tool published). Writes are off for anything but
+        exactly false, and the raw tool is on only for exactly true, so a non-boolean value
+        keeps each closed, as does an absent or None one for a direct caller that passes a
+        plain mapping.
+
+        Args:
+            config: The control's configuration (the resolved view at start).
+
+        Returns:
+            ``(read_only, allow_raw_request)``.
+        """
+        return config.get('readOnly') is not False, config.get('allowRawRequest') is True
+
+    @staticmethod
     def _tool_groups(raw) -> frozenset:
         """The tool groups the node publishes, from its ``toolGroups`` setting.
 
-        An absent, None or empty value is the default set. Anything else must be a list
+        At start an absent or None setting reads as the schema's default, all eight groups. An
+        empty value is the default set (``normalize_groups``). Anything else must be a list
         of groups this node implements (or ``all``): ``normalize_groups`` drops an unknown
         name, and falls back to the defaults when every name is unknown, which could
         publish more than the setting asked for, so such a value fails the start instead.

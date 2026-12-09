@@ -158,12 +158,14 @@ def resolve_control_access(config: Any, spec: AccessSpec) -> MicrosoftAccess:
     Resolve a control's access tier and gate flags from its configuration, failing safe.
 
     The one resolution the node's start and its save-time check share. A gate is on only when the
-    configuration holds exactly ``True``. An absent, None or blank tier is the read-only one. A tier
-    that is not a string (False, 0, a list, an object) is refused rather than read as absent, which
-    would fall through to the service's default tier, the widest one.
+    configuration holds exactly ``True``. A tier that is not a string (False, 0, a list, an object)
+    is refused rather than read as absent.
 
-    These rules guard a view the schema's resolver did not fill. A stored configuration the resolver
-    fills gets the schema's defaults for an absent value before this sees it.
+    At start the configuration is the resolved view, which gives an access setting the stored config
+    leaves absent or None the schema's default: ``write`` for Excel, OneDrive, Word and Outlook
+    Calendar, ``modify`` for Outlook Mail; and each gate's default, which is off. The read-only
+    fallback for an absent, None or blank tier guards a direct caller that passes a mapping the
+    resolver did not fill; a blank stored tier also reaches it through the view.
 
     Args:
         config: The control's configuration (a mapping or the resolved view).

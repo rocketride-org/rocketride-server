@@ -205,8 +205,9 @@ class IGlobal(IGlobalBase):
         self.config_auth = self._build_config_auth(config, self.auth_type)
 
         # The allowed methods and the rate limits are the node's settings: a call cannot enable a
-        # method or raise, or turn off, the limits it is counted against. Fail safe: only an
-        # explicit true enables a method; an absent or None limit keeps that limit's default
+        # method or raise, or turn off, the limits it is counted against. A switch the stored
+        # config leaves absent or None reads as the schema's default (GET, POST, PUT, PATCH and
+        # DELETE default to on; HEAD and OPTIONS to off), as does an absent or None limit
         self.enabled_methods = frozenset(self._build_methods(config))
         self.limits = self._build_rate_limits(config)
 
@@ -370,12 +371,15 @@ class IGlobal(IGlobalBase):
     def _build_methods(cfg: Mapping) -> set[str]:
         """Read the allowed-methods switches from the control's configuration.
 
-        Fail safe: a method is enabled only by an explicit true. A switch the
-        configuration does not hold, or holds as None, is off whatever the
-        schema's default says.
+        A method is enabled when its switch reads exactly true. The control's
+        configuration is the resolved view, which gives a switch the stored
+        config leaves absent or None the schema's default: GET, POST, PUT,
+        PATCH and DELETE default to on, HEAD and OPTIONS to off. Reading
+        ``is True`` also keeps a non-boolean value off, and an absent or None
+        switch off for a direct caller that passes a plain mapping.
 
         Args:
-            cfg: The control's configuration.
+            cfg: The control's configuration (the resolved view at start).
 
         Returns:
             The enabled HTTP methods.

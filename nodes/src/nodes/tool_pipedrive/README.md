@@ -409,7 +409,7 @@ Only the selected Tool groups are registered. All functions return the Pipedrive
 
 Begin with the default group selection: deals, persons, organizations, activities, pipelines, stages, notes, and search. It publishes the normal CRM surface without asking an LLM to reason across the whole API.
 
-Tool groups, Read-only mode and Allow raw API requests are the node's configuration, read once when the pipeline starts. They are not parameters of a call, so no call can turn writes or the raw request function back on, or publish a group the node did not. Only an explicit "No" to read-only mode allows writes, and only an explicit "Yes" publishes the raw request function.
+Tool groups, Read-only mode and Allow raw API requests are the node's configuration, read once when the pipeline starts. They are not parameters of a call, so no call can turn writes or the raw request function back on, or publish a group the node did not. A setting the stored configuration leaves unset takes its default: read-only mode is off (writes allowed), every tool group is published, and so is the raw request function. Set read-only mode, narrow the groups, or turn the raw request function off to narrow them.
 
 ### Tool groups
 
