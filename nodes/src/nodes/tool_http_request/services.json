@@ -180,6 +180,12 @@
 			"title": "API key header",
 			"description": "The header the API key travels in, e.g. X-API-Key. Not Host, and not a connection-level header (Connection, Transfer-Encoding and the like)."
 		},
+		"http_request.caCertificate": {
+			"type": "string",
+			"title": "CA certificate (optional)",
+			"description": "The PEM certificate of the CA that issued your API's own certificate, for a server behind a private CA or with a self-signed certificate. The connection then trusts this CA and the server's outbound CA (its operator's setting) only, not the public roots. Leave it empty to trust the usual roots and the server's outbound CA. At most 64 KB.",
+			"format": "textarea"
+		},
 		"http_request.headerName": {
 			"type": "string",
 			"title": "Header name",
@@ -281,7 +287,7 @@
 		"type": "http",
 		"label": "HTTP API",
 		"description": "An HTTP API the HTTP Request tool may call with a credential: its https URL (the server, and optionally the path every request stays under) and how the credential is sent (a bearer token, a user name and password, or an API key header). The tool sends the credential only to that server and port, under that path.",
-		"properties": ["http_request.apiUrl", "http_request.apiAuth", "http_request.apiToken", "http_request.apiUsername", "http_request.apiPassword", "http_request.apiHeaderName"],
+		"properties": ["http_request.apiUrl", "http_request.apiAuth", "http_request.apiToken", "http_request.apiUsername", "http_request.apiPassword", "http_request.apiHeaderName", "http_request.caCertificate"],
 		"when": { "authType": ["connection"] }
 	}
 }
