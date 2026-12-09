@@ -64,6 +64,13 @@ from .utils.env import (
 )
 
 
+class _Parser(argparse.ArgumentParser):
+    """A parser that refuses an abbreviated flag (`--ur` is not `--uri`); every subparser gets this class."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **{**kwargs, 'allow_abbrev': False})
+
+
 def _add_connection_args(parser: argparse.ArgumentParser, *, json_arg: bool = True) -> None:
     """
     Add the development-connection options (``--uri``, ``--apikey``,
@@ -162,7 +169,7 @@ def setup_parser() -> argparse.ArgumentParser:
     Returns:
         The configured root parser.
     """
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         description='RocketRide Unified Pipeline and File Management CLI',
         epilog='Use "rocketride <command> --help" for command-specific help',
     )

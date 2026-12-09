@@ -36,6 +36,7 @@ agents; failures become an `{"error": {"message", "hint"}}` envelope with
 a non-zero exit. Deploy verbs (`deploy *`, `app deploy`) use the
 `ROCKETRIDE_DEPLOY_*` pair instead and refuse to run without it. A variable
 exported in your shell takes precedence over the same one in `.env`.
+Flags are never abbreviated: write `--uri`, not `--ur`.
 
 ## The loop, as commands
 
