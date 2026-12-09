@@ -44,6 +44,16 @@
 	//		client secret is a secret the account variable supplies.
 	//
 	"propertyDefinitions": {
+		"ms.authMode": {
+			"type": "string",
+			"title": "Credentials",
+			"description": "Where this node's app registration comes from. \"In this node's settings\" keeps the client id and secret below, as before. \"From a connection\" reads them from a SharePoint connection chosen for this node (Settings > Agent Connections), and the two settings below are then ignored; the tenant stays this node's in both, and a connection for another tenant is refused when the pipeline starts.",
+			"default": "settings",
+			"enum": [
+				["settings", "In this node's settings"],
+				["connection", "From a SharePoint connection"]
+			]
+		},
 		"ms.tenant": {
 			"type": "string",
 			"title": "Tenant",
@@ -52,16 +62,14 @@
 		"ms.clientId": {
 			"type": "string",
 			"title": "Client id",
-			"description": "Application (client) id.",
-			"required": true
+			"description": "Application (client) id. Required unless the credentials come from a connection."
 		},
 		"ms.clientSecret": {
 			"type": "string",
 			"title": "Client secret",
-			"description": "Application client secret.",
+			"description": "Application client secret. Required unless the credentials come from a connection.",
 			"secret": true,
-			"env": "ROCKETRIDE_SHAREPOINT_CLIENT_SECRET",
-			"required": true
+			"env": "ROCKETRIDE_SHAREPOINT_CLIENT_SECRET"
 		}
 	},
 	//
@@ -71,6 +79,7 @@
 	"properties": [
 		"type",
 		"source.mode",
+		"ms.authMode",
 		{
 			"name": "parameters",
 			"properties": [
@@ -91,5 +100,22 @@
 			"description": "Example path: sitename/drivename/folder/*",
 			"item": "Pipe.exclude.path"
 		}
-	]
+	],
+	//
+	// Optional:
+	//		The fields of this node's SharePoint connection: the app
+	//		registration. They are this node's own fields, defined above, and
+	//		the endpoint reads them with the engine's credential call where it
+	//		builds its client - never at validate, which signs in to nothing.
+	//		"when": only a node whose authMode is "connection" asks for one; a
+	//		node left in its settings mode reaches Graph with its own client
+	//		id and secret and asks for none.
+	//
+	"credentials": {
+		"type": "sharepoint",
+		"label": "SharePoint (app)",
+		"description": "The Microsoft Graph API for SharePoint, with an Entra app registration: its directory (tenant) id, application (client) id and client secret. The connection reaches every site the app's own permissions allow, so grant the app only the sites and permissions the pipeline needs.",
+		"properties": ["ms.tenant", "ms.clientId", "ms.clientSecret"],
+		"when": { "authMode": ["connection"] }
+	}
 }

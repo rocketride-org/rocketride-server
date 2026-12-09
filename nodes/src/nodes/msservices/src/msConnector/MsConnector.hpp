@@ -322,6 +322,29 @@ struct MsConfig {
 
     //-------------------------------------------------------------------------
     /// @details
+    ///		WHERE THE APP REGISTRATION CAME FROM. False is the node's own
+    ///		settings, which is what every stored pipeline has and the default
+    ///		the form writes; true is a connection, fetched by the endpoint
+    ///		with the engine's credential call
+    //-------------------------------------------------------------------------
+    bool m_fromConnection = false;
+
+    //-------------------------------------------------------------------------
+    /// @details
+    ///		FETCHES THE CONNECTION AGAIN, set by the endpoint in connection
+    ///		mode and empty otherwise.
+    ///
+    ///		The sign-in calls it before it takes the token lock, so a secret
+    ///		rotated between two sign-ins is picked up, and so that the
+    ///		fetch - which blocks on the server and takes the GIL - is never
+    ///		made with that lock held. It checks the tenant as the first fetch
+    ///		did: a connection edited to another tenant between a start and a
+    ///		refresh is refused rather than used
+    //-------------------------------------------------------------------------
+    std::function<Error()> m_refresh;
+
+    //-------------------------------------------------------------------------
+    /// @details
     ///		http client config for the connection
     //-------------------------------------------------------------------------
     http_client_config m_http_config;
