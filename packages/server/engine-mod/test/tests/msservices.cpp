@@ -305,9 +305,18 @@ py::dict credentialChannel(TextView fields, TextView second = {}) {
         "    return ({'type': 'sharepoint', 'fields': fields}, None)\n"
         "\n"
         "rocketlib.setNodeChannel(answer)\n",
-        py::globals(), scope);
+        // SCOPE AS BOTH globals and locals: the names below are bound where
+        // py::exec puts module-level names, and the nested `answer` resolves
+        // `calls`, `first` and `later` as FREE names - which Python looks up
+        // in its globals. With py::globals() as the globals they are not
+        // there, and the first request raises NameError instead of answering
+        scope, scope);
     return scope;
 }
+
+/// Declared here because the connection cases below call it and its own
+/// definition is further down the file: nodetest would not compile otherwise
+Error scanDrive(ServiceEndpoint &endpoint, std::vector<Text> &files);
 
 /// How many credential requests the stand-in channel saw
 size_t credentialRequests(py::dict &scope) {
@@ -362,10 +371,14 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
                 auto seen = bodies->get();
                 seen.push_back(request.body);
                 bodies->set(seen);
+                // A ONE-SECOND TOKEN, not a zero-second one: the
+                // sign-in refuses a lifetime that is not above 0 (it would
+                // be a token already spent), so a case that wants a refresh
+                // takes a real token and waits for it to age
                 return expiring->get()
                            ? reply(200,
                                    R"({"access_token": "graph-token",
-                                       "expires_in": 0,
+                                       "expires_in": 1,
                                        "token_type": "Bearer"})")
                            : token();
             }
@@ -374,9 +387,13 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
     REQUIRE(graph);
     StandInEndpoints endpoints{graph};
 
-    const auto served =
-        "{'tenant': 'the-tenant', 'clientId': 'connection-app', "
-        "'clientSecret': 'connection-secret'}";
+    // THE TENANT HERE IS THE NODE'S OWN. The endpoint refuses a connection
+    // minted for another tenant before it reads anything else out of it, so
+    // a fixture serving some other tenant would make every section below
+    // stop at that refusal rather than test what it is named for
+    const Text served = _ts("{'tenant': '", Tenant,
+                            "', 'clientId': 'connection-app', "
+                            "'clientSecret': 'connection-secret'}");
 
     SECTION("THE CONNECTION'S APP IS WHAT SIGNS IN") {
         auto scope = credentialChannel(served);
@@ -427,7 +444,7 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
     }
 
     SECTION("A CONNECTION WITH NO APP IN IT IS REFUSED") {
-        auto scope = credentialChannel("{'tenant': 'the-tenant'}");
+        auto scope = credentialChannel(_ts("{'tenant': '", Tenant, "'}"));
         auto endpoint = sharepointConnectionSource();
         REQUIRE(!endpoint);
         INFO(endpoint.ccode().message().c_str());
@@ -461,9 +478,9 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
         // endpoint's connection has another app, and each must sign in with
         // its own
         auto scope = credentialChannel(
-            served,
-            "{'tenant': 'the-tenant', 'clientId': 'second-app', "
-            "'clientSecret': 'second-secret'}");
+            served, _ts("{'tenant': '", Tenant,
+                        "', 'clientId': 'second-app', "
+                        "'clientSecret': 'second-secret'}"));
         auto first = sharepointConnectionSource();
         REQUIRE_NO_ERROR(first);
         auto second = sharepointConnectionSource();
@@ -481,9 +498,9 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
         // expired, which is what picks up a rotated secret - and it checks
         // the tenant again on that answer, so a connection edited to another
         // tenant between a start and a refresh is refused rather than used
-        // The token is spent as it is issued, so the scan below signs in
-        // again - and the second answer from the channel is the edited
-        // connection
+        // The token lives one second, so the scan below - after that
+        // second has passed - signs in again, and the second answer from the
+        // channel is the edited connection
         expiring->set(true);
         auto scope = credentialChannel(
             served,
@@ -492,6 +509,10 @@ TEST_CASE("msservices: a SharePoint source can take its app from a connection") 
         auto endpoint = sharepointConnectionSource();
         REQUIRE_NO_ERROR(endpoint);
         REQUIRE(credentialRequests(scope) == 1);
+
+        // Past the token's one second, so the next piece of work signs in
+        // again rather than reusing it
+        ap::async::sleep(time::seconds(2));
 
         std::vector<Text> files;
         auto scanned = scanDrive(*endpoint, files);

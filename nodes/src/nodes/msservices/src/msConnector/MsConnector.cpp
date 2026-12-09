@@ -122,11 +122,24 @@ Error MsNode::requestToken() noexcept {
         if (m_msConfig->m_expires_at <= std::time(0)) {
             setupSslOptions();
             http_client login(U_STRING_T(url));
-            if (!m_msConfig->isValid())
-                return APERR(Ec::Empty, "Credentials not found!");
+            // THE APP REGISTRATION IS COPIED OUT UNDER THE CONFIG'S OWN
+            // LOCK. One MsConfig is shared by every client of an endpoint
+            // (createClient) and each client has its own token lock, so in
+            // connection mode the endpoint's fetch can be writing these two
+            // Texts while this sign-in reads them. The copy is taken under
+            // the lock and the request is built from the copy
+            Text clientId;
+            Text clientSecret;
+            _block() {
+                std::lock_guard guard{m_msConfig->m_credentialLock};
+                if (!m_msConfig->isValid())
+                    return APERR(Ec::Empty, "Credentials not found!");
+                clientId = m_msConfig->m_clientId;
+                clientSecret = m_msConfig->m_clientSecret;
+            }
 
-            Text body{"client_id=" + m_msConfig->m_clientId +
-                      "&client_secret=" + m_msConfig->m_clientSecret};
+            Text body{"client_id=" + clientId + "&client_secret=" +
+                      clientSecret};
             body.append("&grant_type=client_credentials&scope=.default"_t);
 
             http_headers headers;
