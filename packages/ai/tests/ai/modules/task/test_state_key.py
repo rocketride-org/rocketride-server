@@ -132,10 +132,11 @@ def _connection(case):
     )
 
 
-def test_the_pins_table_names_every_shared_case():
-    """One pin per case of state_key_cases.json, by name, so neither table drifts from the other."""
+def test_the_pins_table_names_every_shared_case_with_its_key():
+    """One pin per case of state_key_cases.json, by name, giving that case's key, so neither table drifts."""
     cases = json.loads((REPO / 'testdata' / 'contracts' / 'state_key_cases.json').read_text(encoding='utf-8'))['cases']
-    assert sorted(case['name'] for case in _PINS) == sorted(case['name'] for case in cases)
+    expected = {case['name']: case['stateKey'] for case in cases}
+    assert {case['name']: case['stateKey'] for case in _PINS} == expected
 
 
 @pytest.mark.parametrize('case', _PINS, ids=[case['name'] for case in _PINS])
@@ -268,6 +269,19 @@ def test_a_crafted_pin_key_is_refused_quickly():
     for key in ('a' + '/' * 2000 + '{', 'a' + '/' * 2000 + 'x}', '/' * 2040, 'a/' * 5000):
         assert state_key.pin_store(AZURE_RULE, {'key': key, 'store': ['a.b']}) is None
         assert state_key.pin_store(S3_RULE, {'key': key, 'store': ['a.b']}) is None
+    assert time.perf_counter() - started < 2.0
+
+
+def test_a_rule_of_several_captures_over_a_key_that_reads_no_way_stops_quickly():
+    """The search is bounded by steps, not only by readings: a key with many separators that never reads back."""
+    import time
+
+    rule = {'key': '{parameters.a}/{parameters.b}/{parameters.c}/{parameters.d}x', 'store': '{parameters.a}'}
+    key = 'a/' * 1000
+    assert len(key) <= state_key._PIN_KEY_MAX
+    started = time.perf_counter()
+    assert state_key.pin_store(rule, {'key': key, 'store': ['a']}) is None
+    assert state_key.pin_store(rule, {'key': key}) is None
     assert time.perf_counter() - started < 2.0
 
 
