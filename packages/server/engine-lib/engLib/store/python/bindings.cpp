@@ -321,13 +321,19 @@ struct BoundState {
     /// node, bound already, while the pass runs its endInstance (R351 item
     /// 5). The ending mark is read after the count-in (BoundCall), and set
     /// before putPipe()'s wait reads the count, so a call either sees it or
-    /// is waited for
+    /// is waited for.
+    ///
+    /// The thread ending this binding is looked at first and always
+    /// admitted: putPipe()'s pass, the endpoint's teardown running the end
+    /// of a node still bound, or a deferred end (EndingScope::endingHere).
+    /// A node's endInstance uses its own handle there, after the end has
+    /// marked the pipe closing, or the teardown has counted it back in (no
+    /// longer busy); read after those marks, it was refused
     bool live(const IServiceFilterInstancePipe *held) const noexcept {
-        if (!held || !held->busy.load() || held->closing.load() ||
-            held->generation.load() != generation)
-            return false;
-        return held->endingGeneration.load() != generation ||
-               held->endingThread.load() == std::this_thread::get_id();
+        if (!held || held->generation.load() != generation) return false;
+        if (EndingScope::endingHere(held, generation)) return true;
+        if (!held->busy.load() || held->closing.load()) return false;
+        return held->endingGeneration.load() != generation;
     }
 
     /// Whether the binding still holds, looked at from outside a call
@@ -1978,17 +1984,6 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                         "putPipe: this pipe was not taken by a getPipe from "
                         "Python; the engine puts it back itself");
 
-                // Nor while another thread drives the chain (R392): a C++
-                // driver's lane, a source-mode call or a control through a
-                // raw instance is not counted in flight, so putPipe() would
-                // not wait for it and would free the slot under it. A call
-                // through a node's handle is counted in flight and waited
-                // for, so it does not refuse the holder's own put
-                if (pipe->driving.load() > 0)
-                    throw std::runtime_error(
-                        "putPipe: another thread is inside this pipe's chain; "
-                        "it is put back once that call has returned");
-
                 // One put per binding, claimed on the pipe, so every handle
                 // of the binding (.pipe and .next hand out more) shares it:
                 // the teardown below releases the GIL and marks the pipe
@@ -2003,6 +1998,28 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
                     !pipe->putGeneration.compare_exchange_strong(claimed,
                                                                  generation))
                     throw std::runtime_error(putBackAlready);
+
+                // Nor while another thread drives the chain: a C++
+                // driver's lane, a source-mode call or a control through a
+                // raw instance is not counted in flight, so putPipe() would
+                // not wait for it and would free the slot under it. A call
+                // through a node's handle is counted in flight and waited
+                // for, so it does not refuse the holder's own put. Looked at
+                // AFTER the claim: a driver counts itself in and only then
+                // looks at the claim (InChain::refused), so one that came in
+                // after a look made before the claim was missed. Now either
+                // this sees its count, or it sees the claim and runs
+                // nothing. Refused, the claim is given back, so the holder's
+                // put once the driver has returned is the binding's one put.
+                // Both atomics must stay sequentially consistent (see
+                // InChain::refused)
+                if (pipe->driving.load() > 0) {
+                    uint64_t mine = generation;
+                    pipe->putGeneration.compare_exchange_strong(mine, claimed);
+                    throw std::runtime_error(
+                        "putPipe: another thread is inside this pipe's chain; "
+                        "it is put back once that call has returned");
+                }
 
                 // Return the pipe to the endpoint for reuse, letting others
                 // run meanwhile; a binding's teardown failure (an endInstance
