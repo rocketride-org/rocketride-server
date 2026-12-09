@@ -56,6 +56,8 @@ describe('force layout', () => {
 		assert.equal(a.size, 40);
 		assertFinite(a);
 		assert.notDeepEqual(layoutModel(model, { seed: 8 }), a);
+		// Seeds that differ only past 32 bits or after the point are different seeds.
+		for (const seed of [7 + 2 ** 32, 7.5]) assert.notDeepEqual(layoutModel(model, { seed }), a);
 	});
 
 	it('does not depend on the order the model inserted nodes and relationships', () => {
@@ -74,6 +76,9 @@ describe('force layout', () => {
 			assert.equal(out.size, entities.nodes.size);
 			assertFinite(out);
 		}
+		// Earlier positions past d3's quadtree range are placed again instead of stalling it.
+		const previous = new Map([['a', { x: -8e307, y: 0 }], ['b', { x: 8e307, y: 1e300 }]]);
+		assertFinite(layoutModel(modelFromResult(entitiesOf([node('a'), node('b'), node('c')], [])), { seed: 1, previous }));
 	});
 
 	it('never mutates its request, drops links to unknown ids and keeps the first copy of a duplicate id', () => {

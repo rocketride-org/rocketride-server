@@ -43,7 +43,7 @@
 import { MAX_NODES } from '../graph/budgets';
 import type { IGraphModel } from '../graph/model';
 import type { GraphId } from '../graph/types';
-import { byCodePoint, runLayout } from './forceLayout';
+import { byCodePoint, isUsablePoint, runLayout } from './forceLayout';
 import type { ILayoutNode } from './forceLayout';
 import { gridLayout, ringAround } from './gridFallback';
 import type { Point } from './gridFallback';
@@ -72,7 +72,7 @@ export function layoutTicks(nodeCount: number, merging: boolean): number {
 export interface IModelLayoutOptions {
 	/** Seed for the simulation (the same seed gives the same layout). */
 	seed: number;
-	/** Positions from the last layout; these nodes stay where they are. */
+	/** Positions from the last layout; these nodes stay where they are (one past ±1e6 is placed again). */
 	previous?: ReadonlyMap<GraphId, Point>;
 	/** The node just expanded, so its new neighbours start around it. */
 	expanded?: GraphId | null;
@@ -92,7 +92,7 @@ export function layoutModel(model: IGraphModel, options: IModelLayoutOptions): M
 	const placed = new Map<GraphId, Point>();
 	for (const id of ids) {
 		const at = options.previous?.get(id);
-		if (at && Number.isFinite(at.x) && Number.isFinite(at.y)) placed.set(id, { x: at.x, y: at.y });
+		if (at && isUsablePoint(at.x, at.y)) placed.set(id, { x: at.x, y: at.y });
 	}
 	if (ids.length > MAX_NODES) return gridLayout(ids, placed);
 	const fresh = ids.filter((id) => !placed.has(id));
