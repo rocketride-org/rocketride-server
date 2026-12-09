@@ -30,20 +30,18 @@ either: the engine's environment holds the operator's settings and whatever the
 server handed the task, none of it the program's. The child gets only what an
 operating system needs to start a process (the executable search path, the home
 and temp directories, the locale, the Windows system folders, TLS trust and
-proxies, the interpreter's own tooling) and the pipelines' own namespace,
-``ROCKETRIDE_*``, then ``PYTHONUNBUFFERED=1``, then the node's own setting for
-it, which wins. Never ``RR_*``, ``AWS_*``, ``HF_*`` or a provider's API key: a
-variable the program needs goes in the node's setting.
+proxies, the interpreter's own tooling), then ``PYTHONUNBUFFERED=1``, then the
+node's own setting for it, which wins. Never ``RR_*``, ``AWS_*``, ``HF_*``,
+``ROCKETRIDE_*`` or a provider's API key: a variable the program needs goes in
+the node's setting.
 
-``ROCKETRIDE_*`` passes because it is the namespace a pipeline already reads
-(``${ROCKETRIDE_*}`` in any config value), so a program gets nothing its pipe
-could not name, and because the MCP client node's own default server
-(``python -m rocketride_mcp``) reads ``ROCKETRIDE_URI`` and its key there. Two
-exceptions: the database credential map's name (``ROCKETRIDE_DB_DSNS``, which
-an operator's environment may still carry) passes only when the node's own
-setting names it, and a ``PYTHON*``, ``UV_*`` or ``PIP_*`` name that looks
-like a secret (``UV_PUBLISH_TOKEN``, ``UV_INDEX_<NAME>_PASSWORD``; the rule the
-hosted task filter uses, ``ai.common.secret_names``) does not pass.
+``ROCKETRIDE_*`` is the clients' namespace (the address and key an SDK, a CLI
+or the extension reads), so a program gets none of it from the engine; a value
+a pipeline names as ``${ROCKETRIDE_*}`` in the node's setting arrives there
+filled in by the server, like any config value. A ``PYTHON*``, ``UV_*`` or
+``PIP_*`` name that looks like a secret (``UV_PUBLISH_TOKEN``,
+``UV_INDEX_<NAME>_PASSWORD``; the rule the hosted task filter uses,
+``ai.common.secret_names``) does not pass either.
 Only a self-hosted engine starts such a program: RocketRide Cloud refuses the
 stdio transport.
 
@@ -125,19 +123,12 @@ CHILD_ENVIRONMENT_NAMES = frozenset(
 )
 
 #: The name prefixes a child process gets, compared case-insensitively: the interpreter and its package
-#: tooling, the locale and the XDG base directories, and the pipelines' own namespace, ROCKETRIDE_ (see the
-#: module's docstring). That last one may narrow once R437 decides how a node's own env defaults name
-#: ${ROCKETRIDE_*} values; until then a program reads what its pipe could already reference.
-CHILD_ENVIRONMENT_PREFIXES = ('PYTHON', 'UV_', 'PIP_', 'VIRTUAL_ENV', 'LC_', 'XDG_', 'ROCKETRIDE_')
+#: tooling, the locale and the XDG base directories. No ROCKETRIDE_ name (see the module's docstring).
+CHILD_ENVIRONMENT_PREFIXES = ('PYTHON', 'UV_', 'PIP_', 'VIRTUAL_ENV', 'LC_', 'XDG_')
 
 #: The interpreter's and its package tooling's prefixes, whose names pass only when they do not look like a
 #: secret (``ai.common.secret_names``): uv's publish token and an index's password live under them.
 CHILD_ENVIRONMENT_TOOLING_PREFIXES = ('PYTHON', 'UV_', 'PIP_')
-
-#: The names a prefix admits that never pass by it: the database credential map's name, which no engine is handed
-#: any more (the nodes reach the platform database through the doors) but an operator's environment may still carry.
-#: The node's own setting may still name it.
-CHILD_ENVIRONMENT_NEVER = frozenset({'ROCKETRIDE_DB_DSNS'})
 
 #: Whether environment names are case-insensitive here (Windows), so a node's ``Path`` replaces an inherited
 #: ``PATH``; on POSIX ``Path`` and ``PATH`` are two variables.
@@ -155,13 +146,13 @@ def _inherits(name: str) -> bool:
         name: The variable's name, as spelled.
 
     Returns:
-        True for a basic (``CHILD_ENVIRONMENT_NAMES``), or a name under ``CHILD_ENVIRONMENT_PREFIXES`` that is
-        not in ``CHILD_ENVIRONMENT_NEVER`` and, under a tooling prefix, does not look like a secret.
+        True for a basic (``CHILD_ENVIRONMENT_NAMES``), or a name under ``CHILD_ENVIRONMENT_PREFIXES`` that,
+        under a tooling prefix, does not look like a secret.
     """
     key = name.upper()
     if key in CHILD_ENVIRONMENT_NAMES:
         return True
-    if key in CHILD_ENVIRONMENT_NEVER or not key.startswith(CHILD_ENVIRONMENT_PREFIXES):
+    if not key.startswith(CHILD_ENVIRONMENT_PREFIXES):
         return False
     return not (key.startswith(CHILD_ENVIRONMENT_TOOLING_PREFIXES) and looks_like_a_secret(key))
 
