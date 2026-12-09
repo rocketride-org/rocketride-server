@@ -24,7 +24,7 @@ Each node in a `.pipe` file is an object with a stable identity and a behaviour:
 - **`input`**: the data lanes this node consumes and the nodes they come from.
 
 ```json
-{ "id": "llm_1", "provider": "llm_openai", "config": { "profile": "openai-5-2" }, "input": [{ "lane": "questions", "from": "qdrant_1" }] }
+{ "id": "llm_1", "provider": "llm_openai", "config": { "model": "gpt-5.2" }, "input": [{ "lane": "questions", "from": "qdrant_1" }] }
 ```
 
 ## Class types

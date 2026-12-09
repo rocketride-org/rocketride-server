@@ -22,8 +22,7 @@ more than one provider. The pipeline names no key:
   "id": "llm_1",
   "provider": "llm_openai",
   "config": {
-    "profile": "openai-4o",
-    "openai-4o": {}
+    "model": "gpt-4o"
   }
 }
 ```

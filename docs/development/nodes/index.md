@@ -506,8 +506,8 @@ standalone catalog nodes.
    The door itself, with no word, is the caller's own database, as on every
    door. The three managed database nodes never use the bare door: they pass
    the scope their configuration names, `@org` unless it says otherwise, and
-   an empty or missing `scope` in their configuration is read as `@org` (the
-   pipe conversion rewrites it), not as the caller's own.
+   an empty or missing `scope` in their configuration is read as `@org`, not
+   as the caller's own.
 
    `self.database` takes arbitrary SQL. Nothing parses it for safety: the
    restriction sits at the database, which only its own database role may

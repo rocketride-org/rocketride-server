@@ -28,15 +28,15 @@ The real, observed mistakes when building RocketRide pipelines (condensed from t
 
 ## Configuration anti-patterns
 - **Empty source config.** Source nodes need the full block, not `{}`:
-  `{ "hideForm": true, "mode": "Source", "parameters": {}, "type": "<provider>" }` (use the
+  `{ "hideForm": true, "mode": "Source", "type": "<provider>" }` (use the
   provider name as `type`: `"webhook"`, `"chat"`, `"dropper"`, …). `memory_internal` needs
   `{ "type": "memory_internal" }`.
-- **Missing required LLM config.** LLM nodes need a profile:
-  `{ "profile": "openai-5", "openai-5": {}, "parameters": {} }`. Their key is not config but a
+- **Missing LLM model.** LLM nodes select their model with `model`: `{ "model": "gpt-5" }`
+  (omitted, the schema's default model runs). Their key is not config but a
   connection, chosen for the node in Settings > Agent Connections (`list_integrations` over MCP).
-  Read the schema's `Pipe.schema.dependencies.profile.oneOf` for the available profiles.
+  Read the schema's `model` field for the models it offers.
 - **Guessing field names.** Fetch the schema; e.g. LLM token limit is `modelTotalTokens`, not
-  `max_tokens`. Profile keys are provider-specific.
+  `max_tokens`. Selector keys and their values are provider-specific.
 - **Ignoring conditional constraints.** Schema prose like "if `batch_size` set, `max_batch_wait_ms`
   required" is binding — required fields are not the whole story.
 

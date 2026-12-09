@@ -186,9 +186,8 @@ class IGlobal(GraphGlobalBase):
     reflect_at_start = False
 
     #: The scope word every instance opens its door with: ``@me``, ``@team``,
-    #: ``@org`` or ``@<team name>`` (an old pipe's empty scope is rewritten to
-    #: ``@org`` by the pipe conversion). Configuration, never a parameter, so
-    #: a caller cannot switch it (C3).
+    #: ``@org`` or ``@<team name>`` (an empty scope is read as ``@org``).
+    #: Configuration, never a parameter, so a caller cannot switch it (C3).
     scope: str = ''
 
     #: Whether the execute tool may run raw Cypher. Configuration, never a
@@ -204,9 +203,9 @@ class IGlobal(GraphGlobalBase):
 
         No database is reached here: the door opens on an instance's first
         call, for that instance's binding, and the gateway decides the scope
-        then. A value that is no scope word (an old ``org``/``team``/``user``
-        the pipe conversion could not rewrite, ``@public``, ``=user/...``) is
-        refused here, before any call, as the IValidator refuses it at save.
+        then. A value that is no scope word (an old ``org``/``team``/``user``,
+        ``@public``, ``=user/...``) is refused here, before any call, as the
+        IValidator refuses it at save.
 
         Raises:
             ValueError: The configured scope is not a scope word.
