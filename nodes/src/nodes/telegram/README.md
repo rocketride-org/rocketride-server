@@ -26,7 +26,7 @@ Set a bot token, then choose the delivery mode that your deployment can support.
 
 ### Connection Mode
 
-`polling` is the default. It clears any previously registered webhook, repeatedly calls Telegram’s update endpoint with a 30-second server timeout and up to 100 updates, and retries after errors; use it where the pipeline process can make outbound requests but cannot expose a public route.
+`polling` is the default. It clears any previously registered webhook, repeatedly calls Telegram’s update endpoint with a 30-second server timeout and up to 100 updates, and retries after errors (a refused poll or a network error is warned of and shown in the status, `Telegram Bot: getUpdates refused (error <code>)` or `Telegram Bot: polling error (<kind>)`, until a poll succeeds); use it where the pipeline process can make outbound requests but cannot expose a public route.
 
 Choose `webhook` only when Telegram can POST to a public HTTPS URL that reaches this pipeline. The node registers that URL and derives its local POST route from its path (or `/telegram/webhook` when the URL has no path). In webhook mode, incoming requests without the generated secret header are rejected with HTTP 403; malformed request bodies return HTTP 500.
 
@@ -36,7 +36,7 @@ This value is used only in webhook mode. Provide the complete public URL, includ
 
 ## Authentication
 
-Set **Bot Token** to the token for the bot that should receive updates. The node uses it in its Bot API requests and displays only its final six characters in the monitor information. A missing token aborts startup after publishing a missing-token status.
+Set **Bot Token** to the token for the bot that should receive updates. The node uses it in its Bot API requests and displays only its final six characters in the monitor information. A missing token aborts startup after publishing a missing-token status. At startup the node checks the token with Telegram's `getMe`: a token Telegram rejects (401 wrong or revoked, 404 malformed) aborts startup with `Telegram Bot: bot token rejected (HTTP <status>, error <code>)`. If `getMe` cannot be reached within 10 seconds, answers with a rate limit or server error, or sends a reply that is not a Bot API answer, the node logs a warning and goes on: in polling mode the poll loop keeps retrying, in webhook mode the webhook registration decides the start.
 
 ## Notes
 

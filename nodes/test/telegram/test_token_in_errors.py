@@ -94,7 +94,7 @@ class _FailingConnector(aiohttp.BaseConnector):
 
 
 class _Said:
-    """Everything the node said through debug(), monitorStatus() and monitorUser()."""
+    """Everything the node said through debug(), warning(), monitorStatus() and monitorUser()."""
 
     def __init__(self):
         """Start with nothing said."""
@@ -178,6 +178,7 @@ def said():
         patch('telegram.IEndpoint.debug', side_effect=record.add),
         patch('telegram.IEndpoint.monitorStatus', side_effect=record.add),
         patch('telegram.IEndpoint.monitorUser', side_effect=record.add),
+        patch('telegram.IEndpoint.warning', side_effect=record.add),
     ):
         yield record
 
@@ -339,12 +340,28 @@ def test_a_webhook_registration_telegram_refuses_names_its_status_not_the_token(
         async def __aexit__(self, *exc):
             return False
 
+    class _Accepted:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def json(self):
+            return {'ok': True, 'result': {'id': 1}}
+
     class _Session:
         def __init__(self, *args, **kwargs):
             self.closed = False
 
         def post(self, url, **kwargs):
             return _Post()
+
+        def get(self, url, **kwargs):
+            # getMe accepts the token; the refusal under test is the webhook's
+            return _Accepted()
 
         async def close(self):
             self.closed = True
