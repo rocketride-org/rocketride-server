@@ -149,3 +149,23 @@ def test_the_default_answer_is_not_draining():
 
     assert transport.is_draining() is False
     assert _Subject(transport).is_attached() is True
+
+
+def test_every_transport_this_package_ships_can_say_whether_it_is_draining():
+    """The guard asks with getattr, so this is what keeps it a real check.
+
+    A transport is any object with the transport protocol -- the tests here drive the client with
+    hand-written ones, and an embedder may pass its own -- so the client asks the question instead
+    of demanding the method, and a transport that cannot answer is treated as not draining. That
+    tolerance is only safe while the transports people actually connect with DO answer: if
+    TransportBase lost the method, the guard would read as "never draining" everywhere and the bug
+    it closes would be back with every test still green.
+    """
+    from rocketride.core.transport import TransportBase
+    from rocketride.core.transport_websocket import TransportWebSocket
+
+    for cls in (TransportBase, TransportWebSocket):
+        assert callable(getattr(cls, 'is_draining', None)), (
+            f'{cls.__name__} cannot say whether it is draining, so the client would send into a '
+            f'closing connection and wait for a reply that cannot arrive'
+        )

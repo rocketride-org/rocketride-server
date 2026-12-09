@@ -217,7 +217,16 @@ class DAPClient(DAPBase):
 
         # A transport that has begun closing discards what it receives, so a request sent into it
         # would wait for a reply that cannot arrive. Refused by name instead.
-        if self._transport.is_draining():
+        #
+        # Asked with getattr rather than called outright: a transport here is any object with the
+        # transport protocol, not only the class this package ships. This repository alone drives
+        # the client with three hand-written ones in its tests, and an embedder may have its own, so
+        # requiring a new method of all of them would break them for a question that has a safe
+        # answer -- a transport that cannot say it is draining is not draining. Every transport this
+        # package ships does answer it, and a test holds TransportBase and its subclass to that, so
+        # this cannot quietly become a check of nothing where it matters.
+        draining = getattr(self._transport, 'is_draining', None)
+        if callable(draining) and draining():
             self.raise_exception(ConnectionError('Connection is closing; reconnect before sending'))
 
         # Get sequence number for correlation
